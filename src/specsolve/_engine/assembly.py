@@ -367,9 +367,9 @@ class Assembly:
         admitted = None if c.where is None else self._admitted_rows(c.dims, c.where, start)
         if admitted is not None and not admitted.height:
             return self._without_a_row(name, admitted, start)
-        admits = declares_quadratic(c)
-        lhs = self.builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
-        rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
+        admits, held = declares_quadratic(c), holds_every_row(c, self.program)
+        lhs = self.builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits, drops_zeros=held)
+        rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits, drops_zeros=held)
         linear = [(p, 1.0) for p in lhs.linear] + [(p, -1.0) for p in rhs.linear]
         quadratic = [(p, 1.0) for p in lhs.quadratic] + [(p, -1.0) for p in rhs.quadratic]
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
@@ -537,7 +537,7 @@ class Assembly:
         """
         if o is None:
             return None
-        terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
+        terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True, drops_zeros=True)
         coverage.refuse_null_constants(
             [p.table for p in terms.constant], program.parameters_of(*coverage.divisors_of(o.expression)), 'objective'
         )
@@ -589,6 +589,29 @@ def short_parameters(program: program.Program, attached: AttachedSources) -> dic
         if rows < reach:
             short[name] = (reach, rows)
     return short
+
+
+def holds_every_row(c: program.Constraint, declared: program.Program) -> bool:
+    """Whether every row *c* builds holds a term no product forms, so a zero term left out cannot cost it its row.
+
+    That term is a variable added to either side as it stands, which is
+    present wherever the row is: one without a ``where`` is everywhere, and
+    one ``missing: absent`` narrows the rows to where it is. A row whose every
+    term is zero is still a row ([`Assembly._drop_termless_rows`][]), so a
+    constraint without such a term keeps its zeros until assembly prunes them.
+    """
+
+    def added(e: program.Expression) -> bool:
+        if isinstance(e, program.VariableReference):
+            v = declared.variables[e.name]
+            return v.where is None or v.missing == 'absent'
+        if isinstance(e, program.Add):
+            return added(e.left) or added(e.right)
+        if isinstance(e, program.Negate | program.ExpressionReference):
+            return added(program.children(e)[0])
+        return False
+
+    return added(c.lhs) or added(c.rhs)
 
 
 def declares_quadratic(c: program.Constraint) -> bool:

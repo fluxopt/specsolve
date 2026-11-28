@@ -32,6 +32,7 @@ from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query
 from specsolve._engine.relations import landed, mapping, walk_join
 from specsolve._engine.scope import UNIT, Scope, missing_value
 from specsolve._engine.shifts import translate_term, walked_dims, window_term
+from specsolve._engine.specialize import FINITE, largest
 from specsolve._engine.terms import (
     PRESENT,
     ExpressionTerms,
@@ -160,7 +161,9 @@ class QueryBuilder:
     _presence_keys: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _variable_keys: dict[str, pl.DataFrame] = field(default_factory=dict, compare=False, repr=False)
     _reads: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
-    _named: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
+    _named: dict[tuple[str, bool], ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
+    _multiplying: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
+    _bounds: dict[int, float] = field(default_factory=dict, compare=False, repr=False)
     _claims: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
     )
@@ -226,18 +229,33 @@ class QueryBuilder:
     # ------------------------------------------------------------------
 
     def expression(
-        self, expr: program.Expression, context: str, *, admits_quadratic: bool = False, reported: bool = False
+        self,
+        expr: program.Expression,
+        context: str,
+        *,
+        admits_quadratic: bool = False,
+        reported: bool = False,
+        drops_zeros: bool = False,
     ) -> ExpressionTerms:
         """Turn an expression into its linear, quadratic and constant terms.
 
         *admits_quadratic* is the position's ceiling: whether it may hold a
         product of two variables, as the objective and a quadratic constraint
         may. *reported* is set by a read, where a quotient is absent wherever
-        its divisor is zero ([`_read_divisor`][]). The asserts are the
-        program-boundary backstop to ``mathspec.degree``. No join in the walk
-        maintains order; the code that reads a table verifies order there.
+        its divisor is zero ([`_read_divisor`][]). *drops_zeros* is set by a
+        build for a position where a variable term that is exactly zero
+        changes nothing: the objective, and a constraint whose every row holds
+        a term no product forms. There a product with a variable leaves out
+        the rows where it is exactly zero ([`_ExpressionWalk._product`][]),
+        which assembly would prune. The asserts are the program-boundary
+        backstop to ``mathspec.degree``. No join in the walk maintains order;
+        the code that reads a table verifies order there.
         """
-        return _ExpressionWalk(self, context, admits_quadratic, reported).terms(expr)
+        return _ExpressionWalk(self, context, admits_quadratic, reported, drops_zeros).terms(expr)
+
+    def _bound(self, e: program.Expression) -> float:
+        """[`largest`][] of *e* against this build's data, each node asked once per builder."""
+        return largest(e, self.scope.data, self._bounds)
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, keyed by its declared dimensions, present only at its rows under ``missing: absent``."""
@@ -272,14 +290,16 @@ class QueryBuilder:
         self._presence_keys[name] = tuple(keys)
         return tuple(keys)
 
-    def _named_terms(self, name: str, build: Callable[[], ExpressionTerms]) -> ExpressionTerms:
+    def _named_terms(self, name: str, build: Callable[[], ExpressionTerms], *, drops_zeros: bool) -> ExpressionTerms:
         """The terms of the named expression *name*, built once per build where the program reads it more than once.
 
         A term is a query, so two entries reading one expression run it twice;
         held, its tables, its presences and their claims are collected once,
         together, and each reader joins what is in memory. Read once, it stays
         a query, so the entry's own joins still push down into it. A read is
-        built every time: it reads at a solution.
+        built every time: it reads at a solution. Built with *drops_zeros*,
+        the terms are held apart from those built without, since they lack
+        rows a position without it reads.
         """
         if not self.builds or self.solution is not None:
             return build()
@@ -290,9 +310,18 @@ class QueryBuilder:
             self._reads.update(reads)
         if self._reads[name] < 2:
             return build()
-        if name not in self._named:
-            self._named[name] = _held(build())
-        return self._named[name]
+        key = (name, drops_zeros)
+        if key not in self._named:
+            self._named[key] = _held(build())
+        return self._named[key]
+
+    def _multiplies(self, e: program.ExpressionReference) -> bool:
+        """Whether *e* holds a product with a variable under it, the one place ``drops_zeros`` changes a term."""
+        if e.name not in self._multiplying:
+            self._multiplying[e.name] = any(
+                isinstance(n, program.Multiply) and program.carries_variable(n) for n in walk(e.body)
+            )
+        return self._multiplying[e.name]
 
     def _claimed(self, when: program.Mask, on: tuple[str, ...]) -> pl.DataFrame:
         """The coordinates over *on* where *when* holds, read once per build however many regions ask."""
@@ -566,19 +595,26 @@ class QueryBuilder:
 class _ExpressionWalk:
     """One call of [`QueryBuilder.expression`][]: the builder, and the position the expression stands in.
 
-    Every operator reads the same four values: the builder, the context its
-    assertions name, whether a product of two variables is admitted, and
-    whether a quotient is read. One walk holds them, one method per operator.
+    Every operator reads the same five values: the builder, the context its
+    assertions name, whether a product of two variables is admitted, whether
+    a quotient is read, and whether a product may leave out its exact zeros
+    ([`QueryBuilder.expression`][]). One walk holds them, one method per
+    operator.
     """
 
     builder: QueryBuilder
     context: str
     admits_quadratic: bool
     reported: bool
+    drops_zeros: bool = False
 
     @property
     def scope(self) -> Scope:
         return self.builder.scope
+
+    def _within(self, *, drops_zeros: bool) -> _ExpressionWalk:
+        """This walk for an operand, which may leave out its exact zeros only where *drops_zeros* says so."""
+        return self if drops_zeros == self.drops_zeros else replace(self, drops_zeros=drops_zeros)
 
     def terms(self, e: program.Expression) -> ExpressionTerms:
         """*e*'s terms, one operator at a time."""
@@ -603,7 +639,7 @@ class _ExpressionWalk:
             a, b = self.terms(e.left), self.terms(e.right)
             return ExpressionTerms(a.linear + b.linear, a.constant + b.constant, a.quadratic + b.quadratic)
         if isinstance(e, program.Multiply):
-            return self._product(*(builder._factor(self.terms(f), f) for f in (e.left, e.right)))
+            return self._product(e)
         if isinstance(e, program.Divide):
             return self._quotient(e)
         if isinstance(e, program.Power):
@@ -646,10 +682,11 @@ class _ExpressionWalk:
         if isinstance(e, program.Cases):
             return self._cases(e)
         if isinstance(e, program.ExpressionReference):
-            return self.builder._named_terms(e.name, lambda: self.terms(e.body))
+            within = self._within(drops_zeros=self.drops_zeros and builder._multiplies(e))
+            return builder._named_terms(e.name, lambda: within.terms(e.body), drops_zeros=within.drops_zeros)
         assert_never(e)
 
-    def _product(self, a: ExpressionTerms, b: ExpressionTerms) -> ExpressionTerms:
+    def _product(self, e: program.Multiply) -> ExpressionTerms:
         """``a * b``, every pairing of both operands' terms formed once, both mixed products included.
 
         A variable meets the other factor's constants added up
@@ -657,7 +694,23 @@ class _ExpressionWalk:
         the coverage check reads those products term by term and region by
         region. A constant term owes a factor's parameters only where the
         other factor carries no variable ([`Term.parameters`][]).
+
+        Under ``drops_zeros``, a pairing with a variable is formed only where
+        the constant it meets is not zero, and not at all where the other
+        factor is zero at every row: its coefficient there is exactly zero.
+        That needs the variable's side bounded ([`largest`][]), since a null
+        or an infinite coefficient times zero is refused rather than zero, and
+        a factor keeps ``drops_zeros`` only where the other is bounded, which
+        keeps a zero it left out zero. A constant meets a constant whole.
         """
+        builder = self.builder
+        bounds = (builder._bound(e.left), builder._bound(e.right)) if self.drops_zeros else (math.inf, math.inf)
+        exact = tuple(self.drops_zeros and bound <= FINITE for bound in bounds)
+        a, b = (
+            builder._factor(self._within(drops_zeros=other).terms(f), f)
+            for f, other in zip((e.left, e.right), reversed(exact), strict=True)
+        )
+        a_vanishes, b_vanishes = exact[0] and bounds[1] == 0, exact[1] and bounds[0] == 0
         assert not ((a.quadratic and b.linear) or (b.quadratic and a.linear) or (a.quadratic and b.quadratic)), (
             f'in {self.context}: a product of degree 3 reached the query builder'
         )
@@ -665,11 +718,21 @@ class _ExpressionWalk:
             f'in {self.context}: a quadratic product in an affine position'
         )
         a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
-        quadratic = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in a.quadratic for c in b_one)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in b.quadratic for c in a_one)
-        linear = tuple(times_constant(t, c, t.kind) for t in a.linear for c in b_one)
-        linear += tuple(times_constant(t, c, t.kind) for t in b.linear for c in a_one)
+        if exact[0]:
+            b_one = _nonzero(b_one)
+        if exact[1]:
+            a_one = _nonzero(a_one)
+        quadratic = tuple(
+            _formed(times_variable(t, u), vanishes=a_vanishes or b_vanishes) for t in a.linear for u in b.linear
+        )
+        quadratic += tuple(
+            _formed(times_constant(q, c, 'quadratic'), vanishes=a_vanishes) for q in a.quadratic for c in b_one
+        )
+        quadratic += tuple(
+            _formed(times_constant(q, c, 'quadratic'), vanishes=b_vanishes) for q in b.quadratic for c in a_one
+        )
+        linear = tuple(_formed(times_constant(t, c, t.kind), vanishes=a_vanishes) for t in a.linear for c in b_one)
+        linear += tuple(_formed(times_constant(t, c, t.kind), vanishes=b_vanishes) for t in b.linear for c in a_one)
         a_carries, b_carries = bool(a.linear or a.quadratic), bool(b.linear or b.quadratic)
         constant = tuple(
             replace(
@@ -687,9 +750,12 @@ class _ExpressionWalk:
         *a* is repeated along the dimensions of *b* it lacks first: joined across
         the divisor's rows, a coordinate the divisor has no row for would
         drop the quotient rather than leave the null its refusal looks for.
+        *a* keeps its exact zeros, since zero over a missing or a zero divisor
+        is refused.
         """
-        a = self.terms(e.numerator)
-        b = self.builder._added_up(self.terms(e.divisor), e.divisor, absent='spreads')
+        operands = self._within(drops_zeros=False)
+        a = operands.terms(e.numerator)
+        b = self.builder._added_up(operands.terms(e.divisor), e.divisor, absent='spreads')
         assert not (b.linear or b.quadratic), (
             f'in {self.context}: a divisor carrying a variable reached the query builder'
         )
@@ -827,6 +893,16 @@ def _dimensions(over: tuple[program.Axis, ...]) -> tuple[str, ...]:
 
 def _zero(e: program.Expression) -> bool:
     return isinstance(e, program.Constant) and float(e.value) == 0
+
+
+def _nonzero(terms: tuple[Term, ...]) -> tuple[Term, ...]:
+    """Constant *terms* without their rows that are exactly zero; a null stays, for the refusal that reads it."""
+    return tuple(replace(p, table=p.table.filter(pl.col(CONSTANT).ne_missing(0.0))) for p in terms)
+
+
+def _formed(p: Term, *, vanishes: bool) -> Term:
+    """*p*, or *p* with no rows where every coefficient it has is zero, its presences kept: they still place rows."""
+    return replace(p, table=p.table.clear()) if vanishes else p
 
 
 def _scattered(at: pl.Series, values: pl.Series, size: int) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:

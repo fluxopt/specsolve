@@ -5,9 +5,11 @@ same pass, every atom of a ``where`` or a ``cases:`` region ([`settle`][]).
 What that read settles is answered here: `attach` goes on to hold the
 program [`specialized`][] to it, which a build reads, and
 [`Assembly`][specsolve._engine.assembly.Assembly] builds nothing the data has
-already ruled out ([`is_empty`][]). Every such decision lives in this module, so
-a build's shortcuts are one list rather than a check in each place that takes
-one.
+already ruled out ([`is_empty`][]). The same read bounds each parameter
+([`magnitudes`][]), so a build knows how large a term can grow ([`largest`][])
+and forms no product it knows is zero. Every such decision lives in this
+module, so a build's shortcuts are one list rather than a check in each place
+that takes one.
 """
 
 from __future__ import annotations
@@ -16,17 +18,24 @@ import math
 from dataclasses import replace
 from typing import TYPE_CHECKING, assert_never
 
+import polars as pl
 from mathspec import program
 from mathspec.program import walk
 
 from specsolve._collect import collected_all, in_memory
 from specsolve._engine.conditions import counted_over_nothing, passes_without_a_row, passing
 from specsolve._engine.scope import Scope
+from specsolve._names import VALUE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from specsolve._attached import AttachedSources
+
+
+#: The largest bound [`largest`][] calls finite. Far below the largest float, so
+#: the rounding of a bound cannot hide a value that overflows.
+FINITE = 1e300
 
 
 def settle(compiled: program.Program, attached: AttachedSources) -> dict[program.Condition, bool]:
@@ -78,6 +87,95 @@ def settle(compiled: program.Program, attached: AttachedSources) -> dict[program
         elif count == everywhere:
             out[atom] = True
     return out
+
+
+def magnitudes(compiled: program.Program, attached: AttachedSources) -> dict[str, float]:
+    """The magnitudes of each numeric parameter *compiled*'s math reads, added up over its rows in *attached*.
+
+    A bound on every value the parameter holds, and ``0`` exactly where each
+    is zero, a parameter with no row included. ``inf`` where a row holds a
+    null, an infinity or a NaN. The total rather than the largest: it is one
+    pass over the values, and a bound is all a build asks of it. Read over
+    each table as a build reads it, filled rows included, all in one batch
+    and in memory.
+    """
+    names = sorted(
+        n for n in program.parameters_of(*compiled.roots) if compiled.parameters[n].dtype in ('float', 'int')
+    )
+    queried = [n for n in names if attached.parameter_rows[n]]
+    value = pl.col(VALUE).cast(pl.Float64)
+    total = pl.when(value.null_count() == 0).then(value.abs().sum()).otherwise(math.inf)
+    with in_memory():
+        read = collected_all(attached.parameters[n].select(total) for n in queried)
+    out = dict.fromkeys(names, 0.0)
+    for n, frame in zip(queried, read, strict=True):
+        out[n] = _magnitude(frame.item())
+    return out
+
+
+def largest(e: program.Expression, attached: AttachedSources, memo: dict[int, float]) -> float:
+    """A bound on the magnitudes of *e*'s terms added up at any one coordinate, ``inf`` where nothing bounds them.
+
+    It bounds every value a term of *e* holds, a constant or a coefficient,
+    and every total of them, so a bound up to [`FINITE`][] also says none is
+    null, infinite or NaN. A variable's coefficient is one; a parameter's
+    bound is its values' magnitudes added up ([`magnitudes`][]); a sum or a join may
+    bring every label of the dimensions it drops to one coordinate. A divisor
+    or a power is not bounded. *memo* holds the bounds of the nodes already
+    asked, by identity, so a build asks each node once.
+    """
+    key = id(e)
+    if key not in memo:
+        memo[key] = _largest(e, attached, memo)
+    return memo[key]
+
+
+def _largest(e: program.Expression, attached: AttachedSources, memo: dict[int, float]) -> float:
+    """[`largest`][] of one node, its children's read through *memo*."""
+
+    def of(child: program.Expression) -> float:
+        return largest(child, attached, memo)
+
+    def spread(bound: float, dims: Iterable[str]) -> float:
+        return _product(bound, *(float(attached.dimensions[d].size) for d in dims))
+
+    if isinstance(e, program.Constant):
+        return _magnitude(e.value)
+    if isinstance(e, program.ParameterReference):
+        return attached.magnitudes.get(e.name, math.inf)
+    if isinstance(e, program.VariableReference):
+        return 1.0
+    if isinstance(e, program.Dual | program.Divide | program.Power):
+        return math.inf
+    if isinstance(e, program.Negate | program.ExpressionReference):
+        return of(program.children(e)[0])
+    if isinstance(e, program.Add):
+        return of(e.left) + of(e.right)
+    if isinstance(e, program.Multiply):
+        return _product(of(e.left), of(e.right))
+    if isinstance(e, program.Sum):
+        return spread(of(e.operand), (axis.dimension for axis in e.over))
+    if isinstance(e, program.Join):
+        return spread(of(e.operand), e.columns.dropped_dims)
+    if isinstance(e, program.WindowSum):
+        return spread(of(e.operand), (e.along,))
+    if isinstance(e, program.Translate):
+        return of(e.operand) if e.fill is None else max(of(e.operand), _magnitude(e.fill))
+    if isinstance(e, program.Cases):
+        return max((of(r.value) for r in e.regions), default=0.0)
+    assert_never(e)
+
+
+def _magnitude(value: float) -> float:
+    """*value*'s magnitude, ``inf`` where it is not a finite number."""
+    return abs(float(value)) if math.isfinite(value) else math.inf
+
+
+def _product(*bounds: float) -> float:
+    """*bounds* multiplied, ``inf`` where one is: an unbounded value times zero may be a NaN rather than a zero."""
+    if any(math.isinf(b) or math.isnan(b) for b in bounds):
+        return math.inf
+    return math.prod(bounds)
 
 
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:
