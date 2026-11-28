@@ -32,7 +32,7 @@ from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query
 from specsolve._engine.relations import landed, mapping, walk_join
 from specsolve._engine.scope import UNIT, Scope, missing_value
 from specsolve._engine.shifts import translate_term, walked_dims, window_term
-from specsolve._engine.specialize import FINITE, largest
+from specsolve._engine.specialize import FINITE, largest, magnitude
 from specsolve._engine.terms import (
     PRESENT,
     ExpressionTerms,
@@ -164,6 +164,7 @@ class QueryBuilder:
     _named: dict[tuple[str, bool], ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
     _multiplying: dict[str, bool] = field(default_factory=dict, compare=False, repr=False)
     _bounds: dict[int, float] = field(default_factory=dict, compare=False, repr=False)
+    _magnitudes: dict[str, float] = field(default_factory=dict, compare=False, repr=False)
     _claims: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
     )
@@ -254,8 +255,14 @@ class QueryBuilder:
         return _ExpressionWalk(self, context, admits_quadratic, reported, drops_zeros).terms(expr)
 
     def _bound(self, e: program.Expression) -> float:
-        """[`largest`][] of *e* against this build's data, each node asked once per builder."""
-        return largest(e, self.scope.data, self._bounds)
+        """[`largest`][] of *e* against this build's data, each node and each parameter asked once per builder."""
+        return largest(e, self.scope.data, self._bounds, self._magnitude)
+
+    def _magnitude(self, name: str) -> float:
+        """[`magnitude`][] of parameter *name*, read the first time a product asks and held for the build."""
+        if name not in self._magnitudes:
+            self._magnitudes[name] = magnitude(name, self.scope.data)
+        return self._magnitudes[name]
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, keyed by its declared dimensions, present only at its rows under ``missing: absent``."""

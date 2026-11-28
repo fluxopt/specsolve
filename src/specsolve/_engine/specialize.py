@@ -5,9 +5,9 @@ same pass, every atom of a ``where`` or a ``cases:`` region ([`settle`][]).
 What that read settles is answered here: `attach` goes on to hold the
 program [`specialized`][] to it, which a build reads, and
 [`Assembly`][specsolve._engine.assembly.Assembly] builds nothing the data has
-already ruled out ([`is_empty`][]). The same read bounds each parameter
-([`magnitudes`][]), so a build knows how large a term can grow ([`largest`][])
-and forms no product it knows is zero. Every such decision lives in this
+already ruled out ([`is_empty`][]). A build bounds the parameters a product
+with a variable reads ([`magnitude`][]), so it knows how large a term can grow
+([`largest`][]) and forms no product it knows is zero. Every such decision lives in this
 module, so a build's shortcuts are one list rather than a check in each place
 that takes one.
 """
@@ -22,7 +22,7 @@ import polars as pl
 from mathspec import program
 from mathspec.program import walk
 
-from specsolve._collect import collected_all, in_memory
+from specsolve._collect import collected, collected_all, in_memory
 from specsolve._engine.conditions import counted_over_nothing, passes_without_a_row, passing
 from specsolve._engine.scope import Scope
 from specsolve._names import VALUE
@@ -89,52 +89,53 @@ def settle(compiled: program.Program, attached: AttachedSources) -> dict[program
     return out
 
 
-def magnitudes(compiled: program.Program, attached: AttachedSources) -> dict[str, float]:
-    """The magnitudes of each numeric parameter *compiled*'s math reads, added up over its rows in *attached*.
+def magnitude(name: str, attached: AttachedSources) -> float:
+    """The magnitudes of parameter *name*'s values added up over its rows in *attached*, as a build reads them.
 
     A bound on every value the parameter holds, and ``0`` exactly where each
     is zero, a parameter with no row included. ``inf`` where a row holds a
-    null, an infinity or a NaN. The total rather than the largest: it is one
-    pass over the values, and a bound is all a build asks of it. Read over
-    each table as a build reads it, filled rows included, all in one batch
-    and in memory.
+    null, an infinity or a NaN, and for a parameter that is not a number. The
+    total rather than the largest: it is one pass over the values, and a bound
+    is all a build asks of it. Read in memory, over the table as a build reads
+    it, filled rows included; [`largest`][] asks only of a parameter that
+    stands in a product with a variable, so no other table is read.
     """
-    names = sorted(
-        n for n in program.parameters_of(*compiled.roots) if compiled.parameters[n].dtype in ('float', 'int')
-    )
-    queried = [n for n in names if attached.parameter_rows[n]]
+    if attached.program.parameters[name].dtype not in ('float', 'int'):
+        return math.inf
+    if not attached.parameter_rows[name]:
+        return 0.0
     value = pl.col(VALUE).cast(pl.Float64)
     total = pl.when(value.null_count() == 0).then(value.abs().sum()).otherwise(math.inf)
     with in_memory():
-        read = collected_all(attached.parameters[n].select(total) for n in queried)
-    out = dict.fromkeys(names, 0.0)
-    for n, frame in zip(queried, read, strict=True):
-        out[n] = _magnitude(frame.item())
-    return out
+        return _magnitude(attached.parameters[name].select(total).pipe(collected).item())
 
 
-def largest(e: program.Expression, attached: AttachedSources, memo: dict[int, float]) -> float:
+def largest(
+    e: program.Expression, attached: AttachedSources, memo: dict[int, float], magnitude: Callable[[str], float]
+) -> float:
     """A bound on the magnitudes of *e*'s terms added up at any one coordinate, ``inf`` where nothing bounds them.
 
     It bounds every value a term of *e* holds, a constant or a coefficient,
     and every total of them, so a bound up to [`FINITE`][] also says none is
     null, infinite or NaN. A variable's coefficient is one; a parameter's
-    bound is its values' magnitudes added up ([`magnitudes`][]); a sum or a join may
+    bound is its values' magnitudes added up, as *magnitude* reads it ([`magnitude`][]); a sum or a join may
     bring every label of the dimensions it drops to one coordinate. A divisor
     or a power is not bounded. *memo* holds the bounds of the nodes already
     asked, by identity, so a build asks each node once.
     """
     key = id(e)
     if key not in memo:
-        memo[key] = _largest(e, attached, memo)
+        memo[key] = _largest(e, attached, memo, magnitude)
     return memo[key]
 
 
-def _largest(e: program.Expression, attached: AttachedSources, memo: dict[int, float]) -> float:
+def _largest(
+    e: program.Expression, attached: AttachedSources, memo: dict[int, float], magnitude: Callable[[str], float]
+) -> float:
     """[`largest`][] of one node, its children's read through *memo*."""
 
     def of(child: program.Expression) -> float:
-        return largest(child, attached, memo)
+        return largest(child, attached, memo, magnitude)
 
     def spread(bound: float, dims: Iterable[str]) -> float:
         return _product(bound, *(float(attached.dimensions[d].size) for d in dims))
@@ -142,7 +143,7 @@ def _largest(e: program.Expression, attached: AttachedSources, memo: dict[int, f
     if isinstance(e, program.Constant):
         return _magnitude(e.value)
     if isinstance(e, program.ParameterReference):
-        return attached.magnitudes.get(e.name, math.inf)
+        return magnitude(e.name)
     if isinstance(e, program.VariableReference):
         return 1.0
     if isinstance(e, program.Dual | program.Divide | program.Power):

@@ -140,9 +140,7 @@ class AttachedSources:
     ``settled`` is each atom of a ``where`` that the
     data settles: ``True`` where it holds everywhere, ``False`` where
     nowhere ([`settle`][specsolve._engine.specialize.settle]).
-    ``magnitudes`` is what the magnitudes of each numeric parameter the math
-    reads add up to over its rows, ``inf`` where one is not a finite number
-    ([`magnitudes`][specsolve._engine.specialize.magnitudes]). ``program`` is
+    ``program`` is
     the program the data is attached to: as compiled until
     [`attach`][specsolve._engine.attaching.attach] has run, and from then on
     [`specialized`][specsolve._engine.specialize.specialized] to what the data
@@ -156,4 +154,3 @@ class AttachedSources:
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
-    magnitudes: Mapping[str, float] = field(default_factory=dict)

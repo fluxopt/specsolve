@@ -156,7 +156,7 @@ flowchart TB
         subgraph ATT["attach, _engine/attaching.py"]
             direction TB
             FILL["<b>fill</b><br/>the missing rows a divisor reads"]
-            SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>each parameter's magnitudes bounded,<br/>and the program rewritten with them<br/><i>specialize.py</i>"]
+            SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>specialize.py</i>"]
             ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>assumptions.py</i>"]
             FILL --> SPECIALIZE --> ASSUMPTIONS
         end
@@ -441,8 +441,9 @@ The names the code uses for its own parts. The names a caller meets are in
   ([the type of a label](../reference/data.md#the-type-of-a-label)). They
   also hold
   each settled atom of a `where` or a `cases:` region, read once for the
-  assumptions and the build both, and what the magnitudes of each parameter
-  add up to, which bounds every term it stands in (`_attached.py`).
+  assumptions and the build both (`_attached.py`). A build bounds a
+  parameter that stands in a product with a variable the first time it asks,
+  by its values' magnitudes added up, and forms no product it knows is zero.
 
 **Shape** and **content**
 : The two halves of what a source is held to. Its shape is its columns, their

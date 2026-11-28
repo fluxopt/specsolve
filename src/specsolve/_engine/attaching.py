@@ -21,7 +21,7 @@ from specsolve._collect import collected
 from specsolve._engine.assumptions import check_assumptions
 from specsolve._engine.coverage import divisors_of
 from specsolve._engine.scope import reads_as_zero
-from specsolve._engine.specialize import magnitudes, settle, specialized
+from specsolve._engine.specialize import settle, specialized
 from specsolve._messages import negative_window_message
 from specsolve._names import VALUE
 from specsolve.errors import DataError
@@ -40,8 +40,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
 
     A parameter that declares a value for a missing row has it written in
     where a divisor reads it. Every atom of a ``where`` is then read once
-    ([`settle`][]), for the assumptions and the build both, each parameter the
-    math reads is bounded ([`magnitudes`][]), and the program is
+    ([`settle`][]), for the assumptions and the build both, and the program is
     rewritten with what that settled ([`specialized`][]): the result holds
     that program, which is the one a build reads. The assumptions are checked
     last, against *program* as it is written.
@@ -69,7 +68,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
             parameters[name], rows[name] = whole.lazy(), whole.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
-    attached = replace(attached, settled=settle(program, attached), magnitudes=magnitudes(program, attached))
+    attached = replace(attached, settled=settle(program, attached))
     attached = replace(attached, program=specialized(program, attached))
     lap('attach', 'specialize', None)
     check_assumptions(program, attached)

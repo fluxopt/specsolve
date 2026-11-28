@@ -373,7 +373,8 @@ def test_a_region_condition_is_read_once_per_build() -> None:
 )
 def test_a_factor_zero_at_every_row_forms_no_product(expression: program.Expression, kind: str) -> None:
     """`cost` is zero at every row, so a product with it is zero: under ``drops_zeros`` none of it is joined."""
-    data = replace(attached(), magnitudes={'cost': 0.0})
+    zeros = pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], 'value': [0.0, 0.0, 0.0]})
+    data = replace(attached(), parameters={**PARAMETERS, 'cost': zeros}, parameter_rows={'cost': 3})
     builder = QueryBuilder(Scope(PROGRAM, data, VARIABLES), builds=True)
 
     def product(*, drops_zeros: bool) -> pl.LazyFrame:
@@ -383,6 +384,16 @@ def test_a_factor_zero_at_every_row_forms_no_product(expression: program.Express
 
     assert joins(product(drops_zeros=False)) > 0, 'a position that keeps its zeros joins the factors'
     assert joins(product(drops_zeros=True)) == 0, 'a product with a factor zero at every row joins nothing'
+
+
+def test_a_build_bounds_only_the_parameters_a_product_with_a_variable_reads() -> None:
+    """A bound is a pass over every row of a table, so a parameter no such product reads is never scanned."""
+    zeros = pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], 'value': [0.0, 0.0, 0.0]})
+    data = replace(attached(), parameters={**PARAMETERS, 'cost': zeros}, parameter_rows={'cost': 3})
+    builder = QueryBuilder(Scope(PROGRAM, data, VARIABLES), builds=True)
+    builder.expression(program.Multiply(P, COST, dims=P.dims), 'objective', drops_zeros=True)
+    builder.expression(program.Sum(LOAD, (program.Axis('snapshot'),), dims=()), 'objective', drops_zeros=True)
+    assert set(builder._magnitudes) == {'cost'}, 'only the factor beside the variable is bounded, not `load`'
 
 
 def test_a_factor_left_without_its_zeros_keeps_its_nulls() -> None:
