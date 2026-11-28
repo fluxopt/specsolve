@@ -149,10 +149,6 @@ How to use them: [Checking a refactor](../howto/refactor.md).
     options:
       heading_level: 4
 
-::: specsolve.testing.sample
-    options:
-      heading_level: 4
-
 ### Errors and warnings
 
 Every error is rooted at `SpecsolveError`. A spec the language accepts and

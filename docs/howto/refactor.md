@@ -11,7 +11,14 @@ checks. Use the strongest one your edit keeps:
 | the answer | `assert_answer_equal` | data and a solver |
 
 Each check renames the old spec first, so its data, `observe=` and every
-failure use the new names. The spec is `examples/dispatch.yaml`.
+failure use the new names. The two checks with data also run on samples of
+it, which need the `testing` extra:
+
+```bash
+pip install "specsolve[testing]"
+```
+
+The spec is `examples/dispatch.yaml`.
 
 ```python exec="true" source="material-block" session="refactor"
 import polars as pl
@@ -85,24 +92,26 @@ Name the entries the edit joins or deletes:
 Where the model changes and its answer does not, check the answer. Removing a
 redundant constraint is an example. Both specs are solved, and both must reach
 an optimum. Two infeasible solves fail the check, because they compare
-nothing. The objectives must agree. A name or an expression in `observe=` must also agree at every
-coordinate:
+nothing. The objectives must agree:
 
 ```python exec="true" source="material-block" session="refactor"
 capped = to_spec(OLD).to_dict()
 capped['constraints']['cap'] = {'dims': ['snapshot', 'generator'], 'expression': 'p <= p_max'}
 
-spt.assert_answer_equal(capped, OLD, sources, observe=['p'])
+spt.assert_answer_equal(capped, OLD, sources)
 ```
 
-Primal values are compared only where `observe=` names them, because an
-optimum need not be unique. For a mixed-integer model, set `rtol=` to at
-least the solver's relative gap.
+A name or an expression in `observe=` must also agree at every coordinate.
+Observe only a quantity that the optimum fixes. A variable whose optimum is
+not unique, such as the output of two generators that cost the same, can
+differ between two answers with one objective. For a mixed-integer model,
+set `rtol=` to at least the solver's relative gap.
 
 ## Change the data
 
 Where the edit changes what the data looks like, pass `after_sources=`. It is
-a mapping, or a function from the renamed sources to the new spec's sources:
+a function from the renamed sources to the new spec's sources, and each
+sample passes through it too. A mapping works only with `samples=0`:
 
 ```python exec="true" source="material-block" session="refactor"
 cents = rename(OLD, NAMES).to_dict()
@@ -115,8 +124,44 @@ def in_cents(renamed):
     return renamed | {'cost_cents': cost.with_columns(pl.col('value') * 100)}
 
 
-spt.assert_answer_equal(OLD, cents, sources, names=NAMES, after_sources=in_cents, observe=['dispatch'])
+spt.assert_answer_equal(OLD, cents, sources, names=NAMES, after_sources=in_cents)
 ```
+
+## Samples of the data
+
+Both checks with data run on 20 samples of it as well, which Hypothesis
+draws:
+
+- **A dimension loses labels.** An ordered dimension keeps a window of its
+  labels, and any other dimension a subset.
+- **A float parameter changes its values.** It is scaled as a whole, or row
+  by row with some rows set to 0, from half to double.
+- **A table may lose rows.** A parameter or a relation whose `missing:`
+  allows a missing row loses some of them.
+
+Integer and boolean values stay as given. An edit that agrees only on the
+data you wrote fails on a sample. Here a cut holds for the given load and no
+other:
+
+```python exec="true" source="material-block" result="text" session="refactor"
+cut = to_spec(OLD).to_dict()
+cut['constraints']['total'] = {'dims': [], 'expression': 'sum(p) >= 180'}
+
+try:
+    spt.assert_answer_equal(OLD, cut, sources)
+except AssertionError as failure:
+    print(failure)
+```
+
+Hypothesis shrinks a failing sample to the fewest and smallest changes that
+still fail, so the failure names one change and prints the table it
+changed. The same `seed=` draws the same samples on every run. Set
+`samples=` to draw more, or `samples=0` to check the data alone.
+
+A sample the old spec refuses is skipped, and so is a sample on which
+neither spec reaches an optimum. The check fails when it skips more samples
+than it compares. A sample the new spec refuses and the old one builds is a
+difference.
 
 ## Data that exercises the edit
 
@@ -124,8 +169,8 @@ A check fails where an entry the edit changed builds no column or no row on
 the data. Such data cannot show the change, so the check would pass on any
 edit. An entry also counts as changed where the edit changes a named
 expression, a condition, a parameter or a dimension that the entry reads. A
-changed description does not count. Choose data that builds each entry you edit, and parametrize the test
-over several cases:
+changed description does not count. Choose data that builds each entry you
+edit, and parametrize the test over several cases:
 
 ```python
 @pytest.mark.parametrize('sources', [peak_day, no_wind], ids=['peak', 'no-wind'])

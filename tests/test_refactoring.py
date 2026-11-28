@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
+import sys
+from functools import partial
 
 import polars as pl
 import pytest
@@ -30,6 +33,12 @@ SOURCES = {
 }
 
 NAMES = {'p': 'dispatch', 'p_max': 'capacity'}
+
+#: Samples need the ``testing`` extra. Without it, as in the floors job, a check runs on ``SOURCES`` alone.
+HAS_HYPOTHESIS = importlib.util.find_spec('hypothesis') is not None
+needs_hypothesis = pytest.mark.skipif(not HAS_HYPOTHESIS, reason='samples need the testing extra (hypothesis)')
+build_equal = spt.assert_build_equal if HAS_HYPOTHESIS else partial(spt.assert_build_equal, samples=0)
+answer_equal = spt.assert_answer_equal if HAS_HYPOTHESIS else partial(spt.assert_answer_equal, samples=0)
 
 
 def spec(*edits: tuple[str, object]) -> dict:
@@ -122,7 +131,7 @@ REDUNDANT = spec(('constraints.cap', {'dims': ['snapshot', 'generator'], 'expres
     ],
 )
 def test_a_refactor_that_keeps_the_model_passes(before, after, options):
-    spt.assert_build_equal(before, after, SOURCES, **options)
+    build_equal(before, after, SOURCES, **options)
 
 
 @pytest.mark.parametrize(
@@ -162,13 +171,13 @@ def test_a_refactor_that_keeps_the_model_passes(before, after, options):
 )
 def test_a_refactor_that_changes_the_model_fails_at_the_difference(after, options, printed):
     with pytest.raises(AssertionError) as raised:
-        spt.assert_build_equal(BASE, after, SOURCES, **options)
+        build_equal(BASE, after, SOURCES, **options)
     assert printed in str(raised.value)
 
 
 def test_a_constraint_lost_without_saying_so_fails_with_the_argument_that_says_so():
     with pytest.raises(AssertionError) as raised:
-        spt.assert_build_equal(REDUNDANT, BASE, SOURCES)
+        build_equal(REDUNDANT, BASE, SOURCES)
     assert 'row cap[generator=gas, snapshot=0]: only before' in str(raised.value)
     assert "The new spec has no 'cap'. Pass an entry the refactor deletes in removed=" in str(raised.value)
 
@@ -182,14 +191,14 @@ def test_two_constraints_with_rows_at_one_coordinate_do_not_merge():
     with pytest.raises(
         AssertionError, match=r'joins two rows of the old spec at one coordinate of the new: balance\[snapshot=0\]'
     ):
-        spt.assert_build_equal(both, BASE, SOURCES, merged={'balance': ['high', 'low']})
+        build_equal(both, BASE, SOURCES, merged={'balance': ['high', 'low']})
 
 
 @pytest.mark.parametrize(
     'check',
     [
-        pytest.param(spt.assert_build_equal, id='build'),
-        pytest.param(spt.assert_answer_equal, id='answer'),
+        pytest.param(build_equal, id='build'),
+        pytest.param(answer_equal, id='answer'),
     ],
 )
 def test_a_change_the_data_never_builds_fails_rather_than_passing_unseen(check):
@@ -226,7 +235,7 @@ def test_a_change_the_data_never_builds_fails_rather_than_passing_unseen(check):
 )
 def test_an_argument_the_two_specs_do_not_bear_out_is_refused_before_a_build(options, refusal):
     with pytest.raises(ValueError, match=refusal):
-        spt.assert_build_equal(BASE, BASE, SOURCES, **options)
+        build_equal(BASE, BASE, SOURCES, **options)
 
 
 # --- answer level ---------------------------------------------------------------------------------------
@@ -268,7 +277,7 @@ def in_cents(sources: dict) -> dict:
     ],
 )
 def test_a_refactor_that_keeps_the_answer_passes(before, after, options):
-    spt.assert_answer_equal(before, after, SOURCES, **options)
+    answer_equal(before, after, SOURCES, **options)
 
 
 @pytest.mark.parametrize(
@@ -296,7 +305,7 @@ def test_a_refactor_that_keeps_the_answer_passes(before, after, options):
 )
 def test_a_refactor_that_changes_the_answer_fails_at_the_difference(after, options, printed):
     with pytest.raises(AssertionError) as raised:
-        spt.assert_answer_equal(BASE, after, SOURCES, **options)
+        answer_equal(BASE, after, SOURCES, **options)
     assert printed in str(raised.value)
 
 
@@ -339,7 +348,7 @@ def test_a_change_the_data_never_builds_is_seen_through_what_the_entry_reads(bef
     parameter read by a constraint that builds no row passed unseen.
     """
     with pytest.raises(AssertionError, match="this data builds nothing of constraint 'peak'"):
-        spt.assert_build_equal(before, after, SOURCES | extra)
+        build_equal(before, after, SOURCES | extra)
 
 
 def test_a_description_is_not_a_change_the_data_has_to_build():
@@ -349,7 +358,7 @@ def test_a_description_is_not_a_change_the_data_has_to_build():
         ('expressions.peak_supply', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator)'}),
     )
     after['expressions'] = before['expressions']
-    spt.assert_build_equal(before, after, SOURCES)
+    build_equal(before, after, SOURCES)
 
 
 def test_two_answers_that_are_not_optimal_fail_rather_than_agree():
@@ -360,4 +369,83 @@ def test_two_answers_that_are_not_optimal_fail_rather_than_agree():
     """
     infeasible = spec(('variables.p.bounds.upper', 0))
     with pytest.raises(AssertionError, match='both specs end infeasible'):
-        spt.assert_answer_equal(infeasible, infeasible, SOURCES)
+        answer_equal(infeasible, infeasible, SOURCES)
+
+
+# --- samples ---------------------------------------------------------------------------------------------
+
+
+def changes(message: str) -> list[str]:
+    """The change lines of the sample a failure prints."""
+    after = message.split('The sample changes the data so:\n', 1)[1]
+    return [line.strip() for line in after.splitlines() if line.startswith('  ')]
+
+
+@needs_hypothesis
+@pytest.mark.parametrize(
+    ('check', 'before', 'after', 'change'),
+    [
+        pytest.param(
+            spt.assert_answer_equal,
+            BASE,
+            spec(('constraints.total', {'dims': [], 'expression': 'sum(p) >= 180'})),
+            'load is scaled by 0.5',
+            id='a-cut-that-holds-only-on-the-given-load',
+        ),
+        pytest.param(
+            spt.assert_build_equal,
+            spec(('variables.p.where', 'p_max > 0')),
+            spec(('variables.p.where', 'p_max > 40')),
+            'p_max is scaled by 0.5',
+            id='a-condition-that-agrees-only-on-the-given-capacity',
+        ),
+    ],
+)
+def test_an_edit_that_agrees_only_on_the_given_data_fails_on_the_smallest_sample_that_shows_it(
+    check, before, after, change
+):
+    """Both edits agree on ``SOURCES``; a sample with the parameter halved tells them apart, and is all it takes."""
+    with pytest.raises(AssertionError, match='on a sample of the data') as raised:
+        check(before, after, SOURCES)
+    assert changes(str(raised.value)) == [change], 'the sample shrinks to the one change that shows the difference'
+
+
+@needs_hypothesis
+def test_the_same_seed_fails_with_the_same_sample():
+    cut = spec(('constraints.total', {'dims': [], 'expression': 'sum(p) >= 180'}))
+    messages = set()
+    for _ in range(2):
+        with pytest.raises(AssertionError) as raised:
+            spt.assert_answer_equal(BASE, cut, SOURCES, seed=7)
+        messages.add(str(raised.value))
+    assert len(messages) == 1, 'a seed draws the same samples on every run'
+
+
+@needs_hypothesis
+def test_a_sample_the_new_spec_refuses_and_the_old_one_builds_fails():
+    """The old spec reads a missing capacity as 0; the new one refuses it, and only a sample leaves one out."""
+    lenient = spec(('parameters.p_max.missing', 0))
+    with pytest.raises(AssertionError, match='the new spec refuses a sample the old spec builds') as raised:
+        spt.assert_build_equal(lenient, BASE, SOURCES)
+    assert changes(str(raised.value)) == ['p_max loses 1 of its 2 rows'], 'one dropped row is all it takes'
+
+
+@needs_hypothesis
+def test_samples_that_rarely_solve_fail_rather_than_pass_on_the_few_that_do():
+    """The load meets the whole capacity, so almost any sample with more load or less capacity is infeasible."""
+    tight = SOURCES | {'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [250.0, 250.0, 250.0]})}
+    with pytest.raises(AssertionError, match=r'\d+ of 20 samples were skipped'):
+        spt.assert_answer_equal(BASE, BASE, tight)
+
+
+def test_a_mapping_for_the_new_data_is_refused_with_samples():
+    with pytest.raises(ValueError, match='after_sources= is a mapping'):
+        spt.assert_build_equal(BASE, BASE, SOURCES, after_sources=SOURCES)
+    spt.assert_build_equal(BASE, BASE, SOURCES, after_sources=SOURCES, samples=0)
+
+
+def test_samples_without_hypothesis_name_the_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, 'hypothesis', None)
+    with pytest.raises(ImportError, match=r'pip install "specsolve\[testing\]", or pass samples=0'):
+        spt.assert_build_equal(BASE, BASE, SOURCES)
+    spt.assert_build_equal(BASE, BASE, SOURCES, samples=0)

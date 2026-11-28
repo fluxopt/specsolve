@@ -358,7 +358,7 @@ PUBLIC_MODULES = {
         'NoSolutionError',
         'SpecsolveWarning',
     },
-    'testing': {'assert_answer_equal', 'assert_build_equal', 'assert_spec_equal', 'sample'},
+    'testing': {'assert_answer_equal', 'assert_build_equal', 'assert_spec_equal'},
 }
 
 

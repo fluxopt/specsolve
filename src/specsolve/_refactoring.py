@@ -18,12 +18,12 @@ import numpy as np
 import polars as pl
 from mathspec import rename
 
-from specsolve._api import build
+from specsolve._api import build, tidy
 from specsolve._collect import collected
-from specsolve._inputs import as_spec
+from specsolve._inputs import as_program, as_spec
 from specsolve._messages import coordinate_expr
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
-from specsolve._sampling import sample
+from specsolve._sampling import Plan, applied, describe, plans
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -86,7 +86,7 @@ def assert_build_equal(
     merged: Mapping[str, Sequence[str]] | None = None,
     removed: Collection[str] = (),
     after_sources: AfterSources | None = None,
-    samples: int = 50,
+    samples: int = 20,
     seed: int = 0,
     rtol: float = 1e-9,
 ) -> None:
@@ -100,9 +100,16 @@ def assert_build_equal(
     ``<=``, so a comparison written the other way round builds the same row.
     An equality is read with its first term positive. No solver runs.
 
-    The specs are compared on *sources*, then on *samples* copies of it with
-    other values, fewer rows and fewer labels, which [`sample`][specsolve.testing.sample] describes.
-    A copy the old spec refuses is skipped.
+    The specs are compared on *sources*, then on *samples* copies of it. A
+    copy the old spec refuses is skipped.
+
+    Hypothesis draws each copy from *sources*: a dimension keeps a subset
+    of its labels, or an ordered one a window of them; a float parameter is
+    scaled as a whole or row by row, from half to double, with some rows set
+    to 0; a parameter or relation whose ``missing:`` allows it loses rows.
+    Integer and boolean values stay as given. A failing copy is shrunk to
+    the fewest and smallest changes that still fail, and the failure prints
+    them with the tables they changed. Samples need the ``testing`` extra.
 
     Args:
         before: The spec before the refactor.
@@ -124,7 +131,8 @@ def assert_build_equal(
             which each sample is passed through too, or a mapping when
             *samples* is 0. Without one, *after* gets the renamed *sources*
             less the removed entries.
-        samples: How many copies of *sources* to compare on as well.
+        samples: How many copies of *sources* to compare on as well; 0
+            compares on *sources* alone and needs no extra.
         seed: Which copies: the same seed draws the same ones.
         rtol: How far two numbers may differ, relative to the larger one.
 
@@ -133,11 +141,12 @@ def assert_build_equal(
             difference listed in the new names, with the sample that shows
             it. Also when an entry the refactor changed builds no column or
             no row on *sources*, when the new spec refuses a sample the old
-            one builds, and when the old spec refuses more than half of the
-            samples.
+            one builds, and when more copies are skipped than compared.
         ValueError: A name in *merged* or *removed* that the specs do not
             declare where it says, or a mapping as *after_sources* with
             *samples* above 0.
+        ImportError: *samples* is above 0 and Hypothesis, the ``testing``
+            extra, is not installed.
     """
     pair = _paired(before, after, names, removed, after_sources, samples)
     merged = merged or {}
@@ -160,7 +169,7 @@ def assert_answer_equal(
     removed: Collection[str] = (),
     after_sources: AfterSources | None = None,
     observe: Iterable[Observable] = (),
-    samples: int = 50,
+    samples: int = 20,
     seed: int = 0,
     rtol: float = 1e-9,
     solver_name: str = 'highs',
@@ -173,11 +182,18 @@ def assert_answer_equal(
     *observe* at every coordinate. Primal values are compared only where
     *observe* names them, because an optimum need not be unique.
 
-    The specs are then solved on *samples* copies of *sources* with other
-    values, fewer rows and fewer labels, which [`sample`][specsolve.testing.sample] describes. On a
-    copy the two must end the same way, and agree where both reach an
-    optimum. A copy the old spec refuses, or on which neither spec reaches
-    an optimum, is skipped.
+    The specs are then solved on *samples* copies of *sources*. On a copy
+    the two must end the same way, and agree where both reach an optimum. A
+    copy the old spec refuses, or on which neither spec reaches an optimum,
+    is skipped.
+
+    Hypothesis draws each copy from *sources*: a dimension keeps a subset
+    of its labels, or an ordered one a window of them; a float parameter is
+    scaled as a whole or row by row, from half to double, with some rows set
+    to 0; a parameter or relation whose ``missing:`` allows it loses rows.
+    Integer and boolean values stay as given. A failing copy is shrunk to
+    the fewest and smallest changes that still fail, and the failure prints
+    them with the tables they changed. Samples need the ``testing`` extra.
 
     Args:
         before: The spec before the refactor.
@@ -197,7 +213,8 @@ def assert_answer_equal(
             names, which [`evaluate`][specsolve.types.Result.evaluate] reads
             from both answers, or a pair of expressions, the first read from
             the old answer and the second from the new one.
-        samples: How many copies of *sources* to solve on as well.
+        samples: How many copies of *sources* to solve on as well; 0 solves
+            on *sources* alone and needs no extra.
         seed: Which copies: the same seed draws the same ones.
         rtol: How far two numbers may differ, relative to the larger one. A
             mixed-integer model wants at least the solver's relative gap.
@@ -210,10 +227,12 @@ def assert_answer_equal(
             it. Also when both solves on *sources* end without an optimum,
             when an entry the refactor changed builds no column or no row on
             *sources*, when the new spec refuses a sample the old one
-            builds, and when more than half of the samples are skipped.
+            builds, and when more copies are skipped than compared.
         ValueError: A name in *removed* that the old spec does not declare,
             or that the new spec still declares, or a mapping as
             *after_sources* with *samples* above 0.
+        ImportError: *samples* is above 0 and Hypothesis, the ``testing``
+            extra, is not installed.
     """
     pair = _paired(before, after, names, removed, after_sources, samples)
 
@@ -240,8 +259,8 @@ def _checked(
 
     *compare* returns the differences, or the reason a pair says nothing,
     such as two solves with no optimum. That reason fails on *sources* and
-    skips a sample. A sample is drawn under the old names, so that
-    [`sample`][specsolve.testing.sample] called with the caller's own spec and sources gives it back.
+    rejects a sample. Samples are drawn from the old spec as the caller
+    wrote it, so a failure shows a sample under the caller's own names.
     """
     old_sources, new_sources = pair.sources_for(sources)
     with build(pair.before, old_sources) as old_model, build(pair.after, new_sources) as new_model:
@@ -254,33 +273,80 @@ def _checked(
         )
     if found:
         raise AssertionError(_failure(head, found, hint))
-    skipped = 0
-    for index in range(samples):
-        where = f'\nThe data is specsolve.testing.sample(before, sources, {index}, seed={seed}).'
-        old_sources, new_sources = pair.sources_for(sample(pair.original, sources, index, seed=seed))
+    if samples:
+        _over_samples(pair, sources, samples, seed, head, compare, hint)
+
+
+def _over_samples(
+    pair: _Pair,
+    sources: Mapping[str, Source],
+    samples: int,
+    seed: int,
+    head: str,
+    compare: Callable[[Model, Model], list[str] | str],
+    hint: str,
+) -> None:
+    """Compare the two builds on *samples* copies of *sources* that Hypothesis draws, and shrink the first failure.
+
+    A copy the old spec refuses, or that *compare* says nothing about, is
+    counted as skipped and passes, rather than rejected: Hypothesis draws a
+    replacement for each rejection, so a run would take as long as the data
+    makes it, and "too many skipped" could never be said. Hypothesis keeps
+    no database, so the same seed draws the same copies on every run. Every
+    health check is off, because a build is slow by Hypothesis's measure.
+    """
+    try:
+        import hypothesis
+    except ImportError:
+        raise ImportError(
+            'samples= needs the [testing] extra (hypothesis): pip install "specsolve[testing]", or pass samples=0.'
+        ) from None
+    from hypothesis import HealthCheck, Phase
+
+    program = as_program(pair.original)
+    tables = tidy(pair.original, sources)
+    compared = skipped = 0
+
+    @hypothesis.seed(seed)
+    @hypothesis.settings(
+        max_examples=samples,
+        database=None,
+        deadline=None,
+        phases=(Phase.generate, Phase.shrink),
+        suppress_health_check=list(HealthCheck),
+        print_blob=False,
+    )
+    @hypothesis.given(plans(program, tables))
+    def check(plan: Plan) -> None:
+        nonlocal compared, skipped
+        drawn, said = applied(plan, program, tables)
+        where = describe(said, drawn)
+        old_sources, new_sources = pair.sources_for(drawn)
         try:
             old_model = build(pair.before, old_sources)
         except DataError:
             skipped += 1
-            continue
+            return
         with old_model:
             try:
                 new_model = build(pair.after, new_sources)
             except DataError as refused:
-                raise AssertionError(
-                    f'the new spec refuses sample {index}, which the old spec builds:\n{refused}{where}'
-                ) from None
+                raise AssertionError(f'the new spec refuses a sample the old spec builds:\n{refused}{where}') from None
             with new_model:
                 found = compare(old_model, new_model)
         if isinstance(found, str):
             skipped += 1
-        elif found:
-            raise AssertionError(_failure(f'{head} on sample {index}', found, hint + where))
-    if skipped * 2 > samples:
+            return
+        if found:
+            raise AssertionError(_failure(f'{head} on a sample of the data', found, hint + where))
+        compared += 1
+
+    check()
+    if skipped > compared:
         raise AssertionError(
-            f'{skipped} of {samples} samples were skipped, because the old spec refused them or neither spec '
-            'reached an optimum on them, so the samples show little. Pass sources whose values stay meaningful '
-            'when scaled from 0.5 to 2, or samples=0.'
+            f'{skipped} of {compared + skipped} samples were skipped, because the old spec refused them or neither '
+            'spec reached an optimum on them, so the samples show little. Pass sources whose values stay meaningful '
+            'from half to double, or samples=0.'
         )
 
 
