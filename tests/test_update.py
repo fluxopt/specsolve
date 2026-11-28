@@ -18,6 +18,7 @@ import pytest
 from mathspec import to_spec
 
 import specsolve as sps
+from specsolve._sinks import SOLVERS
 from specsolve._sources import attachable
 from tests.conftest import KNAPSACK, expanded, knapsack_sources, override, port_sources
 
@@ -754,3 +755,28 @@ def test_a_quadratic_constraint_whose_linear_part_changed_loads_again():
         got = model.update(changed).solve('gurobi').objective
         assert got == pytest.approx(reference.solve('gurobi').objective, rel=1e-6), 'a fresh build answers alike'
         assert model.metrics().solver_instances == 2, 'a quadratic row whose linear part changed was kept'
+
+
+def test_a_push_that_stops_part_way_drops_the_solver(monkeypatch, solver_name):
+    """A push that raised after one coefficient left the solver held, its copy of the coefficients stale.
+
+    `eff` goes to 2 on both rows and the push stops after the first. Moving
+    `eff` back to 1 then matched the stale copy, so nothing was pushed and the
+    solve read `a`'s row at 2.
+    """
+    member = SOLVERS[solver_name]
+    change = member._change_coefficients
+
+    def stop_after_one(self, rows, cols, values):
+        change(self, rows[:1], cols[:1], values[:1])
+        raise KeyboardInterrupt
+
+    with sps.build(PER_ROW, ROLE_DATA) as model, sps.build(PER_ROW, ROLE_DATA) as reference:
+        model.solve(solver_name)
+        doubled = ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
+        with monkeypatch.context() as patched:
+            patched.setattr(member, '_change_coefficients', stop_after_one)
+            with pytest.raises(KeyboardInterrupt):
+                model.update({'eff': doubled}).solve(solver_name)
+        got = model.update({'eff': ROLE_DATA['eff']}).solve(solver_name).objective
+        assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
