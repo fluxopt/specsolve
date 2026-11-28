@@ -42,7 +42,7 @@ from bench.ab.compare import (
     table,
     verdict,
 )
-from bench.ab.grid import SHAPES, SIZES, cell, ids, spec, tables
+from bench.ab.grid import PYPSA, SHAPES, SIZES, cell, ids, spec, tables
 from bench.arms import ARMS, solved, unmeasurable
 from bench.arms.specsolve import TIMED_THROUGH, _laps, _tables, checked_sources, unsupported
 from bench.cases import CASES, Shape, _declaration_sweep, _declarations_spec, between_decades, rescaled, shortened
@@ -2369,16 +2369,38 @@ def test_an_ab_verdict_is_a_two_sided_sign_test(ratios: list[float], expected: s
 
 def test_a_pypsa_model_is_a_cell_only_where_a_run_asks_for_it() -> None:
     """A run over the grid's sizes, the default among them, does not wait on PyPSA's models."""
-    assert 'pypsa-carbon_management' in ids(['pypsa']), '--sizes pypsa runs it'
+    assert [c for c in ids(['pypsa']) if c.startswith('pypsa-')] == [
+        'pypsa-carbon_management',
+        'pypsa-carbon_management_unified',
+    ], '--sizes pypsa runs both, in PYPSA order'
     assert not [c for c in ids(list(SIZES)) if c.startswith('pypsa-')], 'and no grid size does'
 
 
-def test_the_captured_carbon_management_reads_as_its_spec_declares() -> None:
+@pytest.mark.parametrize(
+    ('name', 'tables'),
+    [
+        pytest.param('carbon_management', 369, id='as PyPSA hands it over'),
+        pytest.param('carbon_management_unified', 35, id='every component under one dimension'),
+    ],
+)
+def test_the_captured_carbon_management_reads_as_its_spec_declares(name: str, tables: int) -> None:
     """Every source of the capture tidies, so a change to what loading refuses fails here rather than in an A/B."""
     import specsolve as sps
 
-    captured = cell('pypsa-carbon_management')
-    assert len(sps.tidy(captured.spec, captured.sources)) == 35, 'one table per source the spec reads'
+    captured = cell(f'pypsa-{name}')
+    assert len(sps.tidy(captured.spec, captured.sources)) == tables, 'one table per source the spec reads'
+
+
+def test_both_shapes_of_carbon_management_build_a_model_of_one_size() -> None:
+    """The unified spec is PyPSA's model in another shape, so an edit to either that changes the model fails here."""
+    import specsolve as sps
+
+    sizes = []
+    for name in PYPSA:
+        captured = cell(f'pypsa-{name}')
+        metrics = sps.build(captured.spec, captured.sources).metrics()
+        sizes.append((metrics.columns, metrics.rows, metrics.nonzeros))
+    assert sizes == [(2_131_927, 4_418_981, 9_787_131)] * 2, "both build #2130's counts"
 
 
 @pytest.mark.parametrize('name', list(SHAPES))

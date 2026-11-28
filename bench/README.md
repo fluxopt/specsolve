@@ -848,11 +848,13 @@ formulations, as a check on a grid this harness chose.
 
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as
 `pypsa-carbon_management`: 2,131,927 columns, 4,418,981 rows and 9,787,131
-nonzeros, #2130's count. Its data is what PyPSA hands specsolve, captured once
-into `ab/carbon_management/` with every component under one dimension, and its
-`spec.yaml` builds the model PyPSA's spec builds for that network. The
-`README.md` there names the source, its CC-BY-4.0 license and what is changed;
-`capture.py` there writes the data again.
+nonzeros, #2130's count. It is the spec and data PyPSA hands specsolve,
+captured once into `ab/carbon_management/`, whose `README.md` names the source,
+its CC-BY-4.0 license and what is changed; `capture.py` there writes them again.
+`pypsa-carbon_management_unified` builds the same LP from a spec written by
+hand, in `ab/carbon_management_unified/`: every component under one dimension,
+`name`, and only what that network builds. It shows what the same model costs
+in another shape; `derive.py` there writes its tables from the capture.
 
 **A cell's verdict** is a two-sided sign test at 5% over its paired rounds.
 Six rounds is the least that can pass, and `compare` refuses fewer. Every
