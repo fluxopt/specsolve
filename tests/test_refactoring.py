@@ -292,3 +292,66 @@ def test_a_refactor_that_changes_the_answer_fails_at_the_difference(after, optio
     with pytest.raises(AssertionError) as raised:
         spt.assert_answer_equal(BASE, after, SOURCES, **options)
     assert printed in str(raised.value)
+
+
+UNBUILT = {'dims': ['snapshot'], 'where': 'load > 1000', 'expression': 'peak_supply <= load'}
+
+
+@pytest.mark.parametrize(
+    ('before', 'after', 'extra'),
+    [
+        pytest.param(
+            spec(
+                ('expressions.peak_supply', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator)'}),
+                ('constraints.peak', UNBUILT),
+            ),
+            spec(
+                ('expressions.peak_supply', {'dims': ['snapshot'], 'expression': 'sum(2 * p, over=generator)'}),
+                ('constraints.peak', UNBUILT),
+            ),
+            {},
+            id='a-named-expression-the-constraint-reads',
+        ),
+        pytest.param(
+            spec(
+                ('parameters.reserve', {'dims': ['generator'], 'missing': 0}),
+                ('constraints.peak', UNBUILT | {'expression': 'sum(p + reserve, over=generator) <= load'}),
+            ),
+            spec(
+                ('parameters.reserve', {'dims': ['generator'], 'missing': 1}),
+                ('constraints.peak', UNBUILT | {'expression': 'sum(p + reserve, over=generator) <= load'}),
+            ),
+            {'reserve': pl.DataFrame({'generator': ['wind'], 'value': [1.0]})},
+            id='a-parameter-the-constraint-reads',
+        ),
+    ],
+)
+def test_a_change_the_data_never_builds_is_seen_through_what_the_entry_reads(before, after, extra):
+    """The constraint's own text is the same on both sides, so only what it reads tells the edit apart.
+
+    The guard compared each entry's YAML, so an edit to a named expression or to a
+    parameter an unbuilt constraint reads passed unseen.
+    """
+    with pytest.raises(AssertionError, match="this data builds nothing of constraint 'peak'"):
+        spt.assert_build_equal(before, after, SOURCES | extra)
+
+
+def test_a_description_is_not_a_change_the_data_has_to_build():
+    after = spec(('constraints.peak', UNBUILT | {'description': 'what the peak may draw'}))
+    before = spec(
+        ('constraints.peak', UNBUILT),
+        ('expressions.peak_supply', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator)'}),
+    )
+    after['expressions'] = before['expressions']
+    spt.assert_build_equal(before, after, SOURCES)
+
+
+def test_two_answers_that_are_not_optimal_fail_rather_than_agree():
+    """Two infeasible solves end the same way and compare nothing.
+
+    The check passed them, so data that made both specs infeasible read as a
+    refactor that kept the answer.
+    """
+    infeasible = spec(('variables.p.bounds.upper', 0))
+    with pytest.raises(AssertionError, match='both specs end infeasible'):
+        spt.assert_answer_equal(infeasible, infeasible, SOURCES)

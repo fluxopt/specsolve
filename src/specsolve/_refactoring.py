@@ -11,7 +11,7 @@ from __future__ import annotations
 import difflib
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -27,6 +27,7 @@ from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
 
+    from mathspec.program import Program
     from mathspec.spec import Spec
 
     from specsolve._answer.result import Result
@@ -156,9 +157,9 @@ def assert_answer_equal(
 ) -> None:
     """Assert that the two specs solve to the same answer on *sources*.
 
-    Both specs are built and solved. They must end the same way. Where both
-    reach a solution, the objectives must agree, and so must each quantity in
-    *observe* at every coordinate. Primal values are compared only where
+    Both specs are built and solved, and both must reach an optimum. The
+    objectives must agree, and so must each quantity in *observe* at every
+    coordinate. Primal values are compared only where
     *observe* names them, because an optimum need not be unique.
 
     Args:
@@ -185,8 +186,9 @@ def assert_answer_equal(
 
     Raises:
         AssertionError: The answers differ, each difference listed in the new
-            names. Also when an entry the refactor changed builds no column or
-            no row on *sources*, since then this data cannot show the change.
+            names. Also when both solves end without an optimum, and when an
+            entry the refactor changed builds no column or no row on
+            *sources*, since then this data cannot show the change.
         ValueError: A name in *removed* that the old spec does not declare, or
             that the new spec still declares.
     """
@@ -275,25 +277,71 @@ def _refuse_wrong_merges(pair: _Pair, merged: Mapping[str, Sequence[str]]) -> No
 
 
 def _refuse_vacuous(pair: _Pair, old_model: Model, new_model: Model) -> None:
-    """Fail where an entry the refactor changed builds nothing, so that this data cannot tell the two apart.
-
-    An entry changed where its entry differs between the renamed old spec and
-    the new one, or where only one of the two declares it.
-    """
-    empty = []
-    for section in _BUILT:
-        old, new = _entries(pair.before, section), _entries(pair.after, section)
-        for name in sorted(old.keys() | new.keys()):
-            if old.get(name) == new.get(name):
-                continue
-            for side, entries, model in (('before', old, old_model), ('after', new, new_model)):
-                if name in entries and _built_count(model, section, name) == 0:
-                    empty.append(f'{section[:-1]} {name!r}, {side} the refactor')
+    """Fail where an entry the refactor changed builds nothing, so that this data cannot tell the two apart."""
+    empty = [
+        f'{section[:-1]} {name!r}, {side} the refactor'
+        for section in _BUILT
+        for name in _changed(old_model._program, new_model._program, section)
+        for side, model in (('before', old_model), ('after', new_model))
+        if name in getattr(model._program, section) and _built_count(model, section, name) == 0
+    ]
     if empty:
         raise AssertionError(
             f'this data builds nothing of {", ".join(empty)}, so the check cannot see what the refactor '
             'changed there. Pass data that builds every entry the refactor changes.'
         )
+
+
+def _changed(old: Program, new: Program, section: str) -> list[str]:
+    """The entries of *section* whose meaning the refactor changed, in name order.
+
+    The program is compared rather than the YAML, because an entry holds the
+    body of each named expression and condition it reads, so an edit there
+    changes the entry. A parameter or a dimension is held by its name only, so
+    an entry that reads a changed one has changed too. A description is not
+    meaning.
+    """
+    read = _differing(old.parameters, new.parameters) | _differing(old.dimensions, new.dimensions)
+    olds, news = getattr(old, section), getattr(new, section)
+    return [
+        name
+        for name in sorted(olds.keys() | news.keys())
+        if _meaning(olds.get(name)) != _meaning(news.get(name))
+        or any(read & _names_in(entry) for entry in (olds.get(name), news.get(name)) if entry is not None)
+    ]
+
+
+def _differing(old: Mapping[str, object], new: Mapping[str, object]) -> set[str]:
+    """The names whose entry differs in meaning between *old* and *new*, or that only one of them declares."""
+    return {name for name in old.keys() | new.keys() if _meaning(old.get(name)) != _meaning(new.get(name))}
+
+
+def _meaning(entry: object) -> object:
+    """*entry* without its description."""
+    if is_dataclass(entry) and not isinstance(entry, type) and any(f.name == 'description' for f in fields(entry)):
+        return replace(entry, description=None)
+    return entry
+
+
+def _names_in(node: object) -> set[str]:
+    """Every string anywhere inside a program node: the names it reads, and its labels.
+
+    A label that spells a changed name over-reports, which only makes the
+    caller ask one more entry to build something.
+    """
+    found: set[str] = set()
+    stack = [node]
+    while stack:
+        held = stack.pop()
+        if isinstance(held, str):
+            found.add(held)
+        elif is_dataclass(held) and not isinstance(held, type):
+            stack.extend(getattr(held, f.name) for f in fields(held))
+        elif isinstance(held, Mapping):
+            stack.extend((*held.keys(), *held.values()))
+        elif isinstance(held, (tuple, list, set, frozenset)):
+            stack.extend(held)
+    return found
 
 
 def _built_count(model: Model, section: str, name: str) -> int:
@@ -564,6 +612,7 @@ def _compared(
             suffix=' after',
             nulls_equal=True,
         )
+        .filter(_differs(present, numbers, words, rtol))
         .sort(list(keys), nulls_last=False)
     )
     found: list[str] = []
@@ -585,6 +634,25 @@ def _compared(
                 if row[field] != row[f'{field} after']
             ]
     return found
+
+
+def _differs(present: str, numbers: Sequence[str], words: Sequence[str], rtol: float) -> pl.Expr:
+    """True on a joined row only one side has, or where a field differs: the rows [`_compared`][] spells out.
+
+    It must never be false where [`_close`][] or ``!=`` would report the row,
+    because the rows it drops are never looked at again. A difference of two
+    infinities is NaN, so an infinite value agrees only where it is equal.
+    """
+    differs = pl.col(present).is_null() | pl.col(f'{present} after').is_null()
+    for field in numbers:
+        old, new = pl.col(field), pl.col(f'{field} after')
+        within = (
+            old.is_finite() & new.is_finite() & ((old - new).abs() <= rtol * pl.max_horizontal(old.abs(), new.abs()))
+        )
+        differs |= ~((old == new) | within).fill_null(value=False)
+    for field in words:
+        differs |= pl.col(field).ne_missing(pl.col(f'{field} after'))
+    return differs
 
 
 def _close(old: float, new: float, rtol: float) -> bool:
@@ -629,8 +697,11 @@ def _answer_differences(old: Result, new: Result, observe: Iterable[Observable],
     """Every way the new answer differs from the old one: how it ended, its objective, and each observed quantity."""
     if old.termination_condition != new.termination_condition:
         return [f'termination: {old.termination_condition} before, {new.termination_condition} after']
-    if not (old.has_primal and new.has_primal):
-        return []
+    if old.termination_condition != 'optimal':
+        raise AssertionError(
+            f'both specs end {old.termination_condition}, so there is no optimum to compare and the check proves '
+            'nothing. Pass data on which both specs solve to optimality.'
+        )
     found = []
     if not _close(old.objective, new.objective, rtol):
         found.append(f'objective: {old.objective:g} before, {new.objective:g} after')
