@@ -83,8 +83,9 @@ Name the entries the edit joins or deletes:
 ## Change the model
 
 Where the model changes and its answer does not, check the answer. Removing a
-redundant constraint is an example. Both specs are solved, and the objectives
-must agree. A name or an expression in `observe=` must also agree at every
+redundant constraint is an example. Both specs are solved, and both must reach
+an optimum. Two infeasible solves fail the check, because they compare
+nothing. The objectives must agree. A name or an expression in `observe=` must also agree at every
 coordinate:
 
 ```python exec="true" source="material-block" session="refactor"
@@ -121,7 +122,9 @@ spt.assert_answer_equal(OLD, cents, sources, names=NAMES, after_sources=in_cents
 
 A check fails where an entry the edit changed builds no column or no row on
 the data. Such data cannot show the change, so the check would pass on any
-edit. Choose data that builds each entry you edit, and parametrize the test
+edit. An entry also counts as changed where the edit changes a named
+expression, a condition, a parameter or a dimension that the entry reads. A
+changed description does not count. Choose data that builds each entry you edit, and parametrize the test
 over several cases:
 
 ```python
