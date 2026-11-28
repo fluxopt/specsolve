@@ -162,7 +162,7 @@ def solve_over(
         parquet.require('archive=')
         check_the_target(out, resumable=True)
     asked = checked_outputs(outputs)
-    spec, sources, program, plan, key_name, slices, stitch = _cut(spec, sources, axis)
+    spec, sources, program, plan, key_name, slices, stitch = _cut_slices(spec, sources, axis)
     solving = {
         'solver_name': solver_name,
         'solver_options': dict(solver_options or {}) or None,
@@ -233,7 +233,7 @@ def build_slice(
         DataError: As [`solve_over`][] raises it.
     """
     axis = _as_axis(over)
-    spec, sources, _, plan, _, slices, _ = _cut(spec, sources, axis)
+    spec, sources, _, plan, _, slices, _ = _cut_slices(spec, sources, axis)
     keys = [current.key for current in slices]
     if key not in keys:
         raise SpecsolveError(
@@ -249,8 +249,8 @@ def build_slice(
     return build(spec, current.sources)
 
 
-class _Cut(NamedTuple):
-    """What [`_cut`][] returns."""
+class _Slices(NamedTuple):
+    """A sweep's slices, with what cut them: the spec, its program, the carry plan, the key name and the stitch."""
 
     spec: Spec
     sources: dict[str, Source]
@@ -261,7 +261,7 @@ class _Cut(NamedTuple):
     stitch: Stitch | None
 
 
-def _cut(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> _Cut:
+def _cut_slices(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> _Slices:
     """*sources* cut along *axis* into slices, with every refusal of the spec, the axis and its carry.
 
     [`solve_over`][] and [`build_slice`][] both cut through this, so a slice
@@ -277,7 +277,7 @@ def _cut(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> _Cut:
     slices, stitch = axis._slice(program, sources, key_name)
     if not slices:
         raise DataError('the axis produced no slices')
-    return _Cut(spec, sources, program, plan, key_name, slices, stitch)
+    return _Slices(spec, sources, program, plan, key_name, slices, stitch)
 
 
 def _as_axis(over: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[explicit-any] — plain data, as JSON reads it
