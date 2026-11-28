@@ -336,7 +336,7 @@ def test_a_change_the_data_never_builds_is_seen_through_what_the_entry_reads(bef
     """The constraint's own text is the same on both sides, so only what it reads tells the edit apart.
 
     The guard compared each entry's YAML, so an edit to a named expression or to a
-    parameter an unbuilt constraint reads passed unseen.
+    parameter read by a constraint that builds no row passed unseen.
     """
     with pytest.raises(AssertionError, match="this data builds nothing of constraint 'peak'"):
         spt.assert_build_equal(before, after, SOURCES | extra)
