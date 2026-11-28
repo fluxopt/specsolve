@@ -72,7 +72,7 @@ def _totalled(p: Term) -> pl.LazyFrame:
     return p.table.group_by(p.dims).agg(total) if p.dims else p.table.select(total)
 
 
-def _held(terms: ExpressionTerms) -> ExpressionTerms:
+def _collected(terms: ExpressionTerms) -> ExpressionTerms:
     """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims."""
     every = [*terms.linear, *terms.constant, *terms.quadratic]
     tables = [p.table for p in every]
@@ -159,7 +159,7 @@ class QueryBuilder:
     builds: bool = False
     _presence_keys: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _variable_keys: dict[str, pl.DataFrame] = field(default_factory=dict, compare=False, repr=False)
-    _reads: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
+    _read_counts: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
     _named: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
     _claims: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
@@ -275,23 +275,24 @@ class QueryBuilder:
     def _named_terms(self, name: str, build: Callable[[], ExpressionTerms]) -> ExpressionTerms:
         """The terms of the named expression *name*, built once per build where the program reads it more than once.
 
-        A term is a query, so two entries reading one expression run it twice;
-        held, its tables, its presences and their claims are collected once,
-        together, and each reader joins what is in memory. Read once, it stays
+        A term is a query, so two entries reading one expression run it twice.
+        Where its read count is two or more, its tables, the tables that say
+        where its terms exist and the coordinates its cases claim are collected
+        once, together, and each reader joins what is in memory. Read once, it stays
         a query, so the entry's own joins still push down into it. A read is
         built every time: it reads at a solution.
         """
         if not self.builds or self.solution is not None:
             return build()
-        if not self._reads:
-            reads = Counter(
+        if not self._read_counts:
+            counts = Counter(
                 n.name for n in walk(*self.scope.program.roots) if isinstance(n, program.ExpressionReference)
             )
-            self._reads.update(reads)
-        if self._reads[name] < 2:
+            self._read_counts.update(counts)
+        if self._read_counts[name] < 2:
             return build()
         if name not in self._named:
-            self._named[name] = _held(build())
+            self._named[name] = _collected(build())
         return self._named[name]
 
     def _claimed(self, when: program.Mask, on: tuple[str, ...]) -> pl.DataFrame:
