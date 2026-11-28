@@ -89,6 +89,7 @@ def attached() -> AttachedSources:
         dimensions=DIMENSIONS,
         relations=RELATIONS,
         parameter_rows={},
+        program=PROGRAM,
         given={},
     )
 
@@ -427,6 +428,7 @@ def test_a_zero_edge_writes_its_rows_like_any_other_fill():
         dimensions={'snapshot': Dimension.of('snapshot', pl.Series([0, 1, 2]))},
         relations={},
         parameter_rows={'load': 3},
+        program=PROGRAM,
         given={},
     )
     q = QueryBuilder(Scope(PROGRAM, sources, VARIABLES))

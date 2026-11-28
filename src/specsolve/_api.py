@@ -274,7 +274,7 @@ class Model:
             self._built = None
             self._solved = None
             self._measured = Measured()
-            self._built = build_model(self._program, attached, self._measured, lap)
+            self._built = build_model(attached, self._measured, lap)
         except BaseException:
             self.close()
             raise
@@ -688,7 +688,6 @@ class Model:
         the results handed back before the lap: ``0`` up to the first.
         ``step`` says what a lap did inside a phase that has steps, and
         ``entry`` names the entry it built. The build's steps are
-        ``specialize``, the program rewritten with what the data settled;
         ``variable``, ``sos`` and ``constraint``, one row per entry; the
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
@@ -703,8 +702,9 @@ class Model:
         per relation and parameter, checked to hold only its dimensions'
         labels, no coordinate twice, and a row wherever it refuses to lack
         one; ``fill``, the missing rows a divisor reads written in;
-        ``settle``, each condition the data decides read once; and
-        ``assumptions``, the spec's assumptions checked. The
+        ``specialize``, each condition the data decides read once and the
+        program rewritten with them; and ``assumptions``, the spec's
+        assumptions checked. The
         handoff's steps are ``digest``, the held solver's fingerprint of its
         model, read before a rebuild;
         ``match``, the ``start=`` matched to this build; ``capability``, the
