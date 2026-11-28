@@ -23,6 +23,8 @@ from specsolve._collect import collected
 from specsolve._inputs import as_spec
 from specsolve._messages import coordinate_expr
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._sampling import sample
+from specsolve.errors import DataError
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
@@ -84,17 +86,23 @@ def assert_build_equal(
     merged: Mapping[str, Sequence[str]] | None = None,
     removed: Collection[str] = (),
     after_sources: AfterSources | None = None,
+    samples: int = 50,
+    seed: int = 0,
     rtol: float = 1e-9,
 ) -> None:
-    """Assert that the two specs build the same model on *sources*, matched by entry and coordinate.
+    """Assert that the two specs build the same model on *sources*, and on samples of it.
 
     Each column is compared by its bounds and its domain, each row by its
     sense and right-hand side, and each coefficient by the row and the
-    column it joins, in the objective and in the rows alike. Solver order
-    does not count. A row is read with all its terms on the left and a
-    ``>=`` row as a negated ``<=``, so a comparison written the other way
-    round builds the same row. An equality is read with its first term
-    positive. No solver runs.
+    column it joins, in the objective and in the rows alike. Columns and rows
+    are matched by entry and coordinate, so solver order does not count. A
+    row is read with all its terms on the left and a ``>=`` row as a negated
+    ``<=``, so a comparison written the other way round builds the same row.
+    An equality is read with its first term positive. No solver runs.
+
+    The specs are compared on *sources*, then on *samples* copies of it with
+    other values, fewer rows and fewer labels, which [`sample`][specsolve.testing.sample] describes.
+    A copy the old spec refuses is skipped.
 
     Args:
         before: The spec before the refactor.
@@ -112,34 +120,35 @@ def assert_build_equal(
             *after*. A coefficient of a removed variable in a row both specs
             build still counts.
         after_sources: The data *after* is built on, where the refactor
-            changed its shape: a mapping, or a function from the renamed
-            *sources* to it. Without one, *after* gets the renamed *sources*
+            changed its shape: a function from the renamed *sources* to it,
+            which each sample is passed through too, or a mapping when
+            *samples* is 0. Without one, *after* gets the renamed *sources*
             less the removed entries.
+        samples: How many copies of *sources* to compare on as well.
+        seed: Which copies: the same seed draws the same ones.
         rtol: How far two numbers may differ, relative to the larger one.
 
     Raises:
-        AssertionError: The builds differ, each difference listed in the new
-            names. Also when an entry the refactor changed builds no column or
-            no row on *sources*, since then this data cannot show the change.
+        AssertionError: The builds differ on *sources* or on a sample, each
+            difference listed in the new names, with the sample that shows
+            it. Also when an entry the refactor changed builds no column or
+            no row on *sources*, when the new spec refuses a sample the old
+            one builds, and when the old spec refuses more than half of the
+            samples.
         ValueError: A name in *merged* or *removed* that the specs do not
-            declare where it says.
+            declare where it says, or a mapping as *after_sources* with
+            *samples* above 0.
     """
-    pair = _paired(before, after, sources, names, removed, after_sources)
+    pair = _paired(before, after, names, removed, after_sources, samples)
     merged = merged or {}
     _refuse_wrong_merges(pair, merged)
     joined = {old: new for new, olds in merged.items() for old in olds}
-    old_model = build(pair.before, pair.before_sources)
-    new_model = build(pair.after, pair.after_sources)
-    try:
+
+    def compare(old_model: Model, new_model: Model) -> list[str]:
         old = _Named.of(old_model._standing('to compare')).merged(joined).without(pair.removed)
-        new = _Named.of(new_model._standing('to compare'))
-        differences = old.differences(new, rtol)
-        if differences:
-            raise AssertionError(_failure('the two specs build different models', differences, _hint(pair, joined)))
-        _refuse_vacuous(pair, old_model, new_model)
-    finally:
-        old_model.close()
-        new_model.close()
+        return old.differences(_Named.of(new_model._standing('to compare')), rtol)
+
+    _checked(pair, sources, samples, seed, 'the two specs build different models', compare, _hint(pair, joined))
 
 
 def assert_answer_equal(
@@ -151,16 +160,24 @@ def assert_answer_equal(
     removed: Collection[str] = (),
     after_sources: AfterSources | None = None,
     observe: Iterable[Observable] = (),
+    samples: int = 50,
+    seed: int = 0,
     rtol: float = 1e-9,
     solver_name: str = 'highs',
     solver_options: Mapping[str, object] | None = None,
 ) -> None:
-    """Assert that the two specs solve to the same answer on *sources*.
+    """Assert that the two specs solve to the same answer on *sources*, and on samples of it.
 
-    Both specs are built and solved, and both must reach an optimum. The
-    objectives must agree, and so must each quantity in *observe* at every
-    coordinate. Primal values are compared only where
+    Both specs are built and solved, and on *sources* both must reach an
+    optimum. The objectives must agree, and so must each quantity in
+    *observe* at every coordinate. Primal values are compared only where
     *observe* names them, because an optimum need not be unique.
+
+    The specs are then solved on *samples* copies of *sources* with other
+    values, fewer rows and fewer labels, which [`sample`][specsolve.testing.sample] describes. On a
+    copy the two must end the same way, and agree where both reach an
+    optimum. A copy the old spec refuses, or on which neither spec reaches
+    an optimum, is skipped.
 
     Args:
         before: The spec before the refactor.
@@ -172,65 +189,136 @@ def assert_answer_equal(
         removed: Entries the refactor deletes, by their names after *names*.
             A removed parameter's source is not handed to *after*.
         after_sources: The data *after* is solved on, where the refactor
-            changed its shape: a mapping, or a function from the renamed
-            *sources* to it. Without one, *after* gets the renamed *sources*
+            changed its shape: a function from the renamed *sources* to it,
+            which each sample is passed through too, or a mapping when
+            *samples* is 0. Without one, *after* gets the renamed *sources*
             less the removed entries.
         observe: What else must agree: a name or an expression in the new
             names, which [`evaluate`][specsolve.types.Result.evaluate] reads
             from both answers, or a pair of expressions, the first read from
             the old answer and the second from the new one.
+        samples: How many copies of *sources* to solve on as well.
+        seed: Which copies: the same seed draws the same ones.
         rtol: How far two numbers may differ, relative to the larger one. A
             mixed-integer model wants at least the solver's relative gap.
         solver_name: The solver both specs are solved with.
         solver_options: Options for that solver, passed to both solves.
 
     Raises:
-        AssertionError: The answers differ, each difference listed in the new
-            names. Also when both solves end without an optimum, and when an
-            entry the refactor changed builds no column or no row on
-            *sources*, since then this data cannot show the change.
-        ValueError: A name in *removed* that the old spec does not declare, or
-            that the new spec still declares.
+        AssertionError: The answers differ on *sources* or on a sample, each
+            difference listed in the new names, with the sample that shows
+            it. Also when both solves on *sources* end without an optimum,
+            when an entry the refactor changed builds no column or no row on
+            *sources*, when the new spec refuses a sample the old one
+            builds, and when more than half of the samples are skipped.
+        ValueError: A name in *removed* that the old spec does not declare,
+            or that the new spec still declares, or a mapping as
+            *after_sources* with *samples* above 0.
     """
-    pair = _paired(before, after, sources, names, removed, after_sources)
-    old_model = build(pair.before, pair.before_sources)
-    new_model = build(pair.after, pair.after_sources)
-    try:
-        _refuse_vacuous(pair, old_model, new_model)
+    pair = _paired(before, after, names, removed, after_sources, samples)
+
+    def compare(old_model: Model, new_model: Model) -> list[str] | str:
         with (
             old_model.solve(solver_name, solver_options=solver_options) as old,
             new_model.solve(solver_name, solver_options=solver_options) as new,
         ):
-            differences = _answer_differences(old, new, observe, rtol)
-    finally:
-        old_model.close()
-        new_model.close()
-    if differences:
-        raise AssertionError(_failure('the two specs solve to different answers', differences, ''))
+            return _answer_differences(old, new, observe, rtol)
+
+    _checked(pair, sources, samples, seed, 'the two specs solve to different answers', compare, '')
+
+
+def _checked(
+    pair: _Pair,
+    sources: Mapping[str, Source],
+    samples: int,
+    seed: int,
+    head: str,
+    compare: Callable[[Model, Model], list[str] | str],
+    hint: str,
+) -> None:
+    """Compare the two builds on *sources*, then on each sample, and fail at the first difference.
+
+    *compare* returns the differences, or the reason a pair says nothing,
+    such as two solves with no optimum. That reason fails on *sources* and
+    skips a sample. A sample is drawn under the old names, so that
+    [`sample`][specsolve.testing.sample] called with the caller's own spec and sources gives it back.
+    """
+    old_sources, new_sources = pair.sources_for(sources)
+    with build(pair.before, old_sources) as old_model, build(pair.after, new_sources) as new_model:
+        _refuse_vacuous(pair, old_model, new_model)
+        found = compare(old_model, new_model)
+    if isinstance(found, str):
+        raise AssertionError(
+            f'{found}, so there is no optimum to compare and the check proves nothing. '
+            'Pass data on which both specs solve to optimality.'
+        )
+    if found:
+        raise AssertionError(_failure(head, found, hint))
+    skipped = 0
+    for index in range(samples):
+        where = f'\nThe data is specsolve.testing.sample(before, sources, {index}, seed={seed}).'
+        old_sources, new_sources = pair.sources_for(sample(pair.original, sources, index, seed=seed))
+        try:
+            old_model = build(pair.before, old_sources)
+        except DataError:
+            skipped += 1
+            continue
+        with old_model:
+            try:
+                new_model = build(pair.after, new_sources)
+            except DataError as refused:
+                raise AssertionError(
+                    f'the new spec refuses sample {index}, which the old spec builds:\n{refused}{where}'
+                ) from None
+            with new_model:
+                found = compare(old_model, new_model)
+        if isinstance(found, str):
+            skipped += 1
+        elif found:
+            raise AssertionError(_failure(f'{head} on sample {index}', found, hint + where))
+    if skipped * 2 > samples:
+        raise AssertionError(
+            f'{skipped} of {samples} samples were skipped, because the old spec refused them or neither spec '
+            'reached an optimum on them, so the samples show little. Pass sources whose values stay meaningful '
+            'when scaled from 0.5 to 2, or samples=0.'
+        )
 
 
 @dataclass(frozen=True)
 class _Pair:
-    """The two specs and their data, all in the new names."""
+    """The two specs in the new names, and how the old data becomes the data of each."""
+
+    original: Spec
+    """The old spec as the caller wrote it, which samples are drawn from."""
 
     before: Spec
     after: Spec
-    before_sources: dict[str, Source]
-    after_sources: Mapping[str, Source]
+    names: Mapping[str, str]
     removed: frozenset[str]
+    after_sources: AfterSources | None
+
+    def sources_for(self, sources: Mapping[str, Source]) -> tuple[dict[str, Source], Mapping[str, Source]]:
+        """*sources* under the new names for the old spec, and the data the new spec takes in their place."""
+        renamed = {self.names.get(key) or key: value for key, value in sources.items()}
+        if self.after_sources is None:
+            return renamed, {key: value for key, value in renamed.items() if key not in self.removed}
+        if callable(self.after_sources):
+            return renamed, self.after_sources(dict(renamed))
+        return renamed, self.after_sources
 
 
 def _paired(
     before: SpecLike,
     after: SpecLike,
-    sources: Mapping[str, Source],
     names: Mapping[str, str] | None,
     removed: Collection[str],
     after_sources: AfterSources | None,
+    samples: int,
 ) -> _Pair:
-    """Rename the old spec and its data, and refuse a removal the two specs do not show."""
+    """Rename the old spec, and refuse a removal the two specs do not show or data a sample cannot follow."""
     names = names or {}
-    old = rename(as_spec(before), names)
+    original = as_spec(before)
+    old = rename(original, names)
     new = as_spec(after)
     old_names, new_names = _declared(old), _declared(new)
     for name in removed:
@@ -238,14 +326,12 @@ def _paired(
             raise ValueError(f"removed names '{name}', which the old spec does not declare, after names=.")
         if name in new_names:
             raise ValueError(f"removed names '{name}', which the new spec still declares.")
-    renamed = {names.get(key) or key: value for key, value in sources.items()}
-    if after_sources is None:
-        handed: Mapping[str, Source] = {key: value for key, value in renamed.items() if key not in removed}
-    elif callable(after_sources):
-        handed = after_sources(dict(renamed))
-    else:
-        handed = after_sources
-    return _Pair(old, new, renamed, handed, frozenset(removed))
+    if samples and after_sources is not None and not callable(after_sources):
+        raise ValueError(
+            'after_sources= is a mapping, so a sample of the old data has no counterpart for the new spec. '
+            'Pass a function from the renamed old data to the new, or samples=0.'
+        )
+    return _Pair(original, old, new, names, frozenset(removed), after_sources)
 
 
 def _declared(spec: Spec) -> set[str]:
@@ -693,15 +779,12 @@ def _sos_label(row: Mapping[str, object]) -> str:
     return f'SOS set {row["set"]}'
 
 
-def _answer_differences(old: Result, new: Result, observe: Iterable[Observable], rtol: float) -> list[str]:
-    """Every way the new answer differs from the old one: how it ended, its objective, and each observed quantity."""
+def _answer_differences(old: Result, new: Result, observe: Iterable[Observable], rtol: float) -> list[str] | str:
+    """Every way the new answer differs from the old one, or why two answers with no optimum say nothing."""
     if old.termination_condition != new.termination_condition:
         return [f'termination: {old.termination_condition} before, {new.termination_condition} after']
     if old.termination_condition != 'optimal':
-        raise AssertionError(
-            f'both specs end {old.termination_condition}, so there is no optimum to compare and the check proves '
-            'nothing. Pass data on which both specs solve to optimality.'
-        )
+        return f'both specs end {old.termination_condition}'
     found = []
     if not _close(old.objective, new.objective, rtol):
         found.append(f'objective: {old.objective:g} before, {new.objective:g} after')

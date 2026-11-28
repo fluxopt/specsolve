@@ -251,8 +251,8 @@ def in_cents(sources: dict) -> dict:
         pytest.param(REDUNDANT, BASE, {'observe': ['p']}, id='a-redundant-constraint-dropped'),
         pytest.param(
             BASE,
-            spec(('constraints.total', {'dims': [], 'expression': 'sum(p) >= 180'})),
-            {'observe': ['p']},
+            spec(('constraints.total', {'dims': [], 'expression': 'sum(p) >= sum(load)'})),
+            {},
             id='a-valid-inequality-added',
         ),
         pytest.param(
