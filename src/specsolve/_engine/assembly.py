@@ -592,7 +592,7 @@ def short_parameters(program: program.Program, attached: AttachedSources) -> dic
 
 
 def holds_every_row(c: program.Constraint, declared: program.Program) -> bool:
-    """Whether every row *c* builds holds a term no product forms, so a zero term left out cannot cost it its row.
+    """Whether a variable stands bare on a side of *c*, so each row keeps a term when a zero term is left out.
 
     That term is a variable added to either side as it stands, which is
     present wherever the row is: one without a ``where`` is everywhere, and
