@@ -313,7 +313,7 @@ def test_a_presence_outside_its_regions_admits_what_its_complement_written_out_w
     rows = scope.product(('snapshot', 'generator')).select('snapshot', 'generator')
     on = presence.join_columns(('snapshot', 'generator'))
     kept = presence.narrow(rows, on).collect().sort('snapshot', 'generator')
-    written_out = presence.materialized(scope, ('snapshot', 'generator'))
+    written_out = presence.written_out(scope, ('snapshot', 'generator'))
     expected = written_out.narrow(rows, written_out.join_columns(on)).collect().sort('snapshot', 'generator')
     assert kept.equals(expected), (
         'the claimed form keeps the rows the written-out complement keeps, no more, none twice'

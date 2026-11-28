@@ -481,7 +481,7 @@ class QueryBuilder:
             return () if reached == total else (Presence(reachable, fine),)
 
         def pulled(presence: Presence) -> Presence:
-            presence = presence.materialized(self.scope, p.dims)
+            presence = presence.written_out(self.scope, p.dims)
             join_columns = presence.join_columns(p.dims)
             if not join_columns:
                 return Presence(presence.narrow(reachable, join_columns), fine)
@@ -746,7 +746,7 @@ class _ExpressionWalk:
         keys = x.keys(dims)
         if claimed is not None and on and keys:
             return Presence(x.table, keys, (*x.unclaimed, Unclaimed(claimed, on)))
-        x = x.materialized(self.scope, dims)
+        x = x.written_out(self.scope, dims)
         have = x.join_columns(dims)
         join_columns = tuple(dict.fromkeys((*have, *on)))
         complement = narrowed(self.scope, on, ~when)
