@@ -667,7 +667,6 @@ def _cap_as_a_record_batch_reader() -> dict[str, Any]:
     return {'generator': ['a', 'b'], 'cap': pa.RecordBatchReader.from_batches(table.schema, table.to_batches())}
 
 
-@pytest.mark.xfail(reason='an update reads a one-shot source again, and the build spent it', strict=True)
 @pytest.mark.parametrize(
     'one_shot',
     [
@@ -678,7 +677,7 @@ def _cap_as_a_record_batch_reader() -> dict[str, Any]:
 def test_an_update_keeps_a_one_shot_source_it_does_not_replace(one_shot):
     """An update read every source again, so a one-shot source the build had spent came back empty."""
     with sps.build(FLEET, one_shot() | {'demand': pl.DataFrame({'value': [8.0]})}) as model:
-        assert model.solve().objective == pytest.approx(8.0)
+        assert model.solve().objective == pytest.approx(8.0), 'the demand, met from the generators the build read'
         updated = model.update({'demand': pl.DataFrame({'value': [9.0]})}).solve()
         assert updated.objective == pytest.approx(9.0), 'the new demand, met from the generators the build read'
 
