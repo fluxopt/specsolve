@@ -30,9 +30,10 @@ PyPSA's code writes, which is MIT.
 - Every component is one dimension, `name`. A label is its component and its
   PyPSA name, `Generator AL1 0 solid biomass`, as 450 names are used by two
   components. `component` holds which one each is.
-- An attribute is one table for every component that has it, named without
-  the component: `Generator_p_nom`, `Line_s_nom` and `Store_e_nom` are `nom`.
-  `ATTRIBUTES` in `capture.py` lists what each table holds.
+- An attribute is one table for every component that has it, named for what
+  it holds: `Generator_p_nom`, `Line_s_nom` and `Store_e_nom` are
+  `given_capacity`, and `Load_p_set` is `demand`. `ATTRIBUTES` and `KEPT` in
+  `capture.py` list what each table holds.
 - Each bus an asset meets is a `port`: `0` is `bus` or `bus0`, `k` is `bus<k>`.
   `port_bus` names the bus, and `sign` holds the sign at it: -1 where a line or
   link draws its `p`, 1 where a line delivers it, and the component's own

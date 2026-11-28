@@ -29,24 +29,30 @@ COMPONENTS = ('Generator', 'Line', 'Link', 'Load', 'StorageUnit', 'Store')
 ATTRIBUTES = {
     'capital_cost': dict.fromkeys(('Generator', 'Line', 'Link', 'Store'), 'capital_cost'),
     'marginal_cost': dict.fromkeys(('Generator', 'Link', 'StorageUnit', 'Store'), 'marginal_cost'),
-    'nom': {'Generator': 'p_nom', 'Line': 's_nom', 'Link': 'p_nom', 'StorageUnit': 'p_nom', 'Store': 'e_nom'},
-    'nom_extendable': {
+    'given_capacity': {
+        'Generator': 'p_nom',
+        'Line': 's_nom',
+        'Link': 'p_nom',
+        'StorageUnit': 'p_nom',
+        'Store': 'e_nom',
+    },
+    'extendable': {
         'Generator': 'p_nom_extendable',
         'Line': 's_nom_extendable',
         'Link': 'p_nom_extendable',
         'StorageUnit': 'p_nom_extendable',
         'Store': 'e_nom_extendable',
     },
-    'nom_min': {'Generator': 'p_nom_min', 'Line': 's_nom_min', 'Link': 'p_nom_min', 'Store': 'e_nom_min'},
-    'nom_max': {'Generator': 'p_nom_max', 'Line': 's_nom_max', 'Link': 'p_nom_max', 'Store': 'e_nom_max'},
+    'capacity_min': {'Generator': 'p_nom_min', 'Line': 's_nom_min', 'Link': 'p_nom_min', 'Store': 'e_nom_min'},
+    'capacity_max': {'Generator': 'p_nom_max', 'Line': 's_nom_max', 'Link': 'p_nom_max', 'Store': 'e_nom_max'},
     'p_max_pu': {'Generator': 'p_max_pu', 'Line': 's_max_pu', 'Link': 'p_max_pu', 'StorageUnit': 'p_max_pu'},
     'p_min_pu': dict.fromkeys(('Generator', 'Link', 'StorageUnit'), 'p_min_pu'),
     'efficiency': {'Link': 'efficiency'},
-    'cycle_weight': {'Line': 'cycle_weight'},
+    'cycle_reactance': {'Line': 'cycle_weight'},
     'volume_weight': dict.fromkeys(('Line', 'Link'), 'volume_weight'),
     'operational_limit_weight': dict.fromkeys(('Generator', 'Store'), 'operational_limit_weight'),
     'primary_energy_weight': {'Store': 'primary_energy_weight'},
-    'p_set': {'Load': 'p_set'},
+    'demand': {'Load': 'p_set'},
     'max_hours': {'StorageUnit': 'max_hours'},
     'cyclic': {'StorageUnit': 'cyclic_state_of_charge', 'Store': 'e_cyclic'},
     'e_initial': {'StorageUnit': 'state_of_charge_initial', 'Store': 'e_initial'},
@@ -58,16 +64,13 @@ ATTRIBUTES = {
     },
 }
 
-#: The sources `spec.yaml` reads as PyPSA hands them over.
-KEPT = (
-    'Bus_attached',
-    'GlobalConstraint_constant',
-    'GlobalConstraint_sense',
-    'bus',
-    'cycle',
-    'global_constraint',
-    'snapshot',
-)
+#: The sources `spec.yaml` reads as PyPSA hands them over, each under the name it reads it by.
+KEPT = {
+    'attached': 'Bus_attached',
+    'constant': 'GlobalConstraint_constant',
+    'sense': 'GlobalConstraint_sense',
+    **{d: d for d in ('bus', 'cycle', 'global_constraint', 'snapshot')},
+}
 
 
 def captured() -> dict[str, object]:
@@ -144,7 +147,7 @@ def unified(sources: dict[str, pl.DataFrame]) -> dict[str, pl.DataFrame]:
     def at_port(frame: pl.DataFrame, port: int) -> pl.DataFrame:
         return frame.with_columns(port=pl.lit(port, pl.Int64)).select('name', 'port', pl.exclude('name', 'port'))
 
-    out = {name: sources[name] for name in KEPT}
+    out = {name: sources[source] for name, source in KEPT.items()}
     out['port'] = pl.concat([pl.DataFrame({'port': [0]}), sources['port']])
     out['name'] = pl.concat(named(c, sources[c]) for c in COMPONENTS)
     out['component'] = pl.concat(named(c, sources[c].with_columns(value=pl.lit(c))) for c in COMPONENTS)
