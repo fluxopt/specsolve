@@ -563,22 +563,89 @@ class QueryBuilder:
 
 
 @dataclass(frozen=True)
+class _Keys:
+    """The coordinates a sparse factor of a product has rows at, over the dimensions *on* of its presence."""
+
+    table: pl.LazyFrame
+    on: tuple[str, ...]
+
+
+#: The nodes a factor can be with no work under it that keys could spare.
+_LEAVES = (program.Constant, program.ParameterReference, program.VariableReference, program.Dual)
+
+
+@dataclass(frozen=True)
 class _ExpressionWalk:
     """One call of [`QueryBuilder.expression`][]: the builder, and the position the expression stands in.
 
     Every operator reads the same four values: the builder, the context its
     assertions name, whether a product of two variables is admitted, and
     whether a quotient is read. One walk holds them, one method per operator.
+    ``within`` is the keys of the sparse factors the expression is a factor
+    beside ([`_beside`][]), which every table it reads is held to. A named
+    expression read under keys is built for that read alone: the one
+    [`QueryBuilder._named_terms`][] holds is what every other reader is handed.
     """
 
     builder: QueryBuilder
     context: str
     admits_quadratic: bool
     reported: bool
+    within: tuple[_Keys, ...] = ()
 
     @property
     def scope(self) -> Scope:
         return self.builder.scope
+
+    def _beside(self, factor: program.Expression, other: program.Expression) -> _ExpressionWalk:
+        """The walk that builds *factor*, held to the keys of *other* where that is a sparse parameter.
+
+        The product joins the two factors inner, so a row of *factor* at a
+        coordinate *other* has no row for is built only to be dropped, and
+        polars pushes a filter down to the tables under it but not a join.
+        Held, each table *factor* reads, its presences' and its regions'
+        claims too, loses those rows before the work on it. Inside the keys a
+        term has the same rows and a presence admits the same coordinates;
+        outside them every product term also carries *other*'s presence,
+        which admits none, so absence and the coverage refusals read what an
+        unheld walk gives them. Regions, parameters and the terms themselves
+        are unchanged. A bare reference is left alone: no work under it is
+        spared, and the semi-join would repeat the product's own join.
+        """
+        if isinstance(factor, _LEAVES) or not isinstance(other, program.ParameterReference):
+            return self
+        if not self.scope.absent(other.name):
+            return self
+        [presence] = self.builder._parameter_term(other.name).presences
+        on = tuple(d for d in presence.keys(other.dims) if d in factor.dims)
+        if not on:
+            return self
+        return replace(self, within=(*self.within, _Keys(presence.table, on)))
+
+    def _past(self, dims: Sequence[str]) -> _ExpressionWalk:
+        """The walk for the operand of a node that moves, sums or relabels along *dims*, held along none of them.
+
+        A row there reaches a coordinate with other labels along *dims*, so
+        keys along them would drop rows a kept coordinate is made of.
+        """
+        if not self.within:
+            return self
+        kept = tuple(replace(k, on=on) for k in self.within if (on := tuple(d for d in k.on if d not in dims)))
+        return replace(self, within=kept)
+
+    def _at_keys(self, table: pl.LazyFrame, dims: Sequence[str]) -> pl.LazyFrame:
+        """*table*, over *dims*, less its rows outside the keys this walk is held to."""
+        for k in self.within:
+            on = [d for d in k.on if d in dims]
+            if on:
+                table = table.join(k.table.select(on), on=on, how='semi')
+        return table
+
+    def _leaf(self, p: Term) -> ExpressionTerms:
+        """The terms of a reference, *p* held to this walk's keys."""
+        presences = tuple(replace(x, table=self._at_keys(x.table, x.keys(p.dims))) for x in p.presences)
+        held = replace(p, table=self._at_keys(p.table, p.dims), presences=presences) if self.within else p
+        return ExpressionTerms((), (held,)) if p.kind == 'constant' else ExpressionTerms((held,), ())
 
     def terms(self, e: program.Expression) -> ExpressionTerms:
         """*e*'s terms, one operator at a time."""
@@ -587,23 +654,25 @@ class _ExpressionWalk:
             table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
             return ExpressionTerms((), (Term((), table, 'constant'),))
         if isinstance(e, program.ParameterReference):
-            return ExpressionTerms((), (builder._parameter_term(e.name),))
+            return self._leaf(builder._parameter_term(e.name))
         if isinstance(e, program.VariableReference):
             if builder.solution is None:
-                return ExpressionTerms((builder._variable_term(e.name),), ())
-            return ExpressionTerms((), (builder._solved_term(e.name),))
+                return self._leaf(builder._variable_term(e.name))
+            return self._leaf(builder._solved_term(e.name))
         if isinstance(e, program.Dual):
             assert builder.solution is not None, (
                 f'in {context}: a dual reached a build — the language keeps one out of the math'
             )
-            return ExpressionTerms((), (builder._dual_term(e.constraint),))
+            return self._leaf(builder._dual_term(e.constraint))
         if isinstance(e, program.Negate):
             return map_terms(self.terms(e.operand), negate)
         if isinstance(e, program.Add):
             a, b = self.terms(e.left), self.terms(e.right)
             return ExpressionTerms(a.linear + b.linear, a.constant + b.constant, a.quadratic + b.quadratic)
         if isinstance(e, program.Multiply):
-            return self._product(*(builder._factor(self.terms(f), f) for f in (e.left, e.right)))
+            left = self._beside(e.left, e.right).terms(e.left)
+            right = self._beside(e.right, e.left).terms(e.right)
+            return self._product(builder._factor(left, e.left), builder._factor(right, e.right))
         if isinstance(e, program.Divide):
             return self._quotient(e)
         if isinstance(e, program.Power):
@@ -618,16 +687,24 @@ class _ExpressionWalk:
                     lambda p: builder._group_term(p, columns, context),
                     columns.joined_dims,
                     columns.dropped_dims,
-                    self.terms(join.operand),
+                    self._past((*columns.joined_dims, *columns.grouped_dims)).terms(join.operand),
                 )
             over = _dimensions(e.over)
-            return self._shaped(e, lambda p: builder._sum_term(p, over, context), over, over)
+            return self._shaped(
+                e, lambda p: builder._sum_term(p, over, context), over, over, self._past(over).terms(e.operand)
+            )
         if isinstance(e, program.Join):
             assert not e.columns.axes, f'in {context}: a join that opens axes stands under the sum over them'
             at = e.columns
-            return self._shaped(e, lambda p: builder._at_term(p, at, context), at.joined_dims, at.dropped_dims)
+            return self._shaped(
+                e,
+                lambda p: builder._at_term(p, at, context),
+                at.joined_dims,
+                at.dropped_dims,
+                self._past((*at.joined_dims, *at.grouped_dims)).terms(e.operand),
+            )
         if isinstance(e, program.Translate):
-            operand = self.terms(e.operand)
+            operand = self._past(_walked(self.scope, e)).terms(e.operand)
             over_a_variable = bool(operand.linear or operand.quadratic)
             return self._shaped(
                 e,
@@ -641,11 +718,17 @@ class _ExpressionWalk:
                 refuse_a_negative_window(self.scope.data, e.width)
             walk = walked_dims(self.scope, e)
             return self._shaped(
-                e, lambda p: builder._empty_sums(window_term(self.scope, p, e, context)), walk, (e.along,)
+                e,
+                lambda p: builder._empty_sums(window_term(self.scope, p, e, context)),
+                walk,
+                (e.along,),
+                self._past(_walked(self.scope, e)).terms(e.operand),
             )
         if isinstance(e, program.Cases):
             return self._cases(e)
         if isinstance(e, program.ExpressionReference):
+            if self.within:
+                return self.terms(e.body)
             return self.builder._named_terms(e.name, lambda: self.terms(e.body))
         assert_never(e)
 
@@ -717,9 +800,9 @@ class _ExpressionWalk:
         rewrite: Callable[[Term], Term],
         reads: tuple[str, ...],
         acts: tuple[str, ...],
-        inner: ExpressionTerms | None = None,
+        inner: ExpressionTerms,
     ) -> ExpressionTerms:
-        """One shape operator applied to its operand's terms, *inner* where the caller already holds them.
+        """One shape operator applied to its operand's terms *inner*, which the caller builds past it ([`_past`][]).
 
         *reads* are the dimensions the rewrite keys each term by, and *acts*
         those among them it moves or sums along. A term lacking one is
@@ -731,7 +814,6 @@ class _ExpressionWalk:
         the operand next, a repeated term with it, before the rewrite
         consumes it.
         """
-        inner = self.terms(e.operand) if inner is None else inner
         constant_along = tuple(d for d in reads if d not in acts)
         inner = map_terms(
             inner, lambda p: spread_term(self.scope, p, constant_along if p.kind == 'constant' else reads)
@@ -779,6 +861,8 @@ class _ExpressionWalk:
         the condition's dimensions. A condition reading no dimension
         filters by its own constant instead, and *claimed* is ``None``.
         """
+        if claimed is not None:
+            claimed = self._at_keys(claimed, on)
         presences = tuple(self._relaxed(x, p.dims, when, on, claimed) for x in p.presences)
         region = both_regions(p.region, when)
         if claimed is None:
@@ -823,6 +907,13 @@ def _dimensions(over: tuple[program.Axis, ...]) -> tuple[str, ...]:
     """The dimensions a plain sum is over: a join's axis is summed by the group, never here."""
     assert all(axis.column is None for axis in over), 'an axis a join opens is summed under that join'
     return tuple(axis.dimension for axis in over)
+
+
+def _walked(scope: Scope, e: program.Translate | program.WindowSum) -> tuple[str, ...]:
+    """Every dimension a walk reads to find a row's neighbour: [`walked_dims`][specsolve._engine.shifts.walked_dims] and its partition's groups."""
+    partition = e.partition
+    grouped = tuple(partition.dim(role) for role in partition.grouped) if partition is not None else ()
+    return (*walked_dims(scope, e), *grouped)
 
 
 def _zero(e: program.Expression) -> bool:

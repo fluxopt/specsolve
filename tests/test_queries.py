@@ -362,6 +362,29 @@ def test_a_region_condition_is_read_once_per_build() -> None:
     )
 
 
+PU = program.ParameterReference('pu', dims=('generator', 'snapshot'))
+
+
+@pytest.mark.parametrize(
+    ('factor', 'semi_joins'),
+    [
+        pytest.param(program.Multiply(P, COST, dims=P.dims), 2, id='each table of a product is held to the keys'),
+        pytest.param(P, 0, id='a bare variable is joined once, by the product itself'),
+    ],
+)
+def test_the_factor_beside_a_sparse_parameter_is_joined_to_its_keys_before_its_own_work(
+    factor: program.Expression, semi_joins: int
+) -> None:
+    """`(p * cost) * pu` keeps only `pu`'s rows, so `p` is cut to them before it meets `cost`; polars pushes a filter down, not a join."""
+    weighted = program.Multiply(factor, PU, dims=P.dims)
+    [term] = _with_pu(_EVERY_SNAPSHOT.slice(1)).expression(weighted, 'test').linear
+    plan = query(term.table)
+    assert plan.count('SEMI JOIN:') == semi_joins, 'a table is held to the keys only where work stands on it'
+    if semi_joins:
+        product_with_cost = plan.index('INNER JOIN:', plan.index('INNER JOIN:') + 1)
+        assert plan.index('SEMI JOIN:') > product_with_cost, 'the semi-joins run under the join with cost, before it'
+
+
 def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality():
     """Linopy parity: summing a snapshot-only term over `generator` repeats it."""
     inner = program.Sum(P, (program.Axis('generator'),), dims=('snapshot',))
