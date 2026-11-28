@@ -17,14 +17,16 @@ A term's columns are in ``terms.py``.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, assert_never
 
 import numpy as np
 import polars as pl
 from mathspec import program
+from mathspec.program import walk
 
-from specsolve._collect import collected
+from specsolve._collect import collected, collected_all
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
 from specsolve._engine.relations import landed, mapping, walk_join
@@ -68,6 +70,31 @@ def _totalled(p: Term) -> pl.LazyFrame:
     """
     total = pl.when(pl.col(CONSTANT).is_null().any()).then(None).otherwise(pl.col(CONSTANT).sum()).alias(CONSTANT)
     return p.table.group_by(p.dims).agg(total) if p.dims else p.table.select(total)
+
+
+def _held(terms: ExpressionTerms) -> ExpressionTerms:
+    """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims."""
+    every = [*terms.linear, *terms.constant, *terms.quadratic]
+    tables = [p.table for p in every]
+    tables += [x.table for p in every for x in p.presences]
+    tables += [u.table for p in every for x in p.presences for u in x.unclaimed]
+    collected_tables = iter(frame.lazy() for frame in collected_all(tables))
+    own = [next(collected_tables) for _ in every]
+
+    def held_presence(x: Presence) -> Presence:
+        table = next(collected_tables)
+        return replace(x, table=table)
+
+    presences = [tuple(held_presence(x) for x in p.presences) for p in every]
+    claims = [[tuple(Unclaimed(next(collected_tables), u.on) for u in x.unclaimed) for x in ps] for ps in presences]
+    rebuilt = [
+        replace(p, table=t, presences=tuple(replace(x, unclaimed=c) for x, c in zip(ps, cs, strict=True)))
+        for p, t, ps, cs in zip(every, own, presences, claims, strict=True)
+    ]
+    n_lin, n_con = len(terms.linear), len(terms.constant)
+    return ExpressionTerms(
+        tuple(rebuilt[:n_lin]), tuple(rebuilt[n_lin : n_lin + n_con]), tuple(rebuilt[n_lin + n_con :])
+    )
 
 
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
@@ -132,6 +159,11 @@ class QueryBuilder:
     builds: bool = False
     _presence_keys: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _variable_keys: dict[str, pl.DataFrame] = field(default_factory=dict, compare=False, repr=False)
+    _reads: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
+    _named: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
+    _claims: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     # ------------------------------------------------------------------
     # bounds
@@ -239,6 +271,35 @@ class QueryBuilder:
                 keys, rows = rest, distinct
         self._presence_keys[name] = tuple(keys)
         return tuple(keys)
+
+    def _named_terms(self, name: str, build: Callable[[], ExpressionTerms]) -> ExpressionTerms:
+        """The terms of the named expression *name*, built once per build where the program reads it more than once.
+
+        A term is a query, so two entries reading one expression run it twice;
+        held, its tables, its presences and their claims are collected once,
+        together, and each reader joins what is in memory. Read once, it stays
+        a query, so the entry's own joins still push down into it. A read is
+        built every time: it reads at a solution.
+        """
+        if not self.builds or self.solution is not None:
+            return build()
+        if not self._reads:
+            reads = Counter(
+                n.name for n in walk(*self.scope.program.roots) if isinstance(n, program.ExpressionReference)
+            )
+            self._reads.update(reads)
+        if self._reads[name] < 2:
+            return build()
+        if name not in self._named:
+            self._named[name] = _held(build())
+        return self._named[name]
+
+    def _claimed(self, when: program.Mask, on: tuple[str, ...]) -> pl.DataFrame:
+        """The coordinates over *on* where *when* holds, read once per build however many regions ask."""
+        key = (when, on)
+        if key not in self._claims:
+            self._claims[key] = narrowed(self.scope, on, when).select(*on).pipe(collected)
+        return self._claims[key]
 
     def _variable_term(self, name: str) -> Term:
         """A variable as a linear term with unit coefficients."""
@@ -585,7 +646,7 @@ class _ExpressionWalk:
         if isinstance(e, program.Cases):
             return self._cases(e)
         if isinstance(e, program.ExpressionReference):
-            return self.terms(e.body)
+            return self.builder._named_terms(e.name, lambda: self.terms(e.body))
         assert_never(e)
 
     def _product(self, a: ExpressionTerms, b: ExpressionTerms) -> ExpressionTerms:
@@ -705,7 +766,7 @@ class _ExpressionWalk:
         one over a dimension.
         """
         on = tuple(d for d in self.scope.program.dimensions if d in r.when.dims)
-        truth = narrowed(self.scope, on, r.when).select(*on).pipe(collected) if on else None
+        truth = self.builder._claimed(r.when, on) if on else None
         if truth is not None and not truth.height and self.builder.builds:
             return ExpressionTerms((), ())
         claimed = truth.lazy() if truth is not None else None

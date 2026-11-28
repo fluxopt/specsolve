@@ -28,7 +28,7 @@ from specsolve._sinks.tables import SENSE
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from mathspec.program import ObjectiveSense
+    from mathspec.program import Mask, ObjectiveSense
     from polars._typing import MaintainOrderJoin, PolarsDataType
 
     from specsolve._attached import AttachedSources
@@ -180,6 +180,7 @@ class Assembly:
         self.obj_const = 0.0
         self.obj_sense: ObjectiveSense | None = None
         self._empty_tables = {}
+        self._admitted: dict[tuple[tuple[str, ...], Mask], pl.DataFrame] = {}
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
@@ -342,6 +343,14 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
+    def _admitted_rows(self, dims: tuple[str, ...], where: program.Mask, start: int) -> pl.DataFrame:
+        """The rows *where* admits over *dims*, numbered from *start*, read once per build however many constraints share it."""
+        key = (dims, where)
+        if key not in self._admitted:
+            self._admitted[key] = indices.table(self.scope, dims, where, ROW, 0)
+        held = self._admitted[key]
+        return held.with_columns((pl.col(ROW) + start).set_sorted()) if start else held
+
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
         """One constraint as its ``rows``, its share of the matrix, and its quadratic share.
 
@@ -355,7 +364,7 @@ class Assembly:
         start = self.n_rows
         if is_empty(c, self.attached):
             return self._without_a_row(name, self._empty_table(c.dims, ROW), start)
-        admitted = None if c.where is None else indices.table(self.scope, c.dims, c.where, ROW, start)
+        admitted = None if c.where is None else self._admitted_rows(c.dims, c.where, start)
         if admitted is not None and not admitted.height:
             return self._without_a_row(name, admitted, start)
         admits = declares_quadratic(c)
@@ -365,7 +374,9 @@ class Assembly:
         quadratic = [(p, 1.0) for p in lhs.quadratic] + [(p, -1.0) for p in rhs.quadratic]
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
-        if admitted is None or presences:
+        if admitted is not None and presences and c.dims:
+            indexed = indices.narrowed_rows(admitted, presences, ROW, start)
+        elif admitted is None or presences:
             indexed = indices.table(self.scope, c.dims, c.where, ROW, start, presences)
         else:
             indexed = admitted
