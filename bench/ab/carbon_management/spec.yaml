@@ -2,196 +2,170 @@ version: 0
 description: >-
   The model `n.optimize()` builds for PyPSA's `carbon_management` example, cut down to what that network uses.
   It has one scenario and one investment period, every snapshot is three hours, and every line is extendable.
+  Every asset is a `name`, and its `component` is the PyPSA component it is: `Generator`, `Line`, `Link`, `Load`, `StorageUnit` or `Store`.
   The capacity of each extendable asset is chosen once, dispatch in each snapshot, at the least cost of both.
 dimensions:
-  Generator: {}
-  Line: {}
-  Link: {}
-  Load: {}
-  StorageUnit: {}
-  Store: {}
+  name: {}
   bus: {}
   cycle: {}
   global_constraint: {}
-  port: {dtype: int}
+  port: {dtype: int, description: 'where an asset meets a bus: 0 is `bus` or `bus0`, `k` is `bus<k>`'}
   snapshot: {dtype: str, ordered: true}
 relations:
-  Generator_bus: {key: Generator, values: bus}
-  Line_bus0: {key: Line, values: bus}
-  Line_bus1: {key: Line, values: bus}
-  Link_bus0: {key: Link, values: bus}
-  Link_port_bus: {key: [Link, port], values: bus, missing: absent}
-  Load_bus: {key: Load, values: bus}
-  StorageUnit_bus: {key: StorageUnit, values: bus}
-  Store_bus: {key: Store, values: bus}
+  port_bus: {key: [name, port], values: bus, missing: absent}
 parameters:
-  Bus_attached: {dims: [bus, snapshot], dtype: bool, description: whether a component is attached; no balance row where none is}
-  Generator_capital_cost: {dims: [Generator]}
-  Generator_marginal_cost: {dims: [Generator, snapshot]}
-  Generator_operational_limit_weight: {dims: [Generator, global_constraint], missing: absent}
-  Generator_p_max_pu: {dims: [Generator, snapshot]}
-  Generator_p_nom: {dims: [Generator]}
-  Generator_p_nom_extendable: {dims: [Generator], dtype: bool}
-  Generator_p_nom_max: {dims: [Generator], missing: absent}
-  Generator_p_nom_min: {dims: [Generator]}
-  Generator_sign: {dims: [Generator], description: the sign the power enters its bus's balance with}
+  Bus_attached: {dims: [bus, snapshot], dtype: bool, description: whether an asset is attached; no balance row where none is}
   GlobalConstraint_constant: {dims: [global_constraint]}
   GlobalConstraint_sense: {dims: [global_constraint], dtype: str}
-  Line_capital_cost: {dims: [Line]}
-  Line_cycle_weight: {dims: [Line, cycle], missing: absent, description: 'the series reactance, signed by the direction of the line in the cycle'}
-  Line_s_max_pu: {dims: [Line, snapshot]}
-  Line_s_nom_max: {dims: [Line]}
-  Line_s_nom_min: {dims: [Line]}
-  Line_volume_weight: {dims: [Line, global_constraint], missing: absent}
-  Link_capital_cost: {dims: [Link]}
-  Link_efficiency: {dims: [Link, port, snapshot], missing: absent, description: 'energy a port delivers per unit of `p`, negative where it draws'}
-  Link_marginal_cost: {dims: [Link, snapshot]}
-  Link_p_max_pu: {dims: [Link, snapshot]}
-  Link_p_min_pu: {dims: [Link, snapshot]}
-  Link_p_nom: {dims: [Link]}
-  Link_p_nom_extendable: {dims: [Link], dtype: bool}
-  Link_p_nom_max: {dims: [Link], missing: absent}
-  Link_p_nom_min: {dims: [Link]}
-  Link_volume_weight: {dims: [Link, global_constraint], missing: absent}
-  Load_p_set: {dims: [Load, snapshot]}
-  StorageUnit_efficiency_dispatch: {dims: [StorageUnit, snapshot]}
-  StorageUnit_efficiency_store: {dims: [StorageUnit, snapshot]}
-  StorageUnit_inflow: {dims: [StorageUnit, snapshot]}
-  StorageUnit_marginal_cost: {dims: [StorageUnit, snapshot]}
-  StorageUnit_max_hours: {dims: [StorageUnit]}
-  StorageUnit_p_max_pu: {dims: [StorageUnit, snapshot]}
-  StorageUnit_p_min_pu: {dims: [StorageUnit, snapshot]}
-  StorageUnit_p_nom: {dims: [StorageUnit]}
-  Store_capital_cost: {dims: [Store]}
-  Store_e_cyclic: {dims: [Store], dtype: bool}
-  Store_e_initial: {dims: [Store]}
-  Store_e_min_pu: {dims: [Store, snapshot]}
-  Store_e_nom: {dims: [Store]}
-  Store_e_nom_extendable: {dims: [Store], dtype: bool}
-  Store_e_nom_max: {dims: [Store], missing: absent}
-  Store_marginal_cost: {dims: [Store, snapshot]}
-  Store_operational_limit_weight: {dims: [Store, global_constraint], missing: absent}
-  Store_primary_energy_weight: {dims: [Store, global_constraint], missing: absent}
-  Store_retention: {dims: [Store, snapshot], description: the share of the level kept over a snapshot}
+  component: {dims: [name], dtype: str}
+  capital_cost: {dims: [name], missing: absent}
+  cycle_weight: {dims: [name, cycle], missing: absent, description: 'the series reactance of a line, signed by its direction in the cycle'}
+  cyclic: {dims: [name], dtype: bool, missing: false}
+  e_initial: {dims: [name], missing: absent}
+  e_max_pu: {dims: [name, snapshot], missing: absent}
+  e_min_pu: {dims: [name, snapshot], missing: absent}
+  efficiency: {dims: [name, port, snapshot], missing: absent, description: 'energy a port of a link delivers per unit of `p`, negative where it draws'}
+  efficiency_dispatch: {dims: [name, snapshot], missing: absent}
+  efficiency_store: {dims: [name, snapshot], missing: absent}
+  inflow: {dims: [name, snapshot], missing: absent}
+  marginal_cost: {dims: [name, snapshot], missing: absent}
+  max_hours: {dims: [name], missing: absent}
+  nom: {dims: [name], missing: absent, description: 'the nominal capacity: `p_nom`, `s_nom` of a line, `e_nom` of a store'}
+  nom_extendable: {dims: [name], dtype: bool, missing: false}
+  nom_max: {dims: [name], missing: absent}
+  nom_min: {dims: [name], missing: absent}
+  operational_limit_weight: {dims: [name, global_constraint], missing: absent}
+  p_max_pu: {dims: [name, snapshot], missing: absent, description: '`p_max_pu`, `s_max_pu` of a line'}
+  p_min_pu: {dims: [name, snapshot], missing: absent}
+  p_set: {dims: [name, snapshot], missing: absent}
+  primary_energy_weight: {dims: [name, global_constraint], missing: absent}
+  retention: {dims: [name, snapshot], missing: absent, description: the share of the level kept over a snapshot}
+  sign: {dims: [name, port], missing: absent, description: the sign what an asset puts in enters the balance of its port's bus with}
+  volume_weight: {dims: [name, global_constraint], missing: absent}
 conditions:
-  Store_opens:
-    condition: NOT Store_e_cyclic AND position(snapshot) == 0
+  dispatches:
+    condition: component == 'Generator' OR component == 'Line' OR component == 'Link' OR component == 'StorageUnit'
+    description: an asset whose `p` is limited by its capacity
+  stores:
+    condition: component == 'StorageUnit' OR component == 'Store'
+    description: an asset with an energy level
+  opens:
+    condition: NOT cyclic AND position(snapshot) == 0
     description: the first snapshot of a store that is not cyclic, where its level starts from `e_initial`
 variables:
-  Generator_p: {dims: [Generator, snapshot]}
-  Generator_p_nom_ext: {dims: [Generator], where: Generator_p_nom_extendable}
-  Line_s: {dims: [Line, snapshot], description: 'the flow, positive from `bus0` to `bus1`'}
-  Line_s_nom_ext: {dims: [Line]}
-  Link_p: {dims: [Link, snapshot]}
-  Link_p_nom_ext: {dims: [Link], where: Link_p_nom_extendable}
-  StorageUnit_p_dispatch: {dims: [StorageUnit, snapshot]}
-  StorageUnit_p_store: {dims: [StorageUnit, snapshot]}
-  StorageUnit_spill:
-    dims: [StorageUnit, snapshot]
-    where: StorageUnit_inflow > 0
-    bounds: {lower: 0, upper: StorageUnit_inflow}
+  e: {dims: [name, snapshot], where: stores, description: the energy stored at the end of a snapshot}
+  nom_ext: {dims: [name], where: nom_extendable, description: the nominal capacity of an extendable asset}
+  p:
+    dims: [name, snapshot]
+    where: component != 'Load'
+    description: 'the power: the flow from `bus0` of a line or link, the dispatch of a storage unit, the discharge less `p_store` of a store'
+  p_store: {dims: [name, snapshot], where: stores, description: 'what a storage unit stores, or what a store that splits its dispatch charges; none here does'}
+  spill:
+    dims: [name, snapshot]
+    where: inflow > 0
+    bounds: {lower: 0, upper: inflow}
     missing: 0
-  StorageUnit_state_of_charge: {dims: [StorageUnit, snapshot]}
-  Store_e: {dims: [Store, snapshot]}
-  Store_e_nom_ext: {dims: [Store], where: Store_e_nom_extendable}
-  Store_p: {dims: [Store, snapshot]}
-  Store_p_store: {dims: [Store, snapshot], description: 'what a store that splits its dispatch charges; none here does'}
 expressions:
-  Generator_p_nom_opt:
-    dims: [Generator]
+  nom_opt:
+    dims: [name]
     description: the nominal capacity, chosen where it is extendable
     cases:
-      extendable: {when: Generator_p_nom_extendable, expression: Generator_p_nom_ext}
-    otherwise: Generator_p_nom
-  Link_p_nom_opt:
-    dims: [Link]
-    description: the nominal capacity, chosen where it is extendable
+      extendable: {when: nom_extendable, expression: nom_ext}
+    otherwise: nom
+  p_min_pu_of:
+    dims: [name, snapshot]
+    description: the least `p` per unit of capacity; a line carries as much either way, and a storage unit stores through `p_store`
     cases:
-      extendable: {when: Link_p_nom_extendable, expression: Link_p_nom_ext}
-    otherwise: Link_p_nom
-  Store_e_nom_opt:
-    dims: [Store]
-    description: the nominal capacity, chosen where it is extendable
+      line: {when: component == 'Line', expression: -p_max_pu}
+      storage_unit: {when: component == 'StorageUnit', expression: '0'}
+    otherwise: p_min_pu
+  p_store_max_pu:
+    dims: [name, snapshot]
+    description: the most `p_store` per unit of capacity
     cases:
-      extendable: {when: Store_e_nom_extendable, expression: Store_e_nom_ext}
-    otherwise: Store_e_nom
-  Store_level_before:
-    dims: [Store, snapshot]
+      storage_unit: {when: component == 'StorageUnit', expression: -p_min_pu}
+    otherwise: '0'
+  e_min_pu_of:
+    dims: [name, snapshot]
+    description: the least energy per unit of capacity, none for a storage unit
+    cases:
+      storage_unit: {when: component == 'StorageUnit', expression: '0'}
+    otherwise: e_min_pu
+  e_max_pu_of:
+    dims: [name, snapshot]
+    description: the most energy per unit of capacity, `max_hours` for a storage unit
+    cases:
+      storage_unit: {when: component == 'StorageUnit', expression: max_hours}
+    otherwise: e_max_pu
+  charge_efficiency:
+    dims: [name, snapshot]
+    description: what `p_store` adds to the level per unit; the `p` of a store already holds `p_store`
+    cases:
+      store: {when: component == 'Store', expression: efficiency_store - 1 / efficiency_dispatch}
+    otherwise: efficiency_store
+  injection:
+    dims: [name, snapshot]
+    description: what an asset puts in at a port, before its sign
+    cases:
+      storage_unit: {when: component == 'StorageUnit', expression: p - p_store}
+      load: {when: component == 'Load', expression: p_set}
+    otherwise: p
+  level_before:
+    dims: [name, snapshot]
     description: the level at the end of the snapshot before, the last snapshot's where the store is cyclic
     cases:
-      opens: {when: Store_opens, expression: Store_e_initial}
-    otherwise: shift(Store_e, along=snapshot, offset=1, edge='wrap')
-  Store_withdrawal:
-    dims: [Store, snapshot]
+      opens: {when: opens, expression: e_initial}
+    otherwise: shift(e, along=snapshot, offset=1, edge='wrap')
+  withdrawal:
+    dims: [name, snapshot]
     description: the energy a store that is not cyclic gives up over the horizon, counted at its first snapshot
     cases:
       opens:
-        when: Store_opens
-        expression: Store_e_initial - shift(Store_e, along=snapshot, offset=1, edge='wrap')
+        when: opens
+        expression: e_initial - shift(e, along=snapshot, offset=1, edge='wrap')
     otherwise: '0'
+  counted_energy:
+    dims: [name, snapshot]
+    description: what a global constraint counts of an asset in a snapshot
+    cases:
+      stores: {when: stores, expression: withdrawal}
+    otherwise: 3 * p
   GlobalConstraint_total:
     dims: [global_constraint]
     description: what each global constraint limits; a weight has rows only for the constraints of its own type
     expression: >-
-      3 * sum(Generator_p * Generator_operational_limit_weight, over=[Generator, snapshot])
-      + sum(Store_withdrawal * Store_operational_limit_weight, over=[Store, snapshot])
-      + sum(Store_withdrawal * Store_primary_energy_weight, over=[Store, snapshot])
-      + sum(Line_s_nom_ext * Line_volume_weight, over=Line)
-      + sum(Link_p_nom_ext * Link_volume_weight, over=Link)
+      sum(counted_energy * operational_limit_weight, over=[name, snapshot])
+      + sum(counted_energy * primary_energy_weight, over=[name, snapshot])
+      + sum(nom_ext * volume_weight, over=name)
 objective:
   sense: minimize
-  expression: >-
-    sum(Generator_p_nom_ext * Generator_capital_cost) + sum(Line_s_nom_ext * Line_capital_cost)
-    + sum(Link_p_nom_ext * Link_capital_cost) + sum(Store_e_nom_ext * Store_capital_cost)
-    + 3 * (sum(Generator_p * Generator_marginal_cost) + sum(Link_p * Link_marginal_cost)
-    + sum(StorageUnit_p_dispatch * StorageUnit_marginal_cost) + sum(Store_p * Store_marginal_cost))
+  expression: sum(nom_ext * capital_cost) + 3 * sum(p * marginal_cost)
 constraints:
   Bus_nodal_balance:
     dims: [bus, snapshot]
     where: Bus_attached
     description: what enters a bus equals what leaves it
     expression: >-
-      sum(Generator_sign * Generator_p, over=Generator, by=Generator_bus[bus])
-      - sum(Line_s, over=Line, by=Line_bus0[bus]) + sum(Line_s, over=Line, by=Line_bus1[bus])
-      - sum(Link_p, over=Link, by=Link_bus0[bus]) + sum(Link_p * Link_efficiency, over=[Link, port], by=Link_port_bus[bus])
-      - sum(Load_p_set, over=Load, by=Load_bus[bus])
-      + sum(StorageUnit_p_dispatch - StorageUnit_p_store, over=StorageUnit, by=StorageUnit_bus[bus])
-      + sum(Store_p, over=Store, by=Store_bus[bus]) == 0
-  Generator_p_lower: {dims: [Generator, snapshot], expression: Generator_p >= 0}
-  Generator_p_upper: {dims: [Generator, snapshot], expression: Generator_p <= Generator_p_max_pu * Generator_p_nom_opt}
-  Generator_p_nom_lower: {dims: [Generator], expression: Generator_p_nom_ext >= Generator_p_nom_min}
-  Generator_p_nom_upper: {dims: [Generator], where: Generator_p_nom_max < inf, expression: Generator_p_nom_ext <= Generator_p_nom_max}
-  GlobalConstraint_lower: {dims: [global_constraint], where: GlobalConstraint_sense == '>=', expression: GlobalConstraint_total >= GlobalConstraint_constant}
-  GlobalConstraint_upper: {dims: [global_constraint], where: GlobalConstraint_sense == '<=', expression: GlobalConstraint_total <= GlobalConstraint_constant}
+      sum(injection * sign, over=[name, port], by=port_bus[bus])
+      + sum(p * efficiency, over=[name, port], by=port_bus[bus]) == 0
   Kirchhoff_Voltage_Law:
     dims: [cycle, snapshot]
-    expression: 100000 * sum(Line_s * Line_cycle_weight, over=Line) == 0
+    expression: 100000 * sum(p * cycle_weight, over=name) == 0
     description: the angle differences around each cycle sum to zero, the row scaled up as the reactances are tiny
-  Line_s_lower: {dims: [Line, snapshot], expression: Line_s >= -Line_s_max_pu * Line_s_nom_ext}
-  Line_s_upper: {dims: [Line, snapshot], expression: Line_s <= Line_s_max_pu * Line_s_nom_ext}
-  Line_s_nom_lower: {dims: [Line], expression: Line_s_nom_ext >= Line_s_nom_min}
-  Line_s_nom_upper: {dims: [Line], expression: Line_s_nom_ext <= Line_s_nom_max}
-  Link_p_lower: {dims: [Link, snapshot], expression: Link_p >= Link_p_min_pu * Link_p_nom_opt}
-  Link_p_upper: {dims: [Link, snapshot], expression: Link_p <= Link_p_max_pu * Link_p_nom_opt}
-  Link_p_nom_lower: {dims: [Link], expression: Link_p_nom_ext >= Link_p_nom_min}
-  Link_p_nom_upper: {dims: [Link], where: Link_p_nom_max < inf, expression: Link_p_nom_ext <= Link_p_nom_max}
-  StorageUnit_energy_balance:
-    dims: [StorageUnit, snapshot]
-    description: the state of charge is the last one, cyclic over the horizon, plus what is stored less what is dispatched, plus inflow less spill
+  GlobalConstraint_lower: {dims: [global_constraint], where: GlobalConstraint_sense == '>=', expression: GlobalConstraint_total >= GlobalConstraint_constant}
+  GlobalConstraint_upper: {dims: [global_constraint], where: GlobalConstraint_sense == '<=', expression: GlobalConstraint_total <= GlobalConstraint_constant}
+  nom_lower: {dims: [name], where: nom_extendable, expression: nom_ext >= nom_min}
+  nom_upper: {dims: [name], where: nom_max < inf, expression: nom_ext <= nom_max}
+  p_lower: {dims: [name, snapshot], where: dispatches, expression: p >= p_min_pu_of * nom_opt}
+  p_upper: {dims: [name, snapshot], where: dispatches, expression: p <= p_max_pu * nom_opt}
+  p_store_lower: {dims: [name, snapshot], where: stores, expression: p_store >= 0}
+  p_store_upper: {dims: [name, snapshot], where: stores, expression: p_store <= p_store_max_pu * nom_opt}
+  e_lower: {dims: [name, snapshot], where: stores, expression: e >= e_min_pu_of * nom_opt}
+  e_upper: {dims: [name, snapshot], where: stores, expression: e <= e_max_pu_of * nom_opt}
+  energy_balance:
+    dims: [name, snapshot]
+    where: stores
+    description: the level is what was kept of the one before, less what is dispatched, plus what is stored, plus inflow less spill
     expression: >-
-      shift(StorageUnit_state_of_charge, along=snapshot, offset=1, edge='wrap')
-      + 3 * StorageUnit_efficiency_store * StorageUnit_p_store - 3 * StorageUnit_p_dispatch / StorageUnit_efficiency_dispatch
-      + 3 * (StorageUnit_inflow - StorageUnit_spill) == StorageUnit_state_of_charge
-  StorageUnit_p_dispatch_lower: {dims: [StorageUnit, snapshot], expression: StorageUnit_p_dispatch >= 0}
-  StorageUnit_p_dispatch_upper: {dims: [StorageUnit, snapshot], expression: StorageUnit_p_dispatch <= StorageUnit_p_max_pu * StorageUnit_p_nom}
-  StorageUnit_p_store_lower: {dims: [StorageUnit, snapshot], expression: StorageUnit_p_store >= 0}
-  StorageUnit_p_store_upper: {dims: [StorageUnit, snapshot], expression: StorageUnit_p_store <= -StorageUnit_p_min_pu * StorageUnit_p_nom}
-  StorageUnit_state_of_charge_lower: {dims: [StorageUnit, snapshot], expression: StorageUnit_state_of_charge >= 0}
-  StorageUnit_state_of_charge_upper: {dims: [StorageUnit, snapshot], expression: StorageUnit_state_of_charge <= StorageUnit_max_hours * StorageUnit_p_nom}
-  Store_energy_balance: {dims: [Store, snapshot], expression: Store_retention * Store_level_before - 3 * Store_p == Store_e}
-  Store_e_lower: {dims: [Store, snapshot], expression: Store_e >= Store_e_min_pu * Store_e_nom_opt}
-  Store_e_upper: {dims: [Store, snapshot], expression: Store_e <= Store_e_nom_opt}
-  Store_e_nom_lower: {dims: [Store], expression: Store_e_nom_ext >= 0}
-  Store_e_nom_upper: {dims: [Store], where: Store_e_nom_max < inf, expression: Store_e_nom_ext <= Store_e_nom_max}
-  Store_p_store_lower: {dims: [Store, snapshot], expression: Store_p_store >= 0}
-  Store_p_store_upper: {dims: [Store, snapshot], expression: Store_p_store <= 0}
+      retention * level_before - 3 * p / efficiency_dispatch + 3 * charge_efficiency * p_store
+      + 3 * (inflow - spill) == e

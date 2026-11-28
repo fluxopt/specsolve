@@ -1,7 +1,8 @@
 # carbon_management
 
 PyPSA's `carbon_management` example network, as PyPSA hands it to specsolve.
-`spec.yaml` is written by hand, and `capture.py` writes `sources/` from PyPSA.
+`spec.yaml` is written by hand, and `capture.py` writes `sources/` from what PyPSA
+hands over.
 
 ## Source and license
 
@@ -21,15 +22,24 @@ PyPSA's code writes, which is MIT.
 ## Changes from the source
 
 - `spec.yaml` holds only what this network builds. It builds the model PyPSA's
-  full spec builds, up to the order of the rows and the last bits of a sum.
-  A parameter that holds one value everywhere is that value in the spec, and a
-  term it zeroes is gone: every snapshot weighting is `3`, the KVL scale is
-  `100000`, no generator has a minimum output, and no store splits its
+  full spec builds, up to the order of the rows and columns and the last bits of
+  a sum. A parameter that holds one value everywhere is that value in the spec,
+  and a term it zeroes is gone: every snapshot weighting is `3`, the KVL scale
+  is `100000`, no generator has a minimum output, and no store splits its
   dispatch.
-- Only the 67 sources `spec.yaml` reads are kept, of the 366 PyPSA hands over.
+- Every component is one dimension, `name`. A label is its component and its
+  PyPSA name, `Generator AL1 0 solid biomass`, as 450 names are used by two
+  components. `component` holds which one each is.
+- An attribute is one table for every component that has it, named without
+  the component: `Generator_p_nom`, `Line_s_nom` and `Store_e_nom` are `nom`.
+  `ATTRIBUTES` in `capture.py` lists what each table holds.
+- Each bus an asset meets is a `port`: `0` is `bus` or `bus0`, `k` is `bus<k>`.
+  `port_bus` names the bus, and `sign` holds the sign at it: -1 where a line or
+  link draws its `p`, 1 where a line delivers it, and the component's own
+  `sign` elsewhere.
 - The `scenario` and `period` dimensions are dropped from every table, as each
   has one label.
 - Each source is a table: an array as one row per cell, its NaN cells dropped.
-- A label column is cast to its dimension's `dtype`: a datetime under a `str`
-  dimension is written `YYYY-MM-DD HH:MM:SS`, an `int` dimension is `Int64`.
+- A label column is a string, a datetime written `YYYY-MM-DD HH:MM:SS`, and
+  `port` is `Int64`.
 - Every table is written as zstd-compressed parquet.

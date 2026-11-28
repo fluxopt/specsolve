@@ -2378,7 +2378,7 @@ def test_the_captured_carbon_management_reads_as_its_spec_declares() -> None:
     import specsolve as sps
 
     captured = cell('pypsa-carbon_management')
-    assert len(sps.tidy(captured.spec, captured.sources)) == 67, 'one table per source the spec reads'
+    assert len(sps.tidy(captured.spec, captured.sources)) == 35, 'one table per source the spec reads'
 
 
 @pytest.mark.parametrize('name', list(SHAPES))
