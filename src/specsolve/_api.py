@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -260,7 +261,9 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive: a one-shot iterator is
-        spent by then, and a path may have been rewritten. The held solver
+        spent by then, and a path may have been rewritten. The kept table
+        also stands in for a spent iterator among the sources, so the next
+        update reads what this build read. The held solver
         reads its [`structure`][specsolve._sinks.solver.Solver.structure]
         before the previous build is released, since that read lets go of its
         tables.
@@ -268,6 +271,9 @@ class Model:
         lap = self._clock.lap
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap)
+            self._sources |= {
+                name: self._tidied[name] for name, given in self._sources.items() if isinstance(given, Iterator)
+            }
             if self._solver is not None:
                 self._solver.structure()
                 lap('handoff', 'digest')

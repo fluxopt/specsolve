@@ -643,6 +643,45 @@ def test_a_update_that_cannot_build_leaves_nothing_half_built(model):
         model.solve()
 
 
+#: Two generators, each up to 10, meeting one demand: the cheapest dispatch is the demand.
+FLEET = {
+    'dimensions': {'generator': {'dtype': 'str'}},
+    'parameters': {'cap': {'dims': ['generator']}, 'demand': {'dims': []}},
+    'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+    'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=generator) >= demand'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
+}
+
+
+def _fleet_cap() -> pl.DataFrame:
+    return pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})
+
+
+def _labels_as_an_iterator() -> dict[str, Any]:
+    return {'generator': iter(['a', 'b']), 'cap': _fleet_cap()}
+
+
+def _cap_as_a_record_batch_reader() -> dict[str, Any]:
+    pa = pytest.importorskip('pyarrow')
+    table = _fleet_cap().to_arrow()
+    return {'generator': ['a', 'b'], 'cap': pa.RecordBatchReader.from_batches(table.schema, table.to_batches())}
+
+
+@pytest.mark.parametrize(
+    'one_shot',
+    [
+        pytest.param(_labels_as_an_iterator, id='labels-iterator'),
+        pytest.param(_cap_as_a_record_batch_reader, id='parameter-record-batch-reader'),
+    ],
+)
+def test_an_update_keeps_a_one_shot_source_it_does_not_replace(one_shot):
+    """An update read every source again, so a one-shot source the build had spent came back empty."""
+    with sps.build(FLEET, one_shot() | {'demand': pl.DataFrame({'value': [8.0]})}) as model:
+        assert model.solve().objective == pytest.approx(8.0), 'the demand, met from the generators the build read'
+        updated = model.update({'demand': pl.DataFrame({'value': [9.0]})}).solve()
+        assert updated.objective == pytest.approx(9.0), 'the new demand, met from the generators the build read'
+
+
 def test_diagnostics_report_the_shape_the_solver_was_handed(dispatch_yaml):
     """The size question `check` cannot answer, needing no data where this needs all of it.
 
