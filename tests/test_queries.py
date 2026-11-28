@@ -251,6 +251,48 @@ def test_a_reduction_narrows_by_existence_and_does_not_deduplicate():
     assert 'UNIQUE' not in query(terms.linear[0].table)
 
 
+def _with_pu(rows: pl.DataFrame) -> QueryBuilder:
+    """A query builder whose `pu` is over ``(snapshot, generator)`` under ``missing: absent``, holding *rows*."""
+    masked = replace(
+        PROGRAM,
+        parameters={**PROGRAM.parameters, 'pu': program.Parameter(('snapshot', 'generator'), missing='absent')},
+    )
+    data = replace(
+        attached(),
+        parameters={**PARAMETERS, 'pu': rows.lazy()},
+        parameter_rows={'pu': rows.height},
+        program=masked,
+    )
+    return QueryBuilder(Scope(masked, data, VARIABLES))
+
+
+_EVERY_SNAPSHOT = pl.DataFrame(
+    {'snapshot': [s for s in range(24) for _ in ('g0', 'g1')], 'generator': ['g0', 'g1'] * 24, 'value': 1.0}
+)
+
+
+@pytest.mark.parametrize(
+    ('presence', 'keys'),
+    [
+        pytest.param(lambda: narrowed_builder()._variable_term('p'), ('generator',), id='a variable by its condition'),
+        pytest.param(
+            lambda: _with_pu(_EVERY_SNAPSHOT)._parameter_term('pu'),
+            ('generator',),
+            id='a parameter whole along one dimension',
+        ),
+        pytest.param(
+            lambda: _with_pu(_EVERY_SNAPSHOT.slice(1))._parameter_term('pu'),
+            ('snapshot', 'generator'),
+            id='a parameter with a hole along both',
+        ),
+    ],
+)
+def test_a_presence_is_keyed_only_by_the_dimensions_it_is_sparse_along(presence, keys: tuple[str, ...]) -> None:
+    """A `cases:` region over fewer dimensions widens a presence to their product, so a key the term is whole along costs that product."""
+    [held] = presence().presences
+    assert held.joined_on == keys, 'keyed by the dimensions the term has a hole along'
+
+
 def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality():
     """Linopy parity: summing a snapshot-only term over `generator` repeats it."""
     inner = program.Sum(P, (program.Axis('generator'),), dims=('snapshot',))
