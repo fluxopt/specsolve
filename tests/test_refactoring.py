@@ -467,3 +467,33 @@ def test_a_sample_the_old_spec_refuses_is_skipped_rather_than_a_failure():
     """The spec assumes the load stays at or below 100, so a sample that scales the given load up is refused by both."""
     modest = spec(('assumptions.modest_load', 'load <= 100'))
     spt.assert_build_equal(modest, modest, SOURCES)
+
+
+@needs_hypothesis
+def test_every_change_a_sample_draws_changes_the_data():
+    """A change that changes nothing spends a sample on a copy of the data, and no-change is the shrink's alone."""
+    import hypothesis
+    from hypothesis import HealthCheck
+
+    from specsolve._api import tidy
+    from specsolve._inputs import as_program
+    from specsolve._sampling import Dropped, Scaled, applied, plans
+
+    lenient = spec(('parameters.p_max.missing', 0))
+    program, tables = as_program(lenient), tidy(lenient, SOURCES)
+
+    @hypothesis.seed(0)
+    @hypothesis.settings(max_examples=300, database=None, deadline=None, suppress_health_check=list(HealthCheck))
+    @hypothesis.given(plans(program, tables))
+    def every_change_takes_effect(plan):
+        drawn, _ = applied(plan, program, tables)
+        for name in plan.labels:
+            assert 1 <= drawn[name].height < tables[name].height, f'{name} keeps some but not all of its labels'
+        for name, scaling in plan.values.items():
+            if isinstance(scaling, Scaled):
+                assert scaling.exponent != 0, f'{name} is scaled by a factor other than 1'
+        for name, dropping in plan.rows.items():
+            assert isinstance(dropping, Dropped)
+            assert drawn[name].height < tables[name].height, f'{name} loses a row'
+
+    every_change_takes_effect()
