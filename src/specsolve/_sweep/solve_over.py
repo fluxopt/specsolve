@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import polars as pl
 
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from specsolve._api import Model
     from specsolve._inputs import Label, Source, SpecLike
     from specsolve._start import Start
-    from specsolve._sweep.axes import CarryRule, Slice
+    from specsolve._sweep.axes import CarryRule, Slice, Stitch
 
 
 def solve_over(
@@ -157,23 +157,12 @@ def solve_over(
             'carry and executor are mutually exclusive: a carried value makes slice i+1 depend on '
             "slice i's answer, so the slices cannot run concurrently. Drop the executor, or drop the carry."
         )
-    if archive is not None:
-        parquet.require('archive=')
-    spec = as_spec(spec)
-    sources = _materialised(sources)
     out = None if archive is None else Path(archive)
     if out is not None:
+        parquet.require('archive=')
         check_the_target(out, resumable=True)
     asked = checked_outputs(outputs)
-    program = check(spec)
-    plan = carry_plan(program, axis)
-    key_name = _key_column(axis, program)
-
-    _refuse_an_unseeded_or_misshapen_carry(plan, axis, sources, program)
-    axis._refuse_an_uncuttable_program(program, sources)
-    slices, stitch = axis._slice(program, sources, key_name)
-    if not slices:
-        raise DataError('the axis produced no slices')
+    spec, sources, program, plan, key_name, slices, stitch = _cut(spec, sources, axis)
     solving = {
         'solver_name': solver_name,
         'solver_options': dict(solver_options or {}) or None,
@@ -244,13 +233,7 @@ def build_slice(
         DataError: As [`solve_over`][] raises it.
     """
     axis = _as_axis(over)
-    spec = as_spec(spec)
-    sources = _materialised(sources)
-    program = check(spec)
-    plan = carry_plan(program, axis)
-    _refuse_an_unseeded_or_misshapen_carry(plan, axis, sources, program)
-    axis._refuse_an_uncuttable_program(program, sources)
-    slices, _ = axis._slice(program, sources, axis._key_name())
+    spec, sources, _, plan, _, slices, _ = _cut(spec, sources, axis)
     keys = [current.key for current in slices]
     if key not in keys:
         raise SpecsolveError(
@@ -264,6 +247,37 @@ def build_slice(
     left = partial(_left_in, sweep, carried, isinstance(axis, EachWindow), key)
     *_, current = as_built(slices[position - 1 : position + 1], plan, left)
     return build(spec, current.sources)
+
+
+class _Cut(NamedTuple):
+    """What [`_cut`][] returns."""
+
+    spec: Spec
+    sources: dict[str, Source]
+    program: Program
+    plan: Mapping[str, CarryRule]
+    key_name: str
+    slices: list[Slice]
+    stitch: Stitch | None
+
+
+def _cut(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> _Cut:
+    """*sources* cut along *axis* into slices, with every refusal of the spec, the axis and its carry.
+
+    [`solve_over`][] and [`build_slice`][] both cut through this, so a slice
+    built alone is refused where the sweep would be and cut as the sweep cuts it.
+    """
+    spec = as_spec(spec)
+    sources = _materialised(sources)
+    program = check(spec)
+    plan = carry_plan(program, axis)
+    _refuse_an_unseeded_or_misshapen_carry(plan, axis, sources, program)
+    axis._refuse_an_uncuttable_program(program, sources)
+    key_name = _key_column(axis, program)
+    slices, stitch = axis._slice(program, sources, key_name)
+    if not slices:
+        raise DataError('the axis produced no slices')
+    return _Cut(spec, sources, program, plan, key_name, slices, stitch)
 
 
 def _as_axis(over: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[explicit-any] — plain data, as JSON reads it
