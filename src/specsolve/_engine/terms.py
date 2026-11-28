@@ -114,7 +114,7 @@ class Presence:
         admitted = pl.col(held).is_not_null() | pl.any_horizontal(pl.col(f).is_null() for f in flags)
         return marked.filter(admitted).drop(held, *flags)
 
-    def materialized(self, scope: Scope, term_dims: tuple[str, ...]) -> Presence:
+    def written_out(self, scope: Scope, term_dims: tuple[str, ...]) -> Presence:
         """This presence as one table over its join columns, each region's complement written out.
 
         For an operator that moves coordinates rather than filtering them: a
