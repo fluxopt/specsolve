@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from mathspec.program import Mask, ObjectiveSense
-    from polars._typing import MaintainOrderJoin, PolarsDataType
+    from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
@@ -260,11 +260,17 @@ class Assembly:
     ) -> tuple[pl.DataFrame, pl.Series]:
         """One constraint's share: in ``(row, col)`` order, repeated cells summed.
 
+        The stack is sorted in the query that joins its terms, not once it is
+        collected, on one integer ordered as ``(row, col)`` is while the row and
+        column counts multiply under 2^63; [`_collapsed`][] probes the order
+        either way and sorts what arrives out of it.
+
         Returns:
             The share, and the rows that had any term, read before the prune: a
             row whose every coefficient is zero is not a row with no terms.
         """
-        stacked = pl.concat(tables).pipe(collected)
+        cell = pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64)
+        stacked = pl.concat(tables).sort(cell).pipe(collected)
         coverage.refuse_null_coefficients(stacked, name, *expressions)
         share, dropped = _collapsed(stacked, (ROW, COL), ordered=True)
         return share, stacked.get_column(ROW).unique() if dropped else _ordered_rows(share)
@@ -404,13 +410,12 @@ class Assembly:
             return rows, None, None
 
         tables = []
-        carried_order: MaintainOrderJoin | None = 'left_right' if len(linear) == 1 else None
         dense = c.where is None and not presences
         for p, sign in linear:
             if dense and set(p.dims) == set(c.dims):
                 placed = p.table.with_columns(self._dense_row(c.dims, start).alias(ROW))
             else:
-                placed = join_on(table, p.table, p.dims, 'inner', maintain_order=carried_order)
+                placed = join_on(table, p.table, p.dims, 'inner')
             tables.append(
                 placed.select(
                     ROW,
