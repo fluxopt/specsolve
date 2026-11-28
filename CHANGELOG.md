@@ -8,6 +8,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - perf(engine): a product whose coefficient is exactly zero is not built ([#2270](https://github.com/fluxopt/specsolve/pull/2270))
+- perf(engine): a named expression several entries read is built once ([#2269](https://github.com/fluxopt/specsolve/pull/2269))
 - perf(engine): a cases: region over every dimension of its terms builds faster ([#2268](https://github.com/fluxopt/specsolve/pull/2268))
 - perf(engine): a cases: region over fewer dimensions than its terms builds faster ([#2267](https://github.com/fluxopt/specsolve/pull/2267))
 - fix(api): an update keeps the iterators and Arrow readers a build read ([#2266](https://github.com/fluxopt/specsolve/pull/2266))
