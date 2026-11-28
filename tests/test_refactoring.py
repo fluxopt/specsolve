@@ -152,6 +152,12 @@ def test_a_refactor_that_keeps_the_model_passes(before, after, options):
             'row balance[snapshot=0]: sense <= before, == after',
             id='an-inequality-made-an-equality',
         ),
+        pytest.param(
+            spec(('variables.p.domain', 'integer')),
+            {},
+            'column p[generator=gas, snapshot=0]: domain continuous before, integer after',
+            id='a-variable-made-integer',
+        ),
     ],
 )
 def test_a_refactor_that_changes_the_model_fails_at_the_difference(after, options, printed):
