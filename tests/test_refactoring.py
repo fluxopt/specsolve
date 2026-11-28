@@ -449,3 +449,10 @@ def test_samples_without_hypothesis_name_the_extra(monkeypatch):
     with pytest.raises(ImportError, match=r'pip install "specsolve\[testing\]", or pass samples=0'):
         spt.assert_build_equal(BASE, BASE, SOURCES)
     spt.assert_build_equal(BASE, BASE, SOURCES, samples=0)
+
+
+@needs_hypothesis
+def test_a_sample_the_old_spec_refuses_is_skipped_rather_than_a_failure():
+    """The spec assumes the load stays at or below 100, so a sample that scales the given load up is refused by both."""
+    modest = spec(('assumptions.modest_load', 'load <= 100'))
+    spt.assert_build_equal(modest, modest, SOURCES)
