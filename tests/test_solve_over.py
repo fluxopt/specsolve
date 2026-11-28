@@ -2161,9 +2161,13 @@ def test_a_window_over_a_dimension_not_declared_ordered_is_refused():
 
 
 def test_a_label_sweep_over_a_dimension_the_spec_declares_is_refused():
-    """`EachLabel` squeezes its dimension out of every source, so a declared dimension would be left with no data."""
+    """`EachLabel` squeezes its dimension out of every source, so a declared dimension would be left with no data.
+
+    The key an `EachLabel` derives is that dimension, so a key-name collision
+    was refused first, about a `key_name` the caller never wrote.
+    """
     with pytest.raises(sps.errors.SpecsolveError, match=r"EachLabel\('generator'\) squeezes 'generator'"):
-        sps.solve_over(WINDOW, span_sources(8), sps.EachLabel('generator', key_name='g'))
+        sps.solve_over(WINDOW, span_sources(8), sps.EachLabel('generator'))
 
 
 # ---------------------------------------------------------------------------
@@ -2360,6 +2364,12 @@ def test_one_slice_of_a_sweep_builds_alone():
             'soc_initial',
             "supply 'soc_initial' in sources as the seed",
             id='a-carry-with-no-seed',
+        ),
+        pytest.param(
+            sps.EachWindow('snapshot', horizon=3, lookahead=0, key_name='snapshot'),
+            None,
+            "key_name='snapshot' is a dimension the spec declares",
+            id='a-key-name-that-is-a-dimension',
         ),
     ],
 )
