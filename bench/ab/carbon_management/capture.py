@@ -1,18 +1,17 @@
-"""Write PyPSA's `carbon_management` example as specsolve reads it: `spec.yaml`, `sources/`, `scalars.json`.
+"""Write the sources of PyPSA's `carbon_management` example that `spec.yaml` reads, as specsolve reads them.
 
     uv run --python 3.12 --with "pypsa @ git+https://github.com/PyPSA/PyPSA@7f36f24f27ae84e67387dc770620ec6fc989baaf" \\
         python bench/ab/carbon_management/capture.py
 
-The spec and sources are what PyPSA's `feat/mathspec-formulation` branch hands
-`linopy.Model.from_spec`, intercepted there. `README.md` beside this file names
-the source, its license and what is changed from it.
+The sources are what PyPSA's `feat/mathspec-formulation` branch hands
+`linopy.Model.from_spec`, intercepted there. `spec.yaml` is written by hand:
+the part of PyPSA's spec this network builds. `README.md` beside this file
+names the source, its license and what is changed from it.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
-import re
 from pathlib import Path
 
 import linopy
@@ -23,34 +22,26 @@ import pypsa
 import yaml
 
 HERE = Path(__file__).resolve().parent
-UNBOUNDED = ('Generator_p_nom_max', 'Link_p_nom_max', 'StorageUnit_p_nom_max', 'Store_e_nom_max')
+ONE_LABEL = ('scenario', 'period')
 
 
-def captured() -> tuple[object, dict[str, object]]:
-    """The spec and sources PyPSA builds `carbon_management` from."""
+def captured() -> dict[str, object]:
+    """The sources PyPSA builds `carbon_management` from."""
     got = {}
 
     def grab(spec, sources, **_):
-        got['spec'], got['sources'] = spec, sources
+        got['sources'] = sources
         raise _CapturedError
 
     linopy.Model.from_spec = staticmethod(grab)
     pypsa.options.general.allow_network_requests = True
     with contextlib.suppress(_CapturedError):
         pypsa.examples.carbon_management().optimize.create_model()
-    return got['spec'], got['sources']
+    return got['sources']
 
 
 class _CapturedError(Exception):
     """Raised from the intercepted `from_spec`, so PyPSA builds no linopy model."""
-
-
-def with_unbounded_absent(text: str) -> str:
-    """*text* with `missing: absent` under each parameter in `UNBOUNDED`, the rest of the file as PyPSA wrote it."""
-    for name in UNBOUNDED:
-        entry = re.search(rf'^(\s+){name}:\n', text, re.MULTILINE)
-        text = f'{text[: entry.end()]}{entry.group(1)}  missing: absent\n{text[entry.end() :]}'
-    return text
 
 
 def table(name: str, value: object) -> pl.DataFrame:
@@ -93,25 +84,20 @@ def as_declared(frame: pl.DataFrame, dtypes: dict[str, str]) -> pl.DataFrame:
 
 
 def main() -> None:
-    spec, sources = captured()
-    text = with_unbounded_absent(spec.to_yaml())
-    (HERE / 'spec.yaml').write_text(text)
-    declared = yaml.safe_load(text)['dimensions']
-    dtypes = {name: (entry or {}).get('dtype', 'str') for name, entry in declared.items()}
+    sources = captured()
+    spec = yaml.safe_load((HERE / 'spec.yaml').read_text())
+    dtypes = {name: entry.get('dtype', 'str') for name, entry in spec['dimensions'].items()}
+    names = [*spec['dimensions'], *spec['relations'], *spec['parameters']]
     folder = HERE / 'sources'
     folder.mkdir(exist_ok=True)
     for stale in folder.glob('*.parquet'):
         stale.unlink()
-    scalars = {}
-    for name, value in sources.items():
-        if isinstance(value, (bool, int, float, np.generic)):
-            scalars[name] = value.item() if isinstance(value, np.generic) else value
-            continue
-        as_declared(table(name, value), dtypes).write_parquet(
+    for name in names:
+        frame = table(name, sources[name]).drop(ONE_LABEL, strict=False)
+        as_declared(frame, dtypes).write_parquet(
             folder / f'{name}.parquet', compression='zstd', compression_level=22, statistics=False
         )
-    (HERE / 'scalars.json').write_text(json.dumps(scalars) + '\n')
-    print(f'{len(sources)} sources: {len(scalars)} scalars, {len(sources) - len(scalars)} tables')
+    print(f'{len(names)} of the {len(sources)} sources')
 
 
 if __name__ == '__main__':
