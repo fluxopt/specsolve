@@ -84,16 +84,19 @@ def test_a_factor_beside_a_sparse_parameter_reads_what_it_reads_unheld(expressio
 
 
 def test_a_named_expression_held_beside_a_sparse_parameter_is_not_what_another_entry_reads() -> None:
-    """`scaled` is built at `w`'s one name for `weighted`, and in full for `capped`, which a build that shared the first would leave eight rows short."""
+    """`scaled` is built at `w`'s one name for `budget`, and in full for `cap`, which a build that shared the first would leave eight rows short.
+
+    The entries build in name order, so `budget` reads `scaled` first.
+    """
     spec = _spec()
     spec['expressions']['scaled'] = {'dims': ['n', 't'], 'expression': '2 * x'}
     spec['constraints'] = {
-        'weighted': {'dims': [], 'expression': 'sum(scaled * w) <= 30'},
-        'capped': {'dims': ['n', 't'], 'expression': 'scaled <= 4'},
+        'budget': {'dims': [], 'expression': 'sum(scaled * w) <= 30'},
+        'cap': {'dims': ['n', 't'], 'expression': 'scaled <= 4'},
     }
     with differential(spec, _data()) as run:
         assert run.relational.metrics().rows == 1 + len(NAMES) * len(HOURS), (
-            'one weighted row, and a cap at every coordinate'
+            'one budget row, and a cap at every coordinate'
         )
         assert run.result.objective == pytest.approx(2.0 * 8 + 7.5 + 10.0 * 8, rel=RTOL), (
             'every `x` at its cap of 2 but `b`, whose four hours share 7.5, and `y` at 10 wherever it exists'
