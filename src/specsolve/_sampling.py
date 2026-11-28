@@ -195,9 +195,18 @@ def _scaled(name: str, table: pl.DataFrame, scaling: Scaled | ScaledRows) -> tup
     factors = np.exp2(rng.uniform(-scaling.spread, scaling.spread, table.height))
     zeroed = rng.random(table.height) < scaling.zeros
     factors[zeroed] = 0.0
-    low, high = 2.0**-scaling.spread, 2.0**scaling.spread
-    line = f'{name} is scaled row by row from {low:.4g} to {high:.4g}, with {int(zeroed.sum())} of its {table.height} rows set to 0'
-    return table.with_columns(pl.col(VALUE) * pl.Series(factors)), line
+    return table.with_columns(pl.col(VALUE) * pl.Series(factors)), _row_line(
+        name, scaling.spread, int(zeroed.sum()), table.height
+    )
+
+
+def _row_line(name: str, spread: float, zeros: int, height: int) -> str:
+    """How a row-by-row scaling changed *name*, saying only the part that changed something."""
+    zeroed = f'{zeros} of its {height} rows set to 0'
+    if not spread:
+        return f'{name} has {zeroed}'
+    scaled = f'{name} is scaled row by row from {2.0**-spread:.4g} to {2.0**spread:.4g}'
+    return f'{scaled}, with {zeroed}' if zeros else scaled
 
 
 def _columns(program: program.Program, name: str) -> list[tuple[str, str]]:

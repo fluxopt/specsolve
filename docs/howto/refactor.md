@@ -1,6 +1,8 @@
 # Checking a refactor
 
 How to show in a test that an edited spec still means what the old one meant.
+The tutorial [Refactor without changing the answer](../refactor.md) walks
+through each check and what it prints.
 [`specsolve.testing`](../reference/api.md#check-a-refactor) holds three
 checks. Use the strongest one your edit keeps:
 

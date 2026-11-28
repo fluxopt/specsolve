@@ -24,6 +24,7 @@ from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _installed_version
 
 from specsolve import errors as errors
+from specsolve import testing as testing
 from specsolve import types as types
 from specsolve._api import build, check, evaluate, solve, tidy, write
 from specsolve._archive import read_archive, read_inputs, scan_archive
