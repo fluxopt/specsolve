@@ -1946,6 +1946,28 @@ def test_an_over_that_is_no_axis_is_refused_before_anything_is_read(over):
     assert f'(got {type(over).__name__})' in str(raised.value), 'the refusal names what it was given'
 
 
+@pytest.mark.parametrize(
+    ('options', 'refusal'),
+    [
+        pytest.param({'solver_name': 'cplex'}, "unknown solver 'cplex'", id='a-solver-nothing-serves'),
+        pytest.param({'solver_name': 'gurobi'}, 'not installed here', id='a-solver-this-environment-cannot-run'),
+        pytest.param({'also_record': 'TimeLimit'}, "also_record='TimeLimit' is one string", id='one-string-to-record'),
+    ],
+)
+def test_a_solve_option_no_slice_could_solve_with_is_refused_before_any_slice_is_cut(options, refusal, monkeypatch):
+    """Every slice solves with the same options, so a bad one is refused before the sweep spends anything.
+
+    The options were checked only by the first slice's solve, after every slice was cut and one was built.
+    """
+    from specsolve._sinks import SOLVERS
+
+    monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
+    monkeypatch.setattr(sps.EachLabel, '_slice', lambda *_a, **_k: pytest.fail('a slice was cut before the refusal'))
+    monkeypatch.setattr(driver, 'build', lambda *_a, **_k: pytest.fail('a slice was built before the refusal'))
+    with pytest.raises((sps.errors.SpecsolveError, ModuleNotFoundError), match=re.escape(refusal)):
+        sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario'), **options)
+
+
 @pytest.mark.parametrize('key_name', ['specsolve_case', 'Specsolve_case', 'SPECSOLVE_CASE'], ids=str)
 def test_a_slice_key_with_the_reserved_prefix_is_refused_in_any_letter_case(key_name):
     """A capital passed the reserved prefix, though a query engine reads `Specsolve_run` as `specsolve_run`."""
@@ -2139,9 +2161,13 @@ def test_a_window_over_a_dimension_not_declared_ordered_is_refused():
 
 
 def test_a_label_sweep_over_a_dimension_the_spec_declares_is_refused():
-    """`EachLabel` squeezes its dimension out of every source, so a declared dimension would be left with no data."""
+    """`EachLabel` squeezes its dimension out of every source, so a declared dimension would be left with no data.
+
+    The key an `EachLabel` derives is that dimension, so a key-name collision
+    was refused first, about a `key_name` the caller never wrote.
+    """
     with pytest.raises(sps.errors.SpecsolveError, match=r"EachLabel\('generator'\) squeezes 'generator'"):
-        sps.solve_over(WINDOW, span_sources(8), sps.EachLabel('generator', key_name='g'))
+        sps.solve_over(WINDOW, span_sources(8), sps.EachLabel('generator'))
 
 
 # ---------------------------------------------------------------------------
@@ -2338,6 +2364,12 @@ def test_one_slice_of_a_sweep_builds_alone():
             'soc_initial',
             "supply 'soc_initial' in sources as the seed",
             id='a-carry-with-no-seed',
+        ),
+        pytest.param(
+            sps.EachWindow('snapshot', horizon=3, lookahead=0, key_name='snapshot'),
+            None,
+            "key_name='snapshot' is a dimension the spec declares",
+            id='a-key-name-that-is-a-dimension',
         ),
     ],
 )
