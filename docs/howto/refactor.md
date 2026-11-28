@@ -15,7 +15,7 @@ failure use the new names. The spec is `examples/dispatch.yaml`.
 
 ```python exec="true" source="material-block" session="refactor"
 import polars as pl
-from mathspec import rename
+from mathspec import rename, to_spec
 
 import specsolve.testing as spt
 
@@ -88,10 +88,10 @@ must agree. A name or an expression in `observe=` must also agree at every
 coordinate:
 
 ```python exec="true" source="material-block" session="refactor"
-capped = rename(OLD, NAMES).to_dict()
-capped['constraints']['cap'] = {'dims': ['snapshot', 'generator'], 'expression': 'dispatch <= capacity'}
+capped = to_spec(OLD).to_dict()
+capped['constraints']['cap'] = {'dims': ['snapshot', 'generator'], 'expression': 'p <= p_max'}
 
-spt.assert_answer_equal(capped, rename(OLD, NAMES).to_dict(), sources, observe=['dispatch'])
+spt.assert_answer_equal(capped, OLD, sources, observe=['p'])
 ```
 
 Primal values are compared only where `observe=` names them, because an
