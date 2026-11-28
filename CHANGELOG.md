@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): a cases: region over fewer dimensions than its terms builds faster ([#2267](https://github.com/fluxopt/specsolve/pull/2267))
 - fix(api): an update keeps the iterators and Arrow readers a build read ([#2266](https://github.com/fluxopt/specsolve/pull/2266))
 - fix(sweep): a sweep refuses a solve option before it cuts a slice ([#2265](https://github.com/fluxopt/specsolve/pull/2265))
 - fix(sweep): build_slice refuses the key name a sweep refuses ([#2261](https://github.com/fluxopt/specsolve/pull/2261))
