@@ -35,6 +35,7 @@ from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,
     Term,
+    Unclaimed,
     acted_along,
     both_regions,
     constant_scalar,
@@ -480,6 +481,7 @@ class QueryBuilder:
             return () if reached == total else (Presence(reachable, fine),)
 
         def pulled(presence: Presence) -> Presence:
+            presence = presence.materialized(self.scope, p.dims)
             join_columns = presence.join_columns(p.dims)
             if not join_columns:
                 return Presence(presence.narrow(reachable, join_columns), fine)
@@ -716,7 +718,7 @@ class _ExpressionWalk:
         the condition's dimensions. A condition reading no dimension
         filters by its own constant instead, and *claimed* is ``None``.
         """
-        presences = tuple(self._relaxed(x, p.dims, when, on) for x in p.presences)
+        presences = tuple(self._relaxed(x, p.dims, when, on, claimed) for x in p.presences)
         region = both_regions(p.region, when)
         if claimed is None:
             carrier, condition = query_condition(self.scope, p.table, when, p.dims)
@@ -727,15 +729,24 @@ class _ExpressionWalk:
         table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
         return replace(p, dims=out_dims, table=table, presences=presences, region=region)
 
-    def _relaxed(self, x: Presence, dims: tuple[str, ...], when: program.Mask, on: tuple[str, ...]) -> Presence:
+    def _relaxed(
+        self, x: Presence, dims: tuple[str, ...], when: program.Mask, on: tuple[str, ...], claimed: pl.LazyFrame | None
+    ) -> Presence:
         """A region's presence, silent about the coordinates the region does not claim.
 
         Unwidened, it would unmake rows another region covers. The
         regions are disjoint, so each coordinate is still held to the
-        one region that claims it. Keyed by no dimension, both halves are
-        the scalar marker [`PRESENT`][], since a table with no columns
+        one region that claims it. The region's few *claimed* rows are kept
+        beside the presence ([`Unclaimed`][specsolve._engine.terms.Unclaimed])
+        rather than its complement written out, which is the product of *on*
+        widened to the presence's columns. Keyed by no dimension, both halves
+        are the scalar marker [`PRESENT`][], since a table with no columns
         holds no rows.
         """
+        keys = x.keys(dims)
+        if claimed is not None and on and keys:
+            return Presence(x.table, keys, (*x.unclaimed, Unclaimed(claimed, on)))
+        x = x.materialized(self.scope, dims)
         have = x.join_columns(dims)
         join_columns = tuple(dict.fromkeys((*have, *on)))
         complement = narrowed(self.scope, on, ~when)

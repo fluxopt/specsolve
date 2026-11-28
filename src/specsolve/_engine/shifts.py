@@ -216,6 +216,7 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
         return tuple(travelled(x) for x in p.presences)
 
     def travelled(presence: Presence) -> Presence:
+        presence = presence.materialized(scope, p.dims)
         source, joined_on = presence.table, presence.joined_on
         if joined_on is not None and not set(edge.keys).issubset(joined_on):
             source, joined_on = scope.widen(source, joined_on, p.dims), None

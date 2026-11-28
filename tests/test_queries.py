@@ -293,6 +293,34 @@ def test_a_presence_is_keyed_only_by_the_dimensions_it_is_sparse_along(presence,
     assert held.joined_on == keys, 'keyed by the dimensions the term has a hole along'
 
 
+@pytest.mark.parametrize(
+    ('held', 'claims'),
+    [
+        pytest.param(['g0'], [{'snapshot': [0, 1]}], id='one region over another dimension'),
+        pytest.param(['g0', 'g2'], [{'generator': ['g1']}], id='one region over the same dimension'),
+        pytest.param([], [{'snapshot': [3]}, {'generator': ['g0', 'g1']}], id='two nested regions, nothing held'),
+    ],
+)
+def test_a_presence_outside_its_regions_admits_what_its_complement_written_out_would(
+    held: list[str], claims: list[dict[str, list]]
+) -> None:
+    """The claimed rows stand in for the region's complement, which is a product less those rows; a filter must not tell them apart."""
+    from specsolve._engine.terms import Presence, Unclaimed
+
+    scope = builder().scope
+    unclaimed = tuple(Unclaimed(pl.LazyFrame(c), tuple(c)) for c in claims)
+    presence = Presence(pl.LazyFrame({'generator': held}, schema={'generator': pl.String}), ('generator',), unclaimed)
+    rows = scope.product(('snapshot', 'generator')).select('snapshot', 'generator')
+    on = presence.join_columns(('snapshot', 'generator'))
+    kept = presence.narrow(rows, on).collect().sort('snapshot', 'generator')
+    written_out = presence.materialized(scope, ('snapshot', 'generator'))
+    expected = written_out.narrow(rows, written_out.join_columns(on)).collect().sort('snapshot', 'generator')
+    assert kept.equals(expected), (
+        'the claimed form keeps the rows the written-out complement keeps, no more, none twice'
+    )
+    assert kept.height > 0, 'the case admits some row, so the comparison is not of two empty tables'
+
+
 def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality():
     """Linopy parity: summing a snapshot-only term over `generator` repeats it."""
     inner = program.Sum(P, (program.Axis('generator'),), dims=('snapshot',))
