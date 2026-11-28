@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -405,26 +405,34 @@ class Model:
                 refused before the solve.
         """
         self._clock.start()
+        return self._solve(SolveOptions.of(solver_name, solver_options, also_record, outputs), start, archive)
+
+    def _solve(
+        self,
+        options: SolveOptions,
+        start: Result | Start | Literal['previous'] | None = 'previous',
+        archive: str | Path | None = None,
+    ) -> Result:
+        """[`solve`][] with its options already checked, which a sweep's slice and [`sps.solve`][solve] call directly.
+
+        Starts no clock: its laps run on from the last one, so a slice's
+        handoff begins where its build or update ended, and [`solve`][]'s
+        own checks are in the handoff they precede.
+        """
         out = None if archive is None else Path(archive)
         if out is not None:
             parquet.require('archive=')
             check_the_target(out)
-        if isinstance(also_record, str):
-            raise SpecsolveError(
-                f'also_record={also_record!r} is one string, which would name each of its letters. '
-                f'Pass a list: also_record=[{also_record!r}].'
-            )
-        asked = checked_outputs(outputs)
         refuse_unknown_start_word(start)
         read = start if start is None or isinstance(start, (str, Result)) else self._read_start(start)
-        held, reloaded = self._handoff(solver_name, solver_options, start=read)
+        held, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
-        vectors = held.run(model.tables, basis='basis' in asked)
+        vectors = held.run(model.tables, basis='basis' in options.outputs)
         self._clock.lap('solve')
         self._solved = vectors.status
-        solved = readback.result(model, vectors, solver_name, self._lower, asked)
-        answered = self._with_record_fields(solved, solver_name, solver_options, also_record or ())
+        solved = readback.result(model, vectors, options.solver_name, self._lower, options.outputs)
+        answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
         answered = answered._taking(self._share())
         if out is not None:
@@ -802,18 +810,10 @@ def solve(
             [`Model.solve`][] refuses — both checked before the build — or as
             [`Model.solve`][] raises.
     """
-    sinks.solver(solver_name)
-    checked_outputs(outputs)
+    options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
     model = build(spec, sources)
     try:
-        return model.solve(
-            solver_name,
-            solver_options=solver_options,
-            also_record=also_record,
-            archive=archive,
-            outputs=outputs,
-            start=start,
-        )
+        return model._solve(options, start, archive)
     finally:
         model.close()
 
@@ -844,6 +844,51 @@ def write(
     with build(spec, sources) as model:
         model.write(out)
     return out
+
+
+@dataclass(frozen=True)
+class SolveOptions:
+    """How one call solves: a solver this environment runs, its options, and what the answer carries.
+
+    A verb makes it with [`of`][specsolve._api.SolveOptions.of] before it reads
+    or builds anything, so a bad option is refused before any work is spent,
+    and a sweep's first slice is not the first to find out. The solver is
+    checked on construction and the fields' types hold the rest, so whatever
+    holds one solves with it; a sweep hands the same one to every slice,
+    pickled where the slice runs in another process.
+    """
+
+    solver_name: str
+    solver_options: dict[str, object] | None
+    also_record: tuple[str, ...]
+    outputs: frozenset[Output]
+
+    def __post_init__(self) -> None:
+        sinks.solver(self.solver_name)
+
+    @classmethod
+    def of(
+        cls,
+        solver_name: str,
+        solver_options: Mapping[str, object] | None,
+        also_record: Sequence[str] | None,
+        outputs: Iterable[str],
+    ) -> SolveOptions:
+        """The options a verb was called with, in the types a solve reads.
+
+        Raises:
+            SpecsolveError: A solver name nothing serves, a bare string as
+                *also_record* or *outputs*, or a name in *outputs* that is not
+                an output.
+            ModuleNotFoundError: A solver whose package this environment does
+                not have.
+        """
+        if isinstance(also_record, str):
+            raise SpecsolveError(
+                f'also_record={also_record!r} is one string, which would name each of its letters. '
+                f'Pass a list: also_record=[{also_record!r}].'
+            )
+        return cls(solver_name, dict(solver_options or {}) or None, tuple(also_record or ()), checked_outputs(outputs))
 
 
 def _json_value(value: object) -> object:
