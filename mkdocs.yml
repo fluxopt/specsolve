@@ -36,6 +36,7 @@ nav:
       - Archiving a solve: howto/archiving.md
       - Reading a directory of runs: howto/warehouse.md
       - Debugging a wrong answer: howto/debug.md
+      - Checking a refactor: howto/refactor.md
   - Reference:
       - Python API: reference/api.md
       - The data contract: reference/data.md

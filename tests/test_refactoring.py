@@ -1,0 +1,294 @@
+"""`specsolve.testing`: a refactor that keeps what it claims to keep passes, and one that does not fails by name."""
+
+from __future__ import annotations
+
+import copy
+
+import polars as pl
+import pytest
+
+import specsolve.testing as spt
+
+BASE = {
+    'dimensions': {'snapshot': {'dtype': 'int'}, 'generator': {}},
+    'parameters': {
+        'p_max': {'dims': ['generator']},
+        'cost': {'dims': ['generator']},
+        'load': {'dims': ['snapshot']},
+    },
+    'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
+    'constraints': {'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) >= load'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
+}
+
+SOURCES = {
+    'generator': pl.Series('generator', ['wind', 'gas']),
+    'snapshot': pl.Series('snapshot', [0, 1, 2]),
+    'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [50.0, 200.0]}),
+    'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [1.0, 50.0]}),
+    'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [60.0, 80.0, 40.0]}),
+}
+
+NAMES = {'p': 'dispatch', 'p_max': 'capacity'}
+
+
+def spec(*edits: tuple[str, object]) -> dict:
+    """``BASE`` with each ``('section.entry.key', value)`` set, and a value of ``None`` deleting its key."""
+    written = copy.deepcopy(BASE)
+    for path, value in edits:
+        *parents, last = path.split('.')
+        held = written
+        for key in parents:
+            held = held.setdefault(key, {})
+        if value is None:
+            del held[last]
+        else:
+            held[last] = value
+    return written
+
+
+def renamed(*edits: tuple[str, object]) -> dict:
+    """``spec(*edits)`` in the names ``NAMES`` gives, written by hand as a refactor would be."""
+    written = spec(*edits)
+    written['parameters']['capacity'] = written['parameters'].pop('p_max')
+    written['variables']['dispatch'] = written['variables'].pop('p')
+    written['variables']['dispatch']['bounds']['upper'] = 'capacity'
+    for entry in written['constraints'].values():
+        entry['expression'] = entry['expression'].replace('p,', 'dispatch,').replace('p <', 'dispatch <')
+    written['objective']['expression'] = written['objective']['expression'].replace('p *', 'dispatch *')
+    return written
+
+
+# --- spec level -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('after', 'names'),
+    [
+        pytest.param(renamed(), NAMES, id='a-rename'),
+        pytest.param(spec(('objective.expression', 'sum(cost * p)')), None, id='factors-of-a-product-swapped'),
+        pytest.param(dict(reversed(BASE.items())), None, id='sections-in-another-order'),
+    ],
+)
+def test_a_spec_that_only_moves_names_and_order_passes(after, names):
+    spt.assert_spec_equal(BASE, after, names=names)
+
+
+def test_a_spec_that_states_something_else_fails_with_the_canonical_diff():
+    with pytest.raises(AssertionError) as raised:
+        spt.assert_spec_equal(BASE, renamed(('objective.expression', 'sum(2 * p * cost)')), names=NAMES)
+    assert '-  expression: sum(cost * dispatch)' in str(raised.value), 'the diff is in the new names'
+
+
+# --- build level ----------------------------------------------------------------------------------------
+
+SPLIT = spec(
+    ('constraints.balance', None),
+    ('constraints.high', {'dims': ['snapshot'], 'where': 'load > 50', 'expression': 'sum(p, over=generator) >= load'}),
+    ('constraints.low', {'dims': ['snapshot'], 'where': 'load <= 50', 'expression': 'sum(p, over=generator) >= load'}),
+)
+
+REDUNDANT = spec(('constraints.cap', {'dims': ['snapshot', 'generator'], 'expression': 'p <= p_max'}))
+
+
+@pytest.mark.parametrize(
+    ('before', 'after', 'options'),
+    [
+        pytest.param(BASE, renamed(), {'names': NAMES}, id='a-rename'),
+        pytest.param(
+            BASE,
+            spec(('constraints.balance.expression', 'load <= sum(p, over=generator)')),
+            {},
+            id='an-inequality-written-the-other-way-round',
+        ),
+        pytest.param(
+            spec(('constraints.balance.expression', 'sum(p, over=generator) == load')),
+            spec(('constraints.balance.expression', 'load == sum(p, over=generator)')),
+            {},
+            id='an-equality-written-the-other-way-round',
+        ),
+        pytest.param(
+            BASE,
+            spec(
+                ('expressions.supply', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator)'}),
+                ('constraints.balance.expression', 'supply >= load'),
+            ),
+            {},
+            id='a-named-expression-takes-the-place-of-its-body',
+        ),
+        pytest.param(BASE, spec(('variables.p.dims', ['generator', 'snapshot'])), {}, id='dimensions-reordered'),
+        pytest.param(SPLIT, BASE, {'merged': {'balance': ['high', 'low']}}, id='two-constraints-merged-into-one'),
+        pytest.param(REDUNDANT, BASE, {'removed': ['cap']}, id='a-constraint-removed-on-purpose'),
+    ],
+)
+def test_a_refactor_that_keeps_the_model_passes(before, after, options):
+    spt.assert_build_equal(before, after, SOURCES, **options)
+
+
+@pytest.mark.parametrize(
+    ('after', 'options', 'printed'),
+    [
+        pytest.param(
+            renamed(('objective.expression', 'sum(2 * p * cost)')),
+            {'names': NAMES},
+            'objective term dispatch[generator=gas, snapshot=0]: coefficient 50 before, 100 after',
+            id='a-cost-doubled',
+        ),
+        pytest.param(
+            spec(('constraints.balance.expression', 'sum(p, over=generator) >= 2 * load')),
+            {},
+            'row balance[snapshot=0]: rhs -60 before, -120 after',
+            id='a-right-hand-side-changed',
+        ),
+        pytest.param(
+            spec(('variables.p.bounds.upper', None)),
+            {},
+            'column p[generator=gas, snapshot=0]: upper 200 before, inf after',
+            id='a-bound-dropped',
+        ),
+        pytest.param(
+            spec(('constraints.balance.expression', 'sum(p, over=generator) == load')),
+            {},
+            'row balance[snapshot=0]: sense <= before, == after',
+            id='an-inequality-made-an-equality',
+        ),
+    ],
+)
+def test_a_refactor_that_changes_the_model_fails_at_the_difference(after, options, printed):
+    with pytest.raises(AssertionError) as raised:
+        spt.assert_build_equal(BASE, after, SOURCES, **options)
+    assert printed in str(raised.value)
+
+
+def test_a_constraint_lost_without_saying_so_fails_with_the_argument_that_says_so():
+    with pytest.raises(AssertionError) as raised:
+        spt.assert_build_equal(REDUNDANT, BASE, SOURCES)
+    assert 'row cap[generator=gas, snapshot=0]: only before' in str(raised.value)
+    assert "The new spec has no 'cap'. Pass an entry the refactor deletes in removed=" in str(raised.value)
+
+
+def test_two_constraints_with_rows_at_one_coordinate_do_not_merge():
+    both = spec(
+        ('constraints.balance', None),
+        ('constraints.high', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) >= load'}),
+        ('constraints.low', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) >= load'}),
+    )
+    with pytest.raises(
+        AssertionError, match=r'joins two rows of the old spec at one coordinate of the new: balance\[snapshot=0\]'
+    ):
+        spt.assert_build_equal(both, BASE, SOURCES, merged={'balance': ['high', 'low']})
+
+
+@pytest.mark.parametrize(
+    'check',
+    [
+        pytest.param(spt.assert_build_equal, id='build'),
+        pytest.param(spt.assert_answer_equal, id='answer'),
+    ],
+)
+def test_a_change_the_data_never_builds_fails_rather_than_passing_unseen(check):
+    """A constraint whose ``where:`` no coordinate meets builds no row, so any edit to it would pass."""
+    unbuilt = {'dims': ['snapshot'], 'where': 'load > 1000', 'expression': 'sum(p, over=generator) <= load'}
+    before = spec(('constraints.peak', unbuilt))
+    after = spec(('constraints.peak', unbuilt | {'expression': 'sum(p, over=generator) <= 2 * load'}))
+    with pytest.raises(AssertionError, match="this data builds nothing of constraint 'peak', before the refactor"):
+        check(before, after, SOURCES)
+
+
+@pytest.mark.parametrize(
+    ('options', 'refusal'),
+    [
+        pytest.param(
+            {'removed': ['nowhere']},
+            "removed names 'nowhere', which the old spec does not declare",
+            id='removed-unknown',
+        ),
+        pytest.param(
+            {'removed': ['balance']},
+            "removed names 'balance', which the new spec still declares",
+            id='removed-still-there',
+        ),
+        pytest.param(
+            {'merged': {'load': ['balance']}},
+            "merged names 'load', which is not a constraint",
+            id='merged-into-a-parameter',
+        ),
+        pytest.param(
+            {'merged': {'balance': ['nowhere']}}, "the old spec has no constraint 'nowhere'", id='merged-from-unknown'
+        ),
+    ],
+)
+def test_an_argument_the_two_specs_do_not_bear_out_is_refused_before_a_build(options, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        spt.assert_build_equal(BASE, BASE, SOURCES, **options)
+
+
+# --- answer level ---------------------------------------------------------------------------------------
+
+CENTS = spec(
+    ('parameters.cost', None),
+    ('parameters.cost_cents', {'dims': ['generator']}),
+    ('objective.expression', 'sum(p * cost_cents) / 100'),
+)
+
+
+def in_cents(sources: dict) -> dict:
+    """The renamed sources, with the cost a parameter of its own in cents."""
+    cost = sources.pop('cost')
+    return sources | {'cost_cents': cost.with_columns(pl.col('value') * 100)}
+
+
+@pytest.mark.parametrize(
+    ('before', 'after', 'options'),
+    [
+        pytest.param(BASE, renamed(), {'names': NAMES, 'observe': ['dispatch']}, id='a-rename'),
+        pytest.param(REDUNDANT, BASE, {'observe': ['p']}, id='a-redundant-constraint-dropped'),
+        pytest.param(
+            BASE,
+            spec(('constraints.total', {'dims': [], 'expression': 'sum(p) >= 180'})),
+            {'observe': ['p']},
+            id='a-valid-inequality-added',
+        ),
+        pytest.param(
+            BASE,
+            CENTS,
+            {
+                'removed': ['cost'],
+                'after_sources': in_cents,
+                'observe': [('sum(p * cost)', 'sum(p * cost_cents) / 100')],
+            },
+            id='the-data-reshaped-with-the-spec',
+        ),
+    ],
+)
+def test_a_refactor_that_keeps_the_answer_passes(before, after, options):
+    spt.assert_answer_equal(before, after, SOURCES, **options)
+
+
+@pytest.mark.parametrize(
+    ('after', 'options', 'printed'),
+    [
+        pytest.param(
+            spec(('objective.expression', 'sum(2 * p * cost)')),
+            {},
+            'objective: 2140 before, 4280 after',
+            id='a-cost-doubled',
+        ),
+        pytest.param(
+            spec(('variables.p.bounds.upper', 0)),
+            {},
+            'termination: optimal before, infeasible after',
+            id='a-model-made-infeasible',
+        ),
+        pytest.param(
+            BASE,
+            {'observe': [('sum(p, over=generator)', 'sum(2 * p, over=generator)')]},
+            'sum(2 * p, over=generator)[snapshot=0]: value 60 before, 120 after',
+            id='an-observed-quantity-that-differs',
+        ),
+    ],
+)
+def test_a_refactor_that_changes_the_answer_fails_at_the_difference(after, options, printed):
+    with pytest.raises(AssertionError) as raised:
+        spt.assert_answer_equal(BASE, after, SOURCES, **options)
+    assert printed in str(raised.value)
