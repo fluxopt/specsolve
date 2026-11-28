@@ -153,4 +153,3 @@ These pages go further:
 | [Solving many scenarios](howto/scenarios.md) | one model for several sets of data, in one call |
 | [Debugging a wrong answer](howto/debug.md) | when a model solves and the number is wrong |
 | [Examples](examples/index.md) | every model in the repository |
-| [Refactor without changing the answer](refactor.md) | edit a spec, and let a test say whether it still means the same |

@@ -23,7 +23,6 @@ nav:
       - Your data: tables.md
       - Change it and solve again: change.md
       - A model too large for one solve: sweep.md
-      - Refactor without changing the answer: refactor.md
   - How-to guides:
       - Preparing the data: howto/data.md
       - Choosing a solver: howto/solvers.md
@@ -37,7 +36,7 @@ nav:
       - Archiving a solve: howto/archiving.md
       - Reading a directory of runs: howto/warehouse.md
       - Debugging a wrong answer: howto/debug.md
-      - Checking a refactor: howto/refactor.md
+      - Refactoring a spec: howto/refactor.md
   - Reference:
       - Python API: reference/api.md
       - The data contract: reference/data.md

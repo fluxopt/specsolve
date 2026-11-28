@@ -135,7 +135,7 @@ sps.solve(result.spec, result.sources)
 
 ### Check a refactor
 
-How to use them: [Checking a refactor](../howto/refactor.md).
+How to use them: [Refactoring a spec](../howto/refactor.md).
 
 ::: specsolve.testing.assert_spec_equal
     options:
