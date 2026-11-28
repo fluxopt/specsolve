@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- feat(api): a test checks that a refactored spec keeps its spec, its build or its answer ([#PR](https://github.com/fluxopt/specsolve/pull/PR))
+- feat(api): a test checks that a refactored spec keeps its spec, its build or its answer ([#2264](https://github.com/fluxopt/specsolve/pull/2264))
 - refactor(api): timings show the program specialized once, in the attach ([#2260](https://github.com/fluxopt/specsolve/pull/2260))
 - refactor(api): eight steps of timings are renamed to say what each does ([#2259](https://github.com/fluxopt/specsolve/pull/2259))
 - docs(development): one diagram draws a build and solve, phase by phase ([#2258](https://github.com/fluxopt/specsolve/pull/2258))
