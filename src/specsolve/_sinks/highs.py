@@ -262,8 +262,13 @@ class Highs(Solver):
     def _change_coefficients(
         self, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
-        """``changeCoeff``, one call per coefficient: HiGHS has no call that takes several."""
+        """``changeCoeff``, one call per coefficient: HiGHS has no call that takes several.
+
+        It drops a value at or below ``small_matrix_value`` here as at a load,
+        and says nothing, so the same warning goes first.
+        """
         h = self._handle
+        _warn_dropped(h, values, values, 'constraint')
         for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
             _loaded(h, h.changeCoeff(row, col, value), 'a new coefficient')
 

@@ -75,3 +75,16 @@ def test_the_callers_small_matrix_value_decides_what_is_dropped():
         result = sps.solve(ROW, _a(5e-10), solver_options={'small_matrix_value': 1e-9})
     with result:
         assert result.termination_condition == 'infeasible'
+
+
+def test_a_coefficient_an_update_moves_below_the_cut_warns():
+    """A coefficient taken in place on the loaded model went to ``changeCoeff`` unchecked.
+
+    HiGHS dropped the 5e-13 as it does on a load, and returns ``kOk``, so the
+    row read ``0 >= 0.001`` with no word of why.
+    """
+    with sps.build(ROW, _a(1.0)) as model:
+        model.solve().close()
+        with pytest.warns(SpecsolveWarning, match=r'drops 1 constraint coefficient.*5e-13.*1e-12'):
+            model.update(_a(5e-13)).solve().close()
+        assert model.metrics().solver_instances == 1, 'the coefficient went in place, not by a load'
