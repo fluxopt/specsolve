@@ -472,10 +472,10 @@ class _Named:
 
 
 def _owners(held: Mapping[str, Indexed], dims: Mapping[str, Sequence[str]], index: str, kind: str) -> pl.DataFrame:
-    """``(index, kind, at)``: the entry that owns each solver index, and its coordinate with dimensions sorted.
+    """``(index, kind, at)``: the entry that owns each solver index, and its coordinate.
 
-    Dimensions are sorted so that an entry whose ``dims:`` the refactor
-    reordered still names its coordinates the same way.
+    A spec holds each entry's ``dims:`` sorted, so an entry whose ``dims:``
+    the refactor reordered names its coordinates the same way.
     """
     parts = []
     for name, indexed in held.items():
@@ -485,7 +485,7 @@ def _owners(held: Mapping[str, Indexed], dims: Mapping[str, Sequence[str]], inde
             table.select(
                 pl.col(index).cast(pl.Int64),
                 pl.lit(name).alias(kind),
-                coordinate_expr({d: schema[d] for d in sorted(dims[name])}).alias('at'),
+                coordinate_expr({d: schema[d] for d in dims[name]}).alias('at'),
             ).pipe(collected)
         )
     if not parts:
