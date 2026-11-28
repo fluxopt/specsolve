@@ -29,6 +29,9 @@ _OCTAVES = 1.0
 #: The largest share of rows a table sets to zero, or loses, and of labels a dimension loses.
 _SHARE = 0.5
 
+#: The smallest exponent a scaling as a whole draws, so that a change is never a factor of 1.
+_LEAST = 0.1
+
 #: The seeds the row-by-row choices draw from.
 _SEEDS = 2**32 - 1
 
@@ -86,8 +89,10 @@ def plans(program: program.Program, tables: Mapping[str, pl.DataFrame]) -> Searc
     """The plans Hypothesis draws for *tables*, the tidy data of *program*.
 
     Each entry is ``None``, no change, first in its ``one_of``, because
-    Hypothesis shrinks towards the first branch. A float shrinks towards 0
-    and an integer towards its least value, which is no change too.
+    Hypothesis shrinks towards the first branch. Every other branch is a
+    change, so that no sample is spent on a copy of the data: a window cuts
+    a label, a subset or a drop removes at least one, and a scaling as a
+    whole is at least ``2 ** _LEAST`` away from 1.
 
     Raises:
         ImportError: Hypothesis is not installed.
@@ -102,9 +107,10 @@ def plans(program: program.Program, tables: Mapping[str, pl.DataFrame]) -> Searc
         if count <= 1:
             continue
         edge = st.integers(0, (count - 1) // 2)
-        cut = st.builds(Window, edge, edge) if dimension.ordered else st.builds(Subset, share, seed)
+        window = st.builds(Window, edge, edge).filter(lambda w: w.head or w.tail)
+        cut = window if dimension.ordered else st.builds(Subset, share, seed)
         labels[name] = st.one_of(st.none(), cut)
-    exponent = st.floats(-_OCTAVES, _OCTAVES)
+    exponent = st.floats(-_OCTAVES, _OCTAVES).filter(lambda e: abs(e) >= _LEAST)
     values = {
         name: st.one_of(
             st.none(), st.builds(Scaled, exponent), st.builds(ScaledRows, st.floats(0, _OCTAVES), share, seed)
@@ -148,7 +154,7 @@ def applied(
             table, line = _scaled(name, table, scaling)
             said.append((name, line))
         if (dropping := plan.rows.get(name)) is not None and table.height:
-            survives = np.random.default_rng(dropping.seed).random(table.height) >= dropping.share
+            survives = _survivors(dropping.seed, dropping.share, table.height, least=0)
             said.append((name, f'{name} loses {table.height - int(survives.sum())} of its {table.height} rows'))
             table = table.filter(pl.Series(survives))
         drawn[name] = table
@@ -159,10 +165,18 @@ def _kept(labels: pl.Series, cut: Window | Subset) -> pl.Series:
     """The labels a dimension keeps under *cut*: never none."""
     if isinstance(cut, Window):
         return labels.slice(cut.head, labels.len() - cut.head - cut.tail)
-    keep = np.random.default_rng(cut.seed).random(labels.len()) >= cut.share
-    if not keep.any():
-        keep[0] = True
-    return labels.filter(pl.Series(keep))
+    return labels.filter(pl.Series(_survivors(cut.seed, cut.share, labels.len(), least=1)))
+
+
+def _survivors(seed: int, share: float, count: int, *, least: int) -> np.ndarray:
+    """Which of *count* items survive a cut of each with probability *share*: at least one is cut, at least *least* kept."""
+    rng = np.random.default_rng(seed)
+    survives = rng.random(count) >= share
+    if survives.all():
+        survives[rng.integers(0, count)] = False
+    if survives.sum() < least:
+        survives[rng.integers(0, count)] = True
+    return survives
 
 
 def _cut_line(name: str, labels: pl.Series, kept: pl.Series) -> str:

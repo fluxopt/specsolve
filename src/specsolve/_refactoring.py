@@ -259,7 +259,7 @@ def _checked(
 
     *compare* returns the differences, or the reason a pair says nothing,
     such as two solves with no optimum. That reason fails on *sources* and
-    rejects a sample. Samples are drawn from the old spec as the caller
+    skips a sample. Samples are drawn from the old spec as the caller
     wrote it, so a failure shows a sample under the caller's own names.
     """
     old_sources, new_sources = pair.sources_for(sources)

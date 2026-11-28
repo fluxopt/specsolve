@@ -383,31 +383,38 @@ def changes(message: str) -> list[str]:
 
 @needs_hypothesis
 @pytest.mark.parametrize(
-    ('check', 'before', 'after', 'change'),
+    ('check', 'before', 'after', 'tables'),
     [
         pytest.param(
             spt.assert_answer_equal,
             BASE,
             spec(('constraints.total', {'dims': [], 'expression': 'sum(p) >= 180'})),
-            'load is scaled by 0.5',
+            ('load ', 'snapshot '),
             id='a-cut-that-holds-only-on-the-given-load',
         ),
         pytest.param(
             spt.assert_build_equal,
             spec(('variables.p.where', 'p_max > 0')),
             spec(('variables.p.where', 'p_max > 40')),
-            'p_max is scaled by 0.5',
+            ('p_max ',),
             id='a-condition-that-agrees-only-on-the-given-capacity',
         ),
     ],
 )
 def test_an_edit_that_agrees_only_on_the_given_data_fails_on_the_smallest_sample_that_shows_it(
-    check, before, after, change
+    check, before, after, tables
 ):
-    """Both edits agree on ``SOURCES``; a sample with the parameter halved tells them apart, and is all it takes."""
+    """Both edits agree on ``SOURCES``, and one change to a table the edit reads tells them apart.
+
+    Less load or fewer snapshots each bring the total load under the cut, so
+    either is a smallest sample, and which one the shrink reaches can differ
+    between processes.
+    """
     with pytest.raises(AssertionError, match='on a sample of the data') as raised:
         check(before, after, SOURCES)
-    assert changes(str(raised.value)) == [change], 'the sample shrinks to the one change that shows the difference'
+    found = changes(str(raised.value))
+    assert len(found) == 1, f'the sample shrinks to one change, not {found}'
+    assert found[0].startswith(tables), f'the change is to a table the edit reads: {found[0]}'
 
 
 @needs_hypothesis
@@ -432,10 +439,14 @@ def test_a_sample_the_new_spec_refuses_and_the_old_one_builds_fails():
 
 @needs_hypothesis
 def test_samples_that_rarely_solve_fail_rather_than_pass_on_the_few_that_do():
-    """The load meets the whole capacity, so almost any sample with more load or less capacity is infeasible."""
+    """Every generator runs at its capacity and the load is their sum, so any other load or capacity is infeasible."""
+    pinned = spec(
+        ('variables.p.bounds.lower', 'p_max'),
+        ('constraints.balance.expression', 'sum(p, over=generator) == load'),
+    )
     tight = SOURCES | {'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [250.0, 250.0, 250.0]})}
     with pytest.raises(AssertionError, match=r'\d+ of 20 samples were skipped'):
-        spt.assert_answer_equal(BASE, BASE, tight)
+        spt.assert_answer_equal(pinned, pinned, tight)
 
 
 def test_a_mapping_for_the_new_data_is_refused_with_samples():
