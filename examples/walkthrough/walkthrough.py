@@ -148,7 +148,7 @@ def model_tables(program: Any) -> BuiltModel:
     program, and the engine assembles the model from them.
     """
     banner(4, 'plan + data -> the model tables', '_engine/assembly.py')
-    built = build(program, attach_sources(program, SOURCES)[1], Measured(), untimed)
+    built = build(attach_sources(program, SOURCES)[1], Measured(), untimed)
     tables = built.tables
     for name, table in (
         ('cols', tables.cols),

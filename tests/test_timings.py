@@ -32,7 +32,6 @@ DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0
 GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
 
 BUILD = [
-    ('specialize', None),
     ('variable', 'p'),
     ('variable', 'q'),
     ('constraint', 'balance'),
@@ -53,8 +52,8 @@ def _clocks(metrics: sps.types.Metrics) -> dict[str, float]:
     return {phase: getattr(metrics, f'{phase}_seconds') for phase in PHASES}
 
 
-def test_a_build_logs_its_specializing_each_entry_and_its_stacking_in_build_order():
-    """The build phase's rows name the step: the program specialized, each entry, then the two stacking steps."""
+def test_a_build_logs_each_entry_and_its_stacking_in_build_order():
+    """The build phase's rows name the step: each entry, then the two stacking steps."""
     with sps.build(SPEC, DATA) as model:
         build = model.timings().filter(phase='build')
     assert build.select('step', 'entry').rows() == BUILD, 'every step once, in the order the build takes them'
@@ -87,7 +86,7 @@ def test_each_run_adds_up_to_the_result_it_handed_back():
         assert _by_phase(timings.filter(run=run)) == pytest.approx(_clocks(result.metrics), rel=1e-12), (
             f'run {run} is its result'
         )
-    assert timings.filter(run=2, phase='build', step='specialize').height == 2, (
+    assert timings.filter(run=2, phase='build', step='matrix').height == 2, (
         'two builds before the third solve, both logged'
     )
 
@@ -138,7 +137,6 @@ def test_a_slow_entry_shows_in_its_own_row(monkeypatch):
 @pytest.mark.parametrize(
     ('module', 'slowed', 'row'),
     [
-        pytest.param('assembly', 'short_parameters', 'specialize', id='specialize-reading-the-short-parameters'),
         pytest.param('assembly', '_row_starts', 'matrix', id='matrix'),
         pytest.param('assembly', '_stack', 'sink_tables', id='sink-tables-stacking-the-columns'),
         pytest.param('assembly', 'BuiltModel', 'sink_tables', id='sink-tables-making-the-built-model'),
@@ -177,7 +175,7 @@ def test_a_build_that_raises_keeps_the_laps_it_reached(monkeypatch):
         with pytest.raises(RuntimeError, match='the build fails here'):
             model.update(DATA)
         rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(BUILD) :]
-    assert rebuilt == BUILD[:5], 'the second build logs up to the entry that raised, it included, and nothing after'
+    assert rebuilt == BUILD[:4], 'the second build logs up to the entry that raised, it included, and nothing after'
 
 
 def test_a_model_with_no_objective_logs_no_objective_row():
@@ -318,7 +316,7 @@ def test_a_tidy_logs_the_read_and_each_source_held_to_its_shape_in_order():
 
 
 def test_an_attach_logs_each_table_encoded_and_checked_then_what_the_model_makes_of_it():
-    """Each relation and parameter encoded and held to its content, then the fill, the settling and the assumptions."""
+    """Each relation and parameter encoded and held to its content, then the fill, the specializing and the assumptions."""
     with sps.build(GROUPED, GROUPED_DATA) as model:
         steps = _attach_steps(model)
         attach = model.timings().filter(phase='attach').get_column('seconds').sum()
@@ -331,7 +329,7 @@ def test_an_attach_logs_each_table_encoded_and_checked_then_what_the_model_makes
         ('encode', 'p_max'),
         ('content', 'p_max'),
         ('fill', None),
-        ('settle', None),
+        ('specialize', None),
         ('assumptions', None),
     ], 'every step once, in the order the attach takes them: each entry by name'
     assert attach == pytest.approx(whole, rel=1e-12), 'and the attach adds up'
@@ -352,7 +350,8 @@ def test_an_attach_logs_each_table_encoded_and_checked_then_what_the_model_makes
             id='a-parameter-s-content',
         ),
         pytest.param(attaching, 'filled_parameters', ('attach', 'fill', None), id='the-fill'),
-        pytest.param(attaching, 'settle', ('attach', 'settle', None), id='the-settling'),
+        pytest.param(attaching, 'settle', ('attach', 'specialize', None), id='the-conditions-settled'),
+        pytest.param(attaching, 'specialized', ('attach', 'specialize', None), id='the-program-rewritten'),
         pytest.param(attaching, 'check_assumptions', ('attach', 'assumptions', None), id='the-assumptions'),
     ],
 )

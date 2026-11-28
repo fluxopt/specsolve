@@ -75,6 +75,7 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
         dimensions=dimensions,
         relations={name: table.lazy() for name, table in relations.items()},
         parameter_rows={name: table.height for name, table in parameters.items()},
+        program=program,
     )
 
 
