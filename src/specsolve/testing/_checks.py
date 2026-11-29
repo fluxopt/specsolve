@@ -23,8 +23,8 @@ from specsolve._collect import collected
 from specsolve._inputs import as_program, as_spec
 from specsolve._messages import coordinate_expr
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
-from specsolve._sampling import Plan, applied, describe, plans
 from specsolve.errors import DataError
+from specsolve.testing._samples import Plan, applied, describe, plans
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence

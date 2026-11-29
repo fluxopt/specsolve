@@ -541,7 +541,7 @@ def test_every_change_a_sample_draws_changes_the_data():
 
     from specsolve._api import tidy
     from specsolve._inputs import as_program
-    from specsolve._sampling import Dropped, Scaled, applied, plans
+    from specsolve.testing._samples import Dropped, Scaled, applied, plans
 
     lenient = spec(('parameters.p_max.missing', 0), ('dimensions.snapshot.ordered', True))
     program, tables = as_program(lenient), tidy(lenient, SOURCES)

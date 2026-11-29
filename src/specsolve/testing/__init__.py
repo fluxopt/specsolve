@@ -23,6 +23,6 @@ Example::
         spt.assert_build_equal('old/dispatch.yaml', 'dispatch.yaml', sources, names=NAMES)
 """
 
-from specsolve._refactoring import assert_answer_equal, assert_build_equal, assert_spec_equal
+from specsolve.testing._checks import assert_answer_equal, assert_build_equal, assert_spec_equal
 
 __all__ = ['assert_answer_equal', 'assert_build_equal', 'assert_spec_equal']
