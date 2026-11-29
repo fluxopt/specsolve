@@ -9,7 +9,7 @@ reaches a build or a read.
 from __future__ import annotations
 
 import math
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -25,7 +25,7 @@ from specsolve._engine.scope import Scope, reads_as_zero
 from specsolve._engine.specialize import settle, specialized
 from specsolve._messages import coordinate_text, missing_row_message, negative_window_message
 from specsolve._names import VALUE
-from specsolve.errors import DataError, SpecsolveError
+from specsolve.errors import DataError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -87,35 +87,25 @@ def _within_where(declared: program.Program, data: AttachedSources) -> tuple[pro
     are dropped; ``missing:`` applies where it holds: a missing row there is
     refused, filled with the value, or left absent. The program returned
     declares each such parameter ``missing: absent`` with no ``where:``, so
-    nothing after this step reads a parameter's condition. A condition that
-    reads another conditioned parameter reads it once that one is written.
+    nothing after this step reads a parameter's condition. mathspec refuses
+    a condition that reads a conditioned parameter, so every condition reads
+    the data as given and the order does not count.
 
     Raises:
         DataError: A ``missing: refused`` parameter short of a row where its
             condition holds.
-        SpecsolveError: Parameters whose conditions read each other.
     """
-    pending = {name: p.where for name, p in declared.parameters.items() if p.where is not None}
-    if not pending:
+    conditioned = [name for name, p in declared.parameters.items() if p.where is not None]
+    if not conditioned:
         return declared, data
-    parameters, rows = dict(data.parameters), dict(data.parameter_rows)
-    entries = dict(declared.parameters)
-    while pending:
-        ready = [name for name, where in pending.items() if not _parameters_in(where) & pending.keys()]
-        if not ready:
-            raise SpecsolveError(
-                f'the conditions of the parameters {sorted(pending)} read each other, so none can be read first.'
-            )
-        for name in ready:
-            del pending[name]
-            entry = declared.parameters[name]
-            scope = Scope(
-                replace(declared, parameters=entries), replace(data, parameters=parameters, parameter_rows=rows), {}
-            )
-            held = narrowed(scope, entry.dims, entry.where).select(*entry.dims).pipe(collected) if entry.dims else None
-            table = _held_where(name, entry, parameters[name].pipe(collected), held)
-            parameters[name], rows[name] = table.lazy(), table.height
-            entries[name] = replace(entry, where=None, missing='absent')
+    scope = Scope(declared, data, {})
+    parameters, rows, entries = dict(data.parameters), dict(data.parameter_rows), dict(declared.parameters)
+    for name in conditioned:
+        entry = declared.parameters[name]
+        held = narrowed(scope, entry.dims, entry.where).select(*entry.dims).pipe(collected) if entry.dims else None
+        table = _held_where(name, entry, parameters[name].pipe(collected), held)
+        parameters[name], rows[name] = table.lazy(), table.height
+        entries[name] = replace(entry, where=None, missing='absent')
     return replace(declared, parameters=entries), replace(data, parameters=parameters, parameter_rows=rows)
 
 
@@ -140,20 +130,6 @@ def _held_where(name: str, entry: program.Parameter, table: pl.DataFrame, held: 
         )
     filled = held.join(kept, on=dims, how='left').with_columns(pl.col(VALUE).fill_null(entry.missing))
     return filled.select(*dims, pl.col(VALUE).cast(table.schema[VALUE]))
-
-
-def _parameters_in(mask: program.Mask) -> set[str]:
-    """The parameters a condition reads, wherever they stand in it."""
-    found, stack = set(), [mask]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, program_module.ParameterDefined | program_module.ParameterComparison):
-            found.add(node.name)
-        if is_dataclass(node) and not isinstance(node, type):
-            stack.extend(getattr(node, f.name) for f in fields(node))
-        elif isinstance(node, (tuple, list)):
-            stack.extend(node)
-    return found
 
 
 def filled_parameters(declared: program.Program) -> frozenset[str]:
