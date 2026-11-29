@@ -154,7 +154,9 @@ def assert_build_equal(
         AssertionError: The builds differ on *sources* or on a sample, each
             difference listed in the new names, with the sample that shows
             it. Also when an entry both specs declare, and the refactor
-            changed, builds no column or no row on *sources*, when the new
+            changed, builds no column or no row on *sources*, unless
+            *columns* is given, since then every entry may have changed and
+            no one set of data builds them all; when the new
             spec refuses a sample the old one builds, and when more copies
             are skipped than compared.
         ValueError: A name in *removed* that the specs do not declare where
@@ -173,7 +175,9 @@ def assert_build_equal(
     def compare(old: _Named, new: _Named) -> list[str]:
         return old.differences(new, rtol)
 
-    _checked(pair, sources, samples, seed, 'the two specs build different models', read, compare, _hint(pair))
+    head = 'the two specs build different models'
+    hint = _hint(pair) if columns is None else ''
+    _checked(pair, sources, samples, seed, head, read, compare, hint, guarded=columns is None)
 
 
 def assert_answer_equal(
@@ -273,6 +277,8 @@ def _checked[T](
     read: Callable[[Model, str], T],
     compare: Callable[[T, T], list[str] | str],
     hint: str,
+    *,
+    guarded: bool = True,
 ) -> None:
     """Compare the two builds on *sources*, then on each sample, and fail at the first difference.
 
@@ -282,12 +288,14 @@ def _checked[T](
     nothing, such as two solves with no optimum. That reason fails on
     *sources* and skips a sample. Samples are drawn from the old spec as the
     caller wrote it, so a failure shows a sample under the caller's own
-    names.
+    names. Unless *guarded* is false, an entry the refactor changed must
+    build something on *sources*.
     """
     old_sources, new_sources = pair.sources_for(sources)
     old = _built(pair.before, old_sources, 'before', read)
     new = _built(pair.after, new_sources, 'after', read)
-    _refuse_vacuous(old, new)
+    if guarded:
+        _refuse_vacuous(old, new)
     found = compare(old.payload, new.payload)
     if isinstance(found, str):
         raise AssertionError(
