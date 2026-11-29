@@ -72,9 +72,9 @@ _NAMESPACE = {'constraints': 'constraints', 'assumptions': 'assumptions', 'piece
 _TOKEN = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|(?P<name>[A-Za-z_]\w*)""")
 
 
-def marker(component: str) -> str:
-    """The parameter that is 1 for a name of *component* and absent for every other name."""
-    return f'in_{component}'
+def marker(*components: str) -> str:
+    """The parameter that is 1 for a name of one of *components* and absent for every other name."""
+    return 'in_' + '_'.join(sorted(components))
 
 
 def component_of(name: str) -> tuple[str, str] | None:
@@ -105,15 +105,19 @@ class Plan:
     spans: dict[str, frozenset[str]]
     """Every entry of the old spec, by the components it is indexed over."""
 
+    sums: dict[str, tuple[str, ...]]
+    """Every new named expression that adds one sum per component as one sum over all of them, by its components."""
+
 
 def unified_spec(spec: Mapping[str, object]) -> tuple[dict[str, object], Plan]:
     """*spec* with every component under `name`, and the plan that says what became of each entry."""
     plan = _merged(spec)
+    support = _supports(spec, plan)
     out: dict[str, object] = {key: copy.deepcopy(value) for key, value in spec.items() if key not in SECTIONS}
     dimensions = {k: v for k, v in dict(out['dimensions']).items() if k not in COMPONENTS}
     dimensions[NAME] = {'description': 'every component of the network, each label its component and its PyPSA name'}
     out['dimensions'] = dimensions
-    out['objective'] = _rewritten(spec['objective'], plan.tokens, plan.spans)
+    out['objective'] = _final(spec['objective'], plan, support)
     for section in SECTIONS:
         entries = dict(spec.get(section) or {})
         written: dict[str, object] = {}
@@ -121,21 +125,36 @@ def unified_spec(spec: Mapping[str, object]) -> tuple[dict[str, object], Plan]:
             new = plan.renamed[(section, old)]
             if new in written:
                 continue
-            body = _rewritten(entry, plan.tokens, plan.spans)
+            body = _final(entry, plan, support)
+            if new in plan.sums and section == 'expressions':
+                own = marker(component_of(old)[0])
+                body = _retokened(body, {own: marker(*plan.sums[new])})
             if (section, new) in plan.members:
                 body = _scoped(section, new, body, plan.members[(section, new)])
             written[new] = body
         out[section] = written
     parameters = dict(out['parameters'])
-    for component in COMPONENTS:
-        parameters[marker(component)] = {
+    for members in _marker_sets(plan):
+        parameters[marker(*members)] = {
             'dims': [NAME],
             'missing': 'absent',
-            'description': f'1 for a name that is a `{component}`, absent for every other name',
+            'description': f'1 for a name that is a {" or a ".join(f"`{c}`" for c in members)}, absent for every other name',
         }
     out['parameters'] = parameters
     out['assumptions'] = dict(out['assumptions']) | _kept_refusals(spec, plan)
     return out, plan
+
+
+def _marker_sets(plan: Plan) -> list[tuple[str, ...]]:
+    """Every set of components a marker is written for: each component on its own, and each set an entry stands for."""
+    sets = {(c,) for c in COMPONENTS} | set(plan.members.values()) | set(plan.sums.values())
+    return sorted(sets, key=lambda s: (len(s), s))
+
+
+def _final(entry: object, plan: Plan, support: Mapping[str, frozenset[str]]) -> object:
+    """*entry* as the unified spec writes it: rewritten, masks it does not need left out, merged sums collapsed."""
+    body = _rewritten(entry, plan.tokens, plan.spans, support)
+    return _collapsed(body, set(plan.sums)) if plan.sums else body
 
 
 def _merged(spec: Mapping[str, object]) -> Plan:
@@ -160,6 +179,7 @@ def _merged(spec: Mapping[str, object]) -> Plan:
                 families.setdefault((section, owner[1]), {})[owner[0]] = name
     taken = _plain_names(spec)
     groups: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+    summing: set[tuple[str, str]] = set()
     for key, family in families.items():
         entries = dict(spec[key[0]])
         able = tuple(
@@ -167,14 +187,40 @@ def _merged(spec: Mapping[str, object]) -> Plan:
             for c in COMPONENTS
             if c in family and c in over.get((key[0], family[c]), set()) and not _sums_over(entries[family[c]], c)
         )
-        groups[key] = [able] if len(able) > 1 else []
+        adds = tuple(
+            c
+            for c in COMPONENTS
+            if key[0] == 'expressions'
+            and c in family
+            and c not in over.get((key[0], family[c]), set())
+            and _sums_over(entries[family[c]], c)
+        )
+        if len(able) > 1:
+            groups[key] = [able]
+        elif len(adds) > 1:
+            groups[key] = [adds]
+            summing.add(key)
+        else:
+            groups[key] = []
     while True:
-        renamed = _renamed(spec, families, groups, taken)
-        tokens = _tokens(renamed)
-        split = {key: _split(spec, key[0], families[key], gs, tokens, spans) for key, gs in groups.items()}
-        if split == groups:
+        while True:
+            renamed = _renamed(spec, families, groups, taken)
+            tokens = _tokens(renamed)
+            split = {
+                key: _split(spec, key[0], families[key], gs, tokens, spans, key in summing)
+                for key, gs in groups.items()
+            }
+            if split == groups:
+                break
+            groups = split
+        unread = {
+            key: [g for g in gs if _added_wherever_read(spec, [families[key][c] for c in g])]
+            for key, gs in groups.items()
+            if key in summing
+        }
+        if all(unread[key] == groups[key] for key in unread):
             break
-        groups = split
+        groups |= unread
     members: dict[tuple[str, str], tuple[str, ...]] = {}
     for (section, _), family in families.items():
         for component, old in family.items():
@@ -182,7 +228,10 @@ def _merged(spec: Mapping[str, object]) -> Plan:
                 key = (section, renamed[(section, old)])
                 members[key] = (*members.get(key, ()), component)
     held = {name: tuple(sorted(components)) for name, components in members.items()}
-    return Plan(renamed, _tokens(renamed), held, spans)
+    sums = {
+        renamed[(key[0], families[key][group[0]])]: tuple(sorted(group)) for key in summing for group in groups[key]
+    }
+    return Plan(renamed, _tokens(renamed), held, spans, sums)
 
 
 def _split(
@@ -192,17 +241,132 @@ def _split(
     groups: list[tuple[str, ...]],
     renamed: Mapping[str, str],
     spans: Mapping[str, frozenset[str]],
+    adds: bool,
 ) -> list[tuple[str, ...]]:
-    """*groups* split into the classes of members that read the same once rewritten; a class of one leaves."""
+    """*groups* split into the classes of members that read the same once rewritten; a class of one leaves.
+
+    A member that *adds* its component's sum is read with its own marker as
+    any marker, since the merged sum is over all of the group's components.
+    """
     entries = dict(spec[section])
     out = []
     for group in groups:
         classes: dict[str, list[str]] = {}
         for component in group:
             body = _without_descriptions(_rewritten(entries[family[component]], renamed, spans))
+            if adds:
+                body = _retokened(body, {marker(component): 'OWN_MARKER'})
             classes.setdefault(yaml.safe_dump(body, sort_keys=True), []).append(component)
         out += [tuple(c) for c in classes.values() if len(c) > 1]
     return sorted(out, key=lambda g: (-len(g), COMPONENTS.index(g[0])))
+
+
+def _added_wherever_read(spec: Mapping[str, object], members: list[str]) -> bool:
+    """Whether every text that reads one of *members* adds all of them, each once, as terms of its top-level sum.
+
+    Only then is one sum over all their components the same as their sum:
+    a text that reads one member alone would read the others' rows too.
+    """
+    named = set(members)
+    texts = [t for section in (*SECTIONS, 'objective') for t in _texts(spec.get(section) or {})]
+    for text in texts:
+        read = [m.group('name') for m in _TOKEN.finditer(text) if m.group('name') in named]
+        if not read:
+            continue
+        added = [term for sign, term in _terms(text) if sign == '+' and term in named]
+        if sorted(read) != sorted(members) or sorted(added) != sorted(members):
+            return False
+    return True
+
+
+def _terms(text: str) -> list[tuple[str, str]]:
+    """The top-level terms of a sum, each with its sign: ``a - b * c`` is ``[('+', 'a'), ('-', 'b * c')]``."""
+    terms, depth, quote, start, sign = [], 0, '', 0, '+'
+    previous = ''
+    for i, c in enumerate(text):
+        if quote:
+            quote = '' if c == quote else quote
+        elif c in '\'"':
+            quote = c
+        elif c in '([':
+            depth += 1
+        elif c in ')]':
+            depth -= 1
+        elif c in '+-' and depth == 0 and previous and previous not in '(*/,=<>+-' and not _exponent(text, i):
+            terms.append((sign, text[start:i].strip()))
+            sign, start = c, i + 1
+        if not c.isspace():
+            previous = c
+    terms.append((sign, text[start:].strip()))
+    _, first = terms[0]
+    if first.startswith('-'):
+        terms[0] = ('-', first[1:].strip())
+    return terms
+
+
+def _exponent(text: str, i: int) -> bool:
+    """Whether the sign at *i* is the exponent's of a number such as ``1e-5``."""
+    return i >= 2 and text[i - 1] in 'eE' and text[i - 2].isdigit()
+
+
+def _collapsed(entry: object, sums: set[str]) -> object:
+    """*entry* with each merged sum that its text adds more than once added once: it stands for all of its members."""
+    if isinstance(entry, str):
+        read = [m.group('name') for m in _TOKEN.finditer(entry) if m.group('name') in sums]
+        if len(read) == len(set(read)):
+            return entry
+        kept, seen = [], set()
+        for sign, term in _terms(entry):
+            if term in sums and term in seen:
+                continue
+            seen.add(term)
+            kept.append((sign, term))
+        head = ('-' if kept[0][0] == '-' else '') + kept[0][1]
+        return head + ''.join(f' {sign} {term}' for sign, term in kept[1:])
+    if isinstance(entry, list):
+        return [_collapsed(v, sums) for v in entry]
+    if isinstance(entry, dict):
+        return {k: v if k == 'description' else _collapsed(v, sums) for k, v in entry.items()}
+    return entry
+
+
+def _retokened(entry: object, swaps: Mapping[str, str]) -> object:
+    """*entry* with each name in *swaps* replaced, whole names only, descriptions left as written."""
+    if isinstance(entry, str):
+        return _TOKEN.sub(lambda m: swaps.get(m.group('name'), m.group(0)) if m.group('name') else m.group(0), entry)
+    if isinstance(entry, list):
+        return [_retokened(v, swaps) for v in entry]
+    if isinstance(entry, dict):
+        return {k: v if k == 'description' else _retokened(v, swaps) for k, v in entry.items()}
+    return entry
+
+
+def _supports(spec: Mapping[str, object], plan: Plan) -> dict[str, frozenset[str]]:
+    """The components each old entry can have a row for, by its old name: what a sum's mask may leave out.
+
+    An entry the unified spec keeps to its components has rows for them
+    alone. A named expression or a macro can have a row wherever anything
+    it reads has one, which over-counts and so only keeps a mask.
+    """
+    support: dict[str, frozenset[str]] = {}
+    for section in ('parameters', 'variables', 'conditions', 'relations'):
+        for old in spec.get(section) or {}:
+            members = plan.members.get((section, plan.renamed[(section, old)]))
+            support[old] = frozenset(members or ())
+    reading = {
+        old: _names(entry) for section in ('expressions', 'macros') for old, entry in (spec.get(section) or {}).items()
+    }
+
+    def of(name: str, seen: frozenset[str]) -> frozenset[str]:
+        if name in support:
+            return support[name]
+        if name not in reading or name in seen:
+            return frozenset()
+        return frozenset().union(*(of(n, seen | {name}) for n in reading[name]))
+
+    for name in reading:
+        support[name] = of(name, frozenset())
+    return support
 
 
 def _plain_names(spec: Mapping[str, object]) -> set[str]:
@@ -210,7 +374,7 @@ def _plain_names(spec: Mapping[str, object]) -> set[str]:
     names = set(dict(spec['dimensions'])) - set(COMPONENTS) | {NAME}
     for section in SECTIONS:
         names |= {n for n in spec.get(section) or {} if component_of(n) is None}
-    return names | {marker(c) for c in COMPONENTS}
+    return names
 
 
 def _renamed(
@@ -327,7 +491,12 @@ def _without_descriptions(entry: object) -> object:
     return entry
 
 
-def _rewritten(entry: object, renamed: Mapping[str, str], spans: Mapping[str, frozenset[str]]) -> object:
+def _rewritten(
+    entry: object,
+    renamed: Mapping[str, str],
+    spans: Mapping[str, frozenset[str]],
+    support: Mapping[str, frozenset[str]] | None = None,
+) -> object:
     """*entry* with each component dimension as `name`, each entry under its new name, and each aggregation masked.
 
     *spans* says which components each old entry is indexed over, which an
@@ -336,18 +505,18 @@ def _rewritten(entry: object, renamed: Mapping[str, str], spans: Mapping[str, fr
     renamed with it.
     """
     if isinstance(entry, str):
-        return _rewritten_text(entry, renamed, spans)
+        return _rewritten_text(entry, renamed, spans, support)
     if isinstance(entry, list):
-        return [_rewritten(v, renamed, spans) for v in entry]
+        return [_rewritten(v, renamed, spans, support) for v in entry]
     if isinstance(entry, dict):
         out = {}
         for key, value in entry.items():
             if key == 'description':
                 out[key] = value
             elif key in ('key', 'values') and isinstance(value, dict):
-                out[key] = {_name_token(k, renamed): _rewritten(v, renamed, spans) for k, v in value.items()}
+                out[key] = {_name_token(k, renamed): _rewritten(v, renamed, spans, support) for k, v in value.items()}
             else:
-                out[key] = _rewritten(value, renamed, spans)
+                out[key] = _rewritten(value, renamed, spans, support)
         return out
     return entry
 
@@ -359,9 +528,14 @@ def _name_token(token: str, renamed: Mapping[str, str]) -> str:
     return renamed.get(token, token)
 
 
-def _rewritten_text(text: str, renamed: Mapping[str, str], spans: Mapping[str, frozenset[str]]) -> str:
+def _rewritten_text(
+    text: str,
+    renamed: Mapping[str, str],
+    spans: Mapping[str, frozenset[str]],
+    support: Mapping[str, frozenset[str]] | None,
+) -> str:
     """Expression or condition text, its aggregations over a component masked and its names rewritten."""
-    masked = _masked(text, spans)
+    masked = _masked(text, spans, support)
     return _TOKEN.sub(lambda m: _name_token(m.group('name'), renamed) if m.group('name') else m.group(0), masked)
 
 
@@ -422,13 +596,15 @@ def _arguments(inner: str) -> list[str]:
     return args
 
 
-def _masked(text: str, spans: Mapping[str, frozenset[str]]) -> str:
+def _masked(text: str, spans: Mapping[str, frozenset[str]], support: Mapping[str, frozenset[str]] | None = None) -> str:
     """*text* with the operand of each `sum` or `count` over a component kept to that component, innermost first.
 
     An aggregation names its component in `over=`, or, with no `over=`,
     adds every dimension of its operand: then the component is the one the
     entries it reads are indexed over. An operand over two components has
-    no one marker, and is refused rather than guessed.
+    no one marker, and is refused rather than guessed. With *support*, a
+    mask is left out where nothing the operand reads has a row beyond its
+    component.
     """
     for start, function, args in sorted(_calls(text), key=lambda c: -c[0]):
         if function not in ('sum', 'count'):
@@ -447,6 +623,10 @@ def _masked(text: str, spans: Mapping[str, frozenset[str]]) -> str:
         if len(components) > 1:
             raise ValueError(f'{text!r} sums over {sorted(components)} at once, which no one marker keeps apart')
         (component,) = components
+        read = {m.group('name') for m in _TOKEN.finditer(operand) if m.group('name')}
+        reach = frozenset().union(*(support.get(n, frozenset()) for n in read)) if support is not None else None
+        if reach and reach <= {component}:
+            continue
         joined = 'AND' if function == 'count' else '*'
         kept = f'({operand.strip()}) {joined} {marker(component)}'
         text = f'{text[: opening + 1]}{kept}{"," if rest else ""}{",".join(rest)}{text[end:]}'
@@ -456,9 +636,11 @@ def _masked(text: str, spans: Mapping[str, frozenset[str]]) -> str:
 def _scoped(section: str, name: str, body: object, members: tuple[str, ...]) -> object:
     """*body* kept to the names of *members*: in its `where:` or its condition.
 
-    A parameter or relation that refused a missing row reads one as absent,
-    since the names of other components have no row; [`_kept_refusals`][]
-    refuses one for its own components. A named expression and a macro are
+    A parameter keeps to its components through its `where:`, so its
+    `missing:` still applies to them alone. A relation has no `where:`: one
+    that refused a missing row reads one as absent, since the names of other
+    components have no row, and [`_kept_refusals`][] refuses one for its own
+    components. A named expression and a macro are
     not kept: every entry that reads one is, and a sum over `name` masks its
     operand.
     """
@@ -467,7 +649,7 @@ def _scoped(section: str, name: str, body: object, members: tuple[str, ...]) -> 
         body = {'holds': body}
     if not isinstance(body, dict):
         return body
-    if section in ('relations', 'parameters'):
+    if section == 'relations':
         return body | {'missing': 'absent'} if body.get('missing', 'refused') == 'refused' else body
     if section == 'conditions':
         return body | {'condition': f'{membership} AND {_bracketed(body["condition"])}'}
@@ -483,41 +665,24 @@ def _bracketed(text: str) -> str:
 
 
 def _kept_refusals(spec: Mapping[str, object], plan: Plan) -> dict[str, object]:
-    """An assumption per parameter or relation that refused a missing row, so that it still refuses one for its own components."""
+    """An assumption per relation that refused a missing row, so that it still refuses one for its own components."""
     kept: dict[str, object] = {}
-    for section in ('parameters', 'relations'):
-        for old, entry in dict(spec[section]).items():
-            new = plan.renamed[(section, old)]
-            if (section, new) not in plan.members or entry.get('missing', 'refused') != 'refused':
-                continue
-            if f'{new}_has_a_row' in kept:
-                continue
-            members = plan.members[(section, new)]
-            kept[f'{new}_has_a_row'] = {
-                'holds': _exists(new, entry.get('dtype', 'float')) if section == 'parameters' else new,
-                'where': _membership(members),
-                'description': f'every {", ".join(members)} has a row in `{new}`',
-            }
+    for old, entry in dict(spec['relations']).items():
+        new = plan.renamed[('relations', old)]
+        if ('relations', new) not in plan.members or entry.get('missing', 'refused') != 'refused':
+            continue
+        members = plan.members[('relations', new)]
+        kept[f'{new}_has_a_row'] = {
+            'holds': new,
+            'where': _membership(members),
+            'description': f'every {", ".join(members)} has a row in `{new}`',
+        }
     return kept
 
 
-def _exists(name: str, dtype: str) -> str:
-    """A condition true where parameter *name* has a row, whatever its value.
-
-    A missing row compares false for every operator, so a comparison and
-    its negation are both false there and only there. A bare name is not
-    enough: for a number it is false at an infinite value, and for a `bool`
-    it is the value.
-    """
-    if dtype == 'str':
-        return f"({name} == '' OR {name} != '')"
-    return f'({name} == 0 OR {name} != 0)'
-
-
 def _membership(members: tuple[str, ...]) -> str:
-    """The condition true at the names of *members*."""
-    held = ' OR '.join(marker(c) for c in members)
-    return f'({held})' if len(members) > 1 else held
+    """The condition true at the names of *members*: their marker, a number that has a row there alone."""
+    return marker(*members)
 
 
 def unified_sources(
@@ -547,8 +712,11 @@ def unified_sources(
         if c in tables
     ]
     stacked[NAME] = pl.concat(labels).to_frame()
-    for c, series in zip([c for c in COMPONENTS if c in tables], labels, strict=True):
-        stacked[marker(c)] = series.to_frame().with_columns(value=pl.lit(1.0))
+    named = dict(zip([c for c in COMPONENTS if c in tables], labels, strict=True))
+    for members in _marker_sets(plan):
+        held = [named[c] for c in members if c in named]
+        series = pl.concat(held) if held else pl.Series(NAME, [], pl.String)
+        stacked[marker(*members)] = series.to_frame().with_columns(value=pl.lit(1.0))
     return stacked
 
 

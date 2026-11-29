@@ -21,8 +21,9 @@ The source, its license and its citation are those of
 
 - Every component is one dimension, `name`. A label is its component and its
   PyPSA name, `Generator AL1 0 solid biomass`, as 450 names are used by two
-  components. `in_Generator`, `in_Link` and the other markers are 1 for a name
-  of their component and absent for every other name.
+  components. A marker is 1 for a name of its components and absent for
+  every other name: `in_Generator` for one, `in_Generator_Link_Process` for
+  each set of components an entry stands for.
 - A family of entries, one per component, is one entry where its members
   read the same once so rewritten: `Generator_p`, `Link_p`, `Process_p` and
   `Store_p` are `p`, and `Generator_fix_p_upper`, `Link_fix_p_upper` and
@@ -30,24 +31,34 @@ The source, its license and its citation are those of
   its entry, as `Store_fix_p_upper` does. `bus_of` and `carrier_of` are the
   relations PyPSA names `<Component>_bus` and `<Component>_carrier`, as `bus`
   and `carrier` are dimensions.
-- An entry keeps to its components through the markers in its `where:`, and
-  a `sum` or `count` over a component multiplies its operand by the marker.
-- A parameter or relation that refused a missing row reads one as absent,
-  since the names of other components have no row there. An assumption
-  `<name>_has_a_row` refuses a missing row for its own components, as before.
-  These are 75 of the 100 assumptions.
+- A family of sums, one per component, is one sum over their components
+  where they read the same and every entry that reads one adds them all:
+  `Line_injection` and `Transformer_injection` are `injection`, so
+  `Bus_injection` adds 7 terms where PyPSA adds 9.
+- An entry keeps to its components through their marker in its `where:`. A
+  `sum` or `count` over a component multiplies its operand by the marker,
+  unless nothing the operand reads has a row for another component.
+- A relation that refused a missing row reads one as absent, since the names
+  of other components have no row there, and an assumption
+  `<name>_has_a_row` refuses one for its own components, as before. A
+  parameter needs none: its `where:` keeps it to its components.
+
+PyPSA names an attribute differently on some components: a branch's power is
+`s` where a generator's is `p`. Where those should be one entry, rename them
+in PyPSA's spec with `mathspec.rename` before converting, and the families
+that then read the same merge.
 
 | Section | PyPSA | Here |
 |---|---|---|
 | dimensions | 20 | 13 |
-| parameters | 321 | 150, 8 markers among them |
+| parameters | 321 | 166, 24 markers among them |
 | relations | 28 | 13 |
 | conditions | 57 | 30 |
 | variables | 70 | 33 |
-| expressions | 155 | 113 |
+| expressions | 155 | 103 |
 | constraints | 247 | 133 |
 | piecewise | 27 | 27 |
-| assumptions | 50 | 100 |
+| assumptions | 50 | 29 |
 | macros | 5 | 5 |
 
 ## What is checked

@@ -2380,7 +2380,7 @@ def test_a_pypsa_model_is_a_cell_only_where_a_run_asks_for_it() -> None:
     ('name', 'tables'),
     [
         pytest.param('carbon_management', 369, id='as PyPSA hands it over'),
-        pytest.param('carbon_management_unified', 176, id='every component under one dimension'),
+        pytest.param('carbon_management_unified', 192, id='every component under one dimension'),
     ],
 )
 def test_the_captured_carbon_management_reads_as_its_spec_declares(name: str, tables: int) -> None:
