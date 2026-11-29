@@ -126,25 +126,29 @@ expressions:
 )
 ```
 
-The model should not change. Check with `assert_build_equal`, and say with
-`merged=` which old constraints became `upper`:
+The model should not change. Check with `assert_build_equal`:
 
 ```python exec="true" source="material-block" result="text" session="refactor" workdir="examples"
-spt.assert_build_equal(SPLIT, MERGED, committable, merged={'upper': ['upper_committed', 'upper_free']})
+spt.assert_build_equal(SPLIT, MERGED, committable)
 print('the same model')
 ```
 
-The check compares every column, row and coefficient, by entry and
-coordinate. Without `merged=`, it finds the rows under other names:
+The check compares every column by variable and coordinate, and every row
+by what it holds: its sense, its terms and their coefficients. So the old
+constraint names do not count. A slip shows up row by row. Here the case for
+a committable generator forgets `* on`:
 
 ```python exec="true" source="material-block" result="text" session="refactor" workdir="examples"
+slip = MERGED.replace('expression: p_max * on}', 'expression: p_max}')
+
 try:
-    spt.assert_build_equal(SPLIT, MERGED, committable)
+    spt.assert_build_equal(SPLIT, slip, committable)
 except AssertionError as failure:
     print(failure)
 ```
 
-Each line is one row or one coefficient. The last line names what to pass.
+Each line is one row. A row that has no match on the other side is paired
+with the row of the same constraint and coordinate, where there is one.
 
 ## Store data in a relation
 

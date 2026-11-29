@@ -9,6 +9,7 @@ from functools import partial
 
 import polars as pl
 import pytest
+from mathspec import rename
 
 import specsolve.testing as spt
 
@@ -99,6 +100,24 @@ SPLIT = spec(
 
 REDUNDANT = spec(('constraints.cap', {'dims': ['snapshot', 'generator'], 'expression': 'p <= p_max'}))
 
+UNITS = rename(BASE, {'generator': 'unit'}).to_dict()
+
+
+def as_units(variable, coordinates):
+    """The column map from ``BASE`` to ``UNITS``: each generator is the unit of its name with ``unit`` in front."""
+    return variable, coordinates.select('snapshot', unit='unit ' + pl.col('generator'))
+
+
+def in_units(sources):
+    """``SOURCES`` as ``UNITS`` reads them: every generator label with ``unit`` in front."""
+    out = {}
+    for name, table in sources.items():
+        frame = table.to_frame() if isinstance(table, pl.Series) else table
+        if 'generator' in frame.columns:
+            frame = frame.with_columns(('unit ' + pl.col('generator')).alias('generator')).rename({'generator': 'unit'})
+        out['unit' if name == 'generator' else name] = frame
+    return out
+
 
 @pytest.mark.parametrize(
     ('before', 'after', 'options'),
@@ -126,7 +145,19 @@ REDUNDANT = spec(('constraints.cap', {'dims': ['snapshot', 'generator'], 'expres
             id='a-named-expression-takes-the-place-of-its-body',
         ),
         pytest.param(BASE, spec(('variables.p.dims', ['generator', 'snapshot'])), {}, id='dimensions-reordered'),
-        pytest.param(SPLIT, BASE, {'merged': {'balance': ['high', 'low']}}, id='two-constraints-merged-into-one'),
+        pytest.param(SPLIT, BASE, {}, id='two-constraints-merged-into-one'),
+        pytest.param(
+            BASE,
+            spec(('constraints.balance', None), ('constraints.supply', BASE['constraints']['balance'])),
+            {},
+            id='a-constraint-renamed-without-names',
+        ),
+        pytest.param(
+            BASE,
+            UNITS,
+            {'columns': as_units, 'after_sources': in_units},
+            id='a-dimension-relabelled-through-a-column-map',
+        ),
         pytest.param(REDUNDANT, BASE, {'removed': ['cap']}, id='a-constraint-removed-on-purpose'),
     ],
 )
@@ -175,23 +206,51 @@ def test_a_refactor_that_changes_the_model_fails_at_the_difference(after, option
     assert printed in str(raised.value)
 
 
-def test_a_constraint_lost_without_saying_so_fails_with_the_argument_that_says_so():
+def test_a_constraint_lost_without_saying_so_fails_at_its_rows():
     with pytest.raises(AssertionError) as raised:
         build_equal(REDUNDANT, BASE, SOURCES)
-    assert 'row cap[generator=gas, snapshot=0]: only before' in str(raised.value)
-    assert "The new spec has no 'cap'. Pass an entry the refactor deletes in removed=" in str(raised.value)
+    assert (
+        'row cap[generator=gas, snapshot=0]: only before, sense <=, rhs 200, terms p[generator=gas, snapshot=0] 1'
+        in str(raised.value)
+    )
 
 
-def test_two_constraints_with_rows_at_one_coordinate_do_not_merge():
+def test_a_variable_lost_without_saying_so_fails_with_the_argument_that_says_so():
+    spare = spec(
+        ('variables.spare', {'dims': ['snapshot'], 'bounds': {'lower': 0}}),
+        ('constraints.balance.expression', 'sum(p, over=generator) + spare >= load'),
+    )
+    with pytest.raises(AssertionError) as raised:
+        build_equal(spare, BASE, SOURCES)
+    assert 'column spare[snapshot=0]: only before' in str(raised.value)
+    assert "The new spec has no variable 'spare'. Pass one the refactor deletes in removed=" in str(raised.value)
+
+
+def test_a_row_the_old_spec_states_twice_is_a_difference():
+    """Rows are matched by what they hold, so a second copy of a row has nothing to match after."""
     both = spec(
         ('constraints.balance', None),
         ('constraints.high', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) >= load'}),
         ('constraints.low', {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) >= load'}),
     )
-    with pytest.raises(
-        AssertionError, match=r'joins two rows of the old spec at one coordinate of the new: balance\[snapshot=0\]'
-    ):
-        build_equal(both, BASE, SOURCES, merged={'balance': ['high', 'low']})
+    with pytest.raises(AssertionError, match=r'row (high|low)\[snapshot=0\]: only before'):
+        build_equal(both, BASE, SOURCES)
+
+
+@pytest.mark.parametrize(
+    ('columns', 'refusal'),
+    [
+        pytest.param(lambda v, c: (v, c.head(1)), "columns= maps the 6 columns of 'p' to 1 coordinates", id='too-few'),
+        pytest.param(
+            lambda v, c: (v, c.with_columns(generator=pl.lit('gas'))),
+            'columns= maps more than one column to',
+            id='two-to-one',
+        ),
+    ],
+)
+def test_a_column_map_that_is_not_one_to_one_is_refused(columns, refusal):
+    with pytest.raises(ValueError, match=refusal):
+        build_equal(BASE, BASE, SOURCES, columns=columns, samples=0)
 
 
 @pytest.mark.parametrize(
@@ -222,14 +281,6 @@ def test_a_change_the_data_never_builds_fails_rather_than_passing_unseen(check):
             {'removed': ['balance']},
             "removed names 'balance', which the new spec still declares",
             id='removed-still-there',
-        ),
-        pytest.param(
-            {'merged': {'load': ['balance']}},
-            "merged names 'load', which is not a constraint",
-            id='merged-into-a-parameter',
-        ),
-        pytest.param(
-            {'merged': {'balance': ['nowhere']}}, "the old spec has no constraint 'nowhere'", id='merged-from-unknown'
         ),
     ],
 )
