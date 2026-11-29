@@ -146,7 +146,9 @@ def attach_sources(
             *changed* were replaced. A parameter that replacement leaves alone
             ([`_unchanged`][]) is taken from it as it is: neither read nor
             checked again, and with no lap. Dimensions, relations and the
-            assumptions are read and checked every time.
+            assumptions are read and checked every time, and a dimension
+            whose labels were read otherwise than in *last* counts as
+            changed.
         changed: The names whose sources were replaced since *last*.
 
     Returns:
@@ -159,7 +161,21 @@ def attach_sources(
     read, held = last if last is not None else (None, None)
     kept = () if last is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
+    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
+        return attach_sources(program, sources, lap, last, {*changed, *relabelled})
     return tables, attach(program, encoded(program, tables, lap, held, kept), lap)
+
+
+def _relabelled(
+    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
+) -> set[str]:
+    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
+
+    A dimension is read again on every update, so a file rewritten in place
+    at its path brings new labels though its name is not in *changed*, and a
+    parameter kept over it would hold the old labels' type.
+    """
+    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:

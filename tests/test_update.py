@@ -609,6 +609,38 @@ def test_an_update_that_drops_a_label_refuses_the_unchanged_parameter_still_over
         model.update({'snapshot': [0, 1, 2]})
 
 
+@pytest.mark.parametrize(
+    ('labels', 'refusal'),
+    [
+        pytest.param(['gas', 'wind', 'solar'], None, id='reordered'),
+        pytest.param(['wind', 'gas'], "parameter 'cost' has label", id='short-of-a-label'),
+    ],
+)
+def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(
+    dispatch_yaml, tmp_path, labels, refusal
+):
+    """A dimension's labels read again from its file count as changed, so the parameters over it are checked again.
+
+    `generator.parquet` is rewritten in place and the update names `load`
+    alone. The dimension was read again and `cost` and `p_max` were kept in
+    the old labels' type, so the build stopped with polars' `SchemaError` on
+    a join of two enums.
+    """
+    path = tmp_path / 'generator.parquet'
+    pl.DataFrame({'generator': GENERATORS}).write_parquet(path)
+    data = sources() | {'snapshot': SNAPSHOTS, 'generator': path}
+    load = pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})
+    with sps.build(dispatch_yaml, data) as model:
+        pl.DataFrame({'generator': labels}).write_parquet(path)
+        if refusal is not None:
+            with pytest.raises(sps.errors.DataError, match=refusal):
+                model.update({'load': load})
+            return
+        with sps.build(dispatch_yaml, data | {'load': load}) as fresh:
+            expected = fresh.solve().objective
+        assert model.update({'load': load}).solve().objective == pytest.approx(expected), 'as a fresh build answers'
+
+
 def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(dispatch_yaml):
     """A kept parameter that a build filled still tells the rows its data gave from the ones it filled.
 
