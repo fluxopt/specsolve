@@ -67,3 +67,11 @@ def test_missing_applies_only_where_the_condition_holds(missing, expected):
     """A missing value filled every coordinate, so b read 3 where the condition makes cap absent."""
     cap = pl.DataFrame({'g': ['a'], 'value': [5.0]})
     assert rows_of(spec(missing=missing), cap) == expected, 'the condition rules b out whatever missing says'
+
+
+def test_a_bare_name_tests_the_rows_the_data_gave_where_a_missing_value_fills_the_rest():
+    """The value written in for a missing row made a bare name true there, so `where: cap` admitted every generator."""
+    declared = spec(missing=3.0)
+    declared['constraints']['limit']['where'] = 'cap'
+    cap = pl.DataFrame({'g': ['a'], 'value': [5.0]})
+    assert rows_of(declared, cap) == {'a': 5.0}, 'only a has a row of cap, so only a has a row of limit'
