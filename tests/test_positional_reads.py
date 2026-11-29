@@ -147,11 +147,18 @@ def test_a_parameter_read_by_position_gives_the_model_the_join_gives(
 def test_a_table_out_of_order_is_read_by_position_at_the_right_rows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    spec = {**SPEC, 'constraints': {'row': {'dims': ['i', 'j'], 'where': 'both and size > 4', 'expression': 'x <= 5'}}}
-    reversed_rows = {**SOURCES, 'both': SOURCES['both'].reverse(), 'size': SOURCES['size'].reverse()}
+    """A table whose rows arrive out of order is written into place, whatever its dtype.
+
+    polars 1.33, the declared floor, writes a String column only at sorted
+    positions, and a `str` parameter given in another order stopped the build
+    with `set indices must be sorted`.
+    """
+    where = 'both and size > 4 and kind == "wind"'
+    spec = {**SPEC, 'constraints': {'row': {'dims': ['i', 'j'], 'where': where, 'expression': 'x <= 5'}}}
+    reversed_rows = {**SOURCES, **{name: SOURCES[name].reverse() for name in ('both', 'kind', 'size')}}
     in_order, read = _written(spec, SOURCES, tmp_path / 'in_order.lp', monkeypatch)
     out_of_order, _ = _written(spec, reversed_rows, tmp_path / 'reversed.lp', monkeypatch)
-    assert read == ['both', 'size'], f'{read} were read by position, not both parameters of the where'
+    assert read == ['both', 'kind', 'size'], f'{read} were read by position, not every parameter of the where'
     assert out_of_order == in_order, "the order of a table's rows changed the rows its where keeps"
 
 

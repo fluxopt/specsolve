@@ -242,11 +242,11 @@ def _written_at(cells: int, at: pl.Series, column: pl.Series) -> pl.Series:
     """*column*'s values written at positions *at* of a null column *cells* long.
 
     polars 1.33, the floor `pyproject.toml` declares, scatters into a Boolean
-    column only at sorted positions, so a Boolean is written as `UInt8`.
+    or a String column only at sorted positions, so the positions are sorted
+    first, whatever the dtype.
     """
-    if column.dtype == pl.Boolean:
-        return _written_at(cells, at, column.cast(pl.UInt8)).cast(pl.Boolean)
-    return pl.repeat(None, cells, dtype=column.dtype, eager=True).scatter(at, column)
+    order = at.arg_sort()
+    return pl.repeat(None, cells, dtype=column.dtype, eager=True).scatter(at.gather(order), column.gather(order))
 
 
 def _columns_by_position(scope: Scope, name: str) -> pl.Series:
