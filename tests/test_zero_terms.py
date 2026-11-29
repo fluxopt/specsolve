@@ -1,11 +1,11 @@
-"""A product with a variable is formed only where its coefficient is not exactly zero, and the model is the one it was.
+"""A term whose coefficient is exactly zero is left out before it is placed on its row, and the model is the one it was.
 
 The objective, and a constraint whose every row holds a variable added as it
-stands, leave out the rows where a factor is zero, and a factor zero at every
-row forms none. Each case here writes the model both ways, with the shortcut
-and with it switched off, and holds the two to the same LP file or the same
-refusal: a zero term left out early can cost a row its only term, or hide a
-coefficient that zero times an infinity or a missing divisor makes undefined.
+stands, drop their exact zeros before assembly would prune them. Each case here
+writes the model both ways, with the shortcut and with it switched off, and
+holds the two to the same LP file or the same refusal: a zero term left out
+early can cost a row its only term, or hide a coefficient that zero times an
+infinity or a missing divisor makes undefined.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._engine import assembly, queries
+from specsolve._engine import assembly
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -96,12 +96,7 @@ def test_a_zero_term_left_out_builds_the_model_it_was(
     if objective is not None:
         spec['objective'] = {'sense': 'minimize', 'expression': objective}
     left_out = _outcome(spec, tmp_path / 'left_out.lp')
-    expression = queries.QueryBuilder.expression
-
-    def keeping(self: queries.QueryBuilder, expr, context: str, **kwargs) -> queries.ExpressionTerms:
-        return expression(self, expr, context, **{**kwargs, 'drops_zeros': False})
-
-    monkeypatch.setattr(queries.QueryBuilder, 'expression', keeping)
+    monkeypatch.setattr(assembly, '_without_zeros', lambda terms: terms)
     kept = _outcome(spec, tmp_path / 'kept.lp')
     assert left_out == kept, 'leaving the zero terms out changed what the build does'
 
@@ -110,7 +105,7 @@ def test_a_zero_term_left_out_builds_the_model_it_was(
     ('expression', 'terms'),
     [
         pytest.param('x >= a * v', 5, id='held-by-x-the-zero-at-1-left-out'),
-        pytest.param('x >= z * v', 3, id='held-by-x-a-zero-factor-forms-nothing'),
+        pytest.param('x >= z * v', 3, id='held-by-x-a-zero-factor-stacks-nothing'),
         pytest.param('a * v >= 1', 3, id='not-held-the-zero-stacked-for-its-row'),
     ],
 )

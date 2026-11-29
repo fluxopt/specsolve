@@ -374,7 +374,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/indices.py` | which coordinate gets which solver index |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assumptions.py` | a spec's `assumptions:` and a curve's conditions, checked against the attached data |
-| `_engine/specialize.py` | what the data decides about a program before an entry is built: the conditions it settles, the program rewritten with them, and how large a term can grow, so a build forms no product it knows is zero |
+| `_engine/specialize.py` | what the data decides about a program before an entry is built: the conditions it settles, and the program rewritten with them |
 | `_engine/assembly.py` | one build: every entry into the model tables |
 | `_engine/coverage.py` | is the data there where an entry reads it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
@@ -441,9 +441,7 @@ The names the code uses for its own parts. The names a caller meets are in
   ([the type of a label](../reference/data.md#the-type-of-a-label)). They
   also hold
   each settled atom of a `where` or a `cases:` region, read once for the
-  assumptions and the build both (`_attached.py`). A build bounds a
-  parameter that stands in a product with a variable the first time it asks,
-  by its values' magnitudes added up, and forms no product it knows is zero.
+  assumptions and the build both (`_attached.py`).
 
 **Shape** and **content**
 : The two halves of what a source is held to. Its shape is its columns, their

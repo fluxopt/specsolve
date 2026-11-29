@@ -31,9 +31,9 @@ from mathspec import program
 from specsolve._attached import AttachedSources, Dimension
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.indices import Indexed
-from specsolve._engine.queries import QueryBuilder, _nonzero
+from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
-from specsolve._engine.terms import ExpressionTerms, Term
+from specsolve._engine.terms import ExpressionTerms
 from specsolve._names import COEFF, COL, CONSTANT
 from specsolve.errors import SpecsolveError
 
@@ -348,7 +348,7 @@ def test_a_named_expression_is_built_once_per_build_where_entries_share_it(entri
         calls.append(1)
         return ExpressionTerms((), ())
 
-    first, second = (builder._named_terms('cost_p', build, drops_zeros=False) for _ in range(2))
+    first, second = builder._named_terms('cost_p', build), builder._named_terms('cost_p', build)
     assert len(calls) == built, 'the expression is built once where the program reads it twice'
     assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 
@@ -360,47 +360,6 @@ def test_a_region_condition_is_read_once_per_build() -> None:
     assert builder._claimed(when, ('generator',)) is builder._claimed(when, ('generator',)), (
         'a second region testing the same condition reuses the first read'
     )
-
-
-@pytest.mark.parametrize(
-    ('expression', 'kind'),
-    [
-        pytest.param(program.Multiply(P, COST, dims=P.dims), 'linear', id='a-variable'),
-        pytest.param(
-            program.Multiply(program.Multiply(P, P, dims=P.dims), COST, dims=P.dims), 'quadratic', id='a-square'
-        ),
-    ],
-)
-def test_a_factor_zero_at_every_row_forms_no_product(expression: program.Expression, kind: str) -> None:
-    """`cost` is zero at every row, so a product with it is zero: under ``drops_zeros`` none of it is joined."""
-    zeros = pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], 'value': [0.0, 0.0, 0.0]})
-    data = replace(attached(), parameters={**PARAMETERS, 'cost': zeros}, parameter_rows={'cost': 3})
-    builder = QueryBuilder(Scope(PROGRAM, data, VARIABLES), builds=True)
-
-    def product(*, drops_zeros: bool) -> pl.LazyFrame:
-        terms = builder.expression(expression, 'objective', admits_quadratic=True, drops_zeros=drops_zeros)
-        (term,) = getattr(terms, kind)
-        return term.table
-
-    assert joins(product(drops_zeros=False)) > 0, 'a position that keeps its zeros joins the factors'
-    assert joins(product(drops_zeros=True)) == 0, 'a product with a factor zero at every row joins nothing'
-
-
-def test_a_build_bounds_only_the_parameters_a_product_with_a_variable_reads() -> None:
-    """A bound is a pass over every row of a table, so a parameter no such product reads is never scanned."""
-    zeros = pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], 'value': [0.0, 0.0, 0.0]})
-    data = replace(attached(), parameters={**PARAMETERS, 'cost': zeros}, parameter_rows={'cost': 3})
-    builder = QueryBuilder(Scope(PROGRAM, data, VARIABLES), builds=True)
-    builder.expression(program.Multiply(P, COST, dims=P.dims), 'objective', drops_zeros=True)
-    builder.expression(program.Sum(LOAD, (program.Axis('snapshot'),), dims=()), 'objective', drops_zeros=True)
-    assert set(builder._magnitudes) == {'cost'}, 'only the factor beside the variable is bounded, not `load`'
-
-
-def test_a_factor_left_without_its_zeros_keeps_its_nulls() -> None:
-    """A null is a coefficient the coverage check refuses, so only an exact zero leaves the factor."""
-    table = pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], CONSTANT: [0.0, None, 2.0]})
-    (kept,) = _nonzero((Term(('generator',), table, 'constant'),))
-    assert kept.table.collect()[CONSTANT].to_list() == [None, 2.0], 'the zero leaves, the null stays'
 
 
 def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality():
