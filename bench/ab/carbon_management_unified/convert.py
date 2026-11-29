@@ -574,17 +574,22 @@ def captured() -> tuple[dict[str, object], dict[str, object]]:
     return spec, sources
 
 
-def main() -> None:
-    """Write `spec.yaml` and `sources/` beside this file from `../carbon_management/`."""
+def written() -> tuple[str, dict[str, pl.DataFrame], Plan]:
+    """What `main` writes: the unified spec as YAML, its tables by name, and the plan that maps the two."""
     spec, sources = captured()
     unified, plan = unified_spec(spec)
-    text = to_spec(unified).to_yaml()
+    tables = unified_sources(spec, sps.tidy(to_spec(spec).expand('piecewise'), sources), plan)
+    return to_spec(unified).to_yaml(), tables, plan
+
+
+def main() -> None:
+    """Write `spec.yaml` and `sources/` beside this file from `../carbon_management/`."""
+    text, tables, _ = written()
     (HERE / 'spec.yaml').write_text(text)
-    tables = unified_sources(spec, sps.tidy(spec, sources), plan)
     folder = HERE / 'sources'
+    folder.mkdir(exist_ok=True)
     for stale in folder.glob('*.parquet'):
         stale.unlink()
-    folder.mkdir(exist_ok=True)
     for name, table in sorted(tables.items()):
         table.write_parquet(folder / f'{name}.parquet', compression='zstd')
 
