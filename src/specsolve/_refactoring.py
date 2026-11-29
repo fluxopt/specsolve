@@ -48,6 +48,10 @@ _SHOWN = 20
 #: How many rows that differ a failure reads to spell out its lines; it counts the rest.
 _READ = 200
 
+#: Within this share of the largest number of their field, two numbers are one number summed in another order: a sum
+#: that cancels to near zero is off by the last bits of its terms, not of its result. The A/B's own tolerance (#2225).
+_LAST_BITS = 1e-12
+
 #: The sections whose entries a build turns into columns or rows.
 _BUILT = ('variables', 'constraints')
 
@@ -162,11 +166,14 @@ def assert_build_equal(
     """
     pair = _paired(before, after, names, removed, after_sources, samples)
 
-    def compare(old_model: Model, new_model: Model) -> list[str]:
-        old = _Named.of(old_model._standing('to compare'), columns).without(pair.removed)
-        return old.differences(_Named.of(new_model._standing('to compare')), rtol)
+    def read(model: Model, side: str) -> _Named:
+        built = model._standing('to compare')
+        return _Named.of(built, columns).without(pair.removed) if side == 'before' else _Named.of(built)
 
-    _checked(pair, sources, samples, seed, 'the two specs build different models', compare, _hint(pair))
+    def compare(old: _Named, new: _Named) -> list[str]:
+        return old.differences(new, rtol)
+
+    _checked(pair, sources, samples, seed, 'the two specs build different models', read, compare, _hint(pair))
 
 
 def assert_answer_equal(
@@ -244,37 +251,44 @@ def assert_answer_equal(
             extra, is not installed.
     """
     pair = _paired(before, after, names, removed, after_sources, samples)
+    observed = [o if isinstance(o, tuple) else (o, o) for o in observe]
 
-    def compare(old_model: Model, new_model: Model) -> list[str] | str:
-        with (
-            old_model.solve(solver_name, solver_options=solver_options) as old,
-            new_model.solve(solver_name, solver_options=solver_options) as new,
-        ):
-            return _answer_differences(old, new, observe, rtol)
+    def read(model: Model, side: str) -> _Answer:
+        expressions = [was if side == 'before' else now for was, now in observed]
+        with model.solve(solver_name, solver_options=solver_options) as result:
+            return _Answer.of(result, expressions)
 
-    _checked(pair, sources, samples, seed, 'the two specs solve to different answers', compare, '')
+    def compare(old: _Answer, new: _Answer) -> list[str] | str:
+        return _answer_differences(old, new, [now for _, now in observed], rtol)
+
+    _checked(pair, sources, samples, seed, 'the two specs solve to different answers', read, compare, '')
 
 
-def _checked(
+def _checked[T](
     pair: _Pair,
     sources: Mapping[str, Source],
     samples: int,
     seed: int,
     head: str,
-    compare: Callable[[Model, Model], list[str] | str],
+    read: Callable[[Model, str], T],
+    compare: Callable[[T, T], list[str] | str],
     hint: str,
 ) -> None:
     """Compare the two builds on *sources*, then on each sample, and fail at the first difference.
 
-    *compare* returns the differences, or the reason a pair says nothing,
-    such as two solves with no optimum. That reason fails on *sources* and
-    skips a sample. Samples are drawn from the old spec as the caller
-    wrote it, so a failure shows a sample under the caller's own names.
+    *read* takes what the comparison needs from one side's model, which is
+    closed before the other side is built, so a check holds one built model
+    at a time. *compare* returns the differences, or the reason a pair says
+    nothing, such as two solves with no optimum. That reason fails on
+    *sources* and skips a sample. Samples are drawn from the old spec as the
+    caller wrote it, so a failure shows a sample under the caller's own
+    names.
     """
     old_sources, new_sources = pair.sources_for(sources)
-    with build(pair.before, old_sources) as old_model, build(pair.after, new_sources) as new_model:
-        _refuse_vacuous(pair, old_model, new_model)
-        found = compare(old_model, new_model)
+    old = _built(pair.before, old_sources, 'before', read)
+    new = _built(pair.after, new_sources, 'after', read)
+    _refuse_vacuous(old, new)
+    found = compare(old.payload, new.payload)
     if isinstance(found, str):
         raise AssertionError(
             f'{found}, so there is no optimum to compare and the check proves nothing. '
@@ -283,16 +297,38 @@ def _checked(
     if found:
         raise AssertionError(_failure(head, found, hint))
     if samples:
-        _over_samples(pair, sources, samples, seed, head, compare, hint)
+        _over_samples(pair, sources, samples, seed, head, read, compare, hint)
 
 
-def _over_samples(
+@dataclass(frozen=True)
+class _Built[T]:
+    """What a check keeps of one build once its model is closed."""
+
+    program: Program
+    counts: Mapping[tuple[str, str], int]
+    """How many columns or rows each entry built, by ``(section, name)``."""
+
+    payload: T
+
+
+def _built[T](spec: Spec, sources: Mapping[str, Source], side: str, read: Callable[[Model, str], T]) -> _Built[T]:
+    """Build *spec* on *sources*, keep what *read* takes from it and what each entry built, and close the model."""
+    with build(spec, sources) as model:
+        built = model._standing('to compare')
+        counts = {('variables', n): held.height for n, held in built.variables.items()} | {
+            ('constraints', n): held.height for n, held in built.constraints.items()
+        }
+        return _Built(model._program, counts, read(model, side))
+
+
+def _over_samples[T](
     pair: _Pair,
     sources: Mapping[str, Source],
     samples: int,
     seed: int,
     head: str,
-    compare: Callable[[Model, Model], list[str] | str],
+    read: Callable[[Model, str], T],
+    compare: Callable[[T, T], list[str] | str],
     hint: str,
 ) -> None:
     """Compare the two builds on *samples* copies of *sources* that Hypothesis draws, and shrink the first failure.
@@ -332,17 +368,15 @@ def _over_samples(
         where = describe(said, drawn)
         old_sources, new_sources = pair.sources_for(drawn)
         try:
-            old_model = build(pair.before, old_sources)
+            old = _built(pair.before, old_sources, 'before', read)
         except DataError:
             skipped += 1
             return
-        with old_model:
-            try:
-                new_model = build(pair.after, new_sources)
-            except DataError as refused:
-                raise AssertionError(f'the new spec refuses a sample the old spec builds:\n{refused}{where}') from None
-            with new_model:
-                found = compare(old_model, new_model)
+        try:
+            new = _built(pair.after, new_sources, 'after', read)
+        except DataError as refused:
+            raise AssertionError(f'the new spec refuses a sample the old spec builds:\n{refused}{where}') from None
+        found = compare(old.payload, new.payload)
         if isinstance(found, str):
             skipped += 1
             return
@@ -426,21 +460,20 @@ def _entries(spec: Spec, section: str) -> dict[str, object]:
     return dict(held) if isinstance(held, Mapping) else {}
 
 
-def _refuse_vacuous(pair: _Pair, old_model: Model, new_model: Model) -> None:
+def _refuse_vacuous(old: _Built[object], new: _Built[object]) -> None:
     """Fail where an entry the refactor changed builds nothing, so that this data cannot tell the two apart.
 
     Only an entry both specs declare under one name is asked. Under a
     restructure every entry is new, and no one set of data builds them all,
     so there the rows that each data builds are all the check compares.
     """
-    old, new = old_model._program, new_model._program
     empty = [
         f'{section[:-1]} {name!r}, {side} the refactor'
         for section in _BUILT
-        for name in _changed(old, new, section)
-        if name in getattr(old, section) and name in getattr(new, section)
-        for side, model in (('before', old_model), ('after', new_model))
-        if _built_count(model, section, name) == 0
+        for name in _changed(old.program, new.program, section)
+        if name in getattr(old.program, section) and name in getattr(new.program, section)
+        for side, built in (('before', old), ('after', new))
+        if built.counts.get((section, name), 0) == 0
     ]
     if empty:
         raise AssertionError(
@@ -501,13 +534,6 @@ def _names_in(node: object) -> set[str]:
     return found
 
 
-def _built_count(model: Model, section: str, name: str) -> int:
-    """How many columns or rows one entry built."""
-    built = model._standing('to compare')
-    held = built.variables if section == 'variables' else built.constraints
-    return held[name].height if name in held else 0
-
-
 def _hint(pair: _Pair) -> str:
     """What to pass where the old spec has a built entry the new one has lost, and nothing says why."""
     lost = sorted(
@@ -561,7 +587,7 @@ class _Named:
             built.constraints, {n: c.dims for n, c in built.program.constraints.items()}, ROW, 'constraint'
         )
         term = pl.col('variable') + pl.when(pl.col('at') == '').then(pl.lit('')).otherwise('[' + pl.col('at') + ']')
-        named = cols.select(COL, term.alias('term'))
+        named = cols.select(COL, term.cast(pl.Categorical).alias('term'))
         _refuse_shared_columns(named)
         columns = (
             tables.cols.with_row_index(COL)
@@ -669,12 +695,9 @@ def _owners(
                     'return one coordinate per column, in the order given.'
                 )
         schema = coordinates.schema
-        parts.append(
-            pl.DataFrame({index: table[index]}).with_columns(
-                pl.lit(entry).alias(kind),
-                coordinates.select(coordinate_expr({d: schema[d] for d in sorted(schema)}).alias('at')).to_series(),
-            )
-        )
+        at = coordinate_expr({d: schema[d] for d in sorted(schema)}).alias('at')
+        written = coordinates.select(at).to_series() if schema else pl.Series('at', [''] * table.height, pl.String)
+        parts.append(pl.DataFrame({index: table[index]}).with_columns(pl.lit(entry).alias(kind), written))
     if not parts:
         return pl.DataFrame(schema={index: pl.Int64, kind: pl.String, 'at': pl.String})
     return pl.concat(parts)
@@ -699,8 +722,10 @@ def _pairs(quadratic: pl.DataFrame, named: pl.DataFrame) -> pl.DataFrame:
         .join(left, on=COL_L)
         .join(right, on=COL_R)
     )
-    first, second = pl.min_horizontal('left', 'right'), pl.max_horizontal('left', 'right')
-    return joined.with_columns((first + ' * ' + second).alias('term'))
+    left_name, right_name = pl.col('left').cast(pl.String), pl.col('right').cast(pl.String)
+    first, second = pl.min_horizontal(left_name, right_name), pl.max_horizontal(left_name, right_name)
+    pair = first.cast(pl.String) + ' * ' + second.cast(pl.String)
+    return joined.with_columns(pair.cast(pl.Categorical).alias('term'))
 
 
 def _oriented(rows: pl.DataFrame, terms: pl.DataFrame) -> pl.DataFrame:
@@ -721,7 +746,7 @@ def _oriented(rows: pl.DataFrame, terms: pl.DataFrame) -> pl.DataFrame:
     return (
         rows.join(held, on=ROW, how='left')
         .with_columns(
-            pl.col('terms').fill_null(pl.lit([], pl.List(pl.String))),
+            pl.col('terms').fill_null(pl.lit([], pl.List(pl.Categorical))),
             pl.col('coefficients').fill_null(pl.lit([], pl.List(pl.Float64))),
         )
         .with_columns(sign.alias('sign'))
@@ -747,11 +772,12 @@ def _rows_compared(old: pl.DataFrame, new: pl.DataFrame, rtol: float) -> list[st
     are spelled out; the rest are counted.
     """
     o, n = _keyed(old), _keyed(new)
+    scales = (_largest(old['rhs'], new['rhs']), _largest(old['coefficients'], new['coefficients']))
     joined = o.join(n, on=['key', 'rank'], how='full', coalesce=True, suffix=' after')
     paired = joined.filter(
         pl.col('sense').is_not_null() & pl.col('sense after').is_not_null() & (pl.col('terms') == pl.col('terms after'))
     )
-    agreeing = _agreeing(paired, rtol)
+    agreeing = _agreeing(paired, rtol, scales)
     numbers = paired.join(agreeing, on=['key', 'rank'], how='anti')
     matched_old = agreeing.vstack(numbers.select('key', 'rank'))
     loose_old = o.join(matched_old, on=['key', 'rank'], how='anti').drop('key', 'rank')
@@ -763,7 +789,7 @@ def _rows_compared(old: pl.DataFrame, new: pl.DataFrame, rtol: float) -> list[st
     found: list[str] = []
     for frame in (numbers, by_name):
         for row in frame.sort('constraint', 'coordinate').head(_READ).iter_rows(named=True):
-            found += _row_lines(row, rtol)
+            found += _row_lines(row, rtol, scales)
     for frame, side in ((only_old, 'before'), (only_new, 'after')):
         found += [
             f'{_row_label(row)}: only {side}, {_content(row)}'
@@ -789,26 +815,18 @@ def _keyed(rows: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _agreeing(paired: pl.DataFrame, rtol: float) -> pl.DataFrame:
-    """``(key, rank)`` of each pair whose right-hand sides and coefficients agree within *rtol*."""
-    numbers = paired.select(
-        'key',
-        'rank',
-        pl.concat_list(pl.col('rhs'), 'coefficients').alias('a'),
-        pl.concat_list(pl.col('rhs after'), 'coefficients after').alias('b'),
+def _agreeing(paired: pl.DataFrame, rtol: float, scales: tuple[float, float]) -> pl.DataFrame:
+    """``(key, rank)`` of each pair whose right-hand sides and coefficients agree, as [`_close`][] says."""
+    rhs = paired.filter(_agree(pl.col('rhs'), pl.col('rhs after'), rtol, scales[0])).select(
+        'key', 'rank', 'coefficients', 'coefficients after'
     )
-    exploded = numbers.explode(['a', 'b'])
-    a, b = pl.col('a'), pl.col('b')
-    within = (a == b) | (a.is_finite() & b.is_finite() & ((a - b).abs() <= rtol * pl.max_horizontal(a.abs(), b.abs())))
-    return (
-        exploded.group_by('key', 'rank')
-        .agg(within.fill_null(value=False).all().alias('agree'))
-        .filter('agree')
-        .select('key', 'rank')
-    )
+    exploded = rhs.explode(['coefficients', 'coefficients after'])
+    agree = _agree(pl.col('coefficients'), pl.col('coefficients after'), rtol, scales[1])
+    together = exploded.group_by('key', 'rank').agg(agree.all().alias('agree'))
+    return together.filter('agree').select('key', 'rank')
 
 
-def _row_lines(row: Mapping[str, object], rtol: float) -> list[str]:
+def _row_lines(row: Mapping[str, object], rtol: float, scales: tuple[float, float]) -> list[str]:
     """The lines of one pair of rows that differ: sense, right-hand side and each term."""
     where = _row_label(row)
     other = _labelled(str(row['constraint after']), str(row['coordinate after'])) if 'constraint after' in row else None
@@ -817,7 +835,7 @@ def _row_lines(row: Mapping[str, object], rtol: float) -> list[str]:
     lines = []
     if row['sense'] != row['sense after']:
         lines.append(f'{where}: sense {row["sense"]} before, {row["sense after"]} after')
-    if not _close(cast('float', row['rhs']), cast('float', row['rhs after']), rtol):
+    if not _close(cast('float', row['rhs']), cast('float', row['rhs after']), rtol, scales[0]):
         lines.append(f'{where}: rhs {_shown(row["rhs"])} before, {_shown(row["rhs after"])} after')
     was = _held(row, '')
     now = _held(row, ' after')
@@ -826,7 +844,7 @@ def _row_lines(row: Mapping[str, object], rtol: float) -> list[str]:
             lines.append(f'{where} term {term}: only before, coefficient {_shown(was[term])}')
         elif term not in was:
             lines.append(f'{where} term {term}: only after, coefficient {_shown(now[term])}')
-        elif not _close(was[term], now[term], rtol):
+        elif not _close(was[term], now[term], rtol, scales[1]):
             lines.append(f'{where} term {term}: coefficient {_shown(was[term])} before, {_shown(now[term])} after')
     return lines
 
@@ -873,6 +891,7 @@ def _compared(
 ) -> list[str]:
     """One line per key only one side has, and per field that differs where both have it."""
     present = '#present'
+    scales = {field: _largest(old[field], new[field]) for field in numbers}
     joined = (
         old.with_columns(pl.lit(value=True).alias(present))
         .join(
@@ -883,7 +902,7 @@ def _compared(
             suffix=' after',
             nulls_equal=True,
         )
-        .filter(_differs(present, numbers, words, rtol))
+        .filter(_differs(present, numbers, words, rtol, scales))
         .sort(list(keys), nulls_last=False)
     )
     found: list[str] = []
@@ -897,7 +916,7 @@ def _compared(
             found += [
                 f'{where}: {field} {_shown(row[field])} before, {_shown(row[f"{field} after"])} after'
                 for field in numbers
-                if not _close(row[field], row[f'{field} after'], rtol)
+                if not _close(row[field], row[f'{field} after'], rtol, scales[field])
             ]
             found += [
                 f'{where}: {field} {row[field]} before, {row[f"{field} after"]} after'
@@ -907,28 +926,52 @@ def _compared(
     return found
 
 
-def _differs(present: str, numbers: Sequence[str], words: Sequence[str], rtol: float) -> pl.Expr:
+def _largest(*columns: pl.Series) -> float:
+    """The largest finite magnitude in *columns*, or in the lists they hold; 0 where there is none."""
+    values = pl.concat([(c.explode() if c.dtype == pl.List else c).cast(pl.Float64) for c in columns])
+    largest = values.filter(values.is_finite()).abs().max()
+    return float(cast('float', largest)) if largest is not None else 0.0
+
+
+def _agree(old: pl.Expr, new: pl.Expr, rtol: float, scale: float) -> pl.Expr:
+    """Whether two numbers agree, as [`_close`][] says, row by row; an infinity agrees only where it is equal."""
+    gap = (old - new).abs()
+    within = (
+        old.is_finite()
+        & new.is_finite()
+        & ((gap <= rtol * pl.max_horizontal(old.abs(), new.abs())) | (gap <= _LAST_BITS * scale))
+    )
+    return ((old == new) | within).fill_null(value=False)
+
+
+def _differs(
+    present: str, numbers: Sequence[str], words: Sequence[str], rtol: float, scales: Mapping[str, float]
+) -> pl.Expr:
     """True on a joined row only one side has, or where a field differs: the rows [`_compared`][] spells out.
 
     It must never be false where [`_close`][] or ``!=`` would report the row,
-    because the rows it drops are never looked at again. A difference of two
-    infinities is NaN, so an infinite value agrees only where it is equal.
+    because the rows it drops are never looked at again.
     """
     differs = pl.col(present).is_null() | pl.col(f'{present} after').is_null()
     for field in numbers:
-        old, new = pl.col(field), pl.col(f'{field} after')
-        within = (
-            old.is_finite() & new.is_finite() & ((old - new).abs() <= rtol * pl.max_horizontal(old.abs(), new.abs()))
-        )
-        differs |= ~((old == new) | within).fill_null(value=False)
+        differs |= ~_agree(pl.col(field), pl.col(f'{field} after'), rtol, scales[field])
     for field in words:
         differs |= pl.col(field).ne_missing(pl.col(f'{field} after'))
     return differs
 
 
-def _close(old: float, new: float, rtol: float) -> bool:
-    """Whether two numbers agree within *rtol* of the larger; infinities agree only with themselves."""
-    return old == new or math.isclose(old, new, rel_tol=rtol, abs_tol=0.0)
+def _close(old: float, new: float, rtol: float, scale: float = 0.0) -> bool:
+    """Whether two numbers agree within *rtol* of the larger, or within the last bits of *scale*.
+
+    *scale* is the largest number of their field, which a sum that cancels
+    to near zero is off by the last bits of. Infinities agree only with
+    themselves.
+    """
+    if old == new:
+        return True
+    if not (math.isfinite(old) and math.isfinite(new)):
+        return False
+    return abs(old - new) <= max(rtol * max(abs(old), abs(new)), _LAST_BITS * scale)
 
 
 def _shown(value: object) -> str:
@@ -962,18 +1005,34 @@ def _sos_label(row: Mapping[str, object]) -> str:
     return f'SOS set {row["set"]}'
 
 
-def _answer_differences(old: Result, new: Result, observe: Iterable[Observable], rtol: float) -> list[str] | str:
+@dataclass(frozen=True)
+class _Answer:
+    """What a check keeps of one solve once its model is closed."""
+
+    termination: str
+    objective: float | None
+    observed: list[pl.DataFrame]
+    """The value of each observed expression, in the order the check was given them; empty with no optimum."""
+
+    @classmethod
+    def of(cls, result: Result, expressions: Sequence[str]) -> _Answer:
+        """How *result* ended, its objective and each of *expressions*, read while its model is open."""
+        if result.termination_condition != 'optimal':
+            return cls(result.termination_condition, None, [])
+        return cls('optimal', result.objective, [result.evaluate(e) for e in expressions])
+
+
+def _answer_differences(old: _Answer, new: _Answer, names: Sequence[str], rtol: float) -> list[str] | str:
     """Every way the new answer differs from the old one, or why two answers with no optimum say nothing."""
-    if old.termination_condition != new.termination_condition:
-        return [f'termination: {old.termination_condition} before, {new.termination_condition} after']
-    if old.termination_condition != 'optimal':
-        return f'both specs end {old.termination_condition}'
+    if old.termination != new.termination:
+        return [f'termination: {old.termination} before, {new.termination} after']
+    if old.objective is None or new.objective is None:
+        return f'both specs end {old.termination}'
     found = []
     if not _close(old.objective, new.objective, rtol):
         found.append(f'objective: {old.objective:g} before, {new.objective:g} after')
-    for observed in observe:
-        was, now = observed if isinstance(observed, tuple) else (observed, observed)
-        found += _observed(now, old.evaluate(was), new.evaluate(now), rtol)
+    for name, was, now in zip(names, old.observed, new.observed, strict=True):
+        found += _observed(name, was, now, rtol)
     return found
 
 
