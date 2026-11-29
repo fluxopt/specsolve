@@ -18,6 +18,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._engine import assembly
+from specsolve._names import COEFF
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -121,3 +122,12 @@ def test_a_row_held_by_its_own_variable_stacks_no_zero(monkeypatch, expression: 
     monkeypatch.setattr(assembly.Assembly, '_matrix_share', spied)
     sps.build({**SPEC, 'constraints': _row(expression)}, SOURCES).close()
     assert stacked == [terms], f'{expression} stacked {stacked} terms, not {terms}'
+
+
+def test_only_an_exact_zero_leaves_a_term() -> None:
+    """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""
+    terms = pl.LazyFrame({COEFF: [0.0, None, math.nan, 2.0, -0.0]})
+    kept = assembly._without_zeros(terms).collect()[COEFF].to_list()
+    assert kept[0] is None, 'a null stays for the refusal of a divisor with no value'
+    assert math.isnan(kept[1]), 'a NaN stays for the refusal of a coefficient that is not finite'
+    assert kept[2:] == [2.0], 'every zero leaves, a negative zero too'
