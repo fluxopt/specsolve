@@ -49,3 +49,17 @@ The source, its license and its citation are those of
 | piecewise | 27 | 27 |
 | assumptions | 50 | 100 |
 | macros | 5 | 5 |
+
+## What is checked
+
+`assert_build_equal` checks only the rows a network builds, and
+`carbon_management` builds 14 of the 100 variables and 40 of the 376
+constraints of PyPSA's spec, its curves expanded. `coverage.py` runs the
+converter on each rung of the PyPSA ladder in `differential/pypsa/rungs/`,
+with the rung's own `OPTIMIZE` and `BRANCH_OUTAGES`, and holds each to PyPSA's
+LP. Its docstring gives the two commands. Every rung builds PyPSA's LP, and
+between them and `carbon_management` the networks build 328 of the 488
+variables and constraints (#2264). The 160 that none builds are all rows of
+an expanded curve: a `capital_cost` curve on any component, a `marginal_cost`
+curve on any but a generator, and an `efficiency` curve on any. No rung gives
+a component one of those curves.

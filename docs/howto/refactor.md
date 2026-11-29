@@ -135,11 +135,11 @@ print('the same model')
 
 The check compares every column by variable and coordinate, and every row
 by what it holds: its sense, its terms and their coefficients. So the old
-constraint names do not count. A slip shows up row by row. Here the case for
-a committable generator forgets `* on`:
+constraint names do not count. A slip shows up row by row. Here the case
+tests the wrong generators, `NOT committable`:
 
 ```python exec="true" source="material-block" result="text" session="refactor" workdir="examples"
-slip = MERGED.replace('expression: p_max * on}', 'expression: p_max}')
+slip = MERGED.replace('when: committable,', 'when: NOT committable,')
 
 try:
     spt.assert_build_equal(SPLIT, slip, committable)
