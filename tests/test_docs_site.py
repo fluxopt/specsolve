@@ -242,7 +242,9 @@ def _exported() -> set[str]:
     import specsolve
 
     return {f'specsolve.{name}' for name in specsolve.__all__} | {
-        f'specsolve.{module}.{name}' for module in ('types', 'errors') for name in getattr(specsolve, module).__all__
+        f'specsolve.{module}.{name}'
+        for module in ('types', 'errors', 'testing')
+        for name in getattr(specsolve, module).__all__
     }
 
 
@@ -258,8 +260,7 @@ def test_every_directive_on_the_api_page_is_an_exported_name():
     rendered = set(API_DIRECTIVE.findall((DOCS / 'reference' / 'api.md').read_text()))
     internal = sorted(rendered - _exported())
     assert not internal, (
-        f'::: directives on reference/api.md that specsolve, specsolve.types and specsolve.errors do not export: '
-        f'{internal}'
+        f'::: directives on reference/api.md that specsolve and its public submodules do not export: {internal}'
     )
 
 

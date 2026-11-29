@@ -39,6 +39,9 @@ xpress = [
     # 9.8 is the first release whose problem has `chgObjSense`, which the sink calls with `ObjSense`.
     "xpress>=9.8",
 ]
+testing = [
+    "hypothesis>=6.100",
+]
 
 [project.urls]
 Documentation = "https://specsolve.readthedocs.io"
@@ -73,6 +76,7 @@ docs = [
     "mkdocstrings-python==2.0.9",
     "griffe-sphinx==0.3.0",
     "markdown-exec==1.14.0",
+    "hypothesis==6.170.23",
     "pymdown-extensions==12.1",
     "pygments==2.21.0",
     "pytest==9.1.1",
@@ -115,7 +119,7 @@ python = "3.12.*"
 specsolve = { path = ".", editable = true }
 
 [tool.pixi.feature.dev.pypi-dependencies]
-specsolve = { path = ".", editable = true, extras = ["gurobi", "xpress"] }
+specsolve = { path = ".", editable = true, extras = ["gurobi", "xpress", "testing"] }
 
 [tool.pixi.feature.floors]
 # pyyaml has no win-64 wheel. linux-aarch64 lets `pixi install` solve on the CodSpeed runner.

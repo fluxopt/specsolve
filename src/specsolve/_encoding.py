@@ -67,7 +67,7 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
         parameters[name] = table.with_columns(pl.col(VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
         lap('attach', 'encode', name)
         _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy[name], parameters[name], dimensions)
-        if p.missing == 'refused':
+        if p.missing == 'refused' and p.where is None:
             _refuse_a_missing_row('parameter', name, parameters[name], {d: dimensions[d] for d in p.dims})
         lap('attach', 'content', name)
     return AttachedSources(

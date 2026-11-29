@@ -1,172 +1,2728 @@
 version: 0
 description: >-
-  The model `n.optimize()` builds for PyPSA's `carbon_management` example, cut down to what that network uses:
-  one scenario, one investment period, three hours per snapshot, and every line extendable.
-  Each asset is one `name`, and `component` says which PyPSA component it is: `Generator`, `Line`, `Link`, `Load`, `StorageUnit` or `Store`.
-  The capacity of each extendable asset is chosen once and dispatch in each snapshot, at the least cost of both.
+  The optimisation problem of `n.optimize()`, with its multi-period and its stochastic variants.
+  Capacity is chosen once, before the future is known, and paid in each investment `period` the asset is active in.
+  Dispatch is chosen per `scenario`.
+  The objective is the expected cost over the scenarios; with a risk preference, a share of the operating cost is priced at its conditional value at risk (CVaR).
+  A plain run has one scenario, one period, unit weights and no outage.
 dimensions:
-  name: {}
-  bus: {}
-  cycle: {}
-  global_constraint: {}
-  port: {dtype: int, description: 'where an asset meets a bus: 0 is `bus` or `bus0`, `k` is `bus<k>`'}
-  snapshot: {dtype: str, ordered: true}
+  breakpoint:
+    dtype: int
+    ordered: true
+    description: the corners of a piecewise-linear curve, in order; curves may differ in length
+  bus:
+    description: network nodes
+  carrier:
+    description: energy carriers
+  cycle:
+    description: >-
+      the independent cycles of the passive network, per period.
+      A label is a position in the period's cycle basis, so it may be another cycle in another period
+  flow_based_domain:
+    description: the flow-based domains, each with a zero-sum balance of net positions
+  global_constraint:
+    description: the `GlobalConstraint` rows
+  name:
+    description: every component of the network, each label its component and its PyPSA name
+  outage:
+    description: the lines and transformers a security-constrained run takes out one at a time
+  period:
+    dtype: int
+    ordered: true
+    description: investment periods
+  port:
+    dtype: int
+    description: the port numbers of the multiport units, `k` of `bus<k>`; a unit uses the numbers whose bus it names
+  scenario:
+    description: the futures dispatch is chosen in, each with a weight
+  segment:
+    dtype: int
+    description: the cuts a passive branch's loss curve lies above, tangents or secants
+  snapshot:
+    dtype: str
+    ordered: true
+    description: dispatch periods
 relations:
-  port_bus: {key: [name, port], values: bus, missing: absent}
+  Bus_flow_based_domain:
+    key: bus
+    values: flow_based_domain
+    missing: absent
+    description: the flow-based domain a zone bus belongs to
+  Link_port_Link:
+    key: [name, port]
+    values: {owner: name}
+    missing: absent
+    description: the ports each unit has, each to the unit itself
+  Outage_Line:
+    key: outage
+    values: name
+    missing: absent
+    description: the line an outage takes out
+  Outage_Transformer:
+    key: outage
+    values: name
+    missing: absent
+    description: the transformer an outage takes out
+  Process_port_Process:
+    key: [name, port]
+    values: {owner: name}
+    missing: absent
+    description: the ports each unit has, each to the unit itself
+  bus0:
+    key: name
+    values: bus
+    missing: absent
+    description: the bus the flow is measured at
+  bus1:
+    key: name
+    values: bus
+    missing: absent
+    description: the bus at the other end
+  bus_of:
+    key: name
+    values: bus
+    missing: absent
+    description: the bus the unit connects to
+  carrier_of:
+    key: name
+    values: carrier
+    missing: absent
+    description: the asset's carrier
+  maintenance_cover:
+    key: {covered: snapshot, name: name, scenario: scenario, start: snapshot}
+    missing: absent
+    description: the snapshots an event covers, by the snapshot it starts in
+  port_bus:
+    key: [name, port]
+    values: bus
+    missing: absent
+    description: the bus a port connects to
+  port_delay_source:
+    key: [name, port, snapshot]
+    values: {source: snapshot}
+    missing: absent
+    description: >-
+      the snapshot whose `p` a delayed port delivers at a snapshot, wrapping within the period where the port is cyclic.
+      No row where the energy has not arrived yet, or where the port has no delay
+  snapshot_period:
+    key: snapshot
+    values: period
+    description: the investment period a snapshot falls in
 parameters:
-  component: {dims: [name], dtype: str}
-  sign: {dims: [name, port], missing: absent, description: 'the sign an asset''s `injection` enters the balance of a port''s bus with'}
-  efficiency: {dims: [name, port, snapshot], missing: absent, description: 'what a port of a link delivers per unit of `p`, negative where it draws'}
-  attached: {dims: [bus, snapshot], dtype: bool, description: whether an asset is attached to the bus; no balance row where none is}
-  extendable: {dims: [name], dtype: bool, missing: false}
-  given_capacity: {dims: [name], missing: absent, description: '`p_nom`, `s_nom` of a line, `e_nom` of a store'}
-  capacity_min: {dims: [name], missing: absent}
-  capacity_max: {dims: [name], missing: absent}
-  capital_cost: {dims: [name], missing: absent}
-  marginal_cost: {dims: [name, snapshot], missing: absent}
-  p_min_pu: {dims: [name, snapshot], missing: absent}
-  p_max_pu: {dims: [name, snapshot], missing: absent, description: '`p_max_pu`, `s_max_pu` of a line'}
-  demand: {dims: [name, snapshot], missing: absent, description: '`p_set` of a load'}
-  e_min_pu: {dims: [name, snapshot], missing: absent}
-  e_max_pu: {dims: [name, snapshot], missing: absent}
-  max_hours: {dims: [name], missing: absent}
-  cyclic: {dims: [name], dtype: bool, missing: false}
-  e_initial: {dims: [name], missing: absent}
-  efficiency_dispatch: {dims: [name, snapshot], missing: absent}
-  efficiency_store: {dims: [name, snapshot], missing: absent}
-  retention: {dims: [name, snapshot], missing: absent, description: the share of the level kept over a snapshot}
-  inflow: {dims: [name, snapshot], missing: absent}
-  cycle_reactance: {dims: [name, cycle], missing: absent, description: 'the series reactance of a line, signed by its direction around the cycle'}
-  sense: {dims: [global_constraint], dtype: str}
-  constant: {dims: [global_constraint]}
-  operational_limit_weight: {dims: [name, global_constraint], missing: absent}
-  primary_energy_weight: {dims: [name, global_constraint], missing: absent}
-  volume_weight: {dims: [name, global_constraint], missing: absent}
-conditions:
-  power_limited:
-    condition: component == 'Generator' OR component == 'Line' OR component == 'Link' OR component == 'StorageUnit'
-    description: an asset whose `p` its capacity limits
-  storage:
-    condition: component == 'StorageUnit' OR component == 'Store'
-    description: an asset with an energy level
-  starts_from_initial:
-    condition: NOT cyclic AND position(snapshot) == 0
-    description: the first snapshot of a storage that is not cyclic, where its level starts from `e_initial`
-variables:
-  p:
-    dims: [name, snapshot]
-    where: component != 'Load'
-    description: 'the power: the flow out of `bus0` of a line or link, the dispatch of a storage unit, the discharge less `p_store` of a store'
-  p_store: {dims: [name, snapshot], where: storage, description: 'what a storage unit stores, and what a store that splits its dispatch charges; none here does'}
-  e: {dims: [name, snapshot], where: storage, description: the energy stored at the end of a snapshot}
-  spill:
-    dims: [name, snapshot]
-    where: inflow > 0
-    bounds: {lower: 0, upper: inflow}
-    missing: 0
-  chosen_capacity: {dims: [name], where: extendable}
-expressions:
-  snapshot_hours: {dims: [], expression: '3', description: the hours each snapshot stands for}
-  nominal_capacity:
-    dims: [name]
-    description: the chosen capacity of an extendable asset, the given one otherwise
-    cases:
-      extendable: {when: extendable, expression: chosen_capacity}
-    otherwise: given_capacity
-  injection:
-    dims: [name, snapshot]
-    description: what an asset puts in at each of its ports, before the sign there
-    cases:
-      storage_unit: {when: component == 'StorageUnit', expression: p - p_store}
-      load: {when: component == 'Load', expression: demand}
-    otherwise: p
-  p_lower_pu:
-    dims: [name, snapshot]
-    description: the least `p` per unit of capacity; a line carries as much either way, and a storage unit stores through `p_store`
-    cases:
-      line: {when: component == 'Line', expression: -p_max_pu}
-      storage_unit: {when: component == 'StorageUnit', expression: '0'}
-    otherwise: p_min_pu
-  p_store_upper_pu:
-    dims: [name, snapshot]
-    description: the most `p_store` per unit of capacity
-    cases:
-      storage_unit: {when: component == 'StorageUnit', expression: -p_min_pu}
-    otherwise: '0'
-  e_lower_pu:
-    dims: [name, snapshot]
-    description: the least energy per unit of capacity
-    cases:
-      storage_unit: {when: component == 'StorageUnit', expression: '0'}
-    otherwise: e_min_pu
-  e_upper_pu:
-    dims: [name, snapshot]
-    description: the most energy per unit of capacity
-    cases:
-      storage_unit: {when: component == 'StorageUnit', expression: max_hours}
-    otherwise: e_max_pu
-  charge_efficiency:
-    dims: [name, snapshot]
-    description: what one unit of `p_store` adds to the level; the `p` of a store already takes `p_store` off
-    cases:
-      store: {when: component == 'Store', expression: efficiency_store - 1 / efficiency_dispatch}
-    otherwise: efficiency_store
-  level_before:
-    dims: [name, snapshot]
-    description: the level at the end of the snapshot before, of the last snapshot where the storage is cyclic
-    cases:
-      starts_from_initial: {when: starts_from_initial, expression: e_initial}
-    otherwise: shift(e, along=snapshot, offset=1, edge='wrap')
-  withdrawal:
-    dims: [name, snapshot]
-    description: the energy a storage that is not cyclic gives up over the horizon, counted at its first snapshot
-    cases:
-      starts_from_initial:
-        when: starts_from_initial
-        expression: e_initial - shift(e, along=snapshot, offset=1, edge='wrap')
-    otherwise: '0'
-  counted_energy:
-    dims: [name, snapshot]
-    description: the energy of an asset in a snapshot that a global constraint counts
-    cases:
-      storage: {when: storage, expression: withdrawal}
-    otherwise: snapshot_hours * p
-  global_total:
-    dims: [global_constraint]
-    description: what each global constraint limits; a weight has rows only for the constraints of its own type
-    expression: >-
-      sum(counted_energy * operational_limit_weight, over=[name, snapshot])
-      + sum(counted_energy * primary_energy_weight, over=[name, snapshot])
-      + sum(chosen_capacity * volume_weight, over=name)
-objective:
-  sense: minimize
-  expression: sum(chosen_capacity * capital_cost) + snapshot_hours * sum(p * marginal_cost)
-constraints:
-  nodal_balance:
+  BODF:
+    dims: [name, outage, period]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      the share of an outaged branch's flow the branch takes on (branch outage distribution factor).
+      No row where the two are not active in the period or not in one sub-network
+  Bus_attached:
     dims: [bus, snapshot]
-    where: attached
-    description: what enters a bus equals what leaves it
-    expression: >-
-      sum(injection * sign, over=[name, port], by=port_bus[bus])
-      + sum(p * efficiency, over=[name, port], by=port_bus[bus]) == 0
-  kirchhoff_voltage_law:
-    dims: [cycle, snapshot]
-    description: the angle differences around each cycle sum to zero, the row scaled up as the reactances are tiny
-    expression: 100000 * sum(p * cycle_reactance, over=name) == 0
-  capacity_lower: {dims: [name], where: extendable, expression: chosen_capacity >= capacity_min}
-  capacity_upper: {dims: [name], where: capacity_max < inf, expression: chosen_capacity <= capacity_max}
-  p_lower: {dims: [name, snapshot], where: power_limited, expression: p >= p_lower_pu * nominal_capacity}
-  p_upper: {dims: [name, snapshot], where: power_limited, expression: p <= p_max_pu * nominal_capacity}
-  p_store_lower: {dims: [name, snapshot], where: storage, expression: p_store >= 0}
-  p_store_upper: {dims: [name, snapshot], where: storage, expression: p_store <= p_store_upper_pu * nominal_capacity}
-  e_lower: {dims: [name, snapshot], where: storage, expression: e >= e_lower_pu * nominal_capacity}
-  e_upper: {dims: [name, snapshot], where: storage, expression: e <= e_upper_pu * nominal_capacity}
-  energy_balance:
+    dtype: bool
+    description: >-
+      whether an active component is attached to the bus.
+      No balance row where nothing is
+  Bus_flow_based_zone:
+    dims: [bus]
+    dtype: bool
+    description: whether the bus is a zone of a flow-based domain
+  CVaR_alpha:
+    dims: []
+    missing: absent
+    description: the CVaR confidence level; the tail is the other `1 - alpha` of the probability
+  CVaR_omega:
+    dims: []
+    missing: 0.0
+    description: >-
+      the share of the operating cost priced at the CVaR.
+      No value means no risk preference, and then there are no CVaR variables or rows
+  Carrier_max_growth:
+    dims: [carrier]
+    missing: absent
+    description: >-
+      most capacity of a carrier added in a period.
+      No value means no limit
+  Carrier_max_relative_growth:
+    dims: [carrier]
+    description: the share of the previous period's additions that may be added on top
+  Cycle_in_basis:
+    dims: [cycle, period]
+    dtype: bool
+    description: >-
+      whether a cycle label is in the period's cycle basis.
+      No KVL row where it is not
+  Cycle_scale:
+    dims: []
+    description: the factor on each KVL row, as the impedance weights are tiny
+  Generator_efficiency_curve_p:
+    dims: [breakpoint, name]
+    where: in_Generator
+    missing: absent
+    description: >-
+      the output at each breakpoint of the piecewise `efficiency` curve: the `p_pu` breakpoints times `p_nom`.
+      No curve means no rows
+  Generator_efficiency_curve_primary:
+    dims: [breakpoint, name]
+    where: in_Generator
+    missing: absent
+    description: 'the primary energy drawn at each breakpoint: output over `efficiency`, and zero where that is undefined'
+  Generator_primary_energy_weight:
+    dims: [global_constraint, name, scenario, snapshot]
+    where: in_Generator
+    missing: absent
+    description: >-
+      the constrained carrier attribute per unit of output: the attribute over the efficiency, or the bare attribute where an `efficiency` curve gives the primary energy.
+      No row where the carrier has no weight
+  GlobalConstraint_constant:
+    dims: [global_constraint, scenario]
+    description: the constant the total is held against
+  GlobalConstraint_counts_snapshot:
+    dims: [global_constraint, scenario, snapshot]
+    dtype: bool
+    missing: false
+    description: whether the row counts the snapshot; all do unless the row names an `investment_period`
+  GlobalConstraint_link_ptdf:
+    dims: [global_constraint, name, scenario, snapshot]
+    missing: 0.0
+    description: the factor of a `flow_based` row for a corridor link
+  GlobalConstraint_ram:
+    dims: [global_constraint, scenario, snapshot]
+    missing: absent
+    description: >-
+      the remaining available margin of a `flow_based` row.
+      No value means no row in that snapshot
+  GlobalConstraint_sense:
+    dims: [global_constraint, scenario]
+    dtype: str
+    description: 'the row''s sense per scenario: `<=`, `>=` or `==`'
+  GlobalConstraint_type:
+    dims: [global_constraint]
+    dtype: str
+    description: 'the row''s formula: `primary_energy`, `operational_limit`, `transmission_volume_expansion_limit`, `transmission_expansion_cost_limit`, `tech_capacity_expansion_limit` or `flow_based`'
+  GlobalConstraint_zonal_ptdf:
+    dims: [bus, global_constraint, scenario, snapshot]
+    missing: 0.0
+    description: the zonal power transfer distribution factor of a `flow_based` row for a zone bus
+  Link_efficiency:
+    dims: [name, port, scenario, snapshot]
+    where: in_Link
+    missing: absent
+    description: >-
+      energy a port delivers per unit of `p`, negative where it draws; the value at the snapshot the energy arrives applies.
+      No port means no term
+  Link_efficiency_curve_delivery:
+    dims: [breakpoint, name, port]
+    where: in_Link
+    missing: absent
+    description: 'what a port delivers at each breakpoint of its `efficiency` curve: `p` times `efficiency`, and zero where that is undefined'
+  Link_efficiency_curve_p:
+    dims: [breakpoint, name, port]
+    where: in_Link
+    missing: absent
+    description: >-
+      `p` at each breakpoint of a port's piecewise curve: the `p_pu` breakpoints times `p_nom`.
+      No curve means no rows
+  Load_active:
+    dims: [name]
+    dtype: bool
+    where: in_Load
+    description: whether a load is active; it has no build year or lifetime
+  Load_p_set: {dims: [name, scenario, snapshot], where: in_Load, description: demand}
+  Process_p_nom_max:
+    dims: [name]
+    where: in_Process
+    description: most nominal capacity of an extendable asset, the smallest over the scenarios, as every scenario shares the build
+  Process_rate:
+    dims: [name, port, scenario, snapshot]
+    where: in_Process
+    missing: absent
+    description: >-
+      energy a port delivers per unit of `p`, negative where it draws; the value at the snapshot the energy arrives applies.
+      No port means no term
+  Process_rate_curve_p:
+    dims: [breakpoint, name, port]
+    where: in_Process
+    missing: absent
+    description: >-
+      `p` at each breakpoint of a port's piecewise curve: the `p_pu` breakpoints times `p_nom`.
+      No curve means no rows
+  Process_rate_curve_transfer:
+    dims: [breakpoint, name, port]
+    where: in_Process
+    missing: absent
+    description: 'what a port delivers at each breakpoint of its `rate` curve: `p` times `rate`, and zero where that is undefined'
+  StorageUnit_cyclic_state_of_charge:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_StorageUnit
+    description: whether the horizon ends on the energy it starts with, instead of the initial one
+  StorageUnit_cyclic_state_of_charge_per_period:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_StorageUnit
+    description: whether each investment period ends on the energy it starts with; it overrides the two other flags
+  StorageUnit_max_hours:
+    dims: [name, scenario]
+    where: in_StorageUnit
+    description: energy capacity, in hours of dispatch at nominal power
+  StorageUnit_p_dispatch_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit
+    missing: absent
+    description: >-
+      a given dispatch schedule.
+      No value means no row
+  StorageUnit_p_store_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit
+    missing: absent
+    description: >-
+      a given storing schedule.
+      No value means no row
+  StorageUnit_state_of_charge_initial:
+    dims: [name, scenario]
+    where: in_StorageUnit
+    description: energy stored before the first snapshot
+  StorageUnit_state_of_charge_initial_per_period:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_StorageUnit
+    description: whether each investment period starts again from the initial energy
+  StorageUnit_state_of_charge_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit
+    missing: absent
+    description: >-
+      a given state of charge schedule.
+      No value means no row
+  Store_cycles_max:
+    dims: [name, scenario]
+    where: in_Store
+    missing: absent
+    description: >-
+      most full cycles over the horizon, discharge over `e_nom`.
+      No value means no row
+  Store_e_cyclic:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_Store
+    description: whether the horizon ends on the energy it starts with, instead of the initial one
+  Store_e_cyclic_per_period:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_Store
+    description: whether each investment period ends on the energy it starts with; it overrides the two other flags
+  Store_e_initial:
+    dims: [name, scenario]
+    where: in_Store
+    description: energy stored before the first snapshot
+  Store_e_initial_per_period:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_Store
+    description: whether each investment period starts again from the initial energy
+  Store_e_max_pu:
+    dims: [name, scenario, snapshot]
+    where: in_Store
+    description: most energy stored, per unit of nominal capacity
+  Store_e_min_pu:
+    dims: [name, scenario, snapshot]
+    where: in_Store
+    description: least energy stored, per unit of nominal capacity; negative for a store that may go short
+  Store_e_nom:
+    dims: [name, scenario]
+    where: in_Store
+    description: nominal capacity
+  Store_e_nom_extendable:
+    dims: [name]
+    dtype: bool
+    where: in_Store
+    description: whether the nominal capacity is a decision
+  Store_e_nom_max:
+    dims: [name]
+    where: in_Store
+    missing: absent
+    description: most nominal capacity of an extendable asset, the smallest over the scenarios, as every scenario shares the build
+  Store_e_nom_min:
+    dims: [name]
+    where: in_Store
+    description: least nominal capacity of an extendable asset, the largest over the scenarios, as every scenario shares the build
+  Store_e_nom_mod:
+    dims: [name]
+    where: in_Store
+    missing: absent
+    description: >-
+      the module size the build comes in whole numbers of.
+      No value means a continuous build
+  Store_e_nom_set:
+    dims: [name]
+    where: in_Store
+    missing: absent
+    description: >-
+      a given nominal capacity of an extendable asset, the same in every scenario.
+      No value means no row
+  Store_e_set:
+    dims: [name, scenario, snapshot]
+    where: in_Store
+    missing: absent
+    description: >-
+      a given energy schedule.
+      No value means no row
+  Store_marginal_cost_dispatch:
+    dims: [name, scenario, snapshot]
+    where: in_Store
+    description: cost of one unit of discharge, `p + p_store`
+  Store_marginal_cost_store:
+    dims: [name, scenario, snapshot]
+    where: in_Store
+    description: cost of one unit of charging, `p_store`
+  Store_max_hours:
+    dims: [name, scenario]
+    where: in_Store
+    missing: absent
+    description: >-
+      energy capacity in hours of discharge at the power rating `e_nom / max_hours`.
+      No value means unbounded power
+  Store_split_dispatch:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_Store
+    description: >-
+      whether the store charges through `p_store`, apart from its net power `p`: true where an efficiency is not one, a cost applies to one direction only, or `cycles_max` is finite.
+      Otherwise `p_store` is zero
+  Transformer_phase_shift_cycle_weight:
+    dims: [cycle, name, period, scenario]
+    where: in_Transformer
+    description: a varying transformer's sign in the cycle times π/180; zero for a fixed transformer or one in no cycle
+  Transformer_phase_shift_fixed:
+    dims: [name, scenario, snapshot]
+    where: in_Transformer
+    description: the phase shift of a fixed transformer, in degrees; zero for a varying one
+  Transformer_phase_shift_max:
+    dims: [name, scenario]
+    where: in_Transformer
+    description: most phase shift of a varying transformer, in degrees
+  Transformer_phase_shift_min:
+    dims: [name, scenario]
+    where: in_Transformer
+    description: least phase shift of a varying transformer, in degrees
+  Transformer_phase_shift_varying:
+    dims: [name, scenario]
+    dtype: bool
+    where: in_Transformer
+    description: whether the phase shift is a decision, `phase_shift_min < phase_shift_max`
+  Transformer_phase_shift_weight:
+    dims: [cycle, name, scenario, snapshot]
+    where: in_Transformer
+    missing: absent
+    description: >-
+      a fixed transformer's phase shift in radians, signed by its direction in the cycle.
+      No row without a shift or a cycle
+  active:
     dims: [name, snapshot]
-    where: storage
-    description: the level is what was kept of the one before, plus what is stored, less what is dispatched, plus inflow less spill
-    expression: >-
-      retention * level_before + snapshot_hours * charge_efficiency * p_store
-      - snapshot_hours * p / efficiency_dispatch + snapshot_hours * (inflow - spill) == e
-  global_lower: {dims: [global_constraint], where: sense == '>=', expression: global_total >= constant}
-  global_upper: {dims: [global_constraint], where: sense == '<=', expression: global_total <= constant}
+    dtype: bool
+    where: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer
+    description: whether the asset is active in the snapshot's period, by build year and lifetime
+  active_asset:
+    dims: [name]
+    dtype: bool
+    where: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer
+    description: whether the asset is active by its `active` flag alone, whatever its build year and lifetime
+  big_m:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    missing: absent
+    description: 'the bound the big-M rows of a committable extendable unit release: the largest power the unit could reach'
+  capital_cost:
+    dims: [name, scenario]
+    where: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer
+    description: 'cost of one unit of nominal capacity over the modelled horizon: the annuity of `overnight_cost`, or `capital_cost`, plus `fom_cost`'
+  capital_cost_curve_cost:
+    dims: [breakpoint, name]
+    where: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer
+    missing: absent
+    description: 'the build cost at each breakpoint: zero at the first, then summed over the segments, each its width times the `capital_cost` at its upper end'
+  capital_cost_curve_nom:
+    dims: [breakpoint, name]
+    where: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer
+    missing: absent
+    description: >-
+      the nominal capacity at each breakpoint of the piecewise `capital_cost` curve.
+      No curve means no rows
+  capital_weight:
+    dims: [name]
+    where: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer
+    description: the summed weights of the periods the asset is active in
+  committable:
+    dims: [name]
+    dtype: bool
+    where: in_Generator_Link_Process
+    description: whether an on/off status decision gates the power
+  cycle_weight:
+    dims: [cycle, name, period]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      the branch's series impedance, signed by its direction in the cycle, in the period's cycle basis.
+      No row for a branch in no cycle
+  deg2rad:
+    dims: []
+    description: radians per degree, to convert an angle given in degrees
+  down_time_brought_in:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process
+    description: one while the down time the unit brought into the horizon still runs
+  e_sum_max:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process_Store
+    description: most energy over the horizon; infinity means no row
+  e_sum_min:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process_Store
+    description: least energy over the horizon; minus infinity means no row
+  efficiency_dispatch:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store
+    description: share of the stored energy taken out that reaches the bus
+  efficiency_store:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store
+    description: share of the power taken from the bus that is stored
+  expansion_cost_weight:
+    dims: [global_constraint, name, scenario]
+    where: in_Line_Link
+    missing: absent
+    description: >-
+      the branch's `capital_cost` without `fom_cost` where its carrier is in the row's set; in a multi-period run, times the objective weights of its active periods where the row names no period.
+      No row outside the set, or where the branch is not active in the row's period
+  first_active:
+    dims: [name, period]
+    where: in_Generator_Line_Link_Process_StorageUnit_Store
+    description: one in the first period the asset is active in, zero elsewhere
+  in_Generator:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator`, absent for every other name
+  in_Generator_Line_Link_Process_StorageUnit_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Line` or a `Link` or a `Process` or a `StorageUnit` or a `Store`, absent for every other name
+  in_Generator_Line_Link_Process_StorageUnit_Store_Transformer:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Line` or a `Link` or a `Process` or a `StorageUnit` or a `Store` or a `Transformer`, absent for every other name
+  in_Generator_Link:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Link`, absent for every other name
+  in_Generator_Link_Process:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Link` or a `Process`, absent for every other name
+  in_Generator_Link_Process_StorageUnit:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Link` or a `Process` or a `StorageUnit`, absent for every other name
+  in_Generator_Link_Process_StorageUnit_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Link` or a `Process` or a `StorageUnit` or a `Store`, absent for every other name
+  in_Generator_Link_Process_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Link` or a `Process` or a `Store`, absent for every other name
+  in_Generator_Link_StorageUnit:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Link` or a `StorageUnit`, absent for every other name
+  in_Generator_Load_StorageUnit_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Load` or a `StorageUnit` or a `Store`, absent for every other name
+  in_Generator_StorageUnit_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `StorageUnit` or a `Store`, absent for every other name
+  in_Generator_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Generator` or a `Store`, absent for every other name
+  in_Line:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Line`, absent for every other name
+  in_Line_Link:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Line` or a `Link`, absent for every other name
+  in_Line_Link_Transformer:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Line` or a `Link` or a `Transformer`, absent for every other name
+  in_Line_Transformer:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Line` or a `Transformer`, absent for every other name
+  in_Link:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Link`, absent for every other name
+  in_Link_Process:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Link` or a `Process`, absent for every other name
+  in_Load:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Load`, absent for every other name
+  in_Process:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Process`, absent for every other name
+  in_StorageUnit:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `StorageUnit`, absent for every other name
+  in_StorageUnit_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `StorageUnit` or a `Store`, absent for every other name
+  in_Store:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Store`, absent for every other name
+  in_Transformer:
+    dims: [name]
+    missing: absent
+    description: 1 for a name that is a `Transformer`, absent for every other name
+  inactive_snapshots:
+    dims: [name]
+    dtype: int
+    where: in_StorageUnit_Store
+    description: how many snapshots of the horizon the asset is not active in
+  inflow:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store
+    description: energy flowing in per hour, such as a river into a reservoir
+  loss_max:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer
+    description: 'the loss at full rating: `r_pu_eff * (s_max_pu * s_nom_max)**2`, with `s_nom` for a fixed branch'
+  loss_offset:
+    dims: [name, scenario, segment, snapshot]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      where each cut meets the loss axis.
+      No value means no cut
+  loss_slope:
+    dims: [name, scenario, segment, snapshot]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      the slope of each cut below the quadratic loss curve, a tangent or a secant.
+      No value means no cut
+  maintainable:
+    dims: [name]
+    dtype: bool
+    where: in_Generator_Link_Process
+    description: whether the unit must go into maintenance within the horizon, in any scenario
+  maintenance_duration:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    missing: absent
+    description: >-
+      the hours, in `snapshot_weightings.generators`, one event covers.
+      No row uses it; it enters through `maintenance_cover` and `maintenance_start_blocked`
+  maintenance_events:
+    dims: [name, scenario]
+    dtype: int
+    where: in_Generator_Link_Process
+    description: how many maintenance events take place within the horizon
+  maintenance_pu:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    description: the share of the build a maintenance event takes off
+  maintenance_start_blocked:
+    dims: [name, scenario, snapshot]
+    dtype: bool
+    where: in_Generator_Link_Process
+    description: true where no event may start, because it would run past the horizon or into a snapshot the unit is not active in
+  marginal_cost:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_StorageUnit_Store
+    description: cost of one unit of energy dispatched
+  marginal_cost_curve_cost:
+    dims: [breakpoint, name]
+    where: in_Generator_Link_Process_StorageUnit_Store
+    missing: absent
+    description: 'the running cost at each breakpoint: zero at the first, then summed over the segments, each its width times the `marginal_cost` at its upper end'
+  marginal_cost_curve_p:
+    dims: [breakpoint, name]
+    where: in_Generator_Link_Process_StorageUnit_Store
+    missing: absent
+    description: >-
+      the power at each breakpoint of the piecewise `marginal_cost` curve: the per-unit breakpoints times nominal capacity.
+      No curve means no rows
+  marginal_cost_quadratic:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_StorageUnit_Store
+    description: cost of the square of one unit of energy dispatched
+  marginal_cost_storage:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store
+    description: cost of one unit of energy stored over one hour
+  min_down_time:
+    dims: [name, scenario]
+    dtype: int
+    where: in_Generator_Link_Process
+    description: least snapshots a unit stays off once stopped
+  min_up_time:
+    dims: [name, scenario]
+    dtype: int
+    where: in_Generator_Link_Process
+    description: least snapshots a unit stays on once started
+  modules_installed:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    description: whole modules of a fixed modular build, its nominal capacity over the module size, and one where the build is not modular
+  opens_late:
+    dims: [name, snapshot]
+    dtype: bool
+    where: in_StorageUnit_Store
+    description: true at the first snapshot of an asset that becomes active after the first snapshot of the horizon
+  operational_limit_weight:
+    dims: [global_constraint, name, scenario]
+    where: in_Generator_StorageUnit_Store
+    missing: absent
+    description: >-
+      one where the unit is in the row's set.
+      No row outside it
+  overnight_cost:
+    dims: [name]
+    where: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer
+    missing: absent
+    description: >-
+      the overnight cost of one unit of nominal capacity.
+      No value means no row
+  p_init:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    missing: 0.0
+    description: >-
+      the power the unit brought into the horizon where it came in on.
+      No value means unknown: then there is no ramp row at the first snapshot
+  p_max_pu:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_StorageUnit_Store
+    description: most power, per unit of nominal power
+  p_min_pu:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_StorageUnit_Store
+    description: least power, per unit of nominal power
+  p_min_pu_nonneg:
+    dims: [name]
+    dtype: bool
+    where: in_Generator_Link_Process
+    description: true where no `p_min_pu` of the unit is negative, in any snapshot and scenario
+  p_nom:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process_StorageUnit
+    description: nominal capacity
+  p_nom_extendable:
+    dims: [name]
+    dtype: bool
+    where: in_Generator_Link_Process_StorageUnit
+    description: whether the nominal capacity is a decision
+  p_nom_max:
+    dims: [name]
+    where: in_Generator_Link_StorageUnit
+    missing: absent
+    description: most nominal capacity of an extendable asset, the smallest over the scenarios, as every scenario shares the build
+  p_nom_min:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit
+    description: least nominal capacity of an extendable asset, the largest over the scenarios, as every scenario shares the build
+  p_nom_mod:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit
+    missing: absent
+    description: >-
+      the module size the build comes in whole numbers of.
+      No value means a continuous build
+  p_nom_set:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit
+    missing: absent
+    description: >-
+      a given nominal capacity of an extendable asset, the same in every scenario.
+      No value means no row
+  p_set:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_StorageUnit_Store
+    missing: absent
+    description: >-
+      a given power schedule.
+      No value means no row
+  period_weight_objective:
+    dims: [period]
+    description: what a period's cost weighs in the objective
+  period_weight_years:
+    dims: [period]
+    description: the years a period's energy counts for in an energy total
+  port_delay:
+    dims: [name, port]
+    dtype: int
+    where: in_Link_Process
+    description: how long a port's energy takes to arrive, in hours of `snapshot_weightings.generators`
+  primary_energy_weight:
+    dims: [global_constraint, name, scenario]
+    where: in_StorageUnit_Store
+    missing: absent
+    description: >-
+      the constrained carrier attribute per unit of energy stored.
+      No row where the carrier has no weight
+  ramp_limit_down:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process
+    missing: absent
+    description: >-
+      most decrease of power between two snapshots, per unit of nominal power.
+      The later snapshot's value applies.
+      No value means no limit
+  ramp_limit_shut_down:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    missing: absent
+    description: >-
+      most power in the snapshot before a unit stops, per unit of nominal power.
+      No value means no limit
+  ramp_limit_start_up:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    missing: absent
+    description: >-
+      most power in the snapshot a unit starts, per unit of nominal power.
+      No value means no limit
+  ramp_limit_up:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process
+    missing: absent
+    description: >-
+      most increase of power between two snapshots, per unit of nominal power.
+      The later snapshot's value applies.
+      No value means no limit
+  retention:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store
+    description: share of the stored energy kept over a snapshot, `1 - standing_loss` to the power of the snapshot's store weighting
+  s_max_pu:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer
+    description: most flow either way, per unit of nominal apparent power
+  s_nom:
+    dims: [name, scenario]
+    where: in_Line_Transformer
+    description: nominal capacity
+  s_nom_extendable:
+    dims: [name]
+    dtype: bool
+    where: in_Line_Transformer
+    description: whether the nominal capacity is a decision
+  s_nom_max:
+    dims: [name]
+    where: in_Line_Transformer
+    description: most nominal capacity of an extendable asset, the smallest over the scenarios, as every scenario shares the build
+  s_nom_min:
+    dims: [name]
+    where: in_Line_Transformer
+    description: least nominal capacity of an extendable asset, the largest over the scenarios, as every scenario shares the build
+  s_nom_mod:
+    dims: [name]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      the module size the build comes in whole numbers of.
+      No value means a continuous build
+  s_nom_set:
+    dims: [name]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      a given nominal capacity of an extendable asset, the same in every scenario.
+      No value means no row
+  s_set:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      a given flow schedule.
+      No value means no row
+  scenario_weight:
+    dims: [scenario]
+    description: the probability of a scenario
+  shut_down_cost:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process
+    description: cost of one stop in this snapshot
+  sign:
+    dims: [name]
+    where: in_Generator_Load_StorageUnit_Store
+    description: the sign the power enters its bus's balance with
+  snapshot_weightings_generators:
+    dims: [snapshot]
+    description: hours a snapshot weighs in an energy total
+  snapshot_weightings_objective:
+    dims: [snapshot]
+    description: hours a snapshot weighs in the objective
+  snapshot_weightings_stores:
+    dims: [snapshot]
+    description: hours a snapshot weighs in a storage balance
+  spill_cost:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store
+    description: cost of one unit of inflow spilled
+  stand_by_cost:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process
+    description: cost of one snapshot spent on
+  start_up_cost:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process
+    description: cost of one start in this snapshot
+  status_initial:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process
+    description: >-
+      one where the unit was on before the first snapshot, zero where off.
+      A unit that is not committable counts as on
+  tech_capacity_weight:
+    dims: [global_constraint, name]
+    where: in_Generator_Line_Link_Process_StorageUnit_Store
+    missing: absent
+    description: >-
+      one where the asset is in the row's carrier-and-bus set.
+      No row outside it, or where the asset is not active in the row's period
+  transmission_losses:
+    dims: []
+    dtype: bool
+    description: whether the run models transmission losses
+  up_time_brought_in:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process
+    description: one while the up time the unit brought into the horizon still runs
+  v_ang_max:
+    dims: [name, scenario]
+    where: in_Line_Transformer
+    missing: absent
+    description: >-
+      most voltage angle difference across the branch either way, in degrees.
+      No value means no row
+  volume_weight:
+    dims: [global_constraint, name, scenario]
+    where: in_Line_Link
+    missing: absent
+    description: >-
+      the branch's length where its carrier is in the row's set.
+      No row outside it, or where the branch is not active in the row's period
+  x_pu_eff:
+    dims: [name, scenario]
+    where: in_Line_Transformer
+    description: effective series reactance, per unit
+conditions:
+  Generator_capital_cost_as_lp:
+    condition: count((capital_cost_curve AND count(capital_cost_curve_bends_down, over=breakpoint) > 0) AND in_Generator, over=name) == 0
+    description: 'true where every `capital_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  Generator_efficiency_curve:
+    condition: in_Generator AND (count(Generator_efficiency_curve_p, over=breakpoint) > 0 AND active_asset AND count(GlobalConstraint_type == 'primary_energy', over=global_constraint) > 0)
+    description: an active asset with a piecewise `efficiency` curve, in a run with a `primary_energy` row
+  Generator_marginal_cost_as_lp:
+    condition: count((marginal_cost_curve AND count(marginal_cost_curve_bends_down, over=breakpoint) > 0) AND in_Generator, over=name) == 0 AND count((marginal_cost_curve AND committable) AND in_Generator, over=name) == 0
+    description: 'true where every `marginal_cost` curve of the component is convex and no unit with a curve is committable: then the curves are stated as segment lines, else by incremental segments'
+  Line_capital_cost_as_lp:
+    condition: count((capital_cost_curve_Transformer_Line AND count(capital_cost_curve_bends_down, over=breakpoint) > 0) AND in_Line, over=name) == 0
+    description: 'true where every `capital_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  Link_capital_cost_as_lp:
+    condition: count((capital_cost_curve AND count(capital_cost_curve_bends_down, over=breakpoint) > 0) AND in_Link, over=name) == 0
+    description: 'true where every `capital_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  Link_efficiency_curve:
+    condition: in_Link AND (count(Link_efficiency_curve_p, over=breakpoint) > 0)
+    description: a port with a piecewise curve
+  Link_marginal_cost_as_lp:
+    condition: count((marginal_cost_curve AND count(marginal_cost_curve_bends_down, over=breakpoint) > 0) AND in_Link, over=name) == 0 AND count((marginal_cost_curve AND committable) AND in_Link, over=name) == 0
+    description: 'true where every `marginal_cost` curve of the component is convex and no unit with a curve is committable: then the curves are stated as segment lines, else by incremental segments'
+  Process_capital_cost_as_lp:
+    condition: count((capital_cost_curve AND count(capital_cost_curve_bends_down, over=breakpoint) > 0) AND in_Process, over=name) == 0
+    description: 'true where every `capital_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  Process_marginal_cost_as_lp:
+    condition: count((marginal_cost_curve AND count(marginal_cost_curve_bends_down, over=breakpoint) > 0) AND in_Process, over=name) == 0 AND count((marginal_cost_curve AND committable) AND in_Process, over=name) == 0
+    description: 'true where every `marginal_cost` curve of the component is convex and no unit with a curve is committable: then the curves are stated as segment lines, else by incremental segments'
+  Process_rate_curve:
+    condition: in_Process AND (count(Process_rate_curve_p, over=breakpoint) > 0)
+    description: a port with a piecewise curve
+  StorageUnit_capital_cost_as_lp:
+    condition: count((capital_cost_curve AND count(capital_cost_curve_bends_down, over=breakpoint) > 0) AND in_StorageUnit, over=name) == 0
+    description: 'true where every `capital_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  StorageUnit_ext:
+    condition: in_StorageUnit AND (p_nom_extendable AND active)
+    description: an active storage unit with an extendable build
+  StorageUnit_fix:
+    condition: in_StorageUnit AND (NOT p_nom_extendable AND active)
+    description: an active storage unit with a fixed build
+  StorageUnit_level_opens:
+    condition: in_StorageUnit AND (NOT StorageUnit_cyclic_state_of_charge_per_period AND ( (StorageUnit_state_of_charge_initial_per_period AND position(snapshot, within=snapshot_period[period]) == 0) OR (NOT StorageUnit_state_of_charge_initial_per_period AND NOT StorageUnit_cyclic_state_of_charge AND (position(snapshot) == 0 OR opens_late))))
+    description: 'true where the level starts from the initial one: at the first snapshot of a horizon that is not cyclic, of an asset that becomes active later, and of each period where the level restarts per period'
+  StorageUnit_marginal_cost_as_lp:
+    condition: count((marginal_cost_curve AND count(marginal_cost_curve_bends_down, over=breakpoint) > 0) AND in_StorageUnit, over=name) == 0
+    description: 'true where every `marginal_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  Store_capital_cost_as_lp:
+    condition: count((Store_capital_cost_curve AND count(capital_cost_curve_bends_down, over=breakpoint) > 0) AND in_Store, over=name) == 0
+    description: 'true where every `capital_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  Store_capital_cost_curve:
+    condition: in_Store AND (count(capital_cost_curve_nom, over=breakpoint) > 0 AND Store_e_nom_extendable AND active_asset)
+    description: an extendable active asset with a piecewise `capital_cost` curve
+  Store_level_opens:
+    condition: in_Store AND (NOT Store_e_cyclic_per_period AND ( (Store_e_initial_per_period AND position(snapshot, within=snapshot_period[period]) == 0) OR (NOT Store_e_initial_per_period AND NOT Store_e_cyclic AND (position(snapshot) == 0 OR opens_late))))
+    description: 'true where the level starts from the initial one: at the first snapshot of a horizon that is not cyclic, of an asset that becomes active later, and of each period where the level restarts per period'
+  Store_marginal_cost_as_lp:
+    condition: count((marginal_cost_curve AND count(marginal_cost_curve_bends_down, over=breakpoint) > 0) AND in_Store, over=name) == 0
+    description: 'true where every `marginal_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  Transformer_capital_cost_as_lp:
+    condition: count((capital_cost_curve_Transformer_Line AND count(capital_cost_curve_bends_down, over=breakpoint) > 0) AND in_Transformer, over=name) == 0
+    description: 'true where every `capital_cost` curve of the component is convex: then the curves are stated as segment lines, else by incremental segments'
+  capital_cost_curve:
+    condition: in_Generator_Link_Process_StorageUnit AND (count(capital_cost_curve_nom, over=breakpoint) > 0 AND p_nom_extendable AND active_asset)
+    description: an extendable active asset with a piecewise `capital_cost` curve
+  capital_cost_curve_Transformer_Line:
+    condition: in_Line_Transformer AND (count(capital_cost_curve_nom, over=breakpoint) > 0 AND s_nom_extendable AND active_asset)
+    description: an extendable active asset with a piecewise `capital_cost` curve
+  capital_cost_curve_bends_down:
+    condition: in_Generator_Line_Link_Process_StorageUnit_Store_Transformer AND (capital_cost_curve_nom AND shift(capital_cost_curve_nom, along=breakpoint, offset=1) AND shift(capital_cost_curve_nom, along=breakpoint, offset=-1) AND (capital_cost_curve_cost - shift(capital_cost_curve_cost, along=breakpoint, offset=1, edge=0)) * (shift(capital_cost_curve_nom, along=breakpoint, offset=-1, edge=0) - capital_cost_curve_nom) > (shift(capital_cost_curve_cost, along=breakpoint, offset=-1, edge=0) - capital_cost_curve_cost) * (capital_cost_curve_nom - shift(capital_cost_curve_nom, along=breakpoint, offset=1, edge=0)))
+    description: a breakpoint where the `capital_cost` curve gets less steep
+  com_ext:
+    condition: in_Generator_Link_Process AND (committable AND p_nom_extendable AND NOT (p_nom_mod > 0) AND active)
+    description: >-
+      a committed unit with an extendable build that is not modular.
+      Its status is held against the chosen build by big-M rows
+  committed:
+    condition: in_Generator_Link_Process AND (committable AND active)
+    description: a committable unit, in a snapshot it is active in
+  lossy:
+    condition: in_Line_Transformer AND (transmission_losses AND active)
+    description: an active branch in a run with transmission losses
+  maint_ext:
+    condition: in_Generator_Link_Process AND (maintainable AND p_nom_extendable AND NOT (committable AND p_nom_mod > 0) AND active)
+    description: a maintainable extendable unit, active in the snapshot, that is not both committable and modular
+  marginal_cost_curve:
+    condition: in_Generator_Link_Process_StorageUnit_Store AND (count(marginal_cost_curve_p, over=breakpoint) > 0 AND active_asset)
+    description: an active asset with a piecewise `marginal_cost` curve
+  marginal_cost_curve_bends_down:
+    condition: in_Generator_Link_Process_StorageUnit_Store AND (marginal_cost_curve_p AND shift(marginal_cost_curve_p, along=breakpoint, offset=1) AND shift(marginal_cost_curve_p, along=breakpoint, offset=-1) AND (marginal_cost_curve_cost - shift(marginal_cost_curve_cost, along=breakpoint, offset=1, edge=0)) * (shift(marginal_cost_curve_p, along=breakpoint, offset=-1, edge=0) - marginal_cost_curve_p) > (shift(marginal_cost_curve_cost, along=breakpoint, offset=-1, edge=0) - marginal_cost_curve_cost) * (marginal_cost_curve_p - shift(marginal_cost_curve_p, along=breakpoint, offset=1, edge=0)))
+    description: a breakpoint where the `marginal_cost` curve gets less steep
+  ramps_from_previous:
+    condition: in_Generator_Link_Process AND (position(snapshot, within=snapshot_period[period]) > 0 OR (position(snapshot) == 0 AND (status_initial == 0 OR p_init)))
+    description: 'a snapshot whose ramp row has a previous power: any but the first of its period, and the first of the horizon where the unit came in off or with a `p_init`'
+variables:
+  CVaR:
+    dims: []
+    where: CVaR_omega
+    missing: 0.0
+    description: the CVaR, the mean operating cost in the tail
+  CVaR_a:
+    dims: [scenario]
+    where: CVaR_omega
+    bounds: {lower: 0.0}
+    missing: 0.0
+    description: how far a scenario's operating cost exceeds the value at risk
+  CVaR_theta:
+    dims: []
+    where: CVaR_omega
+    missing: 0.0
+    description: the value at risk, where the tail starts
+  FlowBased_net_position:
+    dims: [bus, scenario, snapshot]
+    where: Bus_flow_based_zone
+    missing: 0.0
+    description: what a zone bus exports to its flow-based domain, unbounded
+  Generator_p_primary_piecewise:
+    dims: [name, scenario, snapshot]
+    where: in_Generator AND (Generator_efficiency_curve AND active)
+    description: the primary energy drawn by a generator with an `efficiency` curve
+  Link_p_piecewise:
+    dims: [name, port, scenario, snapshot]
+    where: in_Link AND (Link_efficiency_curve AND at(active, by=Link_port_Link[owner]))
+    description: what a port with a curve delivers, before its delay
+  Process_p_piecewise:
+    dims: [name, port, scenario, snapshot]
+    where: in_Process AND (Process_rate_curve AND at(active, by=Process_port_Process[owner]))
+    description: what a port with a curve delivers, before its delay
+  StorageUnit_p_dispatch:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND active
+    description: power delivered to the bus
+  StorageUnit_state_of_charge:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND active
+    description: energy stored at the end of a snapshot
+  Store_capital_cost_piecewise:
+    dims: [name]
+    where: in_Store AND Store_capital_cost_curve
+    description: the build cost of an asset with a `capital_cost` curve
+  Store_e:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND active
+    description: energy stored at the end of a snapshot
+  Store_e_nom_ext:
+    dims: [name]
+    where: in_Store AND (Store_e_nom_extendable AND active_asset)
+    description: the nominal capacity of an extendable asset
+  Store_n_mod:
+    dims: [name]
+    where: in_Store AND (Store_e_nom_extendable AND Store_e_nom_mod > 0 AND active_asset)
+    bounds: {lower: 0.0}
+    domain: integer
+    description: the number of modules of an extendable modular asset
+  Transformer_phase_shift:
+    dims: [name, scenario, snapshot]
+    where: in_Transformer AND (Transformer_phase_shift_varying AND active)
+    bounds: {lower: Transformer_phase_shift_min, upper: Transformer_phase_shift_max}
+    missing: 0.0
+    description: the phase shift of a varying transformer, in degrees
+  capital_cost_piecewise:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit AND capital_cost_curve
+    description: the build cost of an asset with a `capital_cost` curve
+  capital_cost_piecewise_Transformer_Line:
+    dims: [name]
+    where: in_Line_Transformer AND capital_cost_curve_Transformer_Line
+    description: the build cost of an asset with a `capital_cost` curve
+  loss:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND lossy
+    bounds: {lower: 0.0}
+    missing: 0.0
+    description: >-
+      the power the branch dissipates.
+      Absent, and zero in the balance, in a lossless run
+  maintenance:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND active)
+    bounds: {lower: 0.0, upper: 1.0}
+    missing: 0.0
+    description: one where an event covers the snapshot, zero otherwise
+  maintenance_capacity:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND maint_ext
+    bounds: {lower: 0.0}
+    missing: 0.0
+    description: the chosen build while in maintenance, zero otherwise
+  maintenance_start:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND active)
+    domain: binary
+    missing: 0.0
+    description: whether an event starts in this snapshot
+  maintenance_status:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND committed AND NOT (p_nom_extendable AND NOT (p_nom_mod > 0)))
+    bounds: {lower: 0.0}
+    missing: 0.0
+    description: the status while in maintenance, zero otherwise
+  marginal_cost_piecewise:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_StorageUnit_Store AND (marginal_cost_curve AND active)
+    description: the running cost of a unit with a `marginal_cost` curve
+  n_mod:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit AND (p_nom_extendable AND p_nom_mod > 0 AND active_asset)
+    bounds: {lower: 0.0}
+    domain: integer
+    description: the number of modules of an extendable modular asset
+  n_mod_Transformer_Line:
+    dims: [name]
+    where: in_Line_Transformer AND (s_nom_extendable AND s_nom_mod > 0 AND active_asset)
+    bounds: {lower: 0.0}
+    domain: integer
+    description: the number of modules of an extendable modular asset
+  p:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_Store AND active
+    description: power in a snapshot; the injection states its sign at each bus
+  p_nom_ext:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit AND (p_nom_extendable AND active_asset)
+    description: the nominal capacity of an extendable asset
+  p_store:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store AND active
+    description: power taken from the bus to store
+  s:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND active
+    description: 'the flow at `bus0`: positive from `bus0` to `bus1`, before losses'
+  s_nom_ext:
+    dims: [name]
+    where: in_Line_Transformer AND (s_nom_extendable AND active_asset)
+    description: the nominal capacity of an extendable asset
+  shut_down:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND committed
+    bounds: {lower: 0.0}
+    domain: integer
+    description: how many modules stop in this snapshot
+  spill:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit_Store AND (inflow > 0 AND active)
+    bounds: {lower: 0.0, upper: inflow}
+    missing: 0.0
+    description: inflow spilled; zero where there is no inflow
+  start_up:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND committed
+    bounds: {lower: 0.0}
+    domain: integer
+    description: how many modules start in this snapshot
+  status:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND committed
+    bounds: {lower: 0.0}
+    domain: integer
+    description: how many modules of a committable unit are on; one module where it is not modular
+expressions:
+  Bus_injection:
+    dims: [bus, scenario, snapshot]
+    expression: FlowBased_injection + injection_Generator_Store + injection + Link_injection + Load_injection + Process_injection + StorageUnit_injection
+    description: what every component puts into a bus, less what it takes out
+  Carrier_additions:
+    dims: [carrier, period]
+    expression: additions + Line_additions + Store_additions
+    description: the capacity a carrier adds in a period; a transformer has no carrier
+  Carrier_relative_growth:
+    dims: [carrier]
+    description: '`max_relative_growth`, clipped at zero'
+    cases:
+      positive:
+        when: Carrier_max_relative_growth > 0
+        expression: Carrier_max_relative_growth
+    otherwise: '0'
+  Cycle_angle_sum:
+    dims: [cycle, scenario, snapshot]
+    expression: Line_angle_sum + Transformer_angle_sum
+    description: the voltage angle differences around a cycle, phase shifts included
+  FlowBased_injection:
+    dims: [bus, scenario, snapshot]
+    expression: -FlowBased_net_position
+    description: a zone bus's net position leaves the bus
+  Generator_capex: sum((scenario_weight * build_cost * capital_weight) * in_Generator)
+  Generator_operational_limit: sum((sum((p * GlobalConstraint_energy_weight) * operational_limit_weight, over=snapshot)) * in_Generator, over=name)
+  Generator_opex: Generator_operating_cost(running_cost) + Generator_operating_cost((p * p) * marginal_cost_quadratic)
+  Generator_primary_energy: sum((sum((Generator_primary_input * GlobalConstraint_energy_weight) * Generator_primary_energy_weight, over=snapshot)) * in_Generator, over=name)
+  Generator_primary_input:
+    dims: [name, scenario, snapshot]
+    description: the primary energy read off the `efficiency` curve where there is one, the output otherwise
+    cases:
+      curve: {when: Generator_efficiency_curve, expression: Generator_p_primary_piecewise}
+    otherwise: p
+  GlobalConstraint_energy_weight:
+    dims: [global_constraint, scenario, snapshot]
+    description: what one unit of power counts for in a row, hours times the period's years where it counts the snapshot
+    cases:
+      counted:
+        when: GlobalConstraint_counts_snapshot
+        expression: snapshot_weightings_generators * at(period_weight_years, by=snapshot_period[period])
+    otherwise: '0'
+  Line_additions: sum((s_nom_ext * first_active) * in_Line, over=name, by=carrier_of[carrier])
+  Line_angle_sum: sum((s * at(cycle_weight, by=snapshot_period[period])) * in_Line, over=name)
+  Line_capex: sum((scenario_weight * build_cost_Transformer_Line * capital_weight) * in_Line)
+  Line_tech_capacity_expansion: sum((s_nom_ext * tech_capacity_weight) * in_Line, over=name)
+  Line_transmission_expansion_cost: sum((s_nom_ext * expansion_cost_weight) * in_Line, over=name)
+  Line_transmission_volume_expansion: sum((s_nom_ext * volume_weight) * in_Line, over=name)
+  Link_capex: sum((scenario_weight * build_cost * capital_weight) * in_Link)
+  Link_injection: -sum((p) * in_Link, over=name, by=bus0[bus]) + sum((Link_port_arrival) * in_Link, over=[name, port], by=port_bus[bus])
+  Link_opex: Link_operating_cost(running_cost) + Link_operating_cost((p * p) * marginal_cost_quadratic)
+  Link_port_arrival:
+    dims: [name, port, scenario, snapshot]
+    description: what a port delivers at a snapshot, by its curve where it has one
+    cases:
+      curve: {when: Link_efficiency_curve, expression: Link_port_curve_arrival}
+    otherwise: Link_port_linear_arrival
+  Link_port_curve_arrival:
+    dims: [name, port, scenario, snapshot]
+    description: the value read off the port's curve, at the port's delay source
+    cases:
+      delayed:
+        when: port_delay > 0
+        expression: at(Link_p_piecewise, by=port_delay_source[source])
+    otherwise: Link_p_piecewise
+  Link_port_linear_arrival:
+    dims: [name, port, scenario, snapshot]
+    description: '`p` at the port''s delay source times its coefficient'
+    cases:
+      delayed:
+        when: port_delay > 0
+        expression: at(p, by=port_delay_source[source]) * Link_efficiency
+    otherwise: at(p, by=Link_port_Link[owner]) * Link_efficiency
+  Link_transmission_expansion_cost: sum((p_nom_ext * expansion_cost_weight) * in_Link, over=name)
+  Link_transmission_volume_expansion: sum((p_nom_ext * volume_weight) * in_Link, over=name)
+  Load_demand:
+    dims: [name, scenario, snapshot]
+    description: demand times sign where the load is active, zero otherwise
+    cases:
+      active:
+        when: Load_active
+        expression: sign * Load_p_set
+    otherwise: '0'
+  Load_injection: sum((Load_demand) * in_Load, over=name, by=bus_of[bus])
+  Outage_s:
+    dims: [outage, scenario, snapshot]
+    description: the flow of the branch an outage takes out, before the outage
+    cases:
+      line:
+        when: Outage_Line
+        expression: at(s_monitored, by=Outage_Line[name])
+    otherwise: at(s_monitored, by=Outage_Transformer[name])
+  Process_capex: sum((scenario_weight * build_cost * capital_weight) * in_Process)
+  Process_injection: sum((Process_port_arrival) * in_Process, over=[name, port], by=port_bus[bus])
+  Process_maintenance_modules:
+    dims: [name, scenario]
+    description: 'the most modules that can be on in maintenance: the build cap in modules where extendable, the modules installed where fixed'
+    cases:
+      extendable:
+        when: p_nom_extendable
+        expression: Process_p_nom_max / p_nom_mod
+    otherwise: modules_installed
+  Process_opex: Process_operating_cost(running_cost) + Process_operating_cost((p * p) * marginal_cost_quadratic)
+  Process_port_arrival:
+    dims: [name, port, scenario, snapshot]
+    description: what a port delivers at a snapshot, by its curve where it has one
+    cases:
+      curve: {when: Process_rate_curve, expression: Process_port_curve_arrival}
+    otherwise: Process_port_linear_arrival
+  Process_port_curve_arrival:
+    dims: [name, port, scenario, snapshot]
+    description: the value read off the port's curve, at the port's delay source
+    cases:
+      delayed:
+        when: port_delay > 0
+        expression: at(Process_p_piecewise, by=port_delay_source[source])
+    otherwise: Process_p_piecewise
+  Process_port_linear_arrival:
+    dims: [name, port, scenario, snapshot]
+    description: '`p` at the port''s delay source times its coefficient'
+    cases:
+      delayed:
+        when: port_delay > 0
+        expression: at(p, by=port_delay_source[source]) * Process_rate
+    otherwise: at(p, by=Process_port_Process[owner]) * Process_rate
+  StorageUnit_capex: sum((scenario_weight * build_cost * capital_weight) * in_StorageUnit)
+  StorageUnit_closing_weight:
+    dims: [global_constraint, name, scenario, snapshot]
+    description: 'what the level at the end of a period counts for in a global constraint: the period''s years at its last snapshot, nothing where each period is cyclic'
+    cases:
+      last:
+        when: NOT StorageUnit_cyclic_state_of_charge_per_period AND position(snapshot, within=snapshot_period[period]) == -1
+        expression: counted_years
+    otherwise: '0'
+  StorageUnit_injection: sum((sign * (StorageUnit_p_dispatch - p_store)) * in_StorageUnit, over=name, by=bus_of[bus])
+  StorageUnit_level_before:
+    dims: [name, scenario, snapshot]
+    description: 'the energy stored before a snapshot, ahead of its standing loss: the previous level, the last level where the horizon or period is cyclic, the initial level where it opens'
+    cases:
+      cyclic:
+        when: StorageUnit_cyclic_state_of_charge AND NOT StorageUnit_cyclic_state_of_charge_per_period AND NOT StorageUnit_state_of_charge_initial_per_period AND (position(snapshot) == 0 OR opens_late)
+        expression: shift(shift(StorageUnit_state_of_charge, along=snapshot, offset=1, edge='wrap'), along=snapshot, offset=inactive_snapshots, edge='wrap')
+      opening: {when: StorageUnit_level_opens, expression: StorageUnit_state_of_charge_initial}
+      period_cyclic:
+        when: StorageUnit_cyclic_state_of_charge_per_period
+        expression: shift(StorageUnit_state_of_charge, along=snapshot, offset=1, edge='wrap', within=snapshot_period[period])
+    otherwise: shift(StorageUnit_state_of_charge, along=snapshot, offset=1)
+  StorageUnit_level_carried_in:
+    dims: [name, scenario, snapshot]
+    description: 'the energy stored at the start of a snapshot: the level before it less the standing loss, the initial level where it opens'
+    cases:
+      opening: {when: StorageUnit_level_opens, expression: StorageUnit_state_of_charge_initial}
+    otherwise: retention * StorageUnit_level_before
+  StorageUnit_opening_weight:
+    dims: [global_constraint, name, scenario, snapshot]
+    description: 'what the level before a period counts for in a global constraint: the period''s years at its first snapshot, nothing where each period is cyclic'
+    cases:
+      first:
+        when: NOT StorageUnit_cyclic_state_of_charge_per_period AND position(snapshot, within=snapshot_period[period]) == 0
+        expression: counted_years
+    otherwise: '0'
+  StorageUnit_operational_limit: sum((StorageUnit_withdrawal * operational_limit_weight) * in_StorageUnit, over=name)
+  StorageUnit_opex: StorageUnit_operating_cost(StorageUnit_running_cost) + StorageUnit_operating_cost((StorageUnit_p_dispatch * StorageUnit_p_dispatch) * marginal_cost_quadratic)
+  StorageUnit_primary_energy: sum((StorageUnit_withdrawal * primary_energy_weight) * in_StorageUnit, over=name)
+  StorageUnit_running_cost:
+    dims: [name, scenario, snapshot]
+    description: the cost read off the `marginal_cost` curve where there is one, power times `marginal_cost` otherwise
+    cases:
+      curve: {when: marginal_cost_curve, expression: marginal_cost_piecewise}
+    otherwise: StorageUnit_p_dispatch * marginal_cost
+  StorageUnit_storage_opex: sum(sum(((StorageUnit_state_of_charge * marginal_cost_storage * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_StorageUnit, over=name), over=snapshot) + sum(sum(((spill * spill_cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_StorageUnit, over=name), over=snapshot)
+  StorageUnit_withdrawal:
+    dims: [global_constraint, name, scenario]
+    expression: sum(StorageUnit_level_before * StorageUnit_opening_weight, over=snapshot) - sum(StorageUnit_state_of_charge * StorageUnit_closing_weight, over=snapshot) + sum((inflow - spill) * snapshot_weightings_stores * counted_years, over=snapshot)
+    description: 'the energy a global constraint counts as taken out of storage, standing losses included: per counted period the level before it less the level at its end, plus inflow less spill, each weighed by the period''s years'
+  Store_additions: sum((Store_e_nom_ext * first_active) * in_Store, over=name, by=carrier_of[carrier])
+  Store_build_cost:
+    dims: [name, scenario]
+    description: the cost read off the `capital_cost` curve where there is one, build times `capital_cost` otherwise
+    cases:
+      curve: {when: Store_capital_cost_curve, expression: Store_capital_cost_piecewise}
+    otherwise: Store_e_nom_ext * capital_cost
+  Store_capex: sum((scenario_weight * Store_build_cost * capital_weight) * in_Store)
+  Store_charge_cap_pu:
+    dims: [name, scenario, snapshot]
+    description: most charging through `p_store` per unit of `e_nom`; zero for a store that does not split its dispatch
+    cases:
+      split:
+        when: Store_split_dispatch
+        expression: -p_min_pu / Store_max_hours
+    otherwise: '0'
+  Store_charge_opex: Store_operating_cost((p + p_store) * Store_marginal_cost_dispatch) + Store_operating_cost(p_store * Store_marginal_cost_store)
+  Store_closing_weight:
+    dims: [global_constraint, name, scenario, snapshot]
+    description: 'what the level at the end of a period counts for in a global constraint: the period''s years at its last snapshot, nothing where each period is cyclic'
+    cases:
+      last:
+        when: NOT Store_e_cyclic_per_period AND position(snapshot, within=snapshot_period[period]) == -1
+        expression: counted_years
+    otherwise: '0'
+  Store_discharge_floor_pu:
+    dims: [name, scenario, snapshot]
+    description: 'least discharge per unit of `e_nom`: zero for a store that splits its dispatch, the most charging as negative discharge otherwise'
+    cases:
+      split: {when: Store_split_dispatch, expression: '0'}
+    otherwise: p_min_pu / Store_max_hours
+  Store_e_nom_effective:
+    dims: [name, scenario]
+    description: the chosen build where it is extendable, the given one otherwise
+    cases:
+      extendable: {when: Store_e_nom_extendable, expression: Store_e_nom_ext}
+    otherwise: Store_e_nom
+  Store_e_nom_rated:
+    dims: [name, scenario]
+    description: >-
+      the given nominal capacity, and zero where it is infinite.
+      Then a limit is a row only where the per-unit value is zero
+    cases:
+      unrated:
+        when: Store_e_nom == inf
+        expression: '0'
+    otherwise: Store_e_nom
+  Store_level_before:
+    dims: [name, scenario, snapshot]
+    description: 'the energy stored before a snapshot, ahead of its standing loss: the previous level, the last level where the horizon or period is cyclic, the initial level where it opens'
+    cases:
+      cyclic:
+        when: Store_e_cyclic AND NOT Store_e_cyclic_per_period AND NOT Store_e_initial_per_period AND (position(snapshot) == 0 OR opens_late)
+        expression: shift(shift(Store_e, along=snapshot, offset=1, edge='wrap'), along=snapshot, offset=inactive_snapshots, edge='wrap')
+      opening: {when: Store_level_opens, expression: Store_e_initial}
+      period_cyclic:
+        when: Store_e_cyclic_per_period
+        expression: shift(Store_e, along=snapshot, offset=1, edge='wrap', within=snapshot_period[period])
+    otherwise: shift(Store_e, along=snapshot, offset=1)
+  Store_level_carried_in:
+    dims: [name, scenario, snapshot]
+    description: 'the energy stored at the start of a snapshot: the level before it less the standing loss, the initial level where it opens'
+    cases:
+      opening: {when: Store_level_opens, expression: Store_e_initial}
+    otherwise: retention * Store_level_before
+  Store_opening_weight:
+    dims: [global_constraint, name, scenario, snapshot]
+    description: 'what the level before a period counts for in a global constraint: the period''s years at its first snapshot, nothing where each period is cyclic'
+    cases:
+      first:
+        when: NOT Store_e_cyclic_per_period AND position(snapshot, within=snapshot_period[period]) == 0
+        expression: counted_years
+    otherwise: '0'
+  Store_operational_limit: sum((Store_withdrawal * operational_limit_weight) * in_Store, over=name)
+  Store_opex: Store_operating_cost(running_cost) + Store_operating_cost((p * p) * marginal_cost_quadratic)
+  Store_primary_energy: sum((Store_withdrawal * primary_energy_weight) * in_Store, over=name)
+  Store_storage_opex: sum(sum(((Store_e * marginal_cost_storage * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_Store, over=name), over=snapshot) + sum(sum(((spill * spill_cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_Store, over=name), over=snapshot)
+  Store_tech_capacity_expansion: sum((Store_e_nom_ext * tech_capacity_weight) * in_Store, over=name)
+  Store_withdrawal:
+    dims: [global_constraint, name, scenario]
+    expression: sum(Store_level_before * Store_opening_weight, over=snapshot) - sum(Store_e * Store_closing_weight, over=snapshot) + sum((inflow - spill) * snapshot_weightings_stores * counted_years, over=snapshot)
+    description: 'the energy a global constraint counts as taken out of storage, standing losses included: per counted period the level before it less the level at its end, plus inflow less spill, each weighed by the period''s years'
+  Transformer_angle_sum: sum((s * at(cycle_weight, by=snapshot_period[period])) * in_Transformer, over=name) + sum(Transformer_phase_shift_weight, over=name) + sum(Transformer_phase_shift * at(Transformer_phase_shift_cycle_weight, by=snapshot_period[period]), over=name)
+  Transformer_capex: sum((scenario_weight * build_cost_Transformer_Line * capital_weight) * in_Transformer)
+  additions: sum((p_nom_ext * first_active) * in_Generator_Link_Process_StorageUnit, over=name, by=carrier_of[carrier])
+  build_cost:
+    dims: [name, scenario]
+    description: the cost read off the `capital_cost` curve where there is one, build times `capital_cost` otherwise
+    cases:
+      curve: {when: capital_cost_curve, expression: capital_cost_piecewise}
+    otherwise: p_nom_ext * capital_cost
+  build_cost_Transformer_Line:
+    dims: [name, scenario]
+    description: the cost read off the `capital_cost` curve where there is one, build times `capital_cost` otherwise
+    cases:
+      curve:
+        when: capital_cost_curve_Transformer_Line
+        expression: capital_cost_piecewise_Transformer_Line
+    otherwise: s_nom_ext * capital_cost
+  commitment_opex: sum(sum(((status * stand_by_cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_Generator_Link_Process, over=name), over=snapshot) + sum(sum(((start_up * start_up_cost) * at(period_weight_objective, by=snapshot_period[period])) * in_Generator_Link_Process, over=name), over=snapshot) + sum(sum(((shut_down * shut_down_cost) * at(period_weight_objective, by=snapshot_period[period])) * in_Generator_Link_Process, over=name), over=snapshot)
+  counted_years:
+    dims: [global_constraint, name, scenario, snapshot]
+    description: the years a global constraint weighs a snapshot with while the asset is active; zero where it does not count the snapshot
+    cases:
+      counted:
+        when: GlobalConstraint_counts_snapshot AND active
+        expression: at(period_weight_years, by=snapshot_period[period])
+    otherwise: '0'
+  energy_limit_weight:
+    dims: [snapshot]
+    expression: snapshot_weightings_generators * at(period_weight_years, by=snapshot_period[period])
+    description: what one unit of power counts for in an `e_sum` row, hours times the period's years
+  injection:
+    expression: -sum((s) * in_Line_Transformer, over=name, by=bus0[bus]) + sum((s) * in_Line_Transformer, over=name, by=bus1[bus]) - (0.5 * sum((loss) * in_Line_Transformer, over=name, by=bus0[bus])) - (0.5 * sum((loss) * in_Line_Transformer, over=name, by=bus1[bus]))
+    description: the flow leaves `bus0` and enters `bus1`; each end loses half the loss
+  injection_Generator_Store: sum((sign * p) * in_Generator_Store, over=name, by=bus_of[bus])
+  maintenance_modules:
+    dims: [name, scenario]
+    description: 'the most modules that can be on in maintenance: the build cap in modules where extendable, the modules installed where fixed'
+    cases:
+      extendable:
+        when: p_nom_extendable
+        expression: p_nom_max / p_nom_mod
+    otherwise: modules_installed
+  modules:
+    dims: [name, scenario]
+    description: 'how many modules the status counts: the chosen number for an extendable modular build, the installed number otherwise'
+    cases:
+      chosen:
+        when: p_nom_extendable AND p_nom_mod > 0
+        expression: n_mod
+    otherwise: modules_installed
+  operational_limit:
+    dims: [global_constraint, scenario]
+    expression: Generator_operational_limit + StorageUnit_operational_limit + Store_operational_limit
+    description: the energy generated, plus the energy taken out of storage
+  p_carried_over:
+    dims: [name, scenario, snapshot]
+    description: '`p_init` at the first snapshot, the previous power after it'
+    cases:
+      opening:
+        when: position(snapshot) == 0
+        expression: p_init
+    otherwise: shift(p, along=snapshot, offset=1)
+  p_nom_committed:
+    dims: [name, scenario]
+    description: the capacity one status counts for in the ramp rows; one module, or the whole build
+    cases:
+      modular_build:
+        when: p_nom_mod > 0
+        expression: p_nom_mod
+    otherwise: p_nom
+  p_nom_effective:
+    dims: [name, scenario]
+    description: the chosen build where it is extendable, the given one otherwise
+    cases:
+      extendable: {when: p_nom_extendable, expression: p_nom_ext}
+    otherwise: p_nom
+  p_nom_rated:
+    dims: [name, scenario]
+    description: >-
+      the given nominal capacity, and zero where it is infinite.
+      Then a limit is a row only where the per-unit value is zero
+    cases:
+      unrated:
+        when: p_nom == inf
+        expression: '0'
+    otherwise: p_nom
+  previous_p:
+    dims: [name, scenario, snapshot]
+    description: >-
+      the power a unit carries into a snapshot.
+      It is zero at the first snapshot of a unit that becomes active later
+    cases:
+      opening_late:
+        when: position(snapshot) > 0 AND NOT shift(active, along=snapshot, offset=1)
+        expression: '0'
+    otherwise: p_carried_over
+  previous_status:
+    dims: [name, scenario, snapshot]
+    description: >-
+      the status a unit carries into a snapshot.
+      It is off at the first snapshot of a unit that becomes active later
+    cases:
+      opening_late:
+        when: position(snapshot) > 0 AND NOT shift(active, along=snapshot, offset=1)
+        expression: '0'
+    otherwise: status_carried_over
+  primary_energy:
+    dims: [global_constraint, scenario]
+    expression: Generator_primary_energy + StorageUnit_primary_energy + Store_primary_energy
+    description: the primary energy of generation, plus that of the energy taken out of storage
+  ramp_down_allowance:
+    dims: [name, scenario, snapshot]
+    description: 'how far the power may fall between two snapshots: the ramp limit of the modules that stay on, plus the shut-down ramp of those that stop'
+    cases:
+      committed:
+        when: committable
+        expression: ramp_down_rate * p_nom_committed * status + shut_down_rate * p_nom_committed * (ramp_previous_status - status)
+    otherwise: ramp_down_rate * p_nom_effective
+  ramp_down_rate:
+    dims: [name, scenario, snapshot]
+    description: '`ramp_limit_down`, or one (the full build) where it has none'
+    cases:
+      given: {when: ramp_limit_down, expression: ramp_limit_down}
+    otherwise: '1'
+  ramp_previous_status:
+    dims: [name, scenario, snapshot]
+    description: >-
+      the status the ramp rows carry into a snapshot.
+      A fixed modular unit that came in on has all its modules on at the first snapshot
+    cases:
+      opening_modules:
+        when: position(snapshot) == 0 AND NOT p_nom_extendable AND p_nom_mod > 0
+        expression: status_initial * modules_installed
+    otherwise: previous_status
+  ramp_up_allowance:
+    dims: [name, scenario, snapshot]
+    description: 'how far the power may rise between two snapshots: the ramp limit of the modules that stay on, plus the start-up ramp of those that start'
+    cases:
+      committed:
+        when: committable
+        expression: ramp_up_rate * p_nom_committed * ramp_previous_status + start_up_rate * p_nom_committed * (status - ramp_previous_status)
+    otherwise: ramp_up_rate * p_nom_effective
+  ramp_up_rate:
+    dims: [name, scenario, snapshot]
+    description: '`ramp_limit_up`, or one (the full build) where it has none'
+    cases:
+      given: {when: ramp_limit_up, expression: ramp_limit_up}
+    otherwise: '1'
+  risk_weighted_opex: (1 - CVaR_omega) * sum(scenario_weight * scenario_opex, over=scenario) + CVaR_omega * CVaR
+  running_cost:
+    dims: [name, scenario, snapshot]
+    description: the cost read off the `marginal_cost` curve where there is one, power times `marginal_cost` otherwise
+    cases:
+      curve: {when: marginal_cost_curve, expression: marginal_cost_piecewise}
+    otherwise: p * marginal_cost
+  s_monitored:
+    dims: [name, scenario, snapshot]
+    description: the flow where the branch is active, zero otherwise
+    cases:
+      standing: {when: active, expression: s}
+    otherwise: '0'
+  s_nom_rated:
+    dims: [name, scenario]
+    description: >-
+      the given nominal capacity, and zero where it is infinite.
+      Then a limit is a row only where the per-unit value is zero
+    cases:
+      unrated:
+        when: s_nom == inf
+        expression: '0'
+    otherwise: s_nom
+  scenario_opex:
+    dims: [scenario]
+    expression: Generator_opex + commitment_opex + Link_opex + Process_opex + StorageUnit_opex + StorageUnit_storage_opex + Store_opex + Store_storage_opex + Store_charge_opex
+    description: the operating cost of a scenario, weighted by hours and period
+  shut_down_rate:
+    dims: [name, scenario]
+    description: '`ramp_limit_shut_down`, or one (the full build) where it has none'
+    cases:
+      given: {when: ramp_limit_shut_down, expression: ramp_limit_shut_down}
+    otherwise: '1'
+  start_up_rate:
+    dims: [name, scenario]
+    description: '`ramp_limit_start_up`, or one (the full build) where it has none'
+    cases:
+      given: {when: ramp_limit_start_up, expression: ramp_limit_start_up}
+    otherwise: '1'
+  status_carried_over:
+    dims: [name, scenario, snapshot]
+    description: the initial status at the first snapshot, the previous status after it
+    cases:
+      opening:
+        when: position(snapshot) == 0
+        expression: status_initial
+    otherwise: shift(status, along=snapshot, offset=1)
+  tech_capacity_expansion:
+    dims: [global_constraint]
+    expression: tech_capacity_expansion_of + Line_tech_capacity_expansion + Store_tech_capacity_expansion
+    description: the chosen build of the row's carrier-and-bus set
+  tech_capacity_expansion_of: sum((p_nom_ext * tech_capacity_weight) * in_Generator_Link_Process_StorageUnit, over=name)
+  total_cost:
+    dims: []
+    expression: Generator_capex + Link_capex + StorageUnit_capex + Store_capex + Line_capex + Process_capex + Transformer_capex + risk_weighted_opex
+    description: capital cost of every component, plus the risk-weighted operating cost
+  transmission_expansion_cost:
+    dims: [global_constraint, scenario]
+    expression: Line_transmission_expansion_cost + Link_transmission_expansion_cost
+    description: capital cost times chosen build of the row's branches
+  transmission_volume_expansion:
+    dims: [global_constraint, scenario]
+    expression: Line_transmission_volume_expansion + Link_transmission_volume_expansion
+    description: length times chosen build of the row's branches
+objective: {sense: minimize, expression: total_cost}
+constraints:
+  Bus_nodal_balance:
+    dims: [bus, scenario, snapshot]
+    where: Bus_attached
+    expression: Bus_injection == 0
+    description: what enters a bus equals what leaves it
+  CVaR_def:
+    dims: []
+    where: CVaR_omega
+    expression: CVaR_theta + 1 / (1 - CVaR_alpha) * sum(scenario_weight * CVaR_a, over=scenario) <= CVaR
+    description: the CVaR is at least the value at risk plus the expected excess over the tail probability
+  CVaR_excess:
+    dims: [scenario]
+    where: CVaR_omega
+    expression: CVaR_a - scenario_opex + CVaR_theta >= 0
+    description: a scenario's operating cost beyond the value at risk is its excess
+  Carrier_growth_limit:
+    dims: [carrier, period]
+    where: Carrier_max_growth
+    expression: Carrier_additions - shift(Carrier_additions, along=period, offset=1, edge=0) * Carrier_relative_growth <= Carrier_max_growth
+    description: what a carrier adds in a period is at most its allowance plus a share of what it added in the period before
+  FlowBased_balance:
+    dims: [flow_based_domain, scenario, snapshot]
+    expression: sum(FlowBased_net_position, over=bus, by=Bus_flow_based_domain[flow_based_domain]) == 0
+    description: the net positions of each domain's zones sum to zero
+  GlobalConstraint_flow_based_ub:
+    dims: [global_constraint, scenario, snapshot]
+    where: GlobalConstraint_type == 'flow_based' AND GlobalConstraint_sense == '<=' AND GlobalConstraint_ram AND GlobalConstraint_counts_snapshot
+    expression: sum(GlobalConstraint_zonal_ptdf * FlowBased_net_position, over=bus) + sum((GlobalConstraint_link_ptdf * p) * in_Link, over=name) <= GlobalConstraint_ram
+    description: a CNEC's flow, the zones' net positions and the corridor links' flows each times its factor, is at most its remaining available margin
+  GlobalConstraint_operational_limit_eq:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'operational_limit' AND GlobalConstraint_sense == '=='
+    expression: operational_limit == GlobalConstraint_constant
+    description: the total equals the constant
+  GlobalConstraint_operational_limit_lb:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'operational_limit' AND GlobalConstraint_sense == '>='
+    expression: operational_limit >= GlobalConstraint_constant
+    description: the total is at least the constant
+  GlobalConstraint_operational_limit_ub:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'operational_limit' AND GlobalConstraint_sense == '<='
+    expression: operational_limit <= GlobalConstraint_constant
+    description: the total is at most the constant
+  GlobalConstraint_primary_energy_eq:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'primary_energy' AND GlobalConstraint_sense == '=='
+    expression: primary_energy == GlobalConstraint_constant
+    description: the total equals the constant
+  GlobalConstraint_primary_energy_lb:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'primary_energy' AND GlobalConstraint_sense == '>='
+    expression: primary_energy >= GlobalConstraint_constant
+    description: the total is at least the constant
+  GlobalConstraint_primary_energy_ub:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'primary_energy' AND GlobalConstraint_sense == '<='
+    expression: primary_energy <= GlobalConstraint_constant
+    description: the total is at most the constant
+  GlobalConstraint_tech_capacity_expansion_limit_eq:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'tech_capacity_expansion_limit' AND GlobalConstraint_sense == '=='
+    expression: tech_capacity_expansion == GlobalConstraint_constant
+    description: the total equals the constant
+  GlobalConstraint_tech_capacity_expansion_limit_lb:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'tech_capacity_expansion_limit' AND GlobalConstraint_sense == '>='
+    expression: tech_capacity_expansion >= GlobalConstraint_constant
+    description: the total is at least the constant
+  GlobalConstraint_tech_capacity_expansion_limit_ub:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'tech_capacity_expansion_limit' AND GlobalConstraint_sense == '<='
+    expression: tech_capacity_expansion <= GlobalConstraint_constant
+    description: the total is at most the constant
+  GlobalConstraint_transmission_expansion_cost_limit_eq:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'transmission_expansion_cost_limit' AND GlobalConstraint_sense == '=='
+    expression: transmission_expansion_cost == GlobalConstraint_constant
+    description: the total equals the constant
+  GlobalConstraint_transmission_expansion_cost_limit_lb:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'transmission_expansion_cost_limit' AND GlobalConstraint_sense == '>='
+    expression: transmission_expansion_cost >= GlobalConstraint_constant
+    description: the total is at least the constant
+  GlobalConstraint_transmission_expansion_cost_limit_ub:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'transmission_expansion_cost_limit' AND GlobalConstraint_sense == '<='
+    expression: transmission_expansion_cost <= GlobalConstraint_constant
+    description: the total is at most the constant
+  GlobalConstraint_transmission_volume_expansion_limit_eq:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'transmission_volume_expansion_limit' AND GlobalConstraint_sense == '=='
+    expression: transmission_volume_expansion == GlobalConstraint_constant
+    description: the total equals the constant
+  GlobalConstraint_transmission_volume_expansion_limit_lb:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'transmission_volume_expansion_limit' AND GlobalConstraint_sense == '>='
+    expression: transmission_volume_expansion >= GlobalConstraint_constant
+    description: the total is at least the constant
+  GlobalConstraint_transmission_volume_expansion_limit_ub:
+    dims: [global_constraint, scenario]
+    where: GlobalConstraint_type == 'transmission_volume_expansion_limit' AND GlobalConstraint_sense == '<='
+    expression: transmission_volume_expansion <= GlobalConstraint_constant
+    description: the total is at most the constant
+  Kirchhoff_Voltage_Law:
+    dims: [cycle, scenario, snapshot]
+    where: at(Cycle_in_basis, by=snapshot_period[period])
+    expression: Cycle_scale * Cycle_angle_sum == 0
+    description: the angle differences around each cycle of the period's basis sum to zero, scaled by `Cycle_scale`
+  Line_v_ang_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Line AND (v_ang_max AND carrier_of == 'AC' AND active)
+    expression: s >= -v_ang_max * deg2rad / x_pu_eff
+    description: an AC line carries at least the flow of the most negative angle difference
+  Line_v_ang_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Line AND (v_ang_max AND carrier_of == 'AC' AND active)
+    expression: s <= v_ang_max * deg2rad / x_pu_eff
+    description: an AC line carries at most the flow of the largest angle difference
+  Process_ext_p_nom_upper:
+    dims: [name]
+    where: in_Process AND (p_nom_extendable AND active_asset AND Process_p_nom_max)
+    expression: p_nom_ext <= Process_p_nom_max
+    description: the chosen build is at most the cap; an infinite cap means no row
+  Process_maint_modstatus_lb:
+    dims: [name, scenario, snapshot]
+    where: in_Process AND (maintainable AND committed AND p_nom_mod > 0)
+    expression: maintenance_status >= status - Process_maintenance_modules * (1 - maintenance)
+    description: in maintenance, every module on is on in maintenance
+  Process_maint_modstatus_le_maint:
+    dims: [name, scenario, snapshot]
+    where: in_Process AND (maintainable AND committed AND p_nom_mod > 0)
+    expression: maintenance_status <= Process_maintenance_modules * maintenance
+    description: out of maintenance, no module is on in maintenance
+  Process_maintcap_lower_nommax:
+    dims: [name, scenario, snapshot]
+    where: in_Process AND maint_ext
+    expression: maintenance_capacity >= p_nom_ext - Process_p_nom_max * (1 - maintenance)
+    description: in maintenance, the whole chosen build is taken off
+  Process_maintcap_upper_nommax:
+    dims: [name, scenario, snapshot]
+    where: in_Process AND maint_ext
+    expression: maintenance_capacity <= Process_p_nom_max * maintenance
+    description: out of maintenance, no build is taken off
+  StorageUnit_energy_balance:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND active
+    expression: StorageUnit_level_carried_in + efficiency_store * p_store * snapshot_weightings_stores - StorageUnit_p_dispatch * snapshot_weightings_stores / efficiency_dispatch + (inflow - spill) * snapshot_weightings_stores == StorageUnit_state_of_charge
+    description: the state of charge is the energy carried in, plus what is stored, less what is dispatched, plus inflow less spill
+  StorageUnit_ext_p_dispatch_lower:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND StorageUnit_ext
+    expression: StorageUnit_p_dispatch >= 0
+    description: dispatch is not negative
+  StorageUnit_ext_p_dispatch_upper:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND StorageUnit_ext
+    expression: StorageUnit_p_dispatch <= p_max_pu * p_nom_ext
+    description: dispatch is at most `p_max_pu` times the chosen build
+  StorageUnit_ext_p_store_lower:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (p_nom_extendable AND active)
+    expression: p_store >= 0
+    description: an extendable asset stores no negative power
+  StorageUnit_ext_p_store_upper:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND StorageUnit_ext
+    expression: p_store <= -p_min_pu * p_nom_ext
+    description: storing is at most `-p_min_pu` times the chosen build
+  StorageUnit_ext_state_of_charge_lower:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND StorageUnit_ext
+    expression: StorageUnit_state_of_charge >= 0
+    description: the state of charge is not negative
+  StorageUnit_ext_state_of_charge_upper:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND StorageUnit_ext
+    expression: StorageUnit_state_of_charge <= StorageUnit_max_hours * p_nom_ext
+    description: the state of charge is at most `max_hours` times the chosen build
+  StorageUnit_fix_p_dispatch_lower:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND StorageUnit_fix
+    expression: StorageUnit_p_dispatch >= 0
+    description: dispatch is not negative
+  StorageUnit_fix_p_dispatch_upper:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (StorageUnit_fix AND (p_nom < inf OR p_max_pu == 0))
+    expression: StorageUnit_p_dispatch <= p_max_pu * p_nom_rated
+    description: dispatch is at most `p_max_pu` times the nominal power
+  StorageUnit_fix_p_store_lower:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (NOT p_nom_extendable AND active)
+    expression: p_store >= 0
+    description: a fixed asset stores no negative power
+  StorageUnit_fix_p_store_upper:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (StorageUnit_fix AND (p_nom < inf OR p_min_pu == 0))
+    expression: p_store <= -p_min_pu * p_nom_rated
+    description: storing is at most `-p_min_pu` times the nominal power
+  StorageUnit_fix_state_of_charge_lower:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND StorageUnit_fix
+    expression: StorageUnit_state_of_charge >= 0
+    description: the state of charge is not negative
+  StorageUnit_fix_state_of_charge_upper:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (StorageUnit_fix AND (p_nom < inf OR StorageUnit_max_hours == 0))
+    expression: StorageUnit_state_of_charge <= StorageUnit_max_hours * p_nom_rated
+    description: the state of charge is at most `max_hours` times the nominal power
+  StorageUnit_p_dispatch_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (StorageUnit_p_dispatch_set AND active)
+    expression: StorageUnit_p_dispatch == StorageUnit_p_dispatch_set
+    description: dispatch follows the given schedule
+  StorageUnit_p_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (p_set AND active)
+    expression: StorageUnit_p_dispatch - p_store == p_set
+    description: dispatch less storing follows the given schedule
+  StorageUnit_p_store_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (StorageUnit_p_store_set AND active)
+    expression: p_store == StorageUnit_p_store_set
+    description: storing follows the given schedule
+  StorageUnit_state_of_charge_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (StorageUnit_state_of_charge_set AND active)
+    expression: StorageUnit_state_of_charge == StorageUnit_state_of_charge_set
+    description: the state of charge follows the given schedule
+  Store_cycles_max:
+    dims: [name, scenario]
+    where: in_Store AND (Store_cycles_max AND active_asset)
+    expression: sum((p + p_store) * snapshot_weightings_stores, over=snapshot) <= Store_cycles_max * Store_e_nom_effective
+    description: the discharge over the horizon is at most `cycles_max` times the build
+  Store_e_nom_modularity:
+    dims: [name]
+    where: in_Store AND (Store_e_nom_extendable AND Store_e_nom_mod > 0 AND active_asset)
+    expression: Store_e_nom_ext == Store_e_nom_mod * Store_n_mod
+    description: the chosen build is a whole number of modules
+  Store_e_nom_set:
+    dims: [name]
+    where: in_Store AND (Store_e_nom_extendable AND active_asset AND Store_e_nom_set)
+    expression: Store_e_nom_ext == Store_e_nom_set
+    description: the chosen build equals the given one
+  Store_e_set:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (Store_e_set AND active)
+    expression: Store_e == Store_e_set
+    description: the energy stored follows the given schedule
+  Store_energy_balance:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND active
+    expression: Store_level_carried_in - p * snapshot_weightings_stores / efficiency_dispatch + (efficiency_store - 1 / efficiency_dispatch) * p_store * snapshot_weightings_stores + (inflow - spill) * snapshot_weightings_stores == Store_e
+    description: >-
+      the energy stored is the energy carried in, less the discharge before its efficiency, plus the charge after its own, plus inflow less spill.
+      `p` is the discharge less `p_store`
+  Store_ext_e_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (Store_e_nom_extendable AND active)
+    expression: Store_e >= Store_e_min_pu * Store_e_nom_ext
+    description: an extendable store holds at least its floor of the chosen build
+  Store_ext_e_nom_lower:
+    dims: [name]
+    where: in_Store AND (Store_e_nom_extendable AND active_asset)
+    expression: Store_e_nom_ext >= Store_e_nom_min
+    description: the chosen build is at least the floor
+  Store_ext_e_nom_upper:
+    dims: [name]
+    where: in_Store AND (Store_e_nom_extendable AND active_asset AND Store_e_nom_max)
+    expression: Store_e_nom_ext <= Store_e_nom_max
+    description: the chosen build is at most the cap; an infinite cap means no row
+  Store_ext_e_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (Store_e_nom_extendable AND active)
+    expression: Store_e <= Store_e_max_pu * Store_e_nom_ext
+    description: an extendable store holds at most the chosen build
+  Store_ext_p_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (Store_e_nom_extendable AND active AND (Store_split_dispatch OR Store_max_hours))
+    expression: p + p_store >= Store_discharge_floor_pu * Store_e_nom_ext
+    description: >-
+      an extendable store discharges at least its floor of the chosen build.
+      No row for a store that does not split its dispatch and has no `max_hours`
+  Store_ext_p_store_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (Store_e_nom_extendable AND active)
+    expression: p_store >= 0
+    description: an extendable asset stores no negative power
+  Store_ext_p_store_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (Store_e_nom_extendable AND active AND (NOT Store_split_dispatch OR Store_max_hours))
+    expression: p_store <= Store_charge_cap_pu * Store_e_nom_ext
+    description: an extendable store charges through `p_store` at most its power rating of the chosen build where it splits its dispatch, not at all otherwise
+  Store_ext_p_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (Store_e_nom_extendable AND active AND Store_max_hours)
+    expression: p + p_store <= p_max_pu / Store_max_hours * Store_e_nom_ext
+    description: >-
+      an extendable store discharges at most its power rating of the chosen build.
+      No row without `max_hours`
+  Store_fix_e_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (not Store_e_nom_extendable AND active AND (Store_e_nom < inf OR Store_e_min_pu == 0))
+    expression: Store_e >= Store_e_min_pu * Store_e_nom_rated
+    description: a fixed store holds at least its floor
+  Store_fix_e_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (not Store_e_nom_extendable AND active AND (Store_e_nom < inf OR Store_e_max_pu == 0))
+    expression: Store_e <= Store_e_max_pu * Store_e_nom_rated
+    description: a fixed store holds at most its nominal capacity
+  Store_fix_p_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (NOT Store_e_nom_extendable AND active AND (Store_split_dispatch OR Store_max_hours) AND (Store_e_nom < inf OR Store_split_dispatch OR p_min_pu == 0))
+    expression: p + p_store >= Store_discharge_floor_pu * Store_e_nom_rated
+    description: >-
+      a fixed store discharges at least its floor.
+      No row for a store that does not split its dispatch and has no `max_hours`
+  Store_fix_p_store_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (NOT Store_e_nom_extendable AND active)
+    expression: p_store >= 0
+    description: a fixed asset stores no negative power
+  Store_fix_p_store_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (NOT Store_e_nom_extendable AND active AND (NOT Store_split_dispatch OR Store_max_hours) AND (Store_e_nom < inf OR NOT Store_split_dispatch OR p_min_pu == 0))
+    expression: p_store <= Store_charge_cap_pu * Store_e_nom_rated
+    description: a fixed store charges through `p_store` at most its power rating where it splits its dispatch, not at all otherwise
+  Store_fix_p_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Store AND (NOT Store_e_nom_extendable AND active AND Store_max_hours AND (Store_e_nom < inf OR p_max_pu == 0))
+    expression: p + p_store <= p_max_pu / Store_max_hours * Store_e_nom_rated
+    description: >-
+      a fixed store discharges at most its power rating.
+      No row without `max_hours`
+  Transformer_v_ang_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Transformer AND (v_ang_max AND NOT Transformer_phase_shift_varying AND active)
+    expression: s >= -(v_ang_max + Transformer_phase_shift_fixed) * deg2rad / x_pu_eff
+    description: a fixed transformer carries at least the flow of the most negative angle difference, net of its shift
+  Transformer_v_ang_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Transformer AND (v_ang_max AND NOT Transformer_phase_shift_varying AND active)
+    expression: s <= (v_ang_max - Transformer_phase_shift_fixed) * deg2rad / x_pu_eff
+    description: a fixed transformer carries at most the flow of the largest angle difference, net of its shift
+  Transformer_v_ang_var_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Transformer AND (v_ang_max AND Transformer_phase_shift_varying AND active)
+    expression: s + Transformer_phase_shift * deg2rad / x_pu_eff >= -v_ang_max * deg2rad / x_pu_eff
+    description: the same lower bound for a varying transformer, its shift a decision
+  Transformer_v_ang_var_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Transformer AND (v_ang_max AND Transformer_phase_shift_varying AND active)
+    expression: s + Transformer_phase_shift * deg2rad / x_pu_eff <= v_ang_max * deg2rad / x_pu_eff
+    description: the same upper bound for a varying transformer, its shift a decision
+  com_down_time:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND min_down_time > 0)
+    expression: sum_back(shut_down, along=snapshot, window=min_down_time) + down_time_brought_in <= modules - status
+    description: a module stopped within the minimum down time is still off
+  com_ext_p_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND com_ext
+    expression: p >= p_min_pu * (p_nom_ext - maintenance_pu * maintenance_capacity) + big_m * status - big_m
+    description: a committed extendable unit runs at least at its minimum of the chosen build while on
+  com_ext_p_lower_nonneg:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (com_ext AND p_min_pu_nonneg)
+    expression: p >= 0
+    description: the power of a committed extendable unit is not negative where its `p_min_pu` never is
+  com_ext_p_upper_big_m:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND com_ext
+    expression: p <= big_m * status
+    description: a committed extendable unit does not run while off
+  com_ext_p_upper_cap:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND com_ext
+    expression: p <= p_max_pu * (p_nom_ext - maintenance_pu * maintenance_capacity)
+    description: a committed extendable unit runs at most at its maximum of the chosen build
+  com_mod_p_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND p_nom_mod > 0)
+    expression: p >= p_min_pu * p_nom_mod * (status - maintenance_pu * maintenance_status)
+    description: a committed modular unit runs at least at the minimum of its modules on
+  com_mod_p_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND p_nom_mod > 0)
+    expression: p <= p_max_pu * p_nom_mod * (status - maintenance_pu * maintenance_status)
+    description: a committed modular unit runs at most at the maximum of its modules on
+  com_p_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND NOT p_nom_extendable AND NOT (p_nom_mod > 0))
+    expression: p >= p_min_pu * p_nom * (status - maintenance_pu * maintenance_status)
+    description: a committed unit runs at least at its minimum while on
+  com_p_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND NOT p_nom_extendable AND NOT (p_nom_mod > 0))
+    expression: p <= p_max_pu * p_nom * (status - maintenance_pu * maintenance_status)
+    description: a committed unit runs at most at its maximum while on, and not at all while off
+  com_transition_shut_down:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND committed
+    expression: shut_down >= previous_status - status
+    description: a module that turns off stops
+  com_transition_start_up:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND committed
+    expression: start_up >= status - previous_status
+    description: a module that turns on starts
+  com_up_time:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND min_up_time > 0)
+    expression: sum_back(start_up, along=snapshot, window=min_up_time) + up_time_brought_in <= status
+    description: a module started within the minimum up time is still on
+  e_sum_max:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process_Store AND (e_sum_max AND count(active, over=snapshot) > 0)
+    expression: sum(p * energy_limit_weight, over=snapshot) <= e_sum_max
+    description: the energy over the horizon, each period weighted by its years, is at most the cap
+  e_sum_min:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process_Store AND (e_sum_min AND count(active, over=snapshot) > 0)
+    expression: sum(p * energy_limit_weight, over=snapshot) >= e_sum_min
+    description: the energy over the horizon, each period weighted by its years, is at least the floor
+  ext_p_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (p_nom_extendable AND not committable AND active)
+    expression: p >= p_min_pu * (p_nom_ext - maintenance_pu * maintenance_capacity)
+    description: an extendable unit that is not committable runs at least at its minimum of the chosen build
+  ext_p_nom_lower:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit AND (p_nom_extendable AND active_asset)
+    expression: p_nom_ext >= p_nom_min
+    description: the chosen build is at least the floor
+  ext_p_nom_upper:
+    dims: [name]
+    where: in_Generator_Link_StorageUnit AND (p_nom_extendable AND active_asset AND p_nom_max)
+    expression: p_nom_ext <= p_nom_max
+    description: the chosen build is at most the cap; an infinite cap means no row
+  ext_p_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (p_nom_extendable AND not committable AND active)
+    expression: p <= p_max_pu * (p_nom_ext - maintenance_pu * maintenance_capacity)
+    description: an extendable unit that is not committable runs at most at its maximum of the chosen build
+  ext_s_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND (s_nom_extendable AND active)
+    expression: s - loss >= -s_max_pu * s_nom_ext
+    description: an extendable branch carries at least the negative of its rating of the chosen build, loss included
+  ext_s_lower_security:
+    dims: [name, outage, scenario, snapshot]
+    where: in_Line_Transformer AND (s_nom_extendable AND at(BODF, by=snapshot_period[period]) AND active)
+    expression: s_monitored + at(BODF, by=snapshot_period[period]) * Outage_s >= -s_max_pu * s_nom_ext
+    description: after any one outage, an extendable branch carries at least the negative of its rating of the chosen build
+  ext_s_nom_lower:
+    dims: [name]
+    where: in_Line_Transformer AND (s_nom_extendable AND active_asset)
+    expression: s_nom_ext >= s_nom_min
+    description: the chosen build is at least the floor
+  ext_s_nom_upper:
+    dims: [name]
+    where: in_Line_Transformer AND (s_nom_extendable AND active_asset AND s_nom_max)
+    expression: s_nom_ext <= s_nom_max
+    description: the chosen build is at most the cap; an infinite cap means no row
+  ext_s_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND (s_nom_extendable AND active)
+    expression: s + loss <= s_max_pu * s_nom_ext
+    description: an extendable branch carries at most its rating of the chosen build, loss included
+  ext_s_upper_security:
+    dims: [name, outage, scenario, snapshot]
+    where: in_Line_Transformer AND (s_nom_extendable AND at(BODF, by=snapshot_period[period]) AND active)
+    expression: s_monitored + at(BODF, by=snapshot_period[period]) * Outage_s <= s_max_pu * s_nom_ext
+    description: after any one outage, an extendable branch carries at most its rating of the chosen build
+  fix_p_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (not p_nom_extendable AND not committable AND active AND (p_nom < inf OR p_min_pu == 0))
+    expression: p >= p_min_pu * p_nom_rated * (1 - maintenance_pu * maintenance)
+    description: a fixed unit that is not committable runs at least at its minimum
+  fix_p_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (not p_nom_extendable AND not committable AND active AND (p_nom < inf OR p_max_pu == 0))
+    expression: p <= p_max_pu * p_nom_rated * (1 - maintenance_pu * maintenance)
+    description: a fixed unit that is not committable runs at most at its maximum
+  fix_s_lower:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND (not s_nom_extendable AND active AND (s_nom < inf OR s_max_pu == 0))
+    expression: s - loss >= -s_max_pu * s_nom_rated
+    description: a fixed branch carries at least the negative of its rating, loss included
+  fix_s_lower_security:
+    dims: [name, outage, scenario, snapshot]
+    where: in_Line_Transformer AND (not s_nom_extendable AND at(BODF, by=snapshot_period[period]) AND active)
+    expression: s_monitored + at(BODF, by=snapshot_period[period]) * Outage_s >= -s_max_pu * s_nom
+    description: after any one outage, a fixed branch carries at least the negative of its rating; its flow includes its share of the outaged flow
+  fix_s_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND (not s_nom_extendable AND active AND (s_nom < inf OR s_max_pu == 0))
+    expression: s + loss <= s_max_pu * s_nom_rated
+    description: a fixed branch carries at most its rating, loss included
+  fix_s_upper_security:
+    dims: [name, outage, scenario, snapshot]
+    where: in_Line_Transformer AND (not s_nom_extendable AND at(BODF, by=snapshot_period[period]) AND active)
+    expression: s_monitored + at(BODF, by=snapshot_period[period]) * Outage_s <= s_max_pu * s_nom
+    description: after any one outage, a fixed branch carries at most its rating; its flow includes its share of the outaged flow
+  loss_tangents_forward:
+    dims: [name, scenario, segment, snapshot]
+    where: in_Line_Transformer AND lossy
+    expression: loss + loss_slope * s >= loss_offset
+    description: the loss lies above each cut of the loss curve, mirrored for negative flow
+  loss_tangents_reverse:
+    dims: [name, scenario, segment, snapshot]
+    where: in_Line_Transformer AND lossy
+    expression: loss - loss_slope * s >= loss_offset
+    description: the loss lies above each cut of the loss curve, for positive flow
+  loss_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND lossy
+    expression: loss <= loss_max
+    description: the loss is at most the loss at full rating
+  maint_event_count:
+    dims: [name, scenario]
+    where: in_Generator_Link_Process AND maintainable
+    expression: sum(maintenance_start, over=snapshot) == maintenance_events
+    description: the unit has its number of events within the horizon
+  maint_modstatus_lb:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link AND (maintainable AND committed AND p_nom_mod > 0)
+    expression: maintenance_status >= status - maintenance_modules * (1 - maintenance)
+    description: in maintenance, every module on is on in maintenance
+  maint_modstatus_le_maint:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link AND (maintainable AND committed AND p_nom_mod > 0)
+    expression: maintenance_status <= maintenance_modules * maintenance
+    description: out of maintenance, no module is on in maintenance
+  maint_modstatus_le_status:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND committed AND p_nom_mod > 0)
+    expression: maintenance_status <= status
+    description: the modules on in maintenance are at most the modules on
+  maint_start_horizon:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND active AND maintenance_start_blocked)
+    expression: maintenance_start == 0
+    description: no event starts where it cannot run its whole duration
+  maint_status_lb:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND committed AND NOT p_nom_extendable AND NOT (p_nom_mod > 0))
+    expression: maintenance_status >= status + maintenance - 1
+    description: on and in maintenance, the status in maintenance is one
+  maint_status_le_maint:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND committed AND NOT p_nom_extendable AND NOT (p_nom_mod > 0))
+    expression: maintenance_status <= maintenance
+    description: out of maintenance, the status in maintenance is zero
+  maint_status_le_status:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND committed AND NOT p_nom_extendable AND NOT (p_nom_mod > 0))
+    expression: maintenance_status <= status
+    description: the status in maintenance is at most the status
+  maint_window:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maintainable AND active)
+    expression: maintenance == sum(maintenance_start, over=start, by=maintenance_cover[covered])
+    description: the unit is in maintenance exactly where an event covers the snapshot; events do not overlap
+  maintcap_lower_nommax:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link AND maint_ext
+    expression: maintenance_capacity >= p_nom_ext - p_nom_max * (1 - maintenance)
+    description: in maintenance, the whole chosen build is taken off
+  maintcap_lower_nommin:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (maint_ext AND p_nom_min > 0)
+    expression: maintenance_capacity >= p_nom_min * maintenance
+    description: in maintenance, at least the floor of the build is taken off
+  maintcap_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND maint_ext
+    expression: maintenance_capacity <= p_nom_ext - p_nom_min * (1 - maintenance)
+    description: the build in maintenance is at most the chosen build, and at most the build less its floor out of maintenance
+  maintcap_upper_nommax:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link AND maint_ext
+    expression: maintenance_capacity <= p_nom_max * maintenance
+    description: out of maintenance, no build is taken off
+  p_nom_modularity:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit AND (p_nom_extendable AND p_nom_mod > 0 AND active_asset)
+    expression: p_nom_ext == p_nom_mod * n_mod
+    description: the chosen build is a whole number of modules
+  p_nom_set:
+    dims: [name]
+    where: in_Generator_Link_Process_StorageUnit AND (p_nom_extendable AND active_asset AND p_nom_set)
+    expression: p_nom_ext == p_nom_set
+    description: the chosen build equals the given one
+  p_ramp_limit_down:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND ((ramp_limit_down OR ramp_limit_shut_down) AND NOT (committable AND p_nom_extendable AND NOT (p_nom_mod > 0)) AND ramps_from_previous AND active)
+    expression: previous_p - p <= ramp_down_allowance
+    description: >-
+      the power falls at most by the ramp allowance.
+      A committed extendable unit that is not modular has the big-M rows instead
+  p_ramp_limit_down_run_big_m:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (com_ext AND (ramp_limit_down OR ramp_limit_shut_down) AND ramps_from_previous)
+    expression: p - previous_p >= -ramp_down_rate * p_nom_ext - big_m + big_m * status
+    description: a running committed extendable unit falls at most by its ramp limit of the chosen build
+  p_ramp_limit_down_shut_big_m:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (com_ext AND (ramp_limit_down OR ramp_limit_shut_down) AND ramps_from_previous)
+    expression: previous_p - p <= shut_down_rate * p_nom_ext + big_m - big_m * shut_down
+    description: a stopping committed extendable unit falls at most by its shut-down ramp of the chosen build
+  p_ramp_limit_up:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND ((ramp_limit_up OR ramp_limit_start_up) AND NOT (committable AND p_nom_extendable AND NOT (p_nom_mod > 0)) AND ramps_from_previous AND active)
+    expression: p - previous_p <= ramp_up_allowance
+    description: >-
+      the power rises at most by the ramp allowance.
+      A committed extendable unit that is not modular has the big-M rows instead
+  p_ramp_limit_up_run_big_m:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (com_ext AND (ramp_limit_up OR ramp_limit_start_up) AND ramps_from_previous)
+    expression: p - previous_p <= ramp_up_rate * p_nom_ext + big_m - big_m * previous_status
+    description: a running committed extendable unit rises at most by its ramp limit of the chosen build
+  p_ramp_limit_up_start_big_m:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (com_ext AND (ramp_limit_up OR ramp_limit_start_up) AND ramps_from_previous)
+    expression: p - previous_p <= start_up_rate * p_nom_ext + big_m - big_m * start_up
+    description: a starting committed extendable unit rises at most by its start-up ramp of the chosen build
+  p_set:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process_Store AND (p_set AND active)
+    expression: p == p_set
+    description: the power follows the given schedule
+  s_nom_modularity:
+    dims: [name]
+    where: in_Line_Transformer AND (s_nom_extendable AND s_nom_mod > 0 AND active_asset)
+    expression: s_nom_ext == s_nom_mod * n_mod_Transformer_Line
+    description: the chosen build is a whole number of modules
+  s_nom_set:
+    dims: [name]
+    where: in_Line_Transformer AND (s_nom_extendable AND active_asset AND s_nom_set)
+    expression: s_nom_ext == s_nom_set
+    description: the chosen build equals the given one
+  s_set:
+    dims: [name, scenario, snapshot]
+    where: in_Line_Transformer AND (s_set AND active)
+    expression: s == s_set
+    description: the flow follows the given schedule
+  shut_down_p_fixed_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND NOT (p_nom_extendable AND p_nom_mod > 0))
+    expression: shut_down <= modules_installed
+    description: the stops are at most the modules installed
+  shut_down_p_nom_variable_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND p_nom_extendable AND p_nom_mod > 0)
+    expression: shut_down <= n_mod
+    description: the stops are at most the modules built
+  start_up_p_fixed_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND NOT (p_nom_extendable AND p_nom_mod > 0))
+    expression: start_up <= modules_installed
+    description: the starts are at most the modules installed
+  start_up_p_nom_variable_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND p_nom_extendable AND p_nom_mod > 0)
+    expression: start_up <= n_mod
+    description: the starts are at most the modules built
+  status_p_fixed_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND NOT (p_nom_extendable AND p_nom_mod > 0))
+    expression: status <= modules_installed
+    description: the status is at most the modules installed
+  status_p_nom_variable_upper:
+    dims: [name, scenario, snapshot]
+    where: in_Generator_Link_Process AND (committed AND p_nom_extendable AND p_nom_mod > 0)
+    expression: status <= n_mod
+    description: the status is at most the modules built
+piecewise:
+  Generator_capital_cost_incremental:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Generator AND (NOT Generator_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: incremental
+    description: the build cost is at least the `capital_cost` curve at the build, by segments filled in order
+  Generator_capital_cost_lp:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Generator AND (Generator_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: lp
+    description: the build cost is at least the `capital_cost` curve at the build, by segment lines
+  Generator_efficiency_incremental:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, Generator_efficiency_curve_p]
+      primary: [Generator_p_primary_piecewise, Generator_efficiency_curve_primary]
+    where: in_Generator AND (Generator_efficiency_curve AND active AND Generator_efficiency_curve_p)
+    method: incremental
+    activity: status
+    description: the primary energy equals the `efficiency` curve at the output, by segments filled in order; the status gates the curve of a committable unit
+  Generator_marginal_cost_incremental:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Generator AND (NOT Generator_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: incremental
+    activity: status
+    description: the running cost is at least the `marginal_cost` curve at the power, by segments filled in order; the status gates the curve of a committable unit
+  Generator_marginal_cost_lp:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Generator AND (Generator_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: lp
+    description: the running cost is at least the `marginal_cost` curve at the power, by segment lines
+  Line_capital_cost_incremental:
+    along: breakpoint
+    dims: [name]
+    links:
+      s_nom: [s_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise_Transformer_Line, capital_cost_curve_cost, '>=']
+    where: in_Line AND (NOT Line_capital_cost_as_lp AND capital_cost_curve_Transformer_Line AND capital_cost_curve_nom)
+    method: incremental
+    description: the build cost is at least the `capital_cost` curve at the build, by segments filled in order
+  Line_capital_cost_lp:
+    along: breakpoint
+    dims: [name]
+    links:
+      s_nom: [s_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise_Transformer_Line, capital_cost_curve_cost, '>=']
+    where: in_Line AND (Line_capital_cost_as_lp AND capital_cost_curve_Transformer_Line AND capital_cost_curve_nom)
+    method: lp
+    description: the build cost is at least the `capital_cost` curve at the build, by segment lines
+  Link_capital_cost_incremental:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Link AND (NOT Link_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: incremental
+    description: the build cost is at least the `capital_cost` curve at the build, by segments filled in order
+  Link_capital_cost_lp:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Link AND (Link_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: lp
+    description: the build cost is at least the `capital_cost` curve at the build, by segment lines
+  Link_efficiency_incremental:
+    along: breakpoint
+    dims: [name, port, scenario, snapshot]
+    links:
+      p: ['at(p, by=Link_port_Link[owner])', Link_efficiency_curve_p]
+      delivery: [Link_p_piecewise, Link_efficiency_curve_delivery]
+    where: in_Link AND (Link_efficiency_curve AND at(active, by=Link_port_Link[owner]) AND Link_efficiency_curve_p)
+    method: incremental
+    activity: at(status, by=Link_port_Link[owner])
+    description: what a port delivers equals its `efficiency` curve at `p`, by segments filled in order; the status gates the curve of a committable link
+  Link_marginal_cost_incremental:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Link AND (NOT Link_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: incremental
+    activity: status
+    description: the running cost is at least the `marginal_cost` curve at the power, by segments filled in order; the status gates the curve of a committable unit
+  Link_marginal_cost_lp:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Link AND (Link_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: lp
+    description: the running cost is at least the `marginal_cost` curve at the power, by segment lines
+  Process_capital_cost_incremental:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Process AND (NOT Process_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: incremental
+    description: the build cost is at least the `capital_cost` curve at the build, by segments filled in order
+  Process_capital_cost_lp:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Process AND (Process_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: lp
+    description: the build cost is at least the `capital_cost` curve at the build, by segment lines
+  Process_marginal_cost_incremental:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Process AND (NOT Process_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: incremental
+    activity: status
+    description: the running cost is at least the `marginal_cost` curve at the power, by segments filled in order; the status gates the curve of a committable unit
+  Process_marginal_cost_lp:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Process AND (Process_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: lp
+    description: the running cost is at least the `marginal_cost` curve at the power, by segment lines
+  Process_rate_incremental:
+    along: breakpoint
+    dims: [name, port, scenario, snapshot]
+    links:
+      p: ['at(p, by=Process_port_Process[owner])', Process_rate_curve_p]
+      transfer: [Process_p_piecewise, Process_rate_curve_transfer]
+    where: in_Process AND (Process_rate_curve AND at(active, by=Process_port_Process[owner]) AND Process_rate_curve_p)
+    method: incremental
+    activity: at(status, by=Process_port_Process[owner])
+    description: what a port delivers equals its `rate` curve at `p`, by segments filled in order; the status gates the curve of a committable process
+  StorageUnit_capital_cost_incremental:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_StorageUnit AND (NOT StorageUnit_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: incremental
+    description: the build cost is at least the `capital_cost` curve at the build, by segments filled in order
+  StorageUnit_capital_cost_lp:
+    along: breakpoint
+    dims: [name]
+    links:
+      p_nom: [p_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_StorageUnit AND (StorageUnit_capital_cost_as_lp AND capital_cost_curve AND capital_cost_curve_nom)
+    method: lp
+    description: the build cost is at least the `capital_cost` curve at the build, by segment lines
+  StorageUnit_marginal_cost_incremental:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [StorageUnit_p_dispatch, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_StorageUnit AND (NOT StorageUnit_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: incremental
+    description: the running cost is at least the `marginal_cost` curve at the power, by segments filled in order; no status gates it
+  StorageUnit_marginal_cost_lp:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [StorageUnit_p_dispatch, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_StorageUnit AND (StorageUnit_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: lp
+    description: the running cost is at least the `marginal_cost` curve at the power, by segment lines
+  Store_capital_cost_incremental:
+    along: breakpoint
+    dims: [name]
+    links:
+      e_nom: [Store_e_nom_ext, capital_cost_curve_nom]
+      cost: [Store_capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Store AND (NOT Store_capital_cost_as_lp AND Store_capital_cost_curve AND capital_cost_curve_nom)
+    method: incremental
+    description: the build cost is at least the `capital_cost` curve at the build, by segments filled in order
+  Store_capital_cost_lp:
+    along: breakpoint
+    dims: [name]
+    links:
+      e_nom: [Store_e_nom_ext, capital_cost_curve_nom]
+      cost: [Store_capital_cost_piecewise, capital_cost_curve_cost, '>=']
+    where: in_Store AND (Store_capital_cost_as_lp AND Store_capital_cost_curve AND capital_cost_curve_nom)
+    method: lp
+    description: the build cost is at least the `capital_cost` curve at the build, by segment lines
+  Store_marginal_cost_incremental:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Store AND (NOT Store_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: incremental
+    description: the running cost is at least the `marginal_cost` curve at the power, by segments filled in order; no status gates it
+  Store_marginal_cost_lp:
+    along: breakpoint
+    dims: [name, scenario, snapshot]
+    links:
+      p: [p, marginal_cost_curve_p]
+      cost: [marginal_cost_piecewise, marginal_cost_curve_cost, '>=']
+    where: in_Store AND (Store_marginal_cost_as_lp AND marginal_cost_curve AND active AND marginal_cost_curve_p)
+    method: lp
+    description: the running cost is at least the `marginal_cost` curve at the power, by segment lines
+  Transformer_capital_cost_incremental:
+    along: breakpoint
+    dims: [name]
+    links:
+      s_nom: [s_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise_Transformer_Line, capital_cost_curve_cost, '>=']
+    where: in_Transformer AND (NOT Transformer_capital_cost_as_lp AND capital_cost_curve_Transformer_Line AND capital_cost_curve_nom)
+    method: incremental
+    description: the build cost is at least the `capital_cost` curve at the build, by segments filled in order
+  Transformer_capital_cost_lp:
+    along: breakpoint
+    dims: [name]
+    links:
+      s_nom: [s_nom_ext, capital_cost_curve_nom]
+      cost: [capital_cost_piecewise_Transformer_Line, capital_cost_curve_cost, '>=']
+    where: in_Transformer AND (Transformer_capital_cost_as_lp AND capital_cost_curve_Transformer_Line AND capital_cost_curve_nom)
+    method: lp
+    description: the build cost is at least the `capital_cost` curve at the build, by segment lines
+assumptions:
+  Generator_efficiency_curve_on_a_fixed_build:
+    holds: NOT p_nom_extendable AND p_nom != 0 AND p_nom < inf
+    where: in_Generator AND (count(Generator_efficiency_curve_p, over=breakpoint) > 0)
+    description: an `efficiency` curve needs a fixed, non-zero, finite `p_nom`
+  GlobalConstraint_flow_based_sense_is_le:
+    holds: GlobalConstraint_sense == '<='
+    where: GlobalConstraint_type == 'flow_based'
+    description: a `flow_based` row has the sense `<=`
+  GlobalConstraint_tech_capacity_expansion_limit_without_scenarios:
+    holds: GlobalConstraint_type != 'tech_capacity_expansion_limit'
+    where: count(scenario_weight, over=scenario) > 1
+    description: a `tech_capacity_expansion_limit` row is not allowed with scenarios
+  Link_efficiency_curve_on_a_fixed_build:
+    holds: at(NOT p_nom_extendable AND p_nom != 0 AND p_nom < inf, by=Link_port_Link[owner])
+    where: in_Link AND Link_efficiency_curve
+    description: a port's curve needs a fixed, non-zero, finite nominal capacity
+  Process_maintenance_build_cap_is_finite:
+    holds: Process_p_nom_max < inf
+    where: in_Process AND (maintainable AND p_nom_extendable)
+    description: a maintainable extendable unit has a finite largest nominal capacity
+  Process_rate_curve_on_a_fixed_build:
+    holds: at(NOT p_nom_extendable AND p_nom != 0 AND p_nom < inf, by=Process_port_Process[owner])
+    where: in_Process AND Process_rate_curve
+    description: a port's curve needs a fixed, non-zero, finite nominal capacity
+  StorageUnit_operational_limit_carried_over_has_unit_years:
+    holds: at(period_weight_years == 1, by=snapshot_period[period])
+    where: in_StorageUnit AND (operational_limit_weight AND GlobalConstraint_counts_snapshot AND NOT StorageUnit_state_of_charge_initial_per_period AND NOT StorageUnit_cyclic_state_of_charge AND NOT StorageUnit_cyclic_state_of_charge_per_period AND count(GlobalConstraint_counts_snapshot AND active, over=snapshot) > 0)
+    description: an `operational_limit` row counts a level carried over between periods only in periods that weigh one year
+  StorageUnit_primary_energy_carried_over_has_unit_years:
+    holds: at(period_weight_years == 1, by=snapshot_period[period])
+    where: in_StorageUnit AND (primary_energy_weight AND GlobalConstraint_counts_snapshot AND NOT StorageUnit_state_of_charge_initial_per_period AND NOT StorageUnit_cyclic_state_of_charge AND NOT StorageUnit_cyclic_state_of_charge_per_period AND count(GlobalConstraint_counts_snapshot AND active, over=snapshot) > 0)
+    description: a `primary_energy` row counts a level carried over between periods only in periods that weigh one year
+  Store_capital_cost_curve_without_overnight_cost:
+    holds: NOT overnight_cost
+    where: in_Store AND Store_capital_cost_curve
+    description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
+  Store_marginal_cost_curve_on_a_fixed_build:
+    holds: NOT Store_e_nom_extendable AND Store_e_nom > 0 AND Store_e_nom < inf
+    where: in_Store AND marginal_cost_curve
+    description: a `marginal_cost` curve needs a fixed, positive, finite nominal capacity
+  Store_operational_limit_carried_over_has_unit_years:
+    holds: at(period_weight_years == 1, by=snapshot_period[period])
+    where: in_Store AND (operational_limit_weight AND GlobalConstraint_counts_snapshot AND NOT Store_e_initial_per_period AND NOT Store_e_cyclic AND NOT Store_e_cyclic_per_period AND count(GlobalConstraint_counts_snapshot AND active, over=snapshot) > 0)
+    description: an `operational_limit` row counts a level carried over between periods only in periods that weigh one year
+  Store_primary_energy_carried_over_has_unit_years:
+    holds: at(period_weight_years == 1, by=snapshot_period[period])
+    where: in_Store AND (primary_energy_weight AND GlobalConstraint_counts_snapshot AND NOT Store_e_initial_per_period AND NOT Store_e_cyclic AND NOT Store_e_cyclic_per_period AND count(GlobalConstraint_counts_snapshot AND active, over=snapshot) > 0)
+    description: a `primary_energy` row counts a level carried over between periods only in periods that weigh one year
+  big_m_where_committed_and_extendable:
+    holds: big_m
+    where: in_Generator_Link_Process AND com_ext
+    description: a committed extendable unit that is not modular has a big M
+  bus0_has_a_row:
+    holds: bus0
+    where: in_Line_Link_Transformer
+    description: every Line, Link, Transformer has a row in `bus0`
+  bus1_has_a_row:
+    holds: bus1
+    where: in_Line_Transformer
+    description: every Line, Transformer has a row in `bus1`
+  bus_of_has_a_row:
+    holds: bus_of
+    where: in_Generator_Load_StorageUnit_Store
+    description: every Generator, Load, StorageUnit, Store has a row in `bus_of`
+  capital_cost_curve_without_overnight_cost:
+    holds: NOT overnight_cost
+    where: in_Generator_Link_Process_StorageUnit AND capital_cost_curve
+    description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
+  capital_cost_curve_without_overnight_cost_Transformer_Line:
+    holds: NOT overnight_cost
+    where: in_Line_Transformer AND capital_cost_curve_Transformer_Line
+    description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
+  carrier_of_has_a_row:
+    holds: carrier_of
+    where: in_Generator_Line_Link_Process_StorageUnit_Store
+    description: every Generator, Line, Link, Process, StorageUnit, Store has a row in `carrier_of`
+  maintenance_build_cap_is_finite:
+    holds: p_nom_max < inf
+    where: in_Generator_Link AND (maintainable AND p_nom_extendable)
+    description: a maintainable extendable unit has a finite largest nominal capacity
+  maintenance_duration_fits_the_horizon:
+    holds: maintenance_duration <= sum(snapshot_weightings_generators, over=snapshot)
+    where: in_Generator_Link_Process AND maintainable
+    description: one event fits into the horizon
+  maintenance_duration_positive:
+    holds: maintenance_duration > 0
+    where: in_Generator_Link_Process AND maintainable
+    description: an event lasts longer than zero
+  maintenance_events_fit_the_horizon:
+    holds: maintenance_duration * maintenance_events <= sum(snapshot_weightings_generators, over=snapshot)
+    where: in_Generator_Link_Process AND maintainable
+    description: all events together fit into the horizon
+  maintenance_events_positive:
+    holds: maintenance_events > 0
+    where: in_Generator_Link_Process AND maintainable
+    description: a maintainable unit has at least one event
+  marginal_cost_curve_on_a_fixed_build:
+    holds: NOT p_nom_extendable AND p_nom > 0 AND p_nom < inf
+    where: in_Generator_Link_Process_StorageUnit AND marginal_cost_curve
+    description: a `marginal_cost` curve needs a fixed, positive, finite nominal capacity
+  marginal_cost_quadratic_without_risk_preference:
+    holds: marginal_cost_quadratic == 0
+    where: in_Generator_Link_Process_StorageUnit_Store AND CVaR_omega
+    description: '`marginal_cost_quadratic` is zero where a risk preference is set'
+  opens_late_only_where_it_opens:
+    holds: active AND NOT shift(active, along=snapshot, offset=1) AND position(snapshot) > 0
+    where: in_StorageUnit_Store AND opens_late
+    description: '`opens_late` marks only the first active snapshot after the first of the horizon'
+  opens_late_where_it_opens:
+    holds: opens_late
+    where: in_StorageUnit_Store AND (active AND NOT shift(active, along=snapshot, offset=1) AND position(snapshot) > 0)
+    description: '`opens_late` marks every first active snapshot after the first of the horizon'
+  stands_in_one_run:
+    holds: count(active AND NOT shift(active, along=snapshot, offset=1), over=snapshot) <= 1
+    where: in_StorageUnit_Store
+    description: the snapshots an asset is active in are one unbroken run
+macros:
+  Generator_operating_cost:
+    args: [cost]
+    template: sum(sum(((cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_Generator, over=name), over=snapshot)
+    description: a cost per snapshot, weighted by the snapshot's hours and its period, summed
+  Link_operating_cost:
+    args: [cost]
+    template: sum(sum(((cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_Link, over=name), over=snapshot)
+    description: a cost per snapshot, weighted by the snapshot's hours and its period, summed
+  Process_operating_cost:
+    args: [cost]
+    template: sum(sum(((cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_Process, over=name), over=snapshot)
+    description: a cost per snapshot, weighted by the snapshot's hours and its period, summed
+  StorageUnit_operating_cost:
+    args: [cost]
+    template: sum(sum(((cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_StorageUnit, over=name), over=snapshot)
+    description: a cost per snapshot, weighted by the snapshot's hours and its period, summed
+  Store_operating_cost:
+    args: [cost]
+    template: sum(sum(((cost * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period])) * in_Store, over=name), over=snapshot)
+    description: a cost per snapshot, weighted by the snapshot's hours and its period, summed

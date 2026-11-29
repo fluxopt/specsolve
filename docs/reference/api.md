@@ -7,7 +7,8 @@ what it may contain is
 ## Reference
 
 `specsolve` holds what you call, `specsolve.types` what a call hands back,
-and `specsolve.errors` what a call raises or warns. Every other module starts
+`specsolve.errors` what a call raises or warns, and `specsolve.testing` what
+a test suite calls. Every other module starts
 with an underscore, and any other name under `specsolve.` is internal. The
 [glossary](glossary.md) defines the house terms.
 
@@ -129,6 +130,26 @@ sps.solve(result.spec, result.sources)
       heading_level: 4
 
 ::: specsolve.scan_archive
+    options:
+      heading_level: 4
+
+### Check a refactor
+
+How to use them: [Refactoring a spec](../howto/refactor.md).
+
+::: specsolve.testing.assert_spec_equal
+    options:
+      heading_level: 4
+
+::: specsolve.testing.assert_build_equal
+    options:
+      heading_level: 4
+
+::: specsolve.testing.assert_answer_equal
+    options:
+      heading_level: 4
+
+::: specsolve.testing.prune
     options:
       heading_level: 4
 

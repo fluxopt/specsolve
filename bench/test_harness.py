@@ -42,7 +42,7 @@ from bench.ab.compare import (
     table,
     verdict,
 )
-from bench.ab.grid import PYPSA, SHAPES, SIZES, cell, ids, spec, tables
+from bench.ab.grid import SHAPES, SIZES, cell, ids, spec, tables
 from bench.arms import ARMS, solved, unmeasurable
 from bench.arms.specsolve import TIMED_THROUGH, _laps, _tables, checked_sources, unsupported
 from bench.cases import CASES, Shape, _declaration_sweep, _declarations_spec, between_decades, rescaled, shortened
@@ -2380,7 +2380,7 @@ def test_a_pypsa_model_is_a_cell_only_where_a_run_asks_for_it() -> None:
     ('name', 'tables'),
     [
         pytest.param('carbon_management', 369, id='as PyPSA hands it over'),
-        pytest.param('carbon_management_unified', 35, id='every component under one dimension'),
+        pytest.param('carbon_management_unified', 192, id='every component under one dimension'),
     ],
 )
 def test_the_captured_carbon_management_reads_as_its_spec_declares(name: str, tables: int) -> None:
@@ -2391,16 +2391,70 @@ def test_the_captured_carbon_management_reads_as_its_spec_declares(name: str, ta
     assert len(sps.tidy(captured.spec, captured.sources)) == tables, 'one table per source the spec reads'
 
 
-def test_both_shapes_of_carbon_management_build_a_model_of_one_size() -> None:
-    """The unified spec is PyPSA's model in another shape, so an edit to either that changes the model fails here."""
-    import specsolve as sps
+def test_both_shapes_of_carbon_management_build_one_lp() -> None:
+    """The unified cell is PyPSA's model under one dimension: every column, row and coefficient, matched by content.
 
-    sizes = []
-    for name in PYPSA:
-        captured = cell(f'pypsa-{name}')
-        metrics = sps.build(captured.spec, captured.sources).metrics()
-        sizes.append((metrics.columns, metrics.rows, metrics.nonzeros))
-    assert sizes == [(2_131_927, 4_418_981, 9_787_131)] * 2, "both build #2130's counts"
+    It replaced a test of the two models' sizes, which a changed coefficient
+    passed.
+    """
+    import specsolve.testing as spt
+    from bench.ab.carbon_management_unified.convert import captured, unified_columns, unified_spec
+
+    pypsa, unified = cell('pypsa-carbon_management'), cell('pypsa-carbon_management_unified')
+    _, plan = unified_spec(captured()[0])
+    spt.assert_build_equal(
+        pypsa.spec,
+        unified.spec,
+        pypsa.sources,
+        columns=unified_columns(plan),
+        after_sources=unified.sources,
+        samples=0,
+    )
+
+
+def test_the_unified_carbon_management_is_what_the_converter_writes() -> None:
+    """`spec.yaml` and `sources/` of the unified cell are generated, so an edit by hand fails here."""
+    import polars as pl
+
+    from bench.ab.carbon_management_unified.convert import HERE, written
+
+    text, tables, _ = written()
+    assert (HERE / 'spec.yaml').read_text() == text, 'run `python -m bench.ab.carbon_management_unified.convert`'
+    on_disk = {p.stem: pl.read_parquet(p) for p in (HERE / 'sources').glob('*.parquet')}
+    assert sorted(on_disk) == sorted(tables), 'one table per source the converter writes, and no other'
+    stale = sorted(name for name, table in tables.items() if not on_disk[name].equals(table))
+    assert not stale, f'tables the converter writes otherwise: {stale}'
+
+
+def test_the_pruned_unified_carbon_management_builds_the_same_lp() -> None:
+    """`prune` cuts the unified spec to what this network builds, and the cut spec builds PyPSA's LP all the same.
+
+    The comparison maps every column to itself, so that the check pairs
+    nothing by name: an arm `prune` cuts changes an entry this network builds
+    no row of, which the guard on that arm's fact keeps from ever building
+    otherwise, and which the pairing by name would refuse as unseen.
+    """
+    from mathspec import to_spec
+
+    import specsolve.testing as spt
+    from bench.ab.carbon_management_unified.convert import HERE
+
+    unified = cell('pypsa-carbon_management_unified')
+    pruned, removed = spt.prune(HERE / 'spec.yaml', unified.sources)
+    assert len(pruned['constraints']) < len(to_spec(HERE / 'spec.yaml').program.constraints) / 2, (
+        'carbon_management builds fewer than half the constraints of the spec'
+    )
+    declared = {
+        name for section in to_spec(unified.spec).to_dict().values() if isinstance(section, dict) for name in section
+    }
+    spt.assert_build_equal(
+        unified.spec,
+        to_spec(pruned).expand(),
+        unified.sources,
+        removed=removed & declared,
+        columns=lambda variable, coordinates: (variable, coordinates),
+        samples=0,
+    )
 
 
 @pytest.mark.parametrize('name', list(SHAPES))

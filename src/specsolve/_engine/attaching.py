@@ -19,10 +19,11 @@ from specsolve._attached import label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._engine.assumptions import check_assumptions
+from specsolve._engine.conditions import narrowed
 from specsolve._engine.coverage import divisors_of
-from specsolve._engine.scope import reads_as_zero
+from specsolve._engine.scope import Scope, reads_as_zero
 from specsolve._engine.specialize import settle, specialized
-from specsolve._messages import negative_window_message
+from specsolve._messages import coordinate_text, missing_row_message, negative_window_message
 from specsolve._names import VALUE
 from specsolve.errors import DataError
 
@@ -38,8 +39,10 @@ if TYPE_CHECKING:
 def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) -> AttachedSources:
     """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions held.
 
-    A parameter that declares a value for a missing row has it written in
-    where a divisor reads it. Every atom of a ``where`` is then read once
+    A parameter with a ``where:`` keeps its rows where the condition holds
+    and reads as absent elsewhere ([`_within_where`][]). A parameter that
+    declares a value for a missing row has it written in where a divisor
+    reads it. Every atom of a ``where`` is then read once
     ([`settle`][]), for the assumptions and the build both, and the program is
     rewritten with what that settled ([`specialized`][]): the result holds
     that program, which is the one a build reads. The assumptions are checked
@@ -54,9 +57,9 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     Raises:
         DataError: An ``assumptions:`` entry the data does not hold.
     """
+    program, data, given = _within_where(program, data)
     parameters = dict(data.parameters)
     rows = dict(data.parameter_rows)
-    given: dict[str, pl.LazyFrame] = {}
     filled = filled_parameters(program)
     for name, p in program.parameters.items():
         if isinstance(p.missing, str) or p.missing is None or (reads_as_zero(p.missing) and name not in filled):
@@ -74,6 +77,66 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     check_assumptions(program, attached)
     lap('attach', 'assumptions', None)
     return attached
+
+
+def _within_where(
+    declared: program.Program, data: AttachedSources
+) -> tuple[program.Program, AttachedSources, dict[str, pl.LazyFrame]]:
+    """*declared* and *data* with each parameter's ``where:`` written into its rows.
+
+    Where the condition is false the parameter is absent, and its rows there
+    are dropped; ``missing:`` applies where it holds: a missing row there is
+    refused, filled with the value, or left absent. The program returned
+    declares each such parameter ``missing: absent`` with no ``where:``, so
+    nothing after this step reads a parameter's condition. A number filled
+    in keeps the rows the data gave as its ``given``, since a bare name tests
+    those, whatever the ``missing:``. mathspec refuses
+    a condition that reads a conditioned parameter, so every condition reads
+    the data as given and the order does not count.
+
+    Raises:
+        DataError: A ``missing: refused`` parameter short of a row where its
+            condition holds.
+    """
+    conditioned = [name for name, p in declared.parameters.items() if p.where is not None]
+    if not conditioned:
+        return declared, data, {}
+    scope = Scope(declared, data, {})
+    parameters, rows, entries = dict(data.parameters), dict(data.parameter_rows), dict(declared.parameters)
+    given: dict[str, pl.LazyFrame] = {}
+    for name in conditioned:
+        entry = declared.parameters[name]
+        held = narrowed(scope, entry.dims, entry.where).select(*entry.dims).pipe(collected) if entry.dims else None
+        table = parameters[name].pipe(collected)
+        whole = _held_where(name, entry, table, held)
+        if held is not None and not isinstance(entry.missing, str):
+            given[name] = table.join(held, on=list(entry.dims), how='semi').select(*entry.dims).lazy()
+        parameters[name], rows[name] = whole.lazy(), whole.height
+        entries[name] = replace(entry, where=None, missing='absent')
+    return replace(declared, parameters=entries), replace(data, parameters=parameters, parameter_rows=rows), given
+
+
+def _held_where(name: str, entry: program.Parameter, table: pl.DataFrame, held: pl.DataFrame | None) -> pl.DataFrame:
+    """*table* cut to the coordinates *held* where its condition holds, with ``missing:`` applied there.
+
+    *held* is ``None`` for a parameter over no dimension, whose condition is
+    then read off its one row and the parameters the condition reads.
+    """
+    dims = list(entry.dims)
+    if held is None:
+        return table
+    kept = table.join(held, on=dims, how='semi')
+    if entry.missing == 'absent':
+        return kept
+    lacking = held.join(kept, on=dims, how='anti')
+    if not lacking.height:
+        return kept
+    if entry.missing == 'refused':
+        raise DataError(
+            missing_row_message('parameter', name, coordinate_text(lacking.row(0, named=True)), lacking.height - 1)
+        )
+    filled = held.join(kept, on=dims, how='left').with_columns(pl.col(VALUE).fill_null(entry.missing))
+    return filled.select(*dims, pl.col(VALUE).cast(table.schema[VALUE]))
 
 
 def filled_parameters(declared: program.Program) -> frozenset[str]:

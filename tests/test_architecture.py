@@ -332,7 +332,7 @@ PUBLIC_API = {
     'read it back': {'read_archive', 'read_inputs', 'scan_archive'},
 }
 
-#: The two public submodules, and every name each one binds.
+#: The three public submodules, and every name each one binds.
 PUBLIC_MODULES = {
     'types': {
         'ArchivedInputs',
@@ -358,6 +358,7 @@ PUBLIC_MODULES = {
         'NoSolutionError',
         'SpecsolveWarning',
     },
+    'testing': {'assert_answer_equal', 'assert_build_equal', 'assert_spec_equal', 'prune'},
 }
 
 
@@ -388,7 +389,7 @@ def _api_problems(module: Any, declared: set[str]) -> list[str]:
 def test_the_public_api_is_exactly_what_is_declared():
     """Hard rule 5, in names: the public API is narrow, and stays narrow.
 
-    Three modules, each in two directions: ``__all__`` matches its table, and
+    Four modules, each in two directions: ``__all__`` matches its table, and
     no public non-module attribute exists outside it.
     """
     import specsolve
@@ -418,10 +419,15 @@ def test_the_public_api_is_exactly_what_is_declared():
             lambda held: isinstance(held, type) and issubclass(held, Exception | Warning),
             id='errors-holds-only-errors-and-warnings',
         ),
+        pytest.param(
+            'testing',
+            lambda held: callable(held) and not isinstance(held, type),
+            id='testing-holds-only-functions',
+        ),
     ],
 )
 def test_each_public_module_holds_one_kind_of_name(module, belongs):
-    """``specsolve.types`` holds what a call returns and the vocabulary it takes, and ``specsolve.errors`` what it raises."""
+    """``specsolve.types`` holds what a call returns and the vocabulary it takes, ``specsolve.errors`` what it raises, and ``specsolve.testing`` the checks."""
     import specsolve
 
     held = getattr(specsolve, module)

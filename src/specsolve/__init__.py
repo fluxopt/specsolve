@@ -12,8 +12,9 @@ Example::
     result.primal('p')  # tidy polars.DataFrame
     result.to_dataarray('p')  # labelled, for array post-processing
 
-What a call hands back is in ``specsolve.types``, and what it raises in
-``specsolve.errors``. Nothing else under ``specsolve.`` is public.
+What a call hands back is in ``specsolve.types``, what it raises in
+``specsolve.errors``, and the checks a test suite calls on a refactored spec
+in ``specsolve.testing``. Nothing else under ``specsolve.`` is public.
 
 ``__version__`` reads the installed metadata; a source tree with nothing
 installed reads ``0.0.0``.
@@ -23,6 +24,7 @@ from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _installed_version
 
 from specsolve import errors as errors
+from specsolve import testing as testing
 from specsolve import types as types
 from specsolve._api import build, check, evaluate, solve, tidy, write
 from specsolve._archive import read_archive, read_inputs, scan_archive
