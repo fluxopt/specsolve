@@ -780,3 +780,30 @@ def test_a_push_that_stops_part_way_drops_the_solver(monkeypatch, solver_name):
                 model.update({'eff': doubled}).solve(solver_name)
         got = model.update({'eff': ROLE_DATA['eff']}).solve(solver_name).objective
         assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
+
+
+def test_a_push_that_raises_closes_the_solver_it_drops(monkeypatch, solver_name):
+    """A solver whose push raised is closed, not left for the finalizer.
+
+    The handoff dropped it so the next solve loads one, and nothing closed it:
+    its licence and its memory stayed held until the garbage collector ran.
+    """
+    member = SOLVERS[solver_name]
+    close, closed = member.close, []
+
+    def interrupted(self, rows, cols, values):
+        raise KeyboardInterrupt
+
+    def counted(self):
+        closed.append(self)
+        close(self)
+
+    with sps.build(PER_ROW, ROLE_DATA) as model:
+        model.solve(solver_name)
+        doubled = ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
+        with monkeypatch.context() as patched:
+            patched.setattr(member, '_change_coefficients', interrupted)
+            patched.setattr(member, 'close', counted)
+            with pytest.raises(KeyboardInterrupt):
+                model.update({'eff': doubled}).solve(solver_name)
+        assert len(closed) == 1, 'the solver the push stopped on was closed once'
