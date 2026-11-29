@@ -89,8 +89,15 @@ def component_of(name: str) -> tuple[str, str] | None:
 class Plan:
     """What the conversion does to each entry: its new name, and the components it stands for."""
 
-    renamed: dict[str, str]
-    """Every entry of the old spec, by its new name."""
+    renamed: dict[tuple[str, str], str]
+    """Every entry of the old spec by ``(section, old name)``, with its new name.
+
+    Keyed by section, since a parameter and a constraint may share a name,
+    `StorageUnit_p_set`, and merge into different entries.
+    """
+
+    tokens: dict[str, str]
+    """The new name of each entry that expression text can read: no constraint, assumption or curve."""
 
     members: dict[tuple[str, str], tuple[str, ...]]
     """Every new entry over `name`, by ``(section, new name)``, with the components it stands for."""
@@ -106,15 +113,15 @@ def unified_spec(spec: Mapping[str, object]) -> tuple[dict[str, object], Plan]:
     dimensions = {k: v for k, v in dict(out['dimensions']).items() if k not in COMPONENTS}
     dimensions[NAME] = {'description': 'every component of the network, each label its component and its PyPSA name'}
     out['dimensions'] = dimensions
-    out['objective'] = _rewritten(spec['objective'], plan.renamed, plan.spans)
+    out['objective'] = _rewritten(spec['objective'], plan.tokens, plan.spans)
     for section in SECTIONS:
         entries = dict(spec.get(section) or {})
         written: dict[str, object] = {}
         for old, entry in entries.items():
-            new = plan.renamed[old]
+            new = plan.renamed[(section, old)]
             if new in written:
                 continue
-            body = _rewritten(entry, plan.renamed, plan.spans)
+            body = _rewritten(entry, plan.tokens, plan.spans)
             if (section, new) in plan.members:
                 body = _scoped(section, new, body, plan.members[(section, new)])
             written[new] = body
@@ -141,7 +148,11 @@ def _merged(spec: Mapping[str, object]) -> Plan:
     the attribute's name.
     """
     over = _component_dims(spec)
-    spans = {name: frozenset(dims & set(COMPONENTS)) for (_, name), dims in over.items()}
+    spans = {
+        name: frozenset(dims & set(COMPONENTS))
+        for (section, name), dims in over.items()
+        if _NAMESPACE.get(section, 'named') == 'named'
+    }
     families: dict[tuple[str, str], dict[str, str]] = {}
     for section in SECTIONS:
         for name in spec.get(section) or {}:
@@ -159,7 +170,8 @@ def _merged(spec: Mapping[str, object]) -> Plan:
         groups[key] = [able] if len(able) > 1 else []
     while True:
         renamed = _renamed(spec, families, groups, taken)
-        split = {key: _split(spec, key[0], families[key], gs, renamed, spans) for key, gs in groups.items()}
+        tokens = _tokens(renamed)
+        split = {key: _split(spec, key[0], families[key], gs, tokens, spans) for key, gs in groups.items()}
         if split == groups:
             break
         groups = split
@@ -167,9 +179,10 @@ def _merged(spec: Mapping[str, object]) -> Plan:
     for (section, _), family in families.items():
         for component, old in family.items():
             if component in over.get((section, old), set()):
-                key = (section, renamed[old])
+                key = (section, renamed[(section, old)])
                 members[key] = (*members.get(key, ()), component)
-    return Plan(renamed, {name: tuple(sorted(held)) for name, held in members.items()}, spans)
+    held = {name: tuple(sorted(components)) for name, components in members.items()}
+    return Plan(renamed, _tokens(renamed), held, spans)
 
 
 def _split(
@@ -205,13 +218,13 @@ def _renamed(
     families: Mapping[tuple[str, str], Mapping[str, str]],
     groups: Mapping[tuple[str, str], list[tuple[str, ...]]],
     taken: set[str],
-) -> dict[str, str]:
+) -> dict[tuple[str, str], str]:
     """Each entry's new name: the attribute for a family's largest group, made unique, else its old name.
 
     A further group of the family is named after the attribute and its
     components, `p_lower_Store_StorageUnit`.
     """
-    renamed = {n: n for section in SECTIONS for n in spec.get(section) or {}}
+    renamed = {(section, n): n for section in SECTIONS for n in spec.get(section) or {}}
     used: dict[str, set[str]] = {}
     for section in SECTIONS:
         names = used.setdefault(_NAMESPACE.get(section, 'named'), set())
@@ -226,8 +239,13 @@ def _renamed(
                 name += '_'
             names.add(name)
             for component in group:
-                renamed[families[key][component]] = name
+                renamed[(key[0], families[key][component])] = name
     return renamed
+
+
+def _tokens(renamed: Mapping[tuple[str, str], str]) -> dict[str, str]:
+    """The new name of each entry that expression text can read, by its old name."""
+    return {old: new for (section, old), new in renamed.items() if _NAMESPACE.get(section, 'named') == 'named'}
 
 
 def _component_dims(spec: Mapping[str, object]) -> dict[tuple[str, str], set[str]]:
@@ -469,7 +487,7 @@ def _kept_refusals(spec: Mapping[str, object], plan: Plan) -> dict[str, object]:
     kept: dict[str, object] = {}
     for section in ('parameters', 'relations'):
         for old, entry in dict(spec[section]).items():
-            new = plan.renamed[old]
+            new = plan.renamed[(section, old)]
             if (section, new) not in plan.members or entry.get('missing', 'refused') != 'refused':
                 continue
             if f'{new}_has_a_row' in kept:
@@ -521,7 +539,7 @@ def unified_sources(
             if dim in COMPONENTS and column in frame.columns:
                 labelled = pl.lit(f'{dim} ') + pl.col(column).cast(pl.String)
                 frame = frame.with_columns(labelled.alias(column)).rename({column: NAME if column == dim else column})
-        out.setdefault(plan.renamed.get(old, old), []).append(frame)
+        out.setdefault(plan.tokens.get(old, old), []).append(frame)
     stacked = {name: pl.concat(frames, how='diagonal_relaxed') for name, frames in out.items()}
     labels = [
         tables[c].select(pl.lit(f'{c} ') + pl.col(c).cast(pl.String)).to_series().alias(NAME)
@@ -561,7 +579,7 @@ def unified_columns(plan: Plan) -> Callable[[str, pl.DataFrame], tuple[str, pl.D
             if component in coordinates.columns:
                 labelled = pl.lit(f'{component} ') + pl.col(component).cast(pl.String)
                 coordinates = coordinates.with_columns(labelled.alias(component)).rename({component: NAME})
-        return plan.renamed.get(variable, variable), coordinates
+        return plan.renamed.get(('variables', variable), variable), coordinates
 
     return mapped
 

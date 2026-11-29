@@ -270,6 +270,10 @@ def test_the_new_spec_keeps_the_answer(sources):
 
 - **`removed=`** names an entry you delete on purpose. Its rows are not
   compared, and its data is not passed to the new spec.
+- **`columns=`** says where each column of the old spec stands in the new
+  one, where a refactor changes more than names: a function from a variable
+  and its coordinates to the new variable and coordinates. Rows need no map,
+  since they are matched by what they hold.
 - **`observe=`** compares a name or an expression at every coordinate, as
   well as the objective. Observe only what the optimum fixes: two
   generators with the same cost can share the load in any split.

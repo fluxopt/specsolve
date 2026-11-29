@@ -134,7 +134,8 @@ def assert_build_equal(
             once per variable of the old spec, after *names*, with the
             variable's name and its coordinates as a table, one row per
             column. It returns the name of the variable in the new spec and
-            the new coordinates, one row per row it was given.
+            the new coordinates, one row per row it was given; for a
+            variable over no dimension, only the name counts.
         removed: Entries the refactor deletes, by their names after *names*.
             A removed constraint's rows and a removed variable's columns are
             not compared, and a removed parameter's source is not handed to
@@ -697,12 +698,12 @@ def _owners(
         entry, coordinates = name, table.select(dims[name])
         if mapped is not None:
             entry, coordinates = mapped(name, coordinates)
-            if coordinates.height != table.height:
+            if dims[name] and coordinates.height != table.height:
                 raise ValueError(
                     f"columns= maps the {table.height} columns of '{name}' to {coordinates.height} coordinates; "
                     'return one coordinate per column, in the order given.'
                 )
-        schema = coordinates.schema
+        schema = coordinates.schema if dims[name] else {}
         at = coordinate_expr({d: schema[d] for d in sorted(schema)}).alias('at')
         written = coordinates.select(at).to_series() if schema else pl.Series('at', [''] * table.height, pl.String)
         parts.append(pl.DataFrame({index: table[index]}).with_columns(pl.lit(entry).alias(kind), written))

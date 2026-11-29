@@ -237,6 +237,19 @@ def test_a_row_the_old_spec_states_twice_is_a_difference():
         build_equal(both, BASE, SOURCES)
 
 
+def test_a_column_map_renames_a_variable_over_no_dimension():
+    """A table with no columns has no rows in polars, so a scalar's one column was read as a map that drops it."""
+    total = spec(
+        ('variables.total', {'dims': [], 'bounds': {'lower': 0}}),
+        ('constraints.cover', {'dims': [], 'expression': 'total >= sum(load)'}),
+    )
+    renamed_total = spec(
+        ('variables.sum_out', {'dims': [], 'bounds': {'lower': 0}}),
+        ('constraints.cover', {'dims': [], 'expression': 'sum_out >= sum(load)'}),
+    )
+    build_equal(total, renamed_total, SOURCES, columns=lambda v, c: ('sum_out' if v == 'total' else v, c), samples=0)
+
+
 @pytest.mark.parametrize(
     ('columns', 'refusal'),
     [
