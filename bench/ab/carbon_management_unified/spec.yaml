@@ -1774,6 +1774,11 @@ constraints:
     where: in_StorageUnit AND (StorageUnit_p_dispatch_set AND active)
     expression: StorageUnit_p_dispatch == StorageUnit_p_dispatch_set
     description: dispatch follows the given schedule
+  StorageUnit_p_set:
+    dims: [name, scenario, snapshot]
+    where: in_StorageUnit AND (p_set AND active)
+    expression: StorageUnit_p_dispatch - p_store == p_set
+    description: dispatch less storing follows the given schedule
   StorageUnit_p_store_set:
     dims: [name, scenario, snapshot]
     where: in_StorageUnit AND (StorageUnit_p_store_set AND active)
@@ -2185,7 +2190,7 @@ constraints:
     description: a starting committed extendable unit rises at most by its start-up ramp of the chosen build
   p_set:
     dims: [name, scenario, snapshot]
-    where: (in_Generator OR in_Link OR in_Process OR in_StorageUnit OR in_Store) AND (p_set AND active)
+    where: (in_Generator OR in_Link OR in_Process OR in_Store) AND (p_set AND active)
     expression: p == p_set
     description: the power follows the given schedule
   s_nom_modularity:

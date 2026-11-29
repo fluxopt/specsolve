@@ -45,7 +45,7 @@ The source, its license and its citation are those of
 | conditions | 57 | 30 |
 | variables | 70 | 33 |
 | expressions | 155 | 113 |
-| constraints | 247 | 132 |
+| constraints | 247 | 133 |
 | piecewise | 27 | 27 |
 | assumptions | 50 | 100 |
 | macros | 5 | 5 |
