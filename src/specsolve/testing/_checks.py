@@ -453,13 +453,12 @@ def _paired(
 
 
 def _declared(spec: Spec) -> set[str]:
-    """Every name *spec* declares in a section of named entries."""
+    """Every name *spec* declares in a section of named entries, an entry written as one string among them."""
     return {
         name
-        for section in spec.to_dict().values()
-        if isinstance(section, Mapping)
-        for name, entry in section.items()
-        if isinstance(entry, Mapping)
+        for key, section in spec.to_dict().items()
+        if key != 'objective' and isinstance(section, Mapping)
+        for name in section
     }
 
 

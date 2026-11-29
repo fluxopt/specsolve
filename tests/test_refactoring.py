@@ -302,6 +302,12 @@ def test_an_argument_the_two_specs_do_not_bear_out_is_refused_before_a_build(opt
         build_equal(BASE, BASE, SOURCES, **options)
 
 
+def test_an_expression_written_as_one_string_can_be_removed():
+    """An entry written as a string was not counted as declared, so removed= refused it as unknown."""
+    before = spec(('expressions.spare', 'p * 2'))
+    build_equal(before, BASE, SOURCES, removed=['spare'])
+
+
 # --- answer level ---------------------------------------------------------------------------------------
 
 CENTS = spec(

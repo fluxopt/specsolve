@@ -9,6 +9,10 @@ changed and its answer did not. The two checks with data also run on
 copies of it that Hypothesis draws, with other values, fewer rows and fewer
 labels, and a failure prints the smallest such change that fails.
 
+[`prune`][] cuts a spec down to what one network builds, and guards each
+cut with an assumption, so that the checks can hold the result to the spec
+it came from.
+
 Example::
 
     import pytest
@@ -24,5 +28,6 @@ Example::
 """
 
 from specsolve.testing._checks import assert_answer_equal, assert_build_equal, assert_spec_equal
+from specsolve.testing._prune import prune
 
-__all__ = ['assert_answer_equal', 'assert_build_equal', 'assert_spec_equal']
+__all__ = ['assert_answer_equal', 'assert_build_equal', 'assert_spec_equal', 'prune']

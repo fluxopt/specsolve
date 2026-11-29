@@ -9,6 +9,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 - feat(api): a test checks that a refactored spec keeps its spec, its build or its answer ([#2264](https://github.com/fluxopt/specsolve/pull/2264))
 - fix(data): a parameter's `where:` drops its rows where it is false, and its `missing:` applies only where it holds ([#2264](https://github.com/fluxopt/specsolve/pull/2264))
+- feat(api): a spec is cut down to what one network builds, with an assumption that refuses a network needing more ([#2264](https://github.com/fluxopt/specsolve/pull/2264))
 - fix(api): an update keeps the iterators and Arrow readers a build read ([#2266](https://github.com/fluxopt/specsolve/pull/2266))
 - fix(sweep): a sweep refuses a solve option before it cuts a slice ([#2265](https://github.com/fluxopt/specsolve/pull/2265))
 - fix(sweep): build_slice refuses the key name a sweep refuses ([#2261](https://github.com/fluxopt/specsolve/pull/2261))

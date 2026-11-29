@@ -2426,6 +2426,37 @@ def test_the_unified_carbon_management_is_what_the_converter_writes() -> None:
     assert not stale, f'tables the converter writes otherwise: {stale}'
 
 
+def test_the_pruned_unified_carbon_management_builds_the_same_lp() -> None:
+    """`prune` cuts the unified spec to what this network builds, and the cut spec builds PyPSA's LP all the same.
+
+    The comparison maps every column to itself, so that the check pairs
+    nothing by name: an arm `prune` cuts changes an entry this network builds
+    no row of, which the guard on that arm's fact keeps from ever building
+    otherwise, and which the pairing by name would refuse as unseen.
+    """
+    from mathspec import to_spec
+
+    import specsolve.testing as spt
+    from bench.ab.carbon_management_unified.convert import HERE
+
+    unified = cell('pypsa-carbon_management_unified')
+    pruned, removed = spt.prune(HERE / 'spec.yaml', unified.sources)
+    assert len(pruned['constraints']) < len(to_spec(HERE / 'spec.yaml').program.constraints) / 2, (
+        'carbon_management builds fewer than half the constraints of the spec'
+    )
+    declared = {
+        name for section in to_spec(unified.spec).to_dict().values() if isinstance(section, dict) for name in section
+    }
+    spt.assert_build_equal(
+        unified.spec,
+        to_spec(pruned).expand(),
+        unified.sources,
+        removed=removed & declared,
+        columns=lambda variable, coordinates: (variable, coordinates),
+        samples=0,
+    )
+
+
 @pytest.mark.parametrize('name', list(SHAPES))
 def test_every_grid_shape_builds_and_solves_where_highs_can(name: str) -> None:
     """A shape the language refuses would read as an error on both sides and prove nothing."""

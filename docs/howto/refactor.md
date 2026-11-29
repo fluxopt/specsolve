@@ -11,6 +11,7 @@ prints.
 | [store data in a relation](#store-data-in-a-relation) | `assert_build_equal` |
 | [remove an entry that looks redundant](#remove-an-entry-that-looks-redundant) | `assert_answer_equal` |
 | [add a cut](#add-a-cut) | `assert_answer_equal` |
+| [cut a spec down to one network](#cut-a-spec-down-to-one-network) | `prune`, then `assert_build_equal` |
 
 `assert_spec_equal` compares the two files. `assert_build_equal` compares
 the models they build. `assert_answer_equal` compares their optimal
@@ -249,6 +250,40 @@ cut['constraints']['enough']['expression'] = 'sum(p) >= sum(load)'
 spt.assert_answer_equal(OLD, cut, sources)
 print('the same answer')
 ```
+
+## Cut a spec down to one network
+
+You want a spec that holds only what your network builds. A spec written
+for many networks, such as PyPSA's, holds every feature, and your network
+uses a few. Call `prune` with the spec and your data. Here no generator is
+committable:
+
+```python exec="true" source="material-block" result="text" session="refactor" workdir="examples"
+import yaml
+
+uncommitted = sources | {'committable': generators.select('generator', value=pl.lit(False))}
+pruned, removed = spt.prune(SPLIT, uncommitted)
+
+print(sorted(removed))
+print(yaml.safe_dump(pruned['assumptions'], sort_keys=False))
+```
+
+`on` and `upper_committed` build nothing on this data, so `prune` deletes
+them. It deletes an entry only for a fact that holds at every row, here
+that no generator is committable, and it writes that fact as an
+assumption. So the pruned spec refuses a network with a committable
+generator, rather than build it without its constraint.
+
+Check that the pruned spec builds the same model. `removed` names what it
+deleted:
+
+```python exec="true" source="material-block" result="text" session="refactor" workdir="examples"
+spt.assert_build_equal(SPLIT, pruned, uncommitted, removed=removed)
+print('the same model')
+```
+
+The pruned spec takes the data less the names in `removed`. Write it to a
+file with `yaml.safe_dump(pruned)`.
 
 ## In a test suite
 

@@ -353,9 +353,10 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `mathspec` (a dependency) | the whole language |
 | `types.py` | public: every type a call returns |
 | `errors.py` | public: the error tree |
-| `testing/` | public: the checks that a refactored spec keeps its spec, its build or its answer |
+| `testing/` | public: the checks that a refactored spec keeps its spec, its build or its answer, and the pruning of a spec to what one network builds |
 | `testing/_checks.py` | those checks: two specs renamed into one vocabulary, and a build keyed by entry and coordinate |
 | `testing/_samples.py` | the copies of a caller's data those checks also run on, as plans Hypothesis draws and shrinks |
+| `testing/_prune.py` | a spec less what its data builds nothing for, each cut guarded by an assumption on the fact that decided it |
 | `_api.py` | the functions that take a spec, and `Model`, which holds a build and its solver and runs the lifecycle |
 | `_clock.py` | the clock a model's life is timed on: its laps, its runs, and the solves each run took |
 | `_inputs.py` | `SpecLike` and `Source`, what every function takes, and a caller's table read through the Arrow PyCapsule protocol |

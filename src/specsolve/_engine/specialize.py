@@ -127,7 +127,12 @@ def specialized(compiled: program.Program, attached: AttachedSources) -> program
 
 def rules_out(where: program.Mask | None, attached: AttachedSources) -> bool:
     """Whether the data settled *where* false at every coordinate, so nothing it gates is read."""
-    return where is not None and _holds(_specialized_mask(where, attached.settled), value=False)
+    return where is not None and false_under(where, attached.settled)
+
+
+def false_under(where: program.Mask, settled: Mapping[program.Condition, bool]) -> bool:
+    """Whether *where* is false at every coordinate once each atom in *settled* reads as the literal it is there."""
+    return _holds(_specialized_mask(where, settled), value=False)
 
 
 def is_empty(entry: program.Variable | program.Constraint, attached: AttachedSources) -> bool:
