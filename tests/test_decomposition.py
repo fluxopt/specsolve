@@ -261,6 +261,25 @@ def test_a_start_outside_the_master_cuts_but_never_answers(whole):
     assert run.result.objective == pytest.approx(whole.objective, rel=1e-6), 'the loop still reaches the oracle'
 
 
+def test_a_start_below_a_first_stage_bound_cuts_but_never_answers():
+    """Wind at 40 is under a lower bound of 50, while gas at 200 dispatches every snapshot alone."""
+    floored = to_spec(
+        {
+            **MONOLITH.to_dict(),
+            'variables': {
+                **MONOLITH.to_dict()['variables'],
+                'cap': {'dims': ['generator'], 'bounds': {'lower': 50, 'upper': 300}},
+            },
+        }
+    )
+    whole = sps.solve(floored, SOURCES)
+    under = {'primal': {'cap': pl.DataFrame({'generator': GENERATORS, 'value': [40.0, 200.0]})}}
+    run = driven(BENDERS, floored, SOURCES, HIGHS, start=under)
+    assert run.steps['kind'][0] == 'optimality', 'the start is dispatchable'
+    assert run.steps['upper'][0] == math.inf, 'but the whole model does not admit it, so it is not an answer'
+    assert run.result.objective == pytest.approx(whole.objective, rel=1e-6), 'the loop still reaches the oracle'
+
+
 def test_a_start_that_breaks_a_master_row_cuts_but_never_answers():
     """Within every bound, but over a budget of 150 the master holds alone."""
     tight = to_spec(

@@ -478,8 +478,6 @@ class _Loop:
         if np.any(x[given] > upper[given] + _FEASIBLE * (1 + np.abs(upper[given]))):
             return False
         activity = _row_activity(tables, x)
-        if np.isnan(activity).any():
-            return False
         rhs = tables.rows['rhs'].to_numpy()
         sense = tables.rows['sense'].cast(pl.String).to_numpy()
         slack = _FEASIBLE * (1 + np.abs(rhs))
