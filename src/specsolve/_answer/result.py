@@ -434,11 +434,9 @@ class Result:
         row = self._answer.decomposition
         if row is None:
             return None
-        if self._method_from is None:
-            raise SpecsolveError(
-                'this answer was solved with decomposition= and was not read through read_archive or scan_archive, '
-                'so nothing here rebuilds the method. decomposition_record holds its settings as JSON.'
-            )
+        assert self._method_from is not None, (
+            'every answer that carries the row is made by the decomposition or read_archive, which hand the reader over'
+        )
         return self._method_from(row)
 
     @property
