@@ -228,13 +228,13 @@ def test_a_sweep_keeps_one_outcome_row_per_slice(tmp_path):
     assert sps.solve_over(MONOLITH, two, sps.EachLabel('draw')).decompositions is None, 'a plain sweep keeps none'
 
 
-def test_a_stage_override_replaces_the_calls_options_and_is_recorded_redacted():
+def test_a_stage_override_replaces_the_calls_options_and_is_recorded_redacted(tmp_path):
     """An option the solver does not record keeps its name and not its value, as provenance keeps it."""
     given = sps.Benders(
         first_stage=['cap'],
         lower_bound=0,
         max_steps=25,
-        solver_options_master={'time_limit': 100.0, 'log_file': 'master.log'},
+        solver_options_master={'time_limit': 100.0, 'log_file': str(tmp_path / 'master.log')},
     )
     result = sps.solve(MONOLITH, SOURCES, solver_options={'random_seed': 3}, decomposition=given)
     config = json.loads(result.decomposition_record.config)
