@@ -52,7 +52,7 @@ or name the option in `also_record=` when you archive, so the archive keeps it:
 
 ```python
 settings = result.solver_settings
-options = {**settings['solver_options'], 'threads': 8}
+options = {**settings['solver_options'], 'mip_max_nodes': 1000}
 sps.solve(result.spec, result.sources, solver_name=settings['solver_name'], solver_options=options)
 ```
 
