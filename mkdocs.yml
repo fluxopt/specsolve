@@ -28,6 +28,7 @@ nav:
       - Choosing a solver: howto/solvers.md
       - Finding where the time goes: howto/timings.md
       - Making a solve faster: howto/faster.md
+      - Solving by Benders decomposition: howto/decompose.md
       - Starting from an earlier answer: howto/warm-start.md
       - Solving many scenarios: howto/scenarios.md
       - Running a sweep in parallel: howto/parallel.md

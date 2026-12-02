@@ -48,6 +48,7 @@ TRACKED = [
     'README.md',
     'docs/run.md',
     'docs/howto/faster.md',
+    'docs/howto/decompose.md',
     'docs/howto/warm-start.md',
     'docs/howto/fix-relax-remove.md',
     'docs/howto/solvers.md',

@@ -6,7 +6,9 @@ for a driver that does it.
 
 **This is the loop written by hand.** specsolve runs the same loop as
 `sps.solve(spec, sources, decomposition=sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=50))`,
-which splits the spec with `mathspec.benders` and answers as the whole model.
+which splits the spec with `mathspec.benders` and answers as the whole model,
+step by step in
+[Solving by Benders decomposition](https://specsolve.readthedocs.io/en/latest/howto/decompose/).
 Every block below is validated against [`run.py`](run.py).
 
 ## Why anyone wants it
