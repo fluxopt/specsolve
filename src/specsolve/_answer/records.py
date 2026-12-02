@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
-from typing import TYPE_CHECKING, NamedTuple, get_args, get_type_hints
+from typing import TYPE_CHECKING, NamedTuple, get_args, get_origin, get_type_hints
 
 import polars as pl
 
@@ -135,33 +135,41 @@ class Record(NamedTuple):
         return SolveStatus(self.termination_condition, has_primal=self.has_primal)
 
 
-class Decomposition(NamedTuple):
-    """How a decomposed solve was run and where it ended: the one row an answer solved with ``decomposition=`` writes.
+class BendersRecord(NamedTuple):
+    """How a solve by Benders decomposition was run and where it ended: the one row such an answer writes.
 
-    A solve of the whole model writes none. ``kind`` names the method and
-    ``config`` holds its settings as JSON, so another method is another
-    ``kind`` rather than another column.
+    The settings are the algorithm's, which
+    [`decomposition`][specsolve._answer.result.Result.decomposition] rebuilds a
+    runnable [`Benders`][specsolve._benders.Benders] from. The master's solver
+    and options are for reading only, as [`Provenance`][] is.
     """
 
-    #: The method, such as ``benders``.
-    kind: str
-    #: The method's settings, as the JSON its ``to_dict`` writes, with any
-    #: solver option redacted as [`Provenance.solver_options`][] redacts one.
-    config: str
-    #: The best lower bound on the objective, or ``None`` for a method that proves none.
+    #: The first-stage variables.
+    first_stage: list[str]
+    #: The lower bound on the subproblem objective the master started from.
+    lower_bound: float
+    #: How many steps the loop was allowed.
+    max_steps: int
+    #: The relative gap the loop stopped at.
+    tolerance: float
+    #: ``cuts`` or ``refuse``.
+    feasibility: str
+    #: ``subproblem``, or ``None`` for an answer without duals.
+    duals: str | None
+    #: The best lower bound on the objective, or ``None`` where no master solve reached one.
     lower: float | None
     #: The best objective found, the answer's own, or ``None`` where none was found.
     upper: float | None
     #: ``(upper - lower) / |upper|``, or ``None`` where either bound is missing.
     gap: float | None
-    #: Whether the method stopped at its tolerance rather than at its step limit.
+    #: Whether the loop stopped at its tolerance rather than at ``max_steps``.
     converged: bool
-    #: How many steps the method took.
+    #: How many steps the loop took.
     steps: int
     #: The master's solver, as [`Record.solver`][] holds the subproblem's, for reading.
-    solver_master: str | None = None
+    solver_master: str
     #: The master's options, redacted as [`Record.solver_options`][] redacts them, for reading.
-    solver_options_master: str | None = None
+    solver_options_master: str
     #: As [`Record.specsolve_run`][]: the archive holding this row, null until one is written.
     specsolve_run: str | None = None
     #: As [`Record.slice_axis`][] and [`Record.slice`][]: null for a single solve.
@@ -186,6 +194,9 @@ def _column_types(record: type[NamedTuple]) -> dict[str, pl.DataType | type[pl.D
     """
     written: dict[str, pl.DataType | type[pl.DataType]] = {}
     for name, hint in get_type_hints(record).items():
+        if get_origin(hint) is list:
+            written[name] = pl.List(_WRITTEN_AS[get_args(hint)[0]])
+            continue
         declared = next((arg for arg in get_args(hint) if arg is not type(None)), hint)
         if declared not in _WRITTEN_AS:
             raise SpecsolveError(
@@ -307,5 +318,5 @@ PHASES = tuple(field.removesuffix('_seconds') for field in Metrics._fields if fi
 #: [`Metrics`][]'s columns as they are written, as [`RECORD_SCHEMA`][].
 METRICS_SCHEMA = _column_types(Metrics)
 
-#: [`Decomposition`][]'s columns as they are written, as [`RECORD_SCHEMA`][].
-DECOMPOSITION_SCHEMA = _column_types(Decomposition)
+#: [`BendersRecord`][]'s columns as they are written, as [`RECORD_SCHEMA`][].
+BENDERS_SCHEMA = _column_types(BendersRecord)

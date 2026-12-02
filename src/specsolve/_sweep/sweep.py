@@ -19,7 +19,7 @@ from specsolve import _parquet as parquet
 from specsolve._answer import Answer, merged_reasons, named_reasons, whole_kind_reason
 from specsolve._answer.layout import (
     ANSWER_LAYOUT,
-    DECOMPOSITION_FILE,
+    BENDERS_FILE,
     HORIZON_FILE,
     KEYS_FILE,
     MANIFEST_FILE,
@@ -49,10 +49,10 @@ from specsolve._answer.outputs import (
     not_requested_message,
 )
 from specsolve._answer.records import (
-    DECOMPOSITION_SCHEMA,
+    BENDERS_SCHEMA,
     METRICS_SCHEMA,
     RECORD_SCHEMA,
-    Decomposition,
+    BendersRecord,
     Metrics,
     Record,
 )
@@ -240,7 +240,7 @@ class SliceFiles:
             under = self.directory / kind
             for named in under.iterdir() if under.is_dir() else []:
                 table_file(self.directory, kind, named.name, position).unlink(missing_ok=True)
-        row_file(self.directory, DECOMPOSITION_FILE, position).unlink(missing_ok=True)
+        row_file(self.directory, BENDERS_FILE, position).unlink(missing_ok=True)
 
     def _keep_reasons(self, reasons: Reasons) -> None:
         """A slice's *reasons* for what it lacks, added to the sweep's on disk before its record lands.
@@ -330,7 +330,7 @@ class Sweep:
     #: The spec every slice answered, as written; ``None`` only for an archive
     #: whose answer holds none.
     spec: Spec | None
-    #: One [`Decomposition`][specsolve._answer.records.Decomposition] per
+    #: One [`BendersRecord`][specsolve._answer.records.BendersRecord] per
     #: slice solved with ``decomposition=``, keyed as [`records`][] is;
     #: ``None`` for a sweep that decomposed no slice.
     decompositions: pl.DataFrame | None = None
@@ -381,7 +381,7 @@ class Sweep:
         keys: list[Label] = []
         rows: list[Record] = []
         taken: list[Metrics] = []
-        decomposed: list[Decomposition] = []
+        decomposed: list[BendersRecord] = []
         tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
         reasons: Reasons = {}
         with closing(answered) as stream:
@@ -413,7 +413,7 @@ class Sweep:
             metrics=_rekeyed(pl.DataFrame([row._asdict() for row in taken], schema=METRICS_SCHEMA), keyed, texts),
             spec=spec,
             decompositions=_rekeyed(
-                pl.DataFrame([row._asdict() for row in decomposed], schema=DECOMPOSITION_SCHEMA), keyed, texts
+                pl.DataFrame([row._asdict() for row in decomposed], schema=BENDERS_SCHEMA), keyed, texts
             )
             if decomposed
             else None,
@@ -877,8 +877,8 @@ def _opened_sweep(under: Path) -> Sweep:
         records=_rekeyed(consolidated(under, RECORD_FILE), keys, found['keys']),
         metrics=_rekeyed(consolidated(under, METRICS_FILE), keys, found['keys']),
         spec=read_spec(under),
-        decompositions=_rekeyed(consolidated(under, DECOMPOSITION_FILE), keys, found['keys'])
-        if row_file(under, DECOMPOSITION_FILE, 0).parent.is_dir()
+        decompositions=_rekeyed(consolidated(under, BENDERS_FILE), keys, found['keys'])
+        if row_file(under, BENDERS_FILE, 0).parent.is_dir()
         else None,
         _reasons=read_reasons(under),
         _outputs=read_outputs(under),

@@ -111,7 +111,7 @@ The rows and tables those hand back:
     options:
       heading_level: 4
 
-::: specsolve.types.Decomposition
+::: specsolve.types.BendersRecord
     options:
       heading_level: 4
 

@@ -10,12 +10,11 @@ model except where duals are asked for.
 
 from __future__ import annotations
 
-import json
 import math
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 import mathspec
 import numpy as np
@@ -23,7 +22,7 @@ import polars as pl
 
 from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
-from specsolve._answer.records import METRICS_SCHEMA, Decomposition, Metrics, Record
+from specsolve._answer.records import METRICS_SCHEMA, BendersRecord, Metrics, Record
 from specsolve._answer.result import Expressions, Result
 from specsolve._api import SolveOptions, _provenance, attach_sources, build
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
@@ -171,11 +170,7 @@ class Benders:
             raise SpecsolveError(f"duals={self.duals!r}: write None or 'subproblem'.")
 
     def to_dict(self) -> dict[str, object]:
-        """This decomposition as plain data, each field that differs from its default and the three that have none.
-
-        [`method_from`][] reads it back, dispatching on ``kind``, so an
-        answer's archive keeps it as its ``config``.
-        """
+        """This decomposition as plain data, each field that differs from its default and the three that have none."""
         written: dict[str, object] = {
             'kind': 'benders',
             'first_stage': list(self.first_stage),
@@ -622,27 +617,29 @@ class _Loop:
         values = activity if kind == 'activity' else readback.slacks(built.tables, activity)
         return readback.per_constraint(built, values)
 
-    def _row(self, lower: float | None, upper: float, *, converged: bool, steps: int | None = None) -> Decomposition:
-        """The row the answer's archive keeps of this run: the algorithm's settings, the master's solver, and the outcome.
+    def _row(self, lower: float | None, upper: float, *, converged: bool, steps: int | None = None) -> BendersRecord:
+        """The row the answer's archive keeps of this run: the algorithm's settings, the outcome and the master's solver.
 
         The settings are the ones [`method_from`][] rebuilds a runnable
-        [`Benders`][] from, so the master's solver and options stay out of
-        them and are kept apart, redacted as provenance redacts options, for
-        reading only.
+        [`Benders`][] from. The master's solver and options are kept for
+        reading only, redacted as provenance redacts options.
         """
-        config = {k: v for k, v in self.benders.to_dict().items() if k not in _SOLVER_FIELDS}
-        master = self._master_options
+        given, master = self.benders, self._master_options
         found = math.isfinite(upper)
-        return Decomposition(
-            kind='benders',
-            config=json.dumps(config, sort_keys=True),
+        return BendersRecord(
+            first_stage=list(given.first_stage),
+            lower_bound=float(given.lower_bound),
+            max_steps=given.max_steps,
+            tolerance=float(given.tolerance),
+            feasibility=given.feasibility,
+            duals=given.duals,
             lower=lower if lower is not None and math.isfinite(lower) else None,
             upper=upper if found else None,
             gap=_gap(lower, upper) if found and lower is not None else None,
             converged=converged,
             steps=self.steps if steps is None else steps,
             solver_master=master.solver_name,
-            solver_options_master=_provenance(master.solver_name, master.solver_options).solver_options,
+            solver_options_master=_provenance(master.solver_name, master.solver_options).solver_options or '{}',
         )
 
     def _expressions(self, primal: Mapping[str, pl.LazyFrame]) -> Expressions:
@@ -708,9 +705,6 @@ class _Loop:
         )
         return self.sub_model.metrics().columns, sub_rows + master_rows, sub_nonzeros + master_nonzeros
 
-
-#: The fields of [`Benders`][] an archive keeps apart from its runnable settings, for reading only.
-_SOLVER_FIELDS = frozenset({'solver_name_master', 'solver_options_master'})
 
 #: The relative tolerance within which a start meets a bound or a master row.
 _FEASIBLE = 1e-6
@@ -849,33 +843,21 @@ def _gap(lower: float, upper: float) -> float:
     return (upper - lower) / abs(upper) if upper != 0 else upper - lower
 
 
-def method_from(row: Decomposition) -> Benders:
-    """The method a decomposed answer's row names, rebuilt from its settings, runnable as it stands.
+def method_from(row: BendersRecord) -> Benders:
+    """The [`Benders`][] an answer's row records, rebuilt from its settings and runnable as it stands.
 
-    Dispatches on ``kind``, so another method is another ``kind`` and not
-    another column. The master runs on the call's solver: the row's
-    ``solver_master`` and ``solver_options_master`` are for reading, and a
-    rerun that wants them again passes them with ``dataclasses.replace``.
-
-    Raises:
-        SpecsolveError: A ``kind`` this specsolve has no method for, or
-            settings its method does not take; the message names the keys
-            it takes.
+    The master runs on the call's solver: the row's ``solver_master`` and
+    ``solver_options_master`` are for reading, and a rerun that wants them
+    again passes them with ``dataclasses.replace``.
     """
-    if row.kind != 'benders':
-        raise SpecsolveError(
-            f'this answer was decomposed with kind={row.kind!r}, which this specsolve has no method for. '
-            "It reads 'benders'."
-        )
-    given = json.loads(row.config)
-    given.pop('kind', None)
-    taken = {f.name for f in fields(Benders)} - _SOLVER_FIELDS
-    if unknown := sorted(set(given) - taken):
-        raise SpecsolveError(
-            f'this answer was decomposed with Benders settings {unknown}, which this specsolve does not take. '
-            f'Benders takes {sorted(taken)}; the rest of the answer reads as it stands.'
-        )
-    return Benders(**given)
+    return Benders(
+        first_stage=tuple(row.first_stage),
+        lower_bound=row.lower_bound,
+        max_steps=row.max_steps,
+        tolerance=row.tolerance,
+        feasibility=cast('Literal["cuts", "refuse"]', row.feasibility),
+        duals=cast('Literal["subproblem"] | None', row.duals),
+    )
 
 
 def _kept(result: Result) -> Answer:

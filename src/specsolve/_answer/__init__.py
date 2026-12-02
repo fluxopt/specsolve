@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     import polars as pl
 
-    from specsolve._answer.records import Decomposition, Metrics, Record
+    from specsolve._answer.records import BendersRecord, Metrics, Record
     from specsolve._inputs import Label
 
 #: ``{kind: {name: table}}``: one ``(dims…, value)`` table per name, under each
@@ -68,7 +68,9 @@ class Answer:
     #: What the solver called the outcome, which the record does not hold.
     wording: str = ''
     #: How a decomposed solve was run and where it ended; ``None`` for a solve of the whole model.
-    decomposition: Decomposition | None = None
+    decomposition: BendersRecord | None = None
+    #: A decomposition method the answer's archive names and this package does not read; ``None`` otherwise.
+    unread_decomposition: str | None = None
 
     @property
     def status(self) -> SolveStatus:

@@ -159,14 +159,16 @@ def test_the_answer_reads_as_a_whole_solve_does(tmp_path):
         'answer/dual/budget.parquet',
         'answer/dual/capacity.parquet',
     ], 'the archive holds no duals, as a mixed-integer solve holds none'
-    assert sorted(written - layout) == ['answer/decomposition.parquet', 'answer/reasons.parquet'], (
-        'it says why, as a mixed-integer solve does, and adds one row of how it was decomposed'
-    )
+    assert sorted(written - layout) == [
+        'answer/decomposition',
+        'answer/decomposition/benders.parquet',
+        'answer/reasons.parquet',
+    ], 'it says why, as a mixed-integer solve does, and adds one row of how it was decomposed'
     stamp = json.loads((tmp_path / 'decomposed' / 'answer' / 'format.json').read_text())
     assert stamp['layout'] == json.loads((tmp_path / 'whole' / 'answer' / 'format.json').read_text())['layout'], (
         'the new file raises no layout'
     )
-    assert 'decomposition' in stamp['outputs'], 'and the stamp names it, which an older reader drops'
+    assert 'decomposition.benders' in stamp['outputs'], 'and the stamp names it, which an older reader drops'
     back = sps.read_archive(tmp_path / 'decomposed')
     assert back.decomposition == BENDERS, 'the archive rebuilds the decomposition it was solved with'
     assert back.decomposition_record == decomposed.decomposition_record._replace(specsolve_run='decomposed'), (
@@ -192,29 +194,24 @@ def test_each_slice_of_a_sweep_is_decomposed():
 def test_the_outcome_is_kept_beside_the_answer(decomposed, run):
     row = decomposed.decomposition_record
     assert row is not None
-    assert (row.kind, row.converged, row.steps) == ('benders', True, 2), 'two steps, as the example takes'
+    assert (row.converged, row.steps) == (True, 2), 'two steps, as the example takes'
     assert row.upper == pytest.approx(decomposed.objective), 'the upper bound is the objective'
     assert row.lower == pytest.approx(run.steps['lower'][-1]), 'the lower bound is the last master objective'
-    assert json.loads(row.config) == BENDERS.to_dict(), 'the settings, as to_dict writes them'
+    assert (row.first_stage, row.lower_bound, row.max_steps) == (['cap'], 0.0, 25), 'the settings, typed'
     assert decomposed.decomposition == BENDERS, 'rebuilt from that row'
 
 
-def test_settings_this_specsolve_does_not_take_fail_that_attribute_alone(decomposed):
-    stale = replace(
-        decomposed,
-        _answer=replace(
-            decomposed._answer,
-            decomposition=decomposed.decomposition_record._replace(config='{"kind": "benders", "cuts": 3}'),
-        ),
-    )
-    with pytest.raises(SpecsolveError, match=r"settings \['cuts'\], which this specsolve does not take"):
-        _ = stale.decomposition
-    assert stale.primal('cap').height == 2, 'every table still reads'
-    other = replace(
-        stale, _answer=replace(stale._answer, decomposition=stale.decomposition_record._replace(kind='lagrangian'))
-    )
-    with pytest.raises(SpecsolveError, match="kind='lagrangian'"):
-        _ = other.decomposition
+def test_a_method_this_specsolve_does_not_read_fails_that_attribute_alone(tmp_path):
+    """A later method's output reads as unread rather than as a direct solve; every table still reads."""
+    sps.solve(MONOLITH, SOURCES, decomposition=BENDERS, archive=tmp_path / 'run')
+    stamp = tmp_path / 'run' / 'answer' / 'format.json'
+    written = json.loads(stamp.read_text())
+    written['outputs'] = [*(o for o in written['outputs'] if o != 'decomposition.benders'), 'decomposition.lagrangian']
+    stamp.write_text(json.dumps(written))
+    back = sps.read_archive(tmp_path / 'run')
+    with pytest.raises(SpecsolveError, match="decomposed by 'lagrangian', which this specsolve does not read"):
+        _ = back.decomposition
+    assert back.primal('cap').height == 2, 'every table still reads'
 
 
 def test_a_sweep_keeps_one_outcome_row_per_slice(tmp_path):
@@ -244,7 +241,6 @@ def test_the_masters_solver_is_recorded_for_reading_and_left_out_of_the_runnable
     assert json.loads(row.solver_options_master) == {'time_limit': 100.0, 'log_file': '<not recorded>'}, (
         'the override as provenance redacts it'
     )
-    assert 'solver_options_master' not in json.loads(row.config), 'the runnable settings hold no solver'
     back = sps.read_archive(tmp_path / 'run').decomposition
     assert back == replace(given, solver_options_master=None), 'rebuilt without the master solver settings'
     assert sps.solve(MONOLITH, SOURCES, decomposition=back).objective == pytest.approx(result.objective), (

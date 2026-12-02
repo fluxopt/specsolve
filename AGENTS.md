@@ -79,11 +79,14 @@ file in the old layout is refused by name: `INPUTS_LAYOUT` in
 and `ANSWER_LAYOUT` in `_answer/layout.py` for everything else,
 `catalog.parquet` included. `read_inputs` then still reads an
 archive whose answer alone is out of date. A new output in `OUTPUT_KINDS`, or a
-new file of one row per answer that only some answers write, such as
-`decomposition.parquet`, is the exception: an answer's `format.json` names the
-outputs and files it holds, an older specsolve drops a name it does not know,
-and a newer one reads the file as absent from an older answer, so the layout
-stays. Changing what an existing file or output holds still raises it.
+new `decomposition.<method>` output, one row per answer under
+`decomposition/<method>.parquet`, is the exception: an answer's `format.json`
+names the outputs it holds, so an older specsolve drops a name it does not
+know, a newer one reads the file as absent from an older answer, and the
+layout stays. A specsolve that reads `decomposition.` outputs refuses
+`result.decomposition` for a method it does not read rather than calling the
+answer a direct solve. Changing what an existing file or output holds still
+raises it.
 
 ## A claim carries its evidence
 

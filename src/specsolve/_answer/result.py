@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Tables
     from specsolve._answer.layout import TableWriter
-    from specsolve._answer.records import Decomposition, Metrics, Provenance, Record
+    from specsolve._answer.records import BendersRecord, Metrics, Provenance, Record
     from specsolve._benders import Benders
     from specsolve._inputs import Source
 
@@ -337,7 +337,7 @@ class Result:
     _sources: Mapping[str, Source] | None = None
     #: How [`decomposition`][] rebuilds the method from its row; the method's
     #: own module hands it over, since this one may not import it.
-    _method_from: Callable[[Decomposition], Benders] | None = None
+    _method_from: Callable[[BendersRecord], Benders] | None = None
 
     @property
     def status(self) -> str:
@@ -431,9 +431,14 @@ class Result:
         ``dataclasses.replace(result.decomposition, solver_name_master=..., solver_options_master={...})``.
 
         Raises:
-            SpecsolveError: The archived settings name a method or a key this
-                specsolve does not take; the message names the keys it does.
+            SpecsolveError: The archive names a decomposition method this
+                specsolve does not read.
         """
+        if (method := self._answer.unread_decomposition) is not None:
+            raise SpecsolveError(
+                f'this answer was decomposed by {method!r}, which this specsolve does not read. Upgrade specsolve '
+                f'to read it; every table of the answer reads as it stands.'
+            )
         row = self._answer.decomposition
         if row is None:
             return None
@@ -443,12 +448,13 @@ class Result:
         return self._method_from(row)
 
     @property
-    def decomposition_record(self) -> Decomposition | None:
+    def decomposition_record(self) -> BendersRecord | None:
         """How a decomposed solve was run and where it ended, as the row its archive writes; ``None`` for a solve of the whole model.
 
         Its ``lower``, ``upper``, ``gap``, ``converged`` and ``steps`` are the
-        outcome. What a method did at each step is not kept here; ask its
-        ``run`` method.
+        outcome, and ``solver_master`` and ``solver_options_master`` the
+        master's solver, redacted as [`provenance`][] is. What the loop did at
+        each step is not kept.
         """
         return self._answer.decomposition
 

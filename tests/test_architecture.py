@@ -338,7 +338,7 @@ PUBLIC_MODULES = {
     'types': {
         'ArchivedInputs',
         'ConstraintRow',
-        'Decomposition',
+        'BendersRecord',
         'Diagnostics',
         'InfeasibleSubsystem',
         'Metrics',
