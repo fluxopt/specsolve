@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(sinks): a model with a set answers as mixed-integer on every solver ([#2283](https://github.com/fluxopt/specsolve/pull/2283))
 - feat(api): a mixed-integer answer records the bound it proved and its optimality gap ([#2278](https://github.com/fluxopt/specsolve/pull/2278))
 - fix(api): an update keeps the iterators and Arrow readers a build read ([#2266](https://github.com/fluxopt/specsolve/pull/2266))
 - fix(sweep): a sweep refuses a solve option before it cuts a slice ([#2265](https://github.com/fluxopt/specsolve/pull/2265))
