@@ -93,6 +93,16 @@ The option names are the solver's own; [Choosing a solver](solvers.md) shows
 how to pass them. The answer is within 1% of the optimum, and it can be a
 different schedule.
 
+The record keeps how close the solve got, also when a time limit stopped it:
+
+```python
+result.record.mip_gap  # 0.0083: within 0.83% of the optimum
+result.record.dual_bound  # the bound the solver proved, the constant included
+```
+
+`mip_gap` is `|objective - dual_bound| / |objective|`, one formula for every
+solver. Both are `None` for a model with no integer variable.
+
 ## Relax the integers
 
 Make the integer variables continuous. The model is then an LP, which solves

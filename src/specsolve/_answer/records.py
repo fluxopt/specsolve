@@ -6,6 +6,7 @@ writes them: a result, a sweep's slice, or an archive.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
@@ -77,6 +78,17 @@ class Record(NamedTuple):
     #: say: a run stopped at a limit before any incumbent is ``ok`` with
     #: nothing to read.
     has_primal: bool
+    #: The bound the solver proved on the optimum, on the objective this row
+    #: holds: no better objective exists than this. Mixed-integer solves only,
+    #: and null where the solver proved none, as an LP or a run stopped before
+    #: its first bound. linopy calls it ``dual_bound`` too.
+    dual_bound: float | None = None
+    #: How far [`objective`][] may still be from the optimum, relative to it:
+    #: ``|objective - dual_bound| / |objective|``. Computed here from the two
+    #: columns rather than taken from the solver, whose formulas differ, so one
+    #: definition holds for every solver. Null without both numbers, or where
+    #: the objective is zero.
+    mip_gap: float | None = None
     #: When the solver returned, in UTC, or ``None`` for a solve that carried
     #: no clock, such as a result built by hand.
     solved_at: datetime | None = None
@@ -108,19 +120,25 @@ class Record(NamedTuple):
         has_primal: bool,
         solved_at: datetime | None,
         provenance: Provenance = NO_PROVENANCE,
+        dual_bound: float | None = None,
     ) -> Record:
         """The row a solve that terminated this way writes; each argument fills the column of its name.
 
         ``status`` is derived from *termination_condition*, *objective* is
-        kept only where *has_primal* says there are values, and *provenance*
-        fills its own fields' columns.
+        kept only where *has_primal* says there are values, *dual_bound* only
+        where it is finite, ``mip_gap`` is computed from the two, and
+        *provenance* fills its own fields' columns.
         """
+        reached = objective if has_primal else None
+        bound = dual_bound if dual_bound is not None and math.isfinite(dual_bound) else None
         return cls(
-            status_of(termination_condition),
-            termination_condition,
-            objective if has_primal else None,
-            has_primal,
-            solved_at,
+            status=status_of(termination_condition),
+            termination_condition=termination_condition,
+            objective=reached,
+            has_primal=has_primal,
+            dual_bound=bound,
+            mip_gap=_relative_gap(reached, bound),
+            solved_at=solved_at,
             **provenance._asdict(),
         )
 
@@ -165,6 +183,13 @@ def _column_types(record: type[NamedTuple]) -> dict[str, pl.DataType | type[pl.D
 #: [`Record`][]'s columns as they are written, so an absent value keeps its
 #: column's type rather than the ``Null`` one polars infers from a single row.
 RECORD_SCHEMA = _column_types(Record)
+
+
+def _relative_gap(objective: float | None, dual_bound: float | None) -> float | None:
+    """``|objective - dual_bound| / |objective|``, Gurobi's definition, or ``None`` where it divides by nothing."""
+    if objective is None or dual_bound is None or objective == 0 or not math.isfinite(objective):
+        return None
+    return abs(objective - dual_bound) / abs(objective)
 
 
 class Metrics(NamedTuple):

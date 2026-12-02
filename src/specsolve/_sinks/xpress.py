@@ -166,6 +166,7 @@ class Xpress(Solver):
             solver_vector(self._p.getSolution()),
             _duals(self._p),
             _activity(self._p),
+            dual_bound=float(self._p.attributes.bestbound) if tables.discrete else None,
         )
 
     def dual_ray(self) -> pl.Series | None:

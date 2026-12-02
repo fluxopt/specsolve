@@ -69,6 +69,10 @@ class SolveAnswer:
     #: The basis the solve ended on, read only where [`Solver.run`][] was asked
     #: for it, and ``None`` wherever the solve ended at no vertex.
     basis: Basis | None = None
+    #: The bound the solver proved on the optimum, with the objective constant
+    #: in it as in ``objective``; ``None`` for a model with no integer column
+    #: and no set.
+    dual_bound: float | None = None
 
     @classmethod
     def unreadable(cls, status: SolveStatus, dual_ray: pl.Series | None = None) -> SolveAnswer:

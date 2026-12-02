@@ -207,6 +207,7 @@ class Gurobi(Solver):
             solver_vector(np.asarray(self._m.getAttr('X'), dtype=np.float64)),
             _duals(self._m),
             _activity(self._m),
+            dual_bound=self._m.ObjBound if tables.discrete else None,
         )
 
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
