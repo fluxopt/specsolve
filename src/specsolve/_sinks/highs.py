@@ -347,8 +347,16 @@ class Highs(Solver):
         return SolveAnswer(status, objective, primal, dual, activity, dual_bound=self.dual_bound(tables))
 
     def dual_bound(self, tables: SinkTables) -> float | None:
-        """``mip_dual_bound``, with the constant HiGHS never held added as the objective has it."""
-        return self._handle.getInfo().mip_dual_bound + tables.objective_constant if tables.discrete else None
+        """``mip_dual_bound``, with the constant HiGHS never held added as the objective has it.
+
+        Read only where a MIP search ran, ``mip_node_count`` at least 0:
+        ``solve_relaxation`` skips the search and leaves the field at 0, which
+        bounds nothing.
+        """
+        if not tables.discrete:
+            return None
+        info = self._handle.getInfo()
+        return info.mip_dual_bound + tables.objective_constant if info.mip_node_count >= 0 else None
 
     def dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants, whether or not presolve found the infeasibility."""

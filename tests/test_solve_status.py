@@ -408,3 +408,21 @@ def test_an_infeasible_mixed_integer_solve_records_no_bound(solver_name: str):
     with sps.solve(spec, {'i': [0, 1]}, solver_name) as result:
         record = result.record
     assert (record.termination_condition, record.dual_bound) == ('infeasible', None), 'no bound on what has no optimum'
+
+
+def test_highs_solving_only_the_relaxation_records_no_bound():
+    """`solve_relaxation=True` skips the MIP search, and HiGHS leaves `mip_dual_bound` at 0 then.
+
+    Recorded, that 0 claimed a bound of 0 on a maximum of 10: no bound at all. HiGHS says no search
+    ran with `mip_node_count == -1`.
+    """
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}},
+        'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+    }
+    with sps.solve(spec, {'i': [0]}, 'highs', solver_options={'solve_relaxation': True}) as result:
+        record = result.record
+    assert (record.objective, record.dual_bound, record.optimality_gap) == (10.0, None, None), (
+        'the relaxation reached the optimum, and proved no bound a search would have'
+    )

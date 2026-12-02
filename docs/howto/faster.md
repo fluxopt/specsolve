@@ -101,8 +101,14 @@ result.record.dual_bound  # the bound the solver proved, the constant included
 ```
 
 `optimality_gap` is `|objective - dual_bound| / |objective|`, one formula for every
-solver. Both are `None` for a model with no integer variable. A solve a limit
-stopped before its first solution still keeps the bound it proved, and no gap.
+solver. Both are `None` where the solver proved no bound:
+
+- a model with no integer variable and no special ordered set
+- a HiGHS solve with `solve_relaxation`, which skips the search for integers
+- an Xpress solve that a limit stopped before its first solution
+
+On HiGHS and Gurobi, a solve that a limit stopped before its first solution
+keeps the bound it proved, and has no gap.
 
 ## Relax the integers
 
