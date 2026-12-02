@@ -498,10 +498,8 @@ class Result:
         Raises:
             NoSolutionError: The solve left no values at all.
             SpecsolveError: This result was closed, or it left primals but no
-                duals — an integer variable makes them undefined, and so does
-                an ``sos:`` set that ``Spec.expand()`` wrote out as binaries.
-                ``gurobi`` and ``xpress`` branch on a set itself and keep
-                them.
+                duals — an integer variable or an ``sos:`` set makes them
+                undefined, whichever solver branched on it.
             KeyError: No constraint is called *name*.
         """
         return self._read('dual', name)

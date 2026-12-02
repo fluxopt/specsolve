@@ -314,10 +314,11 @@ def _activity(p: Any) -> pl.Series:
 def _duals(p: Any) -> pl.Series | None:
     """Shadow prices in row order, or ``None`` on a mixed-integer model, where Xpress refuses ``getDuals``.
 
-    ``getDuals`` raises on a continuous problem with no rows too, which has an
-    empty vector of them.
+    ``getDuals`` raises on a problem with no rows too, which has an empty
+    vector of them. The read-back drops the duals of a mixed-integer model,
+    whatever a sink returns.
     """
-    if not (int(p.attributes.rows) or int(p.attributes.mipents) or int(p.attributes.sets)):
+    if not int(p.attributes.rows):
         return solver_vector([])
     xpress = _xpress()
     try:

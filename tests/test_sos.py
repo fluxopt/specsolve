@@ -19,6 +19,7 @@ from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._names import COL
+from specsolve._sinks import SOLVERS
 from specsolve.errors import LanguageError, SpecsolveError
 from tests.conftest import EXAMPLES_DIR, expanded, solve_written_file
 
@@ -284,6 +285,27 @@ def test_a_set_written_out_is_integrality_and_the_dual_message_names_it():
     result = sps.solve(expanded(spec(1)), DATA)
     with pytest.raises(SpecsolveError, match="mixed-integer model: 'pick_seg'"):
         result.dual('pick_pick')
+
+
+#: A row that does not bind, beside the set.
+ROW = {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
+
+
+@pytest.mark.parametrize('solver_name', ['gurobi', 'xpress'])
+@pytest.mark.parametrize('rows', [pytest.param({}, id='no-rows'), pytest.param(ROW, id='one-row')])
+def test_a_set_kept_as_a_set_has_no_duals_and_the_message_names_it(solver_name: str, rows: dict[str, Any]) -> None:
+    """A solver that branches on the set itself prices nothing, though Gurobi hands back a dual vector.
+
+    It was read as prices on a model with no rows, and refused on one with a row
+    as a run stopped short of a simplex basis, which an optimal solve is not.
+    """
+    if not SOLVERS[solver_name].is_available():
+        pytest.skip(f'{solver_name} is not installed here')
+    with (
+        sps.solve(spec(2) | rows, DATA, solver_name, outputs={'reduced_cost'}) as result,
+        pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
+    ):
+        result.reduced_cost('take')
 
 
 def test_a_sos2_set_of_one_member_restricts_nothing():
