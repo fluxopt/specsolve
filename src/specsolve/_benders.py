@@ -240,7 +240,7 @@ class Benders:
 class BendersRun:
     """What one Benders loop did, beside the answer it gave.
 
-    Returned by [`Benders.run`][specsolve._decomposition.Benders.run]. Nothing
+    Returned by [`Benders.run`][specsolve._benders.Benders.run]. Nothing
     here reaches an archive.
     """
 

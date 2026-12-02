@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from specsolve._answer import Tables
     from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import Decomposition, Metrics, Provenance, Record
-    from specsolve._decomposition import Benders
+    from specsolve._benders import Benders
     from specsolve._inputs import Source
 
 

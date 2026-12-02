@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from specsolve._answer.outputs import Output
     from specsolve._answer.result import Result
     from specsolve._api import Model
-    from specsolve._decomposition import Benders
+    from specsolve._benders import Benders
     from specsolve._inputs import Label, Source, SpecLike
     from specsolve._start import Start
     from specsolve._sweep.axes import CarryRule, Slice, Stitch
@@ -125,7 +125,7 @@ def solve_over(
             nothing.
         decomposition: How each slice is solved, as
             [`solve`][specsolve._api.solve] takes it: a
-            [`Benders`][specsolve._decomposition.Benders] solves each slice by
+            [`Benders`][specsolve._benders.Benders] solves each slice by
             decomposition and folds its answer as any other. Each slice then
             starts from nothing, so *start* is ``'previous'`` or ``None``.
 

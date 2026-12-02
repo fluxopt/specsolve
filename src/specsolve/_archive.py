@@ -32,8 +32,8 @@ from specsolve._archive_layout import (
     SPEC_MEMBER,
     opened,
 )
+from specsolve._benders import method_from
 from specsolve._collect import collected
-from specsolve._decomposition import method_from
 from specsolve._inputs import as_program, expression_node
 from specsolve._names import RUN
 from specsolve._sweep.axes import as_built, axis_from, carry_plan

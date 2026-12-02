@@ -57,8 +57,8 @@ if TYPE_CHECKING:
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem
     from specsolve._answer.status import SolveStatus
     from specsolve._attached import AttachedSources
+    from specsolve._benders import Benders
     from specsolve._clock import Lap
-    from specsolve._decomposition import Benders
     from specsolve._engine.assembly import BuiltModel
     from specsolve._start import Start
 
@@ -815,7 +815,7 @@ def solve(
         start: As [`Model.solve`][] takes it. A decomposed solve takes
             ``None`` only.
         decomposition: How to solve it: ``None`` solves the whole model,
-            and a [`Benders`][specsolve._decomposition.Benders] solves a
+            and a [`Benders`][specsolve._benders.Benders] solves a
             master and a subproblem in turn and answers as the whole model.
 
     Returns:
