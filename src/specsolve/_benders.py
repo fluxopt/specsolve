@@ -126,13 +126,12 @@ class Benders:
             subproblem's duals are unique. A constraint only the master holds,
             and a first-stage variable, have none.
         solver_name_master: The master's solver, which is often
-            mixed-integer; ``None`` takes the call's ``solver_name``.
+            mixed-integer; ``None`` takes the call's ``solver_name``. The
+            subproblem always runs on the call's solver and options.
         solver_options_master: The master's ``solver_options``, in place of
-            the call's rather than merged into them; ``None`` takes the call's.
-        solver_name_subproblem: The subproblem's solver; ``None`` takes the
-            call's ``solver_name``.
-        solver_options_subproblem: The subproblem's ``solver_options``, in
-            place of the call's; ``None`` takes the call's.
+            the call's rather than merged into them. ``None`` takes the call's
+            where the master runs on the call's solver, and none otherwise, so
+            one solver's options never reach another.
     """
 
     first_stage: Sequence[str]
@@ -143,8 +142,6 @@ class Benders:
     duals: Literal['subproblem'] | None = None
     solver_name_master: str | None = None
     solver_options_master: Mapping[str, object] | None = None
-    solver_name_subproblem: str | None = None
-    solver_options_subproblem: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.first_stage, str):
@@ -184,13 +181,11 @@ class Benders:
             ('feasibility', 'cuts'),
             ('duals', None),
             ('solver_name_master', None),
-            ('solver_name_subproblem', None),
         ):
             if getattr(self, name) != default:
                 written[name] = getattr(self, name)
-        for name in ('solver_options_master', 'solver_options_subproblem'):
-            if (options := getattr(self, name)) is not None:
-                written[name] = dict(options)
+        if self.solver_options_master is not None:
+            written['solver_options_master'] = dict(self.solver_options_master)
         return written
 
     def _solve(
@@ -301,15 +296,15 @@ class _Loop:
         if self.benders.feasibility == 'cuts':
             self._refuse_unprovable_feasibility_cuts()
         self._master_options  # noqa: B018 — builds the master's options, which checks its solver
-        sub = self._sub_options
         needs = {'gurobi': ('InfUnbdInfo', 1), 'xpress': ('presolve', 0)}
-        if self.benders.feasibility == 'cuts' and sub.solver_name in needs:
-            option, value = needs[sub.solver_name]
-            given = {k.casefold(): v for k, v in (sub.solver_options or {}).items()}
+        solver_name = self.options.solver_name
+        if self.benders.feasibility == 'cuts' and solver_name in needs:
+            option, value = needs[solver_name]
+            given = {k.casefold(): v for k, v in (self.options.solver_options or {}).items()}
             if given.get(option.casefold()) != value:
                 raise SpecsolveError(
-                    f"feasibility='cuts' reads an infeasible subproblem's dual ray, which {sub.solver_name} "
-                    f"leaves only with {{{option!r}: {value!r}}} in the subproblem's solver options. Add it, or pass "
+                    f"feasibility='cuts' reads an infeasible subproblem's dual ray, which {solver_name} "
+                    f'leaves only with {{{option!r}: {value!r}}} in solver_options. Add it, or pass '
                     f"Benders(feasibility='refuse') for a model whose every first stage is feasible."
                 )
 
@@ -332,15 +327,27 @@ class _Loop:
 
     @property
     def _master_options(self) -> SolveOptions:
-        """The master's options: its own solver and options where [`Benders`][] names them, else the call's."""
-        given = self.benders
-        return _stage(self.options, given.solver_name_master, given.solver_options_master, {'reduced_cost'})
+        """The master's options: its own solver where named, and options that never cross from another solver.
+
+        Built with ``replace``, which runs the solver check again, so a master
+        solver this environment cannot run is refused before any build.
+        """
+        given, call = self.benders, self.options
+        solver_name = given.solver_name_master or call.solver_name
+        if given.solver_options_master is not None:
+            solver_options = dict(given.solver_options_master)
+        elif solver_name == call.solver_name:
+            solver_options = call.solver_options
+        else:
+            solver_options = None
+        return replace(
+            call, solver_name=solver_name, solver_options=solver_options, outputs=call.outputs - {'reduced_cost'}
+        )
 
     @property
     def _sub_options(self) -> SolveOptions:
-        """The subproblem's options: its own solver and options where [`Benders`][] names them, else the call's."""
-        given = self.benders
-        return _stage(self.options, given.solver_name_subproblem, given.solver_options_subproblem, set())
+        """The subproblem's options: the call's, always."""
+        return self.options
 
     def _declared_by(self, spec: Spec) -> dict[str, pl.DataFrame]:
         """The tidy sources *spec* declares, out of the whole spec's."""
@@ -613,13 +620,10 @@ class _Loop:
     def _row(self, lower: float | None, upper: float, *, converged: bool, steps: int | None = None) -> Decomposition:
         """The row the answer's archive keeps of this run: the settings, solver options redacted, and the outcome."""
         config = self.benders.to_dict()
-        for name, stage in (
-            ('solver_options_master', self._master_options),
-            ('solver_options_subproblem', self._sub_options),
-        ):
-            if name in config:
-                redacted = _provenance(stage.solver_name, stage.solver_options).solver_options
-                config[name] = json.loads(redacted or '{}')
+        if 'solver_options_master' in config:
+            master = self._master_options
+            redacted = _provenance(master.solver_name, master.solver_options).solver_options
+            config['solver_options_master'] = json.loads(redacted or '{}')
         found = math.isfinite(upper)
         return Decomposition(
             kind='benders',
@@ -710,22 +714,6 @@ def _row_activity(tables: SinkTables, x: np.ndarray) -> np.ndarray:
     np.add.at(out, rows, terms)
     out[linear:] = np.nan
     return out
-
-
-def _stage(
-    options: SolveOptions, solver_name: str | None, solver_options: Mapping[str, object] | None, dropped: set[str]
-) -> SolveOptions:
-    """*options* for one stage: its own solver and options where given, the call's otherwise, less *dropped* outputs.
-
-    Built with ``replace``, which runs the solver check again, so a stage's
-    solver this environment cannot run is refused before any build.
-    """
-    return replace(
-        options,
-        solver_name=solver_name or options.solver_name,
-        solver_options=dict(solver_options) if solver_options is not None else options.solver_options,
-        outputs=options.outputs - dropped,
-    )
 
 
 def _sized(model: Model, constraints: Sequence[str]) -> tuple[int, int]:

@@ -18,7 +18,7 @@ from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._api import SolveOptions
-from specsolve._benders import Run, driven
+from specsolve._benders import Run, _Loop, driven
 from specsolve.errors import SpecsolveError
 from tests.conftest import EXAMPLES_DIR
 
@@ -241,7 +241,6 @@ def test_a_stage_override_replaces_the_calls_options_and_is_recorded_redacted():
     assert config['solver_options_master'] == {'time_limit': 100.0, 'log_file': '<not recorded>'}, (
         'the override as provenance redacts it'
     )
-    assert 'solver_options_subproblem' not in config, 'the subproblem took the call options, which provenance holds'
     assert result.objective == pytest.approx(9600.0), 'the master solved with its own options reaches the oracle'
 
 
@@ -311,6 +310,22 @@ def test_a_decomposed_sweep_begins_each_slice_where_the_one_before_ended():
     assert (
         swept.decompositions['steps'][1] == driven(BENDERS, MONOLITH, SOURCES, HIGHS, start=plain.result).steps.height
     ), 'the second slice takes the steps a loop started at that first stage takes'
+
+
+@pytest.mark.parametrize(
+    ('master', 'expected'),
+    [
+        pytest.param({'solver_options_master': {'time_limit': 5.0}}, {'time_limit': 5.0}, id='override-replaces'),
+        pytest.param({}, {'random_seed': 3}, id='same-solver-takes-the-calls'),
+        pytest.param({'solver_name_master': 'gurobi'}, None, id='another-solver-takes-none'),
+    ],
+)
+def test_the_masters_options_never_cross_solvers(master, expected):
+    """HiGHS's options reach a HiGHS master, and no Gurobi master; the subproblem always takes the call's."""
+    call = SolveOptions.of('highs', {'random_seed': 3}, None, ())
+    loop = _Loop(sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=5, **master), MONOLITH, SOURCES, call)
+    assert loop._master_options.solver_options == expected
+    assert loop._sub_options == call, 'the subproblem runs on what the call passed'
 
 
 def test_a_loop_cut_short_answers_iteration_limit():
@@ -386,17 +401,6 @@ BOUNDED = to_spec(
             lambda: sps.solve(MONOLITH, SOURCES, decomposition=BENDERS, outputs={'reduced_cost'}),
             'Reduced costs come with the duals',
             id='reduced-cost-without-duals',
-        ),
-        pytest.param(
-            lambda: sps.solve(
-                MONOLITH,
-                SOURCES,
-                decomposition=sps.Benders(
-                    first_stage=['cap'], lower_bound=0, max_steps=5, solver_name_subproblem='gurobi'
-                ),
-            ),
-            "leaves only with {'InfUnbdInfo': 1} in the subproblem's solver options",
-            id='subproblem-override-without-rays',
         ),
         pytest.param(
             lambda: sps.solve(BOUNDED, SOURCES, decomposition=BENDERS),
