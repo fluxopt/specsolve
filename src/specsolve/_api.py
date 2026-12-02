@@ -812,8 +812,10 @@ def solve(
         also_record: As [`Model.solve`][] takes them.
         archive: As [`Model.solve`][] takes it — a ``.zip``, or a directory.
         outputs: As [`Model.solve`][] takes them.
-        start: As [`Model.solve`][] takes it. A decomposed solve takes
-            ``None`` only.
+        start: As [`Model.solve`][] takes it. With *decomposition*, only the
+            first-stage values are read: the loop begins at that first stage
+            rather than at the master's first guess, which can change how many
+            steps it takes and, among tied optima, which one comes back.
         decomposition: How to solve it: ``None`` solves the whole model,
             and a [`Benders`][specsolve._benders.Benders] solves a
             master and a subproblem in turn and answers as the whole model.
@@ -829,12 +831,7 @@ def solve(
     """
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
     if decomposition is not None:
-        if start is not None:
-            raise SpecsolveError(
-                'start= with decomposition=: a decomposed solve starts its master and its subproblem from nothing. '
-                'Drop start=.'
-            )
-        return decomposition._solve(spec, sources, options, archive)
+        return decomposition._solve(spec, sources, options, archive, start)
     model = build(spec, sources)
     try:
         return model._solve(options, start, archive)

@@ -126,8 +126,11 @@ def solve_over(
         decomposition: How each slice is solved, as
             [`solve`][specsolve._api.solve] takes it: a
             [`Benders`][specsolve._benders.Benders] solves each slice by
-            decomposition and folds its answer as any other. Each slice then
-            starts from nothing, so *start* is ``'previous'`` or ``None``.
+            decomposition and folds its answer as any other. *start* then
+            gives each slice's loop the first stage it begins from:
+            ``'previous'`` the first stage the slice before it chose, without
+            an executor. No cut crosses from one slice to the next, since a
+            slice's data differs.
 
     Returns:
         The sweep, which reads its answer and carries the [`axis`][specsolve._sweep.sweep.Sweep.axis] that cut it.
@@ -168,11 +171,6 @@ def solve_over(
         parquet.require('archive=')
         check_the_target(out, resumable=True)
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
-    if decomposition is not None and start not in ('previous', None):
-        raise SpecsolveError(
-            'start= with decomposition=: a decomposed slice starts its master and its subproblem from nothing. '
-            "Drop start=, or pass start='previous' or None."
-        )
     asked = options.outputs
     spec, sources, program, plan, key_name, slices, stitch = _cut_slices(spec, sources, axis)
     keys = [current.key for current in slices]
@@ -454,7 +452,10 @@ def _serially(
             else:
                 with _named_slice(current.key, position, len(slices)):
                     if decomposition is not None:
-                        answer = _answers(decomposition._solve(spec, current.sources, options, None))
+                        begin = starts[position]
+                        if begin == 'previous':
+                            begin = _first_stage_of(last, decomposition)
+                        answer = _answers(decomposition._solve(spec, current.sources, options, None, begin))
                     else:
                         if model is None:
                             model = build(spec, current.sources)
@@ -469,6 +470,17 @@ def _serially(
     finally:
         if model is not None:
             model.close()
+
+
+def _first_stage_of(
+    last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None, decomposition: Benders
+) -> Start | None:
+    """The first stage the slice before chose, for the next slice's loop to begin from; ``None`` where none came before."""
+    if last is None:
+        return None
+    primals = last[2]
+    held = {v: primals[v] for v in decomposition.first_stage if v in primals}
+    return {'primal': held} if held else None
 
 
 @contextmanager
@@ -550,7 +562,8 @@ def _run_slice(
     sources = _decode(encoded)
     _refuse_a_path_the_worker_cannot_read(sources)
     if decomposition is not None:
-        with decomposition._solve(spec, sources, options, None) as result:
+        begin = None if start == 'previous' else start
+        with decomposition._solve(spec, sources, options, None, begin) as result:
             answer = _answers(result)
     else:
         with build(spec, sources) as model, model._solve(options, start) as result:

@@ -337,7 +337,6 @@ PUBLIC_API = {
 PUBLIC_MODULES = {
     'types': {
         'ArchivedInputs',
-        'BendersRun',
         'ConstraintRow',
         'Decomposition',
         'Diagnostics',

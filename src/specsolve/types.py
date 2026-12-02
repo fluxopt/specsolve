@@ -19,13 +19,11 @@ from specsolve._answer.records import Decomposition, Metrics, Provenance, Record
 from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result
 from specsolve._api import Model
 from specsolve._archive import ArchivedInputs
-from specsolve._benders import BendersRun
 from specsolve._start import Start
 from specsolve._sweep.sweep import Sweep
 
 __all__ = [
     'ArchivedInputs',
-    'BendersRun',
     'ConstraintRow',
     'Decomposition',
     'Diagnostics',

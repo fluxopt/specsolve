@@ -181,6 +181,10 @@ def main() -> None:
 
         print(f'\ndecomposed: {upper:.2f} in {step + 1} steps')
         print(f'monolithic: {truth:.2f}')
+        driven = sps.solve(
+            HERE / 'monolith.yaml', SOURCES, decomposition=sps.Benders(['cap'], lower_bound=0, max_steps=25)
+        )
+        print(f'sps.Benders: {driven.objective:.2f}')
         print(f'difference: {abs(upper - truth):.1e}')
         print(f'cuts: {tables["cut_const"].height} optimality, {tables["fcut_const"].height} feasibility')
         for name, model in (('the subproblem', sub_model), ('the master', master)):

@@ -67,10 +67,6 @@ as the whole model.
     options:
       heading_level: 4
 
-::: specsolve.types.BendersRun
-    options:
-      heading_level: 4
-
 ### What comes back
 
 ::: specsolve.types.Model
