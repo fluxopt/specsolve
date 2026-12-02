@@ -121,10 +121,14 @@ class Benders:
             stage the answer holds. They equal the whole model's wherever that
             subproblem's duals are unique. A constraint only the master holds,
             and a first-stage variable, have none.
-        master_solver: The solver of the master, which is often mixed-integer;
-            ``None`` takes the call's ``solver_name``.
-        master_options: The master's ``solver_options``; ``None`` takes the
-            call's.
+        solver_name_master: The master's solver, which is often
+            mixed-integer; ``None`` takes the call's ``solver_name``.
+        solver_options_master: The master's ``solver_options``, in place of
+            the call's rather than merged into them; ``None`` takes the call's.
+        solver_name_subproblem: The subproblem's solver; ``None`` takes the
+            call's ``solver_name``.
+        solver_options_subproblem: The subproblem's ``solver_options``, in
+            place of the call's; ``None`` takes the call's.
     """
 
     first_stage: Sequence[str]
@@ -133,8 +137,10 @@ class Benders:
     tolerance: float = 1e-6
     feasibility: Literal['cuts', 'refuse'] = 'cuts'
     duals: Literal['subproblem'] | None = None
-    master_solver: str | None = None
-    master_options: Mapping[str, object] | None = None
+    solver_name_master: str | None = None
+    solver_options_master: Mapping[str, object] | None = None
+    solver_name_subproblem: str | None = None
+    solver_options_subproblem: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.first_stage, str):
@@ -173,12 +179,14 @@ class Benders:
             ('tolerance', 1e-6),
             ('feasibility', 'cuts'),
             ('duals', None),
-            ('master_solver', None),
+            ('solver_name_master', None),
+            ('solver_name_subproblem', None),
         ):
             if getattr(self, name) != default:
                 written[name] = getattr(self, name)
-        if self.master_options is not None:
-            written['master_options'] = dict(self.master_options)
+        for name in ('solver_options_master', 'solver_options_subproblem'):
+            if (options := getattr(self, name)) is not None:
+                written[name] = dict(options)
         return written
 
     def run(
@@ -201,13 +209,15 @@ class Benders:
         Args:
             spec: As [`solve`][specsolve._api.solve] takes it.
             sources: As [`solve`][specsolve._api.solve] takes them.
-            solver_name: The subproblem's solver, and the master's unless
-                ``master_solver`` names another.
-            solver_options: The subproblem's, and the master's unless
-                ``master_options`` gives others.
+            solver_name: The solver of both stages, unless
+                ``solver_name_master`` or ``solver_name_subproblem`` names another.
+            solver_options: The options of both stages, unless
+                ``solver_options_master`` or ``solver_options_subproblem``
+                replaces them.
             also_record: As [`solve`][specsolve._api.solve] takes them.
             outputs: As [`solve`][specsolve._api.solve] takes them, but
-                ``basis``, which a decomposed answer has none of.
+                ``basis``, which a decomposed answer has none of, and
+                ``reduced_cost`` without ``duals='subproblem'``.
             keep_answers: Hold each step's master and subproblem answers in
                 memory, as [`BendersRun.master`][] and [`BendersRun.subproblem`][].
 
@@ -304,17 +314,22 @@ class _Loop:
         """Refuse what the loop cannot answer exactly, before any data is read."""
         if self.options.outputs & {'basis'}:
             raise SpecsolveError(f"outputs={{'basis'}}: {NO_BASIS} Ask for the other outputs.")
+        if 'reduced_cost' in self.options.outputs and self.benders.duals is None:
+            raise SpecsolveError(
+                f"outputs={{'reduced_cost'}}: {NO_DUALS} Reduced costs come with the duals, so they need it too."
+            )
         if self.benders.feasibility == 'cuts':
             self._refuse_unprovable_feasibility_cuts()
         self._master_options  # noqa: B018 — builds the master's options, which checks its solver
+        sub = self._sub_options
         needs = {'gurobi': ('InfUnbdInfo', 1), 'xpress': ('presolve', 0)}
-        if self.benders.feasibility == 'cuts' and self.options.solver_name in needs:
-            option, value = needs[self.options.solver_name]
-            given = {k.casefold(): v for k, v in (self.options.solver_options or {}).items()}
+        if self.benders.feasibility == 'cuts' and sub.solver_name in needs:
+            option, value = needs[sub.solver_name]
+            given = {k.casefold(): v for k, v in (sub.solver_options or {}).items()}
             if given.get(option.casefold()) != value:
                 raise SpecsolveError(
-                    f"feasibility='cuts' reads an infeasible subproblem's dual ray, which {self.options.solver_name} "
-                    f'leaves only with {{{option!r}: {value!r}}} in solver_options. Add it, or pass '
+                    f"feasibility='cuts' reads an infeasible subproblem's dual ray, which {sub.solver_name} "
+                    f"leaves only with {{{option!r}: {value!r}}} in the subproblem's solver options. Add it, or pass "
                     f"Benders(feasibility='refuse') for a model whose every first stage is feasible."
                 )
 
@@ -339,21 +354,13 @@ class _Loop:
     def _master_options(self) -> SolveOptions:
         """The master's options: its own solver and options where [`Benders`][] names them, else the call's."""
         given = self.benders
-        return replace(
-            self.options,
-            solver_name=given.master_solver or self.options.solver_name,
-            solver_options=dict(given.master_options)
-            if given.master_options is not None
-            else self.options.solver_options,
-            outputs=self.options.outputs - {'reduced_cost'},
-        )
+        return _stage(self.options, given.solver_name_master, given.solver_options_master, {'reduced_cost'})
 
     @property
     def _sub_options(self) -> SolveOptions:
-        """The subproblem's options: the call's, with reduced costs only where its duals are carried."""
-        if self.benders.duals is None:
-            return replace(self.options, outputs=self.options.outputs - {'reduced_cost'})
-        return self.options
+        """The subproblem's options: its own solver and options where [`Benders`][] names them, else the call's."""
+        given = self.benders
+        return _stage(self.options, given.solver_name_subproblem, given.solver_options_subproblem, set())
 
     def _declared_by(self, spec: Spec) -> dict[str, pl.DataFrame]:
         """The tidy sources *spec* declares, out of the whole spec's."""
@@ -520,11 +527,8 @@ class _Loop:
         else:
             tables['dual'] = {n: best.sub.dual(n).lazy() for n in program.constraints if n not in master_only}
             reasons['dual'] = dict.fromkeys(master_only, MASTER_ONLY)
-        for kind in sorted(self.options.outputs - {'basis'}):
+        for kind in sorted(self.options.outputs):
             if kind == 'reduced_cost':
-                if self.benders.duals is None:
-                    tables[kind] = dict[str, pl.LazyFrame]()
-                    continue
                 tables[kind] = {
                     n: best.sub.reduced_cost(n).lazy() for n in program.variables if n not in best.first_stage
                 }
@@ -541,10 +545,13 @@ class _Loop:
     def _row(self, lower: float | None, upper: float, *, converged: bool, steps: int | None = None) -> Decomposition:
         """The row the answer's archive keeps of this run: the settings, solver options redacted, and the outcome."""
         config = self.benders.to_dict()
-        if self.benders.master_options is not None:
-            master = self._master_options
-            redacted = _provenance(master.solver_name, master.solver_options).solver_options
-            config['master_options'] = json.loads(redacted or '{}')
+        for name, stage in (
+            ('solver_options_master', self._master_options),
+            ('solver_options_subproblem', self._sub_options),
+        ):
+            if name in config:
+                redacted = _provenance(stage.solver_name, stage.solver_options).solver_options
+                config[name] = json.loads(redacted or '{}')
         found = math.isfinite(upper)
         return Decomposition(
             kind='benders',
@@ -618,6 +625,22 @@ class _Loop:
             self.master_model, [n for n in split.master.constraints if n not in cut_rows]
         )
         return self.sub_model.metrics().columns, sub_rows + master_rows, sub_nonzeros + master_nonzeros
+
+
+def _stage(
+    options: SolveOptions, solver_name: str | None, solver_options: Mapping[str, object] | None, dropped: set[str]
+) -> SolveOptions:
+    """*options* for one stage: its own solver and options where given, the call's otherwise, less *dropped* outputs.
+
+    Built with ``replace``, which runs the solver check again, so a stage's
+    solver this environment cannot run is refused before any build.
+    """
+    return replace(
+        options,
+        solver_name=solver_name or options.solver_name,
+        solver_options=dict(solver_options) if solver_options is not None else options.solver_options,
+        outputs=options.outputs - dropped,
+    )
 
 
 def _sized(model: Model, constraints: Sequence[str]) -> tuple[int, int]:

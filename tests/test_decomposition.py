@@ -225,6 +225,23 @@ def test_a_sweep_keeps_one_outcome_row_per_slice(tmp_path):
     assert sps.solve_over(MONOLITH, two, sps.EachLabel('draw')).decompositions is None, 'a plain sweep keeps none'
 
 
+def test_a_stage_override_replaces_the_calls_options_and_is_recorded_redacted():
+    """An option the solver does not record keeps its name and not its value, as provenance keeps it."""
+    given = sps.Benders(
+        first_stage=['cap'],
+        lower_bound=0,
+        max_steps=25,
+        solver_options_master={'time_limit': 100.0, 'log_file': 'master.log'},
+    )
+    result = sps.solve(MONOLITH, SOURCES, solver_options={'random_seed': 3}, decomposition=given)
+    config = json.loads(result.decomposition_record.config)
+    assert config['solver_options_master'] == {'time_limit': 100.0, 'log_file': '<not recorded>'}, (
+        'the override as provenance redacts it'
+    )
+    assert 'solver_options_subproblem' not in config, 'the subproblem took the call options, which provenance holds'
+    assert result.objective == pytest.approx(9600.0), 'the master solved with its own options reaches the oracle'
+
+
 def test_a_loop_cut_short_answers_iteration_limit():
     """One step only adds the feasibility cut, so no first stage has been priced and there are no values."""
     short = sps.solve(MONOLITH, SOURCES, decomposition=sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=1))
@@ -298,6 +315,22 @@ BOUNDED = to_spec(
             lambda: sps.solve(MONOLITH, SOURCES, 'gurobi', decomposition=BENDERS),
             "leaves only with {'InfUnbdInfo': 1}",
             id='gurobi-without-rays',
+        ),
+        pytest.param(
+            lambda: sps.solve(MONOLITH, SOURCES, decomposition=BENDERS, outputs={'reduced_cost'}),
+            'Reduced costs come with the duals',
+            id='reduced-cost-without-duals',
+        ),
+        pytest.param(
+            lambda: sps.solve(
+                MONOLITH,
+                SOURCES,
+                decomposition=sps.Benders(
+                    first_stage=['cap'], lower_bound=0, max_steps=5, solver_name_subproblem='gurobi'
+                ),
+            ),
+            "leaves only with {'InfUnbdInfo': 1} in the subproblem's solver options",
+            id='subproblem-override-without-rays',
         ),
         pytest.param(
             lambda: sps.solve(BOUNDED, SOURCES, decomposition=BENDERS),
