@@ -235,6 +235,18 @@ BOUNDED = to_spec(
             id='start',
         ),
         pytest.param(
+            lambda: sps.solve_over(
+                MONOLITH, SOURCES, sps.EachLabel('draw'), decomposition=BENDERS, start={'primal': {}}
+            ),
+            'a decomposed slice starts its master and its subproblem from nothing',
+            id='start-in-a-sweep',
+        ),
+        pytest.param(
+            lambda: sps.solve(MONOLITH, SOURCES, 'gurobi', decomposition=BENDERS),
+            "leaves only with {'InfUnbdInfo': 1}",
+            id='gurobi-without-rays',
+        ),
+        pytest.param(
             lambda: sps.solve(BOUNDED, SOURCES, decomposition=BENDERS),
             "the subproblem variable 'p' has bounds",
             id='bounded-subproblem-variable',
