@@ -353,7 +353,7 @@ def test_a_decomposition_holding_unrecorded_options_is_refused_and_a_recorded_on
         first_stage=['cap'],
         lower_bound=0,
         max_steps=25,
-        solver_options_master={'time_limit': 100.0, 'log_file': 'm.log'},
+        solver_options_master={'time_limit': 100.0, 'log_file': str(tmp_path / 'master.log')},
     )
     sps.solve(MONOLITH, SOURCES, decomposition=given, archive=tmp_path / 'run')
     back = sps.read_archive(tmp_path / 'run').decomposition
