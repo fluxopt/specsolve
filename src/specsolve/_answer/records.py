@@ -158,6 +158,10 @@ class Decomposition(NamedTuple):
     converged: bool
     #: How many steps the method took.
     steps: int
+    #: The master's solver, as [`Record.solver`][] holds the subproblem's, for reading.
+    solver_master: str | None = None
+    #: The master's options, redacted as [`Record.solver_options`][] redacts them, for reading.
+    solver_options_master: str | None = None
     #: As [`Record.specsolve_run`][]: the archive holding this row, null until one is written.
     specsolve_run: str | None = None
     #: As [`Record.slice_axis`][] and [`Record.slice`][]: null for a single solve.

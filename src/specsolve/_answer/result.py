@@ -424,8 +424,11 @@ class Result:
 
         Rebuilt from [`decomposition_record`][] at each read, so a setting an
         older specsolve wrote that this one does not take fails here alone,
-        and every table still reads. A solver option is rebuilt as
-        [`provenance`][] recorded it.
+        and every table still reads. It holds the algorithm's settings and
+        runs as it stands; the master's solver and options are in
+        [`decomposition_record`][] for reading, as [`provenance`][] holds the
+        call's. To run the master on them again:
+        ``dataclasses.replace(result.decomposition, solver_name_master=..., solver_options_master={...})``.
 
         Raises:
             SpecsolveError: The archived settings name a method or a key this

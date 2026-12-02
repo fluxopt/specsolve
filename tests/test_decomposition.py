@@ -228,7 +228,7 @@ def test_a_sweep_keeps_one_outcome_row_per_slice(tmp_path):
     assert sps.solve_over(MONOLITH, two, sps.EachLabel('draw')).decompositions is None, 'a plain sweep keeps none'
 
 
-def test_a_stage_override_replaces_the_calls_options_and_is_recorded_redacted(tmp_path):
+def test_the_masters_solver_is_recorded_for_reading_and_left_out_of_the_runnable_settings(tmp_path):
     """An option the solver does not record keeps its name and not its value, as provenance keeps it."""
     given = sps.Benders(
         first_stage=['cap'],
@@ -236,12 +236,20 @@ def test_a_stage_override_replaces_the_calls_options_and_is_recorded_redacted(tm
         max_steps=25,
         solver_options_master={'time_limit': 100.0, 'log_file': str(tmp_path / 'master.log')},
     )
-    result = sps.solve(MONOLITH, SOURCES, solver_options={'random_seed': 3}, decomposition=given)
-    config = json.loads(result.decomposition_record.config)
-    assert config['solver_options_master'] == {'time_limit': 100.0, 'log_file': '<not recorded>'}, (
+    result = sps.solve(
+        MONOLITH, SOURCES, solver_options={'random_seed': 3}, decomposition=given, archive=tmp_path / 'run'
+    )
+    row = sps.read_archive(tmp_path / 'run').decomposition_record
+    assert row.solver_master == 'highs', 'the master ran on the call solver'
+    assert json.loads(row.solver_options_master) == {'time_limit': 100.0, 'log_file': '<not recorded>'}, (
         'the override as provenance redacts it'
     )
-    assert result.objective == pytest.approx(9600.0), 'the master solved with its own options reaches the oracle'
+    assert 'solver_options_master' not in json.loads(row.config), 'the runnable settings hold no solver'
+    back = sps.read_archive(tmp_path / 'run').decomposition
+    assert back == replace(given, solver_options_master=None), 'rebuilt without the master solver settings'
+    assert sps.solve(MONOLITH, SOURCES, decomposition=back).objective == pytest.approx(result.objective), (
+        'and it runs as it stands, the master on the call solver'
+    )
 
 
 def test_a_start_is_the_first_stage_the_loop_begins_from(whole):
@@ -340,30 +348,12 @@ def test_a_named_master_solver_needs_its_options():
 
 
 @pytest.mark.parametrize('options', [pytest.param(None, id='none'), pytest.param({}, id='empty')])
-def test_the_masters_options_survive_the_archive(options, tmp_path):
+def test_the_masters_options_survive_being_written_out(options):
     """``{}`` and ``None`` mean different things, so writing one out must not turn it into the other."""
     given = sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=25, solver_options_master=options)
-    sps.solve(MONOLITH, SOURCES, decomposition=given, archive=tmp_path / 'run')
-    assert sps.read_archive(tmp_path / 'run').decomposition == given, 'read back as it was passed'
-
-
-def test_a_decomposition_holding_unrecorded_options_is_refused_and_a_recorded_one_reruns(tmp_path):
-    """The archive keeps an option's name and not its value where provenance does not record it."""
-    given = sps.Benders(
-        first_stage=['cap'],
-        lower_bound=0,
-        max_steps=25,
-        solver_options_master={'time_limit': 100.0, 'log_file': str(tmp_path / 'master.log')},
-    )
-    sps.solve(MONOLITH, SOURCES, decomposition=given, archive=tmp_path / 'run')
-    back = sps.read_archive(tmp_path / 'run').decomposition
-    assert back.solver_options_master == {'time_limit': 100.0, 'log_file': '<not recorded>'}, 'readable as archived'
-    with pytest.raises(SpecsolveError, match="has values the archive did not record: 'log_file'"):
-        sps.solve(MONOLITH, SOURCES, decomposition=back)
-    recorded = replace(back, solver_options_master={'time_limit': 100.0})
-    assert sps.solve(MONOLITH, SOURCES, decomposition=recorded).objective == pytest.approx(9600.0), (
-        'with every value recorded, it reruns as is'
-    )
+    written = given.to_dict()
+    assert ('solver_options_master' in written) == (options is not None), 'written exactly when it is set'
+    assert sps.Benders(**{k: v for k, v in written.items() if k != 'kind'}) == given, 'and read back as it was'
 
 
 def test_a_loop_cut_short_answers_iteration_limit():

@@ -25,7 +25,7 @@ from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
 from specsolve._answer.records import METRICS_SCHEMA, Decomposition, Metrics, Record
 from specsolve._answer.result import Expressions, Result
-from specsolve._api import NOT_RECORDED, SolveOptions, _provenance, attach_sources, build
+from specsolve._api import SolveOptions, _provenance, attach_sources, build
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._collect import collected
 from specsolve._engine import readback
@@ -293,15 +293,6 @@ class _Loop:
 
     def _refuse_before_any_solve(self) -> None:
         """Refuse what the loop cannot answer exactly, before any data is read."""
-        redacted = sorted(
-            name for name, value in (self.benders.solver_options_master or {}).items() if value == NOT_RECORDED
-        )
-        if redacted:
-            raise SpecsolveError(
-                f'Benders.solver_options_master has values the archive did not record: '
-                f'{", ".join(repr(name) for name in redacted)}. Pass them again, as '
-                f'dataclasses.replace(benders, solver_options_master={{...}}).'
-            )
         if self.options.outputs & {'basis'}:
             raise SpecsolveError(f"outputs={{'basis'}}: {NO_BASIS} Ask for the other outputs.")
         if 'reduced_cost' in self.options.outputs and self.benders.duals is None:
@@ -632,12 +623,15 @@ class _Loop:
         return readback.per_constraint(built, values)
 
     def _row(self, lower: float | None, upper: float, *, converged: bool, steps: int | None = None) -> Decomposition:
-        """The row the answer's archive keeps of this run: the settings, solver options redacted, and the outcome."""
-        config = self.benders.to_dict()
-        if 'solver_options_master' in config:
-            master = self._master_options
-            redacted = _provenance(master.solver_name, master.solver_options).solver_options
-            config['solver_options_master'] = json.loads(redacted or '{}')
+        """The row the answer's archive keeps of this run: the algorithm's settings, the master's solver, and the outcome.
+
+        The settings are the ones [`method_from`][] rebuilds a runnable
+        [`Benders`][] from, so the master's solver and options stay out of
+        them and are kept apart, redacted as provenance redacts options, for
+        reading only.
+        """
+        config = {k: v for k, v in self.benders.to_dict().items() if k not in _SOLVER_FIELDS}
+        master = self._master_options
         found = math.isfinite(upper)
         return Decomposition(
             kind='benders',
@@ -647,6 +641,8 @@ class _Loop:
             gap=_gap(lower, upper) if found and lower is not None else None,
             converged=converged,
             steps=self.steps if steps is None else steps,
+            solver_master=master.solver_name,
+            solver_options_master=_provenance(master.solver_name, master.solver_options).solver_options,
         )
 
     def _expressions(self, primal: Mapping[str, pl.LazyFrame]) -> Expressions:
@@ -712,6 +708,9 @@ class _Loop:
         )
         return self.sub_model.metrics().columns, sub_rows + master_rows, sub_nonzeros + master_nonzeros
 
+
+#: The fields of [`Benders`][] an archive keeps apart from its runnable settings, for reading only.
+_SOLVER_FIELDS = frozenset({'solver_name_master', 'solver_options_master'})
 
 #: The relative tolerance within which a start meets a bound or a master row.
 _FEASIBLE = 1e-6
@@ -851,10 +850,12 @@ def _gap(lower: float, upper: float) -> float:
 
 
 def method_from(row: Decomposition) -> Benders:
-    """The method a decomposed answer's row names, rebuilt from its settings.
+    """The method a decomposed answer's row names, rebuilt from its settings, runnable as it stands.
 
     Dispatches on ``kind``, so another method is another ``kind`` and not
-    another column.
+    another column. The master runs on the call's solver: the row's
+    ``solver_master`` and ``solver_options_master`` are for reading, and a
+    rerun that wants them again passes them with ``dataclasses.replace``.
 
     Raises:
         SpecsolveError: A ``kind`` this specsolve has no method for, or
@@ -868,7 +869,7 @@ def method_from(row: Decomposition) -> Benders:
         )
     given = json.loads(row.config)
     given.pop('kind', None)
-    taken = {f.name for f in fields(Benders)}
+    taken = {f.name for f in fields(Benders)} - _SOLVER_FIELDS
     if unknown := sorted(set(given) - taken):
         raise SpecsolveError(
             f'this answer was decomposed with Benders settings {unknown}, which this specsolve does not take. '
