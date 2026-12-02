@@ -101,7 +101,8 @@ result.record.dual_bound  # the bound the solver proved, the constant included
 ```
 
 `mip_gap` is `|objective - dual_bound| / |objective|`, one formula for every
-solver. Both are `None` for a model with no integer variable.
+solver. Both are `None` for a model with no integer variable. A solve a limit
+stopped before its first solution still keeps the bound it proved, and no gap.
 
 ## Relax the integers
 

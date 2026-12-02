@@ -344,3 +344,50 @@ def test_the_record_keeps_a_finite_bound_and_computes_the_gap_from_it(
     assert (record.dual_bound, record.mip_gap) == pytest.approx(expected), (
         'null rather than nan or inf, and no gap without an objective to divide by'
     )
+
+
+def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Three equalities over thirty binaries: a solution is rare, so a solve stopped at its root has none yet."""
+    import random
+
+    random.seed(1)
+    m, n = 3, 30
+    a = [[random.randint(0, 99) for _ in range(n)] for _ in range(m)]
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}, 'k': {'dtype': 'int'}},
+        'parameters': {'a': {'dims': ['k', 'i']}, 'rhs': {'dims': ['k']}, 'c': {'dims': ['i']}},
+        'variables': {'x': {'dims': ['i'], 'domain': 'binary'}},
+        'constraints': {'split': {'dims': ['k'], 'expression': 'sum(a * x, over=i) == rhs'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(c * x, over=i)'},
+    }
+    sources = {
+        'i': list(range(n)),
+        'k': list(range(m)),
+        'a': pl.DataFrame(
+            {
+                'k': [k for k in range(m) for _ in range(n)],
+                'i': list(range(n)) * m,
+                'value': [float(v) for r in a for v in r],
+            }
+        ),
+        'rhs': pl.DataFrame({'k': list(range(m)), 'value': [float(sum(r) // 2) for r in a]}),
+        'c': pl.DataFrame({'i': list(range(n)), 'value': [float(random.randint(1, 50)) for _ in range(n)]}),
+    }
+    return spec, sources
+
+
+@pytest.mark.parametrize(
+    ('solver_name', 'options'),
+    [
+        pytest.param('highs', {'mip_max_nodes': 1}, id='highs'),
+        pytest.param('gurobi', {'NodeLimit': 0, 'Heuristics': 0}, id='gurobi'),
+    ],
+)
+def test_a_solve_stopped_before_its_first_solution_keeps_the_bound_it_proved(solver_name: str, options):
+    """The root relaxation bounds the optimum before any solution exists, so a limit there leaves a bound and no gap."""
+    pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy'}[solver_name])
+    with sps.solve(*_market_split(), solver_name, solver_options=options) as result:
+        record = result.record
+    assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False), 'stopped at the root'
+    assert record.dual_bound is not None, 'the root bound survives the stop'
+    assert record.mip_gap is None, 'no objective to measure it against'

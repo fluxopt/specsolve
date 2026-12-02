@@ -336,7 +336,7 @@ class Highs(Solver):
             )
         status = _status_of(self._handle)
         if not status.is_readable:
-            return self._unreadable(status)
+            return self._unreadable(status, tables)
 
         info = self._handle.getInfo()
         objective = info.objective_function_value + tables.objective_constant
@@ -344,8 +344,11 @@ class Highs(Solver):
         primal = solver_vector(solution.col_value)
         dual = solver_vector(solution.row_dual) if solution.dual_valid else None
         activity = solver_vector(solution.row_value)
-        bound = info.mip_dual_bound + tables.objective_constant if tables.discrete else None
-        return SolveAnswer(status, objective, primal, dual, activity, dual_bound=bound)
+        return SolveAnswer(status, objective, primal, dual, activity, dual_bound=self.dual_bound(tables))
+
+    def dual_bound(self, tables: SinkTables) -> float | None:
+        """``mip_dual_bound``, with the constant HiGHS never held added as the objective has it."""
+        return self._handle.getInfo().mip_dual_bound + tables.objective_constant if tables.discrete else None
 
     def dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants, whether or not presolve found the infeasibility."""

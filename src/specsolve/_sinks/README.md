@@ -39,11 +39,12 @@ that evidence at the load; a subclass owns **the handoff**:
 | `_basis()` | the basis the last run ended on, in `BASIS_STATUSES`' words, or `None` |
 | `_start_from_basis(basis)` | set a `Basis` on the loaded model in the solver's own statuses |
 | `_start_from_values(values)` | hand a value per column to the solver to start from, an LP's as a mixed-integer model's |
+| `dual_bound(tables)` | the bound the solver proved on the optimum, the objective constant in it; `None` for a model that does not branch |
 | `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
 | `forget()` | discard the work the last solve did, keeping the model loaded |
 | `close()` | drop the handle, and any licence with it |
 
-The first three are the family's and identical for everyone; the last nine are a
+The first three are the family's and identical for everyone; the last ten are a
 member's, and are its own library's shape. Nothing above the family decides
 which solver to keep or checks what one returned — an engine hands over a `SinkTables`
 and is given an answer.

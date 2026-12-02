@@ -159,15 +159,19 @@ class Xpress(Solver):
         self._p.optimize()
         status = _status_of(self._p)
         if not status.is_readable:
-            return self._unreadable(status)
+            return self._unreadable(status, tables)
         return SolveAnswer(
             status,
             float(self._p.attributes.objval),
             solver_vector(self._p.getSolution()),
             _duals(self._p),
             _activity(self._p),
-            dual_bound=float(self._p.attributes.bestbound) if tables.discrete else None,
+            dual_bound=self.dual_bound(tables),
         )
+
+    def dual_bound(self, tables: SinkTables) -> float | None:
+        """``bestbound``, which holds the constant the objective's fixed column carries."""
+        return float(self._p.attributes.bestbound) if tables.discrete else None
 
     def dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants.
