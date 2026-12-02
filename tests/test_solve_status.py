@@ -21,6 +21,7 @@ from specsolve._answer.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStat
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
+from specsolve._sinks.solver import SolveAnswer
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
 from tests.conftest import CASES
@@ -333,19 +334,36 @@ def test_a_linear_solve_records_no_bound_and_no_gap(solver_name: str):
     [
         pytest.param(100.0, 90.0, True, (90.0, 0.1), id='a-gap'),
         pytest.param(0.0, -1.0, True, (-1.0, None), id='a-zero-objective-has-no-relative-gap'),
-        pytest.param(100.0, float('inf'), True, (None, None), id='no-bound-proved-yet'),
-        pytest.param(100.0, float('nan'), True, (None, None), id='a-nan-bound'),
         pytest.param(float('nan'), 90.0, False, (90.0, None), id='a-bound-and-no-incumbent'),
         pytest.param(100.0, None, True, (None, None), id='no-bound-reported'),
     ],
 )
-def test_the_record_keeps_a_finite_bound_and_computes_the_gap_from_it(
+def test_the_record_computes_the_gap_from_the_bound(
     objective: float, dual_bound: float | None, has_primal: bool, expected: tuple[float | None, float | None]
 ):
     record = Record.of('optimal', objective, has_primal=has_primal, solved_at=None, dual_bound=dual_bound)
     assert (record.dual_bound, record.optimality_gap) == pytest.approx(expected), (
-        'null rather than nan or inf, and no gap without an objective to divide by'
+        'no gap without a bound, or without an objective to divide by'
     )
+
+
+@pytest.mark.parametrize(
+    ('case', 'status', 'reported', 'kept'),
+    [
+        pytest.param('MIP', SolveStatus('optimal'), 90.0, 90.0, id='a-finite-bound'),
+        pytest.param('MIP', SolveStatus('time_limit', has_primal=False), 90.0, 90.0, id='a-limit-before-a-solution'),
+        pytest.param('MIP', SolveStatus('optimal'), float('inf'), None, id='no-bound-proved-yet'),
+        pytest.param('MIP', SolveStatus('optimal'), float('nan'), None, id='a-nan-bound'),
+        pytest.param('MIP', SolveStatus('infeasible', has_primal=False), 0.0, None, id='after-an-infeasible-stop'),
+        pytest.param('LP', SolveStatus('optimal'), 90.0, None, id='a-model-that-does-not-branch'),
+    ],
+)
+def test_an_answer_keeps_a_bound_only_where_it_bounds_something(
+    case: str, status: SolveStatus, reported: float, kept: float | None
+) -> None:
+    with sps.build(*CASES[case]) as model:
+        answer = SolveAnswer.of(model._built.tables, SolveAnswer(status), dual_bound=reported)
+    assert answer.dual_bound == kept, 'a number that bounds nothing reads as no bound, never as 0, inf or nan'
 
 
 def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -426,3 +444,15 @@ def test_highs_solving_only_the_relaxation_records_no_bound():
     assert (record.objective, record.dual_bound, record.optimality_gap) == (10.0, None, None), (
         'the relaxation reached the optimum, and proved no bound a search would have'
     )
+
+
+def test_an_answer_that_left_no_primal_carries_no_vector_whatever_the_solver_read() -> None:
+    """A library hands back zero-filled vectors after a solve that found nothing, and they read as an answer."""
+    with sps.build(*CASES['LP']) as model:
+        tables = model._built.tables
+        zeros = pl.zeros(tables.column_count, dtype=pl.Float64, eager=True)
+        rows = pl.zeros(tables.row_count, dtype=pl.Float64, eager=True)
+        read = SolveAnswer(SolveStatus('infeasible', has_primal=False), 0.0, zeros, rows, rows)
+        answer = SolveAnswer.of(tables, read)
+    assert (answer.primal, answer.dual, answer.activity) == (None, None, None), 'nothing to read, so nothing kept'
+    assert answer.objective != answer.objective, 'nan, not the 0.0 the solver reported'

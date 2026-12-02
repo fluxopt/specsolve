@@ -742,7 +742,7 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    mixed_integer = bool(discrete(model))
+    mixed_integer = model.tables.discrete
     if not mixed_integer and (given.get('variable_basis') or given.get('constraint_basis')):
         return matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
     if not given.get('primal'):

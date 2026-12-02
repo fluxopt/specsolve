@@ -530,11 +530,9 @@ def _installed(solver_name: str) -> None:
         pytest.skip(f'{solver_name} is not installed here')
 
 
-@pytest.mark.parametrize(
-    'solver_name',
-    ['gurobi', pytest.param('xpress', marks=pytest.mark.xfail(strict=True, reason='xpress reads a basis off a set'))],
-)
+@pytest.mark.parametrize('solver_name', SET_SOLVERS)
 def test_a_model_kept_as_sets_ends_on_no_basis(solver_name: str) -> None:
+    """Xpress counted only integer columns as mixed-integer, and read its trivial basis off a set as the answer's."""
     _installed(solver_name)
     with (
         sps.solve(WITH_A_ROW, DATA, solver_name, outputs={'basis'}) as result,
@@ -543,28 +541,27 @@ def test_a_model_kept_as_sets_ends_on_no_basis(solver_name: str) -> None:
         result.variable_basis('take')
 
 
-@pytest.mark.xfail(strict=True, reason='a model whose only discrete part is a set is started as an LP')
 @pytest.mark.parametrize('solver_name', SET_SOLVERS)
 def test_a_partial_start_on_a_model_kept_as_sets_is_a_mixed_integer_start(solver_name: str) -> None:
+    """Read-back and Xpress counted only integer variables, so a set-only model was started as an LP.
+
+    Gurobi warned that an LP start of values gains nothing, and Xpress refused
+    one that leaves a column out, which a mixed-integer start may.
+    """
     _installed(solver_name)
     start = {'primal': {'take': pl.DataFrame({'site': ['north'], 'size': [1], 'value': [2.0]})}}
     with warnings.catch_warnings():
         warnings.simplefilter('error', SpecsolveWarning)
         with sps.solve(WITH_A_ROW, DATA, solver_name, start=start) as result:
-            assert result.objective == pytest.approx(best(2))
+            assert result.objective == pytest.approx(best(2)), "a start is a hint: the optimum is still the sets' own"
 
 
-@pytest.mark.parametrize(
-    'solver_name',
-    [
-        pytest.param('gurobi', marks=pytest.mark.xfail(strict=True, reason='gurobi is started as for an LP')),
-        'xpress',
-    ],
-)
+@pytest.mark.parametrize('solver_name', SET_SOLVERS)
 def test_a_model_kept_as_sets_starts_from_an_earlier_answer(solver_name: str) -> None:
+    """Gurobi was started as for an LP, and warned; Xpress was started from the trivial basis it read off a set."""
     _installed(solver_name)
     with (
         sps.solve(WITH_A_ROW, DATA, solver_name, outputs={'basis'}) as earlier,
         sps.solve(WITH_A_ROW, DATA, solver_name, start=earlier) as result,
     ):
-        assert result.objective == pytest.approx(best(2))
+        assert result.objective == pytest.approx(best(2)), 'started from its own optimum, the solve stays there'
