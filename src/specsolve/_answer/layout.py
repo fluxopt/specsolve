@@ -22,7 +22,15 @@ from mathspec import to_spec
 from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
 from specsolve._answer.outputs import is_output, kinds_of
-from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record, installed_version
+from specsolve._answer.records import (
+    DECOMPOSITION_SCHEMA,
+    METRICS_SCHEMA,
+    RECORD_SCHEMA,
+    Decomposition,
+    Metrics,
+    Record,
+    installed_version,
+)
 from specsolve._names import RUN
 from specsolve.errors import LayoutError
 
@@ -41,15 +49,20 @@ ANSWER_LAYOUT = 5
 FORMAT_FILE = 'format.json'
 
 
-def write_format(directory: Path, outputs: Iterable[Output] | None = None, layout: int = ANSWER_LAYOUT) -> None:
+def write_format(
+    directory: Path, outputs: Iterable[Output] | None = None, layout: int = ANSWER_LAYOUT, *, decomposed: bool = False
+) -> None:
     """Stamp *directory* with the layout its contents are in, the specsolve version that wrote them, and the [`OUTPUTS`][specsolve._answer.outputs.OUTPUTS] an answer carries.
 
     An archive's own stamp, over its spec and its data, names no *outputs*.
+    A *decomposed* answer also names ``decomposition``, the one file it adds,
+    which [`read_outputs`][] drops as it drops any name it has no output for,
+    so a reader that predates the file reads the rest.
     """
     directory.mkdir(parents=True, exist_ok=True)
     stamp: dict[str, object] = {'layout': layout, 'specsolve': installed_version('specsolve')}
     if outputs is not None:
-        stamp['outputs'] = sorted(outputs)
+        stamp['outputs'] = sorted([*outputs, *(['decomposition'] if decomposed else [])])
     (directory / FORMAT_FILE).write_text(json.dumps(stamp))
 
 
@@ -104,6 +117,8 @@ RECORD_FILE = 'record.parquet'
 #: The spec an answer came from, as the YAML it round-trips to.
 SPEC_FILE = 'spec.yaml'
 METRICS_FILE = 'metrics.parquet'
+#: The row a decomposed answer writes, and no other answer does.
+DECOMPOSITION_FILE = 'decomposition.parquet'
 REASONS_FILE = 'reasons.parquet'
 #: A sweep's manifest, its keys as their own type, and the coordinates
 #: of each window's horizon.
@@ -198,6 +213,9 @@ def write_answer(under: Path, answer: Answer, write: TableWriter, position: int 
     if answer.metrics is not None:
         metrics = pl.DataFrame([answer.metrics._asdict()], schema=METRICS_SCHEMA)
         write(metrics, row_file(under, METRICS_FILE, position))
+    if answer.decomposition is not None:
+        decomposed = pl.DataFrame([answer.decomposition._asdict()], schema=DECOMPOSITION_SCHEMA)
+        write(decomposed, row_file(under, DECOMPOSITION_FILE, position))
     write(pl.DataFrame([answer.record._asdict()], schema=RECORD_SCHEMA), row_file(under, RECORD_FILE, position))
 
 
@@ -222,7 +240,14 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
         row_of(Metrics, parquet.read(metrics_file).row(0, named=True), metrics_file),
         {kind: saved_tables(under / kind, eager=eager) for kind in kinds},
         read_reasons(under),
+        decomposition=read_decomposition(under),
     )
+
+
+def read_decomposition(under: Path, position: int | None = None) -> Decomposition | None:
+    """The row a decomposed answer left under *under*, or ``None`` where it left none, as a solve of the whole model does."""
+    found = row_file(under, DECOMPOSITION_FILE, position)
+    return row_of(Decomposition, parquet.read(found).row(0, named=True), found) if found.is_file() else None
 
 
 def saved_tables(under: Path, *, eager: bool) -> dict[str, pl.LazyFrame]:

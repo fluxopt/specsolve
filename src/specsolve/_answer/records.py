@@ -135,6 +135,36 @@ class Record(NamedTuple):
         return SolveStatus(self.termination_condition, has_primal=self.has_primal)
 
 
+class Decomposition(NamedTuple):
+    """How a decomposed solve was run and where it ended: the one row an answer solved with ``decomposition=`` writes.
+
+    A solve of the whole model writes none. ``kind`` names the method and
+    ``config`` holds its settings as JSON, so another method is another
+    ``kind`` rather than another column.
+    """
+
+    #: The method, such as ``benders``.
+    kind: str
+    #: The method's settings, as the JSON its ``to_dict`` writes, with any
+    #: solver option redacted as [`Provenance.solver_options`][] redacts one.
+    config: str
+    #: The best lower bound on the objective, or ``None`` for a method that proves none.
+    lower: float | None
+    #: The best objective found, the answer's own, or ``None`` where none was found.
+    upper: float | None
+    #: ``(upper - lower) / |upper|``, or ``None`` where either bound is missing.
+    gap: float | None
+    #: Whether the method stopped at its tolerance rather than at its step limit.
+    converged: bool
+    #: How many steps the method took.
+    steps: int
+    #: As [`Record.specsolve_run`][]: the archive holding this row, null until one is written.
+    specsolve_run: str | None = None
+    #: As [`Record.slice_axis`][] and [`Record.slice`][]: null for a single solve.
+    slice_axis: str | None = None
+    slice: str | None = None
+
+
 #: The column type each Python annotation of a record column is written as.
 _WRITTEN_AS: Mapping[type, pl.DataType | type[pl.DataType]] = {
     str: pl.String,
@@ -272,3 +302,6 @@ PHASES = tuple(field.removesuffix('_seconds') for field in Metrics._fields if fi
 
 #: [`Metrics`][]'s columns as they are written, as [`RECORD_SCHEMA`][].
 METRICS_SCHEMA = _column_types(Metrics)
+
+#: [`Decomposition`][]'s columns as they are written, as [`RECORD_SCHEMA`][].
+DECOMPOSITION_SCHEMA = _column_types(Decomposition)

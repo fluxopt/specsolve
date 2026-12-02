@@ -192,7 +192,9 @@ def solve_over(
         refuse_another_sweep(out / ANSWER_DIR, sweep_manifest(key_name, keys, stitch, asked))
     tables = _archived_sources(program, axis, sources, slices[0].sources)
     with sweep_archive(out, spec, tables, axis.to_dict()) as (answer, write):
-        on_disk = SliceFiles.opened(answer, key_name, keys, key_dtype, stitch, asked, spec, write)
+        on_disk = SliceFiles.opened(
+            answer, key_name, keys, key_dtype, stitch, asked, spec, write, decomposed=decomposition is not None
+        )
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=on_disk.tables(eager=True))

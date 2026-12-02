@@ -8,7 +8,9 @@ bound moves one way and each cut holds where it should.
 
 from __future__ import annotations
 
+import json
 import math
+from dataclasses import replace
 
 import polars as pl
 import pytest
@@ -154,8 +156,20 @@ def test_the_answer_reads_as_a_whole_solve_does(tmp_path):
         'answer/dual/budget.parquet',
         'answer/dual/capacity.parquet',
     ], 'the archive holds no duals, as a mixed-integer solve holds none'
-    assert sorted(written - layout) == ['answer/reasons.parquet'], 'and says why, as a mixed-integer solve does'
+    assert sorted(written - layout) == ['answer/decomposition.parquet', 'answer/reasons.parquet'], (
+        'it says why, as a mixed-integer solve does, and adds one row of how it was decomposed'
+    )
+    stamp = json.loads((tmp_path / 'decomposed' / 'answer' / 'format.json').read_text())
+    assert stamp['layout'] == json.loads((tmp_path / 'whole' / 'answer' / 'format.json').read_text())['layout'], (
+        'the new file raises no layout'
+    )
+    assert 'decomposition' in stamp['outputs'], 'and the stamp names it, which an older reader drops'
     back = sps.read_archive(tmp_path / 'decomposed')
+    assert back.decomposition == BENDERS, 'the archive rebuilds the decomposition it was solved with'
+    assert back.decomposition_record == decomposed.decomposition_record._replace(specsolve_run='decomposed'), (
+        'and its outcome, as the run wrote it'
+    )
+    assert sps.read_archive(tmp_path / 'whole').decomposition is None, 'a solve of the whole model has none'
     assert back.objective == pytest.approx(whole.objective, rel=1e-6), 'the archive reads back the same objective'
     assert sps.solve(back.spec, back.sources).objective == pytest.approx(whole.objective, rel=1e-6), (
         'the archive solves again as the whole model'
@@ -172,6 +186,45 @@ def test_each_slice_of_a_sweep_is_decomposed():
     )
 
 
+def test_the_outcome_is_kept_beside_the_answer(decomposed, run):
+    row = decomposed.decomposition_record
+    assert row is not None
+    assert (row.kind, row.converged, row.steps) == ('benders', True, 2), 'two steps, as the example takes'
+    assert row.upper == pytest.approx(decomposed.objective), 'the upper bound is the objective'
+    assert row.lower == pytest.approx(run.steps['lower'][-1]), 'the lower bound is the last master objective'
+    assert json.loads(row.config) == BENDERS.to_dict(), 'the settings, as to_dict writes them'
+    assert decomposed.decomposition == BENDERS, 'rebuilt from that row'
+
+
+def test_settings_this_specsolve_does_not_take_fail_that_attribute_alone(decomposed):
+    stale = replace(
+        decomposed,
+        _answer=replace(
+            decomposed._answer,
+            decomposition=decomposed.decomposition_record._replace(config='{"kind": "benders", "cuts": 3}'),
+        ),
+    )
+    with pytest.raises(SpecsolveError, match=r"settings \['cuts'\], which this specsolve does not take"):
+        _ = stale.decomposition
+    assert stale.primal('cap').height == 2, 'every table still reads'
+    other = replace(
+        stale, _answer=replace(stale._answer, decomposition=stale.decomposition_record._replace(kind='lagrangian'))
+    )
+    with pytest.raises(SpecsolveError, match="kind='lagrangian'"):
+        _ = other.decomposition
+
+
+def test_a_sweep_keeps_one_outcome_row_per_slice(tmp_path):
+    two = {**SOURCES, 'load': pl.concat([SOURCES['load'].with_columns(draw=pl.lit(d)) for d in (0, 1)])}
+    swept = sps.solve_over(MONOLITH, two, sps.EachLabel('draw'), decomposition=BENDERS, archive=tmp_path / 'sweep')
+    assert swept.decompositions is not None
+    assert swept.decompositions['draw'].to_list() == [0, 1], 'keyed as the records are'
+    back = sps.read_archive(tmp_path / 'sweep')
+    assert back.decompositions is not None
+    assert back.decompositions['converged'].to_list() == [True, True], 'and read back off the archive'
+    assert sps.solve_over(MONOLITH, two, sps.EachLabel('draw')).decompositions is None, 'a plain sweep keeps none'
+
+
 def test_a_loop_cut_short_answers_iteration_limit():
     """One step only adds the feasibility cut, so no first stage has been priced and there are no values."""
     short = sps.solve(MONOLITH, SOURCES, decomposition=sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=1))
@@ -181,7 +234,7 @@ def test_a_loop_cut_short_answers_iteration_limit():
 
 
 def test_the_decomposition_writes_itself_as_plain_data():
-    assert BENDERS.to_dict() == {'method': 'benders', 'first_stage': ['cap'], 'lower_bound': 0, 'max_steps': 25}, (
+    assert BENDERS.to_dict() == {'kind': 'benders', 'first_stage': ['cap'], 'lower_bound': 0, 'max_steps': 25}, (
         'the three fields with no default, and no field left at its default'
     )
 

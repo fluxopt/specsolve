@@ -33,6 +33,7 @@ from specsolve._archive_layout import (
     opened,
 )
 from specsolve._collect import collected
+from specsolve._decomposition import method_from
 from specsolve._inputs import as_program, expression_node
 from specsolve._names import RUN
 from specsolve._sweep.axes import as_built, axis_from, carry_plan
@@ -175,7 +176,7 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
     saved = under / ANSWER_DIR
     if inputs.axis is None:
         answer = _attach_readers(read_result(saved, eager=eager), spec, sources)
-        return replace(answer, _spec=spec, _sources=sources)
+        return replace(answer, _spec=spec, _sources=sources, _method_from=method_from)
     answer = _attach_sweep_readers(read_sweep_answer(saved, eager=eager), spec, sources, inputs.axis)
     return replace(answer, spec=spec, sources=sources, axis=inputs.axis)
 

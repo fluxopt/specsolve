@@ -40,7 +40,8 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Tables
     from specsolve._answer.layout import TableWriter
-    from specsolve._answer.records import Metrics, Provenance, Record
+    from specsolve._answer.records import Decomposition, Metrics, Provenance, Record
+    from specsolve._decomposition import Benders
     from specsolve._inputs import Source
 
 
@@ -334,6 +335,9 @@ class Result:
     _spec: Spec | None = None
     #: The data this answered, where an archive holds it. ``None`` where none does.
     _sources: Mapping[str, Source] | None = None
+    #: How [`decomposition`][] rebuilds the method from its row; the method's
+    #: own module hands it over, since this one may not import it.
+    _method_from: Callable[[Decomposition], Benders] | None = None
 
     @property
     def status(self) -> str:
@@ -413,6 +417,39 @@ class Result:
         the environment that solved it rather than the one reading it.
         """
         return self._answer.record.provenance
+
+    @property
+    def decomposition(self) -> Benders | None:
+        """The decomposition this answer was solved with, as it was passed; ``None`` for a solve of the whole model.
+
+        Rebuilt from [`decomposition_record`][] at each read, so a setting an
+        older specsolve wrote that this one does not take fails here alone,
+        and every table still reads. A solver option is rebuilt as
+        [`provenance`][] recorded it.
+
+        Raises:
+            SpecsolveError: The archived settings name a method or a key this
+                specsolve does not take; the message names the keys it does.
+        """
+        row = self._answer.decomposition
+        if row is None:
+            return None
+        if self._method_from is None:
+            raise SpecsolveError(
+                'this answer was solved with decomposition= and was not read through read_archive or scan_archive, '
+                'so nothing here rebuilds the method. decomposition_record holds its settings as JSON.'
+            )
+        return self._method_from(row)
+
+    @property
+    def decomposition_record(self) -> Decomposition | None:
+        """How a decomposed solve was run and where it ended, as the row its archive writes; ``None`` for a solve of the whole model.
+
+        Its ``lower``, ``upper``, ``gap``, ``converged`` and ``steps`` are the
+        outcome. What a method did at each step is not kept here; ask its
+        ``run`` method.
+        """
+        return self._answer.decomposition
 
     @property
     def record(self) -> Record:
@@ -739,7 +776,11 @@ class Result:
         archive's to write, once every other member is.
         """
         carried = self._unclosed('the solution')
-        write_format(out, outputs_of(kind for kind in carried if kind in OUTPUT_KINDS))
+        write_format(
+            out,
+            outputs_of(kind for kind in carried if kind in OUTPUT_KINDS),
+            decomposed=self._answer.decomposition is not None,
+        )
         write_spec(out, self._spec)
         whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
         write_answer(out, replace(whole, metrics=None), write)

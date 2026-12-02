@@ -15,7 +15,7 @@ Example::
 """
 
 from specsolve._answer.outputs import Output
-from specsolve._answer.records import Metrics, Provenance, Record
+from specsolve._answer.records import Decomposition, Metrics, Provenance, Record
 from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result
 from specsolve._api import Model
 from specsolve._archive import ArchivedInputs
@@ -27,6 +27,7 @@ __all__ = [
     'ArchivedInputs',
     'BendersRun',
     'ConstraintRow',
+    'Decomposition',
     'Diagnostics',
     'InfeasibleSubsystem',
     'Metrics',

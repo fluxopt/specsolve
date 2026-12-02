@@ -10,8 +10,9 @@ model except where duals are asked for.
 
 from __future__ import annotations
 
+import json
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -21,7 +22,7 @@ import polars as pl
 
 from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
-from specsolve._answer.records import METRICS_SCHEMA, Metrics, Record
+from specsolve._answer.records import METRICS_SCHEMA, Decomposition, Metrics, Record
 from specsolve._answer.result import Expressions, Result
 from specsolve._api import SolveOptions, _provenance, attach_sources, build
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
@@ -157,9 +158,13 @@ class Benders:
             raise SpecsolveError(f"duals={self.duals!r}: write None or 'subproblem'.")
 
     def to_dict(self) -> dict[str, object]:
-        """This decomposition as plain data, each field that differs from its default and the three that have none."""
+        """This decomposition as plain data, each field that differs from its default and the three that have none.
+
+        [`method_from`][] reads it back, dispatching on ``kind``, so an
+        answer's archive keeps it as its ``config``.
+        """
         written: dict[str, object] = {
-            'method': 'benders',
+            'kind': 'benders',
             'first_stage': list(self.first_stage),
             'lower_bound': self.lower_bound,
             'max_steps': self.max_steps,
@@ -287,6 +292,8 @@ class _Loop:
     tidied: dict[str, pl.DataFrame] = field(init=False)
     master_model: Model | None = None
     sub_model: Model | None = None
+    #: How many steps the loop has taken so far.
+    steps: int = 0
 
     def __post_init__(self) -> None:
         self.split = mathspec.benders(self.spec, self.benders.first_stage)
@@ -419,6 +426,7 @@ class _Loop:
                 masters.append((step + 1, _kept(master)))
             lower = master.objective if master.has_primal else lower
             rows.append(_step_row(step, kind, lower, upper, master, sub))
+            self.steps = len(rows)
             if not master.has_primal:
                 return self._ended(master, rows, cuts, masters, subs)
             if upper < math.inf and upper - lower <= given.tolerance * abs(upper):
@@ -452,9 +460,13 @@ class _Loop:
             provenance=_provenance(self.options.solver_name, self.options.solver_options, self.options.also_record),
         )
         answer = Answer(
-            record, metrics=self._metrics(), tables={'primal': {}, 'dual': {}}, wording=master._answer.wording
+            record,
+            metrics=self._metrics(),
+            tables={'primal': {}, 'dual': {}},
+            wording=master._answer.wording,
+            decomposition=self._row(None, math.inf, converged=False, steps=len(rows)),
         )
-        return self._run_of(Result(answer, _spec=self.spec), rows, cuts, masters, subs)
+        return self._run_of(Result(answer, _spec=self.spec, _method_from=method_from), rows, cuts, masters, subs)
 
     def _run_of(
         self,
@@ -489,9 +501,12 @@ class _Loop:
         record = Record.of(
             condition, upper, has_primal=best is not None, solved_at=datetime.now(UTC), provenance=provenance
         )
+        decomposed = self._row(lower, upper, converged=converged)
         if best is None:
-            answer = Answer(record, metrics=self._metrics(), tables={'primal': {}, 'dual': {}})
-            return Result(answer, _spec=self.spec)
+            answer = Answer(
+                record, metrics=self._metrics(), tables={'primal': {}, 'dual': {}}, decomposition=decomposed
+            )
+            return Result(answer, _spec=self.spec, _method_from=method_from)
         program = as_program(self.spec)
         master_only = [n for n in program.constraints if n in self.split.master.constraints]
         primal = {
@@ -520,8 +535,26 @@ class _Loop:
             tables[kind] = {
                 n: (master_reader(n) if n in master_only else reader(n)).lazy() for n in program.constraints
             }
-        answer = Answer(record, metrics=self._metrics(), tables=tables, reasons=reasons)
-        return Result(answer, _expressions=self._expressions(primal), _spec=self.spec)
+        answer = Answer(record, metrics=self._metrics(), tables=tables, reasons=reasons, decomposition=decomposed)
+        return Result(answer, _expressions=self._expressions(primal), _spec=self.spec, _method_from=method_from)
+
+    def _row(self, lower: float | None, upper: float, *, converged: bool, steps: int | None = None) -> Decomposition:
+        """The row the answer's archive keeps of this run: the settings, solver options redacted, and the outcome."""
+        config = self.benders.to_dict()
+        if self.benders.master_options is not None:
+            master = self._master_options
+            redacted = _provenance(master.solver_name, master.solver_options).solver_options
+            config['master_options'] = json.loads(redacted or '{}')
+        found = math.isfinite(upper)
+        return Decomposition(
+            kind='benders',
+            config=json.dumps(config, sort_keys=True),
+            lower=lower if lower is not None and math.isfinite(lower) else None,
+            upper=upper if found else None,
+            gap=_gap(lower, upper) if found and lower is not None else None,
+            converged=converged,
+            steps=self.steps if steps is None else steps,
+        )
 
     def _expressions(self, primal: Mapping[str, pl.LazyFrame]) -> Expressions:
         """Readers of every expression at the answer's values, over the whole model built once at the first read.
@@ -686,11 +719,7 @@ def _step_row(step: int, kind: str, lower: float, upper: float, master: Result, 
         taken = result.metrics
         return 0.0 if taken is None else float(taken.handoff_seconds + taken.solve_seconds + taken.readback_seconds)
 
-    gap = (
-        (upper - lower) / abs(upper)
-        if math.isfinite(upper) and upper != 0
-        else (math.inf if not math.isfinite(upper) else upper - lower)
-    )
+    gap = _gap(lower, upper) if math.isfinite(upper) else math.inf
     return {
         'step': step,
         'kind': kind,
@@ -704,6 +733,38 @@ def _step_row(step: int, kind: str, lower: float, upper: float, master: Result, 
         'subproblem_objective': sub.objective,
         'subproblem_seconds': seconds(sub),
     }
+
+
+def _gap(lower: float, upper: float) -> float:
+    """``(upper - lower) / |upper|``, or the absolute gap where *upper* is zero."""
+    return (upper - lower) / abs(upper) if upper != 0 else upper - lower
+
+
+def method_from(row: Decomposition) -> Benders:
+    """The method a decomposed answer's row names, rebuilt from its settings.
+
+    Dispatches on ``kind``, so another method is another ``kind`` and not
+    another column.
+
+    Raises:
+        SpecsolveError: A ``kind`` this specsolve has no method for, or
+            settings its method does not take; the message names the keys
+            it takes.
+    """
+    if row.kind != 'benders':
+        raise SpecsolveError(
+            f'this answer was decomposed with kind={row.kind!r}, which this specsolve has no method for. '
+            "It reads 'benders'."
+        )
+    given = json.loads(row.config)
+    given.pop('kind', None)
+    taken = {f.name for f in fields(Benders)}
+    if unknown := sorted(set(given) - taken):
+        raise SpecsolveError(
+            f'this answer was decomposed with Benders settings {unknown}, which this specsolve does not take. '
+            f'Benders takes {sorted(taken)}; the rest of the answer reads as it stands.'
+        )
+    return Benders(**given)
 
 
 def _kept(result: Result) -> Answer:
