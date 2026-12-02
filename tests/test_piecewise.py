@@ -228,6 +228,15 @@ def test_the_sos2_method_solves_natively_where_the_sink_has_the_concept(nonconve
     assert sps.solve(expanded(SOS2_SPEC, 'piecewise'), data, 'gurobi').objective == pytest.approx(on_curve, rel=1e-6)
 
 
+@pytest.mark.parametrize('solver_name', ['gurobi', 'xpress'])
+def test_a_model_whose_only_discrete_part_is_a_set_records_the_bound_it_proved(nonconvex_inputs, solver_name):
+    """No column is integral, so only the set makes the solve branch, and it is what the record reads a bound for."""
+    pytest.importorskip({'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+    with sps.solve(expanded(SOS2_SPEC, 'piecewise'), nonconvex_inputs, solver_name) as result:
+        record = result.record
+    assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), 'a set alone is a branched solve'
+
+
 def test_the_sos2_method_gates_off_like_the_binaries_do(nonconvex_inputs):
     """``activity`` is a property of the weights, so every method keeps it.
 
