@@ -631,8 +631,11 @@ class Result:
         return given
 
     def _read(self, kind: str, name: str) -> pl.DataFrame:
-        """*name*'s table of *kind*: what the reader of every kind but an expression returns."""
-        return _named(self._carried(kind, name), name, ENTRIES[kind]).pipe(collected)
+        """*name*'s table of *kind*: what the reader of every kind but an expression returns, or why this answer has none of *name*."""
+        tables = self._carried(kind, name)
+        if (absent := named_reasons(self._answer.reasons, kind).get(name)) is not None:
+            raise SpecsolveError(absent)
+        return _named(tables, name, ENTRIES[kind]).pipe(collected)
 
     def _carried(self, kind: str, name: str | None = None) -> Mapping[str, pl.LazyFrame]:
         """The tables of *kind*, any of the [`KINDS`][specsolve._answer.outputs.KINDS] but ``expression``, or why they cannot be read.

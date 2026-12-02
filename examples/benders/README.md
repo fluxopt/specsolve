@@ -4,10 +4,10 @@ This folder shows that the language can express a Benders decomposition and
 reach the right answer, for anyone decomposing a model in specsolve or asking
 for a driver that does it.
 
-**specsolve ships no decomposition driver, and
-[#596](https://github.com/fluxopt/specsolve/issues/596) settled that it will not
-own one.** The loop is the caller's, and so are its failure modes. Every block
-below is validated against [`run.py`](run.py).
+**This is the loop written by hand.** specsolve runs the same loop as
+`sps.solve(spec, sources, decomposition=sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=50))`,
+which splits the spec with `mathspec.benders` and answers as the whole model.
+Every block below is validated against [`run.py`](run.py).
 
 ## Why anyone wants it
 
@@ -223,8 +223,8 @@ with (
 ```
 
 Twenty lines, two built models and a growing pair of tables. **A reader could
-write this**, which is what [#596](https://github.com/fluxopt/specsolve/issues/596)
-settled on.
+write this**, and [`sps.Benders`](../../docs/reference/api.md#specsolve.Benders)
+is this loop with its refusals.
 
 Each spec is read once above the loop **and built once**, because a cut is a row
 in a parameter table rather than an edit to a file. `sps.build` attaches the data
@@ -274,11 +274,9 @@ undecomposed form is another file over the same data.
 
 ## What is deliberately absent
 
-Missing is everything that makes a decomposition survive a real model: cut
-management as the master grows, stabilisation, multi-cut, tolerances that hold
-when duals are degenerate, and an answer for when convergence does not happen.
-[#596](https://github.com/fluxopt/specsolve/issues/596) asked whether specsolve
-should own that loop and answered no, so all of it stays the caller's. What a
-caller still lacks *from specsolve* is collected in
-[#1677](https://github.com/fluxopt/specsolve/issues/1677). This page settles only
-that the *language* is not the obstacle.
+Missing here, and from `sps.Benders`, is what a decomposition tunes for a
+real model: cut management as the master grows, stabilisation, multi-cut and
+trust regions. `sps.Benders` adds textbook cuts only, stops at `max_steps`
+rather than a time limit, and answers `iteration_limit` where it does not
+converge. What a caller still lacks *from specsolve* is collected in
+[#1677](https://github.com/fluxopt/specsolve/issues/1677).

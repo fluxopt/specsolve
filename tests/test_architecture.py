@@ -328,6 +328,7 @@ def test_every_repository_path_a_workflow_names_exists():
 PUBLIC_API = {
     'run it': {'build', 'check', 'evaluate', 'solve', 'write'},
     'run it many times': {'solve_over', 'build_slice', 'EachLabel', 'EachWindow'},
+    'solve it in parts': {'Benders'},
     'see what it reads': {'tidy'},
     'read it back': {'read_archive', 'read_inputs', 'scan_archive'},
 }
@@ -336,6 +337,7 @@ PUBLIC_API = {
 PUBLIC_MODULES = {
     'types': {
         'ArchivedInputs',
+        'BendersRun',
         'ConstraintRow',
         'Diagnostics',
         'InfeasibleSubsystem',
@@ -442,12 +444,14 @@ def test_only_the_public_modules_have_names_without_a_leading_underscore():
     )
 
 
-def test_only_the_axes_are_classes_at_the_top_level():
-    """A caller builds an axis and passes it in. Every other class is a type, and lives in ``specsolve.types``."""
+def test_only_the_axes_and_the_decompositions_are_classes_at_the_top_level():
+    """A caller builds an axis or a decomposition and passes it in. Every other class is a type, and lives in ``specsolve.types``."""
     import specsolve
 
     classes = sorted(n for n in specsolve.__all__ if isinstance(getattr(specsolve, n), type))
-    assert classes == ['EachLabel', 'EachWindow'], f'classes at the top level: {classes}, not only the two axes'
+    assert classes == ['Benders', 'EachLabel', 'EachWindow'], (
+        f'classes at the top level: {classes}, not only the two axes and the decomposition'
+    )
 
 
 SINKS = PKG / '_sinks'

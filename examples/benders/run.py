@@ -3,7 +3,7 @@
     pixi run python examples/benders/run.py
 
 It shows what the language can express and that the answer is right; specsolve
-ships no decomposition driver (https://github.com/fluxopt/specsolve/issues/596).
+runs the same loop as ``decomposition=sps.Benders(...)``.
 
 Three files:
 

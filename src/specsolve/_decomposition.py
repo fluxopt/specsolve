@@ -1,0 +1,746 @@
+"""Benders decomposition: one spec solved as a master and a subproblem, answered as the whole model.
+
+[`Benders`][] is what ``decomposition=`` takes on [`solve`][specsolve._api.solve]
+and [`solve_over`][specsolve._sweep.solve_over.solve_over]. ``mathspec.benders``
+splits the spec before any data is read; this module runs the loop over the
+two models it gives and hands back a [`Result`][specsolve._answer.result.Result]
+of the spec as written, so a reader cannot tell it from a solve of the whole
+model except where duals are asked for.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+import mathspec
+import polars as pl
+
+from specsolve import _parquet as parquet
+from specsolve._answer import WHOLE, Answer
+from specsolve._answer.records import METRICS_SCHEMA, Metrics, Record
+from specsolve._answer.result import Expressions, Result
+from specsolve._api import SolveOptions, _provenance, attach_sources, build
+from specsolve._archive_layout import carried_sources, check_the_target, write_archive
+from specsolve._collect import collected
+from specsolve._inputs import as_program, as_spec
+from specsolve._names import VALUE
+from specsolve._sweep.sweep import Sweep
+from specsolve.errors import SpecsolveError
+
+if TYPE_CHECKING:
+    from collections.abc import Generator, Iterable, Mapping, Sequence
+
+    from mathspec.spec import BendersSplit, Spec
+
+    from specsolve._answer.outputs import Output
+    from specsolve._api import Model
+    from specsolve._inputs import Label, Source, SpecLike
+
+#: What a decomposed answer says in place of the duals of the whole model.
+NO_DUALS = (
+    'a decomposed solve has no duals of the whole model: the master and the subproblem price other problems. '
+    "Solve without decomposition=, or pass Benders(duals='subproblem') for the prices of the subproblem at "
+    'the first stage it chose.'
+)
+
+#: Why a constraint only the master holds has no dual, where the subproblem's are carried.
+MASTER_ONLY = (
+    "a constraint only the master holds has no dual with duals='subproblem': the subproblem prices its own rows "
+    'at the first stage the answer holds, and the master prices another problem.'
+)
+
+#: Why a first-stage variable has no reduced cost, where the subproblem's are carried.
+FIRST_STAGE_ONLY = (
+    "a first-stage variable has no reduced cost with duals='subproblem': the subproblem holds it fixed, and the "
+    'master prices another problem.'
+)
+
+#: Why a decomposed answer has no basis, which no single solve of the whole model left.
+NO_BASIS = (
+    'a decomposed solve ends on no basis of the whole model: the master and the subproblem each end on their own.'
+)
+
+#: The columns of [`BendersRun.steps`][], in order.
+STEP_COLUMNS = {
+    'step': pl.Int64,
+    'kind': pl.String,
+    'lower': pl.Float64,
+    'upper': pl.Float64,
+    'gap': pl.Float64,
+    'master_status': pl.String,
+    'master_objective': pl.Float64,
+    'master_seconds': pl.Float64,
+    'subproblem_status': pl.String,
+    'subproblem_objective': pl.Float64,
+    'subproblem_seconds': pl.Float64,
+}
+
+_LABELS = {'str': pl.String, 'int': pl.Int64, 'float': pl.Float64, 'datetime': pl.Datetime('us')}
+
+
+@dataclass(frozen=True)
+class Benders:
+    """Solve a spec by Benders decomposition: a master over the first stage, and a subproblem over the rest.
+
+    Pass it as ``decomposition=`` to [`solve`][specsolve._api.solve] or
+    [`solve_over`][specsolve._sweep.solve_over.solve_over]::
+
+        sps.solve(spec, sources, decomposition=sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=50))
+
+    The answer is a [`Result`][specsolve._answer.result.Result] of the spec as
+    written: every variable's value, the objective, and an archive laid out as
+    a solve of the whole model lays it out. The split is ``mathspec.benders``,
+    which refuses at load what the cuts do not describe exactly. The loop
+    adds textbook cuts only, and is deterministic: the same spec, data and
+    solver give the same steps.
+
+    Attributes:
+        first_stage: The variables the master decides. The subproblem takes
+            each as fixed, and its dual on that fixing is the slope of a cut.
+        lower_bound: A lower bound on the subproblem's objective at any first
+            stage, such as ``0`` for a cost. The master starts from it, and a
+            subproblem objective below it is refused: an invalid bound cuts off
+            the optimum.
+        max_steps: How many subproblem solves the loop may take. A loop that
+            reaches it answers ``iteration_limit`` with the best first stage
+            it found. There is no time limit, so a run does not depend on the
+            machine.
+        tolerance: The relative gap at which the loop stops:
+            ``upper - lower <= tolerance * |upper|``.
+        feasibility: ``'cuts'`` answers an infeasible subproblem with a
+            feasibility cut, read off its dual ray; ``'refuse'`` raises, for a
+            model whose every first stage has a feasible second stage.
+        duals: ``None`` leaves the answer without duals, as a mixed-integer
+            solve does. ``'subproblem'`` carries the duals of the subproblem's
+            constraints, and the reduced costs of its variables, at the first
+            stage the answer holds. They equal the whole model's wherever that
+            subproblem's duals are unique. A constraint only the master holds,
+            and a first-stage variable, have none.
+        master_solver: The solver of the master, which is often mixed-integer;
+            ``None`` takes the call's ``solver_name``.
+        master_options: The master's ``solver_options``; ``None`` takes the
+            call's.
+    """
+
+    first_stage: Sequence[str]
+    lower_bound: float
+    max_steps: int
+    tolerance: float = 1e-6
+    feasibility: Literal['cuts', 'refuse'] = 'cuts'
+    duals: Literal['subproblem'] | None = None
+    master_solver: str | None = None
+    master_options: Mapping[str, object] | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.first_stage, str):
+            raise SpecsolveError(
+                f'first_stage={self.first_stage!r} is one string, which would name each of its letters. '
+                f'Pass a list: first_stage=[{self.first_stage!r}].'
+            )
+        object.__setattr__(self, 'first_stage', tuple(self.first_stage))
+        if not math.isfinite(self.lower_bound):
+            raise SpecsolveError(
+                f'lower_bound={self.lower_bound!r}: the master starts from it, so it is a number. Write a bound '
+                f'the subproblem objective cannot fall below, such as 0 for a cost.'
+            )
+        if isinstance(self.max_steps, bool) or not isinstance(self.max_steps, int) or self.max_steps < 1:
+            raise SpecsolveError(f'max_steps={self.max_steps!r}: write a whole number of steps, 1 or more.')
+        if not self.tolerance >= 0:
+            raise SpecsolveError(f'tolerance={self.tolerance!r}: write a relative gap of 0 or more, such as 1e-6.')
+        if self.feasibility not in ('cuts', 'refuse'):
+            raise SpecsolveError(f"feasibility={self.feasibility!r}: write 'cuts' or 'refuse'.")
+        if self.duals not in (None, 'subproblem'):
+            raise SpecsolveError(f"duals={self.duals!r}: write None or 'subproblem'.")
+
+    def to_dict(self) -> dict[str, object]:
+        """This decomposition as plain data, each field that differs from its default and the three that have none."""
+        written: dict[str, object] = {
+            'method': 'benders',
+            'first_stage': list(self.first_stage),
+            'lower_bound': self.lower_bound,
+            'max_steps': self.max_steps,
+        }
+        for name, default in (
+            ('tolerance', 1e-6),
+            ('feasibility', 'cuts'),
+            ('duals', None),
+            ('master_solver', None),
+        ):
+            if getattr(self, name) != default:
+                written[name] = getattr(self, name)
+        if self.master_options is not None:
+            written['master_options'] = dict(self.master_options)
+        return written
+
+    def run(
+        self,
+        spec: SpecLike,
+        sources: Mapping[str, Source],
+        solver_name: str = 'highs',
+        *,
+        solver_options: Mapping[str, object] | None = None,
+        also_record: Sequence[str] | None = None,
+        outputs: Iterable[Output] = (),
+        keep_answers: bool = False,
+    ) -> BendersRun:
+        """Run the loop and keep what it did, beside the answer [`solve`][specsolve._api.solve] gives.
+
+        For studying a decomposition: the bounds at each step, the cuts, and
+        with *keep_answers* each step's answers. Nothing a run keeps reaches
+        the result or an archive.
+
+        Args:
+            spec: As [`solve`][specsolve._api.solve] takes it.
+            sources: As [`solve`][specsolve._api.solve] takes them.
+            solver_name: The subproblem's solver, and the master's unless
+                ``master_solver`` names another.
+            solver_options: The subproblem's, and the master's unless
+                ``master_options`` gives others.
+            also_record: As [`solve`][specsolve._api.solve] takes them.
+            outputs: As [`solve`][specsolve._api.solve] takes them, but
+                ``basis``, which a decomposed answer has none of.
+            keep_answers: Hold each step's master and subproblem answers in
+                memory, as [`BendersRun.master`][] and [`BendersRun.subproblem`][].
+
+        Returns:
+            The run.
+
+        Raises:
+            SpecsolveError: As [`solve`][specsolve._api.solve] with
+                ``decomposition=`` raises.
+        """
+        options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
+        return _Loop(self, as_spec(spec), sources, options, keep_answers=keep_answers).run()
+
+    def _solve(
+        self, spec: SpecLike, sources: Mapping[str, Source], options: SolveOptions, archive: str | Path | None
+    ) -> Result:
+        """What ``solve(..., decomposition=self)`` returns, written to *archive* where one is given."""
+        out = None if archive is None else Path(archive)
+        if out is not None:
+            parquet.require('archive=')
+            check_the_target(out)
+        loop = _Loop(self, as_spec(spec), sources, options, keep_answers=False)
+        result = loop.run().result
+        if out is None:
+            return result
+        return _archived(out, result, loop)
+
+
+@dataclass(frozen=True)
+class BendersRun:
+    """What one Benders loop did, beside the answer it gave.
+
+    Returned by [`Benders.run`][specsolve._decomposition.Benders.run]. Nothing
+    here reaches an archive.
+    """
+
+    #: The answer, as ``solve(..., decomposition=...)`` returns it.
+    result: Result
+    #: One row per step, in order: ``(step, kind, lower, upper, gap,
+    #: master_status, master_objective, master_seconds, subproblem_status,
+    #: subproblem_objective, subproblem_seconds)``. ``kind`` is the cut the
+    #: step added, ``optimality`` or ``feasibility``; ``lower`` is the master's
+    #: objective after that cut, and ``upper`` the best whole-model objective
+    #: found so far, ``inf`` until a subproblem is feasible.
+    steps: pl.DataFrame
+    #: Every cut, as the master's parameter tables hold them, keyed by
+    #: parameter name.
+    cuts: Mapping[str, pl.DataFrame]
+    #: Each master solve's answer keyed by ``step``, ``0`` being the master
+    #: with no cut; ``None`` unless the run was asked to keep answers.
+    master: Sweep | None = None
+    #: Each subproblem solve's answer keyed by ``step``; ``None`` unless the
+    #: run was asked to keep answers.
+    subproblem: Sweep | None = None
+
+
+@dataclass
+class _Best:
+    """The step that set the upper bound: its first stage from the master and its subproblem answer."""
+
+    step: int
+    first_stage: dict[str, pl.DataFrame]
+    master: Result
+    sub: Result
+
+
+@dataclass
+class _Loop:
+    """One run of the loop over one spec and its data.
+
+    Builds each model once and puts the next step's numbers on it with
+    ``update``, so the subproblem keeps its solver between steps. Closes both
+    models whatever the loop raises.
+    """
+
+    benders: Benders
+    spec: Spec
+    sources: Mapping[str, Source]
+    options: SolveOptions
+    keep_answers: bool
+    split: BendersSplit = field(init=False)
+    tidied: dict[str, pl.DataFrame] = field(init=False)
+    master_model: Model | None = None
+    sub_model: Model | None = None
+
+    def __post_init__(self) -> None:
+        self.split = mathspec.benders(self.spec, self.benders.first_stage)
+        self._refuse_before_any_solve()
+        self.tidied, _ = attach_sources(as_program(self.spec), self.sources)
+
+    def _refuse_before_any_solve(self) -> None:
+        """Refuse what the loop cannot answer exactly, before any data is read."""
+        if self.options.outputs & {'basis'}:
+            raise SpecsolveError(f"outputs={{'basis'}}: {NO_BASIS} Ask for the other outputs.")
+        if self.benders.feasibility == 'cuts':
+            self._refuse_unprovable_feasibility_cuts()
+        self._master_options  # noqa: B018 — builds the master's options, which checks its solver
+        needs = {'gurobi': ('InfUnbdInfo', 1), 'xpress': ('presolve', 0)}
+        if self.benders.feasibility == 'cuts' and self.options.solver_name in needs:
+            option, value = needs[self.options.solver_name]
+            given = {k.casefold(): v for k, v in (self.options.solver_options or {}).items()}
+            if given.get(option.casefold()) != value:
+                raise SpecsolveError(
+                    f"feasibility='cuts' reads an infeasible subproblem's dual ray, which {self.options.solver_name} "
+                    f'leaves only with {{{option!r}: {value!r}}} in solver_options. Add it, or pass '
+                    f"Benders(feasibility='refuse') for a model whose every first stage is feasible."
+                )
+
+    def _refuse_unprovable_feasibility_cuts(self) -> None:
+        """Refuse a subproblem variable whose bounds a dual ray's proof does not cover.
+
+        ``dual_ray`` proves infeasibility as ``Σ weight·rhs > 0``, which holds
+        only where every column is free or bounded below by zero, since no
+        bound's share of the ray is read back.
+        """
+        for name, entry in self.split.sub.variables.items():
+            if entry.bounds.upper is not None or entry.bounds.lower not in (None, 0, 0.0):
+                raise SpecsolveError(
+                    f"feasibility='cuts': the subproblem variable '{name}' has bounds "
+                    f'{{lower: {entry.bounds.lower}, upper: {entry.bounds.upper}}}, and a feasibility cut is read off a '
+                    f'dual ray only where every subproblem variable is free or has lower bound 0 and no upper bound. '
+                    f"State the bound as a constraint, make '{name}' first-stage, or pass "
+                    f"Benders(feasibility='refuse') for a model whose every first stage is feasible."
+                )
+
+    @property
+    def _master_options(self) -> SolveOptions:
+        """The master's options: its own solver and options where [`Benders`][] names them, else the call's."""
+        given = self.benders
+        return replace(
+            self.options,
+            solver_name=given.master_solver or self.options.solver_name,
+            solver_options=dict(given.master_options)
+            if given.master_options is not None
+            else self.options.solver_options,
+            outputs=self.options.outputs - {'reduced_cost'},
+        )
+
+    @property
+    def _sub_options(self) -> SolveOptions:
+        """The subproblem's options: the call's, with reduced costs only where its duals are carried."""
+        if self.benders.duals is None:
+            return replace(self.options, outputs=self.options.outputs - {'reduced_cost'})
+        return self.options
+
+    def _declared_by(self, spec: Spec) -> dict[str, pl.DataFrame]:
+        """The tidy sources *spec* declares, out of the whole spec's."""
+        names = {*spec.parameters, *spec.dimensions, *spec.relations}
+        return {name: table for name, table in self.tidied.items() if name in names}
+
+    def _empty_cuts(self) -> dict[str, pl.DataFrame]:
+        """The master's cut tables before any cut: every cut dimension without a member."""
+        split, program = self.split, as_program(self.spec)
+        tables: dict[str, pl.DataFrame] = {
+            split.recourse_lower: pl.DataFrame({VALUE: [float(self.benders.lower_bound)]})
+        }
+        for cuts in (split.optimality, split.feasibility):
+            tables[cuts.dimension] = pl.DataFrame(schema={cuts.dimension: pl.Int64})
+            tables[cuts.constant] = pl.DataFrame(schema={cuts.dimension: pl.Int64, VALUE: pl.Float64})
+            for variable, slope in cuts.slopes.items():
+                dims = program.variables[variable].dims
+                schema = {cuts.dimension: pl.Int64, **{d: _LABELS[program.dimensions[d].dtype] for d in dims}}
+                tables[slope] = pl.DataFrame(schema={**schema, VALUE: pl.Float64})
+        return tables
+
+    def run(self) -> BendersRun:
+        try:
+            return self._run()
+        finally:
+            for model in (self.master_model, self.sub_model):
+                if model is not None:
+                    model.close()
+
+    def _run(self) -> BendersRun:
+        split, given = self.split, self.benders
+        cuts = self._empty_cuts()
+        self.master_model = build(split.master, {**self._declared_by(split.master), **cuts})
+        master = self.master_model._solve(self._master_options, None)
+        masters: list[tuple[int, Answer]] = [(0, _kept(master))] if self.keep_answers else []
+        subs: list[tuple[int, Answer]] = []
+        rows: list[dict[str, object]] = []
+        upper, best = math.inf, None
+        lower = master.objective
+        converged = False
+        for step in range(given.max_steps):
+            if not master.has_primal:
+                return self._ended(master, rows, cuts, masters, subs)
+            proposal = {v: master.primal(v) for v in split.first_stage}
+            first_cost = master.objective - master.primal(split.recourse)[VALUE].item()
+            fixed = {split.fixed[v]: table for v, table in proposal.items()}
+            if self.sub_model is None:
+                self.sub_model = build(split.sub, {**self._declared_by(split.sub), **fixed})
+            else:
+                self.sub_model.update(fixed)
+            sub = self.sub_model._solve(self._sub_options, 'previous')
+            if self.keep_answers:
+                subs.append((step, _kept(sub)))
+            if sub.has_primal:
+                self._refuse_below_the_bound(sub)
+                if first_cost + sub.objective < upper:
+                    upper = first_cost + sub.objective
+                    best = _Best(step, proposal, master, sub)
+                kind = 'optimality'
+                constant, slopes = _optimality_cut(split, sub, proposal)
+            elif sub.termination_condition == 'infeasible' and given.feasibility == 'cuts':
+                kind = 'feasibility'
+                constant, slopes = _feasibility_cut(split, sub, self.sub_model)
+            else:
+                raise SpecsolveError(_subproblem_ended_message(sub, step, given.feasibility))
+            cuts = _appended(cuts, split, kind, constant, slopes)
+            self.master_model.update(cuts)
+            master = self.master_model._solve(self._master_options, None)
+            if self.keep_answers:
+                masters.append((step + 1, _kept(master)))
+            lower = master.objective if master.has_primal else lower
+            rows.append(_step_row(step, kind, lower, upper, master, sub))
+            if not master.has_primal:
+                return self._ended(master, rows, cuts, masters, subs)
+            if upper < math.inf and upper - lower <= given.tolerance * abs(upper):
+                converged = True
+                break
+        result = self._answer(best, upper, lower, converged=converged)
+        return self._run_of(result, rows, cuts, masters, subs)
+
+    def _refuse_below_the_bound(self, sub: Result) -> None:
+        if sub.objective < self.benders.lower_bound - 1e-9 * max(1.0, abs(self.benders.lower_bound)):
+            raise SpecsolveError(
+                f'the subproblem reached {sub.objective!r}, below lower_bound={self.benders.lower_bound!r}, so the '
+                f'master started from a bound that cuts off first stages the whole model may choose. Pass a '
+                f'lower_bound no subproblem objective can fall below.'
+            )
+
+    def _ended(
+        self,
+        master: Result,
+        rows: list[dict[str, object]],
+        cuts: Mapping[str, pl.DataFrame],
+        masters: list[tuple[int, Answer]],
+        subs: list[tuple[int, Answer]],
+    ) -> BendersRun:
+        """The run of a master that left no first stage: the whole model ends as the master did, with no values."""
+        record = Record.of(
+            master.termination_condition,
+            math.nan,
+            has_primal=False,
+            solved_at=datetime.now(UTC),
+            provenance=_provenance(self.options.solver_name, self.options.solver_options, self.options.also_record),
+        )
+        answer = Answer(
+            record, metrics=self._metrics(), tables={'primal': {}, 'dual': {}}, wording=master._answer.wording
+        )
+        return self._run_of(Result(answer, _spec=self.spec), rows, cuts, masters, subs)
+
+    def _run_of(
+        self,
+        result: Result,
+        rows: list[dict[str, object]],
+        cuts: Mapping[str, pl.DataFrame],
+        masters: list[tuple[int, Answer]],
+        subs: list[tuple[int, Answer]],
+    ) -> BendersRun:
+        split = self.split
+        held = {
+            name: table
+            for name, table in cuts.items()
+            if isinstance(table, pl.DataFrame)
+            and (
+                name in (split.optimality.constant, split.feasibility.constant)
+                or name in {*split.optimality.slopes.values(), *split.feasibility.slopes.values()}
+            )
+        }
+        return BendersRun(
+            result=result,
+            steps=pl.DataFrame(rows, schema=STEP_COLUMNS),
+            cuts=held,
+            master=_swept(masters, split.master, self._master_options.outputs) if self.keep_answers else None,
+            subproblem=_swept(subs, split.sub, self._sub_options.outputs) if self.keep_answers else None,
+        )
+
+    def _answer(self, best: _Best | None, upper: float, lower: float, *, converged: bool) -> Result:
+        """The whole model's answer at the best step: its values, the upper bound, and what the outputs asked for."""
+        condition = 'optimal' if converged else 'iteration_limit'
+        provenance = _provenance(self.options.solver_name, self.options.solver_options, self.options.also_record)
+        record = Record.of(
+            condition, upper, has_primal=best is not None, solved_at=datetime.now(UTC), provenance=provenance
+        )
+        if best is None:
+            answer = Answer(record, metrics=self._metrics(), tables={'primal': {}, 'dual': {}})
+            return Result(answer, _spec=self.spec)
+        program = as_program(self.spec)
+        master_only = [n for n in program.constraints if n in self.split.master.constraints]
+        primal = {
+            name: (best.first_stage[name] if name in best.first_stage else best.sub.primal(name)).lazy()
+            for name in program.variables
+        }
+        tables: dict[str, dict[str, pl.LazyFrame]] = {'primal': primal, 'dual': {}}
+        reasons: dict[str, dict[str, str]] = {}
+        if self.benders.duals is None:
+            reasons['dual'] = {WHOLE: NO_DUALS}
+        else:
+            tables['dual'] = {n: best.sub.dual(n).lazy() for n in program.constraints if n not in master_only}
+            reasons['dual'] = dict.fromkeys(master_only, MASTER_ONLY)
+        for kind in sorted(self.options.outputs - {'basis'}):
+            if kind == 'reduced_cost':
+                if self.benders.duals is None:
+                    tables[kind] = dict[str, pl.LazyFrame]()
+                    continue
+                tables[kind] = {
+                    n: best.sub.reduced_cost(n).lazy() for n in program.variables if n not in best.first_stage
+                }
+                reasons[kind] = dict.fromkeys(best.first_stage, FIRST_STAGE_ONLY)
+                continue
+            reader = best.sub.activity if kind == 'activity' else best.sub.slack
+            master_reader = best.master.activity if kind == 'activity' else best.master.slack
+            tables[kind] = {
+                n: (master_reader(n) if n in master_only else reader(n)).lazy() for n in program.constraints
+            }
+        answer = Answer(record, metrics=self._metrics(), tables=tables, reasons=reasons)
+        return Result(answer, _expressions=self._expressions(primal), _spec=self.spec)
+
+    def _expressions(self, primal: Mapping[str, pl.LazyFrame]) -> Expressions:
+        """Readers of every expression at the answer's values, over the whole model built once at the first read.
+
+        Built, never solved: the whole model is the one these values belong to.
+        """
+        held: list[object] = []
+
+        def evaluate(written: str | Mapping[str, object]) -> pl.DataFrame:
+            if not held:
+                values = {name: table.pipe(collected) for name, table in primal.items()}
+                with build(self.spec, self.tidied) as whole:
+                    held.append(whole._evaluator(values, None, NO_DUALS if self.benders.duals is None else None))
+            reader = held[0]
+            assert callable(reader), 'the reader is the evaluator built above'
+            return reader(written)
+
+        declared = {name: (lambda name=name: evaluate(name)) for name in self.spec.expressions}
+        return Expressions(declared=declared, undeclared=evaluate)
+
+    def _metrics(self) -> Metrics:
+        """The whole model's sizes, which no build of it measured, with the clocks and counts of both models."""
+        taken = [model.metrics() for model in (self.master_model, self.sub_model) if model is not None]
+        columns, rows, nonzeros = self._whole_size()
+
+        def total(name: str) -> float:
+            return sum(float(getattr(m, name)) for m in taken)
+
+        return Metrics(
+            columns=columns,
+            rows=rows,
+            nonzeros=nonzeros,
+            solves=sum(m.solves for m in taken),
+            solver_instances=sum(m.solver_instances for m in taken),
+            load_seconds=total('load_seconds'),
+            tidy_seconds=total('tidy_seconds'),
+            attach_seconds=total('attach_seconds'),
+            build_seconds=total('build_seconds'),
+            handoff_seconds=total('handoff_seconds'),
+            solve_seconds=total('solve_seconds'),
+            readback_seconds=total('readback_seconds'),
+            write_seconds=total('write_seconds'),
+            archive_seconds=total('archive_seconds'),
+        )
+
+    def _whole_size(self) -> tuple[int, int, int]:
+        """Columns, rows and nonzeros of the whole model, from the two builds.
+
+        The subproblem holds every variable, so its columns are the whole
+        model's; its rows less the fixings, plus the master's own rows, are
+        the whole model's rows.
+        """
+        if self.sub_model is None or self.master_model is None:
+            return 0, 0, 0
+        split = self.split
+        sub_rows, sub_nonzeros = _sized(
+            self.sub_model, [n for n in split.sub.constraints if n not in split.fixing.values()]
+        )
+        cut_rows = (split.optimality.constraint, split.feasibility.constraint)
+        master_rows, master_nonzeros = _sized(
+            self.master_model, [n for n in split.master.constraints if n not in cut_rows]
+        )
+        return self.sub_model.metrics().columns, sub_rows + master_rows, sub_nonzeros + master_nonzeros
+
+
+def _sized(model: Model, constraints: Sequence[str]) -> tuple[int, int]:
+    """The rows and nonzeros *model*'s build holds of *constraints*.
+
+    Each constraint owns a contiguous run of rows, and each row a run of the
+    matrix, so both are differences of offsets.
+    """
+    built = model._standing('to size')
+    starts = built.tables.row_starts
+    rows = nonzeros = 0
+    for name in constraints:
+        held = built.constraints[name]
+        rows += held.height
+        nonzeros += int(starts[held.start + held.height] - starts[held.start])
+    return rows, nonzeros
+
+
+def _optimality_cut(
+    split: BendersSplit, sub: Result, proposal: Mapping[str, pl.DataFrame]
+) -> tuple[float, dict[str, pl.DataFrame]]:
+    """The cut ``recourse >= constant + Σ slope·v`` that the subproblem's prices at *proposal* give.
+
+    The slope is the dual of each fixing row, the rate at which the
+    subproblem's objective rises with the fixed value, so the constant is its
+    objective less the slope times the proposal.
+    """
+    slopes = {v: sub.dual(split.fixing[v]) for v in split.first_stage}
+    constant = sub.objective - sum(_dot(slopes[v], proposal[v]) for v in split.first_stage)
+    return constant, slopes
+
+
+def _feasibility_cut(split: BendersSplit, sub: Result, model: Model) -> tuple[float, dict[str, pl.DataFrame]]:
+    """The cut ``Σ slope·v <= constant`` that the subproblem's dual ray gives.
+
+    The ray weights the rows so that ``Σ weight·rhs > 0`` proves no
+    subproblem solution exists. The fixing rows' right-hand side is the first
+    stage, so the master is asked for one where that sum is not positive:
+    the fixing rows' weights are the slope, and minus the other rows' share
+    is the constant.
+    """
+    fixing = set(split.fixing.values())
+    sides = model._right_hand_sides()
+    constant = -sum(
+        _positional_dot(sub.dual_ray(name), sides[name].pipe(collected))
+        for name in split.sub.constraints
+        if name not in fixing
+    )
+    return constant, {v: sub.dual_ray(split.fixing[v]) for v in split.first_stage}
+
+
+def _dot(left: pl.DataFrame, right: pl.DataFrame) -> float:
+    """``Σ left·right`` over the coordinates both tables have."""
+    dims = [c for c in left.columns if c != VALUE]
+    if not dims:
+        return _total(left[VALUE]) * _total(right[VALUE]) if left.height and right.height else 0.0
+    joined = left.join(right, on=dims, suffix='_right')
+    return _total(joined[VALUE] * joined[f'{VALUE}_right'])
+
+
+def _total(values: pl.Series) -> float:
+    """The sum of *values* as a float."""
+    return float(values.cast(pl.Float64).sum())
+
+
+def _positional_dot(left: pl.DataFrame, right: pl.DataFrame) -> float:
+    """``Σ left·right`` of two tables of one constraint laid out in the same row order."""
+    assert left.height == right.height, 'a ray and the right-hand sides are both laid out over the same rows'
+    return _total(left[VALUE] * right[VALUE])
+
+
+def _appended(
+    cuts: Mapping[str, pl.DataFrame],
+    split: BendersSplit,
+    kind: str,
+    constant: float,
+    slopes: Mapping[str, pl.DataFrame],
+) -> dict[str, pl.DataFrame]:
+    """*cuts* with one more cut of *kind*, numbered after the last."""
+    family = split.optimality if kind == 'optimality' else split.feasibility
+    held = dict(cuts)
+    constants = held[family.constant]
+    index = constants.height
+    held[family.constant] = pl.concat(
+        [constants, pl.DataFrame({family.dimension: [index], VALUE: [constant]}, schema=constants.schema)]
+    )
+    for v, slope in slopes.items():
+        before = held[family.slopes[v]]
+        added = slope.select(pl.lit(index, dtype=pl.Int64).alias(family.dimension), pl.all()).cast(before.schema)
+        held[family.slopes[v]] = pl.concat([before, added])
+    held[family.dimension] = pl.DataFrame(
+        {family.dimension: list(range(index + 1))}, schema={family.dimension: pl.Int64}
+    )
+    return held
+
+
+def _step_row(step: int, kind: str, lower: float, upper: float, master: Result, sub: Result) -> dict[str, object]:
+    def seconds(result: Result) -> float:
+        taken = result.metrics
+        return 0.0 if taken is None else float(taken.handoff_seconds + taken.solve_seconds + taken.readback_seconds)
+
+    gap = (
+        (upper - lower) / abs(upper)
+        if math.isfinite(upper) and upper != 0
+        else (math.inf if not math.isfinite(upper) else upper - lower)
+    )
+    return {
+        'step': step,
+        'kind': kind,
+        'lower': lower,
+        'upper': upper,
+        'gap': gap,
+        'master_status': master.termination_condition,
+        'master_objective': master.objective,
+        'master_seconds': seconds(master),
+        'subproblem_status': sub.termination_condition,
+        'subproblem_objective': sub.objective,
+        'subproblem_seconds': seconds(sub),
+    }
+
+
+def _kept(result: Result) -> Answer:
+    """*result* as plain data held in memory, as a sweep keeps a slice."""
+    if not result.has_primal:
+        return replace(result._answer, tables={}, reasons={})
+    return result._whole().in_memory()
+
+
+def _swept(answers: list[tuple[int, Answer]], spec: Spec, outputs: frozenset[Output]) -> Sweep:
+    """Each step's answer folded as a sweep keyed by ``step``."""
+
+    def stream() -> Generator[tuple[Label, Answer], None, None]:
+        yield from answers
+
+    return Sweep._folded('step', None, stream(), None, pl.Int64(), outputs, spec)
+
+
+def _subproblem_ended_message(sub: Result, step: int, feasibility: str) -> str:
+    if sub.termination_condition == 'infeasible':
+        return (
+            f"step {step}: the subproblem is infeasible at the master's first stage, and feasibility='{feasibility}' "
+            f"refuses it. Pass Benders(feasibility='cuts') to cut that first stage off."
+        )
+    return (
+        f'step {step}: the subproblem terminated {sub.termination_condition!r}, which no cut describes. An unbounded '
+        f'subproblem means the whole model is unbounded at that first stage.'
+    )
+
+
+def _archived(out: Path, result: Result, loop: _Loop) -> Result:
+    """*result* written to *out* as a solve of the whole model writes its archive, with the sources it now carries."""
+    tables = loop.tidied
+
+    def metrics() -> pl.DataFrame:
+        assert result.metrics is not None, 'a decomposed answer carries the metrics of its run'
+        return pl.DataFrame([result.metrics._asdict()], schema_overrides=METRICS_SCHEMA)
+
+    write_archive(out, loop.spec, tables, answer=result._save, metrics=metrics)
+    return replace(result, _sources=carried_sources(out, tables))

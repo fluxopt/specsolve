@@ -1,0 +1,289 @@
+"""`decomposition=Benders(...)`: a spec solved as a master and a subproblem answers as the whole model.
+
+The oracle is the whole model solved directly on the same sources: the same
+objective, the same values under the same names, and an archive with the same
+layout. The loop's bookkeeping is checked through `Benders.run`, where each
+bound moves one way and each cut holds where it should.
+"""
+
+from __future__ import annotations
+
+import math
+
+import polars as pl
+import pytest
+from mathspec import to_spec
+
+import specsolve as sps
+from specsolve.errors import SpecsolveError
+from tests.conftest import EXAMPLES_DIR
+
+MONOLITH = to_spec(EXAMPLES_DIR / 'benders' / 'monolith.yaml')
+SNAPSHOTS = [0, 1, 2, 3]
+GENERATORS = ['wind', 'gas']
+SOURCES = {
+    'snapshot': pl.DataFrame({'snapshot': SNAPSHOTS}),
+    'generator': pl.DataFrame({'generator': GENERATORS}),
+    'invest': pl.DataFrame({'generator': GENERATORS, 'value': [90.0, 30.0]}),
+    'cost': pl.DataFrame({'generator': GENERATORS, 'value': [0.0, 25.0]}),
+    'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [40.0, 80.0, 55.0, 95.0]}),
+    'avail': pl.DataFrame(
+        {
+            'snapshot': [s for s in SNAPSHOTS for _ in GENERATORS],
+            'generator': GENERATORS * len(SNAPSHOTS),
+            'value': [0.9, 1.0, 0.2, 1.0, 0.6, 1.0, 0.1, 1.0],
+        }
+    ),
+}
+BENDERS = sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=25)
+
+#: The monolith with a constraint only the master holds, and a named expression.
+WITH_BUDGET = to_spec(
+    {
+        **MONOLITH.to_dict(),
+        'constraints': {
+            **MONOLITH.to_dict()['constraints'],
+            'budget': {'dims': [], 'expression': 'sum(cap) <= 1000'},
+        },
+        'expressions': {'build_cost': {'expression': 'sum(cap * invest)'}},
+    }
+)
+
+
+@pytest.fixture(scope='module')
+def whole() -> sps.types.Result:
+    return sps.solve(MONOLITH, SOURCES)
+
+
+@pytest.fixture(scope='module')
+def decomposed() -> sps.types.Result:
+    return sps.solve(MONOLITH, SOURCES, decomposition=BENDERS)
+
+
+@pytest.fixture(scope='module')
+def run() -> sps.types.BendersRun:
+    return BENDERS.run(MONOLITH, SOURCES, keep_answers=True)
+
+
+def test_the_decomposition_reaches_the_whole_model(decomposed, whole):
+    assert whole.objective == pytest.approx(9600.0), 'the oracle itself, as examples/benders/run.out prints it'
+    assert decomposed.objective == pytest.approx(whole.objective, rel=1e-6), (
+        'the objective is the upper bound, within 1e-6'
+    )
+    assert decomposed.termination_condition == 'optimal'
+    for name in MONOLITH.variables:
+        assert_frame_close(decomposed.primal(name), whole.primal(name), f'variable {name!r}')
+
+
+def test_the_loop_takes_the_steps_the_example_takes(run):
+    """A feasibility cut first, since no capacity is dispatchable, then one optimality cut closes the gap."""
+    assert run.steps['kind'].to_list() == ['feasibility', 'optimality'], 'examples/benders/run.out takes these two'
+    assert run.cuts['optimality_constant'].height == 1, 'one optimality cut'
+    assert run.cuts['feasibility_constant'].height == 1, 'one feasibility cut'
+
+
+def test_the_bounds_move_one_way_and_meet(run):
+    lower, upper, gap = (run.steps[c].to_list() for c in ('lower', 'upper', 'gap'))
+    assert lower == sorted(lower), 'the master only gains cuts, so its objective never falls'
+    assert upper == sorted(upper, reverse=True), 'the upper bound is the best found so far'
+    assert all(g >= -1e-9 for g in gap), 'the gap is never negative beyond tolerance'
+    assert upper[-1] - lower[-1] <= BENDERS.tolerance * abs(upper[-1]), 'the loop stopped at the tolerance'
+
+
+def test_each_cut_holds_where_it_should(run):
+    """A feasibility cut excludes the first stage it came from; an optimality cut never overstates a later step's cost."""
+    proposals = [run.subproblem.scan('cap').filter(pl.col('step') == s).collect() for s in run.subproblem.keys]
+    feasible = run.subproblem.records.filter(pl.col('has_primal'))
+    fslope = run.cuts['cap_feasibility_slope']
+    fconstant = run.cuts['feasibility_constant']['value'][0]
+    assert _at(fslope, proposals[0]) > fconstant, 'the first stage the cut came from violates it'
+    oslope = run.cuts['cap_optimality_slope']
+    oconstant = run.cuts['optimality_constant']['value'][0]
+    for step, cost in zip(feasible['step'], feasible['objective'], strict=True):
+        assert oconstant + _at(oslope, proposals[step]) <= cost + 1e-6, f'the cut overstates step {step}'
+
+
+def test_a_run_keeps_answers_only_when_asked(run):
+    assert run.master is not None and run.master.keys == [0, 1, 2], 'the master with no cut, then one per step'
+    assert run.subproblem is not None and run.subproblem.keys == [0, 1], 'one subproblem per step'
+    assert BENDERS.run(MONOLITH, SOURCES).master is None
+
+
+def test_the_answer_has_no_duals_unless_asked(decomposed):
+    with pytest.raises(SpecsolveError, match='no duals of the whole model'):
+        decomposed.dual('balance')
+    with pytest.raises(SpecsolveError, match='no duals of the whole model'):
+        decomposed.evaluate('dual(balance)')
+
+
+def test_subproblem_duals_are_the_subproblems_at_the_first_stage_the_answer_holds():
+    """Not the whole model's in general: at snapshot 3 the gas capacity binds, and the subproblem's dual there is not unique."""
+    asked = sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=25, duals='subproblem')
+    run = asked.run(WITH_BUDGET, SOURCES, outputs={'reduced_cost'}, keep_answers=True)
+    decomposed = run.result
+    best = run.steps.filter(pl.col('upper') == pl.col('upper').min())['step'][0]
+    priced = run.subproblem.scan('balance', kind='dual').filter(pl.col('step') == best).drop('step').collect()
+    assert_frame_close(decomposed.dual('balance'), priced, 'the duals of balance')
+    with pytest.raises(SpecsolveError, match='only the master holds'):
+        decomposed.dual('budget')
+    with pytest.raises(SpecsolveError, match='first-stage variable has no reduced cost'):
+        decomposed.reduced_cost('cap')
+    assert decomposed.reduced_cost('p').height == sps.solve(WITH_BUDGET, SOURCES).primal('p').height
+
+
+def test_the_answer_reads_as_a_whole_solve_does(tmp_path):
+    """Values, expressions, activity, sizes and the archive, all as a solve of the whole model gives them."""
+    outputs = {'activity', 'slack'}
+    whole = sps.solve(WITH_BUDGET, SOURCES, outputs=outputs, archive=tmp_path / 'whole')
+    decomposed = sps.solve(
+        WITH_BUDGET, SOURCES, outputs=outputs, decomposition=BENDERS, archive=tmp_path / 'decomposed'
+    )
+    for name in WITH_BUDGET.constraints:
+        assert_frame_close(decomposed.activity(name), whole.activity(name), f'the activity of {name!r}')
+    assert_frame_close(decomposed.evaluate('build_cost'), whole.evaluate('build_cost'), 'a declared expression')
+    assert_frame_close(decomposed.evaluate('sum(p * cost)'), whole.evaluate('sum(p * cost)'), 'an undeclared one')
+    sizes = ('columns', 'rows', 'nonzeros')
+    assert [getattr(decomposed.metrics, s) for s in sizes] == [getattr(whole.metrics, s) for s in sizes], (
+        'the sizes are those of the whole model, which no build of it measured'
+    )
+    layout = {p.relative_to(tmp_path / 'whole').as_posix() for p in (tmp_path / 'whole').rglob('*')}
+    written = {p.relative_to(tmp_path / 'decomposed').as_posix() for p in (tmp_path / 'decomposed').rglob('*')}
+    assert sorted(layout - written) == [
+        'answer/dual',
+        'answer/dual/balance.parquet',
+        'answer/dual/budget.parquet',
+        'answer/dual/capacity.parquet',
+    ], 'the archive holds no duals, as a mixed-integer solve holds none'
+    assert sorted(written - layout) == ['answer/reasons.parquet'], 'and says why, as a mixed-integer solve does'
+    back = sps.read_archive(tmp_path / 'decomposed')
+    assert back.objective == pytest.approx(whole.objective, rel=1e-6), 'the archive reads back the same objective'
+    assert sps.solve(back.spec, back.sources).objective == pytest.approx(whole.objective, rel=1e-6), (
+        'the archive solves again as the whole model'
+    )
+
+
+def test_each_slice_of_a_sweep_is_decomposed():
+    two = {**SOURCES, 'load': pl.concat([SOURCES['load'].with_columns(draw=pl.lit(d)) for d in (0, 1)])}
+    two['load'] = two['load'].with_columns(pl.col('value') * (1 + pl.col('draw')))
+    swept = sps.solve_over(MONOLITH, two, sps.EachLabel('draw'), decomposition=BENDERS)
+    plain = sps.solve_over(MONOLITH, two, sps.EachLabel('draw'))
+    assert swept.records['objective'].to_list() == pytest.approx(plain.records['objective'].to_list(), rel=1e-6), (
+        'each slice reaches what its whole model reaches, within 1e-6'
+    )
+
+
+def test_a_loop_cut_short_answers_iteration_limit():
+    """One step only adds the feasibility cut, so no first stage has been priced and there are no values."""
+    short = sps.solve(MONOLITH, SOURCES, decomposition=sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=1))
+    assert short.termination_condition == 'iteration_limit'
+    assert not short.has_primal, 'no subproblem was feasible, so no first stage was priced'
+    assert math.isnan(short.objective)
+
+
+def test_the_decomposition_writes_itself_as_plain_data():
+    assert BENDERS.to_dict() == {'method': 'benders', 'first_stage': ['cap'], 'lower_bound': 0, 'max_steps': 25}, (
+        'the three fields with no default, and no field left at its default'
+    )
+
+
+BOUNDED = to_spec(
+    {
+        **MONOLITH.to_dict(),
+        'variables': {
+            **MONOLITH.to_dict()['variables'],
+            'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 500}},
+        },
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ('call', 'match'),
+    [
+        pytest.param(
+            lambda: sps.Benders(first_stage='cap', lower_bound=0, max_steps=5), 'one string', id='string-first-stage'
+        ),
+        pytest.param(
+            lambda: sps.Benders(first_stage=['cap'], lower_bound=math.nan, max_steps=5),
+            'is a number',
+            id='nan-lower-bound',
+        ),
+        pytest.param(lambda: sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=0), '1 or more', id='no-steps'),
+        pytest.param(
+            lambda: sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=5, tolerance=-1),
+            '0 or more',
+            id='negative-tolerance',
+        ),
+        pytest.param(
+            lambda: sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=5, feasibility='skip'),
+            "'cuts' or 'refuse'",
+            id='feasibility-word',
+        ),
+        pytest.param(
+            lambda: sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=5, duals='master'),
+            "None or 'subproblem'",
+            id='duals-word',
+        ),
+        pytest.param(
+            lambda: sps.solve(MONOLITH, SOURCES, decomposition=BENDERS, outputs={'basis'}),
+            'no basis of the whole model',
+            id='basis',
+        ),
+        pytest.param(
+            lambda: sps.solve(MONOLITH, SOURCES, decomposition=BENDERS, start={'primal': {}}),
+            'starts its master and its subproblem from nothing',
+            id='start',
+        ),
+        pytest.param(
+            lambda: sps.solve(BOUNDED, SOURCES, decomposition=BENDERS),
+            "the subproblem variable 'p' has bounds",
+            id='bounded-subproblem-variable',
+        ),
+        pytest.param(
+            lambda: sps.solve(
+                MONOLITH, SOURCES, decomposition=sps.Benders(first_stage=['cap'], lower_bound=1e6, max_steps=5)
+            ),
+            'below lower_bound',
+            id='invalid-lower-bound',
+        ),
+        pytest.param(
+            lambda: sps.solve(
+                MONOLITH,
+                SOURCES,
+                decomposition=sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=5, feasibility='refuse'),
+            ),
+            "feasibility='refuse' refuses it",
+            id='infeasible-subproblem-refused',
+        ),
+        pytest.param(
+            lambda: sps.solve(
+                MONOLITH, SOURCES, decomposition=sps.Benders(first_stage=['cap', 'p'], lower_bound=0, max_steps=5)
+            ),
+            'names every variable',
+            id='mathspec-refuses-the-split',
+        ),
+    ],
+)
+def test_what_the_loop_cannot_answer_exactly_is_refused(call, match):
+    with pytest.raises((SpecsolveError, Exception), match=match):
+        call()
+
+
+def _at(slope: pl.DataFrame, proposal: pl.DataFrame) -> float:
+    joined = slope.join(proposal.drop('step', strict=False), on='generator', suffix='_x')
+    return float((joined['value'] * joined['value_x']).sum())
+
+
+def assert_frame_close(got: pl.DataFrame, want: pl.DataFrame, what: str) -> None:
+    assert got.columns == want.columns, f'{what}: the columns differ'
+    assert got.schema == want.schema, f'{what}: the dtypes differ'
+    keys = [c for c in want.columns if c != 'value']
+    joined = (
+        want.join(got, on=keys, suffix='_got', how='full', coalesce=True)
+        if keys
+        else want.with_columns(value_got=got['value'])
+    )
+    assert joined.height == want.height, f'{what}: the coordinates differ'
+    assert ((joined['value'] - joined['value_got']).abs() <= 1e-6 * (1 + joined['value'].abs())).all(), (
+        f'{what}: the values differ beyond 1e-6 relative'
+    )

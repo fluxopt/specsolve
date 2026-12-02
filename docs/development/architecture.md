@@ -389,6 +389,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |
 | `_sweep/axes.py` | how a sweep cuts its sources, what each slice is built from, and the stitch back |
 | `_sweep/solve_over.py` | a sweep's driver: one plan per slice, folded |
+| `_decomposition.py` | `Benders`: a spec solved as the master and the subproblem `mathspec.benders` splits it into, answered as the whole model |
 | `_sweep/sweep.py` | `Sweep`, and its answer as an archive holds it, written slice by slice and read back |
 
 **The lane imports nothing else from the package but `errors.py` and

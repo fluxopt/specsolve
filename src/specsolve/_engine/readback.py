@@ -560,8 +560,8 @@ def read_back(
     """
     return (
         {} if primal is None else _per_variable(model, primal),
-        {} if dual is None else _per_constraint(model, dual),
-        {} if dual_ray is None else _per_constraint(model, dual_ray),
+        {} if dual is None else per_constraint(model, dual),
+        {} if dual_ray is None else per_constraint(model, dual_ray),
     )
 
 
@@ -569,17 +569,17 @@ def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, p
     """The tables of *kind*, one of the [`OUTPUT_KINDS`][specsolve._answer.outputs.OUTPUT_KINDS], computed only when asked for; empty where a vector it needs is absent."""
     match kind:
         case 'activity':
-            return {} if answer.activity is None else _per_constraint(model, answer.activity)
+            return {} if answer.activity is None else per_constraint(model, answer.activity)
         case 'reduced_cost':
             if answer.primal is None or answer.dual is None:
                 return {}
             return _per_variable(model, reduced_costs(model.tables, answer.primal, answer.dual))
         case 'slack':
-            return {} if answer.activity is None else _per_constraint(model, slacks(model.tables, answer.activity))
+            return {} if answer.activity is None else per_constraint(model, slacks(model.tables, answer.activity))
         case 'variable_basis':
             return {} if answer.basis is None else _per_variable(model, _statuses(answer.basis.columns))
         case 'constraint_basis':
-            return {} if answer.basis is None else _per_constraint(model, _statuses(answer.basis.rows))
+            return {} if answer.basis is None else per_constraint(model, _statuses(answer.basis.rows))
         case _:
             raise AssertionError(f'{kind!r} is none of the OUTPUT_KINDS, which kinds_of draws from')
 
@@ -589,7 +589,7 @@ def _statuses(codes: np.ndarray) -> pl.Series:
     return pl.Series(VALUE, BASIS_STATUSES, dtype=BASIS).gather(codes)
 
 
-def _per_constraint(model: BuiltModel, values: pl.Series) -> dict[str, pl.LazyFrame]:
+def per_constraint(model: BuiltModel, values: pl.Series) -> dict[str, pl.LazyFrame]:
     """A vector over the rows as one table per constraint."""
     return {
         name: laid_out(model.attached, model.constraints[name], c.dims, values)
