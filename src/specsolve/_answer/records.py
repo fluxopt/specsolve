@@ -83,12 +83,13 @@ class Record(NamedTuple):
     #: and null where the solver proved none, as an LP or a run stopped before
     #: its first bound. linopy calls it ``dual_bound`` too.
     dual_bound: float | None = None
-    #: How far [`objective`][] may still be from the optimum, relative to it:
-    #: ``|objective - dual_bound| / |objective|``. Computed here from the two
+    #: The relative optimality gap: how far [`objective`][] may still be from
+    #: the optimum, ``|objective - dual_bound| / |objective|``. Not a duality
+    #: gap, nor the gap tolerance a solve was asked for. Computed here from the two
     #: columns rather than taken from the solver, whose formulas differ, so one
     #: definition holds for every solver. Null without both numbers, or where
     #: the objective is zero.
-    mip_gap: float | None = None
+    optimality_gap: float | None = None
     #: When the solver returned, in UTC, or ``None`` for a solve that carried
     #: no clock, such as a result built by hand.
     solved_at: datetime | None = None
@@ -126,7 +127,7 @@ class Record(NamedTuple):
 
         ``status`` is derived from *termination_condition*, *objective* is
         kept only where *has_primal* says there are values, *dual_bound* only
-        where it is finite, ``mip_gap`` is computed from the two, and
+        where it is finite, ``optimality_gap`` is computed from the two, and
         *provenance* fills its own fields' columns.
         """
         reached = objective if has_primal else None
@@ -137,7 +138,7 @@ class Record(NamedTuple):
             objective=reached,
             has_primal=has_primal,
             dual_bound=bound,
-            mip_gap=_relative_gap(reached, bound),
+            optimality_gap=_relative_gap(reached, bound),
             solved_at=solved_at,
             **provenance._asdict(),
         )

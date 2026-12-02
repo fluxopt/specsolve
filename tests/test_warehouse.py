@@ -204,7 +204,7 @@ STRICT = {
         'objective': pl.Float64,
         'has_primal': pl.Boolean,
         'dual_bound': pl.Float64,
-        'mip_gap': pl.Float64,
+        'optimality_gap': pl.Float64,
         'solved_at': pl.Datetime('us', 'UTC'),
         'specsolve_run': pl.String,
         'slice_axis': pl.String,

@@ -279,7 +279,7 @@ def test_a_scenario_sweep_solves_each_slice_and_keys_the_answers(sweep):
         'objective',
         'has_primal',
         'dual_bound',
-        'mip_gap',
+        'optimality_gap',
         'solved_at',
         'specsolve_run',
         'slice_axis',

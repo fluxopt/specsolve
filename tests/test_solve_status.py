@@ -313,7 +313,7 @@ def test_a_mixed_integer_solve_records_the_bound_it_proved_and_its_gap(knapsack,
     assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), (
         'an optimal solve closes the gap to within its default tolerance, so a bound off by the constant shows'
     )
-    assert record.mip_gap == pytest.approx(abs(record.objective - record.dual_bound) / abs(record.objective)), (
+    assert record.optimality_gap == pytest.approx(abs(record.objective - record.dual_bound) / abs(record.objective)), (
         'one formula, over the two numbers the record holds'
     )
 
@@ -323,7 +323,9 @@ def test_a_linear_solve_records_no_bound_and_no_gap(solver_name: str):
     """An LP solved to optimality has no branch-and-bound, so no solver-proved bound distinct from its objective."""
     pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
     with sps.solve(*CASES['LP'], solver_name) as result:
-        assert (result.record.dual_bound, result.record.mip_gap) == (None, None), 'null on a model with no integers'
+        assert (result.record.dual_bound, result.record.optimality_gap) == (None, None), (
+            'null on a model with no integers'
+        )
 
 
 @pytest.mark.parametrize(
@@ -341,7 +343,7 @@ def test_the_record_keeps_a_finite_bound_and_computes_the_gap_from_it(
     objective: float, dual_bound: float | None, has_primal: bool, expected: tuple[float | None, float | None]
 ):
     record = Record.of('optimal', objective, has_primal=has_primal, solved_at=None, dual_bound=dual_bound)
-    assert (record.dual_bound, record.mip_gap) == pytest.approx(expected), (
+    assert (record.dual_bound, record.optimality_gap) == pytest.approx(expected), (
         'null rather than nan or inf, and no gap without an objective to divide by'
     )
 
@@ -390,7 +392,7 @@ def test_a_solve_stopped_before_its_first_solution_keeps_the_bound_it_proved(sol
         record = result.record
     assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False), 'stopped at the root'
     assert record.dual_bound is not None, 'the root bound survives the stop'
-    assert record.mip_gap is None, 'no objective to measure it against'
+    assert record.optimality_gap is None, 'no objective to measure it against'
 
 
 @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
