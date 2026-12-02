@@ -283,9 +283,12 @@ def test_an_optimal_solve_is_both_ok_and_readable(knapsack):
 
 
 def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The knapsack with `+ 1000` in its objective, which one sink adds outside the solver and two inside."""
+    """The knapsack with `+ 1e9` in its objective, which one sink adds outside the solver and two inside.
+
+    Larger than the objective itself, so a bound that left the constant out misses by more than any tolerance.
+    """
     spec, sources = knapsack
-    objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000'}
+    objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000000000'}
     return {**spec, 'objective': objective}, sources
 
 
