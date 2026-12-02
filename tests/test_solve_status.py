@@ -391,3 +391,18 @@ def test_a_solve_stopped_before_its_first_solution_keeps_the_bound_it_proved(sol
     assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False), 'stopped at the root'
     assert record.dual_bound is not None, 'the root bound survives the stop'
     assert record.mip_gap is None, 'no objective to measure it against'
+
+
+@pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+def test_an_infeasible_mixed_integer_solve_records_no_bound(solver_name: str):
+    """Read anyway, HiGHS reports 0.0 and Xpress -1e40 here: finite numbers that bound nothing."""
+    pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}},
+        'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
+        'constraints': {'odd': {'dims': [], 'expression': '2 * sum(x) == 3'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+    }
+    with sps.solve(spec, {'i': [0, 1]}, solver_name) as result:
+        record = result.record
+    assert (record.termination_condition, record.dual_bound) == ('infeasible', None), 'no bound on what has no optimum'
