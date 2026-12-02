@@ -1848,16 +1848,30 @@ def test_an_archived_answer_solves_again_with_the_settings_it_recorded(
         assert again.provenance.solver_options == archived.provenance.solver_options
 
 
-def test_a_non_finite_option_is_read_back_as_the_number_it_was() -> None:
-    """JSON holds no infinite number, so a record writes `time_limit=inf`, HiGHS's own default, as the string."""
+def test_the_settings_are_the_record_with_nothing_converted() -> None:
+    """The record writes `time_limit=inf` and a file name `inf` alike, so reading either back as a number would guess.
+
+    HiGHS reads the string `'inf'` as the number. Gurobi and Xpress refuse it, loudly, and the caller passes
+    the number again.
+    """
     from specsolve._answer.records import settings_of
 
-    written = _provenance('highs', {'time_limit': math.inf, 'mip_rel_gap': -math.inf})
+    written = _provenance('highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=['log_file'])
 
-    assert settings_of(written, 'this answer')['solver_options'] == {
-        'time_limit': math.inf,
-        'mip_rel_gap': -math.inf,
-    }, 'each string JSON holds an infinity as is the infinity again'
+    assert settings_of(written, 'this answer')['solver_options'] == {'log_file': 'inf', 'time_limit': 'inf'}, (
+        'every value as the record holds it'
+    )
+
+
+def test_highs_solves_again_with_an_infinite_option_read_back_as_the_string(
+    dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+) -> None:
+    sps.solve(
+        dispatch_yaml, dispatch_table_inputs, solver_options={'time_limit': math.inf}, archive=tmp_path / 'case'
+    ).close()
+    archived = sps.read_archive(tmp_path / 'case')
+    with sps.solve(archived.spec, archived.sources, **archived.solver_settings) as again:
+        assert again.objective == archived.objective
 
 
 def test_an_answer_no_solve_wrote_has_no_settings_to_solve_with() -> None:
@@ -1935,19 +1949,3 @@ def test_a_sweep_whose_slices_were_solved_apart_names_no_one_setting(
 
     with pytest.raises(sps.errors.SpecsolveError, match='2 different solver settings'):
         _ = replace(sweep, records=mixed).solver_settings
-
-
-def test_a_string_option_spelt_like_a_non_finite_number_reads_back_as_the_string() -> None:
-    """`log_file='inf'` is a file name: only an option on the solver's own recorded list is known to be numeric.
-
-    Every option on those lists is numeric or an enumeration with no value `inf` or `nan`, so a
-    recorded `"inf"` is read back as the number only there. An option named in `also_record` keeps
-    the string it was recorded as.
-    """
-    from specsolve._answer.records import settings_of
-
-    written = _provenance('highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=['log_file'])
-
-    assert settings_of(written, 'this answer')['solver_options'] == {'log_file': 'inf', 'time_limit': math.inf}, (
-        'the file name stays a string, and the listed time limit is the number again'
-    )

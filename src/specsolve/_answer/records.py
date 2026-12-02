@@ -7,7 +7,6 @@ writes them: a result, a sweep's slice, or an archive.
 from __future__ import annotations
 
 import json
-import math
 from datetime import datetime
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
@@ -16,7 +15,6 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hint
 import polars as pl
 
 from specsolve._answer.status import SolveStatus, status_of
-from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -64,17 +62,17 @@ NO_PROVENANCE = Provenance()
 #: What a record writes in place of the value of an option it does not keep.
 NOT_RECORDED = '<not recorded>'
 
-#: The strings JSON holds for the non-finite numbers it cannot, read back as those numbers.
-_NON_FINITE = {'inf': math.inf, '-inf': -math.inf, 'nan': math.nan}
-
 
 class SolverSettings(TypedDict):
     """The solver and options an answer was solved with, in the keywords every solving call takes.
 
     ``sps.solve(result.spec, result.sources, **result.solver_settings)`` asks
-    the question again on the same solver and options. An option whose value
-    the answer did not record keeps ``'<not recorded>'``, which every solving
-    call refuses by name, so a solve never runs on a value nobody chose.
+    the question again on the same solver and options. Each value is exactly
+    what the record holds, converted to nothing. An option whose value the
+    answer did not record keeps ``'<not recorded>'``, which every solving call
+    refuses by name, so a solve never runs on a value nobody chose. An infinite
+    number is recorded as the string ``'inf'``, which HiGHS reads as the
+    number and Gurobi and Xpress refuse: pass the number again for those.
     """
 
     solver_name: str
@@ -84,13 +82,10 @@ class SolverSettings(TypedDict):
 
 
 def settings_of(provenance: Provenance, what: str) -> SolverSettings:
-    """The keywords *provenance* recorded, each non-finite number read back from the string JSON holds it as.
+    """The keywords *provenance* recorded, each value as the record holds it.
 
-    Only an option on the solver's own recorded list is read back as a number:
-    every one of those is numeric or an enumeration with no value ``inf`` or
-    ``nan``. An option named in ``also_record`` is of a type nothing here
-    knows, so it keeps the string it was recorded as, as a file name ``inf``
-    must.
+    Nothing is read back as another type: the record's JSON does not say
+    whether ``'inf'`` was a number or a file name, so a conversion would guess.
 
     Raises:
         SpecsolveError: No solve wrote *what*, so it records no solver.
@@ -100,13 +95,7 @@ def settings_of(provenance: Provenance, what: str) -> SolverSettings:
             f'{what} records no solver, because no solve wrote it, so there are no settings to solve with again. '
             f'Pass solver_name and solver_options yourself.'
         )
-    listed = SOLVERS[provenance.solver].recorded_options if provenance.solver in SOLVERS else frozenset()
-    recorded: dict[str, object] = json.loads(provenance.solver_options)
-    options = {
-        name: _NON_FINITE.get(value, value) if isinstance(value, str) and name.casefold() in listed else value
-        for name, value in recorded.items()
-    }
-    return SolverSettings(solver_name=provenance.solver, solver_options=options)
+    return SolverSettings(solver_name=provenance.solver, solver_options=json.loads(provenance.solver_options))
 
 
 class Record(NamedTuple):
