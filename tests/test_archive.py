@@ -1935,3 +1935,19 @@ def test_a_sweep_whose_slices_were_solved_apart_names_no_one_setting(
 
     with pytest.raises(sps.errors.SpecsolveError, match='2 different solver settings'):
         _ = replace(sweep, records=mixed).solver_settings
+
+
+def test_a_string_option_spelt_like_a_non_finite_number_reads_back_as_the_string() -> None:
+    """`log_file='inf'` is a file name: only an option on the solver's own recorded list is known to be numeric.
+
+    Every option on those lists is numeric or an enumeration with no value `inf` or `nan`, so a
+    recorded `"inf"` is read back as the number only there. An option named in `also_record` keeps
+    the string it was recorded as.
+    """
+    from specsolve._answer.records import settings_of
+
+    written = _provenance('highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=['log_file'])
+
+    assert settings_of(written, 'this answer')['solver_options'] == {'log_file': 'inf', 'time_limit': math.inf}, (
+        'the file name stays a string, and the listed time limit is the number again'
+    )

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hint
 import polars as pl
 
 from specsolve._answer.status import SolveStatus, status_of
+from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -85,6 +86,12 @@ class SolverSettings(TypedDict):
 def settings_of(provenance: Provenance, what: str) -> SolverSettings:
     """The keywords *provenance* recorded, each non-finite number read back from the string JSON holds it as.
 
+    Only an option on the solver's own recorded list is read back as a number:
+    every one of those is numeric or an enumeration with no value ``inf`` or
+    ``nan``. An option named in ``also_record`` is of a type nothing here
+    knows, so it keeps the string it was recorded as, as a file name ``inf``
+    must.
+
     Raises:
         SpecsolveError: No solve wrote *what*, so it records no solver.
     """
@@ -93,9 +100,11 @@ def settings_of(provenance: Provenance, what: str) -> SolverSettings:
             f'{what} records no solver, because no solve wrote it, so there are no settings to solve with again. '
             f'Pass solver_name and solver_options yourself.'
         )
+    listed = SOLVERS[provenance.solver].recorded_options if provenance.solver in SOLVERS else frozenset()
     recorded: dict[str, object] = json.loads(provenance.solver_options)
     options = {
-        name: _NON_FINITE.get(value, value) if isinstance(value, str) else value for name, value in recorded.items()
+        name: _NON_FINITE.get(value, value) if isinstance(value, str) and name.casefold() in listed else value
+        for name, value in recorded.items()
     }
     return SolverSettings(solver_name=provenance.solver, solver_options=options)
 
