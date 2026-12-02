@@ -33,7 +33,7 @@ from mathspec import advice
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
 from specsolve._answer.outputs import checked_outputs
-from specsolve._answer.records import METRICS_SCHEMA, Metrics, Provenance, installed_version
+from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._answer.result import Result
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
@@ -894,7 +894,27 @@ class SolveOptions:
                 f'also_record={also_record!r} is one string, which would name each of its letters. '
                 f'Pass a list: also_record=[{also_record!r}].'
             )
+        _refuse_a_value_not_recorded(solver_options)
         return cls(solver_name, dict(solver_options or {}) or None, tuple(also_record or ()), checked_outputs(outputs))
+
+
+def _refuse_a_value_not_recorded(solver_options: Mapping[str, object] | None) -> None:
+    """Refuse an option whose value is the marker a record writes for a value it did not keep.
+
+    The marker reaches a call through [`solver_settings`][specsolve._answer.result.Result.solver_settings];
+    passed on, the solver would run on a string nobody chose, or fail in its
+    own words on an option this call can name.
+    """
+    unrecorded = sorted(
+        name for name, value in (solver_options or {}).items() if isinstance(value, str) and value == NOT_RECORDED
+    )
+    if unrecorded:
+        named = ', '.join(repr(name) for name in unrecorded)
+        raise SpecsolveError(
+            f"solver_options gives {named} the value '{NOT_RECORDED}', which an archive writes for a value it did not "
+            f'keep. Pass the value itself, or drop the option. To keep a value in later archives, name the option in '
+            f'also_record.'
+        )
 
 
 def _json_value(value: object) -> object:
@@ -924,7 +944,7 @@ def _provenance(
     served = sinks.solver(solver_name)
     recorded = served.recorded_options | {name.casefold() for name in also_record}
     options = {
-        name: _json_value(value) if name.casefold() in recorded else '<not recorded>'
+        name: _json_value(value) if name.casefold() in recorded else NOT_RECORDED
         for name, value in (solver_options or {}).items()
     }
     return Provenance(

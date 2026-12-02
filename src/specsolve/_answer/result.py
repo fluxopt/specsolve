@@ -23,6 +23,7 @@ from specsolve._answer.outputs import (
     not_requested_message,
     outputs_of,
 )
+from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
 from specsolve._names import VALUE
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Tables
     from specsolve._answer.layout import TableWriter
-    from specsolve._answer.records import Metrics, Provenance, Record
+    from specsolve._answer.records import Metrics, Provenance, Record, SolverSettings
     from specsolve._inputs import Source
 
 
@@ -413,6 +414,22 @@ class Result:
         the environment that solved it rather than the one reading it.
         """
         return self._answer.record.provenance
+
+    @property
+    def solver_settings(self) -> SolverSettings:
+        """The solver and options this answer was solved with, as the keywords every solving call takes.
+
+        ``sps.solve(result.spec, result.sources, **result.solver_settings)``
+        asks the question again on the same solver and options. Read off
+        [`provenance`][], so an answer read from an archive gives what that
+        archive recorded. An option it kept no value of holds
+        ``'<not recorded>'``, which every solving call refuses by name: pass
+        the value again, as ``{**settings['solver_options'], name: value}``.
+
+        Raises:
+            SpecsolveError: No solve wrote this answer, so it records no solver.
+        """
+        return settings_of(self.provenance, 'this answer')
 
     @property
     def record(self) -> Record:

@@ -42,7 +42,22 @@ result = sps.read_archive('case/')
 result.objective  # what it reached
 result.primal('p')  # the values it came back with
 sps.solve(result.spec, result.sources)  # the same question, asked again
+sps.solve(result.spec, result.sources, **result.solver_settings)  # on the same solver and options
 ```
+
+**`solver_settings` gives back the solver and options the archive recorded**,
+in the keywords every solving call takes. An option the record kept no value of
+holds `'<not recorded>'`, and a solve refuses it by name. Pass its value again,
+or name the option in `also_record=` when you archive, so the archive keeps it:
+
+```python
+settings = result.solver_settings
+options = {**settings['solver_options'], 'threads': 8}
+sps.solve(result.spec, result.sources, solver_name=settings['solver_name'], solver_options=options)
+```
+
+A sweep gives its settings the same way, as
+`sps.solve_over(sweep.spec, sweep.sources, sweep.axis, **sweep.solver_settings)`.
 
 **`read_archive` returns the answer itself**: the `Result`, or the `Sweep` of a
 sweep archive. It carries the `spec`, the `sources` and the `metrics` reaching

@@ -383,7 +383,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_sinks/` | how a built model leaves: a solver by name, a writer by suffix ([README](https://github.com/fluxopt/specsolve/blob/main/src/specsolve/_sinks/README.md)) |
 | `_answer/` | one solve's answer as plain data, `Answer`: its record, its metrics, its tables and why a table is not there |
 | `_answer/outputs.py` | what an answer carries: the kinds of table, and the outputs a solve is asked for |
-| `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance` |
+| `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one |
 | `_answer/status.py` | solve outcome on two axes |
 | `_answer/layout.py` | an answer on disk, written and read back, and the `ANSWER_LAYOUT` stamp |
 | `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |

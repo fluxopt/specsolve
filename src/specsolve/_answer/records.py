@@ -6,10 +6,12 @@ writes them: a result, a sweep's slice, or an archive.
 
 from __future__ import annotations
 
+import json
+import math
 from datetime import datetime
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
-from typing import TYPE_CHECKING, NamedTuple, get_args, get_type_hints
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hints
 
 import polars as pl
 
@@ -57,6 +59,45 @@ class Provenance(NamedTuple):
 
 #: The provenance of an answer no solve wrote.
 NO_PROVENANCE = Provenance()
+
+#: What a record writes in place of the value of an option it does not keep.
+NOT_RECORDED = '<not recorded>'
+
+#: The strings JSON holds for the non-finite numbers it cannot, read back as those numbers.
+_NON_FINITE = {'inf': math.inf, '-inf': -math.inf, 'nan': math.nan}
+
+
+class SolverSettings(TypedDict):
+    """The solver and options an answer was solved with, in the keywords every solving call takes.
+
+    ``sps.solve(result.spec, result.sources, **result.solver_settings)`` asks
+    the question again on the same solver and options. An option whose value
+    the answer did not record keeps ``'<not recorded>'``, which every solving
+    call refuses by name, so a solve never runs on a value nobody chose.
+    """
+
+    solver_name: str
+    """The solver, as ``solver_name`` takes it."""
+    solver_options: dict[str, object]
+    """Each option the solve was given, with its recorded value or ``'<not recorded>'``."""
+
+
+def settings_of(provenance: Provenance, what: str) -> SolverSettings:
+    """The keywords *provenance* recorded, each non-finite number read back from the string JSON holds it as.
+
+    Raises:
+        SpecsolveError: No solve wrote *what*, so it records no solver.
+    """
+    if provenance.solver is None or provenance.solver_options is None:
+        raise SpecsolveError(
+            f'{what} records no solver, because no solve wrote it, so there are no settings to solve with again. '
+            f'Pass solver_name and solver_options yourself.'
+        )
+    recorded: dict[str, object] = json.loads(provenance.solver_options)
+    options = {
+        name: _NON_FINITE.get(value, value) if isinstance(value, str) else value for name, value in recorded.items()
+    }
+    return SolverSettings(solver_name=provenance.solver, solver_options=options)
 
 
 class Record(NamedTuple):
