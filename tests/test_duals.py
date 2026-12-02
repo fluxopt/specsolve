@@ -175,3 +175,23 @@ def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(
     assert dual == pytest.approx(moves * rate, abs=1e-6), (
         f'{row} under {sense}: the dual is {dual}, and the optimum moves {rate} per unit of b'
     )
+
+
+#: Two integer columns, their bounds, an objective, and not one row.
+INTEGER_NO_ROWS = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+    'variables': {'p': {'dims': ['t'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
+    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t)'},
+}
+
+
+def test_a_mixed_integer_model_with_no_rows_prices_nothing(solver_name: str, request: pytest.FixtureRequest) -> None:
+    if solver_name == 'gurobi':
+        request.applymarker(pytest.mark.xfail(strict=True, reason='gurobi hands back an empty dual vector'))
+    if solver_name == 'xpress':
+        pytest.skip('xpress raises on a model with no rows here; #2281 fixes it')
+    with (
+        sps.solve(INTEGER_NO_ROWS, {'t': [0, 1]}, solver_name, outputs={'reduced_cost'}) as result,
+        pytest.raises(SpecsolveError, match='mixed-integer model'),
+    ):
+        result.reduced_cost('p')

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import warnings
 from typing import Any
 
 import polars as pl
@@ -19,7 +20,8 @@ from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._names import COL
-from specsolve.errors import LanguageError, SpecsolveError
+from specsolve._sinks import SOLVERS
+from specsolve.errors import LanguageError, SpecsolveError, SpecsolveWarning
 from tests.conftest import EXAMPLES_DIR, expanded, solve_written_file
 
 SOS_YAML = EXAMPLES_DIR / 'sos.yaml'
@@ -511,3 +513,58 @@ def _without_the_set() -> dict[str, Any]:
         'cost': {'dims': ['snapshot', 'generator'], 'expression': 'op_cost == sum(lam * bp_y, over=bp)'},
     }
     return raw
+
+
+# ---------------------------------------------------------------------------
+# a set kept as a set makes the model mixed-integer on every solver
+# ---------------------------------------------------------------------------
+
+#: ``spec(2)`` with one row that does not bind, so the answer has rows to price.
+WITH_A_ROW = spec(2) | {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
+
+SET_SOLVERS = ['gurobi', 'xpress']
+
+
+def _installed(solver_name: str) -> None:
+    if not SOLVERS[solver_name].is_available():
+        pytest.skip(f'{solver_name} is not installed here')
+
+
+@pytest.mark.parametrize(
+    'solver_name',
+    ['gurobi', pytest.param('xpress', marks=pytest.mark.xfail(strict=True, reason='xpress reads a basis off a set'))],
+)
+def test_a_model_kept_as_sets_ends_on_no_basis(solver_name: str) -> None:
+    _installed(solver_name)
+    with (
+        sps.solve(WITH_A_ROW, DATA, solver_name, outputs={'basis'}) as result,
+        pytest.raises(SpecsolveError, match='ended on no basis'),
+    ):
+        result.variable_basis('take')
+
+
+@pytest.mark.xfail(strict=True, reason='a model whose only discrete part is a set is started as an LP')
+@pytest.mark.parametrize('solver_name', SET_SOLVERS)
+def test_a_partial_start_on_a_model_kept_as_sets_is_a_mixed_integer_start(solver_name: str) -> None:
+    _installed(solver_name)
+    start = {'primal': {'take': pl.DataFrame({'site': ['north'], 'size': [1], 'value': [2.0]})}}
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', SpecsolveWarning)
+        with sps.solve(WITH_A_ROW, DATA, solver_name, start=start) as result:
+            assert result.objective == pytest.approx(best(2))
+
+
+@pytest.mark.parametrize(
+    'solver_name',
+    [
+        pytest.param('gurobi', marks=pytest.mark.xfail(strict=True, reason='gurobi is started as for an LP')),
+        'xpress',
+    ],
+)
+def test_a_model_kept_as_sets_starts_from_an_earlier_answer(solver_name: str) -> None:
+    _installed(solver_name)
+    with (
+        sps.solve(WITH_A_ROW, DATA, solver_name, outputs={'basis'}) as earlier,
+        sps.solve(WITH_A_ROW, DATA, solver_name, start=earlier) as result,
+    ):
+        assert result.objective == pytest.approx(best(2))
