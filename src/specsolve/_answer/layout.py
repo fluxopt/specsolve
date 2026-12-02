@@ -22,7 +22,15 @@ from mathspec import to_spec
 from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
 from specsolve._answer.outputs import is_output, kinds_of
-from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record, installed_version
+from specsolve._answer.records import (
+    BENDERS_SCHEMA,
+    METRICS_SCHEMA,
+    RECORD_SCHEMA,
+    BendersRecord,
+    Metrics,
+    Record,
+    installed_version,
+)
 from specsolve._names import RUN
 from specsolve.errors import LayoutError
 
@@ -41,15 +49,21 @@ ANSWER_LAYOUT = 5
 FORMAT_FILE = 'format.json'
 
 
-def write_format(directory: Path, outputs: Iterable[Output] | None = None, layout: int = ANSWER_LAYOUT) -> None:
+def write_format(
+    directory: Path, outputs: Iterable[Output] | None = None, layout: int = ANSWER_LAYOUT, *, decomposed: bool = False
+) -> None:
     """Stamp *directory* with the layout its contents are in, the specsolve version that wrote them, and the [`OUTPUTS`][specsolve._answer.outputs.OUTPUTS] an answer carries.
 
     An archive's own stamp, over its spec and its data, names no *outputs*.
+    An answer solved by Benders decomposition also names
+    [`BENDERS_OUTPUT`][], the one file it adds, which [`read_outputs`][]
+    drops as it drops any name it has no output for, so a reader that
+    predates the file reads the rest.
     """
     directory.mkdir(parents=True, exist_ok=True)
     stamp: dict[str, object] = {'layout': layout, 'specsolve': installed_version('specsolve')}
     if outputs is not None:
-        stamp['outputs'] = sorted(outputs)
+        stamp['outputs'] = sorted([*outputs, *([BENDERS_OUTPUT] if decomposed else [])])
     (directory / FORMAT_FILE).write_text(json.dumps(stamp))
 
 
@@ -104,6 +118,11 @@ RECORD_FILE = 'record.parquet'
 #: The spec an answer came from, as the YAML it round-trips to.
 SPEC_FILE = 'spec.yaml'
 METRICS_FILE = 'metrics.parquet'
+#: The row an answer solved by Benders decomposition writes, and no other answer does.
+BENDERS_FILE = 'decomposition/benders.parquet'
+#: The output name of [`BENDERS_FILE`][] in ``format.json``. Every decomposition method writes
+#: ``decomposition.<method>``, so a reader can tell a method it does not read from a direct solve.
+BENDERS_OUTPUT = 'decomposition.benders'
 REASONS_FILE = 'reasons.parquet'
 #: A sweep's manifest, its keys as their own type, and the coordinates
 #: of each window's horizon.
@@ -198,6 +217,9 @@ def write_answer(under: Path, answer: Answer, write: TableWriter, position: int 
     if answer.metrics is not None:
         metrics = pl.DataFrame([answer.metrics._asdict()], schema=METRICS_SCHEMA)
         write(metrics, row_file(under, METRICS_FILE, position))
+    if answer.decomposition is not None:
+        decomposed = pl.DataFrame([answer.decomposition._asdict()], schema=BENDERS_SCHEMA)
+        write(decomposed, row_file(under, BENDERS_FILE, position))
     write(pl.DataFrame([answer.record._asdict()], schema=RECORD_SCHEMA), row_file(under, RECORD_FILE, position))
 
 
@@ -222,7 +244,33 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
         row_of(Metrics, parquet.read(metrics_file).row(0, named=True), metrics_file),
         {kind: saved_tables(under / kind, eager=eager) for kind in kinds},
         read_reasons(under),
+        decomposition=read_decomposition(under),
+        unread_decomposition=unread_decomposition(under),
     )
+
+
+def unread_decomposition(directory: Path) -> str | None:
+    """The decomposition method the answer under *directory* names in its stamp and this package does not read, or ``None``.
+
+    [`read_outputs`][] drops a name it has no output for, which would read a
+    later method's answer as a direct solve; this keeps the method's name for
+    the refusal instead.
+    """
+    named = json.loads((directory / FORMAT_FILE).read_text())['outputs']
+    return next(
+        (
+            name.removeprefix('decomposition.')
+            for name in named
+            if name.startswith('decomposition.') and name != BENDERS_OUTPUT
+        ),
+        None,
+    )
+
+
+def read_decomposition(under: Path, position: int | None = None) -> BendersRecord | None:
+    """The row an answer solved by Benders decomposition left under *under*, or ``None`` where it left none."""
+    found = row_file(under, BENDERS_FILE, position)
+    return row_of(BendersRecord, parquet.read(found).row(0, named=True), found) if found.is_file() else None
 
 
 def saved_tables(under: Path, *, eager: bool) -> dict[str, pl.LazyFrame]:

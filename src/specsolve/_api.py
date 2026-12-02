@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem
     from specsolve._answer.status import SolveStatus
     from specsolve._attached import AttachedSources
+    from specsolve._benders import Benders
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
     from specsolve._start import Start
@@ -661,6 +662,11 @@ class Model:
             raise SpecsolveError(_no_infeasible_subsystem_message(self._solver.name, readback.discrete(model)))
         return readback.infeasible_subsystem(model, found)
 
+    def _right_hand_sides(self) -> dict[str, pl.LazyFrame]:
+        """Each constraint's right-hand sides as built, laid out as its duals and its dual ray are."""
+        model = self._standing('to read right-hand sides out of')
+        return readback.per_constraint(model, model.tables.rows['rhs'].alias('value'))
+
     def _evaluator(
         self,
         primals: Mapping[str, pl.DataFrame],
@@ -791,6 +797,7 @@ def solve(
     archive: str | Path | None = None,
     outputs: Iterable[Output] = (),
     start: Result | Start | None = None,
+    decomposition: Benders | None = None,
 ) -> Result:
     """Build *spec* and solve it in one call.
 
@@ -805,7 +812,13 @@ def solve(
         also_record: As [`Model.solve`][] takes them.
         archive: As [`Model.solve`][] takes it — a ``.zip``, or a directory.
         outputs: As [`Model.solve`][] takes them.
-        start: As [`Model.solve`][] takes it.
+        start: As [`Model.solve`][] takes it. With *decomposition*, only the
+            first-stage values are read: the loop begins at that first stage
+            rather than at the master's first guess, which can change how many
+            steps it takes and, among tied optima, which one comes back.
+        decomposition: How to solve it: ``None`` solves the whole model,
+            and a [`Benders`][specsolve._benders.Benders] solves a
+            master and a subproblem in turn and answers as the whole model.
 
     Returns:
         The solution. It owns its tables; the model and the solver are
@@ -817,6 +830,8 @@ def solve(
             [`Model.solve`][] raises.
     """
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
+    if decomposition is not None:
+        return decomposition._solve(spec, sources, options, archive, start)
     model = build(spec, sources)
     try:
         return model._solve(options, start, archive)

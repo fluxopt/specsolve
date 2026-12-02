@@ -40,7 +40,8 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Tables
     from specsolve._answer.layout import TableWriter
-    from specsolve._answer.records import Metrics, Provenance, Record
+    from specsolve._answer.records import BendersRecord, Metrics, Provenance, Record
+    from specsolve._benders import Benders
     from specsolve._inputs import Source
 
 
@@ -334,6 +335,9 @@ class Result:
     _spec: Spec | None = None
     #: The data this answered, where an archive holds it. ``None`` where none does.
     _sources: Mapping[str, Source] | None = None
+    #: How [`decomposition`][] rebuilds the method from its row; the method's
+    #: own module hands it over, since this one may not import it.
+    _method_from: Callable[[BendersRecord], Benders] | None = None
 
     @property
     def status(self) -> str:
@@ -413,6 +417,46 @@ class Result:
         the environment that solved it rather than the one reading it.
         """
         return self._answer.record.provenance
+
+    @property
+    def decomposition(self) -> Benders | None:
+        """The decomposition this answer was solved with, as it was passed; ``None`` for a solve of the whole model.
+
+        Rebuilt from [`decomposition_record`][] at each read, so a setting an
+        older specsolve wrote that this one does not take fails here alone,
+        and every table still reads. It holds the algorithm's settings and
+        runs as it stands; the master's solver and options are in
+        [`decomposition_record`][] for reading, as [`provenance`][] holds the
+        call's. To run the master on them again:
+        ``dataclasses.replace(result.decomposition, solver_name_master=..., solver_options_master={...})``.
+
+        Raises:
+            SpecsolveError: The archive names a decomposition method this
+                specsolve does not read.
+        """
+        if (method := self._answer.unread_decomposition) is not None:
+            raise SpecsolveError(
+                f'this answer was decomposed by {method!r}, which this specsolve does not read. Upgrade specsolve '
+                f'to read it; every table of the answer reads as it stands.'
+            )
+        row = self._answer.decomposition
+        if row is None:
+            return None
+        assert self._method_from is not None, (
+            'every answer that carries the row is made by the decomposition or read_archive, which hand the reader over'
+        )
+        return self._method_from(row)
+
+    @property
+    def decomposition_record(self) -> BendersRecord | None:
+        """How a decomposed solve was run and where it ended, as the row its archive writes; ``None`` for a solve of the whole model.
+
+        Its ``lower``, ``upper``, ``gap``, ``converged`` and ``steps`` are the
+        outcome, and ``solver_master`` and ``solver_options_master`` the
+        master's solver, redacted as [`provenance`][] is. What the loop did at
+        each step is not kept.
+        """
+        return self._answer.decomposition
 
     @property
     def record(self) -> Record:
@@ -631,8 +675,11 @@ class Result:
         return given
 
     def _read(self, kind: str, name: str) -> pl.DataFrame:
-        """*name*'s table of *kind*: what the reader of every kind but an expression returns."""
-        return _named(self._carried(kind, name), name, ENTRIES[kind]).pipe(collected)
+        """*name*'s table of *kind*: what the reader of every kind but an expression returns, or why this answer has none of *name*."""
+        tables = self._carried(kind, name)
+        if (absent := named_reasons(self._answer.reasons, kind).get(name)) is not None:
+            raise SpecsolveError(absent)
+        return _named(tables, name, ENTRIES[kind]).pipe(collected)
 
     def _carried(self, kind: str, name: str | None = None) -> Mapping[str, pl.LazyFrame]:
         """The tables of *kind*, any of the [`KINDS`][specsolve._answer.outputs.KINDS] but ``expression``, or why they cannot be read.
@@ -736,7 +783,11 @@ class Result:
         archive's to write, once every other member is.
         """
         carried = self._unclosed('the solution')
-        write_format(out, outputs_of(kind for kind in carried if kind in OUTPUT_KINDS))
+        write_format(
+            out,
+            outputs_of(kind for kind in carried if kind in OUTPUT_KINDS),
+            decomposed=self._answer.decomposition is not None,
+        )
         write_spec(out, self._spec)
         whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
         write_answer(out, replace(whole, metrics=None), write)

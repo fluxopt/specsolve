@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from specsolve._answer.outputs import Output
     from specsolve._answer.result import Result
     from specsolve._api import Model
+    from specsolve._benders import Benders
     from specsolve._inputs import Label, Source, SpecLike
     from specsolve._start import Start
     from specsolve._sweep.axes import CarryRule, Slice, Stitch
@@ -64,6 +65,7 @@ def solve_over(
     archive: str | Path | None = None,
     outputs: Iterable[Output] = (),
     start: Sweep | Result | Start | Literal['previous'] | None = 'previous',
+    decomposition: Benders | None = None,
 ) -> Sweep:
     """Solve *spec* once per slice of *over* and fold the answers together.
 
@@ -121,6 +123,14 @@ def solve_over(
             [`solve`][specsolve._api.Model.solve] does, and under an executor
             starts every slice from nothing. ``None`` starts every slice from
             nothing.
+        decomposition: How each slice is solved, as
+            [`solve`][specsolve._api.solve] takes it: a
+            [`Benders`][specsolve._benders.Benders] solves each slice by
+            decomposition and folds its answer as any other. *start* then
+            gives each slice's loop the first stage it begins from:
+            ``'previous'`` the first stage the slice before it chose, without
+            an executor. No cut crosses from one slice to the next, since a
+            slice's data differs.
 
     Returns:
         The sweep, which reads its answer and carries the [`axis`][specsolve._sweep.sweep.Sweep.axis] that cut it.
@@ -169,9 +179,9 @@ def solve_over(
 
     def folded(on_disk: SliceFiles | None) -> Sweep:
         if executor is None:
-            answered = _serially(spec, slices, options, plan, on_disk, starts)
+            answered = _serially(spec, slices, options, plan, on_disk, starts, decomposition)
         else:
-            answered = _pooled(executor, spec, slices, options, on_disk, starts)
+            answered = _pooled(executor, spec, slices, options, on_disk, starts, decomposition)
         return replace(Sweep._folded(key_name, stitch, answered, on_disk, key_dtype, asked, spec), axis=axis)
 
     if out is None:
@@ -180,7 +190,9 @@ def solve_over(
         refuse_another_sweep(out / ANSWER_DIR, sweep_manifest(key_name, keys, stitch, asked))
     tables = _archived_sources(program, axis, sources, slices[0].sources)
     with sweep_archive(out, spec, tables, axis.to_dict()) as (answer, write):
-        on_disk = SliceFiles.opened(answer, key_name, keys, key_dtype, stitch, asked, spec, write)
+        on_disk = SliceFiles.opened(
+            answer, key_name, keys, key_dtype, stitch, asked, spec, write, decomposed=decomposition is not None
+        )
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=on_disk.tables(eager=True))
@@ -407,8 +419,9 @@ def _serially(
     plan: Mapping[str, CarryRule],
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
+    decomposition: Benders | None = None,
 ) -> Generator[tuple[Label, Answer], None, None]:
-    """Each slice's answer, off one model updated in place.
+    """Each slice's answer, off one model updated in place, or decomposed afresh per slice where *decomposition* is given.
 
     A generator, since a slice is built from what the one before it left;
     the caller closes it to release the model. A slice the archive holds is
@@ -438,11 +451,17 @@ def _serially(
                 primals = on_disk.written('primal', position, carried)
             else:
                 with _named_slice(current.key, position, len(slices)):
-                    if model is None:
-                        model = build(spec, current.sources)
+                    if decomposition is not None:
+                        begin = starts[position]
+                        if begin == 'previous':
+                            begin = _first_stage_of(last, decomposition)
+                        answer = _answers(decomposition._solve(spec, current.sources, options, None, begin))
                     else:
-                        model.update(current.sources)
-                    answer = _answers(model._solve(options, starts[position]))
+                        if model is None:
+                            model = build(spec, current.sources)
+                        else:
+                            model.update(current.sources)
+                        answer = _answers(model._solve(options, starts[position]))
                 primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
                 if on_disk is not None:
                     answer = on_disk.write(position, current.key, answer)
@@ -451,6 +470,17 @@ def _serially(
     finally:
         if model is not None:
             model.close()
+
+
+def _first_stage_of(
+    last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None, decomposition: Benders
+) -> Start | None:
+    """The first stage the slice before chose, for the next slice's loop to begin from; ``None`` where none came before."""
+    if last is None:
+        return None
+    primals = last[2]
+    held = {v: primals[v] for v in decomposition.first_stage if v in primals}
+    return {'primal': held} if held else None
 
 
 @contextmanager
@@ -470,6 +500,7 @@ def _pooled(
     options: SolveOptions,
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
+    decomposition: Benders | None = None,
 ) -> Generator[tuple[Label, Answer], None, None]:
     """The same, from slices built independently and possibly elsewhere.
 
@@ -490,6 +521,7 @@ def _pooled(
             crosses,
             options,
             starts[position],
+            decomposition,
         )
         for position, current in enumerate(slices)
     ]
@@ -524,15 +556,21 @@ def _run_slice(
     encode_out: bool,
     options: SolveOptions,
     start: Start | Literal['previous'] | None,
+    decomposition: Benders | None = None,
 ) -> Answer:
     """One slice, start to finish, over plain data; module-level so a remote executor can pickle it."""
     sources = _decode(encoded)
     _refuse_a_path_the_worker_cannot_read(sources)
-    with build(spec, sources) as model, model._solve(options, start) as result:
-        answer = _answers(result)
-        if not encode_out:
-            return answer
-        return replace(answer, tables={kind: _encode(named, {}) for kind, named in answer.tables.items()})
+    if decomposition is not None:
+        begin = None if start == 'previous' else start
+        with decomposition._solve(spec, sources, options, None, begin) as result:
+            answer = _answers(result)
+    else:
+        with build(spec, sources) as model, model._solve(options, start) as result:
+            answer = _answers(result)
+    if not encode_out:
+        return answer
+    return replace(answer, tables={kind: _encode(named, {}) for kind, named in answer.tables.items()})
 
 
 def _refuse_a_path_the_worker_cannot_read(sources: Mapping[str, Any]) -> None:  # pyrefly: ignore[explicit-any] — what crossed to the worker

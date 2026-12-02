@@ -78,10 +78,15 @@ file in the old layout is refused by name: `INPUTS_LAYOUT` in
 `_archive_layout.py` for an archive's `spec.yaml`, `sources/` and `axis.json`,
 and `ANSWER_LAYOUT` in `_answer/layout.py` for everything else,
 `catalog.parquet` included. `read_inputs` then still reads an
-archive whose answer alone is out of date. A new output in `OUTPUT_KINDS` is the
-exception: an answer's `format.json` names the outputs it holds, so an older
-answer reads the new one as not asked for, and the layout stays. Changing what
-an existing file or output holds still raises it.
+archive whose answer alone is out of date. A new output in `OUTPUT_KINDS`, or a
+new `decomposition.<method>` output, one row per answer under
+`decomposition/<method>.parquet`, is the exception: an answer's `format.json`
+names the outputs it holds, so an older specsolve drops a name it does not
+know, a newer one reads the file as absent from an older answer, and the
+layout stays. A specsolve that reads `decomposition.` outputs refuses
+`result.decomposition` for a method it does not read rather than calling the
+answer a direct solve. Changing what an existing file or output holds still
+raises it.
 
 ## A claim carries its evidence
 

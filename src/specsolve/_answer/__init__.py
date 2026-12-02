@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     import polars as pl
 
-    from specsolve._answer.records import Metrics, Record
+    from specsolve._answer.records import BendersRecord, Metrics, Record
     from specsolve._inputs import Label
 
 #: ``{kind: {name: table}}``: one ``(dims…, value)`` table per name, under each
@@ -67,6 +67,10 @@ class Answer:
     reasons: Reasons = field(default_factory=dict)
     #: What the solver called the outcome, which the record does not hold.
     wording: str = ''
+    #: How a decomposed solve was run and where it ended; ``None`` for a solve of the whole model.
+    decomposition: BendersRecord | None = None
+    #: A decomposition method the answer's archive names and this package does not read; ``None`` otherwise.
+    unread_decomposition: str | None = None
 
     @property
     def status(self) -> SolveStatus:
@@ -85,6 +89,9 @@ class Answer:
             self,
             record=self.record._replace(slice_axis=key_name, slice=text),
             metrics=None if self.metrics is None else self.metrics._replace(slice_axis=key_name, slice=text),
+            decomposition=None
+            if self.decomposition is None
+            else self.decomposition._replace(slice_axis=key_name, slice=text),
         )
 
     def in_memory(self) -> Answer:

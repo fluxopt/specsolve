@@ -207,7 +207,8 @@ the pages from `differential/pypsa/`.
 [`examples/benders/`](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
 writes Benders decomposition as a loop over three specs.
 `tests/test_benders_example.py` checks that it reaches the optimum of the
-monolith.
+monolith, and `tests/test_decomposition.py` checks that `sps.Benders`, the same
+loop shipped, reaches it too.
 
 ## What a port could not say
 

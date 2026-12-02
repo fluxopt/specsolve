@@ -19,6 +19,7 @@ from specsolve import _parquet as parquet
 from specsolve._answer import Answer, merged_reasons, named_reasons, whole_kind_reason
 from specsolve._answer.layout import (
     ANSWER_LAYOUT,
+    BENDERS_FILE,
     HORIZON_FILE,
     KEYS_FILE,
     MANIFEST_FILE,
@@ -26,6 +27,7 @@ from specsolve._answer.layout import (
     RECORD_FILE,
     consolidated,
     other_layout,
+    read_decomposition,
     read_outputs,
     read_reasons,
     read_spec,
@@ -46,7 +48,14 @@ from specsolve._answer.outputs import (
     checked_kind,
     not_requested_message,
 )
-from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
+from specsolve._answer.records import (
+    BENDERS_SCHEMA,
+    METRICS_SCHEMA,
+    RECORD_SCHEMA,
+    BendersRecord,
+    Metrics,
+    Record,
+)
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
 from specsolve._names import RUN
@@ -188,6 +197,8 @@ class SliceFiles:
         outputs: frozenset[Output],
         spec: Spec,
         writer: TableWriter,
+        *,
+        decomposed: bool = False,
     ) -> SliceFiles:
         """The directory ready to take this sweep: stamped if it holds none, checked and never re-stamped if it does."""
         directory = Path(directory)
@@ -195,7 +206,7 @@ class SliceFiles:
         manifest = sweep_manifest(key_name, keys, stitch, outputs)
         record = directory / MANIFEST_FILE
         if not refuse_another_sweep(directory, manifest):
-            write_format(directory, outputs)
+            write_format(directory, outputs, decomposed=decomposed)
             write_spec(directory, spec)
             files._write(pl.DataFrame([pl.Series(key_name, keys, dtype=key_dtype)]), directory / KEYS_FILE)
             if stitch is not None:
@@ -229,6 +240,7 @@ class SliceFiles:
             under = self.directory / kind
             for named in under.iterdir() if under.is_dir() else []:
                 table_file(self.directory, kind, named.name, position).unlink(missing_ok=True)
+        row_file(self.directory, BENDERS_FILE, position).unlink(missing_ok=True)
 
     def _keep_reasons(self, reasons: Reasons) -> None:
         """A slice's *reasons* for what it lacks, added to the sweep's on disk before its record lands.
@@ -248,7 +260,12 @@ class SliceFiles:
         """A done slice's record and metrics, with no tables, and with no run, as one solved now has none."""
         row = {**parquet.read(row_file(self.directory, RECORD_FILE, position)).row(0, named=True), RUN: None}
         held = {**parquet.read(row_file(self.directory, METRICS_FILE, position)).row(0, named=True), RUN: None}
-        return Answer(row_of(Record, row, self.directory), row_of(Metrics, held, self.directory))
+        decomposed = read_decomposition(self.directory, position)
+        return Answer(
+            row_of(Record, row, self.directory),
+            row_of(Metrics, held, self.directory),
+            decomposition=None if decomposed is None else decomposed._replace(specsolve_run=None),
+        )
 
     def written(self, kind: str, position: int, names: Iterable[str]) -> dict[str, pl.DataFrame]:
         """The named tables of *kind* a done slice wrote; a name it did not write is absent."""
@@ -313,6 +330,10 @@ class Sweep:
     #: The spec every slice answered, as written; ``None`` only for an archive
     #: whose answer holds none.
     spec: Spec | None
+    #: One [`BendersRecord`][specsolve._answer.records.BendersRecord] per
+    #: slice solved with ``decomposition=``, keyed as [`records`][] is;
+    #: ``None`` for a sweep that decomposed no slice.
+    decompositions: pl.DataFrame | None = None
     #: The data the sweep was cut from, uncut and keyed as the file declares
     #: it, as its archive holds it; ``None`` where no archive holds this
     #: sweep. A source an EachLabel axis cuts holds the axis column first.
@@ -360,6 +381,7 @@ class Sweep:
         keys: list[Label] = []
         rows: list[Record] = []
         taken: list[Metrics] = []
+        decomposed: list[BendersRecord] = []
         tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
         reasons: Reasons = {}
         with closing(answered) as stream:
@@ -370,6 +392,8 @@ class Sweep:
                 keys.append(key)
                 rows.append(named.record)
                 taken.append(named.metrics)
+                if named.decomposition is not None:
+                    decomposed.append(named.decomposition)
                 for kind, produced in answer.tables.items():
                     for name, table in produced.items():
                         tables[kind][name].append(with_key(table, key_name, key, key_dtype))
@@ -388,6 +412,11 @@ class Sweep:
             records=_rekeyed(pl.DataFrame([row._asdict() for row in rows], schema=RECORD_SCHEMA), keyed, texts),
             metrics=_rekeyed(pl.DataFrame([row._asdict() for row in taken], schema=METRICS_SCHEMA), keyed, texts),
             spec=spec,
+            decompositions=_rekeyed(
+                pl.DataFrame([row._asdict() for row in decomposed], schema=BENDERS_SCHEMA), keyed, texts
+            )
+            if decomposed
+            else None,
             _slices=slices,
             _reasons=reasons,
             _stitch=stitch,
@@ -848,6 +877,9 @@ def _opened_sweep(under: Path) -> Sweep:
         records=_rekeyed(consolidated(under, RECORD_FILE), keys, found['keys']),
         metrics=_rekeyed(consolidated(under, METRICS_FILE), keys, found['keys']),
         spec=read_spec(under),
+        decompositions=_rekeyed(consolidated(under, BENDERS_FILE), keys, found['keys'])
+        if row_file(under, BENDERS_FILE, 0).parent.is_dir()
+        else None,
         _reasons=read_reasons(under),
         _outputs=read_outputs(under),
         _stitch=None

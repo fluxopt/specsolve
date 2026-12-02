@@ -57,6 +57,16 @@ with an underscore, and any other name under `specsolve.` is internal. The
     options:
       heading_level: 4
 
+### Solve it in parts
+
+`decomposition=` on [`solve`](#specsolve.solve) and
+[`solve_over`](#specsolve.solve_over) solves each question in parts and answers
+as the whole model.
+
+::: specsolve.Benders
+    options:
+      heading_level: 4
+
 ### What comes back
 
 ::: specsolve.types.Model
@@ -98,6 +108,10 @@ The rows and tables those hand back:
       heading_level: 4
 
 ::: specsolve.types.Metrics
+    options:
+      heading_level: 4
+
+::: specsolve.types.BendersRecord
     options:
       heading_level: 4
 

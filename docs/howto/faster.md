@@ -132,9 +132,10 @@ after the other, because each one starts where the one before stopped.
 A model that is large because of one part, such as dispatch under an
 investment choice, can be split into a small master and a large subproblem.
 The answer has a gap that you choose, so stop at 1% and the answer is within
-1%. specsolve gives no driver for it, so you write the loop.
+1%. Pass `decomposition=sps.Benders(first_stage=[...], lower_bound=..., max_steps=...)`
+to `solve` or `solve_over`, and the answer reads as a solve of the whole model.
 [The Benders example](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
-is one, checked against the whole model.
+writes the same loop by hand, checked against the whole model.
 
 ## Make the model smaller
 
