@@ -64,6 +64,9 @@ if TYPE_CHECKING:
 
 __all__ = ['build', 'check', 'evaluate', 'solve', 'tidy', 'write']
 
+#: What provenance writes in place of an option's value it does not record.
+NOT_RECORDED = '<not recorded>'
+
 
 def check(spec: SpecLike) -> Program:
     """Parse, validate and compile a spec; attach no data.
@@ -939,7 +942,7 @@ def _provenance(
     served = sinks.solver(solver_name)
     recorded = served.recorded_options | {name.casefold() for name in also_record}
     options = {
-        name: _json_value(value) if name.casefold() in recorded else '<not recorded>'
+        name: _json_value(value) if name.casefold() in recorded else NOT_RECORDED
         for name, value in (solver_options or {}).items()
     }
     return Provenance(

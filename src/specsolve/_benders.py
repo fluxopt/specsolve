@@ -25,7 +25,7 @@ from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
 from specsolve._answer.records import METRICS_SCHEMA, Decomposition, Metrics, Record
 from specsolve._answer.result import Expressions, Result
-from specsolve._api import SolveOptions, _provenance, attach_sources, build
+from specsolve._api import NOT_RECORDED, SolveOptions, _provenance, attach_sources, build
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._collect import collected
 from specsolve._engine import readback
@@ -126,12 +126,12 @@ class Benders:
             subproblem's duals are unique. A constraint only the master holds,
             and a first-stage variable, have none.
         solver_name_master: The master's solver, which is often
-            mixed-integer; ``None`` takes the call's ``solver_name``. The
-            subproblem always runs on the call's solver and options.
+            mixed-integer; ``None`` takes the call's ``solver_name``. Naming
+            one needs *solver_options_master* too. The subproblem always runs
+            on the call's solver and options.
         solver_options_master: The master's ``solver_options``, in place of
-            the call's rather than merged into them. ``None`` takes the call's
-            where the master runs on the call's solver, and none otherwise, so
-            one solver's options never reach another.
+            the call's rather than merged into them; ``{}`` for none. ``None``
+            takes the call's.
     """
 
     first_stage: Sequence[str]
@@ -150,6 +150,12 @@ class Benders:
                 f'Pass a list: first_stage=[{self.first_stage!r}].'
             )
         object.__setattr__(self, 'first_stage', tuple(self.first_stage))
+        if self.solver_name_master is not None and self.solver_options_master is None:
+            raise SpecsolveError(
+                f'Benders(solver_name_master={self.solver_name_master!r}) needs solver_options_master too: the '
+                f"call's options are never carried to a master solver you name. Pass solver_options_master={{}} "
+                f'for none.'
+            )
         if not math.isfinite(self.lower_bound):
             raise SpecsolveError(
                 f'lower_bound={self.lower_bound!r}: the master starts from it, so it is a number. Write a bound '
@@ -287,6 +293,15 @@ class _Loop:
 
     def _refuse_before_any_solve(self) -> None:
         """Refuse what the loop cannot answer exactly, before any data is read."""
+        redacted = sorted(
+            name for name, value in (self.benders.solver_options_master or {}).items() if value == NOT_RECORDED
+        )
+        if redacted:
+            raise SpecsolveError(
+                f'Benders.solver_options_master has values the archive did not record: '
+                f'{", ".join(repr(name) for name in redacted)}. Pass them again, as '
+                f'dataclasses.replace(benders, solver_options_master={{...}}).'
+            )
         if self.options.outputs & {'basis'}:
             raise SpecsolveError(f"outputs={{'basis'}}: {NO_BASIS} Ask for the other outputs.")
         if 'reduced_cost' in self.options.outputs and self.benders.duals is None:
@@ -333,15 +348,14 @@ class _Loop:
         solver this environment cannot run is refused before any build.
         """
         given, call = self.benders, self.options
-        solver_name = given.solver_name_master or call.solver_name
-        if given.solver_options_master is not None:
-            solver_options = dict(given.solver_options_master)
-        elif solver_name == call.solver_name:
-            solver_options = call.solver_options
-        else:
-            solver_options = None
+        solver_options = (
+            call.solver_options if given.solver_options_master is None else dict(given.solver_options_master)
+        )
         return replace(
-            call, solver_name=solver_name, solver_options=solver_options, outputs=call.outputs - {'reduced_cost'}
+            call,
+            solver_name=given.solver_name_master or call.solver_name,
+            solver_options=solver_options,
+            outputs=call.outputs - {'reduced_cost'},
         )
 
     @property

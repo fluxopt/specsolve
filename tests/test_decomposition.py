@@ -315,17 +315,55 @@ def test_a_decomposed_sweep_begins_each_slice_where_the_one_before_ended():
 @pytest.mark.parametrize(
     ('master', 'expected'),
     [
-        pytest.param({'solver_options_master': {'time_limit': 5.0}}, {'time_limit': 5.0}, id='override-replaces'),
-        pytest.param({}, {'random_seed': 3}, id='same-solver-takes-the-calls'),
-        pytest.param({'solver_name_master': 'gurobi'}, None, id='another-solver-takes-none'),
+        pytest.param({}, ('highs', {'random_seed': 3}), id='neither-takes-the-calls'),
+        pytest.param(
+            {'solver_options_master': {'time_limit': 5.0}}, ('highs', {'time_limit': 5.0}), id='options-replace'
+        ),
+        pytest.param(
+            {'solver_name_master': 'gurobi', 'solver_options_master': {}}, ('gurobi', {}), id='both-exactly-as-given'
+        ),
     ],
 )
-def test_the_masters_options_never_cross_solvers(master, expected):
-    """HiGHS's options reach a HiGHS master, and no Gurobi master; the subproblem always takes the call's."""
+def test_the_master_runs_on_what_it_is_given(master, expected):
+    """The subproblem always takes the call's solver and options."""
     call = SolveOptions.of('highs', {'random_seed': 3}, None, ())
     loop = _Loop(sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=5, **master), MONOLITH, SOURCES, call)
-    assert loop._master_options.solver_options == expected
+    assert (loop._master_options.solver_name, loop._master_options.solver_options) == expected, (
+        'the master solver and options, as the table in the docstring of Benders sets them'
+    )
     assert loop._sub_options == call, 'the subproblem runs on what the call passed'
+
+
+def test_a_named_master_solver_needs_its_options():
+    with pytest.raises(SpecsolveError, match="the call's options are never carried to a master solver you name"):
+        sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=5, solver_name_master='gurobi')
+
+
+@pytest.mark.parametrize('options', [pytest.param(None, id='none'), pytest.param({}, id='empty')])
+def test_the_masters_options_survive_the_archive(options, tmp_path):
+    """``{}`` and ``None`` mean different things, so writing one out must not turn it into the other."""
+    given = sps.Benders(first_stage=['cap'], lower_bound=0, max_steps=25, solver_options_master=options)
+    sps.solve(MONOLITH, SOURCES, decomposition=given, archive=tmp_path / 'run')
+    assert sps.read_archive(tmp_path / 'run').decomposition == given, 'read back as it was passed'
+
+
+def test_a_decomposition_holding_unrecorded_options_is_refused_and_a_recorded_one_reruns(tmp_path):
+    """The archive keeps an option's name and not its value where provenance does not record it."""
+    given = sps.Benders(
+        first_stage=['cap'],
+        lower_bound=0,
+        max_steps=25,
+        solver_options_master={'time_limit': 100.0, 'log_file': 'm.log'},
+    )
+    sps.solve(MONOLITH, SOURCES, decomposition=given, archive=tmp_path / 'run')
+    back = sps.read_archive(tmp_path / 'run').decomposition
+    assert back.solver_options_master == {'time_limit': 100.0, 'log_file': '<not recorded>'}, 'readable as archived'
+    with pytest.raises(SpecsolveError, match="has values the archive did not record: 'log_file'"):
+        sps.solve(MONOLITH, SOURCES, decomposition=back)
+    recorded = replace(back, solver_options_master={'time_limit': 100.0})
+    assert sps.solve(MONOLITH, SOURCES, decomposition=recorded).objective == pytest.approx(9600.0), (
+        'with every value recorded, it reruns as is'
+    )
 
 
 def test_a_loop_cut_short_answers_iteration_limit():
