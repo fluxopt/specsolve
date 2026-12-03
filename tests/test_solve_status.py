@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import ast
 import inspect
-from typing import Any, NamedTuple
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -19,11 +21,16 @@ import specsolve as sps
 from specsolve._answer.records import Metrics, Record, _column_types
 from specsolve._answer.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._sinks import SOLVERS
+from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
+from specsolve._sinks.solver import Basis, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
 from tests.conftest import CASES
+
+if TYPE_CHECKING:
+    from specsolve._sinks.tables import SinkTables
 
 # ---------------------------------------------------------------------------
 # linopy as the oracle for the vocabulary
@@ -344,6 +351,181 @@ def test_the_record_computes_the_gap_from_the_bound(
     assert (record.dual_bound, record.optimality_gap) == pytest.approx(expected), (
         'no gap without a bound, or without an objective to divide by'
     )
+
+
+class _Answering(Solver):
+    """A library that answers every question, whatever the solve concluded, so only `Solver.run` holds the rules.
+
+    It records each question it is asked.
+    """
+
+    name = 'answering'
+    requires = ()
+    capabilities = Capabilities(supports=frozenset({'integrality', 'sos'}))
+    unavailable_message = ''
+    lp_values = MappingProxyType({'complete': 'used', 'partial': 'refused'})
+    recorded_options = frozenset()
+
+    def __init__(self, tables: SinkTables, status: SolveStatus, bound: float) -> None:
+        self.asked: list[str] = []
+        self._status, self._bound = status, bound
+        super().__init__(tables)
+
+    def _zeros(self, asked: str, length: int) -> pl.Series:
+        self.asked.append(asked)
+        return pl.zeros(length, dtype=pl.Float64, eager=True)
+
+    def _load(self, tables: SinkTables) -> None:
+        pass
+
+    def push(self, tables: SinkTables) -> None:
+        pass
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray]:
+        self.asked.append('basis')
+        return np.zeros(self._columns, dtype=np.int8), np.zeros(self._rows, dtype=np.int8)
+
+    def _start_from_basis(self, basis: Basis) -> None:
+        pass
+
+    def _start_from_values(self, values: Any) -> None:
+        pass
+
+    def _solve(self, tables: SinkTables) -> SolveStatus:
+        return self._status
+
+    def _objective(self, tables: SinkTables) -> float:
+        self.asked.append('objective')
+        return 0.0
+
+    def _primal(self) -> pl.Series:
+        return self._zeros('primal', self._columns)
+
+    def _duals(self) -> pl.Series:
+        return self._zeros('dual', self._rows)
+
+    def _activity(self) -> pl.Series:
+        return self._zeros('activity', self._rows)
+
+    def dual_bound(self, tables: SinkTables) -> float | None:
+        self.asked.append('dual_bound')
+        return self._bound
+
+    def dual_ray(self) -> pl.Series:
+        return self._zeros('dual_ray', self._rows)
+
+    def infeasible_subsystem(self) -> None:
+        return None
+
+    def forget(self) -> None:
+        pass
+
+    @property
+    def handle(self) -> None:
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+def _answered(case: str, status: SolveStatus, bound: float = 90.0) -> SolveAnswer:
+    """What `Solver.run` hands back from `_Answering` over *case*, with a basis asked for."""
+    with sps.build(*CASES[case]) as model:
+        tables = model._built.tables
+        return _Answering(tables, status, bound).run(tables, basis=True)
+
+
+@pytest.mark.parametrize(
+    ('case', 'status', 'kept'),
+    [
+        pytest.param('LP', SolveStatus('optimal'), {'dual', 'basis', 'dual_bound'}, id='an-lp-keeps-prices-and-basis'),
+        pytest.param('MIP', SolveStatus('optimal'), {'dual_bound'}, id='a-model-that-branches-has-no-prices-or-basis'),
+        pytest.param(
+            'LP', SolveStatus('infeasible', has_primal=False), {'dual_ray'}, id='an-infeasible-stop-has-a-ray'
+        ),
+    ],
+)
+def test_an_answer_carries_only_what_the_solve_defines(case: str, status: SolveStatus, kept: set[str]) -> None:
+    """Read anyway, Gurobi hands back an empty dual vector for a mixed-integer model with no rows, Xpress a
+    trivial basis after branching on a set, and a basis read after a solve that left no primal describes nothing."""
+    answer = _answered(case, status)
+    carried = {field for field in ('dual', 'basis', 'dual_ray', 'dual_bound') if getattr(answer, field) is not None}
+    assert carried == kept, 'the answer carries what the solve defines, whatever the library answered'
+
+
+#: What every solve that left a primal is read for.
+_SOLUTION = {'objective', 'primal', 'activity'}
+
+_NO_PRIMAL = {'has_primal': False}
+
+
+@pytest.mark.parametrize(
+    ('case', 'status', 'basis', 'asked'),
+    [
+        pytest.param('LP', SolveStatus('optimal'), True, _SOLUTION | {'dual', 'basis', 'dual_bound'}, id='an-lp'),
+        pytest.param('LP', SolveStatus('optimal'), False, _SOLUTION | {'dual', 'dual_bound'}, id='no-basis-asked-for'),
+        pytest.param('MIP', SolveStatus('optimal'), True, _SOLUTION | {'dual_bound'}, id='a-model-that-branches'),
+        pytest.param('MIP', SolveStatus('time_limit'), True, _SOLUTION | {'dual_bound'}, id='a-limit-on-a-solution'),
+        pytest.param(
+            'MIP', SolveStatus('time_limit', **_NO_PRIMAL), True, {'dual_bound'}, id='a-limit-before-a-solution'
+        ),
+        pytest.param('LP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-lp'),
+        pytest.param(
+            'MIP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-model-that-branches'
+        ),
+        pytest.param('MIP', SolveStatus('unbounded', **_NO_PRIMAL), True, set(), id='an-unbounded-stop'),
+        pytest.param('MIP', SolveStatus('internal_solver_error', **_NO_PRIMAL), True, set(), id='a-solve-that-errored'),
+    ],
+)
+def test_a_solver_is_asked_only_for_what_the_answer_may_carry(
+    case: str, status: SolveStatus, basis: bool, asked: set[str]
+) -> None:
+    """A reader that is never called has nothing to get wrong.
+
+    Asked for a basis after branching on a set, Xpress answers with a trivial one.
+    """
+    with sps.build(*CASES[case]) as model:
+        tables = model._built.tables
+        solver = _Answering(tables, status, 90.0)
+        solver.run(tables, basis=basis)
+    assert set(solver.asked) == asked, 'a reader the status and the model rule out is never called'
+
+
+@pytest.mark.parametrize(
+    ('status', 'reported', 'kept'),
+    [
+        pytest.param(SolveStatus('optimal'), 90.0, 90.0, id='a-finite-bound'),
+        pytest.param(SolveStatus('time_limit', has_primal=False), 90.0, 90.0, id='a-limit-before-a-solution'),
+        pytest.param(SolveStatus('optimal'), float('inf'), None, id='no-bound-proved-yet'),
+        pytest.param(SolveStatus('optimal'), float('nan'), None, id='a-nan-bound'),
+        pytest.param(SolveStatus('infeasible', has_primal=False), 0.0, None, id='after-an-infeasible-stop'),
+    ],
+)
+def test_an_answer_keeps_a_bound_only_where_it_bounds_something(
+    status: SolveStatus, reported: float, kept: float | None
+) -> None:
+    answer = _answered('MIP', status, reported)
+    assert answer.dual_bound == kept, 'a number that bounds nothing reads as no bound, never as 0, inf or nan'
+
+
+def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved() -> None:
+    """Gurobi searches a nonconvex model spatially, though no column is an integer.
+
+    Gated on the integers and sets, the bound that search proved was dropped.
+    """
+    pytest.importorskip('gurobipy')
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}},
+        'variables': {
+            'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
+            'y': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
+        },
+        'constraints': {'cap': {'dims': ['i'], 'expression': 'x + y <= 12'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(x * y - 0.1 * x * x)'},
+    }
+    with sps.solve(spec, {'i': [0, 1, 2]}, 'gurobi') as result:
+        record = result.record
+    assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), 'the search proved its optimum'
 
 
 def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
