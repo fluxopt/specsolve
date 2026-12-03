@@ -14,7 +14,7 @@ from mathspec.program import assumption_message
 
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed
-from specsolve._engine.scope import Scope
+from specsolve._engine.scope import Scope, position_column
 from specsolve._engine.specialize import rules_out
 from specsolve._messages import coordinate_text
 from specsolve.errors import DataError
@@ -33,23 +33,25 @@ def check_assumptions(program: Program, attached: AttachedSources) -> None:
 
     Raises:
         DataError: An assumption the data does not hold, in the language's own
-            words, with one coordinate it fails at.
+            words, with the first coordinate it fails at in dimension order.
     """
     scope = Scope(program, attached, {})
     for name, assumption in program.assumptions.items():
         if rules_out(assumption.where, attached):
             continue
-        failing = _a_coordinate_it_fails_at(scope, assumption)
+        failing = _first_coordinate_it_fails_at(scope, assumption)
         if failing is not None:
             raise DataError(f'{assumption_message(name, assumption)}{failing}')
 
 
-def _a_coordinate_it_fails_at(scope: Scope, assumption: Assumption) -> str | None:
-    """One coordinate the assumption does not hold at, or ``None`` where it holds everywhere.
+def _first_coordinate_it_fails_at(scope: Scope, assumption: Assumption) -> str | None:
+    """The first coordinate the assumption does not hold at, or ``None`` where it holds everywhere.
 
-    A condition with no value at a coordinate does not hold there. The empty
-    string answers a failing assumption over no dimensions. One over a dimension
-    without a label has no coordinate to fail at, so it is not read.
+    The failing rows arrive in whatever order the engine joined them, so they are
+    sorted by position: the coordinate named is the first in dimension order on
+    every build. A condition with no value at a coordinate does not hold there.
+    The empty string answers a failing assumption over no dimensions. One over a
+    dimension without a label has no coordinate to fail at, so it is not read.
     """
     failing = ~assumption.holds
     if assumption.where is not None:
@@ -57,7 +59,8 @@ def _a_coordinate_it_fails_at(scope: Scope, assumption: Assumption) -> str | Non
     dims = scope.in_dimension_order(failing.dims)
     if any(not scope.data.dimensions[d].size for d in dims):
         return None
-    offending = narrowed(scope, dims, failing).head(1).pipe(collected)
+    in_order = narrowed(scope, dims, failing).sort([position_column(d) for d in dims])
+    offending = in_order.head(1).pipe(collected)
     if not offending.height:
         return None
     row = offending.row(0, named=True)

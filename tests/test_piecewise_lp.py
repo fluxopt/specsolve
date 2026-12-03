@@ -420,13 +420,13 @@ class TestTheCurvatureThatMakesItExact:
         with pytest.raises(DataError, match='exact only for a convex curve'):
             sps.build(expanded(stretched), _relational(load=[5e5, 1.5e6, 2.5e6], xs=xs, ys=concave))
 
-    @pytest.mark.xfail(
-        reason='a refusal names whichever failing coordinate the query returns first',
-        raises=AssertionError,
-        strict=True,
-    )
     def test_a_curve_that_bends_the_wrong_way_twice_is_refused_at_the_first_breakpoint(self):
-        """Twenty builds on each lane name one breakpoint, the first of the two the curve fails at."""
+        """Twenty builds on each lane name one breakpoint, the first of the two the curve fails at.
+
+        The refusal named whichever failing row the query returned first, so this
+        curve was refused at `bp=1` on one build and at `bp=2` on another, on
+        either lane.
+        """
         stretched = override(pyyaml.safe_load(SPEC), **{'variables.p.bounds.upper': 3e6})
         sources = _relational(
             load=[5e5, 1.5e6, 2.5e6], xs=[0.0, 1e6, 2e6, 3e6], ys=[0.0, 1e6, 2e6 - 1000.0, 3e6 - 3000.0]
