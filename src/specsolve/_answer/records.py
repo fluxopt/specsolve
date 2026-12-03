@@ -6,10 +6,12 @@ writes them: a result, a sweep's slice, or an archive.
 
 from __future__ import annotations
 
+import json
+import math
 from datetime import datetime
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
-from typing import TYPE_CHECKING, NamedTuple, get_args, get_type_hints
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hints
 
 import polars as pl
 
@@ -58,6 +60,44 @@ class Provenance(NamedTuple):
 #: The provenance of an answer no solve wrote.
 NO_PROVENANCE = Provenance()
 
+#: What a record writes in place of the value of an option it does not keep.
+NOT_RECORDED = '<not recorded>'
+
+
+class SolverSettings(TypedDict):
+    """The solver and options an answer was solved with, in the keywords every solving call takes.
+
+    ``sps.solve(result.spec, result.sources, **result.solver_settings)`` asks
+    the question again on the same solver and options. Each value is exactly
+    what the record holds, converted to nothing. An option whose value the
+    answer did not record keeps ``'<not recorded>'``, which every solving call
+    refuses by name, so a solve never runs on a value nobody chose. An infinite
+    number is recorded as the string ``'inf'``, which HiGHS reads as the
+    number and Gurobi and Xpress refuse: pass the number again for those.
+    """
+
+    solver_name: str
+    """The solver, as ``solver_name`` takes it."""
+    solver_options: dict[str, object]
+    """Each option the solve was given, with its recorded value or ``'<not recorded>'``."""
+
+
+def settings_of(provenance: Provenance, what: str) -> SolverSettings:
+    """The keywords *provenance* recorded, each value as the record holds it.
+
+    Nothing is read back as another type: the record's JSON does not say
+    whether ``'inf'`` was a number or a file name, so a conversion would guess.
+
+    Raises:
+        SpecsolveError: No solve wrote *what*, so it records no solver.
+    """
+    if provenance.solver is None or provenance.solver_options is None:
+        raise SpecsolveError(
+            f'{what} records no solver, because no solve wrote it, so there are no settings to solve with again. '
+            f'Pass solver_name and solver_options yourself.'
+        )
+    return SolverSettings(solver_name=provenance.solver, solver_options=json.loads(provenance.solver_options))
+
 
 class Record(NamedTuple):
     """How a solve terminated, what it reached, and when.
@@ -77,6 +117,19 @@ class Record(NamedTuple):
     #: say: a run stopped at a limit before any incumbent is ``ok`` with
     #: nothing to read.
     has_primal: bool
+    #: The bound the solver's search proved on the optimum, on the objective
+    #: this row holds: no better objective exists than this. Null where no
+    #: search proved one, as an LP or a run stopped before its first bound. A
+    #: mixed-integer solve searches, and so does Gurobi on a quadratic model
+    #: that is not convex. linopy calls it ``dual_bound`` too.
+    dual_bound: float | None = None
+    #: The relative optimality gap: how far [`objective`][] may still be from
+    #: the optimum, ``|objective - dual_bound| / |objective|``. Not a duality
+    #: gap, nor the gap tolerance a solve was asked for. Computed here from the two
+    #: columns rather than taken from the solver, whose formulas differ, so one
+    #: definition holds for every solver. Null without both numbers, or where
+    #: the objective is zero.
+    optimality_gap: float | None = None
     #: When the solver returned, in UTC, or ``None`` for a solve that carried
     #: no clock, such as a result built by hand.
     solved_at: datetime | None = None
@@ -108,19 +161,24 @@ class Record(NamedTuple):
         has_primal: bool,
         solved_at: datetime | None,
         provenance: Provenance = NO_PROVENANCE,
+        dual_bound: float | None = None,
     ) -> Record:
         """The row a solve that terminated this way writes; each argument fills the column of its name.
 
         ``status`` is derived from *termination_condition*, *objective* is
-        kept only where *has_primal* says there are values, and *provenance*
-        fills its own fields' columns.
+        kept only where *has_primal* says there are values, ``optimality_gap``
+        is computed from it and *dual_bound*, and
+        *provenance* fills its own fields' columns.
         """
+        reached = objective if has_primal else None
         return cls(
-            status_of(termination_condition),
-            termination_condition,
-            objective if has_primal else None,
-            has_primal,
-            solved_at,
+            status=status_of(termination_condition),
+            termination_condition=termination_condition,
+            objective=reached,
+            has_primal=has_primal,
+            dual_bound=dual_bound,
+            optimality_gap=_relative_gap(reached, dual_bound),
+            solved_at=solved_at,
             **provenance._asdict(),
         )
 
@@ -165,6 +223,13 @@ def _column_types(record: type[NamedTuple]) -> dict[str, pl.DataType | type[pl.D
 #: [`Record`][]'s columns as they are written, so an absent value keeps its
 #: column's type rather than the ``Null`` one polars infers from a single row.
 RECORD_SCHEMA = _column_types(Record)
+
+
+def _relative_gap(objective: float | None, dual_bound: float | None) -> float | None:
+    """``|objective - dual_bound| / |objective|``, Gurobi's definition, or ``None`` where it divides by nothing."""
+    if objective is None or dual_bound is None or objective == 0 or not math.isfinite(objective):
+        return None
+    return abs(objective - dual_bound) / abs(objective)
 
 
 class Metrics(NamedTuple):

@@ -1,0 +1,435 @@
+# solve_over: what a sweep refuses before it cuts a slice, the key a slice is read under, and what a carry hands on.
+models:
+  - &dispatch
+    dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
+    parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, load: {dims: [snapshot]}}
+    variables: {p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}}
+    constraints: {balance: {dims: [snapshot], expression: 'sum(p, over=generator) == load'}}
+    objective: {sense: minimize, expression: sum(p * cost)}
+  - &window
+    dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
+    parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, load: {dims: [snapshot]}, soc_initial: {dims: []}}
+    variables:
+      p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
+      charge: {dims: [snapshot], bounds: {lower: 0, upper: 30}}
+      discharge: {dims: [snapshot], bounds: {lower: 0, upper: 30}}
+      soc: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+    constraints:
+      balance: {dims: [snapshot], expression: 'sum(p, over=generator) + discharge - charge == load'}
+      soc_open: {dims: [snapshot], where: 'position(snapshot) == 0', expression: 'soc == soc_initial + charge * 0.9 - discharge'}
+      soc_step:
+        dims: [snapshot]
+        where: 'position(snapshot) > 0'
+        expression: 'soc == shift(soc, along=snapshot, offset=1) + charge * 0.9 - discharge'
+    objective: {sense: minimize, expression: sum(p * cost)}
+  - &stores
+    dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}, storage: {dtype: str}}
+    parameters:
+      p_max: {dims: [generator]}
+      cost: {dims: [generator]}
+      load: {dims: [snapshot]}
+      soc_initial: {dims: [storage]}
+      efficiency: {dims: [storage]}
+    variables:
+      p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
+      charge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
+      discharge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
+      soc: {dims: [snapshot, storage], bounds: {lower: 0, upper: 100}}
+    constraints:
+      balance: {dims: [snapshot], expression: 'sum(p, over=generator) + sum(discharge, over=storage) - sum(charge, over=storage) == load'}
+      soc_open:
+        dims: [snapshot, storage]
+        where: 'position(snapshot) == 0'
+        expression: 'soc == soc_initial + charge * efficiency - discharge'
+      soc_step:
+        dims: [snapshot, storage]
+        where: 'position(snapshot) > 0'
+        expression: 'soc == shift(soc, along=snapshot, offset=1) + charge * efficiency - discharge'
+    objective: {sense: minimize, expression: sum(p * cost)}
+  - &myopic
+    dimensions: {generator: {dtype: str}}
+    parameters: {existing: {dims: [generator]}, cost: {dims: [generator]}, demand: {dims: []}}
+    variables:
+      build: {dims: [generator], bounds: {lower: 0, upper: 50}}
+      total: {dims: [generator], bounds: {lower: 0, upper: 200}}
+    constraints:
+      accumulate: {dims: [generator], expression: 'total == existing + build'}
+      meet: {dims: [], expression: 'sum(total, over=generator) >= demand'}
+    objective: {sense: minimize, expression: 'sum(build * cost, over=generator)'}
+data:
+  - &static
+    generator: {generator: [wind, gas]}
+    p_max: {generator: [wind, gas], value: [10.0, 100.0]}
+    cost: {generator: [wind, gas], value: [1.0, 50.0]}
+  - &scenarios
+    <<: *static
+    snapshot: {snapshot: [0, 1, 2, 3]}
+    load:
+      scenario: [low, low, low, low, mid, mid, mid, mid, high, high, high, high]
+      snapshot: [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+      value: [5.0, 6.0, 7.0, 8.0, 10.0, 11.0, 12.0, 13.0, 15.0, 16.0, 17.0, 18.0]
+  - &one_load {<<: *static, snapshot: [0, 1, 2, 3], load: {snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}}
+  - &span8
+    <<: *static
+    snapshot: [0, 1, 2, 3, 4, 5, 6, 7]
+    load: &load8 {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0]}
+    soc_initial: {value: [0.0]}
+  - &unseeded
+    <<: *static
+    snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    load: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]}
+  - &span12 {<<: *unseeded, soc_initial: {value: [0.0]}}
+  - &periods
+    generator: {generator: [wind, gas]}
+    cost: {generator: [wind, gas], value: [1.0, 50.0]}
+    existing: {generator: [wind, gas], value: [0.0, 0.0]}
+    demand: {period: [1, 2, 3], value: [10.0, 25.0, 40.0]}
+
+cases:
+  - id: an-axis-naming-a-column-no-source-carries-says-so
+    why: A label sweep reads its labels off the sources, so an axis no source carries has nothing to cut.
+    spec: *dispatch
+    sources: *scenarios
+    call: solve
+    over: {each: label, dim: draw}
+    expect: {raises: DataError, says: no source carries a 'draw' column}
+  - &no_axis
+    id: an-over-that-is-no-axis-is-refused-before-anything-is-read/a-list-of-pairs
+    why: Anything but an axis is refused by its type rather than at the first attribute an axis has.
+    spec: *dispatch
+    sources: *scenarios
+    call: solve
+    over: [[low, {}], [high, {}]]
+    expect: {raises: SpecsolveError, says: [over= takes EachLabel or EachWindow, (got list)]}
+  - <<: *no_axis
+    id: an-over-that-is-no-axis-is-refused-before-anything-is-read/the-name-of-a-dimension
+    over: scenario
+    expect: {raises: SpecsolveError, says: [over= takes EachLabel or EachWindow, (got str)]}
+  - &axis_dict
+    id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/no-each
+    why: An axis given as plain data names its kind and its keys, and the refusal lists the ones it takes.
+    spec: *window
+    sources: *span12
+    call: solve
+    over: {dim: snapshot}
+    expect: {raises: SpecsolveError, says: "under 'each', one of ['label', 'window'] (got None)"}
+  - <<: *axis_dict
+    id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/an-each-that-names-no-axis
+    over: {each: slice, dim: snapshot}
+    expect: {raises: SpecsolveError, says: (got 'slice')}
+  - <<: *axis_dict
+    id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/a-key-the-axis-does-not-take
+    over: {each: label, dim: period, carries: {}}
+    expect: {raises: SpecsolveError, matches: "takes 'each' and \\['dim', 'carry', 'key_name'\\].*\\['carries'\\] is not one of them"}
+  - <<: *axis_dict
+    id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/a-key-the-axis-needs
+    over: {each: window, dim: snapshot, horizon: 4}
+    expect: {raises: SpecsolveError, says: "['dim', 'horizon', 'lookahead'] are required: ['lookahead'] is missing"}
+  - id: a-horizon-list-that-stops-short-of-the-axis-is-refused
+    why: The labels past the last horizon would be solved by no window, and the stitch would read as a whole schedule.
+    spec: *window
+    sources: *span12
+    call: solve
+    over: {each: window, dim: snapshot, horizon: [3, 4], lookahead: 0}
+    expect: {raises: DataError, matches: 'keeps 7 label\(s\) across 2 window\(s\).*has 12'}
+  - id: a-budget-over-the-whole-windowed-dimension-is-refused-with-the-change-that-would-lift-it
+    why: A sum over every snapshot couples every window, and the refusal names the rolling form that windows.
+    spec: *window
+    patch: {constraints.extra: {dims: [], expression: 'sum(discharge, over=snapshot) <= 100'}}
+    sources: *span8
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+    expect: {raises: SpecsolveError, says: ["constraint 'extra': sums over snapshot", sum_back(window=n)]}
+  - &ahead
+    id: a-window-must-look-ahead-as-far-as-the-rows-read/refused
+    why: A shift by -2 reads two rows ahead, so a contiguous window would read past its end and a lookahead of two covers it.
+    spec: *window
+    patch: {constraints.extra: {dims: [snapshot], expression: 'sum(p, over=generator) >= shift(load, along=snapshot, offset=-2, edge=0)'}}
+    sources: *span8
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+    expect: {raises: SpecsolveError, says: 'looks ahead by 0 label(s), and the model reads 2 ahead'}
+  - <<: *ahead
+    id: a-window-must-look-ahead-as-far-as-the-rows-read/covered
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 2}
+    expect: {keys: [0, 4]}
+  - &delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/a-delay-behind-needs-no-overlap
+    why: An offset that names a parameter reaches as far as its values say, and their sign says which way.
+    spec: *window
+    patch:
+      parameters.delay: {dims: [generator], dtype: int}
+      constraints.extra: {dims: [snapshot, generator], expression: 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100'}
+    sources: {<<: *span8, delay: {generator: [wind, gas], value: [1, 2]}}
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+    expect: {keys: [0, 4]}
+  - <<: *delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/a-delay-ahead-needs-the-overlap
+    sources: {<<: *span8, delay: {generator: [wind, gas], value: [-1, -3]}}
+    expect: {raises: SpecsolveError, says: the model reads 3 ahead}
+  - <<: *delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/and-an-overlap-of-three-covers-it
+    sources: {<<: *span8, delay: {generator: [wind, gas], value: [-1, -3]}}
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 3}
+  - id: a-reach-a-relation-decides-is-refused-with-the-relation-named
+    why: A shift within the groups of a relation reaches as far as the groups do, which the driver does not compute.
+    spec: *window
+    patch:
+      dimensions.day: {dtype: int, ordered: true}
+      relations.day_of: {key: snapshot, values: day}
+      parameters.day_cap: {dims: [day]}
+      constraints.extra:
+        dims: [snapshot, generator]
+        expression: 'p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0) - at(day_cap, by=day_of[day])'
+    sources: *span8
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+    expect: {raises: SpecsolveError, says: "constraint 'extra': through the relation 'day_of'"}
+  - id: a-window-over-a-dimension-the-spec-does-not-declare-is-refused-by-name
+    why: A window cuts a declared dimension, and the refusal names the near miss and the axis for a column of the data.
+    spec: *window
+    sources: *span8
+    call: solve
+    over: {each: window, dim: snapshots, horizon: 4, lookahead: 0}
+    expect: {raises: SpecsolveError, matches: "EachWindow\\('snapshots'\\).*Did you mean 'snapshot'", says: is sliced with EachLabel}
+  - id: a-window-over-a-dimension-not-declared-ordered-is-refused
+    why: A window is a run of consecutive labels, and only an ordered dimension says which labels are consecutive.
+    spec: *dispatch
+    patch: {dimensions.snapshot: {dtype: int}}
+    sources: *one_load
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 2, lookahead: 0}
+    expect:
+      raises: SpecsolveError
+      says: ["EachWindow('snapshot') reads the order of 'snapshot', which is not declared ordered", "'snapshot: {ordered: true}'"]
+  - id: a-label-sweep-over-a-dimension-the-spec-declares-is-refused
+    why: A label sweep squeezes its dimension out of every source, so a declared dimension would be left with no data.
+    spec: *window
+    sources: *span8
+    call: solve
+    over: {each: label, dim: generator}
+    expect: {raises: SpecsolveError, says: EachLabel('generator') squeezes 'generator'}
+  - id: a-source-short-of-a-coordinate-of-the-axis-is-reported
+    why: A cost that stops at period 2 leaves period 3 free, and the warning names the source, the label and a source that has it.
+    spec: *myopic
+    patch: {parameters.cost.missing: 0}
+    sources: {<<: *periods, cost: {period: [1, 1, 2, 2], generator: [wind, gas, wind, gas], value: [1.0, 50.0, 1.0, 50.0]}}
+    call: solve
+    over: {each: label, dim: period, carry: {existing: total}}
+    tolerance: 0
+    expect:
+      warns: {category: SpecsolveWarning, says: "'cost' has no rows for period 3, which 'demand' has"}
+      objectives: [10.0, 15.0, 0.0]
+  - id: a-myopic-pathway-carries-a-whole-vector
+    why: A carry between two entries over the same dimension drops nothing, so each period builds only the increment.
+    spec: *myopic
+    sources: *periods
+    call: solve
+    over: {each: label, dim: period, carry: {existing: total}}
+    expect:
+      keys: [1, 2, 3]
+      primal:
+        build: {'wind,1': 10.0, 'wind,2': 15.0, 'wind,3': 15.0, 'gas,1': 0.0, 'gas,2': 0.0, 'gas,3': 0.0}
+        total: {'wind,1': 10.0, 'wind,2': 25.0, 'wind,3': 40.0, 'gas,1': 0.0, 'gas,2': 0.0, 'gas,3': 0.0}
+  - &unsound
+    id: a-carry-that-cannot-line-up-says-so-before-anything-solves/collapses-two-dimensions
+    why: Whether a carry lines up is answerable from its two entries and the axis, which advances along one dimension.
+    spec: *window
+    sources: *span12
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: p}}
+    expect: {raises: SpecsolveError, matches: would collapse .*at once, says: "['generator', 'snapshot']"}
+  - <<: *unsound
+    id: a-carry-that-cannot-line-up-says-so-before-anything-solves/parameter-over-more-than-the-variable
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {p_max: soc}}
+    expect: {raises: SpecsolveError, says: cannot line up}
+  - <<: *unsound
+    id: a-carry-that-cannot-line-up-says-so-before-anything-solves/a-name-neither-side-declares
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: nope}}
+    expect: {raises: SpecsolveError, says: does not declare}
+  - <<: *unsound
+    id: a-carry-that-cannot-line-up-says-so-before-anything-solves/a-window-carrying-a-whole-table-over-the-dimension-it-windows
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {load: soc}}
+    expect: {raises: SpecsolveError, says: ["carry 'load' <- 'soc' keeps 'snapshot'", no two windows hold the same labels]}
+  - <<: *unsound
+    id: a-carry-that-cannot-line-up-says-so-before-anything-solves/a-label-sweep-collapsing-a-dimension-it-does-not-advance-along
+    over: {each: label, dim: scenario, carry: {soc_initial: soc}}
+    expect: {raises: SpecsolveError, says: ["collapses 'snapshot', and this axis advances along none", Reduce]}
+  - <<: *unsound
+    id: a-carry-that-cannot-line-up-says-so-before-anything-solves/a-window-collapsing-a-dimension-that-is-not-its-own
+    spec: *stores
+    patch:
+      parameters.budget: {dims: []}
+      variables.built: {dims: [storage], bounds: {lower: 0, upper: 100}}
+    sources:
+      <<: *span12
+      storage: {storage: [battery, pumped]}
+      soc_initial: {storage: [battery, pumped], value: [40.0, 20.0]}
+      efficiency: {storage: [battery, pumped], value: [0.9, 0.75]}
+      budget: {value: [1.0]}
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {budget: built}}
+    expect: {raises: SpecsolveError, says: ["collapses 'storage', and this axis advances along 'snapshot'", Reduce]}
+  - id: a-carry-with-no-seed-says-the-first-slice-needs-one
+    why: A carry writes its parameter from the second slice on, so the first needs a value and the refusal says so.
+    spec: *window
+    sources: *unseeded
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc}}
+    expect: {raises: SpecsolveError, says: carry writes 'soc_initial' from the second slice on}
+  - id: a-slice-that-leaves-nothing-to-carry-stops-the-sweep-by-name
+    why: An infeasible window under a carry leaves the next nothing to start from, and the refusal names both slices.
+    spec: *window
+    sources:
+      <<: *span12
+      load:
+        snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        value: [5.0, 9.0, 30.0, 40.0, 6.0, 10000.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc}}
+    expect: {raises: SpecsolveError, matches: slice 4 .*infeasible, says: slice 8}
+  - id: a-row-with-no-label-in-the-sliced-column-is-refused-by-name
+    why: A null among the labels of the axis is refused with the source and the rewrite, before the keys are sorted.
+    spec: *dispatch
+    sources:
+      <<: *scenarios
+      load:
+        scenario: [low, low, low, low, null, null, null, null, high, high, high, high]
+        snapshot: [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+        value: [5.0, 6.0, 7.0, 8.0, 10.0, 11.0, 12.0, 13.0, 15.0, 16.0, 17.0, 18.0]
+    call: solve
+    over: {each: label, dim: scenario}
+    expect: {raises: DataError, says: ["source 'load' holds a null 'scenario'", drop_nulls('scenario')]}
+  - &typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/an-int-and-a-str
+    why: Two sources that carry the sliced column as two types are refused by their schemas, before a label is read.
+    spec: *dispatch
+    sources:
+      <<: *one_load
+      load: {draw: [1, 1, 1, 1], snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
+      cost: {draw: [a, a], generator: [wind, gas], value: [1.0, 50.0]}
+    call: solve
+    over: {each: label, dim: draw}
+    expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as str and int", Cast 'draw' in one of them]}
+  - <<: *typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/aware-and-naive
+    sources:
+      <<: *one_load
+      load:
+        draw: [2020-01-01T00:00:00Z, 2020-01-01T00:00:00Z, 2020-01-01T00:00:00Z, 2020-01-01T00:00:00Z]
+        snapshot: [0, 1, 2, 3]
+        value: [5.0, 6.0, 7.0, 8.0]
+      cost: {draw: [2021-01-01T00:00:00, 2021-01-01T00:00:00], generator: [wind, gas], value: [1.0, 50.0]}
+    expect:
+      raises: DataError
+      says: ["sources 'cost' and 'load' carry 'draw' as datetime and datetime in UTC", Cast 'draw' in one of them]
+  - <<: *typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/a-date
+    sources:
+      <<: *one_load
+      load: {draw: [2020-01-01, 2020-01-01, 2020-01-01, 2020-01-01], snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
+      cost: {draw: [2021-01-01T00:00:00, 2021-01-01T00:00:00], generator: [wind, gas], value: [1.0, 50.0]}
+    expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as datetime and Date", Cast 'draw' in one of them]}
+  - <<: *typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/an-int-and-a-float
+    sources:
+      <<: *one_load
+      load: {draw: [1, 1, 1, 1], snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
+      cost: {draw: [2.5, 2.5], generator: [wind, gas], value: [1.0, 50.0]}
+    expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as float and int", Cast 'draw' in one of them]}
+  - <<: *typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/an-int-and-a-bool
+    sources:
+      <<: *one_load
+      load: {draw: [0, 0, 0, 0], snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
+      cost: {draw: [true, true], generator: [wind, gas], value: [1.0, 50.0]}
+    expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as bool and int", Cast 'draw' in one of them]}
+  - &reserved
+    id: a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/specsolve_case
+    why: A query engine reads Specsolve_run as specsolve_run, so the reserved prefix is refused in any letter case.
+    spec: *dispatch
+    sources: *scenarios
+    call: solve
+    over: {each: label, dim: scenario, key_name: specsolve_case}
+    expect: {raises: SpecsolveError, says: key_name='specsolve_case' starts with 'specsolve_'}
+  - <<: *reserved
+    id: a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/Specsolve_case
+    over: {each: label, dim: scenario, key_name: Specsolve_case}
+    expect: {raises: SpecsolveError, says: key_name='Specsolve_case' starts with 'specsolve_'}
+  - <<: *reserved
+    id: a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/SPECSOLVE_CASE
+    over: {each: label, dim: scenario, key_name: SPECSOLVE_CASE}
+    expect: {raises: SpecsolveError, says: key_name='SPECSOLVE_CASE' starts with 'specsolve_'}
+  - &fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/value
+    why: A key named like a column every table or the record carries would replace that column rather than join it.
+    spec: *dispatch
+    sources: *scenarios
+    call: solve
+    over: {each: label, dim: scenario, key_name: value}
+    expect: {raises: SpecsolveError, matches: key_name='value' .* column}
+  - <<: *fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/status
+    over: {each: label, dim: scenario, key_name: status}
+    expect: {raises: SpecsolveError, matches: key_name='status' .* column}
+  - <<: *fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/termination_condition
+    over: {each: label, dim: scenario, key_name: termination_condition}
+    expect: {raises: SpecsolveError, matches: key_name='termination_condition' .* column}
+  - <<: *fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/objective
+    over: {each: label, dim: scenario, key_name: objective}
+    expect: {raises: SpecsolveError, matches: key_name='objective' .* column}
+  - &metric
+    <<: *fixed
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/columns
+    why: The metrics of a sweep carry the key beside every metric, so a key named like one is refused before a slice is solved.
+    over: {each: label, dim: scenario, key_name: columns}
+    expect: {raises: SpecsolveError, matches: key_name='columns' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/rows
+    over: {each: label, dim: scenario, key_name: rows}
+    expect: {raises: SpecsolveError, matches: key_name='rows' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/solves
+    over: {each: label, dim: scenario, key_name: solves}
+    expect: {raises: SpecsolveError, matches: key_name='solves' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/solver_instances
+    over: {each: label, dim: scenario, key_name: solver_instances}
+    expect: {raises: SpecsolveError, matches: key_name='solver_instances' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/build_seconds
+    over: {each: label, dim: scenario, key_name: build_seconds}
+    expect: {raises: SpecsolveError, matches: key_name='build_seconds' .* column}
+  - &seasoned
+    id: a-window-refuses-labels-that-carry-a-relation-as-a-single-solve-does/alone
+    why: A labels table that carries a relation's column is refused for one solve and for a window alike.
+    spec: *window
+    patch: {dimensions.season: {dtype: str}, relations.season_of: {key: snapshot, values: season}}
+    sources:
+      <<: *span8
+      season: [winter, summer]
+      season_of: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], season: [winter, winter, winter, winter, summer, summer, summer, summer]}
+      snapshot: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], season_of: [winter, winter, winter, winter, summer, summer, summer, summer]}
+    call: solve
+    expect: {raises: DataError, says: the labels table of dimension 'snapshot' carries a 'season_of' column}
+  - <<: *seasoned
+    id: a-window-refuses-labels-that-carry-a-relation-as-a-single-solve-does/windowed
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+  - id: a-label-the-dimension-does-not-have-is-refused-under-windows-as-for-a-single-solve
+    why: A row at a label the dimension lacks falls in no window, so every window keeps it and the build refuses it.
+    spec: *window
+    sources:
+      <<: *span8
+      load: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 99], value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 1.0]}
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+    expect: {raises: DataError, says: label(s) in dimension 'snapshot' that are not labels}
+  - id: a-window-needs-the-labels-a-single-solve-needs
+    why: The labels a window cuts are the dimension's own, so a sweep with no labels for it is refused.
+    spec: *window
+    sources: {<<: *static, load: *load8, soc_initial: {value: [0.0]}}
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+    expect: {raises: DataError, says: dimension 'snapshot' has no labels}

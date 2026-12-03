@@ -1,0 +1,231 @@
+# data parity: malformed data refused in one sentence on both lanes, and the dtype a parameter or a label declares.
+models:
+  - &priced
+    dimensions: {f: {dtype: str}}
+    parameters: {cost: {dims: [f], missing: 0}, cap: {dims: [f]}}
+    variables: {x: {dims: [f], bounds: {lower: 0, upper: cap}}}
+    constraints: {k: {dims: [f], expression: x <= cap}}
+    objective: {sense: maximize, expression: sum(x * cost)}
+  - &position
+    dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+    parameters: {lead: {dims: [g], dtype: int}, demand: {dims: [g, t]}}
+    variables: {x: {dims: [g, t], bounds: {lower: 0}}}
+    constraints: {c: {dims: [g, t], expression: 'shift(x, along=t, offset=lead, edge=0) >= demand'}}
+    objective: {sense: minimize, expression: sum(x)}
+  - &flag
+    dimensions: {g: {dtype: str}}
+    parameters: {active: {dims: [g], dtype: bool, missing: false}}
+    variables: {x: {dims: [g], where: active, bounds: {lower: 0, upper: 1}}}
+    constraints: {k: {dims: [], expression: 'sum(x, over=g) <= 9'}}
+    objective: {sense: maximize, expression: sum(x)}
+  - &mapped
+    dimensions: {g: {}, b: {dtype: str}}
+    relations: {gen_bus: {key: g, values: b}}
+    parameters: {p_max: {dims: [g]}}
+    variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
+    constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 10'}}
+    objective: {sense: maximize, expression: sum(x)}
+  - &entities
+    dimensions: {g: {}, b: {dtype: str}}
+    relations: {gen_bus: {key: g, values: b}}
+    parameters: {cap: {dims: [g]}}
+    variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
+    constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 100'}}
+    objective: {sense: maximize, expression: sum(x)}
+data:
+  - &p_max {p_max: {g: [w, s], value: [5.0, 5.0]}}
+  - &labelled {p_max: {g: [w, s], value: [5.0, 5.0]}, g: {g: [w, s]}, b: {b: [n, e]}}
+  - &one_unit
+    t: [0, 1, 2]
+    g: [a]
+    demand: {g: [a, a, a], t: [0, 1, 2], value: [1.0, 2.0, 3.0]}
+  - &entity_tables
+    g: {g: [w, s], cap: [10.0, 20.0], note: [a, b]}
+    b: {b: [n, e]}
+    gen_bus: {g: [w, s], b: [n, e]}
+    cap: {g: [w, s], value: [10.0, 20.0]}
+  - &three_priced
+    cost: {f: [a, b, c], value: [1.0, 2.0, 3.0]}
+    cap: {f: [a, b, c], value: [5.0, 5.0, 5.0]}
+  - &two_priced
+    cost: {f: [a, c], value: [1.0, 3.0]}
+    cap: {f: [a, c], value: [5.0, 5.0]}
+
+cases:
+  - id: a-hole-in-a-scalar-parameter-is-refused-on-both-lanes
+    why: A parameter with no dimensions attaches one value, and one value that is a hole is still a hole.
+    spec:
+      dimensions: {f: {dtype: str}}
+      parameters: {rate: {dims: []}}
+      variables: {x: {dims: [f], bounds: {lower: 0, upper: 1}}}
+      constraints: {k: {dims: [f], expression: x <= 1}}
+      objective: {sense: maximize, expression: sum(x * rate)}
+    sources: {f: [a, b], rate: {value: [null]}}
+    call: both
+    expect: {raises: DataError, says: no value}
+  - id: a-parameter-declared-int-takes-no-float-column-so-a-fraction-cannot-arrive
+    why: A parameter declared int takes an integer column, which has no fraction to hold.
+    spec: *position
+    sources: {<<: *one_unit, lead: {g: [a], value: [1.5]}}
+    call: both
+    expect: {raises: DataError, says: declared 'int'}
+  - id: and-an-integer-column-is-the-ordinary-case
+    why: The same model with the lead as an integer column solves.
+    spec: *position
+    sources: {<<: *one_unit, lead: {g: [a], value: [1]}}
+    call: both
+    expect: {status: ok}
+  - id: whole-numbers-serve-a-parameter-declared-float
+    why: An integer column serves a parameter declared float on both lanes, the one widening.
+    spec:
+      dimensions: {g: {dtype: str}}
+      parameters: {cost: {dims: [g], dtype: float}}
+      variables: {x: {dims: [g], bounds: {lower: 0, upper: 1}}}
+      constraints: {k: {dims: [], expression: 'sum(x, over=g) <= 9'}}
+      objective: {sense: minimize, expression: sum(x * cost)}
+    sources: {g: [a, b], cost: {g: [a, b], value: [1, 2]}}
+    call: both
+    expect: {status: ok}
+  - id: a-flag-narrows-by-its-declared-dtype-rather-than-by-its-storage/a-boolean-column
+    why: A boolean column attaches and leaves the inactive generator absent.
+    spec: *flag
+    sources: {g: [a, b], active: {g: [a, b], value: [true, false]}}
+    call: solve
+    expect: {objective: 1.0}
+  - &not_a_flag
+    id: a-flag-narrows-by-its-declared-dtype-rather-than-by-its-storage/a-1-0-int-column
+    why: A column that is not what it declares does not attach, so a 1/0 flag cannot leave every row standing.
+    spec: *flag
+    sources: {g: [a, b], active: {g: [a, b], value: [1, 0]}}
+    call: both
+    expect: {raises: DataError, says: declared 'bool'}
+  - <<: *not_a_flag
+    id: a-flag-narrows-by-its-declared-dtype-rather-than-by-its-storage/a-1-0-float-column
+    sources: {g: [a, b], active: {g: [a, b], value: [1.0, 0.0]}}
+  - id: a-bare-where-on-a-string-parameter-asks-whether-it-has-a-row
+    why: A string parameter is defined wherever it has a row, and only a has one.
+    spec:
+      dimensions: {g: {dtype: str}}
+      parameters: {fuel: {dims: [g], dtype: str, missing: absent}}
+      variables: {x: {dims: [g], where: fuel, bounds: {lower: 0, upper: 1}}}
+      constraints: {k: {dims: [], expression: 'sum(x, over=g) <= 9'}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources: {g: [a, b], fuel: {g: [a], value: [gas]}}
+    call: solve
+    expect: {objective: 1.0}
+  - &defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-and-no-labels
+    why: One wording, not two, from the reader both lanes take data through.
+    spec: *mapped
+    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}}
+    call: both
+    expect: {raises: DataError, says: has its maps}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/labels-and-no-map
+    sources: *labelled
+    expect: {raises: DataError, says: no data provided for relation}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-named-after-itself-and-not-its-target
+    sources: {<<: *labelled, gen_bus: {g: [w, s], gen_bus: [n, e]}}
+    expect: {raises: DataError, says: "must carry a column per column it declares, ['g', 'b']"}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/labels-without-the-label-column
+    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, g: {gg: [w, s]}}
+    expect: {raises: DataError, says: without a 'g' column}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-relation-value-that-is-no-label-of-its-target
+    sources: {<<: *labelled, gen_bus: {g: [w, s], b: [n, zz]}}
+    expect: {raises: DataError, says: not 'b' labels}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-relation-with-two-values-for-one-label
+    sources: {<<: *labelled, gen_bus: {g: [w, w, s], b: [n, e, e]}}
+    expect: {raises: DataError, says: more than once}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-relation-mapping-a-label-to-nothing
+    sources: {<<: *labelled, gen_bus: {g: [w, s], b: [null, e]}}
+    expect: {raises: DataError, says: null in 'b'}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-carried-on-the-labels-it-runs-over
+    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, g: {g: [w, s], gen_bus: [n, e]}}
+    expect: {raises: DataError, says: is a relation with a column over 'g'}
+  - <<: *defect
+    id: the-labels-a-declared-map-is-read-against-are-checked-before-the-read
+    why: The shared reader, not the engine, refuses a labels table without its label column.
+    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, b: {b: [n, e]}, g: {gg: [w, s]}}
+    expect: {raises: DataError, says: without a 'g' column}
+  - id: a-relation-a-label-holds-twice-is-refused-before-it-can-drop-a-row
+    why: A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts.
+    spec: *mapped
+    patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+    sources: {<<: *labelled, gen_bus: {g: [w, w, s], b: [null, n, n]}}
+    call: both
+    expect: {raises: DataError, says: null in 'b'}
+  - id: and-where-the-labels-are-clean-the-bus-caps-both-generators
+    why: Both generators are on the one bus, whose cap of 3 both lanes reach.
+    spec: *mapped
+    patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+    sources: {<<: *labelled, gen_bus: {g: [w, s], b: [n, n]}}
+    call: both
+    expect: {objective: 3.0}
+  - id: a-stray-relation-value-reads-the-same-over-an-int-labelled-target
+    why: One sentence, with the label spelled as the caller wrote it and not as numpy holds it.
+    spec: *mapped
+    patch: {dimensions.b: {dtype: int}}
+    sources: {<<: *p_max, g: {g: [w, s]}, b: {b: [1, 2]}, gen_bus: {g: [w, s], b: [1, 99]}}
+    call: both
+    expect: {raises: DataError, says: [not 'b' labels, '99.']}
+  - id: a-source-key-the-model-does-not-declare-is-refused-on-both-lanes
+    why: An undeclared source key is a typo, not something to ignore.
+    spec: *priced
+    sources:
+      cost: {f: [a, b], value: [1.0, 2.0]}
+      cap: {f: [a, b], value: [5.0, 5.0]}
+      csot: {f: [a, b], value: [1.0, 2.0]}
+    call: both
+    expect: {raises: DataError, says: Did you mean 'cost'}
+  - id: an-entity-table-is-a-dimension-s-labels-columns-and-all
+    why: An undeclared column of a labels table is ignored where an undeclared key is not.
+    spec: *entities
+    sources: *entity_tables
+    call: solve
+    expect: {objective: 30.0}
+  - id: and-a-misspelled-required-column-is-a-missing-one
+    why: A parameter whose dimension column is misspelled is refused for the column it lacks.
+    spec: *entities
+    sources: {<<: *entity_tables, cap: {gg: [w, s], value: [10.0, 20.0]}}
+    call: build
+    expect: {raises: DataError, says: "missing columns ['g']"}
+  - id: and-a-column-named-after-a-relation-names-the-key-it-belongs-under
+    why: A labels table carrying a column named after a relation over its dimension is refused.
+    spec: *entities
+    sources: {<<: *entity_tables, g: {g: [w, s], cap: [10.0, 20.0], gen_bus: [n, e]}}
+    call: build
+    expect: {raises: DataError, says: the labels table of dimension 'g' carries a 'gen_bus' column}
+  - &twice
+    id: labels-holding-a-label-twice-name-the-labels-and-the-fix/a-bare-sequence
+    why: Two rows give one label two positions, so the refusal names them and the rewrite for the shape that was given.
+    spec: *priced
+    sources: {<<: *three_priced, f: [a, b, a, c, b]}
+    call: build
+    expect:
+      raises: DataError
+      says: ["the labels of dimension 'f' hold 2 label(s) more than once: 'a', 'b'", list(dict.fromkeys(labels))]
+      unsaid: .select(
+  - <<: *twice
+    id: labels-holding-a-label-twice-name-the-labels-and-the-fix/a-table-with-another-column
+    sources: {<<: *three_priced, f: {f: [a, b, a, c, b], colour: [v, w, x, y, z]}}
+    expect:
+      raises: DataError
+      says:
+        - "the labels of dimension 'f' hold 2 label(s) more than once: 'a', 'b'"
+        - table.select('f').unique(maintain_order=True)
+  - &null_label
+    id: labels-holding-a-null-are-refused/a-bare-sequence-leading-with-a-null
+    why: A null among a dimension's labels is refused at load, before it can become a coordinate.
+    spec: *priced
+    sources: {<<: *two_priced, f: [null, a, c]}
+    call: build
+    expect: {raises: DataError, says: the labels of dimension 'f' hold a null}
+  - <<: *null_label
+    id: labels-holding-a-null-are-refused/a-table-with-a-null-inside
+    sources: {<<: *two_priced, f: {f: [a, null, c]}}
