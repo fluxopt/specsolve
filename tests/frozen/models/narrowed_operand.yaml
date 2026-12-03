@@ -1,0 +1,8 @@
+# `level` is absent where `usable` says so, and `take` is capped only by the row a case patches in.
+# The 1000x penalty on `level` separates "row dropped" from "row built and binding" by the objective alone.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {usable: {dims: [t]}}
+variables:
+  level: {dims: [t], where: usable > 0, bounds: {lower: 0, upper: 10}}
+  take: {dims: [t], bounds: {lower: 0, upper: 10}}
+objective: {sense: maximize, expression: 'sum(take, over=t) - 1000 * sum(level, over=t)'}

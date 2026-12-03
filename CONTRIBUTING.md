@@ -42,7 +42,7 @@ pixi run check                     # all four, which is what `ci` requires
 Narrower runs while working:
 
 ```bash
-pixi run pytest tests/test_absence.py -q
+pixi run pytest tests/test_shift.py -q
 pixi run pytest -k piecewise -q
 pixi run pytest --lf  # last failures only
 ```
@@ -50,15 +50,22 @@ pixi run pytest --lf  # last failures only
 ### Which file a test goes in
 
 **Named for the construct, not for the module it happens to exercise.**
-`test_shift.py`, `test_absence.py`, `test_grouped_sum.py`, `test_piecewise.py`:
+`test_shift.py`, `test_grouped_sum.py`, `test_piecewise.py`, and the case file
+`tests/frozen/absence.yaml`:
 the same word the [language reference](https://mathspec.readthedocs.io/en/latest/reference/language/) uses,
 so "where is `shift` specified" and "where is `shift` tested" have one answer.
 It is also the axis that survives the two lanes — a behaviour spans both, while
 a module is on one side of the fence or the other.
 
 A module-shaped file is the exception and earns it by being about the module as
-such: `test_queries.py`, `test_schema.py`, and `test_relational.py`, which is
-matrix assembly and the solver handoff rather than a language construct.
+such: `test_relational.py`, which is matrix assembly and the solver handoff
+rather than a language construct.
+
+A test that patches a function or reads a private name of the package is the
+other exception. It goes under `tests/internals/`, in the folder of the
+component it reaches into, so `tests/internals/engine/test_queries.py` is about
+the engine's queries as such. [tests/README.md](tests/README.md#rules) has the
+rule.
 
 The failure mode is a file that grows into everything that had no other home.
 `test_relational.py` reached 2,338 lines that way, larger than any module in

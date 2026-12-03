@@ -1,0 +1,93 @@
+# missing: what a missing row means as each parameter or relation declares it; the data gives a and leaves b out.
+models:
+  - &capped
+    dimensions: {f: {dtype: str}}
+    parameters: {cap: {dims: [f]}}
+    variables: {x: {dims: [f], bounds: {lower: 0, upper: 10}}}
+    constraints: {c: {dims: [f], expression: x <= cap}}
+    objective: {sense: maximize, expression: sum(x)}
+data:
+  - &only_a {f: [a, b], cap: {f: [a], value: [4.0]}}
+
+cases:
+  - id: a-parameter-short-of-a-row-is-refused-by-default-and-the-coordinate-is-named
+    why: With no missing value every coordinate needs a row, and the refusal names the declarations that accept the gap.
+    spec: *capped
+    sources: *only_a
+    call: both
+    expect: {raises: DataError, says: [parameter 'cap' has no row at f=b, 'missing: absent']}
+  - id: a-relation-short-of-a-key-is-refused-by-default-and-the-key-is-named
+    why: A map with no missing value has a row for every key, so a unit on no bus is refused on both lanes.
+    spec: *capped
+    patch:
+      dimensions.bus: {dtype: str}
+      relations.on_bus: {key: f, values: bus}
+      parameters: {load: {dims: [bus]}}
+      constraints.c: {dims: [bus], expression: 'sum(x, over=f, by=on_bus[bus]) <= load'}
+    sources: {f: [a, b], bus: [n], on_bus: {f: [a], bus: [n]}, load: {bus: [n], value: [4.0]}}
+    call: both
+    expect: {raises: DataError, says: relation 'on_bus' has no row at f=b}
+  - &absent
+    id: an-absent-row-is-absence-in-every-position/absent-constant-side-drops-the-row
+    why: Declared absent, b's missing row is absence whatever position reads it, so b runs to whatever is left.
+    spec: *capped
+    patch: {parameters.cap.missing: absent}
+    sources: *only_a
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 14.0}
+  - <<: *absent
+    id: an-absent-row-is-absence-in-every-position/absent-divisor-drops-the-row
+    patch: {parameters.cap.missing: absent, constraints.c.expression: x <= 12 / cap}
+    sources: {f: [a, b], cap: {f: [a], value: [3.0]}}
+  - <<: *absent
+    id: an-absent-row-is-absence-in-every-position/absent-coefficient-is-one-term-fewer
+    patch: {parameters.cap.missing: absent, constraints.c: {dims: [], expression: 'sum(cap * x, over=f) <= 6'}}
+    sources: {f: [a, b], cap: {f: [a], value: [2.0]}}
+    expect: {objective: 13.0}
+  - <<: *absent
+    id: an-absent-row-is-absence-in-every-position/absent-bound-leaves-that-side-open
+    patch:
+      parameters.cap.missing: absent
+      variables.x.bounds: {lower: 0, upper: cap}
+      constraints.c.expression: x <= 7
+    expect: {objective: 11.0}
+  - <<: *absent
+    id: an-absent-row-is-absence-in-every-position/absent-term-on-a-constant-side-is-not-owed
+    patch: {parameters.cap.missing: absent, constraints.c: {dims: [], expression: 'sum(x, over=f) <= sum(cap, over=f)'}}
+    expect: {objective: 4.0}
+  - &valued
+    id: a-missing-row-reads-as-the-declared-value-wherever-a-value-is-read/a-value-on-a-constant-side
+    why: A declared value stands in for b's row, but a bare name in a where still asks whether the data has one.
+    spec: *capped
+    patch: {parameters.cap.missing: 2.5}
+    sources: *only_a
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 6.5}
+  - <<: *valued
+    id: a-missing-row-reads-as-the-declared-value-wherever-a-value-is-read/an-infinite-bound-is-open
+    patch:
+      parameters.cap.missing: .inf
+      variables.x.bounds: {lower: 0, upper: cap}
+      constraints.c.expression: x <= 7
+    expect: {objective: 11.0}
+  - <<: *valued
+    id: a-missing-row-reads-as-the-declared-value-wherever-a-value-is-read/a-comparison-reads-it
+    patch: {parameters.cap.missing: 5.0, variables.x.where: cap > 3}
+    expect: {objective: 9.0}
+  - <<: *valued
+    id: a-missing-row-reads-as-the-declared-value-wherever-a-value-is-read/a-bare-name-asks-for-a-row
+    patch: {parameters.cap.missing: 5.0, variables.x.where: cap}
+    expect: {objective: 4.0}
+  - id: a-bool-that-declares-true-admits-where-the-data-has-no-row
+    why: A bare bool name reads its value, so a missing value of true keeps b and the data's false drops a.
+    spec: *capped
+    patch:
+      parameters.cap: {dims: [f], dtype: bool, missing: true}
+      variables.x.where: cap
+      constraints.c.expression: x <= 7
+    sources: {f: [a, b], cap: {f: [a], value: [false]}}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 7.0}

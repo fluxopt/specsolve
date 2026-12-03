@@ -1,0 +1,5 @@
+# No `objective:` at all: the constraints are the whole question, and the answer is whether they can be met.
+dimensions: {g: {dtype: str}}
+parameters: {cap: {dims: [g]}, need: {dims: []}}
+variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
+constraints: {meet: {dims: [], expression: 'sum(x, over=g) >= need'}}
