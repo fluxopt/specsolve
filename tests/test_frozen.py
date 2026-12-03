@@ -33,11 +33,16 @@ REPO = Path(__file__).parent.parent
 CALLS = frozenset({'check', 'build', 'solve', 'both', 'evaluate'})
 CASE_WORDS = frozenset(
     {'id', 'why', 'spec', 'patch', 'sources', 'call', 'over', 'expect', 'xfail', 'lp', 'outputs', 'solver', 'options'}
-    | {'tolerance'}
+    | {'tolerance', 'start'}
 )
+#: What a solve states of itself, by the attribute that holds it.
+STATED = {'status': 'status', 'termination': 'termination_condition', 'has_primal': 'has_primal'}
+#: The tables a solve can be read by, each by the method that reads it.
+READS = {name: name for name in ('primal', 'dual', 'reduced_cost', 'dual_ray', 'activity', 'slack')}
+READS |= {'variable_basis': 'variable_basis', 'constraint_basis': 'constraint_basis', 'expression': 'evaluate'}
 EXPECT_WORDS = frozenset(
-    {'raises', 'says', 'matches', 'unsaid', 'message', 'warns', 'rows', 'columns', 'status', 'termination'}
-    | {'objective', 'objectives', 'keys', 'primal', 'dual', 'expression', 'value', 'linopy'}
+    {'raises', 'says', 'matches', 'unsaid', 'message', 'warns', 'rows', 'columns', 'objective', 'objectives'}
+    | {'keys', 'record', 'value', 'linopy', *STATED, *READS}
 )
 ERRORS = (specsolve.errors, mathspec.errors, builtins)
 
@@ -83,6 +88,13 @@ def _sources(case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _start(start: Any) -> Any:
+    """A start as the case writes it: a number or a word as written, and a table wherever it holds columns."""
+    if not isinstance(start, dict):
+        return start
+    return {reader: {name: pl.DataFrame(table) for name, table in tables.items()} for reader, tables in start.items()}
+
+
 def _error(name: str) -> type[BaseException]:
     return next(getattr(module, name) for module in ERRORS if hasattr(module, name))
 
@@ -94,20 +106,33 @@ def _by_coordinate(table: pl.DataFrame) -> dict[str, Any]:
 
 
 def _near(expected: Any, tolerance: float | None) -> Any:
-    """*expected* to the case's relative tolerance: pytest's own 1e-6 where it states none, and exactly at ``0``."""
+    """*expected* to the case's relative tolerance: pytest's own 1e-6 where it states none, and exactly at ``0``.
+
+    A ``.nan`` is met by a NaN, which is how an objective with no solution reads.
+    """
     if tolerance == 0:
         return expected
-    return pytest.approx(expected, rel=1e-6 if tolerance is None else tolerance, abs=1e-9)
+    return pytest.approx(expected, rel=1e-6 if tolerance is None else tolerance, abs=1e-9, nan_ok=True)
 
 
-def _reads(table: pl.DataFrame, expected: Any, what: str, tolerance: float | None = None) -> None:
-    """*table* holds *expected*: a mapping by coordinate, or the values in coordinate order."""
+def _reads(read: Any, expected: Any, what: str, tolerance: float | None = None) -> None:
+    """The table *read* gives holds *expected*, or the read is refused as *expected* says.
+
+    A table is stated whole, as a mapping by coordinate or as its values in
+    coordinate order, or in part under ``some``, as a mapping by coordinate.
+    """
+    if isinstance(expected, dict) and 'raises' in expected:
+        _refused(expected, read)
+        return
+    table = read()
     got = _by_coordinate(table)
-    if not isinstance(expected, dict):
+    if isinstance(expected, dict):
+        part = expected.get('some') if set(expected) == {'some'} else None
+        expected = {str(key): value for key, value in (expected if part is None else part).items()}
+        got = got if part is None else {key: got.get(key) for key in expected}
+    else:
         expected = expected if isinstance(expected, list) else [expected]
         got = [got[key] for key in sorted(got, key=lambda key: _order(table, key))]
-    else:
-        expected = {str(key): value for key, value in expected.items()}
     numbers = all(isinstance(value, int | float) and not isinstance(value, bool) for value in _flat(expected))
     assert got == (_near(expected, tolerance) if numbers else expected), f'{what} reads {got}'
 
@@ -153,19 +178,22 @@ def _answered(expect: dict[str, Any], metrics: Any, answer: Any, tolerance: floa
             assert getattr(metrics, word) == expect[word], f'the model has {getattr(metrics, word)} {word}'
     if answer is None:
         return
-    if 'status' in expect:
-        assert answer.status == expect['status']
-    if 'termination' in expect:
-        assert answer.termination_condition == expect['termination']
+    for word, attribute in STATED.items():
+        if word in expect:
+            assert getattr(answer, attribute) == expect[word], f'the solve states its {attribute}'
     if 'objective' in expect:
         assert answer.objective == _near(expect['objective'], tolerance), 'the objective'
     if 'keys' in expect:
         assert answer.keys == expect['keys'], 'the keys of the sweep, in the order it holds them'
     if 'objectives' in expect:
         assert answer.records['objective'].to_list() == _near(expect['objectives'], tolerance), 'an objective a slice'
-    for kind, read in (('primal', answer.primal), ('dual', answer.dual), ('expression', answer.evaluate)):
-        for name, expected in (expect.get(kind) or {}).items():
-            _reads(read(name), expected, f'the {kind} of {name!r}', tolerance)
+    for field, recorded in (expect.get('record') or {}).items():
+        assert getattr(answer.record, field) == (recorded if recorded is None else _near(recorded, tolerance)), (
+            f'the record holds {field}={getattr(answer.record, field)}'
+        )
+    for kind in READS.keys() & expect.keys():
+        for name, expected in expect[kind].items():
+            _reads(lambda: getattr(answer, READS[kind])(name), expected, f'the {kind} of {name!r}', tolerance)  # noqa: B023
 
 
 def _on_the_linopy_lane(expect: dict[str, Any], linopy_model: Any) -> None:
@@ -201,7 +229,7 @@ def _run(case: dict[str, Any]) -> None:
         act = lambda: sps.check(spec)  # noqa: E731
     elif call == 'evaluate':
         act = lambda: _reads(  # noqa: E731
-            sps.evaluate(spec, sources, expression), expect['value'], f'`{expression}`', case.get('tolerance')
+            lambda: sps.evaluate(spec, sources, expression), expect['value'], f'`{expression}`', case.get('tolerance')
         )
     else:
         act = lambda: _built(case, spec, sources, expect)  # noqa: E731
@@ -221,6 +249,7 @@ def _built(case: dict[str, Any], spec: Any, sources: dict[str, Any], expect: dic
     asked: dict[str, Any] = {'outputs': frozenset(case.get('outputs', ()))}
     asked |= {'solver_name': case['solver']} if 'solver' in case else {}
     asked |= {'solver_options': case['options']} if 'options' in case else {}
+    asked |= {'start': _start(case['start'])} if 'start' in case else {}
     if 'over' in case:
         return _answered(expect, None, sps.solve_over(spec, sources, case['over'], **asked), case.get('tolerance'))
     with sps.solve(spec, sources, **asked) as result:
@@ -231,6 +260,7 @@ class TestTheFrozenCases:
     @pytest.mark.parametrize('case', _cases())
     def test_a_case_gives_what_its_file_states(self, case: dict[str, Any]) -> None:
         assert 'unread' not in case, case.get('unread')
-        if not SOLVERS[case.get('solver', 'highs')].is_available():
+        solver = SOLVERS.get(case.get('solver', 'highs'))
+        if solver is not None and not solver.is_available():
             pytest.skip(f'{case["solver"]} is not installed')
         _run(case)

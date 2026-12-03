@@ -67,11 +67,14 @@ written in Python. It is an entry in the file of its construct under
 | `spec`, `patch` | a mapping, usually an anchor under the file's `models:`, or a path from the repository root; then dotted paths to replace |
 | `sources` | a mapping of columns is a table, a list is labels, a scalar is a scalar; a relation leaves out the label it does not map |
 | `call` | `check`, `build`, `solve`, `both` for the two lanes, or `{evaluate: <expression>}`; `over:` makes a solve a sweep |
-| `solver`, `options`, `outputs`, `lp`, `tolerance`, `xfail` | which solver and how; `lp: true` re-solves the written file; `tolerance: 0` compares exactly |
-| `expect` | a refusal (`raises` with `says`, `matches`, `unsaid`, `message`), a warning (`warns`), the model (`rows`, `columns`), the answer (`status`, `termination`, `objective`, `primal`, `dual`, `expression`, `value`), a sweep (`keys`, `objectives`), the reference lane (`linopy`) |
+| `solver`, `options`, `outputs`, `start`, `lp`, `tolerance`, `xfail` | which solver and how; `start` is a number, a word, or tables under each reader's name; `lp: true` re-solves the written file; `tolerance: 0` compares exactly |
+| `expect` | a refusal (`raises` with `says`, `matches`, `unsaid`, `message`), a warning (`warns`), the model (`rows`, `columns`), the answer (`status`, `termination`, `has_primal`, `objective`, `record`, `value`), a table under the name of its reader (`primal`, `dual`, `reduced_cost`, `dual_ray`, `activity`, `slack`, `variable_basis`, `constraint_basis`, `expression`), a sweep (`keys`, `objectives`), the reference lane (`linopy`) |
 
 A table of values is a list in coordinate order, or a mapping by coordinate
-such as `'a,0': 1.0`, with the dimensions in name order. A parametrized case is
+such as `'a,0': 1.0`, with the dimensions in name order. `{some: {'a,0': 1.0}}`
+states only the coordinates it names. A read that is refused after a solve that
+succeeded is written in the table's place, as `{raises: KeyError, says: ...}`.
+A parametrized case is
 written once with an anchor and merged, `<<: *anchor`, into each variant. A
 word the runner does not read fails the file, so an expectation cannot be
 skipped by a typo.
