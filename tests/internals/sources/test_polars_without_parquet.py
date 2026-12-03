@@ -1,10 +1,4 @@
-"""A polars built without parquet, such as the browser's: every file goes through pyarrow, or is refused by name.
-
-polars' Pyodide build has no parquet: each read and write raises an
-``AttributeError`` from inside polars. Every call that reads or writes a file
-asks first. With pyarrow importable it goes through pyarrow; without, it is
-refused with a message that names the call and what still works.
-"""
+"""A polars built without parquet, such as the browser's: every file goes through pyarrow, or is refused by name, from the inside: these tests patch a function or read a private name."""
 
 from __future__ import annotations
 

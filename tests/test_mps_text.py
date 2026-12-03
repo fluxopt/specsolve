@@ -11,7 +11,6 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._sinks import mps_file
 from specsolve.errors import SpecsolveError
 from tests.conftest import (
     DISPATCH_SPEC,
@@ -19,10 +18,17 @@ from tests.conftest import (
     expanded,
     port_sources,
     port_spec,
-    schema_of,
     solve_written_file,
 )
-from tests.models import COMMITMENT_YAML, QUADRATIC_COST, SOS_DATA, sos_best, sos_spec
+from tests.models import (
+    MPS_TEXT_COMMITMENT,
+    MPS_TEXT_COMMITMENT_DATA,
+    MPS_TEXT_DISPATCH_DATA,
+    QUADRATIC_COST,
+    SOS_DATA,
+    sos_best,
+    sos_spec,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -37,19 +43,6 @@ QUADRATIC_ROW_SPEC = {
     },
     'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
 }
-
-DISPATCH_DATA = {
-    'generator': pl.DataFrame({'generator': ['wind', 'gas']}),
-    'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [40.0, 200.0]}),
-    'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [1.0, 50.0]}),
-    'snapshot': pl.DataFrame({'snapshot': [0, 1, 2, 3]}),
-    'load': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [80.0, 60.0, 100.0, 45.0]}),
-}
-
-#: The MILP fixture as a loaded model — a ``str`` reaching the API is a path.
-COMMITMENT = schema_of(COMMITMENT_YAML)
-
-COMMITMENT_DATA = DISPATCH_DATA | {'fix_cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [10.0, 300.0]})}
 
 #: A free column beside bounded ones, so the bounds section takes all four of its spellings; ``spill``, which the
 #: objective never names; and ``idle``, which nothing names, the column MPS could drop without the file looking wrong.
@@ -70,8 +63,8 @@ FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [30.0, 70.
 
 
 CASES = [
-    pytest.param(DISPATCH_SPEC, DISPATCH_DATA, id='lp'),
-    pytest.param(COMMITMENT, COMMITMENT_DATA, id='milp'),
+    pytest.param(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA, id='lp'),
+    pytest.param(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, id='milp'),
     pytest.param(FREE_SPEC, FREE_DATA, id='free-and-bounded-columns'),
 ]
 
@@ -124,7 +117,7 @@ class TestTheFormatsOwnSpelling:
     def test_an_objective_constant_is_written_negated(self, tmp_path: Path) -> None:
         """MPS carries the constant as the objective row's right-hand side, sign flipped."""
         spec = DISPATCH_SPEC | {'objective': DISPATCH_SPEC['objective'] | {'expression': 'sum(p * cost) + 12.5'}}
-        with sps.build(spec, DISPATCH_DATA) as model:
+        with sps.build(spec, MPS_TEXT_DISPATCH_DATA) as model:
             direct = model.solve().objective
             model.write(tmp_path / 'model.mps')
 
@@ -134,7 +127,7 @@ class TestTheFormatsOwnSpelling:
 
     def test_only_the_integer_columns_are_wrapped_in_markers(self, tmp_path: Path) -> None:
         """The markers are positional, so what they enclose is checked against the LP file's own ``binary`` section."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
+        with sps.build(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA) as model:
             model.write(tmp_path / 'model.mps')
             model.write(tmp_path / 'model.lp')
 
@@ -168,20 +161,6 @@ class TestTheFormatsOwnSpelling:
         bounded = {line.split()[2] for line in text.split('BOUNDS\n')[1].split('ENDATA')[0].strip().splitlines()}
         assert named == bounded, 'a column the file bounds but never names is a column the reader does not have'
 
-    @pytest.mark.parametrize('budget', [1, 3, 10, 2_000_000], ids=lambda n: f'budget-{n}')
-    def test_chunking_the_columns_section_leaves_the_bytes_alone(
-        self, budget: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The chunk width is a memory knob and nothing else."""
-        reference = tmp_path / 'reference.mps'
-        sps.write(COMMITMENT, COMMITMENT_DATA, reference)
-
-        monkeypatch.setattr(mps_file, 'EMIT_BUDGET', budget)
-        chunked = tmp_path / 'chunked.mps'
-        sps.write(COMMITMENT, COMMITMENT_DATA, chunked)
-
-        assert chunked.read_bytes() == reference.read_bytes(), f'a budget of {budget} moved the bytes'
-
 
 #: The two constructs this writer has no section for; ``.lp`` writes both, so the refusal is the format's.
 QUADRATIC = {
@@ -194,7 +173,7 @@ class TestWhatTheFormatCannotSpell:
     def test_a_format_nothing_writes_names_both_of_the_ones_that_do(self, tmp_path: Path) -> None:
         """The registry's error is where a caller learns MPS shipped."""
         with pytest.raises(ValueError, match=r'\.lp, \.mps'):
-            sps.write(DISPATCH_SPEC, DISPATCH_DATA, tmp_path / 'model.nl')
+            sps.write(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA, tmp_path / 'model.nl')
 
     @pytest.mark.parametrize('spec', list(QUADRATIC.values()), ids=list(QUADRATIC))
     def test_a_construct_this_format_cannot_spell_is_refused_rather_than_written(

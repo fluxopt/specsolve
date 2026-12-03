@@ -5,47 +5,7 @@ from __future__ import annotations
 import pytest
 
 from specsolve._sinks import SOLVERS, WRITERS
-from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
-
-EMPTY = Capabilities(supports=frozenset({}))
-
-HIGHS_SHAPED = Capabilities(
-    supports=frozenset({'integrality', 'quadratic_objective'}),
-    excludes=(frozenset({'quadratic_objective', 'integrality'}),),
-)
-
-
-class TestWhatADescriptorAnswers:
-    def test_a_capability_left_out_is_absent(self):
-        """A descriptor lists only what a sink *can* do."""
-        assert 'sos' not in EMPTY.supports
-        assert 'quadratic_constraint' not in HIGHS_SHAPED.supports
-
-    def test_missing_names_only_what_is_required_and_absent(self):
-        assert HIGHS_SHAPED.missing(['sos', 'quadratic_objective']) == ['sos']
-        assert HIGHS_SHAPED.missing(['quadratic_constraint']) == ['quadratic_constraint']
-
-    def test_missing_reads_in_vocabulary_order_not_the_callers(self):
-        """A refusal naming two capabilities reads the same whichever order the requirements were collected in."""
-        ordered = ['nonconvex_quadratic_objective', 'quadratic_constraint']
-        assert EMPTY.missing(ordered) == ordered
-        assert EMPTY.missing(ordered[::-1]) == ordered, 'the caller collected them the other way round'
-
-    def test_an_exclusion_fires_only_on_the_whole_combination(self):
-        """The case a flat feature set cannot express: both halves supported, the pair refused."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective']) is None
-        assert HIGHS_SHAPED.excluded(['integrality']) is None
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality']) == frozenset(
-            {'quadratic_objective', 'integrality'}
-        )
-
-    def test_an_exclusion_fires_inside_a_larger_requirement(self):
-        """A model needing a third thing as well is still the refused pair."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality', 'sos']) is not None
-
-    def test_nothing_is_excluded_where_no_exclusion_is_declared(self):
-        assert HIGHS_SHAPED.excluded([]) is None
-        assert Capabilities(supports=frozenset({'integrality'})).excluded(ALL_CAPABILITIES) is None
+from specsolve._sinks.capabilities import ALL_CAPABILITIES
 
 
 class TestWhatEachSinkDeclares:

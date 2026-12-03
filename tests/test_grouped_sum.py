@@ -20,9 +20,8 @@ from mathspec.program import (
 )
 
 import specsolve as sps
-from specsolve._names import COEFF, COL, ROW
 from specsolve.errors import DataError
-from tests.conftest import EXAMPLES_DIR, override, schema_of
+from tests.conftest import EXAMPLES_DIR, schema_of
 from tests.differential import RTOL, differential
 from tests.oracle import pd, specsolve_linopy, transport_linopy_objective
 
@@ -148,37 +147,6 @@ def _partial_inputs():
     )
 
 
-BROADCAST_GROUP_SUM = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
-        'bus': {'dtype': 'str'},
-    },
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-    'parameters': {'w': {'dims': ['generator']}, 'limit': {'dims': ['snapshot', 'bus']}},
-    'variables': {'x': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {
-        'cap': {
-            'dims': ['snapshot', 'bus'],
-            'expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
-        }
-    },
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
-
-#: g1 and g2 share a bus, so grouping merges two rows carrying the *same*
-#: variable — which is the case a broadcast `over` creates and a `dims:` one
-#: cannot.
-BROADCAST_SOURCES = {
-    'snapshot': [0, 1],
-    'w': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'value': [1.0, 2.0, 5.0]}),
-    'limit': pl.DataFrame({'snapshot': [0, 0, 1, 1], 'bus': ['b1', 'b2'] * 2, 'value': [9.0, 100.0, 9.0, 100.0]}),
-    'generator': ['g1', 'g2', 'g3'],
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'bus': ['b1', 'b1', 'b2']}),
-    'bus': pl.DataFrame({'bus': ['b1', 'b2']}),
-}
-
-
 class TestTheHoleACoordinateCloses:
     """A label that is not a coordinate of its target is refused, and a label in no group is placed nowhere."""
 
@@ -238,75 +206,6 @@ class TestTheHoleACoordinateCloses:
         model = specsolve_linopy.build(path, data)
         model.solve(solver_name='highs', output_flag=False)
         assert float(model.objective.value) == pytest.approx(3.0)
-
-    def test_sum_over_a_broadcast_dim_still_collapses_its_terms(self):
-        """`generator` reaches `x` by broadcast from `w`, so two generators on one bus merge into one coefficient."""
-        with sps.build(BROADCAST_GROUP_SUM, BROADCAST_SOURCES) as model:
-            tables = model._built.tables
-            matrix = tables.matrix_chunk(0, tables.row_count).sort(ROW, COL)
-            assert matrix.height == 4, 'a column appears twice on a row'
-            assert matrix[COEFF].to_list() == [3.0, 3.0, 5.0, 5.0], (
-                'the 1.0 and the 2.0 merged, at b1 in both snapshots before b2'
-            )
-
-            result = model.solve()
-        assert result.termination_condition == 'optimal'
-        assert result.objective == pytest.approx(6.0), '3x <= 9 at b1, over two snapshots'
-
-    def test_sum_over_a_declared_dim_needs_no_such_collapse(self):
-        """When the variable carries the grouped dimension, each merged row has its own column and nothing is added."""
-        spec = override(
-            BROADCAST_GROUP_SUM,
-            **{
-                'variables.x.dims': ['snapshot', 'generator'],
-                'constraints.cap.expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
-            },
-        )
-        with sps.build(spec, BROADCAST_SOURCES) as model:
-            tables = model._built.tables
-            matrix = tables.matrix_chunk(0, tables.row_count).sort(ROW, COL)
-            assert matrix.height == 6, 'one coefficient per (row, generator-on-that-bus), not one per bus'
-            assert model.solve().termination_condition == 'optimal'
-
-
-#: `y` is indexed by bus and `w` by snapshot, so `y * w` holds one row per
-#: (bus, snapshot) and one *column* per bus. It is the objective's projection
-#: down to `(col, coeff)` that drops the dimensions and merges those rows.
-BROADCAST_OBJECTIVE = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'bus': {'dtype': 'str'}},
-    'parameters': {'w': {'dims': ['snapshot']}, 'floor': {'dims': ['bus']}},
-    'variables': {'y': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'atleast': {'dims': ['bus'], 'expression': 'y >= floor'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(y * w)'},
-}
-
-#: ``w`` is deliberately unequal across snapshots, so last-write-wins is not
-#: the same number as the sum.
-BROADCAST_OBJECTIVE_SOURCES = {
-    'snapshot': [0, 1, 2, 3],
-    'w': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [1.0, 10.0, 100.0, 1000.0]}),
-    'floor': pl.DataFrame({'bus': ['b0', 'b1', 'b2'], 'value': [1.0, 2.0, 3.0]}),
-    'bus': pl.DataFrame({'bus': ['b0', 'b1', 'b2']}),
-}
-
-
-class TestTheObjectivesOwnKey:
-    """The projection the matrix does not do."""
-
-    def test_an_objective_term_carrying_dims_is_still_summed_per_column(self):
-        """A coefficient is the sum over the dimensions the objective projects away."""
-        with sps.build(BROADCAST_OBJECTIVE, BROADCAST_OBJECTIVE_SOURCES) as model:
-            obj = model._built.tables.obj.sort(COL)
-            assert obj.height == 3, 'one row per column, not one per (bus, snapshot)'
-            assert obj[COEFF].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
-
-    def test_an_objective_over_the_variables_own_dims_keeps_its_coefficients(self):
-        """A projection that merges nothing changes nothing: each column holds one row and keeps its coefficient."""
-        spec = override(BROADCAST_OBJECTIVE, **{'objective.expression': 'sum(y * floor)'})
-        with sps.build(spec, BROADCAST_OBJECTIVE_SOURCES) as model:
-            obj = model._built.tables.obj.sort(COL)
-            assert obj.height == 3
-            assert obj[COEFF].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
 
 
 MONTHLY_YAML = EXAMPLES_DIR / 'monthly_budget.yaml'

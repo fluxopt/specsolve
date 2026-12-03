@@ -10,7 +10,6 @@ import importlib.util
 import subprocess
 import sys
 import textwrap
-from dataclasses import replace
 from unittest import mock
 
 import numpy as np
@@ -21,7 +20,6 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUTS
-from specsolve._names import COEFF
 from specsolve._sinks import WRITERS
 from tests.conftest import (
     DISPATCH_COST,
@@ -215,17 +213,6 @@ class TestTheShapesASourceArrivesIn:
                 'a curve read from a file is the curve read from a table'
             )
 
-    def test_a_string_is_a_parquet_path_at_every_door(self, tmp_path):
-        """Every reader of a source goes through `as_table`, so a path attaches the same everywhere."""
-        from specsolve._inputs import as_table
-
-        table = pl.DataFrame({'snapshot': [0, 1], 'value': [1.0, 2.0]})
-        table.write_parquet(tmp_path / 'load.parquet')
-        assert as_table(str(tmp_path / 'load.parquet')).collect().equals(table), 'a str is scanned as parquet'
-        assert as_table(tmp_path / 'load.parquet').collect().equals(table), 'and so is a Path'
-        assert as_table(table).collect().equals(table), 'a table is normalised as before'
-        assert as_table(2.0) is None, 'a number is not a table, and the caller says what it is'
-
     def test_parquet_path_sources(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
         sources = dispatch_table_inputs
         paths = {}
@@ -372,20 +359,6 @@ class TestCheckAndTheErrorTree:
         with pytest.raises(sps.errors.SpecsolveError, match='unknown solver'):
             sps.solve(dispatch_yaml, sources, solver_name='cplex')
         assert set(SOLVERS) == {'highs', 'gurobi', 'xpress'}
-
-    def test_a_solver_this_environment_cannot_run_is_refused_before_the_build(
-        self, dispatch_yaml, dispatch_table_inputs, monkeypatch
-    ):
-        """A name in the closed set is not a promise the package is installed, faked by naming a package nothing has."""
-        from specsolve import _api as api
-        from specsolve._sinks import SOLVERS
-
-        sources = dispatch_table_inputs
-        monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
-        monkeypatch.setattr(api, 'build_model', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
-
-        with pytest.raises(ModuleNotFoundError, match=r'not installed here.*\[gurobi\] extra'):
-            sps.solve(dispatch_yaml, sources, solver_name='gurobi')
 
     @pytest.mark.parametrize(
         'raw',
@@ -534,23 +507,6 @@ class TestAResultAndItsBridges:
         result.close()
         with pytest.raises(sps.errors.SpecsolveError, match='this result was closed'):
             result.primal('p')
-
-    def test_a_second_solve_does_not_rewrite_the_first_result(self, dispatch_yaml, dispatch_table_inputs):
-        key = ['snapshot', 'generator']
-        sources = dispatch_table_inputs
-        with sps.build(dispatch_yaml, sources) as model:
-            first = model.solve()
-            before = first.primal('p').sort(key)
-            assert first.is_ok
-
-            built = model._built
-            negated = replace(built.tables, obj=built.tables.obj.with_columns(-pl.col(COEFF)))
-            model._built = replace(built, tables=negated)
-            second = model.solve()
-
-            assert not second.primal('p').sort(key).equals(before), 'the second solve really moved'
-            assert first.primal('p').sort(key).equals(before), 'and the first still reports its own'
-            assert first.objective != pytest.approx(second.objective)
 
     def test_primal_is_a_table_and_to_pandas_is_the_bridge(self, dispatch_result):
         table = dispatch_result.primal('p')

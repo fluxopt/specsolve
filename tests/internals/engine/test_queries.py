@@ -1,7 +1,4 @@
-"""The query builder is lazy: a program node goes in and a query comes out, no row read.
-
-The only place query shape is asserted, on empty tables: a join or an aggregate can regress while every model solves.
-"""
+"""The query builder is lazy: a program node goes in and a query comes out, no row read, from the inside: these tests patch a function or read a private name."""
 
 from __future__ import annotations
 

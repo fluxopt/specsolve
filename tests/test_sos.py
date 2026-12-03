@@ -5,7 +5,6 @@ The load errors and the optima a set restricts a solve to are in ``frozen/sos.ya
 
 from __future__ import annotations
 
-import json
 import warnings
 from typing import Any
 
@@ -14,17 +13,12 @@ import pytest
 from mathspec import to_spec
 
 import specsolve as sps
-from specsolve._names import COL
 from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.conftest import EXAMPLES_DIR, expanded, solve_written_file
 from tests.models import (
-    SOS_CAP,
     SOS_DATA,
     SOS_SITES,
-    SOS_SIZES,
-    SOS_VALUE,
-    by_site_and_size,
     sos_best,
     sos_spec,
 )
@@ -118,16 +112,6 @@ def _interpolated(generator: str, dispatched: float) -> float:
 
 
 class TestWhatASetDoesToTheRestOfTheModel:
-    def test_an_absent_member_leaves_the_set_and_its_neighbours_adjacent(self):
-        """With size 1 absent the members are 0, 2 and 3, and a weight orders them without closing the gap."""
-        raw = sos_spec(2)
-        raw['variables'] = {
-            'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'size != 1'}
-        }
-        with sps.build(raw, SOS_DATA) as model:
-            sets = model._built.tables.sos
-        assert sets['weight'].to_list() == [1, 3, 4] * 2, 'the absent member is still in the list, or the order moved'
-
     def test_a_set_written_out_is_integrality_and_the_dual_message_names_it(self):
         """Written out, a set is binaries the file never declared, and the ordinary message names them."""
         result = sps.solve(expanded(sos_spec(1)), SOS_DATA)
@@ -146,85 +130,6 @@ class TestWhatASetDoesToTheRestOfTheModel:
             pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
         ):
             result.reduced_cost('take')
-
-    def test_regrouping_the_members_is_a_different_model_to_a_loaded_solver(self):
-        """Two builds that differ only in which sets their columns fall into have different structure digests."""
-        raw = {
-            'dimensions': {'site': {'dtype': 'str'}, 'size': {'dtype': 'int', 'ordered': True}},
-            'parameters': {
-                'worth': {'dims': ['site', 'size']},
-                'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False},
-            },
-            'variables': {'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 1}, 'where': 'live'}},
-            'sos': {'pick': {'variable': 'take', 'along': 'size', 'type': 1}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(sum(take * worth, over=site), over=size)'},
-        }
-        worth = by_site_and_size({('north', 0): 3.0, ('north', 1): 5.0, ('south', 0): 5.0, ('south', 1): 0.0})
-        together = {'north': [True, True], 'south': [False, False]}
-        apart = {'north': [True, False], 'south': [True, False]}
-
-        def live(mask: dict[str, list[bool]]) -> dict[str, Any]:
-            return {
-                'site': SOS_SITES,
-                'size': [0, 1],
-                'worth': worth,
-                'live': by_site_and_size({(s, k): mask[s][k] for s in SOS_SITES for k in (0, 1)}),
-            }
-
-        with sps.build(raw, live(together)) as model:
-            one_set = model._built.tables
-            model.update(live(apart))
-            two_sets = model._built.tables
-            assert (one_set.cols.equals(two_sets.cols), one_set.column_count, one_set.row_count) == (True, 2, 0), (
-                'the two builds differ in something other than their sets, so this proves nothing'
-            )
-            assert two_sets.structure != one_set.structure, 'the digest calls a regrouped set the same model'
-
-    def test_a_set_that_runs_along_a_leading_dim_still_arrives_grouped(self):
-        """A set along the leading dim interleaves with every other in index order, and still arrives grouped by set."""
-        raw = json.loads(json.dumps(sos_spec(1)).replace('site', 'unit'))
-        data = {
-            'unit': SOS_SITES,
-            'size': SOS_SIZES,
-            'value': by_site_and_size(SOS_VALUE).rename({'site': 'unit'}),
-            'cap': by_site_and_size(SOS_CAP).rename({'site': 'unit'}),
-        }
-        assert sps.check(raw).variables['take'].dims == ('size', 'unit'), 'the set runs along the leading dim'
-        with sps.build(raw, data) as model:
-            sets = model._built.tables.sos
-            assert sets['set'].to_list() == [0, 0, 0, 0, 1, 1, 1, 1], 'the members of a set did not end up together'
-            assert sets['weight'].to_list() == [1, 2, 3, 4] * 2, 'a set is not in weight order'
-            assert sets[COL].to_list() == [0, 2, 4, 6, 1, 3, 5, 7], 'a member is not the column its coordinate got'
-
-    @pytest.mark.parametrize('dims', [['site', 'size'], ['size', 'site']], ids=['over-last', 'over-first'])
-    def test_a_condition_that_drops_nothing_places_the_sets_where_the_arithmetic_does(self, dims: list[str]):
-        """A condition that drops nothing sends one model down the counted path and the arithmetic one, to one table."""
-        take = {'dims': dims, 'bounds': {'lower': 0, 'upper': 'cap'}}
-        raw = sos_spec(2) | {'variables': {'take': take}}
-        masked = raw | {
-            'parameters': raw['parameters'] | {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}},
-            'variables': {'take': take | {'where': 'live'}},
-        }
-        live = by_site_and_size(
-            dict.fromkeys(((site, size) for site in SOS_SITES for size in SOS_SIZES), 1.0)
-        ).with_columns(pl.col('value').cast(pl.Boolean))
-        with sps.build(raw, SOS_DATA) as placed, sps.build(masked, SOS_DATA | {'live': live}) as counted:
-            assert placed._built.tables.sos.equals(counted._built.tables.sos), (
-                'the two placements disagree about which coordinate is in which set, or at which weight'
-            )
-
-    def test_a_condition_that_empties_a_set_leaves_the_numbering_dense(self):
-        """A set is renumbered where a row was dropped, so emptying the first set leaves no hole in the numbers."""
-        take = {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'live'}
-        raw = sos_spec(1) | {'variables': {'take': take}}
-        raw['parameters'] = raw['parameters'] | {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}}
-        live = by_site_and_size(
-            {(site, size): float(site == 'south') for site in SOS_SITES for size in SOS_SIZES}
-        ).with_columns(pl.col('value').cast(pl.Boolean))
-        with sps.build(raw, SOS_DATA | {'live': live}) as model:
-            assert model._built.tables.sos['set'].to_list() == [0, 0, 0, 0], (
-                'the emptied set left a hole, so a set number is a position rather than an index'
-            )
 
     def test_the_example_prices_on_the_curve_and_not_on_its_hull(self):
         """Each generator's cost sits on its own curve at its dispatch, above what the hull without the set costs."""

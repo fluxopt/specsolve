@@ -654,3 +654,113 @@ SWEEP_SHAPES = {
 def sweep_shapes(*names: str) -> list:
     """The named `SWEEP_SHAPES` as parameters, or every one of them."""
     return [pytest.param(SWEEP_SHAPES[name], id=name) for name in names or SWEEP_SHAPES]
+
+
+# ---------------------------------------------------------------------------
+# expression_reader: what tests/test_expression_reader.py shares with its tests of the inside
+# ---------------------------------------------------------------------------
+
+EXPRESSION_READER_SPEC = {
+    'dimensions': {
+        'snapshot': {'dtype': 'int', 'ordered': True},
+        'generator': {'dtype': 'str'},
+    },
+    'parameters': {
+        'p_max': {'dims': ['generator']},
+        'cost': {'dims': ['generator']},
+        'load': {'dims': ['snapshot']},
+    },
+    'variables': {
+        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
+    },
+    'expressions': {
+        'total_gen': 'sum(p, over=generator)',
+        'spend': 'sum(p * cost, over=generator)',
+        'answer': '21 * 2',
+        'total_cost': 'sum(sum(p * cost, over=generator), over=snapshot)',
+        'squared': 'sum(p * p, over=generator)',
+        'price': 'dual(balance)',
+        'weighted': 'dual(balance) * total_gen',
+        'rational': '1 / (1 + total_gen)',
+    },
+    'constraints': {
+        'balance': {'dims': ['snapshot'], 'expression': 'total_gen == load'},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(sum(p * cost, over=generator), over=snapshot)'},
+}
+
+
+def expression_reader_sources() -> dict[str, pl.DataFrame]:
+    return {
+        'snapshot': [0, 1, 2],
+        'generator': ['g1', 'g2'],
+        'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [100.0, 100.0]}),
+        'cost': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 20.0]}),
+        'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [50.0, 120.0, 80.0]}),
+    }
+
+
+@pytest.fixture
+def expression_reader_archived(tmp_path):
+    """A solve written to an archive, which carries the spec and sources back."""
+    with sps.build(EXPRESSION_READER_SPEC, expression_reader_sources()) as model:
+        model.solve(archive=tmp_path / 'run.zip')
+    return tmp_path / 'run.zip'
+
+
+# ---------------------------------------------------------------------------
+# relational: what tests/test_relational.py shares with its tests of the inside
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# model 1: dispatch (the spec example)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def relational_dispatch_data():
+    """The spec's dispatch instance, with one generator retired to `p_max = 0`, which the `where` leaves absent."""
+    from tests.oracle import pd
+
+    rng = np.random.default_rng(7)
+    n_s, n_g = 40, 6
+    gens = pd.DataFrame(
+        {
+            'generator': [f'g{i}' for i in range(n_g)],
+            'p_max': rng.uniform(50, 200, n_g).round(3),
+            'cost': rng.uniform(5, 100, n_g).round(3),
+        }
+    )
+    gens.loc[1, 'p_max'] = 0.0
+    load = pd.DataFrame(
+        {
+            'snapshot': np.arange(n_s),
+            'value': (rng.uniform(0.2, 0.7, n_s) * gens['p_max'].sum()).round(3),
+        }
+    )
+    return gens, load
+
+
+# ---------------------------------------------------------------------------
+# update: what tests/test_update.py shares with its tests of the inside
+# ---------------------------------------------------------------------------
+
+UPDATE_GENERATORS = ['wind', 'solar', 'gas']
+UPDATE_SNAPSHOTS = [0, 1, 2, 3]
+UPDATE_COORDINATES = {'snapshot': UPDATE_SNAPSHOTS, 'generator': UPDATE_GENERATORS}
+
+
+def update_sources() -> dict[str, pl.DataFrame]:
+    """`examples/dispatch.yaml`'s data, small enough to read in a failure."""
+    return {
+        'p_max': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [100.0, 60.0, 200.0]}),
+        'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 50.0]}),
+        'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [40.0, 80.0, 55.0, 95.0]}),
+    }
+
+
+@pytest.fixture
+def update_model(dispatch_yaml):
+    """The example dispatch on its own data, built and open for the test's duration."""
+    with sps.build(dispatch_yaml, update_sources() | UPDATE_COORDINATES) as model:
+        yield model

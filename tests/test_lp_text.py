@@ -5,54 +5,17 @@ A golden file proves the bytes of one write did not move, not that they are corr
 
 from __future__ import annotations
 
-import math
-import struct
 from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._sinks import lp_file
-from specsolve._sinks.lp_file import _signed
-from specsolve._sinks.text import number
 from tests.conftest import DISPATCH_SPEC, override, scaled_dispatch
+from tests.models import lp_text_bits
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-#: Doubles that break naive formatters: repeating binary fractions, the
-#: extremes of the exponent range, a denormal, and the signed zeros.
-AWKWARD = [
-    0.1,
-    1 / 3,
-    2 / 3,
-    0.3,
-    1e-17,
-    1.7976931348623157e308,
-    2.2250738585072014e-308,
-    5e-324,
-    123456789.12345679,
-    1e20,
-    -0.0,
-    0.0,
-]
-
-
-def _rendered(render, values: list[float]) -> list[str]:
-    """*render* applied to ``values`` as the sink applies it, in order."""
-    table = pl.DataFrame({'v': values}, schema={'v': pl.Float64})
-    return table.select(render(pl.col('v'))).to_series().to_list()
-
-
-def _signed_text(value: pl.Expr) -> pl.Expr:
-    """The sign and magnitude ``_signed`` hands to ``concat_str``, as one string."""
-    return pl.concat_str(*_signed(value))
-
-
-def _bits(x: float) -> bytes:
-    """The bit pattern, so ``-0.0`` and ``0.0`` compare unequal."""
-    return struct.pack('<d', x)
 
 
 #: One row over three columns whose every number a naive formatter rounds:
@@ -75,31 +38,6 @@ ROUND_TRIP_NUMBERS = {
 
 
 class TestEveryNumberIsWrittenExactly:
-    @pytest.mark.parametrize('value', AWKWARD, ids=repr)
-    def test_plain_cast_round_trips(self, value: float) -> None:
-        """``number`` — how bounds and right-hand sides are written."""
-        (text,) = _rendered(number, [value])
-        assert _bits(float(text)) == _bits(value)
-
-    @pytest.mark.parametrize('value', AWKWARD, ids=repr)
-    def test_signed_coefficient_round_trips(self, value: float) -> None:
-        """``_signed``, how objective and matrix coefficients are written; ``-0.0`` round-trips on magnitude alone."""
-        (text,) = _rendered(_signed_text, [value])
-        assert text[0] in '+-', f'coefficient {text!r} carries no explicit sign'
-        assert text[:2] != '+-', f'coefficient {text!r} carries two signs'
-        assert float(text) == value, '-0.0 == 0.0, which is the whole point'
-
-    def test_negative_zero_coefficient_is_written_once(self) -> None:
-        """``-0.0`` satisfies ``>= 0``, so a naive sign arm writes ``+`` before a cast that still reads ``-0.0``."""
-        (text,) = _rendered(_signed_text, [-0.0])
-        assert text == '+0.0'
-
-    def test_extremes_do_not_become_infinite(self) -> None:
-        """A formatter that drops exponent digits turns ``1e308`` into ``inf``."""
-        for text in _rendered(number, [1.7976931348623157e308, 5e-324]):
-            assert math.isfinite(float(text))
-            assert float(text) != 0.0
-
     def test_written_bounds_are_bit_exact(self, tmp_path: Path) -> None:
         """End to end: awkward data in, the same doubles back out of the file."""
         upper = [1 / 3, 1e-17]
@@ -152,7 +90,7 @@ class TestEveryNumberIsWrittenExactly:
             'need': list(lp.row_lower_),
         }
         for name, expected in ROUND_TRIP_NUMBERS.items():
-            assert [_bits(x) for x in read[name]] == [_bits(x) for x in expected], (
+            assert [lp_text_bits(x) for x in read[name]] == [lp_text_bits(x) for x in expected], (
                 f'{name} must read back bit for bit, in index order: {read[name]} != {expected}'
             )
 
@@ -178,19 +116,6 @@ class TestTheSectionsAndTheBytes:
         with sps.build(schema, data) as model:
             model.write(lp)
         assert lp.read_text().splitlines()[0] == keyword, 'the opening keyword is the direction the file asked for'
-
-    def test_chunking_the_constraint_section_leaves_the_bytes_alone(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Chunking bounds the writer's peak, not its output: a budget of three nonzeros cuts every few rows."""
-        schema, data = scaled_dispatch(n_generators=5, n_snapshots=40)
-
-        with sps.build(schema, data) as model:
-            model.write(tmp_path / 'one.lp')
-            monkeypatch.setattr(lp_file, 'EMIT_BUDGET', 3)
-            model.write(tmp_path / 'many.lp')
-
-        assert (tmp_path / 'one.lp').read_bytes() == (tmp_path / 'many.lp').read_bytes()
 
     def test_section_keywords_survive_sections_far_larger_than_a_buffer(self, tmp_path: Path) -> None:
         """The sink writes the keywords and polars the sections, on one handle, which megabyte sections would show."""

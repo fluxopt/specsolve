@@ -13,7 +13,6 @@ import pytest
 import yaml as pyyaml
 
 import specsolve as sps
-from specsolve._sources import attachable, tidy_sources
 from specsolve.errors import DataError, SpecsolveError
 from tests.conftest import EXAMPLES_DIR, expanded, override, primal_by_coordinate, raw_of, schema_of
 from tests.differential import differential
@@ -290,28 +289,6 @@ def short_curve_inputs():
     }
 
 
-#: One curve over ``bp``, its breakpoints handed over as bare sequences, dense against the labels.
-_ONE_DIM_CURVE = {
-    'snapshot': [0],
-    'bp': [0, 1, 2],
-    'load': pl.DataFrame({'snapshot': [0], 'value': [25.0]}),
-    'bp_x': [0.0, 10.0, 40.0],
-    'bp_y': [0.0, 50.0, 140.0],
-}
-
-
-def _nominated_condition_spec():
-    """`NONCONVEX_YAML` narrowed by `where: bp_x`, so the weights exist where `bp_x` has a row."""
-    return override(
-        raw_of(NONCONVEX_YAML),
-        **{
-            'piecewise.cost_curve.where': 'bp_x',
-            'parameters.bp_x.missing': 'absent',
-            'parameters.bp_y.missing': 'absent',
-        },
-    )
-
-
 class TestACurveShorterThanItsBreakpointDimension:
     """A `where:` on the block narrows the curve, alike on both lanes."""
 
@@ -341,20 +318,6 @@ class TestACurveShorterThanItsBreakpointDimension:
 
         assert ('B', 2) not in built, "B's curve stops at bp 1, so bp 2 has no segment to pick"
         assert ('A', 2) in built, 'A runs the whole axis'
-
-    def test_a_curve_narrowed_by_its_own_breakpoints_asks_for_nothing_extra(self):
-        """A `where:` naming a values parameter declares no second name to attach, and the curve still solves."""
-        program = expanded(_nominated_condition_spec(), 'piecewise').program
-
-        assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
-            "the file's own parameters and dimensions, and nothing a block invented"
-        )
-        assert sorted(tidy_sources(program, _ONE_DIM_CURVE)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
-            'and `tidy_sources` gives back one table per name it takes'
-        )
-        assert sps.solve(expanded(_nominated_condition_spec()), _ONE_DIM_CURVE).objective == pytest.approx(95.0), (
-            'and the data still attaches and the curve solves, narrowed to the rows of its own breakpoints'
-        )
 
 
 class TestAGateThatIsAbsent:

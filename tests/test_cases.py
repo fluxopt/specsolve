@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import polars as pl
 import pytest
 import yaml
 from mathspec.errors import SchemaError
 
 import specsolve as sps
 from tests.differential import RTOL, differential
+from tests.models import cases_tables
 from tests.oracle import specsolve_linopy
 
 MODELS = Path(__file__).parent / 'frozen' / 'models'
@@ -21,20 +21,8 @@ CAPPED_BY_REGION = yaml.safe_load((MODELS / 'cases_capped_by_region.yaml').read_
 CARRIED_IN = yaml.safe_load((MODELS / 'cases_carried_in.yaml').read_text())
 
 
-def _tables(sources):
-    """A dimension's labels as a Series and every parameter as a table, the shape both lanes take."""
-    built = {}
-    for name, value in sources.items():
-        if not isinstance(value, list):
-            built[name] = pl.DataFrame(value)
-            continue
-        dtype = pl.Int64 if isinstance(value[0], int) else pl.String
-        built[name] = pl.Series(name, value, dtype=dtype)
-    return built
-
-
 def _carried_sources(switchable, before):
-    return _tables(
+    return cases_tables(
         {
             't': [0, 1, 2, 3],
             'g': ['base', 'peak'],
@@ -53,7 +41,7 @@ class TestWhatARegionClaimsAndReads:
     """A region is asked for data only at the coordinates it claims."""
 
     def test_each_region_carries_the_coordinates_it_claims(self):
-        sources = _tables(
+        sources = cases_tables(
             {
                 't': [0, 1, 2, 3],
                 'flag': {'t': [0, 1, 2, 3], 'value': [True, False, True, False]},
@@ -106,8 +94,8 @@ class TestWhatARegionClaimsAndReads:
                 }
             },
         }
-        sources = _carried_sources([False, True], [1.0, 0.0]) | _tables({'everywhere': {'value': [True]}})
-        sources['load'] = _tables({'load': {'t': [0, 1, 2, 3], 'value': [70.0, 60.0, 60.0, 60.0]}})['load']
+        sources = _carried_sources([False, True], [1.0, 0.0]) | cases_tables({'everywhere': {'value': [True]}})
+        sources['load'] = cases_tables({'load': {'t': [0, 1, 2, 3], 'value': [70.0, 60.0, 60.0, 60.0]}})['load']
         with differential(spec, sources, outputs=frozenset({'activity'})) as run:
             rows = run.result.activity('ramp')
             assert rows.height == 8, 'every (t, g) coordinate has a ramp row, the first position included'
@@ -131,7 +119,7 @@ class TestADivisorInsideARegion:
             },
             'objective': {'sense': 'maximize', 'expression': 'sum(v)'},
         }
-        sources = _tables(
+        sources = cases_tables(
             {'h': [1, 2, 3], 'a': {'h': [1, 2, 3], 'value': [2.0, -1.0, -1.0]}, 'b': {'h': [2], 'value': [4.0]}}
         )
         with (
@@ -141,63 +129,8 @@ class TestADivisorInsideARegion:
             result.evaluate('v / e')
 
 
-#: `delayed` claims a unit only where its `delay` is positive, as PyPSA's links
-#: read a port's flow an earlier snapshot only where the port has a delay.
-DELAYED = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {}},
-    'parameters': {'delay': {'dims': ['g'], 'dtype': 'int'}},
-    'variables': {'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'expressions': {
-        'arrival': {
-            'dims': ['t', 'g'],
-            'cases': {'delayed': {'when': 'delay > 0', 'expression': 'shift(p, along=t, offset=1, edge=0)'}},
-            'otherwise': 'p',
-        }
-    },
-    'constraints': {'held': {'dims': ['t', 'g'], 'expression': 'arrival <= 0.5'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
-}
-
-
-def _delayed_sources(delay):
-    return _tables({'t': [0, 1, 2, 3], 'g': ['a', 'b'], 'delay': {'g': ['a', 'b'], 'value': delay}})
-
-
 class TestWhatABuildSkips:
     """A region that claims no coordinate builds no term, and one the data settles is not read."""
-
-    @pytest.mark.parametrize(
-        ('delay', 'terms', 'objective', 'reads'),
-        [
-            pytest.param([0, 0], 1, 4.0, 'every p is held to 0.5', id='a-region-that-claims-no-unit-builds-no-term'),
-            pytest.param(
-                [1, 0],
-                2,
-                4.5,
-                'a reads p one step late, so its last p is free up to 1',
-                id='a-region-that-claims-a-unit-builds-its-term',
-            ),
-        ],
-    )
-    def test_a_region_builds_a_term_only_where_it_claims_a_coordinate(
-        self, monkeypatch, delay, terms, objective, reads
-    ):
-        """A region claiming nothing read the full product of its dimensions to cut it away, as most PyPSA links do."""
-        from specsolve._engine import queries as queries_module
-
-        built = []
-        expression = queries_module.QueryBuilder.expression
-
-        def spied(self, e, what, **kwargs):
-            terms = expression(self, e, what, **kwargs)
-            if what == "constraint 'held' lhs":
-                built.append(len(terms.linear))
-            return terms
-
-        monkeypatch.setattr(queries_module.QueryBuilder, 'expression', spied)
-        with differential(DELAYED, _delayed_sources(delay)) as run:
-            assert run.oracle == pytest.approx(objective, rel=RTOL), reads
-        assert built == [terms], f'`held` builds {terms} term(s): one per region that claims a unit'
 
     @pytest.mark.parametrize(
         'solved',
@@ -222,7 +155,7 @@ class TestWhatABuildSkips:
         if solved:
             spec['variables'] = {'v': {'dims': ['h', 'g'], 'bounds': {'lower': 0, 'upper': 5}}}
             spec['objective'] = {'sense': 'maximize', 'expression': 'sum(v)'}
-        sources = _tables(
+        sources = cases_tables(
             {
                 'g': ['a', 'b'],
                 'h': [7],
@@ -237,50 +170,3 @@ class TestWhatABuildSkips:
         assert read.sort('g').get_column('value').to_list() == [0.5, 0.5], (
             '`flat` is worth 0.5 at each of the two units'
         )
-
-    @pytest.mark.parametrize(
-        ('delay', 'objective', 'reads'),
-        [
-            pytest.param([0, 0], 4.0, 'no unit is delayed, so every p is held to 0.5', id='settled-false'),
-            pytest.param(
-                [1, 1], 5.0, 'every unit reads p one step late, so each last p is free up to 1', id='settled-true'
-            ),
-        ],
-    )
-    def test_a_region_the_data_settles_is_built_without_reading_its_condition(
-        self, monkeypatch, delay, objective, reads
-    ):
-        """`delay > 0` holds at no unit, or at every unit, and either is read once for the build, not once a region."""
-        from specsolve._engine import queries as queries_module
-
-        read, real = [], queries_module.narrowed
-
-        def spied(scope, dims, where):
-            read.append(tuple(dims))
-            return real(scope, dims, where)
-
-        monkeypatch.setattr(queries_module, 'narrowed', spied)
-        with differential(DELAYED, _delayed_sources(delay)) as run:
-            assert run.oracle == pytest.approx(objective, rel=RTOL), reads
-        assert not read, f'a region whose condition the data settles was read over {read}'
-
-    @pytest.mark.parametrize(
-        'delay', [pytest.param([0, 0], id='settled-false'), pytest.param([1, 1], id='settled-true')]
-    )
-    def test_a_region_the_data_settles_is_written_out_of_the_program_a_build_reads(self, monkeypatch, delay):
-        """One region of `arrival` settles false and the other true, so `specialized` leaves no `cases:` to build."""
-        from mathspec import program
-
-        from specsolve._engine import assembly as assembly_module
-
-        programs, real = [], assembly_module.Assembly.__init__
-
-        def spied(self, compiled, *args):
-            programs.append(compiled)
-            real(self, compiled, *args)
-
-        monkeypatch.setattr(assembly_module.Assembly, '__init__', spied)
-        sps.build(DELAYED, _delayed_sources(delay)).close()
-        held = programs[0].constraints['held']
-        left = [e for e in program.walk(held.lhs, held.rhs) if isinstance(e, program.Cases)]
-        assert not left, f'the build reads {left}, where the data settled every region of it'

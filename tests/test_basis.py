@@ -8,20 +8,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import polars as pl
-import pytest
 
 import specsolve as sps
-from specsolve._answer.outputs import NO_BASIS
-from specsolve.errors import SpecsolveError
-from tests.fixtures import DISPATCH_SPEC
-from tests.models import VERTEX, scenario_sources
+from tests.models import BASIS_ONLY, VERTEX
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from specsolve.types import Output
-
-BASIS: frozenset[Output] = frozenset({'basis'})
 
 #: ``x = 2.5`` and ``y = 1.5`` sit where ``cap`` and ``floor`` cross, ``w = 2``
 #: is what ``fixed`` leaves it, ``u`` is pushed onto its cap, and ``z`` cannot
@@ -30,33 +23,16 @@ BY_HAND_COLUMNS = {'x': 'basic', 'y': 'basic', 'z': 'fixed', 'w': 'basic', 'u': 
 BY_HAND_ROWS = {'cap': 'at_upper', 'floor': 'at_lower', 'fixed': 'fixed', 'loose': 'basic'}
 
 
-INTEGER = {
-    **VERTEX.spec,
-    'variables': {
-        **VERTEX.spec['variables'],
-        'u': {'dims': [], 'bounds': {'lower': 0, 'upper': 2}, 'domain': 'integer'},
-    },
-}
-
-#: Each sink's own way to an LP answer that is not a vertex. HiGHS's presolve
-#: solves this model outright and then reports its status as unknown.
-NO_CROSSOVER = {
-    'highs': {'solver': 'ipm', 'run_crossover': 'off', 'presolve': 'off'},
-    'gurobi': {'Method': 2, 'Crossover': 0},
-    'xpress': {'lpflags': 4, 'crossover': 0},
-}
-
-
 class TestTheBasisOfOneSolve:
     def test_every_sink_reads_the_same_basis_in_the_same_words(self, solver_name: str) -> None:
-        with sps.solve(*VERTEX.inputs, solver_name=solver_name, outputs=BASIS) as answer:
+        with sps.solve(*VERTEX.inputs, solver_name=solver_name, outputs=BASIS_ONLY) as answer:
             columns = {name: answer.variable_basis(name)['value'].item() for name in BY_HAND_COLUMNS}
             rows = {name: answer.constraint_basis(name)['value'].item() for name in BY_HAND_ROWS}
         assert columns == BY_HAND_COLUMNS, 'the columns of the vertex worked out by hand'
         assert rows == BY_HAND_ROWS, 'a binding row reads the side its right-hand side bounds, a loose one basic'
 
     def test_a_basis_reads_back_as_an_enum_of_the_five_statuses(self) -> None:
-        with sps.solve(*VERTEX.inputs, outputs=BASIS) as answer:
+        with sps.solve(*VERTEX.inputs, outputs=BASIS_ONLY) as answer:
             dtype = answer.variable_basis('x')['value'].dtype
         assert dtype == pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic']), 'the five words, in order'
 
@@ -64,7 +40,7 @@ class TestTheBasisOfOneSolve:
         """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
         constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
         spec = {**VERTEX.spec, 'constraints': constraints}
-        sps.solve(spec, {}, outputs=BASIS, archive=tmp_path / 'case')
+        sps.solve(spec, {}, outputs=BASIS_ONLY, archive=tmp_path / 'case')
         loaded = sps.scan_archive(tmp_path / 'case')
         archived = sps.read_archive(tmp_path / 'case')
         assert isinstance(archived, sps.types.Result)
@@ -76,60 +52,3 @@ class TestTheBasisOfOneSolve:
         assert {'answer/variable_basis/x.parquet', 'answer/constraint_basis/x.parquet'} <= set(catalog['path']), (
             'the catalog names each half of the basis at its own path'
         )
-
-    @pytest.mark.parametrize(
-        ('spec', 'how'),
-        [
-            pytest.param(INTEGER, None, id='mixed-integer'),
-            pytest.param(VERTEX.spec, 'no-crossover', id='interior-point-without-crossover'),
-        ],
-    )
-    def test_a_solve_that_ended_on_no_basis_says_why(self, solver_name: str, spec: dict, how: str | None) -> None:
-        options = NO_CROSSOVER[solver_name] if how else None
-        with (
-            sps.solve(spec, {}, solver_name=solver_name, solver_options=options, outputs=BASIS) as answer,
-            pytest.raises(SpecsolveError, match=NO_BASIS[:40]),
-        ):
-            answer.variable_basis('x')
-
-    def test_a_model_with_a_quadratic_constraint_ends_on_no_basis(self) -> None:
-        """Gurobi solves one by barrier, which has no crossover to a vertex for it to take."""
-        pytest.importorskip('gurobipy')
-        spec = {
-            **VERTEX.spec,
-            'constraints': {**VERTEX.spec['constraints'], 'disc': {'dims': [], 'expression': 'x*x + y*y <= 9'}},
-        }
-        with (
-            sps.solve(spec, {}, solver_name='gurobi', outputs=BASIS) as answer,
-            pytest.raises(SpecsolveError, match=NO_BASIS[:40]),
-        ):
-            answer.constraint_basis('cap')
-
-    @pytest.mark.parametrize('side', ['columns', 'rows'])
-    def test_a_basis_that_does_not_span_the_model_is_refused(self, monkeypatch: pytest.MonkeyPatch, side: str) -> None:
-        """A basis is positional, as a primal is, so one a member reads short is a different model's."""
-        from specsolve._sinks import SOLVERS
-        from specsolve._sinks.highs import Highs
-
-        class Crooked(Highs):
-            def _basis(self):
-                columns, rows = super()._basis()
-                return (columns[:-1], rows) if side == 'columns' else (columns, rows[:-1])
-
-        monkeypatch.setitem(SOLVERS, 'highs', Crooked)
-        which = {'columns': 'column basis values for a model with 5', 'rows': 'row basis values for a model with 4'}
-        with pytest.raises(SpecsolveError, match=which[side]):
-            sps.solve(*VERTEX.inputs, outputs=BASIS)
-
-
-class TestTheBasisOfASweep:
-    def test_a_sweep_of_slices_that_ended_on_no_basis_says_why(self, tmp_path: Path) -> None:
-        sweep = sps.solve_over(
-            DISPATCH_SPEC,
-            scenario_sources(),
-            sps.EachLabel('scenario'),
-            solver_options=NO_CROSSOVER['highs'],
-            outputs=BASIS,
-        )
-        with pytest.raises(SpecsolveError, match=NO_BASIS[:40]):
-            sweep.variable_basis('p')

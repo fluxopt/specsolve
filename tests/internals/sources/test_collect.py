@@ -1,4 +1,4 @@
-"""How a table is materialised: joins in the order specsolve wrote them, a coordinate product in index order."""
+"""How a table is materialised: joins in the order specsolve wrote them, a coordinate product in index order, from the inside: these tests patch a function or read a private name."""
 
 from __future__ import annotations
 

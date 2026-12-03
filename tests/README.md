@@ -94,6 +94,15 @@ answers compared with each other.
   declared there is in `MODELS`, so `test_solver_conformance.py` runs it on
   every installed solver that takes it. No test module imports from another;
   `test_suite_layout.py` checks it.
+- **A test of the inside stands under `tests/internals/`.** A test that
+  patches a function or reads a private name of specsolve goes in the folder
+  of the component it reaches into: `engine`, `sinks`, `answer`, `sweep` or
+  `sources`. A large topic keeps a file of its own there, and the small ones
+  share `test_<component>.py`, a topic to a class. A module outside
+  `internals/` calls specsolve as a user does. What the two halves of a topic
+  share is in `tests/models.py` under the topic's banner, or in `conftest.py`
+  where it is a fixture. `test_suite_layout.py` checks the rule, and names the
+  four modules that test the repository itself and so read what they check.
 - **A claim about every output, or every shape of answer, is one test over the
   list.** `OUTPUT_KINDS` names the tables an output carries and
   `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: held, pooled,
