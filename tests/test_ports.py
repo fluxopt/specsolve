@@ -11,23 +11,46 @@ runs on the bare-install job.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
 import yaml
 
 import specsolve as sps
+from specsolve._sinks import SOLVERS
 from tests.conftest import expanded, port_spec
 from tests.conftest import port_sources as sources
 
+if TYPE_CHECKING:
+    from mathspec import Spec
 
-def test_port_reaches_the_reference_optimum(port: dict[str, Any]) -> None:
+#: `osemosys_utopia` is over each bundled licence: 5,733 columns against
+#: Gurobi's 2,000, and 10,857 rows plus columns against the 5,000 of Xpress's
+#: Community licence. On an unrestricted Gurobi licence it reaches
+#: 29446.862694340936, against 29446.86269434094 from highs and OSeMOSYS's own
+#: 29446.86269.
+OVER_THE_LICENCE = {'gurobi': {'osemosys_utopia'}, 'xpress': {'osemosys_utopia'}}
+
+
+def _as_handed_to(solver_name: str, port: dict[str, Any]) -> Spec:
+    """*port* with its curves written out, and its sets too for a solver with no set concept."""
+    takes_sets = 'sos' in SOLVERS[solver_name].capabilities.supports
+    return expanded(port['spec'], 'piecewise') if takes_sets else expanded(port['spec'])
+
+
+def test_port_reaches_the_reference_optimum(port: dict[str, Any], solver_name: str) -> None:
     """The objective, never the primal — ``transport_dantzig`` reaches 153.675
     at a different vertex than the source prints, so a corpus pinned to a
     solution would fail on a solver upgrade that broke nothing. ``rtol`` is per
-    port because a published optimum is rounded and a solved one is not."""
-    with sps.solve(expanded(port['spec']), sources(port['name'])) as result:
+    port because a published optimum is rounded and a solved one is not.
+
+    On every solver: one that mis-loads the matrix, an entry's first row off by
+    one or a sense inverted, still reaches *a* number, and this is what that
+    number is checked against."""
+    if port['name'] in OVER_THE_LICENCE.get(solver_name, ()):
+        pytest.skip(f'{port["name"]} exceeds the bundled {solver_name} licence — see OVER_THE_LICENCE')
+    with sps.solve(_as_handed_to(solver_name, port), sources(port['name']), solver_name=solver_name) as result:
         assert result.is_ok, f'{port["name"]} did not solve: {result.status}'
         assert result.objective == pytest.approx(port['objective'], rel=port['rtol']), (
             f'{port["name"]} disagrees with {port["provenance"]}'

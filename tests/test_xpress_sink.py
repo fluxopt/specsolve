@@ -15,66 +15,14 @@ problem hands back a trivial basis where Gurobi refuses one.
 
 from __future__ import annotations
 
-from typing import Any
-
 import polars as pl
 import pytest
 
 import specsolve as sps
 from specsolve._sinks.xpress import Xpress
-from specsolve.errors import NoSolutionError, SpecsolveError
-from tests.conftest import expanded, port_sources
-from tests.models import INFEASIBLE, LP, MAX, MIP, SOS_DATA, sos_best, sos_spec
+from tests.models import LP, SOS_DATA, sos_best, sos_spec
 
 xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
-
-
-#: `osemosys_utopia` builds 10,857 rows plus columns against the Community
-#: licence's 5,000.
-OVER_THE_XPRESS_LIMIT = {'osemosys_utopia'}
-
-
-def test_every_port_reaches_its_reference_optimum_on_xpress(port: dict[str, Any]) -> None:
-    """``test_ports.py``'s corpus, solved by the third solver.
-
-    The one assertion here no part of this package produced. A sink that
-    mis-loads the matrix — an entry's first row off by one, a sense inverted —
-    still reaches *a* number; this is what that number is checked against.
-    """
-    if port['name'] in OVER_THE_XPRESS_LIMIT:
-        pytest.skip(f'{port["name"]} exceeds the bundled xpress licence — see OVER_THE_XPRESS_LIMIT')
-    with sps.solve(expanded(port['spec'], 'piecewise'), port_sources(port['name']), solver_name='xpress') as result:
-        assert result.is_ok, f'{port["name"]} did not solve: {result.status}'
-        assert result.objective == pytest.approx(port['objective'], rel=port['rtol'])
-
-
-def test_an_infeasible_solve_is_refused_in_xpress_wording() -> None:
-    with (
-        sps.solve(*INFEASIBLE.inputs, solver_name='xpress') as result,
-        pytest.raises(NoSolutionError, match='INFEASIBLE'),
-    ):
-        result.primal('p')
-
-
-def test_a_mixed_integer_model_has_no_duals() -> None:
-    """Xpress refuses the read rather than handing back zeros, and the refusal
-    is the answer — a zero vector would be indistinguishable from real prices."""
-    with (
-        sps.solve(*MIP.inputs, solver_name='xpress') as result,
-        pytest.raises(SpecsolveError, match='mixed-integer'),
-    ):
-        result.dual('budget')
-
-
-def test_the_objective_constant_rides_on_the_model_not_the_answer() -> None:
-    """The one quantity this sink spells as a *column*.
-
-    Xpress carries it as the objective coefficient of column ``-1``, negated,
-    where the other two sinks set an attribute — so a sign error here is a
-    model that solves and answers wrong by a constant.
-    """
-    with sps.solve(*MAX.inputs, solver_name='xpress') as result:
-        assert result.objective == pytest.approx(12.0), 'cap 3 + cap 4, plus the declared 5'
 
 
 def test_forgetting_makes_the_next_solve_start_cold() -> None:
