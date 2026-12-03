@@ -1,7 +1,7 @@
-"""The ``xpress`` sink, with HiGHS as its oracle.
+"""What only the ``xpress`` sink does.
 
-Three sinks loading one :class:`SinkTables` must produce the same model, so the
-assertions are agreements. Where a value *is* asserted it comes from
+That it answers the shared cases as HiGHS does is `test_solver_conformance.py`'s
+claim. Where a value *is* asserted here it comes from
 ``examples/ports/references.json``.
 
 Every test skips without ``xpress``. Its wheel carries a Community licence,
@@ -22,29 +22,14 @@ import pytest
 
 import specsolve as sps
 from specsolve._sinks.xpress import Xpress
-from specsolve.errors import SpecsolveError
+from specsolve.errors import NoSolutionError, SpecsolveError
 from tests.conftest import (
     CASES,
-    assert_agrees_with_highs,
-    assert_infeasible_reports_both_axes,
     expanded,
     port_sources,
 )
 
 xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
-
-
-@pytest.mark.parametrize(
-    ('name', 'variable', 'constraint', 'has_duals'),
-    [
-        pytest.param('LP', 'p', 'meet', True, id='lp'),
-        pytest.param('MAX', 'p', 'lim', True, id='max'),
-        pytest.param('MIP', 'x', 'budget', False, id='mip'),
-    ],
-)
-def test_xpress_and_highs_agree(name: str, variable: str, constraint: str, has_duals: bool) -> None:
-    """The shared cases: a maximisation, an objective constant and an integrality, each stated outside the tables."""
-    assert_agrees_with_highs('xpress', name, variable, constraint, has_duals=has_duals)
 
 
 #: `osemosys_utopia` builds 10,857 rows plus columns against the Community
@@ -66,8 +51,12 @@ def test_every_port_reaches_its_reference_optimum_on_xpress(port: dict[str, Any]
         assert result.objective == pytest.approx(port['objective'], rel=port['rtol'])
 
 
-def test_an_infeasible_solve_reports_both_axes_in_xpress_wording() -> None:
-    assert_infeasible_reports_both_axes('xpress')
+def test_an_infeasible_solve_is_refused_in_xpress_wording() -> None:
+    with (
+        sps.solve(*CASES['INFEASIBLE'], solver_name='xpress') as result,
+        pytest.raises(NoSolutionError, match='INFEASIBLE'),
+    ):
+        result.primal('p')
 
 
 def test_a_mixed_integer_model_has_no_duals() -> None:

@@ -165,7 +165,13 @@ class Xpress(Solver):
         return solver_vector(self._p.getSolution())
 
     def _dual(self) -> pl.Series | None:
-        """``getDuals``, or ``None`` where Xpress refuses it."""
+        """``getDuals``, or ``None`` where Xpress refuses it.
+
+        ``getDuals`` raises on a problem with no rows, which has an empty
+        vector of them.
+        """
+        if not int(self._p.attributes.rows):
+            return solver_vector([])
         xpress = _xpress()
         try:
             return solver_vector(self._p.getDuals())
@@ -173,9 +179,15 @@ class Xpress(Solver):
             return None
 
     def _activity(self) -> pl.Series:
-        """``rhs - slack``, since Xpress exposes only the slack."""
+        """``rhs - slack``, since Xpress exposes only the slack.
+
+        ``getSlacks`` raises on a problem with no rows rather than returning an
+        empty array.
+        """
         import numpy as np
 
+        if not int(self._p.attributes.rows):
+            return solver_vector([])
         slack = np.asarray(self._p.getSlacks(), dtype=np.float64)
         return solver_vector(np.asarray(self._p.getRHS(), dtype=np.float64) - slack)
 

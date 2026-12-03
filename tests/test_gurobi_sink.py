@@ -1,7 +1,7 @@
-"""The ``gurobi`` sink, against the ``highs`` sink.
+"""What only the ``gurobi`` sink does.
 
-Two sinks loading one :class:`SinkTables` must produce the same model, so the
-assertions here are agreements. Where a value is asserted it comes from
+That it answers the shared cases as HiGHS does is `test_solver_conformance.py`'s
+claim. Where a value is asserted here it comes from
 ``examples/ports/references.json``, somebody else's published optimum.
 
 Every test skips without ``gurobipy``. Its wheel ships a licence limited to
@@ -21,36 +21,16 @@ import pytest
 
 import specsolve as sps
 from specsolve._sinks.gurobi import Gurobi
-from specsolve.errors import SpecsolveError
+from specsolve.errors import NoSolutionError, SpecsolveError
 from tests.conftest import (
     CASES,
     QP,
     QP_SOURCES,
-    assert_agrees_with_highs,
-    assert_infeasible_reports_both_axes,
     expanded,
     port_sources,
 )
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
-
-
-# ---------------------------------------------------------------------------
-# the two sinks answer the same question the same way
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ('name', 'variable', 'constraint', 'has_duals'),
-    [
-        pytest.param('LP', 'p', 'meet', True, id='lp'),
-        pytest.param('MAX', 'p', 'lim', True, id='max'),
-        pytest.param('MIP', 'x', 'budget', False, id='mip'),
-        pytest.param('QP', 'p', 'meet', True, id='qp'),
-    ],
-)
-def test_gurobi_and_highs_agree(name: str, variable: str, constraint: str, has_duals: bool) -> None:
-    assert_agrees_with_highs('gurobi', name, variable, constraint, has_duals=has_duals)
 
 
 #: `osemosys_utopia` builds 5,733 columns against the bundled licence's 2,000.
@@ -77,8 +57,12 @@ def test_every_port_reaches_its_reference_optimum_on_gurobi(port: dict[str, Any]
 # ---------------------------------------------------------------------------
 
 
-def test_an_infeasible_solve_reports_both_axes_in_gurobis_wording() -> None:
-    assert_infeasible_reports_both_axes('gurobi')
+def test_an_infeasible_solve_is_refused_in_gurobis_wording() -> None:
+    with (
+        sps.solve(*CASES['INFEASIBLE'], solver_name='gurobi') as result,
+        pytest.raises(NoSolutionError, match='INFEASIBLE'),
+    ):
+        result.primal('p')
 
 
 def test_gurobi_takes_the_two_quadratic_models_highs_refuses() -> None:
