@@ -1,0 +1,7 @@
+# `cap` is `hi` at the steps `flag` holds and 5 at the rest, and `x` is pushed up to it.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {flag: {dims: [t], dtype: bool, missing: false}, hi: {dims: [t], missing: 0}, cost: {dims: [t]}}
+variables: {x: {dims: [t], bounds: {lower: 0, upper: 1000}}}
+expressions: {cap: {dims: [t], cases: {flagged: {when: flag, expression: hi}}, otherwise: 5}}
+constraints: {under_cap: {dims: [t], expression: x <= cap}}
+objective: {sense: maximize, expression: sum(x * cost)}
