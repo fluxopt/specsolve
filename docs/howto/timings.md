@@ -102,7 +102,10 @@ source read, a dimension that got no labels.
 The attach has a row per step as well. `encode` turns a table's labels into
 its dimensions' own type, and `content` checks what that shows: every label
 one of its dimension's, no coordinate given twice, and a row wherever the spec
-refuses to lack one. Each relation and parameter has one row of each. `fill`,
+refuses to lack one. Each relation and parameter has one row of each. The
+relations and parameters are encoded and checked several at a time, so each of
+these rows is how long the attach waited for that step after the one before
+it: a slow table still shows in its own row. `fill`,
 `specialize` and `assumptions` follow, once each: the missing rows a divisor
 reads written in, the program rewritten with the conditions the data decides,
 and the spec's assumptions checked.

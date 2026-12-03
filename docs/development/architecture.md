@@ -89,7 +89,7 @@ flowchart TB
   source and holds it to its shape. `_encoding.encoded` turns each label into
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
-  refuses to lack one. `attaching.attach` fills the missing rows a divisor
+  refuses to lack one, several tables at once. `attaching.attach` fills the missing rows a divisor
   reads, specializes the program to what the data decides
   (`_engine/specialize.py`), and checks the spec's assumptions
   (`_engine/assumptions.py`). The first two need only what the
@@ -149,7 +149,7 @@ flowchart TB
         direction TB
         subgraph ENC["encoded, _encoding.py"]
             direction TB
-            ENCODE["<b>encode</b> · per relation and parameter<br/>each column into its dimension's type"]
+            ENCODE["<b>encode</b> · per relation and parameter, several at once<br/>each column into its dimension's type"]
             CONTENT["<b>content</b> · per relation and parameter<br/>every label known, no coordinate twice, no refused gap"]
             ENCODE --> CONTENT
         end

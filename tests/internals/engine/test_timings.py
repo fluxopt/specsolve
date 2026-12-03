@@ -191,19 +191,35 @@ class TestTheStepsOfAHandoff:
 
 class TestTheStepsOfATidy:
     @pytest.mark.parametrize(
+        ('slowed', 'row'),
+        [
+            pytest.param('_encoded_entry', ('attach', 'encode', 'gen_bus'), id='encoding-a-relation'),
+            pytest.param('_checked_entry', ('attach', 'content', 'load'), id='a-parameter-s-content'),
+        ],
+    )
+    def test_a_slow_step_of_an_entry_s_attach_lands_in_its_own_row(self, monkeypatch, slowed, row):
+        """A second spent on one entry's step lands in that step's row: the attach waits for it there."""
+        real = getattr(_encoding, slowed)
+
+        def slow(name, *args):
+            if name == row[2]:
+                time.sleep(1.0)
+            return real(name, *args)
+
+        monkeypatch.setattr(_encoding, slowed, slow)
+        with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
+            took = model.timings().filter(phase='attach').select('step', 'entry', 'seconds').rows()
+        waits = {(step, entry): seconds for step, entry, seconds in took}
+        assert waits[row[1:]] >= 0.5, 'the slowed step carries its delay'
+        assert max(s for key, s in waits.items() if key != row[1:]) < 0.5, 'and no other step does'
+
+    @pytest.mark.parametrize(
         ('owner', 'slowed', 'row'),
         [
             pytest.param(_sources, '_read_paths_at_once', ('tidy', 'read', None), id='reading-the-paths'),
             pytest.param(_sources, '_labels_table', ('tidy', 'shape', 'bus'), id='a-dimension-s-labels'),
             pytest.param(_sources, '_read_relation', ('tidy', 'shape', 'gen_bus'), id='a-relation'),
             pytest.param(_sources, 'checked_parameter', ('tidy', 'shape', 'load'), id='a-parameter-s-shape'),
-            pytest.param(_encoding, '_in_dimension_types', ('attach', 'encode', 'gen_bus'), id='encoding-a-table'),
-            pytest.param(
-                _encoding,
-                '_refuse_unknown_or_repeated_coordinates',
-                ('attach', 'content', 'load'),
-                id='a-parameter-s-content',
-            ),
             pytest.param(attaching, 'filled_parameters', ('attach', 'fill', None), id='the-fill'),
             pytest.param(attaching, 'settle', ('attach', 'specialize', None), id='the-conditions-settled'),
             pytest.param(attaching, 'specialized', ('attach', 'specialize', None), id='the-program-rewritten'),

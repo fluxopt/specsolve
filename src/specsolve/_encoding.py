@@ -11,10 +11,12 @@ data after that is [`attach`][specsolve._engine.attaching.attach]'s.
 from __future__ import annotations
 
 import math
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec.program import Parameter
+from mathspec.program import Parameter, Relation
 
 from specsolve._attached import AttachedSources, Dimension, label_product, row_major
 from specsolve._clock import untimed
@@ -27,13 +29,15 @@ from specsolve.errors import DataError
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from mathspec.program import Program, Relation
+    from mathspec.program import Program
 
     from specsolve._clock import Lap
     from specsolve._inputs import Source
 
 #: The fewest rows at which a table's coordinates are counted by position rather than hashed.
 POSITIONS_FROM = 50_000
+#: How many relations and parameters are encoded and checked at once.
+_WORKERS = 8
 
 
 def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untimed) -> AttachedSources:
@@ -41,13 +45,17 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
 
     A dimension's labels become its [`Dimension`][specsolve._attached.Dimension],
     and every column over it is cast to that dimension's type. A ``float``
-    parameter's value becomes a ``Float64``.
+    parameter's value becomes a ``Float64``. The relations and the parameters
+    are encoded and checked [`_WORKERS`][] at a time, and the refusal raised
+    is the one checking them one after another would raise.
 
     Args:
         program: The compiled spec.
         tidy: Its sources, as [`tidy_sources`][specsolve._sources.tidy_sources] returns them.
         lap: Ends a lap of ``attach`` after each step: ``encode`` and
-            ``content``, one of each per relation and per parameter.
+            ``content``, one of each per relation and per parameter. The
+            steps run at once, so a lap is how long the attach waited for
+            that step after the one before it.
 
     Raises:
         DataError: A relation or a parameter holding a label its dimension
@@ -55,21 +63,27 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
             ``missing: refused``.
     """
     dimensions = {d: Dimension.of(d, tidy[d][d]) for d in program.dimensions}
-    relations: dict[str, pl.DataFrame] = {}
-    for name, relation in program.relations.items():
-        relations[name] = _in_dimension_types(tidy[name], relation.columns, dimensions, plain=False)
-        lap('attach', 'encode', name)
-        _refuse_a_relation_that_does_not_fit(name, relation, tidy[name], relations[name], dimensions)
-        lap('attach', 'content', name)
-    parameters: dict[str, pl.DataFrame] = {}
-    for name, p in program.parameters.items():
-        table = _in_dimension_types(tidy[name], [(d, d) for d in p.dims], dimensions)
-        parameters[name] = table.with_columns(pl.col(VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
-        lap('attach', 'encode', name)
-        _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy[name], parameters[name], dimensions)
-        if p.missing == 'refused':
-            _refuse_a_missing_row('parameter', name, parameters[name], {d: dimensions[d] for d in p.dims})
-        lap('attach', 'content', name)
+    entries: dict[str, Relation | Parameter] = {**program.relations, **program.parameters}
+    pool = ThreadPoolExecutor(max_workers=_WORKERS)
+    try:
+        encodings = {
+            name: pool.submit(copy_context().run, _encoded_entry, name, entry, tidy[name], dimensions)
+            for name, entry in entries.items()
+        }
+        checks = {
+            name: pool.submit(copy_context().run, _checked_entry, name, entry, tidy[name], encodings[name], dimensions)
+            for name, entry in entries.items()
+        }
+        tables: dict[str, pl.DataFrame] = {}
+        for name in entries:
+            tables[name] = encodings[name].result()
+            lap('attach', 'encode', name)
+            checks[name].result()
+            lap('attach', 'content', name)
+    finally:
+        pool.shutdown(cancel_futures=True)
+    relations = {name: tables[name] for name in program.relations}
+    parameters = {name: tables[name] for name in program.parameters}
     return AttachedSources(
         parameters={name: table.lazy() for name, table in parameters.items()},
         dimensions=dimensions,
@@ -77,6 +91,37 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
         parameter_rows={name: table.height for name, table in parameters.items()},
         program=program,
     )
+
+
+def _encoded_entry(
+    name: str, entry: Relation | Parameter, tidy: pl.DataFrame, dimensions: Mapping[str, Dimension]
+) -> pl.DataFrame:
+    """*tidy*, the source of the relation or parameter *name*, in its dimensions' types."""
+    if isinstance(entry, Relation):
+        return _in_dimension_types(tidy, entry.columns, dimensions, plain=False)
+    table = _in_dimension_types(tidy, [(d, d) for d in entry.dims], dimensions)
+    return table.with_columns(pl.col(VALUE).cast(pl.Float64)) if entry.dtype == 'float' else table
+
+
+def _checked_entry(
+    name: str,
+    entry: Relation | Parameter,
+    tidy: pl.DataFrame,
+    encoding: Future[pl.DataFrame],
+    dimensions: Mapping[str, Dimension],
+) -> None:
+    """Refuse the relation or parameter *name* where its encoded table does not fit what it declares.
+
+    It waits for *encoding*, which [`encoded`][] submits before any check, so
+    a worker that waits here never waits for a task no worker has taken.
+    """
+    table = encoding.result()
+    if isinstance(entry, Relation):
+        _refuse_a_relation_that_does_not_fit(name, entry, tidy, table, dimensions)
+        return
+    _refuse_unknown_or_repeated_coordinates(name, 'parameter', entry.dims, tidy, table, dimensions)
+    if entry.missing == 'refused':
+        _refuse_a_missing_row('parameter', name, table, {d: dimensions[d] for d in entry.dims})
 
 
 def read_values(
