@@ -18,7 +18,7 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.conftest import expanded, override, schema_of
-from tests.differential import RTOL, differential
+from tests.differential import RTOL, both_lanes_refuse, differential
 from tests.oracle import pd, specsolve_linopy
 from tests.piecewise_models import LP_SPEC as SPEC
 
@@ -419,6 +419,25 @@ class TestTheCurvatureThatMakesItExact:
 
         with pytest.raises(DataError, match='exact only for a convex curve'):
             sps.build(expanded(stretched), _relational(load=[5e5, 1.5e6, 2.5e6], xs=xs, ys=concave))
+
+    @pytest.mark.xfail(
+        reason='a refusal names whichever failing coordinate the query returns first',
+        raises=AssertionError,
+        strict=True,
+    )
+    def test_a_curve_that_bends_the_wrong_way_twice_is_refused_at_the_first_breakpoint(self):
+        """Twenty builds on each lane name one breakpoint, the first of the two the curve fails at."""
+        stretched = override(pyyaml.safe_load(SPEC), **{'variables.p.bounds.upper': 3e6})
+        sources = _relational(
+            load=[5e5, 1.5e6, 2.5e6], xs=[0.0, 1e6, 2e6, 3e6], ys=[0.0, 1e6, 2e6 - 1000.0, 3e6 - 3000.0]
+        )
+
+        named = {
+            both_lanes_refuse(stretched, sources, 'exact only for a convex curve').rpartition('Not so at ')[2]
+            for _ in range(20)
+        }
+
+        assert named == {'bp=1'}, 'the curve bends the wrong way at bp=1 and bp=2, and bp=1 comes first'
 
 
 # ---------------------------------------------------------------------------
