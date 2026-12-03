@@ -1,0 +1,455 @@
+# The fuzzer's findings, each reduced to the smallest model that still shows it. A fixed one stays as its regression;
+# an open one carries `xfail` with what is wrong. `tests/test_fuzz.py` runs each through every oracle of a campaign.
+# A table with no rows is written `{empty: {column: polars dtype}}`.
+- id: nested shift over two dimensions
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables: {v: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [g, t], expression: 'shift(shift(v, along=t, offset=1), along=t, offset=1, edge=0) <= v'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [1, 2], g: [a]}
+- id: shift over a term without the dimension
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables: {x: {dims: [t, g], bounds: {lower: 0, upper: 1}}, y: {dims: [g], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [g, t], expression: 'shift(x + y, along=t, offset=1) <= 1'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a]}
+- id: sum_back over a term without the dimension
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables: {x: {dims: [t, g], bounds: {lower: 0, upper: 1}}, y: {dims: [g], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [g, t], expression: 'sum_back(x + y, along=t, window=2) <= 1'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a]}
+- id: shift over a partly absent term without the dimension
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables:
+      x: {dims: [t, g], bounds: {lower: 0, upper: 1}}
+      y: {dims: [g], bounds: {lower: 0, upper: 1}, where: g != 'b'}
+    constraints: {c: {dims: [g, t], expression: 'shift(x + y, along=t, offset=1, edge=0) <= 1'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a, b]}
+- id: 'shift over a missing: 0 term without the dimension'
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables:
+      x: {dims: [t, g], bounds: {lower: 0, upper: 1}}
+      y: {dims: [g], bounds: {lower: 0, upper: 1}, where: g != 'b', missing: 0}
+    constraints: {c: {dims: [g, t], expression: 'shift(x + y, along=t, offset=1, edge=0) <= 1'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a, b]}
+- id: sum_back over a partly absent term without the dimension
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables:
+      x: {dims: [t, g], bounds: {lower: 0, upper: 1}}
+      y: {dims: [g], bounds: {lower: 0, upper: 1}, where: g != 'b'}
+    constraints: {c: {dims: [g, t], expression: 'sum_back(x + y, along=t, window=2) <= 1'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a, b]}
+- id: 'sum_back over a missing: 0 term without the dimension'
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables:
+      x: {dims: [t, g], bounds: {lower: 0, upper: 1}}
+      y: {dims: [g], bounds: {lower: 0, upper: 1}, where: g != 'b', missing: 0}
+    constraints: {c: {dims: [g, t], expression: 'sum_back(x + y, along=t, window=2) <= 1'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a, b]}
+- id: sum over a term without the dimension beside a partly absent term
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables:
+      x: {dims: [t, g], bounds: {lower: 0, upper: 1}, where: t != 2}
+      y: {dims: [g], bounds: {lower: 0, upper: 1}}
+    constraints: {c: {dims: [g], expression: 'sum(x + y, over=t) <= 2'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a, b]}
+- id: a parameter window over a partly absent term without its dimension
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables:
+      x: {dims: [t, g], bounds: {lower: 0, upper: 1}}
+      y: {dims: [t], bounds: {lower: 0, upper: 1}, where: t != 2}
+    parameters: {w: {dims: [g], dtype: int}, q: {dims: [t]}}
+    constraints: {c: {dims: [g, t], expression: 'sum_back(x + y + q, along=t, window=w) <= 4'}}
+    objective: {sense: maximize, expression: sum(x) + sum(y)}
+  sources: {t: [1, 2, 3], g: [a, b], w: {g: [a, b], value: [1, 2]}, q: {t: [1, 2, 3], value: [1.0, 0.5, 0.25]}}
+- id: at over a term without the column
+  spec:
+    dimensions: {h: {dtype: str}, k: {dtype: str}, g: {dtype: str}}
+    variables: {y: {dims: [g], bounds: {lower: 0, upper: 1}}}
+    relations: {r: {key: k, values: h}}
+    parameters: {p: {dims: [h, g]}}
+    constraints: {c: {dims: [g, k], expression: 'at(p + y, by=r[h]) <= 0.5'}}
+    objective: {sense: maximize, expression: sum(y)}
+  sources: {h: [h1], k: [k1, k2], g: [g1], p: {h: [h1], g: [g1], value: [-0.5]}, r: {k: [k1, k2], h: [h1, h1]}}
+- id: a fractional missing value under an integer column
+  spec:
+    dimensions: {k: {dtype: int}}
+    variables: {v: {dims: [k], bounds: {lower: 0, upper: 5}}}
+    parameters: {p: {dims: [k], missing: 2.5}}
+    constraints: {c: {dims: [k], expression: v <= p}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {k: [1, 2], p: {k: [1], value: [7]}}
+  reads: [p]
+- id: a shift edge where the parameter has no row
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables: {v: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
+    parameters: {p: {dims: [t, g], missing: absent}}
+    constraints: {c: {dims: [g, t], expression: 'v <= shift(p, along=t, offset=1, edge=0)'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [1, 2], g: [a, b], p: {t: [2], g: [a], value: [0.5]}}
+  reads: ['shift(p, along=t, offset=1, edge=0)']
+- id: a shift edge beside a variable where the parameter has no row
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    variables: {v: {dims: [g, t], bounds: {lower: 0, upper: 1}}, x: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
+    parameters: {p: {dims: [t, g], missing: absent}}
+    constraints: {c: {dims: [g, t], expression: 'shift(x + p, along=t, offset=1, edge=0) <= v'}}
+    objective: {sense: maximize, expression: sum(v) + sum(x)}
+  sources: {t: [1, 2], g: [a, b], p: {t: [2], g: [a], value: [0.5]}}
+  reads: ['shift(x + p, along=t, offset=1, edge=0)']
+- id: a row whose coefficient is a data zero
+  spec:
+    dimensions: {g: {dtype: str}}
+    variables: {v: {dims: [], bounds: {lower: -5, upper: 10}}, w: {dims: [g], bounds: {lower: 0, upper: 1}}}
+    parameters: {p0: {dims: [g]}, p1: {dims: []}}
+    constraints: {c: {dims: [g], expression: p1 == p0 * v}}
+    objective: {sense: maximize, expression: v + sum(w)}
+  sources: {g: [g1], p0: {g: [g1], value: [0.0]}, p1: 2.0}
+- id: 'oracle: a grouped sum beside a lookup of the same column'
+  spec:
+    dimensions: {g: {dtype: str}, b: {dtype: str}, k: {dtype: str}}
+    variables: {v: {dims: [k], bounds: {lower: 0, upper: 10}}}
+    relations: {r: {key: k, values: b}}
+    parameters: {p: {dims: [g, b]}}
+    constraints: {c: {dims: [b, g, k], expression: 'sum(v, over=k, by=r[b]) == at(p, by=r[b])'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {g: [g1], b: [b1], k: [k1], p: {g: [g1], b: [b1], value: [1.0]}, r: {k: [k1], b: [b1]}}
+- id: 'oracle: a missing value over two dimensions'
+  spec:
+    dimensions: {g: {dtype: str}, h: {dtype: str}}
+    variables: {v: {dims: [g, h], bounds: {lower: -5, upper: 10}}}
+    parameters: {p: {dims: [g, h], missing: 2.5}}
+    constraints: {c: {dims: [g, h], expression: v <= p}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {g: [g1, g2], h: [h1, h2], p: {g: [g1, g2], h: [h1, h2], value: [1.0, 2.0]}}
+- id: 'oracle: a missing value over two dimensions in a where'
+  spec:
+    dimensions: {g: {dtype: str}, h: {dtype: str}}
+    variables: {v: {dims: [g, h], bounds: {lower: 0, upper: 1}, where: p != 1}}
+    parameters: {p: {dims: [g, h], missing: 0.0}}
+    constraints: {c: {dims: [g, h], expression: v <= 1}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {g: [g1, g2], h: [h1, h2], p: {g: [g1, g2], h: [h1, h2], value: [2.0, 3.0]}}
+- id: a window parameter of zero
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    parameters: {w: {dims: [], dtype: int}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 1}}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [1, 2], w: 0}
+  reads: ['sum_back(v, along=t, window=w)']
+- id: a window of width zero beside another term
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 1}}, x: {dims: [t], bounds: {lower: 0, upper: 1}}}
+    parameters: {w: {dims: [], dtype: int}}
+    constraints: {c: {dims: [t], expression: 'sum_back(v, along=t, window=w) + x <= 0.5'}}
+    objective: {sense: maximize, expression: sum(v) + sum(x)}
+  sources: {t: [1, 2], w: 0}
+- id: a window of width zero alone in a row
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 1}}}
+    parameters: {w: {dims: [], dtype: int}}
+    constraints: {c: {dims: [t], expression: 'sum_back(v, along=t, window=w) <= 0.5'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [1, 2], w: 0}
+- id: a window of width zero over data
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 1}}}
+    parameters: {w: {dims: [], dtype: int}, p: {dims: [t]}}
+    constraints: {c: {dims: [t], expression: 'v <= sum_back(p, along=t, window=w)'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [1, 2], w: 0, p: {t: [1, 2], value: [1.0, 2.0]}}
+  reads: ['sum_back(p, along=t, window=w)']
+- id: 'a window over a missing: 0 parameter with no row in it'
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    variables: {x: {dims: [t], bounds: {lower: 0, upper: 1}}}
+    parameters: {p: {dims: [t], missing: 0}}
+    constraints: {c: {dims: [t], expression: 'sum_back(p, along=t, window=1) <= x'}}
+    objective: {sense: maximize, expression: sum(x)}
+  sources: {t: [1, 2], p: {t: [2], value: [0.25]}}
+  reads: ['sum_back(p, along=t, window=1)']
+- id: a read divided by a parameter with no row that reads 2.5, where the quotient is absent
+  spec:
+    dimensions: {g: {dtype: str}, h: {dtype: int}, k: {dtype: int}}
+    parameters: {p: {dims: [g, h], missing: 2.5}}
+    variables:
+      x: {dims: [g], bounds: {lower: 0, upper: 5}, where: g != 'g6'}
+      y: {dims: [k, h], bounds: {lower: -5, upper: 5}}
+    objective: {sense: maximize, expression: sum(y)}
+  sources: {g: [g6], h: [9], k: [2], p: {empty: {g: String, h: Int64, value: Float64}}}
+  reads: [(y + x) / p]
+- id: 'oracle: a sum through a bare relation that relates nothing'
+  spec:
+    dimensions: {h: {dtype: int}, g: {dtype: str}, t: {dtype: int}}
+    relations: {r: {key: [g, h], missing: absent}}
+    parameters: {p: {dims: [t, g]}}
+    variables: {v: {dims: [h], bounds: {lower: 0, upper: 10}}}
+    constraints: {c: {dims: [g, t], expression: 'p <= sum(v, over=h, by=r[g])'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {h: [9], g: [g7], t: [9], p: {t: [9], g: [g7], value: [1.0]}, r: {empty: {g: String, h: Int64}}}
+- id: 'oracle: a zero divisor under a sum in the objective'
+  spec:
+    dimensions: {b: {dtype: str}}
+    parameters: {p: {dims: [b]}}
+    variables: {v: {dims: [b], bounds: {lower: 0, upper: 10}, where: b != 'b4'}}
+    objective: {sense: maximize, expression: sum(sum(v) / p)}
+  sources: {b: [b4, b7], p: {b: [b4, b7], value: [0.0, 2.0]}}
+- id: a read where two quotients by a parameter with no row reach one coordinate
+  spec:
+    dimensions: {h: {dtype: int}, b: {dtype: str}, t: {dtype: int}}
+    parameters: {p: {dims: [t, h], missing: 2.5}}
+    variables: {v: {dims: [b], bounds: {lower: 0, upper: 5}}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {h: [0], b: [b5], t: [-1], p: {empty: {t: Int64, h: Int64, value: Float64}}}
+  reads: [v / p - v / p]
+- id: 'oracle: a read where a quotient by a parameter with no row stands beside a shift'
+  spec:
+    dimensions: {h: {dtype: int, ordered: true}}
+    parameters: {p: {dims: [h], missing: 2.5}}
+    variables: {v: {dims: [h], bounds: {lower: 0, upper: 1}}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {h: [10, 4], p: {h: [10], value: [-0.5]}}
+  reads: ['-v / p + shift(shift(v, along=h, offset=1), along=h, offset=1, edge=0)']
+- id: 'oracle: a missing: 0 factor with no row beside a variable absent there'
+  spec:
+    dimensions: {b: {dtype: str}}
+    variables: {v: {dims: [b], bounds: {lower: 0, upper: 10}, where: b != 'b8'}}
+    parameters: {p: {dims: [b], missing: 0}}
+    constraints: {c: {dims: [b], expression: sum(v) + v * p <= 1}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {b: [b5, b8], p: {b: [b5], value: [2.0]}}
+- id: a declared expression divided by a parameter with no row, read from a saved answer
+  spec:
+    dimensions: {b: {dtype: str}}
+    parameters: {p: {dims: [b], missing: 2.5}}
+    variables: {v: {dims: [b], bounds: {lower: 0, upper: 1}}}
+    expressions: {e: {dims: [b], expression: v / p}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {b: [b5], p: {empty: {b: String, value: Float64}}}
+  reads: [e]
+- id: 'oracle: a divisor with no row where a variable beside the quotient takes the row'
+  spec:
+    dimensions: {g: {dtype: str}}
+    parameters: {p: {dims: [g], dtype: int, missing: 2}}
+    variables: {v: {dims: [g], bounds: {lower: 0, upper: 1}, where: g != 'g8'}}
+    expressions: {e: {dims: [g], expression: 'sum(v, over=g) / p'}}
+    constraints: {c: {dims: [g], expression: v == e}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {g: [g7, g8], p: {g: [g7], value: [2]}}
+- id: 'oracle: a parameter with no row that reads 2.5 summed inside a divisor'
+  spec:
+    dimensions: {g: {dtype: str}}
+    variables: {v: {dims: [g], bounds: {lower: 0, upper: 1}, where: g != 'g8'}}
+    parameters: {p: {dims: [g], missing: 2.5}}
+    constraints: {c: {dims: [g], expression: 'v / sum(p, over=g) <= 1'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {g: [g0, g7, g8], p: {g: [g7], value: [2.0]}}
+- id: 'oracle: a partitioned shift edge over data with no row'
+  spec:
+    dimensions: {t: {dtype: int}, h: {dtype: int, ordered: true}}
+    relations: {r: {key: h, values: t}}
+    parameters: {p: {dims: [h, t], missing: absent}}
+    variables: {v: {dims: [], bounds: {lower: 0, upper: 1}}}
+    objective: {sense: maximize, expression: v}
+  sources: {t: [-2], h: [2], p: {empty: {h: Int64, t: Int64, value: Float64}}, r: {h: [2], t: [-2]}}
+  reads: ['shift(p, along=h, offset=-1, edge=1.5, within=r[t])']
+- id: 'oracle: a divisor with no row beside a missing: 0 variable absent there'
+  spec:
+    dimensions: {t: {dtype: int}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 10}, where: t != 9, missing: 0}}
+    parameters: {p: {dims: [t], missing: 2.5}}
+    constraints: {c: {dims: [t], expression: 3 / p <= v}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [0, 9], p: {t: [0], value: [2.0]}}
+- id: a negative window parameter
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+    parameters: {w: {dims: [g], dtype: int}}
+    variables: {v: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [1, 2], g: [a, b], w: {g: [a, b], value: [2, -1]}}
+  reads: ['sum_back(v, along=t, window=w)']
+- id: 'oracle: an empty sum over a zero divisor'
+  spec:
+    dimensions: {k: {dtype: int}}
+    parameters: {p0: {dims: [k]}}
+    variables:
+      v0: {dims: [k], bounds: {lower: -5, upper: 10}, where: p0 > 1}
+      v1: {dims: [k], bounds: {lower: -5, upper: 5}}
+    constraints: {c: {dims: [k], expression: sum(v0) / p0 <= v1}}
+    objective: {sense: minimize, expression: sum(v1)}
+  sources: {k: [11], p0: {k: [11], value: [0.0]}}
+- id: a quotient under a shift with an edge
+  spec:
+    dimensions: {h: {dtype: int, ordered: true}, t: {dtype: int}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 5}}}
+    parameters: {p: {dims: [h]}}
+    constraints: {c: {dims: [t], expression: v <= 1}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {h: [5, 6], t: [1], p: {h: [5, 6], value: [1.0, 2.0]}}
+  reads: ['shift(v / p, along=h, offset=1, edge=0)']
+- id: sum by over a term without the dimension
+  spec:
+    dimensions: {t: {dtype: int}, b: {dtype: str}}
+    variables: {v: {dims: [], bounds: {lower: 0, upper: 10}}}
+    relations: {r: {key: t, values: b}}
+    parameters: {p: {dims: [t]}}
+    constraints: {c: {dims: [b], expression: 'sum(v + p, over=t, by=r[b]) <= 1.5'}}
+    objective: {sense: maximize, expression: v}
+  sources: {t: [2], b: [b3], p: {t: [2], value: [1.0]}, r: {t: [2], b: [b3]}}
+- id: an absent term of a sum beside a broadcast term
+  spec:
+    dimensions: {b: {dtype: str}, g: {dtype: str}}
+    variables:
+      x: {dims: [b, g], bounds: {lower: 0, upper: 5}, where: g != 'g6'}
+      y: {dims: [g], bounds: {lower: -5, upper: 10}}
+    objective: {sense: minimize, expression: sum(x - y)}
+  sources: {b: [b8], g: [g6, g7]}
+  reads: [x - y]
+- id: a divisor with no row that reads 2.5 beside a scalar dividend
+  spec:
+    dimensions: {h: {dtype: int}}
+    parameters: {p: {dims: [h], missing: 2.5}}
+    variables: {v: {dims: [], bounds: {lower: -5, upper: 10}}}
+    constraints: {c: {dims: [h], expression: v / p <= 1}}
+    objective: {sense: maximize, expression: v}
+  sources: {h: [2], p: {empty: {h: Int64, value: Float64}}}
+- id: 'a missing: 0 factor with no row on a side with a variable'
+  xfail: the relational lane drops a row its zeros leave with no variable, where mathspec main keeps it
+  spec:
+    dimensions: {k: {dtype: int}, g: {dtype: str}}
+    parameters: {p: {dims: [g], missing: 0}}
+    variables: {v: {dims: [k], bounds: {lower: 0, upper: 5}}}
+    constraints: {c: {dims: [g, k], expression: 0.5 <= p * (3 + v)}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {k: [1], g: [a], p: {empty: {g: String, value: Float64}}}
+- id: a cased divisor
+  spec:
+    dimensions: {h: {dtype: int}, t: {dtype: int}}
+    parameters: {a: {dims: [t, h]}, b: {dims: [h, t], dtype: int}}
+    variables: {v: {dims: [], bounds: {lower: -5, upper: 10}}}
+    expressions: {e: {dims: [h, t], cases: {one: {when: a != 1, expression: 'sum(a, over=[h, t])'}}, otherwise: b}}
+    objective: {sense: maximize, expression: sum(v / e)}
+  sources:
+    h: [7, 5]
+    t: [1, 2]
+    a: {t: [1, 1, 2, 2], h: [7, 5, 7, 5], value: [2.0, 1.0, 3.0, -2.0]}
+    b: {h: [7, 7, 5, 5], t: [1, 2, 1, 2], value: [1, 2, 3, 4]}
+- id: the words for a zero divisor in the objective
+  spec:
+    dimensions: {h: {dtype: int}}
+    parameters: {p: {dims: [h]}}
+    variables: {v: {dims: [h], bounds: {lower: 0, upper: 1}}}
+    objective: {sense: maximize, expression: sum(v / p)}
+  sources: {h: [1], p: {h: [1], value: [0.0]}}
+- id: 'oracle: an absent base to the power 0'
+  spec:
+    dimensions: {b: {dtype: str}}
+    parameters: {p: {dims: [b], missing: absent}}
+    variables: {v: {dims: [], bounds: {lower: -5, upper: 5}}}
+    objective: {sense: maximize, expression: v}
+  sources: {b: [b1], p: {empty: {b: String, value: Float64}}}
+  reads: [p ** 0]
+- id: 'oracle: a read that divides by a parameter with no row that reads 2.5'
+  spec:
+    dimensions: {h: {dtype: int}}
+    parameters: {p: {dims: [h], missing: 2.5}}
+    variables: {v: {dims: [h], bounds: {lower: 0, upper: 1}}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {h: [1, 2], p: {h: [1], value: [2.0]}}
+  reads: [v / p]
+- id: 'oracle: a where that reads a bare relation'
+  spec:
+    dimensions: {b: {dtype: str}, g: {dtype: str}}
+    variables: {v: {dims: [b, g], bounds: {lower: 0, upper: 1}}}
+    relations: {r: {key: [g, b], missing: absent}}
+    constraints: {c: {dims: [b, g], expression: v <= 1, where: r}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {b: [b0], g: [g0], r: {g: [g0], b: [b0]}}
+- id: 'oracle: a zero divisor the where excludes'
+  spec:
+    dimensions: {h: {dtype: int}}
+    parameters: {a: {dims: [h]}, d: {dims: [h]}}
+    variables: {v: {dims: [h], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [h], expression: a / d >= v, where: d > 0}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {h: [10, 6], a: {h: [10, 6], value: [-0.5, 1.0]}, d: {h: [10, 6], value: [0.0, 2.0]}}
+- id: 'oracle: a zero divisor a shift vacates'
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    parameters: {p: {dims: [t]}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [t], expression: 'shift(v / p, along=t, offset=1) >= v'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {t: [1, 2], p: {t: [1, 2], value: [2.0, 0.0]}}
+- id: 'oracle: an at() in a where over dimensions that hold its column'
+  spec:
+    dimensions: {k: {dtype: int}, g: {dtype: str}}
+    variables: {v: {dims: [k], bounds: {lower: -5, upper: 10}}}
+    relations: {r: {key: g, values: k}}
+    parameters: {p: {dims: [k, g]}, f: {dims: [k], dtype: bool}}
+    constraints: {c: {dims: [g, k], expression: p >= v, where: 'at(f, by=r[k])'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {k: [6], g: [g5], p: {k: [6], g: [g5], value: [0.0]}, f: {k: [6], value: [true]}, r: {g: [g5], k: [6]}}
+- id: a counted case beside a quotient
+  spec:
+    dimensions: {k: {dtype: int}}
+    parameters: {f: {dims: [k], dtype: bool, missing: false}}
+    variables: {v: {dims: [k], bounds: {lower: -5, upper: 10}}}
+    expressions: {e: {dims: [k], cases: {one: {when: 'count(f, over=k) == 1', expression: '8'}}, otherwise: v / 2}}
+    constraints: {c: {dims: [k], expression: e <= 3}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {k: [7], f: {k: [7], value: [false]}}
+  reads: [e]
+- id: an integer column with a fractional lower bound
+  spec:
+    dimensions: {g: {dtype: str}}
+    parameters: {lo: {dims: []}}
+    variables: {v: {dims: [g], bounds: {lower: lo, upper: 10}, domain: integer}}
+    constraints: {c: {dims: [g], expression: v <= 1.5}}
+    objective: {sense: minimize, expression: sum(v)}
+  sources: {g: [g3], lo: -0.5}
+- id: 'oracle: a product with a case over a variable'
+  spec:
+    dimensions: {k: {dtype: int}}
+    variables: {v: {dims: [k], bounds: {lower: -5, upper: 5}}, w: {dims: [], bounds: {lower: 1, upper: 1}}}
+    expressions: {e: {dims: [k], cases: {one: {when: v, expression: w}}, otherwise: v}}
+    objective: {sense: maximize, expression: sum(-v * e)}
+  sources: {k: [-2]}
+  reads: [e, sum(-v * e)]
+  linear: false
+- id: 'oracle: a sum_back over a lookup'
+  spec:
+    dimensions: {h: {dtype: int, ordered: true}, t: {dtype: int}}
+    relations: {r: {key: h, values: t}}
+    variables: {v: {dims: [t], bounds: {lower: 0, upper: 5}}}
+    objective: {sense: maximize, expression: 'sum(sum_back(at(v, by=r[t]), along=h, window=2))'}
+  sources: {h: [-1, 1], t: [5, 1], r: {h: [-1, 1], t: [1, 5]}}
+- id: a parameter offset over a term without its dimension
+  spec:
+    dimensions: {k: {dtype: int}, b: {dtype: str}, h: {dtype: int, ordered: true}}
+    parameters: {o: {dims: [b], dtype: int}, q: {dims: [k, h]}}
+    variables: {v: {dims: [b, k], bounds: {lower: 0, upper: 10}}, x: {dims: [b, h, k], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [b, h, k], expression: 'shift(q + x, along=h, offset=o, edge=0) <= v'}}
+    objective: {sense: maximize, expression: sum(v)}
+  sources: {k: [11], b: [b0], h: [9, 10], o: {b: [b0], value: [1]}, q: {k: [11, 11], h: [9, 10], value: [1.0, 2.0]}}

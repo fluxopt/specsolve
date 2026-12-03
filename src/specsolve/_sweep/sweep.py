@@ -46,7 +46,7 @@ from specsolve._answer.outputs import (
     checked_kind,
     not_requested_message,
 )
-from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
+from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
 from specsolve._names import RUN
@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from specsolve._answer import Reasons
     from specsolve._answer.layout import TableWriter
     from specsolve._answer.outputs import Output
+    from specsolve._answer.records import SolverSettings
     from specsolve._inputs import Label, Source
     from specsolve._sweep.axes import Axis
 
@@ -393,6 +394,28 @@ class Sweep:
             _stitch=stitch,
             _outputs=outputs,
         )
+
+    @property
+    def solver_settings(self) -> SolverSettings:
+        """The solver and options every slice was solved with, as the keywords every solving call takes.
+
+        ``sps.solve_over(sweep.spec, sweep.sources, sweep.axis, **sweep.solver_settings)``
+        runs the sweep again on the same solver and options. Read off
+        [`records`][], as [`Result.solver_settings`][specsolve._answer.result.Result.solver_settings]
+        reads one answer's.
+
+        Raises:
+            SpecsolveError: The slices were solved with different settings, as a
+                resumed directory archive can be, or no solve wrote them.
+        """
+        settings = self.records.select('solver', 'solver_options').unique(maintain_order=True)
+        if settings.height != 1:
+            raise SpecsolveError(
+                f'the slices of this sweep were solved with {settings.height} different solver settings, so no '
+                f"one setting solves it again. Read each slice's from records['solver'] and records['solver_options']."
+            )
+        row = settings.row(0, named=True)
+        return settings_of(Provenance(solver=row['solver'], solver_options=row['solver_options']), 'this sweep')
 
     @property
     def keys(self) -> list[Label]:

@@ -145,13 +145,18 @@ class AttachedSources:
     a ``where`` still asks about. ``parameter_rows`` are cached table heights.
     ``settled`` is each atom of a ``where`` that the
     data settles: ``True`` where it holds everywhere, ``False`` where
-    nowhere ([`settle`][specsolve._engine.specialize.settle]).
+    nowhere ([`settle`][specsolve._engine.specialize.settle]). ``program`` is
+    the program the data is attached to: as compiled until
+    [`attach`][specsolve._engine.attaching.attach] has run, and from then on
+    [`specialized`][specsolve._engine.specialize.specialized] to what the data
+    settled, which is the one a build reads.
     """
 
     parameters: Mapping[str, pl.LazyFrame]
     dimensions: Mapping[str, Dimension]
     relations: Mapping[str, pl.LazyFrame]
     parameter_rows: Mapping[str, int]
+    program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
 

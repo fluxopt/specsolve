@@ -97,6 +97,10 @@ The rows and tables those hand back:
     options:
       heading_level: 4
 
+::: specsolve.types.SolverSettings
+    options:
+      heading_level: 4
+
 ::: specsolve.types.Metrics
     options:
       heading_level: 4
@@ -117,7 +121,7 @@ An answer carries its `sources` exactly where an archive holds it:
 result = sps.solve(spec, sources)  # result.sources is None: no archive
 result = sps.solve(spec, sources, archive='case/')  # the paths under case/sources/
 result = sps.read_archive('case/')  # the tables
-sps.solve(result.spec, result.sources)
+sps.solve(result.spec, result.sources, **result.solver_settings)
 ```
 
 ::: specsolve.read_archive

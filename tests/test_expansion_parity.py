@@ -45,18 +45,19 @@ objective:
 """
 
 
-def test_a_macro_and_a_named_expression_mean_the_same_on_both_lanes():
-    rng = np.random.default_rng(5)
-    n_s = 24
-    data = {
-        'p_max': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True))),
-        'cost': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_COST, strict=True))),
-        'load': pd.Series(
-            (rng.uniform(0.2, 0.8, n_s) * sum(DISPATCH_P_MAX)).round(3),
-            index=pd.RangeIndex(n_s, name='snapshot'),
-        ),
-    }
-    labels = {'snapshot': pd.RangeIndex(n_s, name='snapshot'), 'generator': list(DISPATCH_GENERATORS)}
+class TestExpansionOnBothLanes:
+    def test_a_macro_and_a_named_expression_mean_the_same_on_both_lanes(self):
+        rng = np.random.default_rng(5)
+        n_s = 24
+        data = {
+            'p_max': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True))),
+            'cost': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_COST, strict=True))),
+            'load': pd.Series(
+                (rng.uniform(0.2, 0.8, n_s) * sum(DISPATCH_P_MAX)).round(3),
+                index=pd.RangeIndex(n_s, name='snapshot'),
+            ),
+        }
+        labels = {'snapshot': pd.RangeIndex(n_s, name='snapshot'), 'generator': list(DISPATCH_GENERATORS)}
 
-    with differential(EXPANSION_YAML, data | labels):
-        pass  # agreement on the objective is the whole assertion
+        with differential(EXPANSION_YAML, data | labels):
+            pass  # agreement on the objective is the whole assertion
