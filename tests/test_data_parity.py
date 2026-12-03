@@ -1,9 +1,6 @@
-"""Malformed *data*, checked for the same verdict on both lanes.
+"""Malformed *data* in each lane's own shape, pandas, parquet and datetime units, for the one verdict #351 preserves.
 
-`test_resolution_parity.py` does this for the language (hard rule 3). The
-table is the contract #351 preserves. Each case carries data twice, once per
-lane's preferred shape, so two representations of the same mistake get the
-same answer.
+The refusals and dtypes that plain tables reach are in ``frozen/data_parity.yaml``.
 """
 
 from __future__ import annotations
@@ -205,108 +202,6 @@ class TestAHole:
 
         both_lanes_refuse(spec_path, sources, match='no value')
 
-    def test_a_hole_in_a_scalar_parameter_is_refused_on_both_lanes(self, tmp_path: Path):
-        """`dims: []` attaches one value, and one value that is a hole is still a hole."""
-        spec = {
-            'dimensions': {'f': {'dtype': 'str'}},
-            'parameters': {'rate': {'dims': []}},
-            'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 1}}},
-            'constraints': {'k': {'dims': ['f'], 'expression': 'x <= 1'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x * rate)'},
-        }
-        path = _written(tmp_path, spec)
-        sources = {'f': ['a', 'b'], 'rate': _tidy(value=[None])}
-
-        both_lanes_refuse(path, sources, match='no value')
-
-
-#: A model reading a parameter as a position.
-POSITION_SPEC = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}, 'demand': {'dims': ['g', 't']}},
-    'variables': {'x': {'dims': ['g', 't'], 'bounds': {'lower': 0}}},
-    'constraints': {'c': {'dims': ['g', 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) >= demand'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-}
-
-_DEMAND = _tidy(g=['a', 'a', 'a'], t=[0, 1, 2], value=[1.0, 2.0, 3.0])
-
-
-def _position_sources(lead: Any) -> dict[str, Any]:
-    return {'t': [0, 1, 2], 'g': ['a'], 'lead': _tidy(g=['a'], value=[lead]), 'demand': _DEMAND}
-
-
-#: A flag. Only a boolean column satisfies `dtype: bool`.
-FLAG_SPEC = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'active': {'dims': ['g'], 'dtype': 'bool', 'missing': False}},
-    'variables': {'x': {'dims': ['g'], 'where': 'active', 'bounds': {'lower': 0, 'upper': 1}}},
-    'constraints': {'k': {'dims': [], 'expression': 'sum(x, over=g) <= 9'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
-
-
-class TestTheDtypeAParameterDeclares:
-    def test_a_parameter_declared_int_takes_no_float_column_so_a_fraction_cannot_arrive(self, tmp_path: Path):
-        """A parameter declared `int` takes an integer column, which has no fraction to hold."""
-        path = _written(tmp_path, POSITION_SPEC)
-
-        both_lanes_refuse(path, _position_sources(1.5), match="declared 'int'")
-        with sps.solve(path, _position_sources(1)) as run:
-            assert run.is_ok, 'and an integer column is the ordinary case'
-
-    def test_whole_numbers_serve_a_parameter_declared_float(self, tmp_path: Path):
-        """An integer column serves a parameter declared `float`: the one widening."""
-        spec = {
-            'dimensions': {'g': {'dtype': 'str'}},
-            'parameters': {'cost': {'dims': ['g'], 'dtype': 'float'}},
-            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
-            'constraints': {'k': {'dims': [], 'expression': 'sum(x, over=g) <= 9'}},
-            'objective': {'sense': 'minimize', 'expression': 'sum(x * cost)'},
-        }
-        path = _written(tmp_path, spec)
-        integral = {'g': ['a', 'b'], 'cost': _tidy(g=['a', 'b'], value=[1, 2])}
-
-        with sps.solve(path, integral) as run:
-            assert run.is_ok, 'an integer column serves a parameter declared float'
-        assert specsolve_linopy.build(path, integral) is not None, 'and does so on both lanes'
-
-    @pytest.mark.parametrize(
-        ('spelling', 'column'),
-        [
-            pytest.param('boolean', _tidy(g=['a', 'b'], value=[True, False]), id='a-boolean-column'),
-            pytest.param('1/0 ints', _tidy(g=['a', 'b'], value=[1, 0]), id='a-1-0-int-column'),
-            pytest.param('1.0/0.0 floats', _tidy(g=['a', 'b'], value=[1.0, 0.0]), id='a-1-0-float-column'),
-        ],
-    )
-    def test_a_flag_narrows_by_its_declared_dtype_rather_than_by_its_storage(
-        self, tmp_path: Path, spelling: str, column: Any
-    ):
-        """A column that is not what it declares does not attach, so a 1/0 flag cannot leave every row standing."""
-        path = _written(tmp_path, FLAG_SPEC)
-        sources = {'g': ['a', 'b'], 'active': column}
-
-        if spelling == 'boolean':
-            with sps.solve(path, sources) as run:
-                assert run.objective == pytest.approx(1.0), 'the inactive generator is left absent'
-            return
-        both_lanes_refuse(path, sources, match="declared 'bool'")
-
-    def test_a_bare_where_on_a_string_parameter_asks_whether_it_has_a_row(self, tmp_path: Path):
-        """A string parameter is defined wherever it has a row."""
-        spec = {
-            'dimensions': {'g': {'dtype': 'str'}},
-            'parameters': {'fuel': {'dims': ['g'], 'dtype': 'str', 'missing': 'absent'}},
-            'variables': {'x': {'dims': ['g'], 'where': 'fuel', 'bounds': {'lower': 0, 'upper': 1}}},
-            'constraints': {'k': {'dims': [], 'expression': 'sum(x, over=g) <= 9'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-        }
-        path = _written(tmp_path, spec)
-        sources = {'g': ['a', 'b'], 'fuel': _tidy(g=['a'], value=['gas'])}
-
-        with sps.solve(path, sources) as run:
-            assert run.objective == pytest.approx(1.0), 'defined is having a row, and only `a` has one'
-
 
 #: A relation-carrying dimension.
 RELATION_SPEC = {
@@ -367,93 +262,10 @@ _SPELLINGS = {
 
 
 class TestARelation:
-    @pytest.mark.parametrize(
-        ('sources', 'match'),
-        [
-            pytest.param({**_P_MAX, **_MAP}, 'has its maps', id='a-map-and-no-labels'),
-            pytest.param({**_P_MAX, **_LABELS}, 'no data provided for relation', id='labels-and-no-map'),
-            pytest.param(
-                {**_P_MAX, **_LABELS, 'gen_bus': _tidy(g=['w', 's'], gen_bus=['n', 'e'])},
-                r"must carry a column per column it declares, \['g', 'b'\]",
-                id='a-map-named-after-itself-and-not-its-target',
-            ),
-            pytest.param(
-                {**_P_MAX, **_MAP, 'g': _tidy(gg=['w', 's'])},
-                "without a 'g' column",
-                id='labels-without-the-label-column',
-            ),
-            pytest.param(
-                {**_P_MAX, **_LABELS, 'gen_bus': _tidy(g=['w', 's'], b=['n', 'zz'])},
-                'not .b. labels',
-                id='a-relation-value-that-is-no-label-of-its-target',
-            ),
-            pytest.param(
-                {**_P_MAX, **_LABELS, 'gen_bus': _tidy(g=['w', 'w', 's'], b=['n', 'e', 'e'])},
-                'more than once',
-                id='a-relation-with-two-values-for-one-label',
-            ),
-            pytest.param(
-                {**_P_MAX, **_LABELS, 'gen_bus': _tidy(g=['w', 's'], b=[None, 'e'])},
-                "null in 'b'",
-                id='a-relation-mapping-a-label-to-nothing',
-            ),
-            pytest.param(
-                {**_P_MAX, **_MAP, 'g': _tidy(g=['w', 's'], gen_bus=['n', 'e'])},
-                "is a relation with a column over 'g'",
-                id='a-map-carried-on-the-labels-it-runs-over',
-            ),
-        ],
-    )
-    def test_a_relation_defect_reads_the_same_on_both_lanes(self, tmp_path, sources, match):
-        """One wording, not two, from `tidy_sources`, which both lanes read data through."""
-        path = _written(tmp_path, RELATION_SPEC)
-
-        both_lanes_refuse(path, sources, match=match)
-
-    def test_the_labels_a_declared_map_is_read_against_are_checked_before_the_read(self, tmp_path):
-        """`tidy_sources`, not the engine, refuses a labels table without its label column."""
-        spec = {**RELATION_SPEC, 'relations': {'gen_bus': {'key': 'g', 'values': 'b'}}}
-        path = _written(tmp_path, spec)
-        sources = {**_P_MAX, **_MAP, 'b': _tidy(b=['n', 'e']), 'g': _tidy(gg=['w', 's'])}
-
-        both_lanes_refuse(path, sources, match="without a 'g' column")
-
-    def test_a_relation_a_label_holds_twice_is_refused_before_it_can_drop_a_row(self, tmp_path):
-        """A label holding a null and a value is two values, on both lanes.
-
-        pandas `nunique()` skips nulls where polars `n_unique()` counts them.
-        """
-        spec = {
-            **RELATION_SPEC,
-            'dimensions': {'g': {}, 'b': {'dtype': 'str'}},
-            'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}},
-        }
-        path = _written(tmp_path, spec)
-        clean = {**_P_MAX, **_LABELS, 'gen_bus': _tidy(g=['w', 's'], b=['n', 'n'])}
-        holed = {**_P_MAX, **_LABELS, 'gen_bus': _tidy(g=['w', 'w', 's'], b=[None, 'n', 'n'])}
-
-        with sps.solve(path, clean) as run:
-            assert run.objective == pytest.approx(3.0), 'both generators are on the bus, and the bus caps them'
-        built = specsolve_linopy.build(path, clean)
-        built.solve(solver_name='highs', output_flag=False)
-        assert float(built.objective.value) == pytest.approx(3.0), (
-            'and the linopy lane agrees where the labels are clean'
-        )
-
-        both_lanes_refuse(path, holed, match="null in 'b'")
-
     @pytest.mark.parametrize('column', list(_SPELLINGS), ids=[f'column-{i}' for i in _SPELLINGS.values()])
     @pytest.mark.parametrize('labels', list(_SPELLINGS), ids=[f'labels-{i}' for i in _SPELLINGS.values()])
     def test_a_relation_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
-        """A relation's values and a parameter's labels are labels of the dimension, canonicalised as those are.
-
-        Both generators map to the same day, so that day's cap binds them together.
-        A date and a midnight datetime are one instant, whichever spells the labels
-        and whichever the columns (#1630). A date was compared with a datetime and
-        matched nothing, so it was refused as not a label of its dimension; and the
-        seconds `pd.to_datetime` gives a date reached polars, which reads no such
-        unit, as a bare `ValueError` naming nothing.
-        """
+        """A date and a midnight datetime are one instant, whichever spells the labels or the columns (#1630)."""
         days = _days()
         sources = {
             **_P_MAX,
@@ -464,18 +276,6 @@ class TestARelation:
         }
         with differential(_written(tmp_path, TEMPORAL_RELATION_SPEC), sources) as run:
             assert run.oracle == pytest.approx(3.0), 'one day, one cap, both generators under it, on both lanes'
-
-    def test_a_stray_relation_value_reads_the_same_over_an_int_labelled_target(self, tmp_path):
-        """One sentence, and the labels in it spelled as the caller wrote them."""
-        spec = {
-            **RELATION_SPEC,
-            'dimensions': {'g': {}, 'b': {'dtype': 'int'}},
-        }
-        path = _written(tmp_path, spec)
-        sources = {**_P_MAX, 'g': _tidy(g=['w', 's']), 'b': _tidy(b=[1, 2]), 'gen_bus': _tidy(g=['w', 's'], b=[1, 99])}
-
-        sentence = both_lanes_refuse(path, sources, match=r'not .b. labels')
-        assert '99.' in sentence, 'the label as the caller wrote it, not as numpy holds it'
 
 
 class TestTheShapeOfASource:
@@ -489,11 +289,7 @@ class TestTheShapeOfASource:
         assert "['g', 'value']" in sentence, 'and it names the tidy table the caller should pass'
 
     def test_a_series_shallower_than_the_declared_dims_is_refused_on_both_lanes(self, tmp_path):
-        """A Series is one level deep, so a parameter over two dimensions is refused as for a dict.
-
-        The index is unnamed: a named one attaches by its own name and is reported
-        as a missing column.
-        """
+        """A Series with an unnamed index is one level deep, so a parameter over two dimensions is refused."""
         spec = {
             'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
             'parameters': {'p_max': {'dims': ['g', 'b']}},
@@ -505,14 +301,6 @@ class TestTheShapeOfASource:
 
         sentence = both_lanes_refuse(path, sources, match='runs along one dimension')
         assert "['b', 'g', 'value']" in sentence, 'and it names the table that carries both dimensions, sorted by name'
-
-    def test_a_source_key_the_model_does_not_declare_is_refused_on_both_lanes(self, tmp_path):
-        """An undeclared source key is a typo, not something to ignore."""
-        path = _written(tmp_path, SPEC)
-        good = {'cost': _tidy(f=['a', 'b'], value=[1.0, 2.0]), 'cap': _tidy(f=['a', 'b'], value=[5.0, 5.0])}
-        typo = {**good, 'csot': good['cost']}
-
-        both_lanes_refuse(path, typo, match="Did you mean 'cost'")
 
 
 #: A temporal dimension whose labels bound a variable.
@@ -575,91 +363,6 @@ class TestTheLabelsOfADimension:
             assert relational.is_ok
         built = specsolve_linopy.build(path, sources)
         assert set(built.variables['x'].coords['g'].to_numpy()) == {'w', 's'}, 'the linopy lane read the same path'
-
-    def test_an_entity_table_is_a_dimension_s_labels_columns_and_all(self, tmp_path):
-        """An undeclared column is ignored where an undeclared key is not.
-
-        A misspelled required column is a missing one. A column named after a
-        relation over the dimension is refused, naming the key it belongs under.
-        """
-        spec = {
-            'dimensions': {'g': {}, 'b': {'dtype': 'str'}},
-            'relations': {'gen_bus': {'key': 'g', 'values': 'b'}},
-            'parameters': {'cap': {'dims': ['g']}},
-            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=gen_bus[b]) <= 100'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-        }
-        path = _written(tmp_path, spec)
-        generators = _tidy(g=['w', 's'], cap=[10.0, 20.0], note=['a', 'b'])
-        sources = {
-            'g': generators,
-            'b': _tidy(b=['n', 'e']),
-            'gen_bus': _tidy(g=['w', 's'], b=['n', 'e']),
-            'cap': _tidy(g=['w', 's'], value=[10.0, 20.0]),
-        }
-
-        with sps.solve(path, sources) as result:
-            assert result.objective == pytest.approx(30.0)
-
-        with pytest.raises(DataError, match=r"missing columns \['g'\]"):
-            sps.build(path, {**sources, 'cap': _tidy(gg=['w', 's'], value=[10.0, 20.0])}).close()
-
-        carried = _tidy(g=['w', 's'], cap=[10.0, 20.0], gen_bus=['n', 'e'])
-        with pytest.raises(DataError, match=r"the labels table of dimension 'g' carries a 'gen_bus' column"):
-            sps.build(path, {**sources, 'g': carried}).close()
-
-    @pytest.mark.parametrize(
-        ('labels', 'rewrite'),
-        [
-            pytest.param(['a', 'b', 'a', 'c', 'b'], 'list(dict.fromkeys(labels))', id='a-bare-sequence'),
-            pytest.param(
-                _tidy(f=['a', 'b', 'a', 'c', 'b'], colour=list('vwxyz')),
-                "table.select('f').unique(maintain_order=True)",
-                id='a-table-with-another-column',
-            ),
-        ],
-    )
-    def test_labels_holding_a_label_twice_name_the_labels_and_the_fix(self, spec_path: Path, labels: Any, rewrite: str):
-        """Two rows give one label two positions, so `shift` would read one of them as the other.
-
-        The rewrite is in the shape the labels came in: a bare sequence was once told
-        to call `.select` on a table it does not have.
-        """
-        sources = {
-            'f': labels,
-            'cost': _tidy(f=['a', 'b', 'c'], value=[1.0, 2.0, 3.0]),
-            'cap': _tidy(f=['a', 'b', 'c'], value=[5.0, 5.0, 5.0]),
-        }
-        with pytest.raises(DataError) as refused:
-            sps.build(spec_path, sources).close()
-        message = str(refused.value)
-        assert "the labels of dimension 'f' hold 2 label(s) more than once: 'a', 'b'" in message, (
-            'the dimension and the repeated labels, in the order they first repeat'
-        )
-        assert rewrite in message, 'and the rewrite that keeps the first of each, for the shape that was given'
-        assert ('.select(' in message) == ('.select(' in rewrite), 'and no rewrite for a shape that was not given'
-
-    @pytest.mark.parametrize(
-        'labels',
-        [
-            pytest.param([None, 'a', 'c'], id='a-bare-sequence-leading-with-a-null'),
-            pytest.param(_tidy(f=['a', None, 'c']), id='a-table-with-a-null-inside'),
-        ],
-    )
-    def test_labels_holding_a_null_are_refused(self, spec_path: Path, labels: Any):
-        """A null among a dimension's labels is refused at load, before it can become a coordinate.
-
-        It was read as a label: a string dimension failed with polars' own ``TypeError``
-        on the null category, and an integer one built a coordinate labelled null.
-        """
-        sources = {
-            'f': labels,
-            'cost': _tidy(f=['a', 'c'], value=[1.0, 3.0]),
-            'cap': _tidy(f=['a', 'c'], value=[5.0, 5.0]),
-        }
-        with pytest.raises(DataError, match="the labels of dimension 'f' hold a null"):
-            sps.build(spec_path, sources).close()
 
     @pytest.mark.parametrize(
         ('labels', 'column', 'zone'),

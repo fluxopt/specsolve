@@ -1,9 +1,4 @@
-"""An entry that holds nothing is not queried, and the model is the one without it.
-
-PyPSA's spec declares every component, and a network has rows for few of them:
-most entries span a dimension without a label or a `where` that admits
-nothing. Querying one costs every query its plan needs and builds nothing.
-"""
+"""An entry that holds nothing, as most of PyPSA's do on any one network, is not queried and changes no model."""
 
 from __future__ import annotations
 
@@ -49,7 +44,7 @@ SOURCES = {
 
 
 def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
-    """Which constraints were queried, which variables had their bounds queried, which dimensions were indexed by a query, and which an assumption was read over."""
+    """What one build queried: constraints, variables' bounds, dimensions indexed, and dimensions of assumptions."""
     seen: dict[str, set] = {'constraint': set(), 'variable': set(), 'indexed': set(), 'assumption': set()}
     expression, bounds, table, narrowed = (
         queries_module.QueryBuilder.expression,
@@ -145,7 +140,7 @@ TABLED_SOURCES = {
 
 
 def _indexed_wheres(monkeypatch: pytest.MonkeyPatch, spec: dict) -> tuple[int, int, list]:
-    """The model's columns and rows, and every `where` the build indexed over the product of its entry's dimensions."""
+    """The model's columns and rows, and every `where` the build indexed over its entry's product."""
     table, indexed = indices.table, []
 
     def spied_table(scope, dims, where, *args, **kwargs):
@@ -195,7 +190,7 @@ class TestAnEntryThatHoldsNoRow:
         assert sps.solve(SPEC, SOURCES).objective == pytest.approx(2.0), 'each x is capped at 1 by `live` alone'
 
     def test_a_constraint_without_a_where_is_indexed_only_inside_its_presences(self, monkeypatch):
-        """A sparse absence narrows such a constraint, and indexing it before its presences would hold the full product of its dimensions."""
+        """A sparse absence narrows such a constraint, which indexed before its presences would hold its product."""
         table, unnarrowed = indices.table, []
 
         def spied_table(scope, dims, where, index, start, presences=()):
@@ -248,11 +243,7 @@ class TestAnEntryThatHoldsNoRow:
         ],
     )
     def test_an_update_across_what_holds_no_row_is_the_model_a_fresh_build_gives(self, tmp_path: Path, first, then):
-        """A skip is decided on the data a build reads, so `update` decides it again.
-
-        `cap > 100` admits no row of `admits_nothing` until the update moves `cap`'s
-        numbers alone: no dimension changes, so it is the case a splice could keep.
-        """
+        """A skip is decided on the data a build reads, so `update` decides it again, even where only numbers moved."""
         with sps.build(SPEC, first) as model:
             model.update(then)
             model.write(tmp_path / 'updated.lp')
@@ -262,7 +253,7 @@ class TestAnEntryThatHoldsNoRow:
         )
 
     def test_entries_that_hold_no_row_over_the_same_dimensions_share_one_empty_table(self, monkeypatch):
-        """PyPSA's spec has hundreds of entries without a row, and an empty table built for each was a fixed cost each."""
+        """PyPSA's spec has hundreds of entries without a row, and an empty table for each was a fixed cost each."""
         built, real = [], indices.nothing
 
         def counted(scope, dims, index):
@@ -278,7 +269,7 @@ class TestAnEntryThatHoldsNoRow:
         )
 
     def test_a_parameter_table_with_no_row_is_not_checked_for_its_coordinates(self, monkeypatch):
-        """`flag` over `g` and `on` over `g` and `e` arrive with no row, so there is no coordinate of theirs to refuse; `cap` over `g` has rows."""
+        """`flag` and `on` arrive with no row, so they have no coordinate to refuse, and `cap` over `g` has rows."""
         checked = []
         real = _encoding._coordinate_positions
 
@@ -310,12 +301,7 @@ class TestAWhereTheDataSettles:
         ],
     )
     def test_a_where_that_admits_nothing_is_decided_without_its_product(self, monkeypatch, where, rows):
-        """PyPSA's spec gates most unit-by-snapshot entries on a per-unit flag no unit of a network sets, or on a curve no unit has.
-
-        The flag's table, or the empty dimension the curve counts along, answers
-        whether the entry holds a row; indexing the product of its dimensions to
-        find none read the whole product.
-        """
+        """The flag's own table, or the empty dimension a curve counts along, says an entry holds no row."""
         spec = {**TABLED_SPEC, 'constraints': {'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}}}
         _, built, indexed = _indexed_wheres(monkeypatch, spec)
         assert built == rows, f'`{where}` admits {rows} of the 6 rows of `probe`'
@@ -338,11 +324,7 @@ class TestAWhereTheDataSettles:
         ],
     )
     def test_a_condition_that_holds_everywhere_is_dropped_from_its_where(self, monkeypatch, where, active, rows, read):
-        """PyPSA gates nearly every entry on `active`, which holds everywhere without investment periods.
-
-        Kept, it reads every entry at unit-by-snapshot and keeps it off the
-        path of an entry without a `where`.
-        """
+        """PyPSA gates nearly every entry on `active`, which holds everywhere without investment periods."""
         spec = {
             **TABLED_SPEC,
             'parameters': EVERYWHERE_PARAMETERS,
@@ -370,11 +352,7 @@ class TestAWhereTheDataSettles:
         ],
     )
     def test_an_atom_is_counted_over_its_parameter_without_joining_it_onto_itself(self, monkeypatch, where, joins):
-        """Attach counts each atom of a `where` over its parameter's own table.
-
-        The count joined the parameter back onto that table's keys: 14 ms of the
-        24 ms a half mask's `attach` spends counting at 1.2M columns (#2132).
-        """
+        """Attach counts each atom of a `where` over its parameter's own table, with no join back onto it (#2132)."""
         plans, real = [], specialize.passing
 
         def planned(scope, atom):
@@ -409,12 +387,7 @@ class TestAWhereTheDataSettles:
         ],
     )
     def test_a_where_holds_where_its_parameter_has_no_row_and_the_missing_value_passes(self, where, rows):
-        """Fuzz seeds 441 and 884: `p != 1` under `missing: 0`, with no row of `p`, admits every coordinate.
-
-        The data settled such a `where` false: a parameter with no row, or one
-        whose rows all failed, was read as failing at every coordinate, though a
-        coordinate without a row reads the missing value, and here that passes.
-        """
+        """Fuzz seeds 441 and 884: `p != 1` under `missing: 0`, with no row of `p`, admits every coordinate."""
         spec = {
             **TABLED_SPEC,
             'parameters': {**EVERYWHERE_PARAMETERS, 'unset': {'dims': ['g', 't'], 'missing': 0.0}},
@@ -482,10 +455,7 @@ class TestAssumptions:
         assert len(calls) == 1, f'the sources were attached {len(calls)} times in one build'
 
     def test_an_atom_the_assumptions_and_the_build_share_is_read_once(self, monkeypatch):
-        """The assumptions and the entries specialize their `where` to one read of each atom, made at attach.
-
-        Each read its own before, so a model gated on `cap > 2` in both read `cap`'s table twice.
-        """
+        """The assumptions and the entries specialize their `where` to one read of each atom, made at attach."""
         reads, real = [], specialize.passing
 
         def counted(scope, atom):
@@ -502,11 +472,7 @@ class TestAssumptions:
         assert len(reads) == 1, f'`cap > 2` was read {len(reads)} times for one build'
 
     def test_a_build_with_assumptions_reports_the_time_its_attach_took(self):
-        """The assumptions attach the sources before the engine runs, and the engine timed only an attach of its own.
-
-        A model with an assumption so reported no attach time at all, and an
-        archive of it recorded zero.
-        """
+        """The assumptions attach the sources before the engine runs, and that attach is the one the build times."""
         spec = {**TABLED_SPEC, 'assumptions': {'capped': {'holds': 'cap > 0'}}}
         with sps.build(spec, TABLED_SOURCES) as model:
             attach = model.metrics().attach_seconds

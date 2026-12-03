@@ -1,8 +1,6 @@
-"""The ``highs`` sink keeps a coefficient that ``sps.write`` keeps, or says it cannot.
+"""The ``highs`` sink holds a coefficient under HiGHS's default ``small_matrix_value`` of 1e-9 in the model it loads.
 
-HiGHS drops a matrix or Hessian entry at or below its ``small_matrix_value``
-when a model is passed. Its default is 1e-9, and 1e-12 is the lowest it
-accepts.
+What a solve answers with one, and what it warns of under 1e-12, is in ``frozen/highs_sink.yaml``.
 """
 
 from __future__ import annotations
@@ -12,7 +10,6 @@ import pytest
 
 import specsolve as sps
 from specsolve._sinks.highs import Highs
-from specsolve.errors import SpecsolveWarning
 
 ROW = {
     'parameters': {'a': {'dims': []}},
@@ -28,22 +25,7 @@ SQUARE = {
 }
 
 
-def _a(value: float) -> dict[str, pl.DataFrame]:
-    return {'a': pl.DataFrame({'value': [value]})}
-
-
 class TestTheCoefficientsHighsKeeps:
-    def test_a_coefficient_below_the_highs_default_reaches_the_solver(self):
-        """5e-10 is under HiGHS's default cut of 1e-9.
-
-        The sink passed that default, so the row read ``0 >= 0.001`` and the solve
-        came back infeasible, while ``sps.write`` kept the coefficient and the
-        model solved elsewhere to 2e6.
-        """
-        with sps.solve(ROW, _a(5e-10)) as result:
-            assert result.termination_condition == 'optimal'
-            assert result.objective == pytest.approx(2e6), 'the 5e-10 coefficient took part in the solve'
-
     @pytest.mark.parametrize(
         ('spec', 'held'),
         [
@@ -53,23 +35,6 @@ class TestTheCoefficientsHighsKeeps:
     )
     def test_highs_holds_a_coefficient_below_its_default(self, spec, held):
         """A square term is loaded as ``2a``, 1e-9, which the default cut drops too."""
-        with sps.build(spec, _a(5e-10)) as model, Highs(model._built.tables) as solver:
+        sources = {'a': pl.DataFrame({'value': [5e-10]})}
+        with sps.build(spec, sources) as model, Highs(model._built.tables) as solver:
             assert len(held(solver.handle.getModel())) == 1, 'the 5e-10 coefficient is in the loaded model'
-
-    @pytest.mark.parametrize(
-        ('spec', 'what'),
-        [
-            pytest.param(ROW, 'constraint', id='constraint'),
-            pytest.param(SQUARE, 'quadratic objective', id='quadratic-objective'),
-        ],
-    )
-    def test_a_coefficient_highs_cannot_take_warns(self, spec, what):
-        """5e-13 is under the lowest cut HiGHS accepts, so it is dropped, and the solve says so."""
-        with pytest.warns(SpecsolveWarning, match=rf'drops 1 {what} coefficient.*5e-13.*1e-12'):
-            sps.solve(spec, _a(5e-13)).close()
-
-    def test_the_callers_small_matrix_value_decides_what_is_dropped(self):
-        with pytest.warns(SpecsolveWarning, match=r'5e-10.*1e-09'):
-            result = sps.solve(ROW, _a(5e-10), solver_options={'small_matrix_value': 1e-9})
-        with result:
-            assert result.termination_condition == 'infeasible'

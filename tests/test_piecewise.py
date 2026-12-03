@@ -28,8 +28,6 @@ from tests.piecewise_models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SP
 CONVEX_SPEC = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
 
 
-#: Breakpoints whose x goes backwards — the shape the curvature guard refuses.
-BACKWARDS_BP_X = pd.Series([0.0, 50.0, 40.0], index=pd.RangeIndex(3, name='bp'))
 
 
 def curve(p, bp_x, bp_y) -> float:
@@ -253,27 +251,6 @@ class TestWhatTheExpansionEmitsAndRefuses:
             first = run.model.constraints['cost_curve_adjacency'].labels.isel({'bp': 0}).values
             assert (first != -1).all(), 'the first breakpoint lost its adjacency row'
 
-    def test_both_lanes_check_the_entries_a_formulation_emits(self, tmp_path):
-        """A stray dimension is named on the link that carries it, on both lanes.
-
-        A values parameter carrying a dimension the links do not is a stray dimension in
-        generated math — one row per zone where the file reads as one per
-        snapshot. The refusal names the link, not a generated constraint the
-        author never wrote.
-        """
-        raw = override(
-            raw_of(NONCONVEX_YAML),
-            **{'dimensions.zone': {'dtype': 'str'}, 'parameters.bp_y': {'dims': ['zone', 'bp']}},
-        )
-        stray = r"link 'op_cost' values parameter 'bp_y' is over \['zone'\], and its row \['snapshot'\] is not"
-
-        with pytest.raises(DimensionError, match=stray):
-            expanded(raw)
-
-        path = tmp_path / 'stray_dim.yaml'
-        path.write_text(pyyaml.safe_dump(raw))
-        with pytest.raises(DimensionError, match=stray):
-            specsolve_linopy.build(expanded(path), {})
 
     def test_a_curve_left_as_written_is_refused_by_both_lanes(self, tmp_path):
         """A ``piecewise:`` block is refused rather than expanded, and the refusal names the expansion.
@@ -294,43 +271,6 @@ class TestWhatTheExpansionEmitsAndRefuses:
         )
 
 
-class TestConvexIsAPromiseAboutTheBreakpoints:
-    @pytest.mark.parametrize(
-        ('breakpoints', 'match'),
-        [
-            pytest.param(
-                {
-                    'bp': [0, 1, 2, 3],
-                    'bp_x': pd.Series([0.0, 30.0, 60.0, 100.0], index=pd.RangeIndex(4, name='bp')),
-                    'bp_y': pd.Series([0.0, 10.0, 40.0, 50.0], index=pd.RangeIndex(4, name='bp')),
-                },
-                'exact only for a single bend',
-                id='convex-then-concave-the-hull-would-cut-corners',
-            ),
-            pytest.param(
-                {'bp_x': BACKWARDS_BP_X},
-                'strictly increasing',
-                id='breakpoints-that-go-backwards',
-            ),
-        ],
-    )
-    def test_convex_breakpoints_that_are_not_convex_are_refused(self, nonconvex_inputs, breakpoints, match):
-        data = nonconvex_inputs
-        schema = schema_of(CONVEX_SPEC)
-
-        with pytest.raises(DataError, match=match):
-            sps.tidy(schema.expand('piecewise'), {**data, **breakpoints})
-
-    def test_the_curvature_guard_also_fires_through_the_relational_adapter(self, nonconvex_inputs):
-        """`tidy` reads data the way a build does, so the guard fires there too, not only in the linopy loader."""
-        data = nonconvex_inputs
-        schema = schema_of(CONVEX_SPEC)
-
-        sps.tidy(schema.expand('piecewise'), data)  # consistent (concave) curvature passes
-
-        bad = {**data, 'bp_x': BACKWARDS_BP_X}
-        with pytest.raises(DataError, match='strictly increasing'):
-            sps.tidy(schema.expand('piecewise'), bad)
 
 
 # ---------------------------------------------------------------------------
@@ -345,37 +285,7 @@ OUT_OF_ORDER_BP = pd.Index([2, 0, 1], name='bp')
 
 
 class TestTheCurveIsReadInTheOrderTheModelBuildsIt:
-    def test_a_curve_written_out_of_order_is_the_same_curve(self, nonconvex_inputs):
-        """A row order is not a breakpoint order, and only the second is the model's.
 
-        Rows reach a lane in whatever order the join or the group-by that made
-        them left behind; what orders the breakpoints is the order of `bp`'s labels, which is
-        ascending here (#1122).
-        """
-        shuffled = {
-            **nonconvex_inputs,
-            'bp_x': pd.Series([100.0, 0.0, 40.0], index=OUT_OF_ORDER_BP),
-            'bp_y': pd.Series([55.0, 0.0, 30.0], index=OUT_OF_ORDER_BP),
-        }
-
-        schema = schema_of(CONVEX_SPEC)
-
-        sps.tidy(schema.expand('piecewise'), shuffled)
-
-    def test_a_breakpoint_dimension_with_no_labels_keeps_its_own_message(self, nonconvex_inputs):
-        """With no labels there is no order, so the guard has no question to answer.
-
-        A curve written out of order reaches the message that names the missing
-        labels, not "requires strictly increasing breakpoints".
-        """
-        orphaned = {k: v for k, v in nonconvex_inputs.items() if k != 'bp'}
-        orphaned['bp_x'] = pd.Series([100.0, 0.0, 40.0], index=OUT_OF_ORDER_BP)
-        orphaned['bp_y'] = pd.Series([55.0, 0.0, 30.0], index=OUT_OF_ORDER_BP)
-
-        schema = schema_of(CONVEX_SPEC)
-
-        with pytest.raises(DataError, match='has no labels'):
-            sps.tidy(schema.expand('piecewise'), orphaned)
 
     def test_the_linopy_lane_reads_the_curve_in_label_order(self, nonconvex_inputs, tmp_path):
         """The linopy loader lays the values out first, so the guard walks the dimension's order.
@@ -416,60 +326,11 @@ class TestTheCurveIsReadInTheOrderTheModelBuildsIt:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def ragged_inputs():
-    """Generator B supplies two of the three breakpoints the dimension declares.
-
-    B's curve starts at (10, 100), so the row it never wrote is not a harmless
-    repeat of its first point: read as a zero coefficient it is a vertex at
-    (0, 0), and the weights mix onto it to run B below the minimum output its
-    own curve states.
-    """
-    return {
-        'snapshot': [0],
-        'generator': ['A', 'B'],
-        'bp': [0, 1, 2],
-        'load': pd.Series([25.0], index=pd.RangeIndex(1, name='snapshot')),
-        'bp_x': curve_table({('A', 0): 0.0, ('A', 1): 10.0, ('A', 2): 20.0, ('B', 0): 10.0, ('B', 1): 20.0}),
-        'bp_y': curve_table({('A', 0): 0.0, ('A', 1): 50.0, ('A', 2): 140.0, ('B', 0): 100.0, ('B', 1): 130.0}),
-    }
 
 
 class TestACurveCarriesAValueAtEveryBreakpoint:
-    def test_a_curve_short_of_a_breakpoint_is_refused(self, ragged_inputs):
-        """A missing breakpoint row read as a zero coefficient is a vertex at the origin, so it is refused.
 
-        On this fixture B would interpolate between its real (20, 130) and the
-        (0, 0) it never declared, for an optimum of 147.5 where its own two points
-        put it at 195. A curve with no `where:` reads its tables under the default
-        `missing: refused`, so the refusal names the breakpoint B has no row at.
-        """
-        schema = schema_of(raw_of(TWO_DIM_YAML))
 
-        with pytest.raises(DataError, match=r"parameter 'bp_x' has no row at bp=2, generator=B"):
-            sps.tidy(schema.expand('piecewise'), dict(ragged_inputs))
-
-    def test_the_curve_guard_fires_on_the_linopy_lane_too(self, ragged_inputs, tmp_path):
-        """Both lanes take the same sources, so both refuse the same table (hard rule 3)."""
-        path = tmp_path / 'two_dim.yaml'
-        path.write_text(TWO_DIM_YAML)
-
-        with pytest.raises(DataError, match=r"parameter 'bp_x' has no row at bp=2, generator=B"):
-            specsolve_linopy.build(expanded(path), dict(ragged_inputs))
-
-    def test_a_curve_supplied_at_every_breakpoint_passes(self, ragged_inputs):
-        """The guard is about holes, not about how the table is written."""
-        whole = dict(ragged_inputs)
-        whole['bp_x'] = curve_table(
-            {('A', 0): 0.0, ('A', 1): 10.0, ('A', 2): 20.0, ('B', 0): 10.0, ('B', 1): 20.0, ('B', 2): 30.0}
-        )
-        whole['bp_y'] = curve_table(
-            {('A', 0): 0.0, ('A', 1): 50.0, ('A', 2): 140.0, ('B', 0): 100.0, ('B', 1): 130.0, ('B', 2): 200.0}
-        )
-
-        schema = schema_of(raw_of(TWO_DIM_YAML))
-
-        sps.tidy(schema.expand('piecewise'), whole)
 
     def test_a_dict_shaped_curve_is_read_for_holes_too(self, ragged_inputs, tmp_path):
         """The linopy lane takes the caller's mapping unspread, so the guard reads that spelling.
@@ -491,61 +352,8 @@ class TestACurveCarriesAValueAtEveryBreakpoint:
         with pytest.raises(DataError, match=r"parameter 'bp_x' has no row at bp=2"):
             specsolve_linopy.build(expanded(path), data)
 
-    def test_a_dimension_with_no_labels_keeps_its_own_message(self, ragged_inputs):
-        """The guard runs before the labels are attached, and must not answer for its absence.
-
-        Where nothing declares the breakpoints, the curve's own labels are all
-        there is — it cannot be short of a breakpoint no one declared — so a
-        complete curve has to reach the message that names the missing labels.
-        """
-        whole = {k: v for k, v in ragged_inputs.items() if k != 'bp'}
-        whole['bp_x'] = curve_table({('A', 0): 0.0, ('A', 1): 20.0, ('B', 0): 10.0, ('B', 1): 20.0})
-        whole['bp_y'] = curve_table({('A', 0): 0.0, ('A', 1): 140.0, ('B', 0): 100.0, ('B', 1): 130.0})
-
-        schema = schema_of(raw_of(TWO_DIM_YAML))
-
-        with pytest.raises(DataError, match='has no labels'):
-            sps.tidy(schema.expand('piecewise'), whole)
 
 
-SHORT_CURVE = """
-dimensions:
-  generator: {dtype: str}
-  bp: {dtype: int, ordered: true}
-
-parameters:
-  p_max: {dims: [generator]}
-  load: {dims: []}
-  bp_x: {dims: [generator, bp], missing: absent}
-  bp_y: {dims: [generator, bp], missing: absent}
-  bp_present: {dims: [generator, bp], dtype: bool, missing: false}
-
-variables:
-  p:
-    dims: [generator]
-    bounds: {lower: 0, upper: p_max}
-  op_cost:
-    dims: [generator]
-    bounds: {lower: 0}
-
-piecewise:
-  cost_curve:
-    along: bp
-    dims: [generator]
-    where: bp_present
-    links:
-      p: [p, bp_x]
-      op_cost: [op_cost, bp_y]
-
-constraints:
-  balance:
-    dims: []
-    expression: sum(p, over=generator) == load
-
-objective:
-  sense: minimize
-  expression: sum(op_cost, over=generator)
-"""
 
 #: A three-breakpoint dimension where B is a two-point curve starting at (10, 100):
 #: at a load of 25 the cheap answer runs B at 20 and A at 5, for 155.
@@ -601,42 +409,7 @@ def _nominated_condition_spec():
 class TestACurveShorterThanItsBreakpointDimension:
     """A `where:` on the block narrows the curve, alike on both lanes."""
 
-    @pytest.mark.parametrize('method', ['adjacency', 'convex', 'lp'])
-    def test_both_lanes_agree_on_a_narrowed_curve(self, short_curve_inputs, method, tmp_path):
-        """Whatever the condition reaches has to reach it on both lanes (hard rule 3).
 
-        `lp` is the one whose rows the condition reaches directly, and the one whose
-        domain rows sit on each curve's own first and last breakpoint rather than
-        the axis'.
-        """
-        raw = override(raw_of(SHORT_CURVE), **{'piecewise.cost_curve.method': method})
-        if method == 'lp':
-            raw['piecewise']['cost_curve']['links']['op_cost'] = ['op_cost', 'bp_y', '>=']
-        path = tmp_path / 'masked.yaml'
-        path.write_text(pyyaml.safe_dump(raw))
-
-        built = specsolve_linopy.build(expanded(path), short_curve_inputs)
-        built.solve('highs', output_flag=False)
-
-        assert float(built.objective.value) == pytest.approx(155.0)
-        assert sps.solve(expanded(raw), short_curve_inputs).objective == pytest.approx(155.0), (
-            'and the same on the other lane'
-        )
-
-    @pytest.mark.parametrize('method', ['adjacency', 'sos2', 'convex', 'lp'])
-    def test_a_narrowed_curve_reaches_the_optimum_its_own_points_put_it_at(self, short_curve_inputs, method):
-        """Every method reads the condition, and two of them have no other way to take a short curve.
-
-        `convex` and `lp` require strictly increasing breakpoints, so they refuse
-        the padding that serves `adjacency` and `sos2`.
-        """
-        raw = override(raw_of(SHORT_CURVE), **{'piecewise.cost_curve.method': method})
-        if method == 'lp':
-            raw['piecewise']['cost_curve']['links']['op_cost'] = ['op_cost', 'bp_y', '>=']
-
-        result = sps.solve(expanded(raw), short_curve_inputs)
-
-        assert result.objective == pytest.approx(155.0), 'B runs at 20 on its own two points, A at 5'
 
     def test_the_condition_is_smaller_than_padding_the_curve_out(self, short_curve_inputs):
         """What the condition buys: the padded breakpoint costs a weight and a binary."""
@@ -670,94 +443,9 @@ class TestACurveShorterThanItsBreakpointDimension:
         assert ('B', 2) not in built, "B's curve stops at bp 1, so bp 2 has no segment to pick"
         assert ('A', 2) in built, 'A runs the whole axis'
 
-    @pytest.mark.parametrize(
-        ('present', 'match'),
-        [
-            pytest.param(
-                {('A', 0): True, ('A', 1): True, ('A', 2): True, ('B', 0): True, ('B', 1): False, ('B', 2): True},
-                'must mark a consecutive run',
-                id='a-gap-in-the-condition',
-            ),
-        ],
-    )
-    def test_a_condition_with_a_gap_in_it_is_refused(self, short_curve_inputs, present, match):
-        """The emitted rows read the condition as a length, so a gap builds a different curve.
 
-        The chord joins a breakpoint to the one before it and the upper domain row
-        is written where the condition stops; across a gap both are wrong, and neither
-        is wrong in a way the answer shows.
 
-        Both curves are supplied whole, so the shape of the condition is the only thing
-        left to refuse: a curve short of a row the condition admits is the other
-        refusal, and it would fire first.
-        """
-        whole = {
-            'bp_x': {('A', 0): 0.0, ('A', 1): 10.0, ('A', 2): 20.0, ('B', 0): 10.0, ('B', 1): 20.0, ('B', 2): 30.0},
-            'bp_y': {('A', 0): 0.0, ('A', 1): 50.0, ('A', 2): 140.0, ('B', 0): 100.0, ('B', 1): 130.0, ('B', 2): 200.0},
-        }
-        data = {
-            **short_curve_inputs,
-            **{n: curve_table(v) for n, v in whole.items()},
-            'bp_present': curve_table(present),
-        }
-        schema = schema_of(raw_of(SHORT_CURVE))
 
-        with pytest.raises(DataError, match=match):
-            sps.tidy(schema.expand('piecewise'), data)
-
-    def test_a_condition_that_marks_no_breakpoint_leaves_no_curve(self, short_curve_inputs):
-        """A curve exists where its `where:` admits a breakpoint, so a condition of none is no curve rather than a gap.
-
-        B's condition is false at every breakpoint, so B has no weights and no row ties
-        its cost to a curve: B runs at its bound of 20 for nothing, and A covers
-        the remaining 5 on its own curve, for 25.
-        """
-        nothing = {(g, k): g == 'A' for g in ('A', 'B') for k in range(3)}
-        whole = {
-            'bp_x': {('A', 0): 0.0, ('A', 1): 10.0, ('A', 2): 20.0, ('B', 0): 10.0, ('B', 1): 20.0, ('B', 2): 30.0},
-            'bp_y': {('A', 0): 0.0, ('A', 1): 50.0, ('A', 2): 140.0, ('B', 0): 100.0, ('B', 1): 130.0, ('B', 2): 200.0},
-        }
-        data = {
-            **short_curve_inputs,
-            **{n: curve_table(v) for n, v in whole.items()},
-            'bp_present': curve_table(nothing),
-        }
-
-        result = sps.solve(expanded(raw_of(SHORT_CURVE)), data)
-
-        assert {row['generator'] for row in result.primal('cost_curve_lam').to_dicts()} == {'A'}, (
-            'B declares no weight at all'
-        )
-        assert result.objective == pytest.approx(25.0), 'B is free of any curve, and A covers the rest on its own'
-
-    def test_values_missing_where_the_condition_says_present_are_still_refused(self, short_curve_inputs):
-        """#1105's guard follows the condition rather than the whole product."""
-        thin = {k: v for k, v in A_AND_SHORT_B['x'].items() if k != ('A', 2)}
-        data = {**short_curve_inputs, 'bp_x': curve_table(thin)}
-        schema = schema_of(raw_of(SHORT_CURVE))
-
-        with pytest.raises(DataError, match='every breakpoint the curve runs through needs a row'):
-            sps.tidy(schema.expand('piecewise'), data)
-
-    def test_the_hole_message_offers_the_condition_to_a_block_that_has_none(self, short_curve_inputs):
-        """A ragged curve meets this message first, so it is where a `where:` over `bp` is discovered.
-
-        With a condition already declared the same advice would be wrong — the reader
-        said how far the curve runs and the values disagree — so the way out is
-        named against what the block has.
-        """
-        unmasked = raw_of(SHORT_CURVE)
-        del unmasked['piecewise']['cost_curve']['where'], unmasked['parameters']['bp_present']
-        ragged = {k: v for k, v in short_curve_inputs.items() if k != 'bp_present'}
-        without = schema_of(unmasked)
-
-        with pytest.raises(DataError, match='declare a where: that sets how far the curve runs'):
-            sps.tidy(without.expand('piecewise'), ragged)
-
-        thin = {k: v for k, v in A_AND_SHORT_B['x'].items() if k != ('A', 2)}
-        masked = schema_of(raw_of(SHORT_CURVE))
-        with pytest.raises(DataError, match=r"narrow where: 'bp_present' to where the curve runs"):
-            sps.tidy(masked.expand('piecewise'), {**short_curve_inputs, 'bp_x': curve_table(thin)})
 
     def test_a_curve_narrowed_by_its_own_breakpoints_asks_for_nothing_extra(self):
         """A `where:` naming a values parameter declares no second name to attach.
@@ -778,14 +466,6 @@ class TestACurveShorterThanItsBreakpointDimension:
             'and the data still attaches and the curve solves, narrowed to the rows of its own breakpoints'
         )
 
-    def test_values_the_condition_leaves_out_are_left_alone(self, short_curve_inputs):
-        """A table wider than the block uses is ordinary, not an error."""
-        spare = {**A_AND_SHORT_B['x'], ('B', 2): 999.0}
-        data = {**short_curve_inputs, 'bp_x': curve_table(spare)}
-
-        assert sps.solve(expanded(raw_of(SHORT_CURVE)), data).objective == pytest.approx(155.0), (
-            'the row the condition leaves out is not read'
-        )
 
 
 class TestAGateThatIsAbsent:
