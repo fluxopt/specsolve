@@ -194,11 +194,7 @@ class TestWhatMayImportWhat:
         )
 
     def test_engine_is_isolated(self):
-        """Hard rule 2: the engine knows nothing about linopy, xarray or YAML.
-
-        Enforced as "the lane imports nothing from the package bar itself and
-        ENGINE_MAY_IMPORT", which keeps it extractable. Lazy imports count.
-        """
+        """Hard rule 2: the engine knows nothing about linopy, xarray or YAML."""
         offenders = {}
         for path in _lane_modules():
             bad = [
@@ -216,11 +212,7 @@ class TestWhatMayImportWhat:
         assert not offenders, f'the lane reaches outside LANE: {offenders}'
 
     def test_no_contract_module_names_an_engine(self):
-        """The lane's own split: the sinks and the modules both read are the contract, ``_engine/`` implements it.
-
-        A contract module naming a module inside ``_engine/`` inverts the two.
-        Type-only imports count here.
-        """
+        """The lane's own split: the sinks and the modules both read are the contract, ``_engine/`` implements it."""
         offenders = {}
         for path in _lane_modules():
             rel = path.relative_to(PKG).as_posix()
@@ -236,11 +228,7 @@ class TestWhatMayImportWhat:
         )
 
     def test_the_language_is_imported_as_one_package(self):
-        """Hard rule 1: this repository depends on the ``__all__`` mathspec pins.
-
-        A submodule that ``__all__`` exports, such as ``mathspec.program``, is
-        inside the public API.
-        """
+        """Hard rule 1: this repository depends on the ``__all__`` mathspec pins."""
         import mathspec
 
         exported = set(mathspec.__all__)
@@ -264,11 +252,7 @@ class TestWhatMayImportWhat:
         )
 
     def test_no_sink_reaches_a_sibling(self):
-        """The fence that keeps an optional dependency optional.
-
-        A sink reads ``tables.py``, ``capabilities.py``, its family's shared
-        module (``FAMILY_SHARED``), and its own dependency — no other sink.
-        """
+        """The fence that keeps an optional dependency optional."""
         offenders = {}
         for family, members in _families().items():
             shareable = {f'specsolve._sinks.{name}' for name in ('tables', 'capabilities', FAMILY_SHARED[family])}
@@ -407,11 +391,7 @@ def type_alias_value(path: Path, name: str) -> str:
 
 class TestTheWorkflows:
     def test_no_fork_can_reach_a_runner_we_own(self):
-        """A public repository plus a self-hosted runner is arbitrary code execution.
-
-        `pull_request` builds the contributor's branch, which on a machine
-        registered to this repository is a shell on that machine.
-        """
+        """A public repository plus a self-hosted runner is arbitrary code execution."""
         guilty = []
         for workflow in sorted((REPO / '.github' / 'workflows').glob('*.y*ml')):
             text = workflow.read_text()
@@ -433,12 +413,7 @@ class TestTheWorkflows:
 
     @pytest.mark.parametrize('workflow', sorted((REPO / '.github' / 'workflows').glob('*.y*ml')), ids=lambda w: w.name)
     def test_every_workflow_parses(self, workflow: Path) -> None:
-        """GitHub reads a workflow it cannot parse as one with no triggers.
-
-        An apostrophe inside a single-quoted description made `published-benchmark.yml`
-        unreadable, and the label's dispatch failed with HTTP 422: the workflow has
-        no `workflow_dispatch` trigger.
-        """
+        """GitHub reads a workflow it cannot parse as one with no triggers."""
         import yaml
 
         try:
@@ -447,10 +422,7 @@ class TestTheWorkflows:
             pytest.fail(f'GitHub cannot read {workflow.name}, so none of its triggers fire:\n{error}')
 
     def test_every_repository_path_a_workflow_names_exists(self):
-        """A workflow step reads files by path, and a move makes it read nothing.
-
-        Globs are resolved: one matching nothing is the same hole as a missing file.
-        """
+        """A workflow step reads files by path, and a move makes it read nothing."""
         missing = []
         for workflow in sorted((REPO / '.github' / 'workflows').glob('*.y*ml')):
             for token in workflow.read_text().split():
@@ -470,11 +442,7 @@ class TestThePublicApi:
     """What the package exports, and the one type each argument has wherever it is taken."""
 
     def test_the_public_api_is_exactly_what_is_declared(self):
-        """Hard rule 5, in names: the public API is narrow, and stays narrow.
-
-        Three modules, each in two directions: ``__all__`` matches its table, and
-        no public non-module attribute exists outside it.
-        """
+        """Hard rule 5, in names: the public API is narrow, and stays narrow."""
         import specsolve
 
         problems = _api_problems(specsolve, {name for names in PUBLIC_API.values() for name in names})
@@ -531,11 +499,7 @@ class TestThePublicApi:
         assert classes == ['EachLabel', 'EachWindow'], f'classes at the top level: {classes}, not only the two axes'
 
     def test_the_spec_argument_is_what_the_language_takes_minus_the_compiled_form(self):
-        """Every verb here opens a spec the way ``to_spec`` does, and a compiled ``Program`` is not one of them.
-
-        Textual, since neither annotation evaluates. Splitting on ``|`` holds
-        while every member is a flat name or a subscript.
-        """
+        """Every verb here opens a spec the way ``to_spec`` does, and a compiled ``Program`` is not one of them."""
         import inspect
 
         from mathspec import to_spec
@@ -551,10 +515,7 @@ class TestThePublicApi:
         )
 
     def test_the_sources_argument_is_one_type_at_every_door(self):
-        """Every verb that takes data annotates it ``Mapping[str, Source]``.
-
-        The linopy lane's two verbs are asked in ``tests/test_linopy_lane.py``.
-        """
+        """Every verb that takes data annotates it ``Mapping[str, Source]``."""
         import specsolve
         from specsolve._sweep.solve_over import build_slice, solve_over
 
@@ -638,12 +599,7 @@ class TestTheSinksAndTheSharedFunctions:
     """Each sink declares itself in one vocabulary, and each kind of work goes through one function."""
 
     def test_each_sink_is_its_module_and_its_registry_key(self):
-        """One shape per family, checked off the registry.
-
-        A solver is a module named for it, a ``Solver`` subclass defined in that
-        module, and the ``SOLVERS`` key holding the class. Writers are keyed by
-        suffix. Every other module in ``_sinks/`` is shared.
-        """
+        """One shape per family, checked off the registry."""
 
         from specsolve._sinks import SOLVERS, WRITERS, Solver
 
@@ -831,10 +787,7 @@ class TestEveryPlanNode:
             assert not unhandled, f'{qualifier} nodes unknown to {module.name}: {unhandled}'
 
     def test_every_shape_operator_declares_its_fan_in(self):
-        """The absence pass asks :func:`fan_in`, so it has to answer for each shape operator.
-
-        Pinned as a truth table: fan-in is a semantic claim about each operator (#1142).
-        """
+        """The absence pass asks :func:`fan_in`, so it has to answer for each shape operator (#1142)."""
         from mathspec import program
 
         from specsolve._engine.terms import fan_in
@@ -862,11 +815,7 @@ class TestEveryPlanNode:
         }, 'a fan-in moved — the absence pass now treats that operator differently, which is a semantic change'
 
     def test_both_lanes_dispatch_on_every_plan_node(self):
-        """Hard rule 3: the same program, dispatched on by both lanes.
-
-        Node kinds, not their fields: ``isinstance(x, program.Foo)`` names the
-        class and cannot collide. Read statically, so this runs on a bare install.
-        """
+        """Hard rule 3: the same program, dispatched on by both lanes."""
         from typing import get_args
 
         from mathspec import program

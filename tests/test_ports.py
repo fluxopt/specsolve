@@ -61,14 +61,9 @@ MISREADINGS = [
 
 class TestThePortsAgainstTheirReferences:
     def test_port_reaches_the_reference_optimum(self, port: dict[str, Any], solver_name: str) -> None:
-        """The objective, never the primal — ``transport_dantzig`` reaches 153.675
-        at a different vertex than the source prints, so a corpus pinned to a
-        solution would fail on a solver upgrade that broke nothing. ``rtol`` is per
-        port because a published optimum is rounded and a solved one is not.
-
-        On every solver: one that mis-loads the matrix, an entry's first row off by
-        one or a sense inverted, still reaches *a* number, and this is what that
-        number is checked against."""
+        """The objective, never the primal — ``transport_dantzig`` reaches 153.675 at a different vertex than the source
+        prints, so a corpus pinned to a solution would fail on a solver upgrade that broke nothing.
+        """
         if port['name'] in OVER_THE_LICENCE.get(solver_name, ()):
             pytest.skip(f'{port["name"]} exceeds the bundled {solver_name} licence — see OVER_THE_LICENCE')
         with sps.solve(_as_handed_to(solver_name, port), sources(port['name']), solver_name=solver_name) as result:
@@ -84,17 +79,7 @@ class TestThePortsAgainstTheirReferences:
         sps.check(expanded(port['spec']))
 
     def test_port_reaches_the_reference_duals(self, port: dict[str, Any]) -> None:
-        """The shadow prices, against the same outside implementation.
-
-        A dual vector is where two implementations disagree quietly: which side of
-        the constraint the price belongs to, and what sign an inequality's carries.
-        Both of ``transport_dantzig``'s constraints are inequalities pointing
-        opposite ways.
-
-        Ports with no ``duals`` block are skipped rather than passing vacuously:
-        ``pypsa_unit_commitment`` is a MILP, where a dual solution is undefined and
-        specsolve refuses to invent one.
-        """
+        """The shadow prices, against the same outside implementation."""
         expected = port.get('duals')
         if not expected:
             pytest.skip(f'{port["name"]} records no duals (a MILP has none)')
@@ -114,12 +99,7 @@ class TestThePortsAgainstTheirReferences:
     def test_the_instance_can_tell_the_rule_from_its_misreading(
         self, name: str, constraint: str, shipped: str, misread: str
     ) -> None:
-        """The recorded optimum only guards a rule the *instance* is sensitive to.
-
-        Solve the ported model, then solve it again with one constraint replaced by
-        the misreading, and demand the two disagree. On ``pypsa_store`` with an
-        ``e_initial`` of 0, both readings of the row reach 3116.36.
-        """
+        """The recorded optimum only guards a rule the *instance* is sensitive to."""
         spec = yaml.safe_load(port_spec(name).read_text())
         assert spec['constraints'][constraint]['expression'] == shipped, (
             f'{name}.{constraint} no longer reads `{shipped}` — this probe is pinned to a row that moved'

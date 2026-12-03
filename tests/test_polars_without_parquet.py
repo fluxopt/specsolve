@@ -158,12 +158,7 @@ class TestEveryFileGoesThroughPyarrowOrIsRefused:
     def test_a_sweep_is_archived_and_read_back_with_no_time_zone_database(
         self, monkeypatch, no_time_zone_database, dispatch_yaml, dispatch_table_inputs, tmp_path
     ):
-        """Archiving a sweep read each slice's record out as Python values, and its UTC timestamp needs the database.
-
-        The browser has none, so polars failed on the first slice. The record now
-        stays a table from the fold to the file. These are the steps of
-        ``tools/pyodide/probe.py``, which is where it was seen.
-        """
+        """Archiving a sweep read each slice's record out as Python values, and its UTC timestamp needs the database."""
         pytest.importorskip('pyarrow')
         _take_parquet_away(monkeypatch, pyarrow=True)
         try:

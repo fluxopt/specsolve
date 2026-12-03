@@ -101,22 +101,14 @@ class TestMasterCoords:
         assert list(_master_coords(_schema(dims={'x': {'dtype': 'int'}}), {'x': [10, 20]})['x']) == [10, 20]
 
     def test_a_dimension_with_no_labels_is_refused(self):
-        """The labels are the authority, and both lanes refuse a dimension without them in the same sentence.
-
-        Labels read out of the parameters would *be* the definition, so a
-        mistyped one could not be told from a new one.
-        """
+        """The labels are the authority, and both lanes refuse a dimension without them in the same sentence."""
         schema = _schema(dims={'x': {}}, params={'a': {'dims': ['x']}})
 
         with pytest.raises(ValueError, match="dimension 'x' has no labels"):
             _master_coords(schema, {'a': {'wind': 1.0}})
 
     def test_the_labels_keep_the_order_they_arrived_in(self):
-        """A caller's labels are read in their own order on both lanes.
-
-        The positions a translation moves by are places in this list, so a
-        sort here would move `shift` somewhere else than it moves relationally.
-        """
+        """A caller's labels are read in their own order on both lanes."""
         schema = _schema(dims={'x': {}}, params={'a': {'dims': ['x'], 'missing': 0}})
         labels = _master_coords(schema, {'x': ['z', 'a', 'm'], 'a': {'z': 1.0}})['x']
 
@@ -124,11 +116,7 @@ class TestMasterCoords:
 
     @pytest.mark.parametrize('spelling', ['pandas', 'polars', 'a bare list'])
     def test_a_temporal_axis_is_the_same_instant_whichever_library_brought_it(self, spelling):
-        """`datetime.date` out of pandas and `datetime64` out of polars are one label.
-
-        They compare unequal, so the entry makes the axis canonical past
-        the read and the source library stops being visible.
-        """
+        """`datetime.date` out of pandas and `datetime64` out of polars are one label."""
         import datetime
 
         days = [datetime.date(2030, 1, d) for d in (1, 2, 3)]
@@ -425,21 +413,13 @@ _BOUND_DATA = {'f': ['a', 'b'], 'ub': pd.Series([10.0], index=pd.Index(['a'], na
 
 class TestTheConventionThisLaneSpeaks:
     def test_importing_the_lane_selects_the_v1_convention(self):
-        """In a *fresh* process, because ``tests/oracle.py`` sets ``semantics = 'v1'`` at import.
-
-        linopy's default is ``legacy``, which fills an absent slot with 0 rather
-        than dropping the row.
-        """
+        """In a *fresh* process, because ``tests/oracle.py`` sets ``semantics = 'v1'`` at import."""
         probe = 'import linopy, tests.linopy_lane; print(linopy.options["semantics"])'
         out = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True, check=True)
         assert out.stdout.strip() == 'v1', f'the lane must select v1 on import, got {out.stdout.strip()!r}'
 
     def test_the_two_lanes_agree_about_a_narrowed_variable_without_the_harness(self, tmp_path):
-        """Both lanes, driven from a subprocess with nothing but the package imported.
-
-        Not a ``differential()`` case: that helper runs inside the suite, where the
-        convention is already set.
-        """
+        """Both lanes, driven from a subprocess with nothing but the package imported."""
         spec = tmp_path / 'masked.yaml'
         spec.write_text(
             textwrap.dedent("""
@@ -662,12 +642,7 @@ class TestNamedExpressions:
         ],
     )
     def test_the_two_lanes_agree_on_a_named_expression(self, yaml_file, name):
-        """`result.evaluate(name)` and the lane's `evaluate` read one value.
-
-        Including a never-referenced expression (#562). The linopy lane evaluates it
-        at the solved model's `.solution` and `.dual` arrays, so an entry of any
-        degree, and one reading a dual, reads on both lanes.
-        """
+        """`result.evaluate(name)` and the lane's `evaluate` read one value (#562)."""
         path = yaml_file(EXPRESSION_YAML, 'expressions.yaml')
         with differential(path, EXPRESSION_DATA) as run:
             tidy = run.result.evaluate(name)
@@ -677,13 +652,7 @@ class TestNamedExpressions:
             assert got == pytest.approx(want), f"the two lanes disagree about named expression '{name}'"
 
     def test_a_named_expression_reads_off_a_narrowed_curve(self, yaml_file):
-        """Both lanes value one named expression the same where a curve is narrowed.
-
-        `where:` names a values parameter, read as a bare name in a condition —
-        true wherever it has a row. So the weights the
-        expression sums over exist at some breakpoints and not others, and a lane
-        that read the full product would answer a longer curve.
-        """
+        """Both lanes value one named expression the same where a curve is narrowed."""
         path = yaml_file(NARROWED_CURVE_YAML, 'masked_curve.yaml')
         with differential(path, NARROWED_CURVE_DATA) as run:
             tidy = run.result.evaluate('spend')
@@ -693,10 +662,7 @@ class TestNamedExpressions:
             assert got == pytest.approx(want), 'the two lanes disagree about a named expression over a narrowed curve'
 
     def test_the_lane_values_an_expression_the_file_never_declared(self, yaml_file):
-        """An expression string is what `evaluate` takes, alongside a name the file declares.
-
-        Both spellings reach the same node, so `total_gen`'s own body is the check.
-        """
+        """An expression string is what `evaluate` takes, alongside a name the file declares."""
         path = yaml_file(EXPRESSION_YAML, 'expressions.yaml')
         m = specsolve_linopy.build(path, dict(EXPRESSION_DATA))
         m.solve(solver_name='highs')
@@ -801,12 +767,7 @@ class TestWhatTheLaneTakesAndRefuses:
         assert str(native.value) == str(linopy_lane.value), 'one refusal, one wording, whichever lane was asked'
 
     def test_a_construct_this_lane_cannot_build_is_refused_in_its_own_words(self):
-        """The mirror of the test above: the relational lane builds this one.
-
-        The model is in the language, compiles and solves relationally, so the refusal says
-        the wall is this lane's, which linopy's `Constant values in objective
-        function not supported.` cannot say (#894).
-        """
+        """The mirror of the test above: the relational lane builds this one (#894)."""
         import specsolve as sps
 
         assert sps.solve(OBJECTIVE_CONSTANT, {'t': [0, 1], 'standing': 5.0}).objective == pytest.approx(5.0), (
@@ -820,11 +781,7 @@ class TestWhatTheLaneTakesAndRefuses:
         )
 
     def test_a_constraint_carrying_its_terms_on_the_right_builds_on_both_lanes(self):
-        """`cap >= p` builds on both lanes, though linopy takes a term only on the left (#1534).
-
-        The swap flips the sense with it, which the objective tells: read as
-        `p >= cap` both variables would run to their bound of 100.
-        """
+        """`cap >= p` builds on both lanes, though linopy takes a term only on the left (#1534)."""
         with differential(TERM_ON_THE_RIGHT, TERM_ON_THE_RIGHT_DATA) as agreed:
             assert agreed.oracle == pytest.approx(30.0), 'each generator is capped by its own row, at 10 and at 20'
             assert set(np.unique(agreed.model.constraints['limit'].sign.values)) == {'<='}, (
@@ -832,12 +789,7 @@ class TestWhatTheLaneTakesAndRefuses:
             )
 
     def test_a_file_that_declares_no_labels_at_all_is_refused_on_both_lanes(self):
-        """A dimension's own key is what says which labels exist, on either lane.
-
-        Neither `values:` nor a table under `g` says what it holds, so a mistyped
-        label in `cost` would define a generator rather than fail. Both lanes
-        refuse, in the same sentence.
-        """
+        """A dimension's own key is what says which labels exist, on either lane."""
         import specsolve as sps
         from specsolve.errors import DataError
 
@@ -879,11 +831,7 @@ class TestWhatTheLaneTakesAndRefuses:
             specsolve_linopy.build(f, {})
 
     def test_dispatch_yaml_agrees_variable_by_variable(self, dispatch_inputs):
-        """The two lanes agree variable by variable, not only in total.
-
-        An objective can agree while the dispatch behind it differs, which is what
-        this rules out.
-        """
+        """The two lanes agree variable by variable, not only in total."""
         data = dispatch_inputs
 
         with differential(EXAMPLES_DIR / 'dispatch.yaml', data, lp=True) as run:
