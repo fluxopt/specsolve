@@ -19,8 +19,8 @@ compiles a spec through, read data through `_sources.tidy_sources`, and check a 
 `attaching.attach`, so both refuse the same constructs, the same malformed sources and the same data ([#60](https://github.com/fluxopt/specsolve/issues/60)).
 
 **Where a concept is already linopy's, specsolve copies its name**: solve
-statuses, `is_ok`, the shape of a result. `tests/test_solve_status.py` checks
-that the copy still matches.
+statuses, `is_ok`, the shape of a result. `tests/internals/answer/test_solve_status.py`
+checks that the copy still matches.
 
 ### What a construct becomes in the linopy lane
 
