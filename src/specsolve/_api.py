@@ -658,7 +658,9 @@ class Model:
         model = self._standing('to hand over')
         found = self._solver.infeasible_subsystem()
         if found is None:
-            raise SpecsolveError(_no_infeasible_subsystem_message(self._solver.name, readback.discrete(model)))
+            raise SpecsolveError(
+                _no_infeasible_subsystem_message(self._solver.name, readback.discrete_variables(model))
+            )
         return readback.infeasible_subsystem(model, found)
 
     def _evaluator(

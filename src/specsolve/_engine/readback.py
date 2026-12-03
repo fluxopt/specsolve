@@ -530,7 +530,7 @@ def result(
     no_duals = (
         None
         if answer.dual is not None
-        else _no_duals_message(discrete(model), status.termination_condition, _quadratic_constraints(model))
+        else _no_duals_message(discrete_variables(model), status.termination_condition, _quadratic_constraints(model))
     )
     return Result(
         Answer(
@@ -668,7 +668,7 @@ def expressions_of(program: program.Program, attached: AttachedSources, lower: L
     return expressions(QueryBuilder(Scope(program, attached, {})), program.expressions, lower)
 
 
-def discrete(model: BuiltModel) -> list[str]:
+def discrete_variables(model: BuiltModel) -> list[str]:
     """The variables *model* declared as anything but continuous."""
     return sorted(n for n, v in model.program.variables.items() if v.domain != 'continuous')
 
@@ -742,13 +742,13 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    mixed_integer = model.tables.discrete
-    if not mixed_integer and (given.get('variable_basis') or given.get('constraint_basis')):
+    discrete = model.tables.is_discrete
+    if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
         return matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
     if not given.get('primal'):
-        raise SpecsolveError(_nothing_to_start_message(mixed_integer))
+        raise SpecsolveError(_nothing_to_start_message(discrete))
     values = matched_values(model, given['primal'])
-    if not mixed_integer:
+    if not discrete:
         _checked_lp_values(sinks.solver(solver_name), solver_name, values)
     return values
 

@@ -143,7 +143,7 @@ class Xpress(Solver):
         """``addMipSol`` over the columns given a value, or for an LP ``loadLPSol``, which takes only a value for every column."""
         import numpy as np
 
-        if not self._discrete:
+        if not self._is_discrete:
             self._p.loadLPSol(values, None, None, None)
             return
         given = np.flatnonzero(~np.isnan(values))
@@ -160,7 +160,7 @@ class Xpress(Solver):
     def _primal(self) -> pl.Series:
         return solver_vector(self._p.getSolution())
 
-    def _duals(self) -> pl.Series | None:
+    def _dual(self) -> pl.Series | None:
         """``getDuals``, or ``None`` where Xpress refuses it."""
         xpress = _xpress()
         try:
@@ -175,15 +175,15 @@ class Xpress(Solver):
         slack = np.asarray(self._p.getSlacks(), dtype=np.float64)
         return solver_vector(np.asarray(self._p.getRHS(), dtype=np.float64) - slack)
 
-    def dual_bound(self, tables: SinkTables) -> float | None:
-        """``bestbound``, which holds the constant the objective's fixed column carries, on a model that branches.
+    def _dual_bound(self, tables: SinkTables) -> float | None:
+        """``bestbound``, which holds the constant the objective's fixed column carries, on a discrete model.
 
-        This sink hands Xpress no Hessian, so a model that does not branch is
+        This sink hands Xpress no Hessian, so a model that is not discrete is
         an LP, and its ``bestbound`` is the objective, which no search proved.
         """
-        return float(self._p.attributes.bestbound) if self._discrete else None
+        return float(self._p.attributes.bestbound) if self._is_discrete else None
 
-    def dual_ray(self) -> pl.Series | None:
+    def _dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants.
 
         ``None`` where presolve found the infeasibility, which is the default;

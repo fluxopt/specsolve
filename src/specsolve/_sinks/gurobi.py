@@ -119,7 +119,7 @@ class Gurobi(Solver):
         self._m, self._env = _built(tables, self._options)
         self._release = weakref.finalize(self, _released, self._m, self._env)
 
-    def dual_ray(self) -> pl.Series | None:
+    def _dual_ray(self) -> pl.Series | None:
         """``FarkasDual``, negated to the contract's sign, or ``None``.
 
         Gurobi computes it only under ``solver_options={'InfUnbdInfo': 1}``,
@@ -178,7 +178,7 @@ class Gurobi(Solver):
         import numpy as np
 
         given = np.where(np.isnan(values), _gurobipy().GRB.UNDEFINED, values)
-        self._m.setAttr('Start' if self._discrete else 'PStart', given)
+        self._m.setAttr('Start' if self._is_discrete else 'PStart', given)
         self._m.update()
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
@@ -204,7 +204,7 @@ class Gurobi(Solver):
     def _primal(self) -> pl.Series:
         return solver_vector(_floats(self._m, 'X'))
 
-    def _duals(self) -> pl.Series | None:
+    def _dual(self) -> pl.Series | None:
         """``Pi`` and ``QCPi``, or ``None`` where Gurobi refuses one, as it does ``QCPi`` unless ``solver_options={'QCPDual': 1}``."""
         import numpy as np
 
@@ -226,10 +226,10 @@ class Gurobi(Solver):
         quadratic = _floats(self._m, 'QCRHS') - _floats(self._m, 'QCSlack')
         return solver_vector(np.concatenate([linear, quadratic]))
 
-    def dual_bound(self, tables: SinkTables) -> float | None:
+    def _dual_bound(self, tables: SinkTables) -> float | None:
         """``ObjBound``, which holds the constant through ``ObjCon``, where Gurobi searched.
 
-        ``IsMIP`` says it did: on a model that branches, and on a continuous
+        ``IsMIP`` says it did: on a discrete model, and on a continuous
         one that is not convex. An LP's ``ObjBound`` is its objective, which no
         search proved.
         """

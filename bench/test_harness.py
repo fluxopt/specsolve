@@ -2235,7 +2235,7 @@ def test_an_answer_reads_back_without_a_solve(case_name: str, into: str) -> None
     args, kwargs = module.read_setup(prepared, into)
     model, answer, _ = args
     assert answer.primal.len() == _tables(model).column_count, 'the answer spans every built column'
-    assert (answer.dual is None) == bool(readback.discrete(model._built)), (
+    assert (answer.dual is None) == bool(readback.discrete_variables(model._built)), (
         'duals exactly where a real solve leaves them: none for a model with an integer variable'
     )
     assert module.read(*args, **kwargs)['columns'] == answer.primal.len(), 'and reads back the build it answered'

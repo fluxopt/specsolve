@@ -342,7 +342,7 @@ class Highs(Solver):
     def _primal(self) -> pl.Series:
         return solver_vector(self._handle.getSolution().col_value)
 
-    def _duals(self) -> pl.Series | None:
+    def _dual(self) -> pl.Series | None:
         """``row_dual``, where HiGHS says it is valid."""
         solution = self._handle.getSolution()
         return solver_vector(solution.row_dual) if solution.dual_valid else None
@@ -350,7 +350,7 @@ class Highs(Solver):
     def _activity(self) -> pl.Series:
         return solver_vector(self._handle.getSolution().row_value)
 
-    def dual_bound(self, tables: SinkTables) -> float | None:
+    def _dual_bound(self, tables: SinkTables) -> float | None:
         """``mip_dual_bound``, with the constant HiGHS never held added as the objective has it.
 
         Read only where a MIP search ran, ``mip_node_count`` at least 0:
@@ -360,7 +360,7 @@ class Highs(Solver):
         info = self._handle.getInfo()
         return info.mip_dual_bound + tables.objective_constant if info.mip_node_count >= 0 else None
 
-    def dual_ray(self) -> pl.Series | None:
+    def _dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants, whether or not presolve found the infeasibility."""
         _, has_ray, values = self._handle.getDualRay()
         return solver_vector(values) if has_ray else None

@@ -159,8 +159,8 @@ class SinkTables:
         return self.matrix.slice(first, int(self.row_starts[hi]) - first)
 
     @cached_property
-    def discrete(self) -> bool:
-        """Whether a column is integral or a set restricts one, so the solve branches and proves a bound."""
+    def is_discrete(self) -> bool:
+        """Whether the model is discrete: a column is integral, or a set restricts one."""
         return bool(self.sos.height) or bool(self.cols.select((pl.col('vtype') != 'continuous').any()).item())
 
     @cached_property

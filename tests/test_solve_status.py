@@ -383,7 +383,7 @@ class _Answering(Solver):
 
     def _basis(self) -> tuple[np.ndarray, np.ndarray]:
         self.asked.append('basis')
-        return np.zeros(self._columns, dtype=np.int8), np.zeros(self._rows, dtype=np.int8)
+        return np.zeros(self._column_count, dtype=np.int8), np.zeros(self._row_count, dtype=np.int8)
 
     def _start_from_basis(self, basis: Basis) -> None:
         pass
@@ -399,20 +399,20 @@ class _Answering(Solver):
         return 0.0
 
     def _primal(self) -> pl.Series:
-        return self._zeros('primal', self._columns)
+        return self._zeros('primal', self._column_count)
 
-    def _duals(self) -> pl.Series:
-        return self._zeros('dual', self._rows)
+    def _dual(self) -> pl.Series:
+        return self._zeros('dual', self._row_count)
 
     def _activity(self) -> pl.Series:
-        return self._zeros('activity', self._rows)
+        return self._zeros('activity', self._row_count)
 
-    def dual_bound(self, tables: SinkTables) -> float | None:
+    def _dual_bound(self, tables: SinkTables) -> float | None:
         self.asked.append('dual_bound')
         return self._bound
 
-    def dual_ray(self) -> pl.Series:
-        return self._zeros('dual_ray', self._rows)
+    def _dual_ray(self) -> pl.Series:
+        return self._zeros('dual_ray', self._row_count)
 
     def infeasible_subsystem(self) -> None:
         return None
@@ -439,7 +439,7 @@ def _answered(case: str, status: SolveStatus, bound: float = 90.0) -> SolveAnswe
     ('case', 'status', 'kept'),
     [
         pytest.param('LP', SolveStatus('optimal'), {'dual', 'basis', 'dual_bound'}, id='an-lp-keeps-prices-and-basis'),
-        pytest.param('MIP', SolveStatus('optimal'), {'dual_bound'}, id='a-model-that-branches-has-no-prices-or-basis'),
+        pytest.param('MIP', SolveStatus('optimal'), {'dual_bound'}, id='a-discrete-model-has-no-prices-or-basis'),
         pytest.param(
             'LP', SolveStatus('infeasible', has_primal=False), {'dual_ray'}, id='an-infeasible-stop-has-a-ray'
         ),
@@ -464,14 +464,14 @@ _NO_PRIMAL = {'has_primal': False}
     [
         pytest.param('LP', SolveStatus('optimal'), True, _SOLUTION | {'dual', 'basis', 'dual_bound'}, id='an-lp'),
         pytest.param('LP', SolveStatus('optimal'), False, _SOLUTION | {'dual', 'dual_bound'}, id='no-basis-asked-for'),
-        pytest.param('MIP', SolveStatus('optimal'), True, _SOLUTION | {'dual_bound'}, id='a-model-that-branches'),
+        pytest.param('MIP', SolveStatus('optimal'), True, _SOLUTION | {'dual_bound'}, id='a-discrete-model'),
         pytest.param('MIP', SolveStatus('time_limit'), True, _SOLUTION | {'dual_bound'}, id='a-limit-on-a-solution'),
         pytest.param(
             'MIP', SolveStatus('time_limit', **_NO_PRIMAL), True, {'dual_bound'}, id='a-limit-before-a-solution'
         ),
         pytest.param('LP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-lp'),
         pytest.param(
-            'MIP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-model-that-branches'
+            'MIP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-discrete-model'
         ),
         pytest.param('MIP', SolveStatus('unbounded', **_NO_PRIMAL), True, set(), id='an-unbounded-stop'),
         pytest.param('MIP', SolveStatus('internal_solver_error', **_NO_PRIMAL), True, set(), id='a-solve-that-errored'),

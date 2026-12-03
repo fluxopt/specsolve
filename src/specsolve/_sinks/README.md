@@ -36,11 +36,11 @@ that evidence at the load; a subclass owns **the handoff**:
 | `_load(tables)` | hand the model over and hold what reads it back |
 | `push(tables)` | only after `loaded` matched the digest — new bounds, costs and right-hand sides |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
-| `_objective(tables)`, `_primal()`, `_duals()`, `_activity()` | one value each off the last solve |
+| `_objective(tables)`, `_primal()`, `_dual()`, `_activity()` | one value each off the last solve |
 | `_basis()` | the basis the last run ended on, in `BASIS_STATUSES`' words, or `None` |
 | `_start_from_basis(basis)` | set a `Basis` on the loaded model in the solver's own statuses |
-| `_start_from_values(values)` | hand a value per column to the solver to start from, as a mixed-integer model's where `self._discrete` says it branches |
-| `dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
+| `_start_from_values(values)` | hand a value per column to the solver to start from, as a MIP start where `self._is_discrete` |
+| `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
 | `forget()` | discard the work the last solve did, keeping the model loaded |
 | `close()` | drop the handle, and any licence with it |
@@ -162,8 +162,8 @@ to import for callers who will never use it. Copy linopy's status map for it
 and pin the copy in `tests/test_solve_status.py`, including anywhere you
 deliberately diverge. A reader reads one value and never tests the status or
 the model: `Solver.run` calls it only where an answer may carry that value.
-Where a start depends on whether the model branches, an integer column or a
-set, read `self._discrete`, taken off the tables at the load, never the
+Where a start depends on whether the model is discrete, an integer column or a
+set, read `self._is_discrete`, taken off the tables at the load, never the
 solver's own attribute. Whether a search proved a bound is the
 library's to say.
 
