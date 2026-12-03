@@ -16,7 +16,6 @@ import pytest
 import specsolve as sps
 from specsolve._answer.outputs import NO_BASIS
 from specsolve.errors import SpecsolveError
-from tests.conftest import sweep_shapes
 from tests.fixtures import DISPATCH_SPEC
 from tests.models import VERTEX, scenario_sources
 
@@ -135,16 +134,6 @@ class TestTheBasisOfOneSolve:
 
 
 class TestTheBasisOfASweep:
-    @pytest.mark.parametrize('swept', sweep_shapes('held', 'in-processes', 'archiving', 'archived'))
-    def test_a_sweep_reads_each_slices_basis(self, tmp_path: Path, swept) -> None:
-        """``balance`` of the dispatch model is an equality, so it is ``fixed`` or ``basic`` in every scenario."""
-        sweep = swept(tmp_path, DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), outputs=BASIS)
-        rows = sweep.constraint_basis('balance')
-        columns = sweep.variable_basis('p')
-        assert rows.height == 12, 'three scenarios of four snapshots'
-        assert set(rows['value']) <= {'fixed', 'basic'}, 'an equality is never at one side of its right-hand side'
-        assert columns['value'].dtype == pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic'])
-
     def test_a_sweep_of_slices_that_ended_on_no_basis_says_why(self, tmp_path: Path) -> None:
         sweep = sps.solve_over(
             DISPATCH_SPEC,

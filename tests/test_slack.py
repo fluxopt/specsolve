@@ -10,19 +10,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import numpy as np
 import polars as pl
 import pytest
 
 import specsolve as sps
 from specsolve._engine import readback
-from tests.conftest import sweep_shapes
-from tests.fixtures import DISPATCH_SPEC
-from tests.models import scenario_sources
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from specsolve.types import Output
 
 SLACK: frozenset[Output] = frozenset({'slack'})
@@ -83,15 +77,3 @@ class TestTheSlackOfOneSolve:
             assert answer.primal('x')['value'].item() == pytest.approx(2.0), 'the first integer above the floor'
             assert answer.slack('floor')['value'].item() == pytest.approx(0.5), 'half a unit above a floor of 1.5'
             assert answer.slack('cap')['value'].item() == pytest.approx(2.0), 'two below a cap of 4'
-
-
-class TestTheSlackOfASweep:
-    @pytest.mark.parametrize('swept', sweep_shapes('held', 'archiving', 'archived'))
-    def test_a_sweep_reads_each_slices_slack(self, tmp_path: Path, swept) -> None:
-        """``balance`` of the dispatch model is an equality, met at every snapshot of every scenario."""
-        axis = sps.EachLabel('scenario')
-        table = swept(tmp_path, DISPATCH_SPEC, scenario_sources(), axis, outputs=SLACK).slack('balance')
-        assert table.height == 12, 'three scenarios of four snapshots'
-        assert np.abs(table['value'].to_numpy()).max() < 1e-9, (
-            'an equality met at every snapshot is zero away from binding'
-        )

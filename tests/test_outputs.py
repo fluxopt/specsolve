@@ -18,9 +18,9 @@ import pytest
 
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUT_KINDS, OUTPUTS
-from tests.conftest import SWEEP_SHAPES
+from tests.conftest import SWEEP_SHAPES, sweep_shapes
 from tests.fixtures import DISPATCH_SPEC
-from tests.models import STATIC, WINDOW, WINDOW_AXIS, scenario_sources, span_sources
+from tests.models import DISPATCH, WINDOW, WINDOW_AXIS, scenario_sources, span_sources
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -32,12 +32,7 @@ ACTIVITY: frozenset[Output] = frozenset({'activity'})
 EVERY: frozenset[Output] = frozenset(OUTPUTS)
 NONE: frozenset[Output] = frozenset()
 SCENARIO = sps.EachLabel('scenario')
-LOAD = [5.0, 6.0, 7.0, 8.0]
-ONE = {
-    **STATIC,
-    'snapshot': pl.DataFrame({'snapshot': range(4)}),
-    'load': pl.DataFrame({'snapshot': range(4), 'value': LOAD}),
-}
+LOAD = DISPATCH.sources['load']['value'].to_list()
 
 type Answer = Result | Sweep
 
@@ -52,8 +47,8 @@ KINDS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
 
 
 VERBS = [
-    pytest.param(lambda outputs: sps.solve(DISPATCH_SPEC, ONE, outputs=outputs), id='solve'),
-    pytest.param(lambda outputs: sps.build(DISPATCH_SPEC, ONE).solve(outputs=outputs), id='model-solve'),
+    pytest.param(lambda outputs: sps.solve(*DISPATCH.inputs, outputs=outputs), id='solve'),
+    pytest.param(lambda outputs: sps.build(*DISPATCH.inputs).solve(outputs=outputs), id='model-solve'),
     pytest.param(
         lambda outputs: sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs), id='sweep'
     ),
@@ -86,7 +81,7 @@ class TestTheRequest:
         [
             pytest.param(
                 'specsolve._api',
-                lambda: sps.solve(DISPATCH_SPEC, ONE, outputs={'activty'}),
+                lambda: sps.solve(*DISPATCH.inputs, outputs={'activty'}),
                 id='solve-before-the-build',
             ),
             pytest.param(
@@ -108,16 +103,16 @@ class TestTheRequest:
 
 
 def _live(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve(DISPATCH_SPEC, ONE, outputs=outputs)
+    return sps.solve(*DISPATCH.inputs, outputs=outputs)
 
 
 def _scanned(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(DISPATCH_SPEC, ONE, outputs=outputs, archive=tmp_path / 'run')
+    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run')
     return sps.scan_archive(tmp_path / 'run')
 
 
 def _archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(DISPATCH_SPEC, ONE, outputs=outputs, archive=tmp_path / 'run.zip')
+    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run.zip')
     archive = sps.read_archive(tmp_path / 'run.zip')
     assert isinstance(archive, sps.types.Result)
     return archive
@@ -125,6 +120,26 @@ def _archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
 
 def _a_sweep(shape: Callable[..., Sweep]) -> Callable[[frozenset[Output], Path], Answer]:
     return lambda outputs, tmp_path: shape(tmp_path, DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs)
+
+
+def _clear_of_ties() -> dict[str, object]:
+    """``scenario_sources`` with every load half a unit higher, so no scenario has two bases to end on.
+
+    As it stands ``mid`` opens on a load of exactly wind's capacity. Wind at its bound with gas at zero is one
+    point with two bases, and a serial sweep, which carries on from the slice before, ends on the other one. Its
+    reduced costs and its basis then differ from the slice solved alone, with nothing wrong in either.
+    """
+    sources = scenario_sources()
+    return sources | {'load': sources['load'].with_columns(pl.col('value') + 0.5)}
+
+
+@pytest.fixture(scope='module')
+def alone() -> dict[str, Result]:
+    """Each scenario built and solved by itself, so nothing reaches it from another slice."""
+    return {
+        key: sps.build_slice(DISPATCH_SPEC, _clear_of_ties(), SCENARIO, key).solve(outputs=EVERY)
+        for key in ('low', 'mid', 'high')
+    }
 
 
 RESULTS = [
@@ -164,11 +179,32 @@ class TestEveryShapeAnAnswerTakes:
         assert answer.scan('balance', kind='activity').collect().height == 12, 'three scenarios of four snapshots'
 
     @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('swept', sweep_shapes())
+    def test_a_sweep_reads_each_slice_as_that_slice_solved_alone(
+        self, swept, kind: str, alone: dict[str, Result], tmp_path: Path
+    ) -> None:
+        """Every output of every slice, whichever way the sweep ran and wherever its answer is read from."""
+        sweep = swept(tmp_path, DISPATCH_SPEC, _clear_of_ties(), SCENARIO, outputs=EVERY)
+        slices = getattr(sweep, kind)(ENTRY[kind]).partition_by('scenario', as_dict=True, include_key=False)
+        assert {key for (key,) in slices} == set(alone), 'the sweep reads every scenario and no other'
+        for (key,), table in slices.items():
+            expected = getattr(alone[key], kind)(ENTRY[kind])
+            rows = sorted(set(expected.columns) - {'value'})
+            mine, theirs = table.select(expected.columns).sort(rows), expected.sort(rows)
+            assert mine.schema == theirs.schema, (
+                f'the {kind} of slice {key!r} has the columns and dtypes of its own solve'
+            )
+            assert mine.drop('value').equals(theirs.drop('value')), f'slice {key!r} has the rows of its own solve'
+            assert mine['value'].to_list() == pytest.approx(theirs['value'].to_list()), (
+                f'the {kind} of slice {key!r} is what that slice reads solved alone'
+            )
+
+    @pytest.mark.parametrize('kind', KINDS)
     @pytest.mark.parametrize(
         'opened', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scanned')]
     )
     def test_an_archive_holds_each_output_as_the_solve_read_it(self, opened, kind: str, tmp_path: Path) -> None:
-        with sps.solve(DISPATCH_SPEC, ONE, outputs=EVERY, archive=tmp_path / 'run') as answer:
+        with sps.solve(*DISPATCH.inputs, outputs=EVERY, archive=tmp_path / 'run') as answer:
             live = getattr(answer, kind)(ENTRY[kind])
         assert getattr(opened(tmp_path / 'run'), kind)(ENTRY[kind]).equals(live), (
             f'the {kind} table read off the archive is the one the solve read'
@@ -203,7 +239,7 @@ class TestOnDisk:
     @pytest.mark.parametrize(
         'written',
         [
-            pytest.param(lambda outputs, at: sps.solve(DISPATCH_SPEC, ONE, outputs=outputs, archive=at), id='result'),
+            pytest.param(lambda outputs, at: sps.solve(*DISPATCH.inputs, outputs=outputs, archive=at), id='result'),
             pytest.param(
                 lambda outputs, at: sps.solve_over(
                     DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, archive=at
@@ -222,7 +258,7 @@ class TestOnDisk:
     def test_an_output_a_later_specsolve_wrote_is_ignored_rather_than_refused(self, tmp_path: Path) -> None:
         """A new output adds no layout bump, so this package can meet a name it has no reader for."""
         out = tmp_path / 'run'
-        sps.solve(DISPATCH_SPEC, ONE, outputs=ACTIVITY, archive=out)
+        sps.solve(*DISPATCH.inputs, outputs=ACTIVITY, archive=out)
         stamp = json.loads((out / 'answer' / 'format.json').read_text())
         (out / 'answer' / 'format.json').write_text(json.dumps({**stamp, 'outputs': ['activity', 'from_the_future']}))
         assert sps.read_archive(out).activity('balance')['value'].to_list() == pytest.approx(LOAD), (
