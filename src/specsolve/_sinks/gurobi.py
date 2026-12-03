@@ -229,11 +229,13 @@ class Gurobi(Solver):
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``ObjBound``, which holds the constant through ``ObjCon``, where Gurobi searched.
 
-        ``IsMIP`` says it did: on a discrete model, and on a continuous
+        [`_searched`][] says it did: on a discrete model, and on a continuous
         one that is not convex. An LP's ``ObjBound`` is its objective, which no
         search proved.
         """
-        return self._m.ObjBound if self._m.IsMIP else None
+        if not _searched(self._m):
+            return None
+        return self._m.ObjBound
 
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal.
@@ -435,6 +437,19 @@ def _flags(m: Any, attribute: str) -> Any:
     import numpy as np
 
     return np.asarray(m.getAttr(attribute), dtype=bool)
+
+
+def _searched(m: Any) -> bool:
+    """Whether the last solve ran Gurobi's branch-and-bound, which only then leaves ``MIPGap`` to read.
+
+    Not ``IsMIP``: gurobipy 13.0.3 sets it on a continuous model that is not
+    convex, and 14.0.0 leaves it at 0 there.
+    """
+    try:
+        m.getAttr('MIPGap')
+    except AttributeError:
+        return False
+    return True
 
 
 def _floats(m: Any, attribute: str) -> Any:
