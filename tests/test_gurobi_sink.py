@@ -293,7 +293,7 @@ def test_an_infeasible_model_with_a_quadratic_row_has_no_dual_ray() -> None:
         tables = model._built.tables
         with Gurobi(tables, solver_options={'InfUnbdInfo': 1}) as sink:
             assert sink.run(tables).status.termination_condition == 'infeasible'
-            assert sink.dual_ray() is None
+            assert sink._dual_ray() is None
 
 
 def test_the_objective_constant_rides_on_the_model_not_the_answer() -> None:

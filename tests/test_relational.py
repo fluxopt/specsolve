@@ -1333,16 +1333,14 @@ class TestThePositionalHandoff:
         a broken vector reports a plausible number and fails only if someone asks
         for a coordinate.
 
-        The double overrides `_run`, the half a sink writes; the guard is the
-        base's `run` around it, so every sink is checked. Everything else it goes
-        through is the real one.
+        The double overrides `_primal`, one of the readers a sink writes; the
+        guard is the base's `run` around it, so every sink is checked. Everything
+        else it goes through is the real one.
         """
 
         class Crooked(Highs):
-            def _run(self, tables):
-                answer = super()._run(tables)
-                stretched = pl.Series('value', [*answer.primal, *([0.0] * length)])
-                return replace(answer, primal=stretched.head(length))
+            def _primal(self):
+                return pl.Series('value', [*super()._primal(), *([0.0] * length)]).head(length)
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         with (

@@ -328,7 +328,8 @@ def _discrete(model: Any) -> list[str]:
         return engine._discrete()
     from specsolve._engine import readback
 
-    return readback.discrete(model._built)
+    named = getattr(readback, 'discrete_variables', None) or readback.discrete
+    return named(model._built)
 
 
 def _laid_out(model: Any, answer: Any) -> Any:

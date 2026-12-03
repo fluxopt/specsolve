@@ -21,7 +21,6 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
-    SolveAnswer,
     Solver,
     basis_codes,
     solver_codes,
@@ -120,7 +119,7 @@ class Gurobi(Solver):
         self._m, self._env = _built(tables, self._options)
         self._release = weakref.finalize(self, _released, self._m, self._env)
 
-    def dual_ray(self) -> pl.Series | None:
+    def _dual_ray(self) -> pl.Series | None:
         """``FarkasDual``, negated to the contract's sign, or ``None``.
 
         Gurobi computes it only under ``solver_options={'InfUnbdInfo': 1}``,
@@ -179,13 +178,11 @@ class Gurobi(Solver):
         import numpy as np
 
         given = np.where(np.isnan(values), _gurobipy().GRB.UNDEFINED, values)
-        self._m.setAttr('Start' if self._discrete else 'PStart', given)
+        self._m.setAttr('Start' if self._is_discrete else 'PStart', given)
         self._m.update()
 
-    def _run(self, tables: SinkTables) -> SolveAnswer:
+    def _solve(self, tables: SinkTables) -> SolveStatus:
         """The one ``GurobiError`` translated is a caller's ``QCPDual`` on a nonconvex quadratic constraint."""
-        import numpy as np
-
         gurobipy = _gurobipy()
         try:
             self._m.optimize()
@@ -198,23 +195,43 @@ class Gurobi(Solver):
                 f'Drop QCPDual from solver_options to solve it — the answer comes back without prices '
                 f'for the quadratic rows, which is the default for exactly this reason.'
             ) from None
-        status = _status_of(self._m)
-        if not status.is_readable:
-            return SolveAnswer(status)
-        return SolveAnswer(
-            status,
-            self._m.ObjVal,
-            solver_vector(np.asarray(self._m.getAttr('X'), dtype=np.float64)),
-            _duals(self._m),
-            _activity(self._m),
-        )
+        return _status_of(self._m)
 
-    def dual_bound(self, tables: SinkTables) -> float | None:
+    def _objective(self, tables: SinkTables) -> float:
+        """``ObjVal``, which holds the constant through ``ObjCon``."""
+        return self._m.ObjVal
+
+    def _primal(self) -> pl.Series:
+        return solver_vector(_floats(self._m, 'X'))
+
+    def _dual(self) -> pl.Series | None:
+        """``Pi`` and ``QCPi``, or ``None`` where Gurobi refuses one, as it does ``QCPi`` unless ``solver_options={'QCPDual': 1}``."""
+        import numpy as np
+
+        try:
+            values = [_floats(self._m, attribute) for attribute in ('Pi', 'QCPi')]
+        except (AttributeError, _gurobipy().GurobiError):
+            return None
+        return solver_vector(np.concatenate(values))
+
+    def _activity(self) -> pl.Series:
+        r"""``rhs - Slack`` for every sense, since Gurobi exposes only the slack.
+
+        ``QCSlack`` covers a quadratic row's whole left-hand side,
+        :math:`x^\top Q x + a^\top x`.
+        """
+        import numpy as np
+
+        linear = _floats(self._m, 'RHS') - _floats(self._m, 'Slack')
+        quadratic = _floats(self._m, 'QCRHS') - _floats(self._m, 'QCSlack')
+        return solver_vector(np.concatenate([linear, quadratic]))
+
+    def _dual_bound(self, tables: SinkTables) -> float | None:
         """``ObjBound``, which holds the constant through ``ObjCon``, where Gurobi searched.
 
-        [`_searched`][] says it did: on a model that branches, and on a
-        continuous one that is not convex. An LP's ``ObjBound`` is its
-        objective, which no search proved.
+        [`_searched`][] says it did: on a discrete model, and on a continuous
+        one that is not convex. An LP's ``ObjBound`` is its objective, which no
+        search proved.
         """
         if not _searched(self._m):
             return None
@@ -435,32 +452,8 @@ def _searched(m: Any) -> bool:
     return True
 
 
-def _activity(m: Any) -> pl.Series:
-    r"""Each row's left-hand side at the solution, in row order.
-
-    Gurobi exposes only ``Slack``, which is ``rhs - activity`` for every sense.
-    ``QCSlack`` covers a quadratic row's whole left-hand side,
-    :math:`x^\top Q x + a^\top x`.
-    """
+def _floats(m: Any, attribute: str) -> Any:
+    """One per-element attribute over every element of its kind, as floats."""
     import numpy as np
 
-    def side(rhs: str, slack: str) -> Any:
-        return np.asarray(m.getAttr(rhs), dtype=np.float64) - np.asarray(m.getAttr(slack), dtype=np.float64)
-
-    return solver_vector(np.concatenate([side('RHS', 'Slack'), side('QCRHS', 'QCSlack')]))
-
-
-def _duals(m: Any) -> pl.Series | None:
-    """Shadow prices in row order, or ``None`` where Gurobi refuses them.
-
-    Gurobi refuses ``Pi`` on a mixed-integer model, and ``QCPi`` unless
-    ``solver_options={'QCPDual': 1}``.
-    """
-    import numpy as np
-
-    gurobipy = _gurobipy()
-    try:
-        values = [np.asarray(m.getAttr(attribute), dtype=np.float64) for attribute in ('Pi', 'QCPi')]
-    except (AttributeError, gurobipy.GurobiError):
-        return None
-    return solver_vector(np.concatenate(values))
+    return np.asarray(m.getAttr(attribute), dtype=np.float64)

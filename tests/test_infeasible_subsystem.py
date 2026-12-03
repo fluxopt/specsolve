@@ -166,7 +166,7 @@ def _solved_then_broken(model: Any) -> None:
 
     model.solve()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(Highs, '_run', broken)
+        patch.setattr(Highs, '_solve', broken)
         with pytest.raises(RuntimeError, match='the run broke'):
             model.solve(start=None)
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import polars as pl
@@ -54,15 +54,14 @@ class Basis:
 class SolveAnswer:
     """What a solve concluded, and the vectors it left.
 
-    A member's ``_run`` builds one from what its library returned, and
-    [`Solver.run`][] hands back a copy that holds, for every solver:
+    [`Solver.run`][] builds every solve's answer, and asks a member only for
+    what these rules let one hold, so they hold for every solver:
 
     - A solve that left no primal (``status.is_readable`` false) has a ``nan``
-      objective and no primal, dual, activity or basis. ``_run`` returns just
-      the status there.
-    - A model that branches, an integer column or a set
-      ([`discrete`][specsolve._sinks.tables.SinkTables.discrete]), has no dual
-      and no basis. Gurobi hands back an empty dual vector for one with no
+      objective and no primal, dual, activity or basis.
+    - A discrete model, one with an integer column or a set
+      ([`is_discrete`][specsolve._sinks.tables.SinkTables.is_discrete]), has no
+      dual and no basis. Gurobi hands back an empty dual vector for one with no
       rows, and Xpress a trivial basis after branching on a set.
     - A ``dual_ray`` comes only after an infeasible solve.
     - A ``dual_bound`` comes only from a search that proved one, after an
@@ -79,15 +78,15 @@ class SolveAnswer:
     """
 
     status: SolveStatus
-    objective: float = float('nan')
-    primal: pl.Series | None = None
+    objective: float
+    primal: pl.Series | None
     #: Each row's shadow price: the rate at which the objective rises as the
     #: row's right-hand side rises.
-    dual: pl.Series | None = None
+    dual: pl.Series | None
     #: Each row's left-hand side at the solution.
-    activity: pl.Series | None = None
+    activity: pl.Series | None
     #: A weight per row certifying that the constraints cannot all hold, in
-    #: the sign convention of [`Solver.dual_ray`][].
+    #: the sign convention of [`Solver._dual_ray`][].
     dual_ray: pl.Series | None = None
     #: The basis the solve ended on.
     basis: Basis | None = None
@@ -138,11 +137,11 @@ class Solver(ABC):
         #: The matrix's coefficients as loaded, in matrix order, for [`keeps`][].
         self._coefficients = tables.matrix[COEFF].to_numpy()
         #: The loaded model's spans, read by [`_spans`][].
-        self._columns = tables.column_count
-        self._rows = tables.row_count
-        #: Whether the loaded model branches ([`discrete`][specsolve._sinks.tables.SinkTables.discrete]):
+        self._column_count = tables.column_count
+        self._row_count = tables.row_count
+        #: Whether the loaded model is discrete ([`is_discrete`][specsolve._sinks.tables.SinkTables.is_discrete]):
         #: every rule that depends on it reads this, never the solver's own attribute.
-        self._discrete = tables.discrete
+        self._is_discrete = tables.is_discrete
 
     #: What a caller names this member by, and its key in ``SOLVERS``.
     name: ClassVar[str]
@@ -163,7 +162,7 @@ class Solver(ABC):
     #: so the solve warns, or ``refused`` where it cannot take them.
     lp_values: ClassVar[Mapping[Literal['complete', 'partial'], Literal['used', 'no_gain', 'refused']]]
 
-    #: What makes this member leave a [`dual_ray`][] on an infeasible solve
+    #: What makes this member leave a [`_dual_ray`][] on an infeasible solve
     #: that left none, as the clause a refusal ends on. ``None`` where no
     #: option does.
     dual_ray_advice: ClassVar[str | None] = None
@@ -234,8 +233,8 @@ class Solver(ABC):
         Raises:
             SpecsolveError: A basis that does not span the loaded model.
         """
-        self._spans('basis', basis.columns, self._columns, 'columns')
-        self._spans('basis', basis.rows, self._rows, 'rows')
+        self._spans('basis', basis.columns, self._column_count, 'columns')
+        self._spans('basis', basis.rows, self._row_count, 'rows')
         self._start_from_basis(basis)
 
     @abstractmethod
@@ -252,7 +251,7 @@ class Solver(ABC):
         Raises:
             SpecsolveError: Values that do not span the loaded model.
         """
-        self._spans('start', values, self._columns, 'columns')
+        self._spans('start', values, self._column_count, 'columns')
         self._start_from_values(values)
 
     @abstractmethod
@@ -278,14 +277,17 @@ class Solver(ABC):
         Raises:
             SpecsolveError: A solver vector that does not span the model.
         """
-        read = self._run(tables)
-        status = read.status
-        answer = replace(
-            read,
-            dual=None if self._discrete else read.dual,
-            dual_ray=self.dual_ray() if status.termination_condition == 'infeasible' else None,
-            basis=self._seated(tables) if basis and status.is_readable and not self._discrete else None,
-            dual_bound=_finite(self.dual_bound(tables)) if status.is_ok else None,
+        status = self._solve(tables)
+        readable, discrete = status.is_readable, self._is_discrete
+        answer = SolveAnswer(
+            status,
+            objective=self._objective(tables) if readable else float('nan'),
+            primal=self._primal() if readable else None,
+            dual=self._dual() if readable and not discrete else None,
+            activity=self._activity() if readable else None,
+            dual_ray=self._dual_ray() if status.termination_condition == 'infeasible' else None,
+            basis=self._seated(tables) if basis and readable and not discrete else None,
+            dual_bound=_finite(self._dual_bound(tables)) if status.is_ok else None,
         )
         self._refuse_another_length('primal', answer.primal, tables.column_count)
         self._refuse_another_length('dual', answer.dual, tables.row_count)
@@ -308,7 +310,7 @@ class Solver(ABC):
         """The basis the last [`run`][] ended on as [`BASIS_STATUSES`][] codes, columns then rows.
 
         Called only where a basis is asked for, the run left a primal and the
-        model does not branch. ``None`` where it ended at no vertex: an
+        model is not discrete. ``None`` where it ended at no vertex: an
         interior-point run without crossover. A nonbasic row may carry any
         nonbasic code, and a column at equal bounds either bound's:
         [`_seated`][] reads both off the model.
@@ -325,16 +327,40 @@ class Solver(ABC):
             )
 
     @abstractmethod
-    def _run(self, tables: SinkTables) -> SolveAnswer:
-        """Solve what is loaded and read back its status, objective, primal, dual and activity.
+    def _solve(self, tables: SinkTables) -> SolveStatus:
+        """Solve what is loaded and say how it ended, reading nothing back.
 
-        Just the status where the solve left nothing to read. *tables* is read
-        only for the objective's constant. [`run`][] fills in the ray, the
-        basis and the bound, and drops what a model that branches has none of.
+        [`run`][] then calls each reader below only where the answer may
+        carry what it reads, so a reader never tests the status or the model.
         """
 
     @abstractmethod
-    def dual_bound(self, tables: SinkTables) -> float | None:
+    def _objective(self, tables: SinkTables) -> float:
+        """The objective the last solve reached, with the model's constant in it.
+
+        Called only after a solve that left a primal, as [`_primal`][] and
+        [`_activity`][] are.
+        """
+
+    @abstractmethod
+    def _primal(self) -> pl.Series:
+        """Each column's value at the solution, in column order."""
+
+    @abstractmethod
+    def _dual(self) -> pl.Series | None:
+        """Each row's shadow price in row order, signed as [`Result.dual`][specsolve._answer.result.Result.dual] states.
+
+        Called only after a solve that left a primal, on a model that is not
+        discrete. ``None`` where the solve left none, as a run stopped short
+        of a simplex basis does.
+        """
+
+    @abstractmethod
+    def _activity(self) -> pl.Series:
+        """Each row's left-hand side at the solution, in row order."""
+
+    @abstractmethod
+    def _dual_bound(self, tables: SinkTables) -> float | None:
         """The bound the solver proved on the optimum, with the objective constant in it as in the objective.
 
         Called by [`run`][] after an ``ok`` solve, with a solution or stopped
@@ -343,7 +369,7 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def dual_ray(self) -> pl.Series | None:
+    def _dual_ray(self) -> pl.Series | None:
         """A weight per row certifying that this infeasible model has no solution.
 
         Called only after an infeasible solve. A row's weight carries the sign
