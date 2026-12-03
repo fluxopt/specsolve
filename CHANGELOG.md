@@ -34,6 +34,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - perf(engine): a cases region whose condition the data settles is built without reading it ([#2158](https://github.com/fluxopt/specsolve/pull/2158))
 - perf(data): a model as large as PyPSA's checks and attaches its data faster ([#2249](https://github.com/fluxopt/specsolve/pull/2249))
 - perf(engine): a constraint with a where reads it once when a parameter of its expression is absent at some rows ([#2161](https://github.com/fluxopt/specsolve/pull/2161))
+- perf(engine): a model with many constraints builds faster on a machine with several cores ([#2302](https://github.com/fluxopt/specsolve/pull/2302))
 
 ## 0.13.0 (2026-11-25)
 
