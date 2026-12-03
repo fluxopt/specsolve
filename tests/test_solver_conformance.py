@@ -128,12 +128,15 @@ FIRST_INCUMBENT = {
 #: The sets of ``test_sos.py``, beside one row that does not bind.
 SOS2 = sos_spec(2) | {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
 
-#: Bounds and an objective, and not one row.
+#: Bounds and an objective, and not one row: Xpress raises on reading the slacks or the duals of
+#: such a problem rather than returning empty vectors.
 NO_ROWS = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
     'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
     'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t)'},
 }
+
+INTEGER_NO_ROWS = NO_ROWS | {'variables': {'p': {**NO_ROWS['variables']['p'], 'domain': 'integer'}}}
 
 ROOT_ONLY = {
     'highs': {'mip_max_nodes': 0, 'presolve': 'off', 'mip_heuristic_effort': 0.0},
@@ -146,7 +149,8 @@ CATALOGUE = [
     Case('maximisation_and_constant', *CASES['MAX'], unique_duals=True),
     Case('mip', *CASES['MIP']),
     Case('sos2', SOS2, SOS_DATA, reference=expanded(SOS2)),
-    Case('no_rows', NO_ROWS, {'t': [0, 1]}),
+    Case('no_rows', NO_ROWS, {'t': [0, 1]}, unique_duals=True),
+    Case('integer_no_rows', INTEGER_NO_ROWS, {'t': [0, 1]}),
     Case('quadratic_objective', *CASES['QP'], unique_duals=True),
     Case('infeasible_lp', SHORT, SOURCES, options=ASKED, rhs={'demand': NEED, 'limit': CAP}),
     Case('infeasible_mip', _infeasible_mip(), CASES['MIP'][1]),
@@ -157,17 +161,16 @@ CATALOGUE = [
 
 #: Every difference from HiGHS the suite accepts, by ``(solver, case, field)``.
 DIVERGENCES: Mapping[tuple[str, str, str], str] = {
+    ('gurobi', 'integer_no_rows', 'reasons'): (
+        'a bug: Gurobi hands back an empty dual vector for a mixed-integer model with no rows, '
+        'and the result reads it as prices'
+    ),
     ('gurobi', 'unbounded', 'termination'): (
         "Gurobi's presolve stops at INF_OR_UNBD without telling the two apart; DualReductions=0 would"
     ),
     ('xpress', 'limit_before_a_solution', 'termination'): (
         'Xpress reports a limit stop with no solution as NOTFOUND, which linopy maps to unknown'
     ),
-}
-
-#: Solves that raise rather than answer, by ``(solver, case)``: each is a strict ``xfail``.
-CRASHES: Mapping[tuple[str, str], str] = {
-    ('xpress', 'no_rows'): 'the xpress sink reads the activity through getSlacks, which raises on a model with no rows',
 }
 
 OUTPUTS = ('activity', 'reduced_cost')
@@ -265,10 +268,8 @@ def _taken_by(case: Case, solver_name: str) -> None:
 
 
 @pytest.mark.parametrize('case', CATALOGUE, ids=str)
-def test_every_solver_answers_as_highs_does(case: Case, solver_name: str, request: pytest.FixtureRequest) -> None:
+def test_every_solver_answers_as_highs_does(case: Case, solver_name: str) -> None:
     _taken_by(case, solver_name)
-    if (crash := CRASHES.get((solver_name, case.name))) is not None:
-        request.applymarker(pytest.mark.xfail(reason=crash, strict=True))
     with (
         _solved(case.reference or case.spec, case, REFERENCE) as expected,
         _solved(case.spec, case, solver_name) as got,
@@ -282,7 +283,7 @@ def test_every_solver_answers_as_highs_does(case: Case, solver_name: str, reques
     assert not agreed, f'{solver_name} now answers {case} as HiGHS does on {agreed}: delete those DIVERGENCES entries'
 
 
-def test_every_declared_exception_names_a_case_in_the_catalogue() -> None:
+def test_every_divergence_names_a_case_in_the_catalogue() -> None:
     names = {case.name for case in CATALOGUE}
-    stray = sorted(key for key in [*DIVERGENCES, *CRASHES] if key[1] not in names)
-    assert not stray, f'these DIVERGENCES or CRASHES entries name no case, so nothing checks them: {stray}'
+    stray = sorted(key for key in DIVERGENCES if key[1] not in names)
+    assert not stray, f'these DIVERGENCES entries name no case, so nothing checks them: {stray}'
