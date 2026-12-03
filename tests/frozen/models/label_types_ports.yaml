@@ -1,0 +1,7 @@
+# `port` is an int dimension that a relation, a dense parameter and a `missing: absent` one each carry as a column.
+dimensions: {unit: {}, port: {dtype: int}}
+relations: {home: {key: unit, values: port}}
+parameters: {eff: {dims: [unit, port]}, delay: {dims: [unit, port], missing: absent}}
+variables: {p: {dims: [unit, port], bounds: {lower: 0}}}
+constraints: {cap: {dims: [unit, port], expression: eff * p + delay <= 10}}
+objective: {sense: minimize, expression: sum(p)}

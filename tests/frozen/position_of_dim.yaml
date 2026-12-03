@@ -1,0 +1,159 @@
+# position(dim): a boundary named by where a row sits, along the axis or inside each group of a relation.
+models:
+  - &seeded
+    dimensions: {snapshot: {dtype: int, ordered: true}}
+    parameters: {soc_initial: {dims: []}, inflow: {dims: [snapshot]}, price: {dims: [snapshot]}}
+    variables:
+      soc: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+      out: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+    constraints:
+      soc_start: {dims: [snapshot], where: position(snapshot) == 0, expression: soc == soc_initial + inflow - out}
+      soc_carry:
+        dims: [snapshot]
+        where: position(snapshot) != 0
+        expression: 'soc == shift(soc, along=snapshot, offset=1) + inflow - out'
+    objective: {sense: maximize, expression: 'sum(out * price, over=snapshot)'}
+data:
+  - &from_four
+    snapshot: [4, 5, 6]
+    soc_initial: 20.0
+    inflow: {snapshot: [4, 5, 6], value: [5.0, 5.0, 5.0]}
+    price: {snapshot: [4, 5, 6], value: [1.0, 2.0, 3.0]}
+  - &irregular
+    snapshot: {snapshot: [10, 11, 20, 21, 22, 99]}
+    period_of: {snapshot: [10, 11, 20, 21, 22], period: [0, 0, 1, 1, 1]}
+    period: {period: [0, 1]}
+    price: {snapshot: [10, 11, 20, 21, 22, 99], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}
+
+cases:
+  - &relabelled
+    id: a-boundary-survives-the-snapshots-being-relabelled
+    why: On snapshots that start at 4 the seeded row ties the first level to soc_initial, so 35 units exist and all leave last.
+    spec: *seeded
+    sources: *from_four
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect: {objective: 105.0, primal: {soc: {4: 25.0, 5: 30.0, 6: 0.0}}}
+  - <<: *relabelled
+    id: the-label-that-happens-to-be-first-is-not-the-rule
+    why: The clause names the position, so the same model with the snapshots at 0..2 gives the same answer.
+    sources:
+      snapshot: [0, 1, 2]
+      soc_initial: 20.0
+      inflow: {snapshot: [0, 1, 2], value: [5.0, 5.0, 5.0]}
+      price: {snapshot: [0, 1, 2], value: [1.0, 2.0, 3.0]}
+    expect: {objective: 105.0}
+  - id: the-hardcoded-label-is-what-this-replaces
+    why: A clause naming the label seeds no row on the relabelled snapshots, and solves to 420 against the true 105 (#707).
+    spec: *seeded
+    patch: {constraints.soc_start.where: snapshot == 0}
+    sources:
+      snapshot: {snapshot: [4, 5, 6]}
+      soc_initial: {value: [20.0]}
+      inflow: {snapshot: [4, 5, 6], value: [5.0, 5.0, 5.0]}
+      price: {snapshot: [4, 5, 6], value: [1.0, 2.0, 3.0]}
+    call: solve
+    expect: {status: ok, objective: 420.0}
+  - <<: *relabelled
+    id: a-negative-position-counts-from-the-end
+    why: -1 is the last coordinate, and ten held back at the end is ten not sold at the top price.
+    patch: {constraints.soc_final: {dims: [snapshot], where: position(snapshot) == -1, expression: soc >= 10}}
+    expect: {objective: 75.0}
+  - &unoccupied
+    id: a-position-no-coordinate-occupies-is-an-error-at-bind/past-the-end
+    why: Three snapshots hold positions 0..2 and -1..-3, and a position outside them is refused by both lanes, not matched nowhere.
+    spec: *seeded
+    patch: {constraints.soc_start.where: position(snapshot) == 3}
+    sources: *from_four
+    call: both
+    expect: {raises: DataError, says: which has 3 coordinate(s)}
+  - <<: *unoccupied
+    id: a-position-no-coordinate-occupies-is-an-error-at-bind/past-the-start
+    patch: {constraints.soc_start.where: position(snapshot) == -4}
+  - id: a-position-along-a-dimension-the-entry-lacks-is-refused
+    why: "`position(dim)` yields an integer, so the dimension rule every where-comparison meets is the one that speaks."
+    spec: *seeded
+    patch: {dimensions.other: {dtype: int, ordered: true}, constraints.soc_start.where: position(other) == 0}
+    call: check
+    expect: {raises: SpecsolveError, says: "where-dimension 'other' reads dims ['other'] outside the declared dims ['snapshot']"}
+  - &group
+    id: each-group-is-seeded-at-its-own-first-position/grouped
+    why: A position counts inside each group, so the boundary is each period's first snapshot and not the first of all.
+    spec: tests/frozen/models/position_of_dim_pinned.yaml
+    patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) == 0'}
+    sources: *irregular
+    call: both
+    expect: {primal: {soc: {10: 5.0, 11: 0.0, 20: 5.0, 21: 0.0, 22: 0.0, 99: 0.0}}}
+  - <<: *group
+    id: each-group-is-seeded-at-its-own-first-position/ungrouped
+    why: The ungrouped spelling still names one boundary for the axis.
+    patch: {constraints.pin.where: position(snapshot) == 0}
+    expect: {primal: {soc: {10: 5.0, 11: 0.0, 20: 0.0, 21: 0.0, 22: 0.0, 99: 0.0}}}
+  - &last
+    <<: *group
+    id: a-negative-position-is-each-group-s-last
+    why: With periods of different lengths no single position is the last of both, and -1 per group is.
+    patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) == -1'}
+    expect: {primal: {soc: {10: 0.0, 11: 5.0, 20: 0.0, 21: 0.0, 22: 5.0, 99: 0.0}}}
+  - <<: *group
+    id: a-comparator-reads-the-same-grouped-as-ungrouped/at-or-after
+    why: The offsets a row is compared through are signed, so >= reads at or after that position in each group.
+    patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) >= 1'}
+    expect: {primal: {soc: {10: 0.0, 11: 5.0, 20: 0.0, 21: 5.0, 22: 5.0, 99: 0.0}}}
+  - <<: *group
+    id: a-comparator-reads-the-same-grouped-as-ungrouped/before
+    why: The complement of at-or-after, which an unsigned rank wrapped past zero would read backwards.
+    patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) < 1'}
+  - <<: *group
+    id: a-coordinate-in-no-group-has-no-boundary/first
+    why: Snapshot 99 maps nowhere, so it is in no group and no group's boundary places a row on it.
+  - <<: *last
+    id: a-coordinate-in-no-group-has-no-boundary/last
+    why: Snapshot 99 maps nowhere, so no group's last position is its own.
+  - <<: *group
+    id: a-coordinate-in-no-group-has-no-boundary/everything
+    why: Snapshot 99 maps nowhere, so a condition every grouped position meets still places no row on it.
+    patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) >= 0'}
+    expect: {primal: {soc: {10: 5.0, 11: 5.0, 20: 5.0, 21: 5.0, 22: 5.0, 99: 0.0}}}
+  - &within
+    id: by-takes-a-relation/by-a-parameter
+    why: within= names a relation and its columns, as by= does in sum and at, or it is nothing.
+    spec: tests/frozen/models/position_of_dim_pinned.yaml
+    patch: {constraints.pin.where: 'position(snapshot, within=price[period]) == 0'}
+    call: check
+    expect: {raises: LanguageError, says: 'position(within=price[...]) does not name a relation'}
+  - <<: *within
+    id: by-takes-a-relation/by-a-dimension
+    patch: {constraints.pin.where: 'position(snapshot, within=period[period]) == 0'}
+    expect: {raises: LanguageError, says: "'period' is a dimension, not a relation"}
+  - <<: *within
+    id: by-takes-a-relation/by-nothing
+    patch: {constraints.pin.where: 'position(snapshot, within=nowhere[period]) == 0'}
+    expect: {raises: LanguageError, says: 'position(within=nowhere[...]) does not name a relation'}
+  - <<: *within
+    id: a-relation-over-another-dimension-carries-no-position
+    why: A relation over another dimension names groups no row of this one is in, so there is no position within one.
+    patch:
+      dimensions.plant: {dtype: str}
+      relations.plant_period: {key: plant, values: period}
+      constraints.pin.where: 'position(snapshot, within=plant_period[period]) == 0'
+    expect: {raises: LanguageError, says: "'plant_period' has no key column over 'snapshot'"}
+  - id: a-relation-over-another-dimension-cannot-partition-a-translation
+    why: within= groups the axis being walked, or no coordinate has a neighbour in a group.
+    spec:
+      dimensions: {snapshot: {dtype: int, ordered: true}, season: {dtype: str}, plant: {dtype: str}}
+      relations:
+        plant_season: {key: plant, values: season}
+        season_of: {key: snapshot, values: season, missing: absent}
+      parameters: {inflow: {dims: [snapshot]}, price: {dims: [snapshot]}}
+      variables:
+        soc: {dims: [snapshot], bounds: {lower: 0, upper: 60}}
+        release: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+      constraints:
+        season_balance:
+          dims: [snapshot]
+          expression: "soc == shift(soc, along=snapshot, offset=1, edge='wrap', within=plant_season[season]) + inflow - release"
+      objective: {sense: maximize, expression: 'sum(release * price, over=snapshot)'}
+    call: check
+    expect: {raises: SpecsolveError, says: "'plant_season' has no key column over 'snapshot'"}

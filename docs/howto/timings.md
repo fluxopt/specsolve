@@ -103,9 +103,9 @@ The attach has a row per step as well. `encode` turns a table's labels into
 its dimensions' own type, and `content` checks what that shows: every label
 one of its dimension's, no coordinate given twice, and a row wherever the spec
 refuses to lack one. Each relation and parameter has one row of each. `fill`,
-`settle` and `assumptions` follow, once each: the missing rows a divisor reads
-written in, the conditions the data decides read, and the spec's assumptions
-checked.
+`specialize` and `assumptions` follow, once each: the missing rows a divisor
+reads written in, the program rewritten with the conditions the data decides,
+and the spec's assumptions checked.
 
 ## The entry a build spends
 
@@ -116,8 +116,7 @@ time:
 print(model.timings().filter(phase='build').sort('seconds', descending=True))
 ```
 
-The build's steps follow it: `specialize`, which rewrites the program with
-what the data settled, one `variable`, `sos` or `constraint` row per entry,
+The build's steps follow it: one `variable`, `sos` or `constraint` row per entry,
 the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. Between
 them run three passes, one row each: `bounds`, `rows` and `terms`. Each
