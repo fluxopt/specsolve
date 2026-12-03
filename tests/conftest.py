@@ -538,48 +538,6 @@ CASES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
 }
 
 
-def assert_agrees_with_highs(solver_name: str, case: str, variable: str, constraint: str, *, has_duals: bool) -> None:
-    """A second solver agrees with HiGHS on objective, primal, activity and duals.
-
-    Coordinates as well as values, since columns loaded in a different order
-    still reach the same objective; and duals under ``maximize``, where a sign
-    convention could differ.
-    """
-    import specsolve as sps
-
-    with (
-        sps.solve(*CASES[case], outputs={'activity'}) as highs,
-        sps.solve(*CASES[case], solver_name=solver_name, outputs={'activity'}) as other,
-    ):
-        assert other.termination_condition == highs.termination_condition
-        assert other.objective == pytest.approx(highs.objective)
-
-        expected, got = highs.primal(variable), other.primal(variable)
-        assert got.columns == expected.columns
-        assert got.drop('value').equals(expected.drop('value'))
-        assert got['value'].to_list() == pytest.approx(expected['value'].to_list())
-
-        assert other.activity(constraint)['value'].to_list() == pytest.approx(
-            highs.activity(constraint)['value'].to_list()
-        )
-        if has_duals:
-            assert other.dual(constraint)['value'].to_list() == pytest.approx(highs.dual(constraint)['value'].to_list())
-
-
-def assert_infeasible_reports_both_axes(solver_name: str) -> None:
-    """The status pair, and the solver's own word for it where a user reads it."""
-    import specsolve as sps
-    from specsolve.errors import NoSolutionError
-
-    with sps.solve(*CASES['INFEASIBLE'], solver_name=solver_name) as result:
-        assert result.status == 'warning'
-        assert result.termination_condition == 'infeasible'
-        assert not result.has_primal
-        assert result.objective != result.objective, 'nan, not 0.0'
-        with pytest.raises(NoSolutionError, match='INFEASIBLE'):
-            result.primal('p')
-
-
 #: A knapsack: the discrete model the update and warm-start tests share.
 ITEMS = [f'item{i}' for i in range(12)]
 KNAPSACK = {
