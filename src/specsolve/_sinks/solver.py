@@ -6,8 +6,9 @@ This module imports no solver.
 from __future__ import annotations
 
 import importlib.util
+import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import polars as pl
@@ -53,27 +54,50 @@ class Basis:
 class SolveAnswer:
     """What a solve concluded, and the vectors it left.
 
-    ``primal`` and ``activity`` (each row's left-hand side) are ``None`` where
-    the solve left nothing worth reading. ``dual`` is also ``None`` for a
-    mixed-integer model and for a run stopped short of a simplex basis.
+    [`Solver.run`][] builds every solve's answer, and asks a member only for
+    what these rules let one hold, so they hold for every solver:
+
+    - A solve that left no primal (``status.is_readable`` false) has a ``nan``
+      objective and no primal, dual, activity or basis.
+    - A discrete model, one with an integer column or a set
+      ([`is_discrete`][specsolve._sinks.tables.SinkTables.is_discrete]), has no
+      dual and no basis. Gurobi hands back an empty dual vector for one with no
+      rows, and Xpress a trivial basis after branching on a set.
+    - A ``dual_ray`` comes only after an infeasible solve.
+    - A ``dual_bound`` comes only from a search that proved one, after an
+      ``ok`` solve, and only a finite one. After an infeasible or unbounded
+      stop HiGHS reports ``0.0`` and Xpress ``-1e40``, which bound nothing.
+      Whether a search ran is the library's fact: Gurobi searches a
+      continuous model that is not convex.
+
+    Each member holds the rest, which depend on its library:
+    ``tests/test_solve_status.py`` pins the termination conditions to linopy's
+    table, and ``tests/test_dual_ray.py`` the sign of a ray. The objective
+    constant is in ``objective`` and ``dual_bound``, and a dual has the sign
+    [`Result.dual`][specsolve._answer.result.Result.dual] states.
     """
 
     status: SolveStatus
     objective: float
     primal: pl.Series | None
+    #: Each row's shadow price: the rate at which the objective rises as the
+    #: row's right-hand side rises.
     dual: pl.Series | None
+    #: Each row's left-hand side at the solution.
     activity: pl.Series | None
     #: A weight per row certifying that the constraints cannot all hold, in
-    #: the sign convention of [`Solver.dual_ray`][], or ``None``.
+    #: the sign convention of [`Solver._dual_ray`][].
     dual_ray: pl.Series | None = None
-    #: The basis the solve ended on, read only where [`Solver.run`][] was asked
-    #: for it, and ``None`` wherever the solve ended at no vertex.
+    #: The basis the solve ended on.
     basis: Basis | None = None
+    #: The bound the solver proved on the optimum, with the objective constant
+    #: in it as in ``objective``.
+    dual_bound: float | None = None
 
-    @classmethod
-    def unreadable(cls, status: SolveStatus, dual_ray: pl.Series | None = None) -> SolveAnswer:
-        """The answer for a solve that left nothing worth reading: a NaN objective and no vector but the ray."""
-        return cls(status, float('nan'), None, None, None, dual_ray)
+
+def _finite(bound: float | None) -> float | None:
+    """*bound* unless it is infinite or ``nan``: what a search reports before it has proved anything."""
+    return bound if bound is not None and math.isfinite(bound) else None
 
 
 @dataclass(frozen=True)
@@ -113,8 +137,11 @@ class Solver(ABC):
         #: The matrix's coefficients the loaded model holds, in matrix order, for [`keeps`][] and [`push`][].
         self._coefficients = tables.matrix[COEFF].to_numpy()
         #: The loaded model's spans, read by [`_spans`][].
-        self._columns = tables.column_count
-        self._rows = tables.row_count
+        self._column_count = tables.column_count
+        self._row_count = tables.row_count
+        #: Whether the loaded model is discrete ([`is_discrete`][specsolve._sinks.tables.SinkTables.is_discrete]):
+        #: every rule that depends on it reads this, never the solver's own attribute.
+        self._is_discrete = tables.is_discrete
 
     #: What a caller names this member by, and its key in ``SOLVERS``.
     name: ClassVar[str]
@@ -135,7 +162,7 @@ class Solver(ABC):
     #: so the solve warns, or ``refused`` where it cannot take them.
     lp_values: ClassVar[Mapping[Literal['complete', 'partial'], Literal['used', 'no_gain', 'refused']]]
 
-    #: What makes this member leave a [`dual_ray`][] on an infeasible solve
+    #: What makes this member leave a [`_dual_ray`][] on an infeasible solve
     #: that left none, as the clause a refusal ends on. ``None`` where no
     #: option does.
     dual_ray_advice: ClassVar[str | None] = None
@@ -224,8 +251,8 @@ class Solver(ABC):
         Raises:
             SpecsolveError: A basis that does not span the loaded model.
         """
-        self._spans('basis', basis.columns, self._columns, 'columns')
-        self._spans('basis', basis.rows, self._rows, 'rows')
+        self._spans('basis', basis.columns, self._column_count, 'columns')
+        self._spans('basis', basis.rows, self._row_count, 'rows')
         self._start_from_basis(basis)
 
     @abstractmethod
@@ -242,7 +269,7 @@ class Solver(ABC):
         Raises:
             SpecsolveError: Values that do not span the loaded model.
         """
-        self._spans('start', values, self._columns, 'columns')
+        self._spans('start', values, self._column_count, 'columns')
         self._start_from_values(values)
 
     @abstractmethod
@@ -262,12 +289,24 @@ class Solver(ABC):
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
         """Solve what is loaded and read it back, with the [`Basis`][] it ended on where *basis* asks.
 
+        Asks the member only for what the answer may carry, so every rule
+        [`SolveAnswer`][] states holds whatever the library returns.
+
         Raises:
             SpecsolveError: A solver vector that does not span the model.
         """
-        answer = self._run(tables)
-        if basis and answer.primal is not None:
-            answer = replace(answer, basis=self._seated(tables))
+        status = self._solve(tables)
+        readable, discrete = status.is_readable, self._is_discrete
+        answer = SolveAnswer(
+            status,
+            objective=self._objective(tables) if readable else float('nan'),
+            primal=self._primal() if readable else None,
+            dual=self._dual() if readable and not discrete else None,
+            activity=self._activity() if readable else None,
+            dual_ray=self._dual_ray() if status.termination_condition == 'infeasible' else None,
+            basis=self._seated(tables) if basis and readable and not discrete else None,
+            dual_bound=_finite(self._dual_bound(tables)) if status.is_ok else None,
+        )
         self._refuse_another_length('primal', answer.primal, tables.column_count)
         self._refuse_another_length('dual', answer.dual, tables.row_count)
         self._refuse_another_length('activity', answer.activity, tables.row_count)
@@ -288,10 +327,11 @@ class Solver(ABC):
     def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
         """The basis the last [`run`][] ended on as [`BASIS_STATUSES`][] codes, columns then rows.
 
-        Called only after a run that left a primal. ``None`` where it ended at
-        no vertex: a mixed-integer model, an interior-point run without
-        crossover. A nonbasic row may carry any nonbasic code, and a column at
-        equal bounds either bound's: [`_seated`][] reads both off the model.
+        Called only where a basis is asked for, the run left a primal and the
+        model is not discrete. ``None`` where it ended at no vertex: an
+        interior-point run without crossover. A nonbasic row may carry any
+        nonbasic code, and a column at equal bounds either bound's:
+        [`_seated`][] reads both off the model.
         """
 
     def _refuse_another_length(self, quantity: str, values: Sized | None, expected: int) -> None:
@@ -305,19 +345,49 @@ class Solver(ABC):
             )
 
     @abstractmethod
-    def _run(self, tables: SinkTables) -> SolveAnswer:
-        """Solve what is loaded and read it back.
+    def _solve(self, tables: SinkTables) -> SolveStatus:
+        """Solve what is loaded and say how it ended, reading nothing back.
 
-        *tables* is read only for the objective's constant. An infeasible solve
-        returns what [`dual_ray`][] gives.
+        [`run`][] then calls each reader below only where the answer may
+        carry what it reads, so a reader never tests the status or the model.
         """
 
-    def _unreadable(self, status: SolveStatus) -> SolveAnswer:
-        """The answer for a solve that left nothing worth reading, carrying the [`dual_ray`][] where it was infeasible."""
-        return SolveAnswer.unreadable(status, self.dual_ray() if status.termination_condition == 'infeasible' else None)
+    @abstractmethod
+    def _objective(self, tables: SinkTables) -> float:
+        """The objective the last solve reached, with the model's constant in it.
+
+        Called only after a solve that left a primal, as [`_primal`][] and
+        [`_activity`][] are.
+        """
 
     @abstractmethod
-    def dual_ray(self) -> pl.Series | None:
+    def _primal(self) -> pl.Series:
+        """Each column's value at the solution, in column order."""
+
+    @abstractmethod
+    def _dual(self) -> pl.Series | None:
+        """Each row's shadow price in row order, signed as [`Result.dual`][specsolve._answer.result.Result.dual] states.
+
+        Called only after a solve that left a primal, on a model that is not
+        discrete. ``None`` where the solve left none, as a run stopped short
+        of a simplex basis does.
+        """
+
+    @abstractmethod
+    def _activity(self) -> pl.Series:
+        """Each row's left-hand side at the solution, in row order."""
+
+    @abstractmethod
+    def _dual_bound(self, tables: SinkTables) -> float | None:
+        """The bound the solver proved on the optimum, with the objective constant in it as in the objective.
+
+        Called by [`run`][] after an ``ok`` solve, with a solution or stopped
+        at a limit before one. ``None`` where no search ran, which the member
+        reads off its library; [`run`][] drops an infinite or ``nan`` one.
+        """
+
+    @abstractmethod
+    def _dual_ray(self) -> pl.Series | None:
         """A weight per row certifying that this infeasible model has no solution.
 
         Called only after an infeasible solve. A row's weight carries the sign

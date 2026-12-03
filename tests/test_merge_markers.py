@@ -26,18 +26,19 @@ def _tracked() -> list[Path]:
     return [REPO / f for f in files if f]
 
 
-@pytest.mark.parametrize('path', _tracked(), ids=lambda p: str(p.relative_to(REPO)))
-def test_no_file_carries_a_conflict_marker(path: Path) -> None:
-    try:
-        text = path.read_text()
-    except (UnicodeDecodeError, FileNotFoundError):
-        pytest.skip('binary, or a path git tracks that the checkout does not hold')
+class TestMergeMarkers:
+    @pytest.mark.parametrize('path', _tracked(), ids=lambda p: str(p.relative_to(REPO)))
+    def test_no_file_carries_a_conflict_marker(self, path: Path) -> None:
+        try:
+            text = path.read_text()
+        except (UnicodeDecodeError, FileNotFoundError):
+            pytest.skip('binary, or a path git tracks that the checkout does not hold')
 
-    if path == Path(__file__):
-        pytest.skip('this module names the markers it looks for')
+        if path == Path(__file__):
+            pytest.skip('this module names the markers it looks for')
 
-    found = MARKER.search(text)
-    assert not found, (
-        f'{path.relative_to(REPO)} line {text[: found.start()].count(chr(10)) + 1} is a conflict '
-        f'marker: {found.group(0)!r} — a merge was committed unresolved'
-    )
+        found = MARKER.search(text)
+        assert not found, (
+            f'{path.relative_to(REPO)} line {text[: found.start()].count(chr(10)) + 1} is a conflict '
+            f'marker: {found.group(0)!r} — a merge was committed unresolved'
+        )

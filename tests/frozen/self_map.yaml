@@ -1,0 +1,46 @@
+# A relation whose two columns sit over one dimension: `rep_of` maps each snapshot to the one that stands for it.
+models:
+  - &priced_at_its_representative
+    dimensions: {snapshot: {dtype: int, ordered: true}}
+    relations: {rep_of: {key: snapshot, values: {rep: snapshot}}}
+    parameters: {price: {dims: [snapshot]}}
+    variables: {p: {dims: [snapshot], bounds: {lower: 0, upper: 5}}}
+    constraints: {capped: {dims: [snapshot], expression: 'p <= at(price, by=rep_of[rep])'}}
+    objective: {sense: maximize, expression: sum(p * price)}
+data:
+  # 0 and 1 are both represented by 0; 2 represents itself.
+  - &three
+    snapshot: [0, 1, 2]
+    rep_of: {snapshot: [0, 1, 2], rep: [0, 0, 2]}
+    price: {snapshot: [0, 1, 2], value: [1.0, 2.0, 3.0]}
+
+cases:
+  - &self_map
+    id: a-pullback-through-a-self-map-reads-the-representative
+    why: '`at(price, by=rep_of[rep])` is the price at the snapshot that stands for this one, so 1 is capped at the price of 0 (#1652).'
+    spec: *priced_at_its_representative
+    sources: *three
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 12.0, primal: {p: [1.0, 1.0, 3.0]}}
+  - <<: *self_map
+    id: a-group-through-a-self-map-sums-the-snapshots-it-represents
+    why: The adjoint of the pullback; the pair sharing a representative fills the dearer of the two, and 2 fills its bound (#1652).
+    patch:
+      parameters.cap: {dims: [snapshot]}
+      constraints.capped: {dims: [snapshot], expression: 'sum(p, over=snapshot, by=rep_of[rep]) <= cap'}
+    sources: {<<: *three, cap: {snapshot: [0, 1, 2], value: [4.0, 9.0, 6.0]}}
+    expect: {objective: 23.0, primal: {p: [0.0, 4.0, 5.0]}}
+  - <<: *self_map
+    id: a-where-reads-a-self-map-at-its-key
+    why: A self-map read as a condition compares at its key, so `p` exists at the two snapshots the map sends to 0.
+    patch:
+      variables.p.where: rep_of == 0
+      constraints.capped: {dims: [snapshot], expression: p <= price}
+    expect: {primal: {p: {'0': 1.0, '1': 2.0}}}
+  - <<: *self_map
+    id: a-self-map-supplied-twice-for-one-key-is-refused
+    why: Both columns are over one dimension, and the key is still the one the file named.
+    sources: {<<: *three, rep_of: {snapshot: [0, 1, 2, 0], rep: [0, 0, 2, 0]}}
+    call: solve
+    expect: {raises: DataError, says: 'maps 1 key(s) more than once: snapshot=0'}

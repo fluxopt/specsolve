@@ -24,7 +24,6 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
-    SolveAnswer,
     Solver,
     basis_codes,
     solver_vector,
@@ -330,7 +329,7 @@ class Highs(Solver):
         given = np.flatnonzero(~np.isnan(values)).astype(np.int32)
         _took(self._handle.setSolution(len(given), given, values[given]), 'the starting values')
 
-    def _run(self, tables: SinkTables) -> SolveAnswer:
+    def _solve(self, tables: SinkTables) -> SolveStatus:
         """A ``kError`` from ``run()`` leaves the status unset, so on a quadratic model it is refused explicitly."""
         import highspy
 
@@ -347,18 +346,34 @@ class Highs(Solver):
                 'method: convex — keeps the LP, and with it the duals and the warm start a quadratic '
                 'objective gives up.'
             )
-        status = _status_of(self._handle)
-        if not status.is_readable:
-            return self._unreadable(status)
+        return _status_of(self._handle)
 
-        objective = self._handle.getInfo().objective_function_value + tables.objective_constant
+    def _objective(self, tables: SinkTables) -> float:
+        """``objective_function_value``, with the constant HiGHS never held added."""
+        return self._handle.getInfo().objective_function_value + tables.objective_constant
+
+    def _primal(self) -> pl.Series:
+        return solver_vector(self._handle.getSolution().col_value)
+
+    def _dual(self) -> pl.Series | None:
+        """``row_dual``, where HiGHS says it is valid."""
         solution = self._handle.getSolution()
-        primal = solver_vector(solution.col_value)
-        dual = solver_vector(solution.row_dual) if solution.dual_valid else None
-        activity = solver_vector(solution.row_value)
-        return SolveAnswer(status, objective, primal, dual, activity)
+        return solver_vector(solution.row_dual) if solution.dual_valid else None
 
-    def dual_ray(self) -> pl.Series | None:
+    def _activity(self) -> pl.Series:
+        return solver_vector(self._handle.getSolution().row_value)
+
+    def _dual_bound(self, tables: SinkTables) -> float | None:
+        """``mip_dual_bound``, with the constant HiGHS never held added as the objective has it.
+
+        Read only where a MIP search ran, ``mip_node_count`` at least 0:
+        ``solve_relaxation`` skips the search and leaves the field at 0, which
+        bounds nothing.
+        """
+        info = self._handle.getInfo()
+        return info.mip_dual_bound + tables.objective_constant if info.mip_node_count >= 0 else None
+
+    def _dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants, whether or not presolve found the infeasibility."""
         _, has_ray, values = self._handle.getDualRay()
         return solver_vector(values) if has_ray else None

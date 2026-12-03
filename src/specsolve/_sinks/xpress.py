@@ -21,7 +21,6 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
-    SolveAnswer,
     Solver,
     basis_codes,
     solver_codes,
@@ -55,6 +54,10 @@ _HAS_PRIMAL = frozenset({1, 2})
 #: ``SolveStatus.FAILED``, by value: whether the run errored, which
 #: ``solstatus`` cannot say.
 _SOLVE_FAILED = 2
+
+#: ``MIPStatus.NO_SOL_FOUND``, by value: from it up, a search ran, and below
+#: it the solve stopped at the relaxation.
+_MIP_SEARCHED = 3
 
 
 class Xpress(Solver):
@@ -127,12 +130,8 @@ class Xpress(Solver):
     def _basis(self) -> tuple[Any, Any] | None:
         """``getBasis``, which returns rows first; each status is ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic.
 
-        After a mixed-integer solve Xpress hands back a trivial all-slack
-        basis rather than none, so that is asked of the problem directly; after
-        a barrier run without crossover it refuses.
+        After a barrier run without crossover it refuses.
         """
-        if int(self._p.attributes.mipents):
-            return None
         try:
             rows, columns = self._p.getBasis()
         except _xpress().SolverError:
@@ -155,27 +154,61 @@ class Xpress(Solver):
         """``addMipSol`` over the columns given a value, or for an LP ``loadLPSol``, which takes only a value for every column."""
         import numpy as np
 
-        if not int(self._p.attributes.mipents):
+        if not self._is_discrete:
             self._p.loadLPSol(values, None, None, None)
             return
         given = np.flatnonzero(~np.isnan(values))
         self._p.addMipSol(values[given], given)
 
-    def _run(self, tables: SinkTables) -> SolveAnswer:
-        """Solve what is loaded and read it back; the objective constant is already in the model."""
+    def _solve(self, tables: SinkTables) -> SolveStatus:
         self._p.optimize()
-        status = _status_of(self._p)
-        if not status.is_readable:
-            return self._unreadable(status)
-        return SolveAnswer(
-            status,
-            float(self._p.attributes.objval),
-            solver_vector(self._p.getSolution()),
-            _duals(self._p),
-            _activity(self._p),
-        )
+        return _status_of(self._p)
 
-    def dual_ray(self) -> pl.Series | None:
+    def _objective(self, tables: SinkTables) -> float:
+        """``objval``, which holds the constant the objective's fixed column carries."""
+        return float(self._p.attributes.objval)
+
+    def _primal(self) -> pl.Series:
+        return solver_vector(self._p.getSolution())
+
+    def _dual(self) -> pl.Series | None:
+        """``getDuals``, or ``None`` where Xpress refuses it.
+
+        ``getDuals`` raises on a problem with no rows, which has an empty
+        vector of them.
+        """
+        if not int(self._p.attributes.rows):
+            return solver_vector([])
+        xpress = _xpress()
+        try:
+            return solver_vector(self._p.getDuals())
+        except (xpress.SolverError, xpress.ModelError):
+            return None
+
+    def _activity(self) -> pl.Series:
+        """``rhs - slack``, since Xpress exposes only the slack.
+
+        ``getSlacks`` raises on a problem with no rows rather than returning an
+        empty array.
+        """
+        import numpy as np
+
+        if not int(self._p.attributes.rows):
+            return solver_vector([])
+        slack = np.asarray(self._p.getSlacks(), dtype=np.float64)
+        return solver_vector(np.asarray(self._p.getRHS(), dtype=np.float64) - slack)
+
+    def _dual_bound(self, tables: SinkTables) -> float | None:
+        """``bestbound``, which holds the constant the objective's fixed column carries, where Xpress searched.
+
+        ``mipstatus`` says it did, on a discrete model.
+        An LP's ``bestbound`` is its objective, which no search proved.
+        """
+        if int(self._p.attributes.mipstatus) < _MIP_SEARCHED:
+            return None
+        return float(self._p.attributes.bestbound)
+
+    def _dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants.
 
         ``None`` where presolve found the infeasibility, which is the default;
@@ -301,21 +334,3 @@ def _wording(solution: int) -> str:
     xpress = _xpress()
     names = {int(member): member.name for member in xpress.SolStatus}
     return names.get(solution, str(solution))
-
-
-def _activity(p: Any) -> pl.Series:
-    """Each row's left-hand side at the solution, as ``rhs - slack``: Xpress exposes only the slack."""
-    import numpy as np
-
-    slack = np.asarray(p.getSlacks(), dtype=np.float64)
-    rhs = np.asarray(p.getRHS(), dtype=np.float64)
-    return solver_vector(rhs - slack)
-
-
-def _duals(p: Any) -> pl.Series | None:
-    """Shadow prices in row order, or ``None`` on a mixed-integer model, where Xpress refuses ``getDuals``."""
-    xpress = _xpress()
-    try:
-        return solver_vector(p.getDuals())
-    except (xpress.SolverError, xpress.ModelError):
-        return None

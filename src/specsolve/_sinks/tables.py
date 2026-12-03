@@ -159,6 +159,11 @@ class SinkTables:
         return self.matrix.slice(first, int(self.row_starts[hi]) - first)
 
     @cached_property
+    def is_discrete(self) -> bool:
+        """Whether the model is discrete: a column is integral, or a set restricts one."""
+        return bool(self.sos.height) or bool(self.cols.select((pl.col('vtype') != 'continuous').any()).item())
+
+    @cached_property
     def linear_row_count(self) -> int:
         """How many rows a sink may load as linear constraints: where the quadratic tail starts, or every row."""
         return int(self.qmatrix[ROW][0]) if self.qmatrix.height else self.row_count

@@ -1,0 +1,46 @@
+# resolution parity: a bool parameter as a condition, and the one coordinate of a product over no dimensions.
+models:
+  - &scalar_row
+    dimensions: {f: {dtype: str}}
+    parameters: {cost: {dims: [f]}, budget: {dims: []}}
+    variables:
+      x: {dims: [f], bounds: {lower: 0, upper: 100}}
+      slack: {dims: [], bounds: {lower: 0, upper: 10}}
+    constraints: {budget_row: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}}
+    objective: {sense: maximize, expression: sum(x * cost)}
+data:
+  - &budgeted {f: [a, b, c], cost: {f: [a, b, c], value: [1.0, 2.0, 3.0]}, budget: 120.0}
+
+cases:
+  - id: a-bool-parameter-is-a-condition-on-both-lanes
+    why: A bool parameter reads as its own value, so true keeps the floor at t=0 and false or no row leaves it absent.
+    spec:
+      dimensions: {t: {dtype: int, ordered: true}}
+      parameters: {active: {dims: [t], dtype: bool, missing: false}, cap: {dims: [t]}}
+      variables: {x: {dims: [t], bounds: {lower: 0, upper: cap}}}
+      constraints: {floor: {dims: [t], expression: x >= cap, where: active}}
+      objective: {sense: minimize, expression: 'sum(x, over=t)'}
+    sources: {t: [0, 1, 2], active: {t: [0, 1], value: [true, false]}, cap: {t: [0, 1, 2], value: [1.0, 1.0, 1.0]}}
+    call: both
+    tolerance: 0
+    expect: {objective: 1.0}
+  - id: the-empty-coordinate-builds-on-both-lanes
+    why: A scalar row, a scalar column and a scalar value in one model, each one coordinate and not one per f (#320).
+    spec: *scalar_row
+    sources: *budgeted
+    call: both
+    tolerance: 0
+    expect: {objective: 360.0, dual: {budget_row: {'': 2.0}}, primal: {slack: {'': 10.0}, x: [0.0, 30.0, 100.0]}}
+  - &narrowed
+    id: a-narrowed-scalar-variable-takes-its-row-with-it/left-absent
+    why: Absence spreads through arithmetic at no dimension too, so the budget decides whether the row exists (#340).
+    spec: *scalar_row
+    patch: {variables.slack.where: budget > 999.0}
+    sources: *budgeted
+    call: both
+    tolerance: 0
+    expect: {objective: 600.0, dual: {budget_row: []}}
+  - <<: *narrowed
+    id: a-narrowed-scalar-variable-takes-its-row-with-it/kept
+    patch: {variables.slack.where: budget > 10.0}
+    expect: {objective: 360.0, dual: {budget_row: {'': 2.0}}}

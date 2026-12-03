@@ -31,21 +31,23 @@ that evidence at the load; a subclass owns **the handoff**:
 | | |
 |---|---|
 | `loaded(held, name, …)` | reuse or load again — the whole of that decision |
-| `Solver.run(tables, basis=)` | `_run`, and `_basis` read against the model's bounds where asked, plus the refusal of a vector that does not span the model |
+| `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start_from_basis(basis)` / `start_from_values(values)` | `_start_from_basis` / `_start_from_values`, plus the refusal of either that does not span the model |
 | `Solver.push(tables)` | only after `loaded` matched the digest: `_change_coefficients` for the coefficients that changed, then `_push` |
 | `_load(tables)` | hand the model over and hold what reads it back |
 | `_push(tables)` | new bounds, costs and right-hand sides |
 | `_change_coefficients(rows, cols, values)` | set existing coefficients to new values |
-| `_run(tables)` | solve what is loaded, and read it back |
+| `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
+| `_objective(tables)`, `_primal()`, `_dual()`, `_activity()` | one value each off the last solve |
 | `_basis()` | the basis the last run ended on, in `BASIS_STATUSES`' words, or `None` |
 | `_start_from_basis(basis)` | set a `Basis` on the loaded model in the solver's own statuses |
-| `_start_from_values(values)` | hand a value per column to the solver to start from, an LP's as a mixed-integer model's |
+| `_start_from_values(values)` | hand a value per column to the solver to start from, as a MIP start where `self._is_discrete` |
+| `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
 | `forget()` | discard the work the last solve did, keeping the model loaded |
 | `close()` | drop the handle, and any licence with it |
 
-The first four are the family's and identical for everyone; the last ten are a
+The first four are the family's and identical for everyone; the last twelve are a
 member's, and are its own library's shape. Nothing above the family decides
 which solver to keep or checks what one returned — an engine hands over a `SinkTables`
 and is given an answer.
@@ -130,7 +132,7 @@ asks for nothing, and the same goes for a square the data prices at zero or an
 integer variable no column is built for. Nothing is
 rewritten at the handoff: the language writes a set out itself,
 `to_spec(...).expand()` stating each as binaries and linking rows, and that is
-the model a sink without the concept is given. `_load`, `push`, `_run` and the
+the model a sink without the concept is given. `_load`, `push`, `_solve` and the
 span check see one model, the one that was built, so a member is written as
 though the fifth stream were never there.
 
@@ -155,7 +157,7 @@ places it bites are worth naming because neither is a choice:
 ## Adding one
 
 **A solver:** `<name>.py` named for the solver, defining a `Solver`
-subclass named for it — its `name`, `_load`, `push`, `_run`, `close` — and the
+subclass named for it — its `name`, `_load`, `push`, `_solve` and its readers, `close` — and the
 class in the tuple `SOLVERS` is built from. What a caller is told about it, such
 as `dual_ray_advice`, is a `ClassVar` beside them. Constructing it loads the
 model and stops there, which is what `bench/` measures.
@@ -163,7 +165,12 @@ Import the solver **inside the function** and declare an extra for it — the
 module boundary is the fence, the lazy import is what keeps this package free
 to import for callers who will never use it. Copy linopy's status map for it
 and pin the copy in `tests/test_solve_status.py`, including anywhere you
-deliberately diverge.
+deliberately diverge. A reader reads one value and never tests the status or
+the model: `Solver.run` calls it only where an answer may carry that value.
+Where a start depends on whether the model is discrete, an integer column or a
+set, read `self._is_discrete`, taken off the tables at the load, never the
+solver's own attribute. Whether a search proved a bound is the
+library's to say.
 
 **A writer:** `<format>.py`, one line in `WRITERS` keyed by suffix,
 holding a `Writer(write, capabilities)` — a function has nowhere to carry a

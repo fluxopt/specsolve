@@ -1,0 +1,47 @@
+# sum(x, over=c, by=r[l, m]): one grouping onto a pair of dimensions, the empty combination and the declared order.
+data:
+  - &placed
+    cost: {generator: [g1, g2, g3, g4], value: [1.0, 2.0, 3.0, 4.0]}
+    limit: {bus: [a, a, b, b], technology: [wind, sun, wind, sun], value: [10.0, 5.0, 7.0, 1.0]}
+    demand: 20.0
+    generator: {generator: [g1, g2, g3, g4]}
+    gen_placement: {generator: [g1, g2, g3, g4], bus: [a, a, b, b], technology: [wind, sun, wind, wind]}
+    bus: [a, b]
+    technology: [wind, sun]
+
+cases:
+  - &pair
+    id: grouping-onto-two-dimensions-agrees-across-the-lanes
+    why: (a, wind) caps g1 at 10 and (a, sun) g2 at 5, and the cheaper g3 takes the rest of the 20 from the pair it shares with g4.
+    spec: tests/frozen/models/group_onto_a_pair_placement.yaml
+    sources: *placed
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect: {objective: 35.0, primal: {p: {g1: 10.0, g2: 5.0, g3: 5.0, g4: 0.0}}}
+  - <<: *pair
+    id: a-combination-no-member-lands-on-is-a-group-of-nothing
+    why: (b, sun) has no generator, so tightening its limit to zero binds nothing and changes no answer on either lane.
+    sources: {<<: *placed, limit: {bus: [a, a, b, b], technology: [wind, sun, wind, sun], value: [10.0, 5.0, 7.0, 0.0]}}
+    expect: {objective: 35.0}
+  - <<: *pair
+    id: an-empty-combination-does-not-take-its-row-with-it
+    why: A row whose group is empty and whose other terms are not is still a row, so headroom at (b, sun) is 1 and not 100.
+    patch:
+      variables.headroom: {dims: [bus, technology], bounds: {lower: 0, upper: 100}}
+      constraints.technology_at_bus.expression: 'sum(p, over=generator, by=gen_placement[bus, technology]) + headroom <= limit'
+      objective.expression: 'sum(p * cost, over=generator) - sum(sum(headroom, over=bus), over=technology)'
+    expect: {objective: 32.0, primal: {headroom: {'a,sun': 0.0, 'a,wind': 0.0, 'b,sun': 1.0, 'b,wind': 2.0}}}
+  - <<: *pair
+    id: a-declared-order-the-groupby-would-not-pick
+    why: A groupby sorts its groups and the dimension keeps the declared order, so the linopy lane has to put its result back.
+    sources: {<<: *placed, technology: [wind, sun]}
+    expect: {objective: 35.0}
+  - id: a-call-walks-one-table-and-says-so
+    why: A pair of dimensions comes from one relation's two columns, not from two relations.
+    spec: tests/frozen/models/group_onto_a_pair_placement.yaml
+    patch:
+      relations.gen_bus: {key: generator, values: bus}
+      constraints.technology_at_bus.expression: 'sum(p, over=generator, by=[gen_placement, gen_bus]) <= limit'
+    call: check
+    expect: {raises: SchemaError, says: takes columns of one relation}
