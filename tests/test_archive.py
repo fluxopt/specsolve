@@ -1737,28 +1737,33 @@ _UNDECLARED = 'sum(p * cost, over=generator)'
 class TestAnArchiveInAnotherLayout:
     """A file in another layout is refused by name, and `read_inputs` still reads a spec and data it can."""
 
+    @pytest.mark.parametrize(
+        ('stamp', 'named'),
+        [
+            pytest.param(
+                {'layout': 0, 'specsolve': '0.0.1a359'},
+                f'layout 0, written by specsolve 0.0.1a359, and this package reads layout {ANSWER_LAYOUT}',
+                id='another-layout',
+            ),
+            pytest.param({'answer': 0}, 'with no layout stamp', id='the-stamp-0.1.0-wrote'),
+            pytest.param(None, 'with no layout stamp', id='no-stamp'),
+        ],
+    )
     def test_an_answer_in_another_layout_is_refused_by_name(
-        self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+        self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, stamp: dict | None, named: str
     ) -> None:
         """An answer in another layout names the specsolve that wrote it; one with no stamp is refused too."""
         archive = tmp_path / 'solution'
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=archive)
-        stamp = archive / ANSWER_DIR / 'format.json'
-        stamp.write_text(json.dumps({'layout': 0, 'specsolve': '0.0.1a359'}))
+        file = archive / ANSWER_DIR / 'format.json'
+        if stamp is None:
+            file.unlink()
+        else:
+            file.write_text(json.dumps(stamp))
 
         with pytest.raises(sps.errors.LayoutError, match=r'sps\.read_inputs') as refused:
             sps.read_archive(archive)
-        assert f'layout 0, written by specsolve 0.0.1a359, and this package reads layout {ANSWER_LAYOUT}' in str(
-            refused.value
-        ), 'the refusal names the layout it found and the version that wrote it'
-
-        stamp.write_text(json.dumps({'answer': 0}))  # what 0.1.0 wrote
-        with pytest.raises(sps.errors.LayoutError, match='with no layout stamp'):
-            sps.read_archive(archive)
-
-        stamp.unlink()
-        with pytest.raises(sps.errors.LayoutError, match='with no layout stamp'):
-            sps.read_archive(archive)
+        assert named in str(refused.value), 'the refusal names the layout it found, and the version where one wrote it'
 
     @pytest.mark.parametrize('suffix', [pytest.param('', id='directory'), pytest.param('.zip', id='zip')])
     def test_read_inputs_reads_the_spec_and_the_data_of_an_archive_whose_answer_is_in_another_layout(

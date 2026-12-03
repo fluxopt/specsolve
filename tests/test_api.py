@@ -22,6 +22,7 @@ from mathspec import to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
+from specsolve._answer.outputs import OUTPUTS
 from specsolve._names import COEFF
 from specsolve.errors import DimensionError
 from tests.conftest import (
@@ -1120,19 +1121,35 @@ class TestAResultAndItsBridges:
         assert list(ds['shed'].dims) == ['snapshot'], 'each variable keeps its own dimensions'
         assert set(subset.data_vars) == {'shed'}
 
-    def test_a_closed_result_says_it_was_closed(self, dispatch_yaml, dispatch_table_inputs):
-        """After `close` the readers say so; tables read before it stay valid."""
-        sources = dispatch_table_inputs
-        sol = sps.solve(dispatch_yaml, sources)
+    def test_what_was_read_before_a_close_stays_valid(self, dispatch_yaml, dispatch_table_inputs):
+        sol = sps.solve(dispatch_yaml, dispatch_table_inputs)
         table = sol.primal('p')
         objective = sol.objective
         sol.close()
 
         assert table.height > 0, 'a table read before the close is its own data'
         assert sol.objective == objective, 'and the outcome needs no model to report'
-        for read in (lambda: sol.primal('p'), lambda: sol.dual('power_balance')):
-            with pytest.raises(sps.errors.SpecsolveError, match='this result was closed'):
-                read()
+
+    @pytest.mark.parametrize(
+        'read',
+        [
+            pytest.param(lambda result: result.primal('p'), id='primal'),
+            pytest.param(lambda result: result.dual('power_balance'), id='dual'),
+            pytest.param(lambda result: result.evaluate('sum(p, over=generator)'), id='evaluate'),
+            pytest.param(lambda result: result.dual_ray('power_balance'), id='dual-ray'),
+            pytest.param(lambda result: result.activity('power_balance'), id='activity'),
+            pytest.param(lambda result: result.slack('power_balance'), id='slack'),
+            pytest.param(lambda result: result.reduced_cost('p'), id='reduced-cost'),
+            pytest.param(lambda result: result.variable_basis('p'), id='variable-basis'),
+            pytest.param(lambda result: result.constraint_basis('power_balance'), id='constraint-basis'),
+        ],
+    )
+    def test_a_closed_result_says_it_was_closed(self, dispatch_yaml, dispatch_table_inputs, read):
+        """Every reader says so before it says anything else, whichever table it would have read."""
+        result = sps.solve(dispatch_yaml, dispatch_table_inputs, outputs=set(OUTPUTS))
+        result.close()
+        with pytest.raises(sps.errors.SpecsolveError, match='this result was closed'):
+            read(result)
 
 
 class TestTidy:

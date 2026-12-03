@@ -29,6 +29,7 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 
+import specsolve as sps
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
@@ -513,7 +514,6 @@ def solve_built(built: BuiltModel) -> Result:
 @pytest.fixture(scope='module')
 def sweep() -> Sweep:
     """The scenario sweep, solved once for every test that only reads it."""
-    import specsolve as sps
     from tests.models import scenario_sources
 
     return sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'))
@@ -522,7 +522,6 @@ def sweep() -> Sweep:
 @pytest.fixture(scope='module')
 def priced() -> Sweep:
     """The overlapping-window sweep of the expression-bearing model, solved once."""
-    import specsolve as sps
     from tests.models import SPENDING, span_sources
 
     return sps.solve_over(
@@ -552,8 +551,6 @@ def answer_of(runs: Sweep) -> pl.DataFrame:
 
 def objective_alone(spec, sources, axis, key, **given) -> float:
     """The objective of one slice, built by `build_slice` and solved alone."""
-    import specsolve as sps
-
     with sps.build_slice(spec, sources, axis, key, **given) as model:
         return model.solve().objective
 
@@ -607,3 +604,39 @@ EXECUTORS = [
         ),
     ),
 ]
+
+
+def _pooled(pool):
+    def shape(tmp_path, *model, **asked):
+        with pool() as live:
+            return sps.solve_over(*model, executor=live, **asked)
+
+    return shape
+
+
+def _archived_as(name: str, reader: str):
+    def shape(tmp_path, *model, **asked):
+        sps.solve_over(*model, archive=tmp_path / name, **asked)
+        return getattr(sps, reader)(tmp_path / name)
+
+    return shape
+
+
+#: Every shape the answer of a sweep takes, under the name a test id carries.
+#: Each solves the sweep it is given, as ``shape(tmp_path, spec, sources, axis, **asked)``,
+#: and hands it back in that shape: held in memory, solved in a pool, archived
+#: as it went, and read or scanned off its directory or its zip.
+SWEEP_SHAPES = {
+    'held': lambda tmp_path, *model, **asked: sps.solve_over(*model, **asked),
+    'threaded': _pooled(lambda: ThreadPoolExecutor(2)),
+    'in-processes': _pooled(lambda: process_pool('spawn')),
+    'archiving': lambda tmp_path, *model, **asked: sps.solve_over(*model, archive=tmp_path / 'run', **asked),
+    'read': _archived_as('run', 'read_archive'),
+    'scanned': _archived_as('run', 'scan_archive'),
+    'archived': _archived_as('run.zip', 'read_archive'),
+}
+
+
+def sweep_shapes(*names: str) -> list:
+    """The named `SWEEP_SHAPES` as parameters, or every one of them."""
+    return [pytest.param(SWEEP_SHAPES[name], id=name) for name in names or SWEEP_SHAPES]

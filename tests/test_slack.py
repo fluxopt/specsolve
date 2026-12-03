@@ -16,14 +16,14 @@ import pytest
 
 import specsolve as sps
 from specsolve._engine import readback
-from specsolve.errors import SpecsolveError
+from tests.conftest import sweep_shapes
 from tests.fixtures import DISPATCH_SPEC
 from tests.models import scenario_sources
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from specsolve.types import Output, Sweep
+    from specsolve.types import Output
 
 SLACK: frozenset[Output] = frozenset({'slack'})
 
@@ -84,39 +84,13 @@ class TestTheSlackOfOneSolve:
             assert answer.slack('floor')['value'].item() == pytest.approx(0.5), 'half a unit above a floor of 1.5'
             assert answer.slack('cap')['value'].item() == pytest.approx(2.0), 'two below a cap of 4'
 
-    def test_an_archived_answer_reads_back_its_slack(self, tmp_path: Path) -> None:
-        with sps.solve(spec({'cap': 'x <= 4', 'floor': 'x >= 1'}), {}, outputs=SLACK, archive=tmp_path) as answer:
-            live = answer.slack('cap')
-        assert sps.read_archive(tmp_path).slack('cap').equals(live)
-
-    def test_a_solve_not_asked_for_its_slack_names_the_output(self) -> None:
-        with (
-            sps.solve(spec({'cap': 'x <= 4', 'floor': 'x >= 1'}), {}) as answer,
-            pytest.raises(SpecsolveError, match=r"outputs=\{'slack'\}"),
-        ):
-            answer.slack('cap')
-
-
-#: The dispatch model of ``test_solve_over``: ``balance`` is an equality, met at
-#: every snapshot, so its slack is zero in every scenario.
-SHAPES = [pytest.param(how, id=how) for how in ('held', 'archiving', 'archived')]
-
-
-def _swept(tmp_path: Path, how: str) -> Sweep:
-    axis = sps.EachLabel('scenario')
-    if how == 'archived':
-        sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=SLACK, archive=tmp_path / 'run.zip')
-        archive = sps.read_archive(tmp_path / 'run.zip')
-        assert isinstance(archive, sps.types.Sweep)
-        return archive
-    archiving = {'archive': tmp_path / 'run'} if how == 'archiving' else {}
-    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=SLACK, **archiving)
-
 
 class TestTheSlackOfASweep:
-    @pytest.mark.parametrize('how', SHAPES)
-    def test_a_sweep_reads_each_slices_slack(self, tmp_path: Path, how: str) -> None:
-        table = _swept(tmp_path, how).slack('balance')
+    @pytest.mark.parametrize('swept', sweep_shapes('held', 'archiving', 'archived'))
+    def test_a_sweep_reads_each_slices_slack(self, tmp_path: Path, swept) -> None:
+        """``balance`` of the dispatch model is an equality, met at every snapshot of every scenario."""
+        axis = sps.EachLabel('scenario')
+        table = swept(tmp_path, DISPATCH_SPEC, scenario_sources(), axis, outputs=SLACK).slack('balance')
         assert table.height == 12, 'three scenarios of four snapshots'
         assert np.abs(table['value'].to_numpy()).max() < 1e-9, (
             'an equality met at every snapshot is zero away from binding'

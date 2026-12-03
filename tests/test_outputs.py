@@ -9,9 +9,8 @@ each refuses the rest with the same message naming the rewrite.
 from __future__ import annotations
 
 import json
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import re
 from dataclasses import replace
-from multiprocessing import get_context
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -19,6 +18,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUT_KINDS, OUTPUTS
+from tests.conftest import SWEEP_SHAPES
 from tests.fixtures import DISPATCH_SPEC
 from tests.models import STATIC, WINDOW, WINDOW_AXIS, scenario_sources, span_sources
 
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from specsolve.types import Output, Result, Sweep
 
 ACTIVITY: frozenset[Output] = frozenset({'activity'})
+EVERY: frozenset[Output] = frozenset(OUTPUTS)
 NONE: frozenset[Output] = frozenset()
 SCENARIO = sps.EachLabel('scenario')
 LOAD = [5.0, 6.0, 7.0, 8.0]
@@ -39,6 +40,10 @@ ONE = {
 }
 
 type Answer = Result | Sweep
+
+#: An entry of the dispatch model for each kind of table an output carries: its one constraint, or its one variable.
+ENTRY = {kind: 'balance' if carried.per == 'constraint' else 'p' for kind, carried in OUTPUT_KINDS.items()}
+KINDS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
 
 
 # ---------------------------------------------------------------------------
@@ -118,39 +123,8 @@ def _archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
     return archive
 
 
-def _swept(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs)
-
-
-def _threaded(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    with ThreadPoolExecutor(2) as pool:
-        return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, executor=pool)
-
-
-def _in_processes(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    with ProcessPoolExecutor(2, mp_context=get_context('spawn')) as pool:
-        return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, executor=pool)
-
-
-def _archiving(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, archive=tmp_path / 'run')
-
-
-def _sweep_read(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    _archiving(outputs, tmp_path)
-    return sps.read_archive(tmp_path / 'run')
-
-
-def _sweep_scanned(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    _archiving(outputs, tmp_path)
-    return sps.scan_archive(tmp_path / 'run')
-
-
-def _sweep_archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, archive=tmp_path / 'run.zip')
-    archive = sps.read_archive(tmp_path / 'run.zip')
-    assert isinstance(archive, sps.types.Sweep)
-    return archive
+def _a_sweep(shape: Callable[..., Sweep]) -> Callable[[frozenset[Output], Path], Answer]:
+    return lambda outputs, tmp_path: shape(tmp_path, DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs)
 
 
 RESULTS = [
@@ -158,15 +132,7 @@ RESULTS = [
     pytest.param(_scanned, id='scanned-result'),
     pytest.param(_archived, id='archived-result'),
 ]
-SWEEPS = [
-    pytest.param(_swept, id='sweep'),
-    pytest.param(_threaded, id='threaded-sweep'),
-    pytest.param(_in_processes, id='sweep-in-processes'),
-    pytest.param(_archiving, id='archiving-sweep'),
-    pytest.param(_sweep_read, id='read-sweep'),
-    pytest.param(_sweep_scanned, id='scanned-sweep'),
-    pytest.param(_sweep_archived, id='archived-sweep'),
-]
+SWEEPS = [pytest.param(_a_sweep(shape), id=f'{name}-sweep') for name, shape in SWEEP_SHAPES.items()]
 
 
 class TestEveryShapeAnAnswerTakes:
@@ -197,19 +163,33 @@ class TestEveryShapeAnAnswerTakes:
             )
         assert answer.scan('balance', kind='activity').collect().height == 12, 'three scenarios of four snapshots'
 
+    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize(
+        'opened', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scanned')]
+    )
+    def test_an_archive_holds_each_output_as_the_solve_read_it(self, opened, kind: str, tmp_path: Path) -> None:
+        with sps.solve(DISPATCH_SPEC, ONE, outputs=EVERY, archive=tmp_path / 'run') as answer:
+            live = getattr(answer, kind)(ENTRY[kind])
+        assert getattr(opened(tmp_path / 'run'), kind)(ENTRY[kind]).equals(live), (
+            f'the {kind} table read off the archive is the one the solve read'
+        )
+
     @pytest.mark.parametrize('answered', [*RESULTS, *SWEEPS])
+    @pytest.mark.parametrize('kind', KINDS)
     @pytest.mark.parametrize(
         'read',
         [
-            pytest.param(lambda answer: answer.activity('balance'), id='reader'),
-            pytest.param(lambda answer: answer.to_pandas('balance', kind='activity'), id='to-pandas'),
-            pytest.param(lambda answer: answer.to_dataset(kind='activity'), id='to-dataset'),
+            pytest.param(lambda answer, kind: getattr(answer, kind)(ENTRY[kind]), id='reader'),
+            pytest.param(lambda answer, kind: answer.to_pandas(ENTRY[kind], kind=kind), id='to-pandas'),
+            pytest.param(lambda answer, kind: answer.to_dataset(kind=kind), id='to-dataset'),
         ],
     )
-    def test_an_output_not_asked_for_is_refused_by_name(self, answered, read, tmp_path: Path) -> None:
+    def test_an_output_not_asked_for_is_refused_by_name(self, answered, kind: str, read, tmp_path: Path) -> None:
+        """Every kind of table, read every way off every shape of answer, names the output that carries it."""
         answer = answered(NONE, tmp_path)
-        with pytest.raises(sps.errors.SpecsolveError, match=r"Solve again with outputs=\{'activity'\}"):
-            read(answer)
+        asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind].output}'}}")
+        with pytest.raises(sps.errors.SpecsolveError, match=asked):
+            read(answer, kind)
 
     @pytest.mark.parametrize('answered', [*RESULTS, *SWEEPS])
     def test_an_answer_not_asked_for_an_output_writes_none(self, answered, tmp_path: Path) -> None:

@@ -462,12 +462,6 @@ class TestAnExpressionTheFileNeverNamed:
             [300.0, 720.0, 480.0]
         ), "the splice lands beside the declared one, so the expression still reads the model's own entry"
 
-    def test_a_closed_result_refuses_to_evaluate(self):
-        result = sps.solve(SPEC, sources())
-        result.close()
-        with pytest.raises(SpecsolveError, match='was closed'):
-            result.evaluate('sum(p, over=generator)')
-
     def test_an_evaluated_expression_names_nothing_and_so_is_not_a_kind(self, tmp_path):
         """It is not archived or enumerated: a quantity worth keeping across runs is worth declaring."""
         with sps.solve(SPEC, sources(), archive=tmp_path / 'case') as archived:

@@ -21,12 +21,13 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import NoSolutionError, SpecsolveError
+from tests.conftest import sweep_shapes
 from tests.models import QUADRATIC_ROW
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from specsolve.types import Output, Sweep
+    from specsolve.types import Output
 
 RTOL = 1e-6
 
@@ -174,11 +175,6 @@ class TestWhatAReducedCostIs:
                     f'{name} is interior on both generators; 1e-3 is the barrier the QCP stops at'
                 )
 
-    def test_an_archived_answer_reads_back_the_reduced_costs_it_was_asked_for(self, tmp_path: Path) -> None:
-        with sps.solve(spec('minimize', 'sum(p, over=g) >= total'), SOURCES, outputs=RC, archive=tmp_path) as answer:
-            live = answer.reduced_cost('p')
-        assert sps.read_archive(tmp_path).reduced_cost('p').equals(live)
-
     def test_the_table_is_tidy_over_the_variable_dims(self) -> None:
         with sps.solve(spec('minimize', 'sum(p, over=g) >= total'), SOURCES, outputs=RC) as answer:
             table = answer.reduced_cost('p')
@@ -214,13 +210,6 @@ class TestWhereThereIsNoneToRead:
         with pytest.raises(SpecsolveError, match='mixed-integer'):
             sps.read_archive(tmp_path).reduced_cost('p')
 
-    def test_a_solve_not_asked_for_reduced_costs_names_the_output(self) -> None:
-        with (
-            sps.solve(spec('minimize', 'sum(p, over=g) >= total'), SOURCES) as answer,
-            pytest.raises(SpecsolveError, match=r"outputs=\{'reduced_cost'\}"),
-        ):
-            answer.reduced_cost('p')
-
     def test_an_infeasible_solve_has_no_values_to_read(self) -> None:
         """The refusal ``primal`` gives, ahead of the one about the duals."""
         short = {**SOURCES, 'total': pl.DataFrame({'value': [100.0]})}
@@ -228,12 +217,6 @@ class TestWhereThereIsNoneToRead:
             sps.solve(spec('minimize', 'sum(p, over=g) >= total'), short, outputs=RC) as answer,
             pytest.raises(NoSolutionError),
         ):
-            answer.reduced_cost('p')
-
-    def test_a_closed_result_says_so(self) -> None:
-        answer = sps.solve(spec('minimize', 'sum(p, over=g) >= total'), SOURCES, outputs=RC)
-        answer.close()
-        with pytest.raises(SpecsolveError, match='closed'):
             answer.reduced_cost('p')
 
     def test_a_variable_nothing_declares_is_a_key_error(self) -> None:
@@ -248,34 +231,24 @@ class TestWhereThereIsNoneToRead:
 #: is capped and ``c`` is marginal at 3, so every generator's reduced cost moves.
 SCENARIOS = {**SOURCES, 'total': pl.DataFrame({'scenario': ['low', 'high'], 'value': [5.0, 9.0]})}
 BY_HAND = {'low': [-1.0, 0.0, 1.0], 'high': [-2.0, -1.0, 0.0]}
-
-
-def _swept(tmp_path: Path, model_spec: dict, how: str) -> Sweep:
-    axis = sps.EachLabel('scenario')
-    if how == 'archived':
-        sps.solve_over(model_spec, SCENARIOS, axis, outputs=RC, archive=tmp_path / 'run.zip')
-        archive = sps.read_archive(tmp_path / 'run.zip')
-        assert isinstance(archive, sps.types.Sweep)
-        return archive
-    archiving = {'archive': tmp_path / 'run'} if how == 'archiving' else {}
-    return sps.solve_over(model_spec, SCENARIOS, axis, outputs=RC, **archiving)
-
-
-SHAPES = [pytest.param(how, id=how) for how in ('held', 'archiving', 'archived')]
+AXIS = sps.EachLabel('scenario')
+SHAPES = sweep_shapes('held', 'archiving', 'archived')
 
 
 class TestSweeps:
-    @pytest.mark.parametrize('how', SHAPES)
-    def test_a_sweep_reads_each_slices_reduced_costs(self, tmp_path: Path, how: str) -> None:
+    @pytest.mark.parametrize('swept', SHAPES)
+    def test_a_sweep_reads_each_slices_reduced_costs(self, tmp_path: Path, swept) -> None:
         """Each slice's reduced costs, keyed by slice, as that slice solved alone reads them."""
-        sweep = _swept(tmp_path, spec('minimize', 'sum(p, over=g) >= total'), how)
+        sweep = swept(tmp_path, spec('minimize', 'sum(p, over=g) >= total'), SCENARIOS, AXIS, outputs=RC)
         for (scenario,), table in sweep.reduced_cost('p').partition_by('scenario', as_dict=True).items():
             assert table['value'].to_list() == pytest.approx(BY_HAND[scenario], abs=RTOL), (
                 f'slice {scenario!r} is priced at its own marginal generator'
             )
 
-    @pytest.mark.parametrize('how', SHAPES)
-    def test_an_integer_sweep_gives_the_duals_reason(self, tmp_path: Path, how: str) -> None:
-        sweep = _swept(tmp_path, spec('minimize', 'sum(p, over=g) >= total', domain='integer'), how)
+    @pytest.mark.parametrize('swept', SHAPES)
+    def test_an_integer_sweep_gives_the_duals_reason(self, tmp_path: Path, swept) -> None:
+        sweep = swept(
+            tmp_path, spec('minimize', 'sum(p, over=g) >= total', domain='integer'), SCENARIOS, AXIS, outputs=RC
+        )
         with pytest.raises(SpecsolveError, match='mixed-integer'):
             sweep.reduced_cost('p')

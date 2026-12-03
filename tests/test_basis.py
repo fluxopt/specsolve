@@ -8,8 +8,6 @@ each side next to one that is loose.
 
 from __future__ import annotations
 
-import multiprocessing
-from concurrent.futures import ProcessPoolExecutor
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -18,13 +16,14 @@ import pytest
 import specsolve as sps
 from specsolve._answer.outputs import NO_BASIS
 from specsolve.errors import SpecsolveError
+from tests.conftest import sweep_shapes
 from tests.fixtures import DISPATCH_SPEC
 from tests.models import VERTEX, scenario_sources
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from specsolve.types import Output, Sweep
+    from specsolve.types import Output
 
 BASIS: frozenset[Output] = frozenset({'basis'})
 
@@ -52,25 +51,6 @@ NO_CROSSOVER = {
 }
 
 
-#: The dispatch model of ``test_solve_over``: ``balance`` is an equality, so it
-#: is ``fixed`` or ``basic`` in every scenario, never at one side.
-SHAPES = [pytest.param(how, id=how) for how in ('held', 'process-pool', 'archiving', 'archived')]
-
-
-def _swept(tmp_path: Path, how: str, outputs: frozenset[Output] = BASIS) -> Sweep:
-    axis = sps.EachLabel('scenario')
-    if how == 'archived':
-        sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=outputs, archive=tmp_path / 'run.zip')
-        archive = sps.read_archive(tmp_path / 'run.zip')
-        assert isinstance(archive, sps.types.Sweep)
-        return archive
-    if how == 'process-pool':
-        with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('spawn')) as pool:
-            return sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=outputs, executor=pool)
-    archiving = {'archive': tmp_path / 'run'} if how == 'archiving' else {}
-    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=outputs, **archiving)
-
-
 class TestTheBasisOfOneSolve:
     def test_every_sink_reads_the_same_basis_in_the_same_words(self, solver_name: str) -> None:
         with sps.solve(*VERTEX.inputs, solver_name=solver_name, outputs=BASIS) as answer:
@@ -83,13 +63,6 @@ class TestTheBasisOfOneSolve:
         with sps.solve(*VERTEX.inputs, outputs=BASIS) as answer:
             dtype = answer.variable_basis('x')['value'].dtype
         assert dtype == pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic']), 'the five words, in order'
-
-    def test_an_archived_answer_reads_back_its_basis(self, tmp_path: Path) -> None:
-        with sps.solve(*VERTEX.inputs, outputs=BASIS, archive=tmp_path) as answer:
-            live = answer.variable_basis('u'), answer.constraint_basis('cap')
-        loaded = sps.read_archive(tmp_path)
-        assert loaded.variable_basis('u').equals(live[0])
-        assert loaded.constraint_basis('cap').equals(live[1])
 
     def test_a_constraint_named_as_a_variable_keeps_its_own_basis(self, tmp_path: Path) -> None:
         """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own.
@@ -111,14 +84,6 @@ class TestTheBasisOfOneSolve:
         assert {'answer/variable_basis/x.parquet', 'answer/constraint_basis/x.parquet'} <= set(catalog['path']), (
             'the catalog names each half of the basis at its own path'
         )
-
-    @pytest.mark.parametrize(('reader', 'name'), [('variable_basis', 'x'), ('constraint_basis', 'cap')])
-    def test_a_solve_not_asked_for_its_basis_names_the_output(self, reader: str, name: str) -> None:
-        with (
-            sps.solve(*VERTEX.inputs) as answer,
-            pytest.raises(SpecsolveError, match=r"outputs=\{'basis'\}"),
-        ):
-            getattr(answer, reader)(name)
 
     @pytest.mark.parametrize(
         ('spec', 'how'),
@@ -170,9 +135,10 @@ class TestTheBasisOfOneSolve:
 
 
 class TestTheBasisOfASweep:
-    @pytest.mark.parametrize('how', SHAPES)
-    def test_a_sweep_reads_each_slices_basis(self, tmp_path: Path, how: str) -> None:
-        sweep = _swept(tmp_path, how)
+    @pytest.mark.parametrize('swept', sweep_shapes('held', 'in-processes', 'archiving', 'archived'))
+    def test_a_sweep_reads_each_slices_basis(self, tmp_path: Path, swept) -> None:
+        """``balance`` of the dispatch model is an equality, so it is ``fixed`` or ``basic`` in every scenario."""
+        sweep = swept(tmp_path, DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), outputs=BASIS)
         rows = sweep.constraint_basis('balance')
         columns = sweep.variable_basis('p')
         assert rows.height == 12, 'three scenarios of four snapshots'

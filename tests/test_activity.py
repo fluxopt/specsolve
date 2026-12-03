@@ -90,11 +90,3 @@ class TestWhereThereIsNoneToRead:
             assert not result.has_primal
             with pytest.raises(NoSolutionError, match='cannot read the activity'):
                 result.activity('power_balance')
-
-    def test_a_closed_result_refuses_activity(self, dispatch_yaml, dispatch_table_inputs):
-        """close() releases the activity tables with the primal and dual ones."""
-        data = dispatch_table_inputs
-        with sps.solve(dispatch_yaml, data, outputs=ACTIVITY) as sol:
-            pass
-        with pytest.raises(SpecsolveError, match='closed'):
-            sol.activity('power_balance')

@@ -55,6 +55,12 @@ reach.
 - **A model two modules solve lives in `tests/models.py`**, as a `Model` with
   its sources, or as a spec beside the function that makes its data. No test
   module imports from another; `test_suite_layout.py` checks it.
+- **A claim about every output, or every shape of answer, is one test over the
+  list.** `OUTPUT_KINDS` names the tables an output carries and
+  `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: held, pooled,
+  archived as it went, read and scanned. `test_outputs.py` runs both, so a new
+  output or a new shape is covered by being listed, and a reader's own module
+  keeps only what is particular to that reader.
 - **A module holds one group of tests, or it holds classes.** A module that
   makes one claim stays flat, and its docstring is the claim. One that makes
   several gives each a class, named for the claim as a phrase:
