@@ -31,11 +31,12 @@ that evidence at the load; a subclass owns **the handoff**:
 | | |
 |---|---|
 | `loaded(held, name, …)` | reuse or load again — the whole of that decision |
-| `Solver.run(tables, basis=)` | `_run`, the ray, basis and bound it asks for, and the answer `SolveAnswer.of` makes of them — the one place the rules every solver's answer holds are written and applied; plus the refusal of a vector that does not span the model |
+| `Solver.run(tables, basis=)` | `_solve`, then each reader the status and the model let the answer hold — the one place that decides whether a value is read, by the rules `SolveAnswer` states; plus the refusal of a vector that does not span the model |
 | `Solver.start_from_basis(basis)` / `start_from_values(values)` | `_start_from_basis` / `_start_from_values`, plus the refusal of either that does not span the model |
 | `_load(tables)` | hand the model over and hold what reads it back |
 | `push(tables)` | only after `loaded` matched the digest — new bounds, costs and right-hand sides |
-| `_run(tables)` | solve what is loaded, and read it back |
+| `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
+| `_objective(tables)`, `_primal()`, `_duals()`, `_activity()` | one value each off the last solve, in the library's own calls |
 | `_basis()` | the basis the last run ended on, in `BASIS_STATUSES`' words, or `None` |
 | `_start_from_basis(basis)` | set a `Basis` on the loaded model in the solver's own statuses |
 | `_start_from_values(values)` | hand a value per column to the solver to start from, as a mixed-integer model's where `self._discrete` says it branches |
@@ -44,7 +45,7 @@ that evidence at the load; a subclass owns **the handoff**:
 | `forget()` | discard the work the last solve did, keeping the model loaded |
 | `close()` | drop the handle, and any licence with it |
 
-The first three are the family's and identical for everyone; the last ten are a
+The first three are the family's and identical for everyone; the last eleven are a
 member's, and are its own library's shape. Nothing above the family decides
 which solver to keep or checks what one returned — an engine hands over a `SinkTables`
 and is given an answer.
@@ -126,7 +127,7 @@ asks for nothing, and the same goes for a square the data prices at zero or an
 integer variable no column is built for. Nothing is
 rewritten at the handoff: the language writes a set out itself,
 `to_spec(...).expand()` stating each as binaries and linking rows, and that is
-the model a sink without the concept is given. `_load`, `push`, `_run` and the
+the model a sink without the concept is given. `_load`, `push`, `_solve` and the
 span check see one model, the one that was built, so a member is written as
 though the fifth stream were never there.
 
@@ -151,7 +152,7 @@ places it bites are worth naming because neither is a choice:
 ## Adding one
 
 **A solver:** `<name>.py` named for the solver, defining a `Solver`
-subclass named for it — its `name`, `_load`, `push`, `_run`, `close` — and the
+subclass named for it — its `name`, `_load`, `push`, `_solve` and its readers, `close` — and the
 class in the tuple `SOLVERS` is built from. What a caller is told about it, such
 as `dual_ray_advice`, is a `ClassVar` beside them. Constructing it loads the
 model and stops there, which is what `bench/` measures.
@@ -159,8 +160,9 @@ Import the solver **inside the function** and declare an extra for it — the
 module boundary is the fence, the lazy import is what keeps this package free
 to import for callers who will never use it. Copy linopy's status map for it
 and pin the copy in `tests/test_solve_status.py`, including anywhere you
-deliberately diverge. Read what the library returns and nothing more:
-`SolveAnswer.of` decides what an answer may carry. Where a start depends on
+deliberately diverge. A reader reads one value and never decides whether it
+applies: `Solver.run` calls it only where `SolveAnswer`'s rules let the answer
+hold that value. Where a start depends on
 whether the model branches, an integer column or a set, read `self._discrete`,
 taken off the tables at the load, never the solver's own attribute.
 

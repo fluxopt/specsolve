@@ -21,7 +21,6 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
-    SolveAnswer,
     Solver,
     basis_codes,
     solver_codes,
@@ -150,19 +149,31 @@ class Xpress(Solver):
         given = np.flatnonzero(~np.isnan(values))
         self._p.addMipSol(values[given], given)
 
-    def _run(self, tables: SinkTables) -> SolveAnswer:
-        """Solve what is loaded and read it back; the objective constant is already in the model."""
+    def _solve(self, tables: SinkTables) -> SolveStatus:
         self._p.optimize()
-        status = _status_of(self._p)
-        if not status.is_readable:
-            return SolveAnswer(status)
-        return SolveAnswer(
-            status,
-            float(self._p.attributes.objval),
-            solver_vector(self._p.getSolution()),
-            _duals(self._p),
-            _activity(self._p),
-        )
+        return _status_of(self._p)
+
+    def _objective(self, tables: SinkTables) -> float:
+        """``objval``, which holds the constant the objective's fixed column carries."""
+        return float(self._p.attributes.objval)
+
+    def _primal(self) -> pl.Series:
+        return solver_vector(self._p.getSolution())
+
+    def _duals(self) -> pl.Series | None:
+        """``getDuals``, or ``None`` where Xpress refuses it."""
+        xpress = _xpress()
+        try:
+            return solver_vector(self._p.getDuals())
+        except (xpress.SolverError, xpress.ModelError):
+            return None
+
+    def _activity(self) -> pl.Series:
+        """``rhs - slack``, since Xpress exposes only the slack."""
+        import numpy as np
+
+        slack = np.asarray(self._p.getSlacks(), dtype=np.float64)
+        return solver_vector(np.asarray(self._p.getRHS(), dtype=np.float64) - slack)
 
     def dual_bound(self, tables: SinkTables) -> float | None:
         """``bestbound``, which holds the constant the objective's fixed column carries."""
@@ -294,21 +305,3 @@ def _wording(solution: int) -> str:
     xpress = _xpress()
     names = {int(member): member.name for member in xpress.SolStatus}
     return names.get(solution, str(solution))
-
-
-def _activity(p: Any) -> pl.Series:
-    """Each row's left-hand side at the solution, as ``rhs - slack``: Xpress exposes only the slack."""
-    import numpy as np
-
-    slack = np.asarray(p.getSlacks(), dtype=np.float64)
-    rhs = np.asarray(p.getRHS(), dtype=np.float64)
-    return solver_vector(rhs - slack)
-
-
-def _duals(p: Any) -> pl.Series | None:
-    """Shadow prices in row order, or ``None`` on a mixed-integer model, where Xpress refuses ``getDuals``."""
-    xpress = _xpress()
-    try:
-        return solver_vector(p.getDuals())
-    except (xpress.SolverError, xpress.ModelError):
-        return None
