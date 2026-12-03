@@ -187,8 +187,6 @@ INTEGER_NO_ROWS = {
 
 def test_a_mixed_integer_model_with_no_rows_prices_nothing(solver_name: str) -> None:
     """Gurobi hands back an empty dual vector here, which was read as prices: the objective's coefficients."""
-    if solver_name == 'xpress':
-        pytest.skip('xpress raises on a model with no rows here; #2281 fixes it')
     with (
         sps.solve(INTEGER_NO_ROWS, {'t': [0, 1]}, solver_name, outputs={'reduced_cost'}) as result,
         pytest.raises(SpecsolveError, match='mixed-integer model'),
