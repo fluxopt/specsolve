@@ -19,7 +19,8 @@ from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._sources import attachable
-from tests.conftest import KNAPSACK, expanded, knapsack_sources, override, port_sources
+from tests.conftest import expanded, override, port_sources
+from tests.models import KNAPSACK
 
 GENERATORS = ['wind', 'solar', 'gas']
 SNAPSHOTS = [0, 1, 2, 3]
@@ -89,7 +90,7 @@ def _case(rung: Rung, dispatch_yaml: Any) -> tuple[Any, dict[str, Any]]:
     return {
         'dispatch': lambda: (dispatch_yaml, sources() | COORDINATES),
         'reach': lambda: (REACH, reach_sources()),
-        'knapsack': lambda: (KNAPSACK, knapsack_sources()),
+        'knapsack': lambda: KNAPSACK.inputs,
     }[rung.model]()
 
 

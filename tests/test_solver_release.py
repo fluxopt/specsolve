@@ -12,12 +12,12 @@ import weakref
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
-from tests.conftest import CASES
+from tests.models import LP
 
 
 def _tables(solver_name: str):
     del solver_name
-    with sps.build(*CASES['LP']) as model:
+    with sps.build(*LP.inputs) as model:
         return model._built.tables
 
 

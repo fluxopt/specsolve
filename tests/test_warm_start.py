@@ -26,7 +26,7 @@ import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.solver import Basis
 from specsolve.errors import NoSolutionError
-from tests.conftest import ITEMS, KNAPSACK, knapsack_sources
+from tests.models import ITEMS, KNAPSACK, knapsack_sources
 
 # ---------------------------------------------------------------------------
 # models: an LP big enough to make the simplex work, and a MIP
@@ -246,7 +246,7 @@ def test_a_start_from_an_answer_with_no_values_is_refused(last):
 
 
 def test_a_mixed_integer_solve_carries_an_incumbent_not_a_basis(solver_name):
-    tables = _tables(KNAPSACK, knapsack_sources())
+    tables = _tables(*KNAPSACK.inputs)
     member = SOLVERS[solver_name]
     first = member(tables)
     try:
@@ -285,9 +285,8 @@ SHAPES = [
         id='rows extra under the same columns',
     ),
     pytest.param(
-        KNAPSACK,
-        knapsack_sources(),
-        (KNAPSACK, knapsack_sources(ITEMS[:8])),
+        *KNAPSACK.inputs,
+        (KNAPSACK.spec, knapsack_sources(ITEMS[:8])),
         id='an incumbent for other items',
     ),
 ]
@@ -343,7 +342,7 @@ class _Refusing:
 
 HINTS = [
     pytest.param(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}, 'setBasis', id='a basis'),
-    pytest.param(KNAPSACK, knapsack_sources(), 'setSolution', id='an incumbent'),
+    pytest.param(*KNAPSACK.inputs, 'setSolution', id='an incumbent'),
 ]
 
 
