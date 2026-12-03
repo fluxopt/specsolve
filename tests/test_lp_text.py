@@ -9,7 +9,6 @@ proves one write, and the failure mode is two writes of one model differing.
 
 from __future__ import annotations
 
-import hashlib
 import math
 import struct
 from typing import TYPE_CHECKING
@@ -21,7 +20,7 @@ import specsolve as sps
 from specsolve._sinks import lp_file
 from specsolve._sinks.lp_file import _signed
 from specsolve._sinks.text import number
-from tests.conftest import DISPATCH_SPEC, override
+from tests.conftest import DISPATCH_SPEC, override, scaled_dispatch
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -176,21 +175,6 @@ class TestEveryNumberIsWrittenExactly:
             )
 
 
-def _scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[dict, dict]:
-    """``DISPATCH_SPEC`` widened to the given size, with data to match."""
-    generators = [f'g{i}' for i in range(n_generators)]
-    data = {
-        'generator': generators,
-        'p_max': pl.DataFrame({'generator': generators, 'value': [100.0 + i for i in range(n_generators)]}),
-        'cost': pl.DataFrame({'generator': generators, 'value': [1.0 + i / 8 for i in range(n_generators)]}),
-        'snapshot': pl.DataFrame({'snapshot': list(range(n_snapshots))}),
-        'load': pl.DataFrame(
-            {'snapshot': list(range(n_snapshots)), 'value': [50.0 + t % 7 for t in range(n_snapshots)]}
-        ),
-    }
-    return DISPATCH_SPEC, data
-
-
 class TestTheSectionsAndTheBytes:
     @pytest.mark.parametrize(
         ('sense', 'keyword'),
@@ -207,7 +191,7 @@ class TestTheSectionsAndTheBytes:
         the format still opens with a keyword. ``min`` over an empty objective is
         the one every direction agrees on.
         """
-        schema, data = _scaled_dispatch(n_generators=2, n_snapshots=3)
+        schema, data = scaled_dispatch(n_generators=2, n_snapshots=3)
         if sense is None:
             schema = {k: v for k, v in schema.items() if k != 'objective'}
         else:
@@ -218,24 +202,6 @@ class TestTheSectionsAndTheBytes:
             model.write(lp)
         assert lp.read_text().splitlines()[0] == keyword, 'the opening keyword is the direction the file asked for'
 
-    def test_one_model_writes_the_same_bytes_every_time(self, tmp_path: Path) -> None:
-        """#109 — reproducible output, which is a property of the whole file.
-
-        Sized well past one morsel: a parallel engine hands back one row's joined
-        terms in whatever order it finished them, so the model needs many terms per
-        row and enough rows for the engine to split the work.
-        """
-        schema, data = _scaled_dispatch(n_generators=20, n_snapshots=200)
-
-        written = []
-        with sps.build(schema, data) as model:
-            for attempt in range(3):
-                lp = tmp_path / f'{attempt}.lp'
-                model.write(lp)
-                written.append(hashlib.sha256(lp.read_bytes()).hexdigest())
-
-        assert len(set(written)) == 1, 'the same model wrote different bytes'
-
     def test_chunking_the_constraint_section_leaves_the_bytes_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -244,7 +210,7 @@ class TestTheSectionsAndTheBytes:
         The suite's models fit inside one `EMIT_BUDGET`, so a budget of a few
         nonzeros forces a chunk boundary every handful of rows.
         """
-        schema, data = _scaled_dispatch(n_generators=5, n_snapshots=40)
+        schema, data = scaled_dispatch(n_generators=5, n_snapshots=40)
 
         with sps.build(schema, data) as model:
             model.write(tmp_path / 'one.lp')
@@ -261,7 +227,7 @@ class TestTheSectionsAndTheBytes:
         the middle of one.
         """
         n_generators, n_snapshots = 50, 2000
-        schema, data = _scaled_dispatch(n_generators, n_snapshots)
+        schema, data = scaled_dispatch(n_generators, n_snapshots)
 
         lp = tmp_path / 'model.lp'
         with sps.build(schema, data) as model:

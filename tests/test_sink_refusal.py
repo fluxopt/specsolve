@@ -19,6 +19,7 @@ from specsolve import _sinks as sinks
 from specsolve._sinks import SOLVERS, WRITERS
 from specsolve._sinks.capabilities import Capabilities
 from specsolve.errors import SpecsolveError
+from tests.models import LP
 
 #: A pure LP: every sink takes it whole.
 PLAIN = {
@@ -207,6 +208,14 @@ class TestHowARefusalNamesTheSinks:
         assert message is not None
         assert 'separately and refuses them together' in message
         assert 'binary or integer variables' in message and 'special-ordered sets' in message
+
+    @pytest.mark.parametrize('name', sorted(SOLVERS))
+    def test_a_solver_whose_package_is_missing_says_what_to_install(self, name: str, monkeypatch) -> None:
+        """A caller without the package meets the solver's own sentence, before a model is handed over."""
+        monkeypatch.setattr(SOLVERS[name], 'requires', ('a_package_nothing_installs',))
+        assert not SOLVERS[name].is_available()
+        with pytest.raises(ModuleNotFoundError, match=re.escape(SOLVERS[name].unavailable_message)):
+            sps.solve(*LP.inputs, solver_name=name)
 
     def test_a_suffix_is_a_sink_however_the_path_spelled_it(self):
         """``write`` takes ``.LP`` as ``.lp``, and so does the table."""

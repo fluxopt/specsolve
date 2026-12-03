@@ -7,6 +7,7 @@ of the bridges out say so with an ``importorskip``.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUTS
 from specsolve._names import COEFF
+from specsolve._sinks import WRITERS
 from specsolve.errors import DimensionError
 from tests.conftest import (
     DISPATCH_COST,
@@ -32,6 +34,7 @@ from tests.conftest import (
     _dispatch_load,
     override,
     raw_of,
+    scaled_dispatch,
     solve_written_file,
 )
 
@@ -101,6 +104,21 @@ class TestTheVerbs:
         assert out.stat().st_size > 0
         with pytest.raises(ValueError, match='unknown output format'):
             sps.write(dispatch_yaml, sources, tmp_path / 'm.nc')
+
+    @pytest.mark.parametrize('suffix', sorted(WRITERS))
+    def test_one_model_writes_the_same_bytes_every_time(self, suffix: str, tmp_path) -> None:
+        """#109 — reproducible output, which is a property of the whole file, in every format a model is written in.
+
+        Sized well past one morsel: a parallel engine hands back one row's joined
+        terms in whatever order it finished them, so the model needs many terms per
+        row and enough rows for the engine to split the work.
+        """
+        spec, sources = scaled_dispatch(n_generators=20, n_snapshots=200)
+        written = set()
+        for attempt in range(3):
+            path = sps.write(spec, sources, tmp_path / f'{attempt}{suffix}')
+            written.add(hashlib.sha256(path.read_bytes()).hexdigest())
+        assert len(written) == 1, f'three writes of one model produced different {suffix} bytes'
 
     def test_runtime_is_linopy_free(self, dispatch_yaml):
         """Import the package, build and solve on Arrow sources — linopy, xarray, pandas and pyarrow never load.

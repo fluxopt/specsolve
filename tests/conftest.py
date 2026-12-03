@@ -302,6 +302,21 @@ def dispatch_table_inputs():
     }
 
 
+def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[dict, dict]:
+    """``DISPATCH_SPEC`` widened to the given size, with data to match."""
+    generators = [f'g{i}' for i in range(n_generators)]
+    data = {
+        'generator': generators,
+        'p_max': pl.DataFrame({'generator': generators, 'value': [100.0 + i for i in range(n_generators)]}),
+        'cost': pl.DataFrame({'generator': generators, 'value': [1.0 + i / 8 for i in range(n_generators)]}),
+        'snapshot': pl.DataFrame({'snapshot': list(range(n_snapshots))}),
+        'load': pl.DataFrame(
+            {'snapshot': list(range(n_snapshots)), 'value': [50.0 + t % 7 for t in range(n_snapshots)]}
+        ),
+    }
+    return DISPATCH_SPEC, data
+
+
 @pytest.fixture
 def dispatch_result(dispatch_yaml, dispatch_table_inputs):
     """The dispatch model solved on the native lane, closed after the test."""
