@@ -20,7 +20,7 @@ from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on
-from specsolve._engine.specialize import is_empty, specialized, specialized_on
+from specsolve._engine.specialize import is_empty, specialized_on
 from specsolve._engine.terms import Term, presences_of
 from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
 from specsolve._sinks.tables import SENSE
@@ -136,22 +136,21 @@ class BuiltModel:
     tables: sinks.SinkTables
 
 
-def build(program: program.Program, attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
-    """Build every entry of *program* over *attached* into the model tables.
+def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
+    """Build every entry of the program *attached* holds into the model tables.
 
-    The program a build reads is [`specialized`][specsolve._engine.specialize.specialized]
-    to what the data settled, and the model it returns holds that one. A build
-    that raises returns no model rather than half of one.
+    That program is the one [`attach`][specsolve._engine.attaching.attach]
+    specialized to what the data settled, and the model this returns holds it.
+    A build that raises returns no model rather than half of one.
 
     Args:
-        program: The compiled program.
-        attached: Its data, as [`attach`][specsolve._engine.attaching.attach] returns it.
+        attached: The data and its program, as [`attach`][specsolve._engine.attaching.attach] returns them.
         measured: Where the build writes what it measures about itself, as it
             measures it, so a build that raises still reports what it got to.
         lap: Ends a lap of ``build`` at each step, one per entry.
     """
-    measured.sparse = short_parameters(program, attached)
-    return Assembly(specialized(program, attached), attached, measured, lap).run()
+    measured.sparse = short_parameters(attached.program, attached)
+    return Assembly(attached.program, attached, measured, lap).run()
 
 
 class Assembly:
@@ -164,7 +163,7 @@ class Assembly:
         measured: Measured,
         lap: Lap,
     ) -> None:
-        """Start a build of *program*, [`specialized`][specsolve._engine.specialize.specialized] to *attached*."""
+        """Start a build of *program*, the one *attached* holds."""
         self.program = program
         self.lap = lap
         self.attached = attached
@@ -192,7 +191,6 @@ class Assembly:
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
-            self.lap('build', 'specialize', None)
             cols = [
                 self._timed('variable', name, self._build_variable, name, v)
                 for name, v in self.program.variables.items()
@@ -662,7 +660,7 @@ def spliced_model(
     spans the whole product of its dimensions. *measured* is *built*'s,
     updated for what was read. *lap* logs the steps a full build logs, for
     the entries read again: ``setup``, one ``variable`` or ``constraint`` row
-    per entry, the ``objective``, then ``tables``. No ``matrix`` row: a
+    per entry, the ``objective``, then ``sink_tables``. No ``matrix`` row: a
     constraint's coefficients are spliced in within its own row.
 
     Raises:

@@ -32,8 +32,7 @@ from tests.oracle import linopy, specsolve_linopy, xr
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
-    from specsolve._answer.outputs import Output
-    from specsolve.types import Model, Result
+    from specsolve.types import Model, Output, Result
 
 #: Both lanes hand the same numbers to the same solver, so they agree to solver precision.
 RTOL = 1e-9

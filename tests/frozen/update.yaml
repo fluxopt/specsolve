@@ -1,0 +1,13 @@
+# update: the shape a build hands the solver, which a condition narrows.
+cases:
+  - id: a-condition-that-removes-a-column-removes-it-from-the-shape
+    why: The shape is read off the built model, so a condition that admits other coordinates changes the counts with it.
+    spec: examples/dispatch.yaml
+    sources:
+      snapshot: [0, 1, 2, 3]
+      generator: [wind, solar, gas]
+      p_max: {generator: [wind, solar, gas], value: [100.0, 60.0, 0.0]}
+      cost: {generator: [wind, solar, gas], value: [1.0, 2.0, 50.0]}
+      load: {snapshot: [0, 1, 2, 3], value: [40.0, 80.0, 55.0, 95.0]}
+    call: build
+    expect: {columns: 8}

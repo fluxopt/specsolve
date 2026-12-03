@@ -94,6 +94,7 @@ def encoded(
         dimensions=dimensions,
         relations={name: table.lazy() for name, table in relations.items()},
         parameter_rows=rows,
+        program=program,
         given=given,
     )
 

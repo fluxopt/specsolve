@@ -2,8 +2,8 @@
 
 [`attach`][specsolve._engine.attaching.attach] reads the data once and, in the
 same pass, every atom of a ``where`` or a ``cases:`` region ([`settle`][]).
-What that read settles is answered here: the program a build reads is
-[`specialized`][] to it, and
+What that read settles is answered here: `attach` goes on to hold the
+program [`specialized`][] to it, which a build reads, and
 [`Assembly`][specsolve._engine.assembly.Assembly] builds nothing the data has
 already ruled out ([`is_empty`][]). Every such decision lives in this module, so
 a build's shortcuts are one list rather than a check in each place that takes

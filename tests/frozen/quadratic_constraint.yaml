@@ -1,0 +1,68 @@
+# A quadratic constraint: the optimum done by hand on the one sink that takes a quadratic row, and who refuses one.
+models:
+  # `p·q >= floor` per generator under a linear cap, so the optimum is arithmetic: p = q = 2 on each generator.
+  - &row
+    dimensions: {g: {dtype: str}}
+    parameters: {floor: {dims: []}}
+    variables:
+      p: {dims: [g], bounds: {lower: 0, upper: 10}}
+      q: {dims: [g], bounds: {lower: 0, upper: 10}}
+    constraints:
+      cap: {dims: [], expression: 'sum(p, over=g) <= 9'}
+      coupled: {dims: [g], expression: p * q >= floor}
+    objective: {sense: minimize, expression: 'sum(p + q, over=g)'}
+data:
+  - &two {g: [a, b], floor: {value: [4.0]}}
+
+cases:
+  - &by_hand
+    id: the-optimum-is-the-one-done-by-hand
+    why: The product is fixed, so the sum is least where the factors are equal; two encodings may share a misreading, arithmetic not.
+    spec: *row
+    sources: *two
+    call: solve
+    solver: gurobi
+    tolerance: 1.0e-6
+    expect: {objective: 8.0}
+  - <<: *by_hand
+    id: the-optimum-is-the-one-done-by-hand/at-equal-factors
+    why: The factors are 2 each, to a looser tolerance than the objective, since the search closes a gap and not a point.
+    tolerance: 1.0e-3
+    expect: {primal: {p: [2.0, 2.0], q: [2.0, 2.0]}}
+  - &cancelled
+    <<: *by_hand
+    id: a-quadratic-row-whose-pairs-all-cancel-reaches-gurobi/a-linear-term-beside-the-cancelled-pairs
+    why: A row of a quadratic constraint whose every pair is zero is still a row the sink loads, here by its linear term.
+    patch:
+      parameters: {floor: {dims: []}, weight: {dims: [g]}}
+      constraints: {coupled: {dims: [g], expression: p * q * weight + p >= floor}}
+    sources: {<<: *two, weight: {g: [a, b], value: [1.0, 0.0]}}
+    expect: {termination: optimal}
+  - <<: *cancelled
+    id: a-quadratic-row-whose-pairs-all-cancel-reaches-gurobi/nothing-beside-them-so-0-ge-floor
+    why: With nothing beside the cancelled pair the row reads 0 >= floor, and the model is infeasible rather than a row short.
+    patch:
+      parameters: {floor: {dims: []}, weight: {dims: [g]}}
+      constraints: {coupled: {dims: [g], expression: p * q * weight >= floor}}
+    expect: {termination: infeasible}
+  - &nonconvex
+    <<: *by_hand
+    id: asking-for-prices-on-a-nonconvex-row-says-which-option-did-it/it-solves-by-default
+    why: A nonconvex region solves by default, since spatial branch-and-bound needs no parameter.
+    patch: {constraints: {coupled: {dims: [g], expression: p * p + q * q >= floor}}}
+    expect: {objective: 4.0}
+  - <<: *nonconvex
+    id: asking-for-prices-on-a-nonconvex-row-says-which-option-did-it
+    why: Convexity is data, so the refusal comes at the solve, and it names the option the caller set rather than a solver error.
+    options: {QCPDual: 1}
+    expect: {raises: SpecsolveError, matches: not convex.*QCPDual}
+  - id: highs-refuses-it-before-the-load-and-names-who-takes-it
+    why: A sink with no quadratic row refuses the model before the load, and names the sink that takes one.
+    spec: *row
+    sources: *two
+    call: solve
+    expect: {raises: SpecsolveError, says: [no such concept, gurobi]}
+  - id: a-bare-check-stays-silent-about-all-of-it
+    why: Whether a model is in the language does not depend on the solver, and this one is.
+    spec: *row
+    call: check

@@ -32,8 +32,8 @@ OTHER_DIMS = {'node': 4, 'tech': 3}
 #: Total columns of the model at each size. ``below`` and ``above`` straddle 250,000 columns.
 SIZES = {'tiny': 24, 's': 24_000, 'below': 240_000, 'above': 260_000, 'l': 1_200_000}
 
-#: PyPSA's own models, each captured where PyPSA hands it to specsolve: ``--sizes pypsa`` runs them.
-PYPSA = ('carbon_management',)
+#: PyPSA's own models, captured where PyPSA hands them to specsolve or derived from such a capture: ``--sizes pypsa`` runs them.
+PYPSA = ('carbon_management', 'carbon_management_unified')
 
 #: The ladder cases the grid is run beside, at each size of a run that is also a rung of theirs: ``s`` or ``l``.
 LADDER = ('dispatch', 'nodal', 'transport', 'storage', 'fleet', 'profiled')
@@ -195,9 +195,10 @@ def cell(cell_id: str, cache: Path = DEFAULT_CACHE / 'ab') -> Cell:
 
 
 def _captured(cell_id: str, folder: Path) -> Cell:
-    """A model as ``capture.py`` in *folder* wrote it, its curves expanded, since specsolve builds no ``piecewise:`` block."""
+    """A model as *folder* holds it, its curves expanded, since specsolve builds no ``piecewise:`` block."""
     sources: dict[str, object] = {p.stem: str(p) for p in sorted((folder / 'sources').glob('*.parquet'))}
-    sources |= json.loads((folder / 'scalars.json').read_text())
+    if (scalars := folder / 'scalars.json').exists():
+        sources |= json.loads(scalars.read_text())
     return Cell(cell_id, to_spec(folder / 'spec.yaml').expand('piecewise'), sources)
 
 

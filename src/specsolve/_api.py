@@ -20,7 +20,8 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from dataclasses import replace
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -32,7 +33,7 @@ from mathspec import advice
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
 from specsolve._answer.outputs import checked_outputs
-from specsolve._answer.records import METRICS_SCHEMA, Metrics, Provenance, installed_version
+from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._answer.result import Result
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
@@ -146,7 +147,9 @@ def attach_sources(
             *changed* were replaced. A parameter that replacement leaves alone
             ([`_unchanged`][]) is taken from it as it is: neither read nor
             checked again, and with no lap. Dimensions, relations and the
-            assumptions are read and checked every time.
+            assumptions are read and checked every time, and a dimension
+            whose labels were read otherwise than in *last* counts as
+            changed.
         changed: The names whose sources were replaced since *last*.
 
     Returns:
@@ -159,7 +162,21 @@ def attach_sources(
     read, held = last if last is not None else (None, None)
     kept = () if last is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
+    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
+        return attach_sources(program, sources, lap, last, {*changed, *relabelled})
     return tables, attach(program, encoded(program, tables, lap, held, kept), lap)
+
+
+def _relabelled(
+    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
+) -> set[str]:
+    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
+
+    A dimension is read again on every update, so a file rewritten in place
+    at its path brings new labels though its name is not in *changed*, and a
+    parameter kept over it would hold the old labels' type.
+    """
+    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -283,10 +300,12 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive: a one-shot iterator is
-        spent by then, and a path may have been rewritten. A parameter that
-        the sources named *changed* leave alone is taken as the standing build
-        read it ([`attach_sources`][]); with no standing build, as after a
-        failure, every source is read again. A change of numbers alone
+        spent by then, and a path may have been rewritten. The kept table
+        also stands in for a spent iterator among the sources, so the next
+        update reads what this build read. A parameter that the sources named
+        *changed* leave alone is taken as the standing build read it
+        ([`attach_sources`][]); with no standing build, as after a failure,
+        every source is read again. A change of numbers alone
         ([`numbers_only`][specsolve._engine.assembly.numbers_only]) reads
         again only the bounds, constant sides, linear coefficients and
         objective it feeds
@@ -301,6 +320,9 @@ class Model:
         last = None if held is None else (self._tidied, held.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
+            self._sources |= {
+                name: self._tidied[name] for name, given in self._sources.items() if isinstance(given, Iterator)
+            }
             if self._solver is not None:
                 self._solver.structure()
                 lap('handoff', 'digest')
@@ -310,7 +332,7 @@ class Model:
                 self._built = spliced_model(held, attached, changed, measured, lap)
                 return
             self._measured = Measured()
-            self._built = build_model(self._program, attached, self._measured, lap)
+            self._built = build_model(attached, self._measured, lap)
         except BaseException:
             self.close()
             raise
@@ -445,26 +467,34 @@ class Model:
                 refused before the solve.
         """
         self._clock.start()
+        return self._solve(SolveOptions.of(solver_name, solver_options, also_record, outputs), start, archive)
+
+    def _solve(
+        self,
+        options: SolveOptions,
+        start: Result | Start | Literal['previous'] | None = 'previous',
+        archive: str | Path | None = None,
+    ) -> Result:
+        """[`solve`][] with its options already checked, which a sweep's slice and [`sps.solve`][solve] call directly.
+
+        Starts no clock: its laps run on from the last one, so a slice's
+        handoff begins where its build or update ended, and [`solve`][]'s
+        own checks are in the handoff they precede.
+        """
         out = None if archive is None else Path(archive)
         if out is not None:
             parquet.require('archive=')
             check_the_target(out)
-        if isinstance(also_record, str):
-            raise SpecsolveError(
-                f'also_record={also_record!r} is one string, which would name each of its letters. '
-                f'Pass a list: also_record=[{also_record!r}].'
-            )
-        asked = checked_outputs(outputs)
         refuse_unknown_start_word(start)
         read = start if start is None or isinstance(start, (str, Result)) else self._read_start(start)
-        held, reloaded = self._handoff(solver_name, solver_options, start=read)
+        held, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
-        vectors = held.run(model.tables, basis='basis' in asked)
+        vectors = held.run(model.tables, basis='basis' in options.outputs)
         self._clock.lap('solve')
         self._solved = vectors.status
-        solved = readback.result(model, vectors, solver_name, self._lower, asked)
-        answered = self._with_record_fields(solved, solver_name, solver_options, also_record or ())
+        solved = readback.result(model, vectors, options.solver_name, self._lower, options.outputs)
+        answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
         answered = answered._taking(self._share())
         if out is not None:
@@ -684,7 +714,9 @@ class Model:
         model = self._standing('to hand over')
         found = self._solver.infeasible_subsystem()
         if found is None:
-            raise SpecsolveError(_no_infeasible_subsystem_message(self._solver.name, readback.discrete(model)))
+            raise SpecsolveError(
+                _no_infeasible_subsystem_message(self._solver.name, readback.discrete_variables(model))
+            )
         return readback.infeasible_subsystem(model, found)
 
     def _evaluator(
@@ -728,7 +760,6 @@ class Model:
         the results handed back before the lap: ``0`` up to the first.
         ``step`` says what a lap did inside a phase that has steps, and
         ``entry`` names the entry it built. The build's steps are
-        ``specialize``, the program rewritten with what the data settled;
         ``variable``, ``sos`` and ``constraint``, one row per entry; the
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
@@ -744,10 +775,11 @@ class Model:
         per relation and parameter, checked to hold only its dimensions'
         labels, no coordinate twice, and a row wherever it refuses to lack
         one; ``fill``, the missing rows a divisor reads written in;
-        ``settle``, each condition the data decides read once; and
-        ``assumptions``, the spec's assumptions checked. An update logs a
-        ``shape``, ``encode`` and ``content`` row only for a parameter it
-        reads again. The handoff's steps are ``digest``, the held solver's fingerprint of its
+        ``specialize``, each condition the data decides read once and the
+        program rewritten with them; and ``assumptions``, the spec's
+        assumptions checked. An update logs a ``shape``, ``encode`` and
+        ``content`` row only for a parameter it reads again. The
+        handoff's steps are ``digest``, the held solver's fingerprint of its
         model, read before a rebuild;
         ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the held solver kept and the new
@@ -844,18 +876,10 @@ def solve(
             [`Model.solve`][] refuses — both checked before the build — or as
             [`Model.solve`][] raises.
     """
-    sinks.solver(solver_name)
-    checked_outputs(outputs)
+    options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
     model = build(spec, sources)
     try:
-        return model.solve(
-            solver_name,
-            solver_options=solver_options,
-            also_record=also_record,
-            archive=archive,
-            outputs=outputs,
-            start=start,
-        )
+        return model._solve(options, start, archive)
     finally:
         model.close()
 
@@ -888,6 +912,71 @@ def write(
     return out
 
 
+@dataclass(frozen=True)
+class SolveOptions:
+    """How one call solves: a solver this environment runs, its options, and what the answer carries.
+
+    A verb makes it with [`of`][specsolve._api.SolveOptions.of] before it reads
+    or builds anything, so a bad option is refused before any work is spent,
+    and a sweep's first slice is not the first to find out. The solver is
+    checked on construction and the fields' types hold the rest, so whatever
+    holds one solves with it; a sweep hands the same one to every slice,
+    pickled where the slice runs in another process.
+    """
+
+    solver_name: str
+    solver_options: dict[str, object] | None
+    also_record: tuple[str, ...]
+    outputs: frozenset[Output]
+
+    def __post_init__(self) -> None:
+        sinks.solver(self.solver_name)
+
+    @classmethod
+    def of(
+        cls,
+        solver_name: str,
+        solver_options: Mapping[str, object] | None,
+        also_record: Sequence[str] | None,
+        outputs: Iterable[str],
+    ) -> SolveOptions:
+        """The options a verb was called with, in the types a solve reads.
+
+        Raises:
+            SpecsolveError: A solver name nothing serves, a bare string as
+                *also_record* or *outputs*, or a name in *outputs* that is not
+                an output.
+            ModuleNotFoundError: A solver whose package this environment does
+                not have.
+        """
+        if isinstance(also_record, str):
+            raise SpecsolveError(
+                f'also_record={also_record!r} is one string, which would name each of its letters. '
+                f'Pass a list: also_record=[{also_record!r}].'
+            )
+        _refuse_a_value_not_recorded(solver_options)
+        return cls(solver_name, dict(solver_options or {}) or None, tuple(also_record or ()), checked_outputs(outputs))
+
+
+def _refuse_a_value_not_recorded(solver_options: Mapping[str, object] | None) -> None:
+    """Refuse an option whose value is the marker a record writes for a value it did not keep.
+
+    The marker reaches a call through [`solver_settings`][specsolve._answer.result.Result.solver_settings];
+    passed on, the solver would run on a string nobody chose, or fail in its
+    own words on an option this call can name.
+    """
+    unrecorded = sorted(
+        name for name, value in (solver_options or {}).items() if isinstance(value, str) and value == NOT_RECORDED
+    )
+    if unrecorded:
+        named = ', '.join(repr(name) for name in unrecorded)
+        raise SpecsolveError(
+            f"solver_options gives {named} the value '{NOT_RECORDED}', which an archive writes for a value it did not "
+            f'keep. Pass the value itself, or drop the option. To keep a value in later archives, name the option in '
+            f'also_record.'
+        )
+
+
 def _json_value(value: object) -> object:
     """*value* as strict JSON holds it, which is all a BI tool or polars' ``str.json_decode`` reads.
 
@@ -915,7 +1004,7 @@ def _provenance(
     served = sinks.solver(solver_name)
     recorded = served.recorded_options | {name.casefold() for name in also_record}
     options = {
-        name: _json_value(value) if name.casefold() in recorded else '<not recorded>'
+        name: _json_value(value) if name.casefold() in recorded else NOT_RECORDED
         for name, value in (solver_options or {}).items()
     }
     return Provenance(

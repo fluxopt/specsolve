@@ -1,0 +1,28 @@
+# composition: a fragment on its own is refused, naming what it reads under `given:`.
+cases:
+  - &alone
+    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-network-that-reads-its-sums
+    why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
+    spec: tests/frozen/models/composition_network.yaml
+    call: check
+    expect: {raises: LanguageError, says: "reads 'Bus_injection', 'total_cost' under given:"}
+  - <<: *alone
+    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-component-that-adds-a-term
+    spec: tests/frozen/models/composition_load.yaml
+    expect: {raises: LanguageError, says: "reads 'Bus_injection' under given:"}
+  - <<: *alone
+    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-variable-another-file-declares
+    spec:
+      dimensions: {snapshot: {dtype: int, ordered: true}}
+      parameters: {load: {dims: [snapshot]}}
+      given: {variables: {supply: {dims: [snapshot]}}}
+      constraints: {meet: {dims: [snapshot], expression: supply >= load}}
+    expect: {raises: LanguageError, says: "reads 'supply' under given:"}
+  - <<: *alone
+    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-condition-another-file-declares
+    spec:
+      dimensions: {f: {dtype: str}}
+      given: {conditions: {'on': {dims: [f]}}}
+      variables: {x: {dims: [f], where: 'on', bounds: {lower: 0, upper: 1}}}
+      objective: {sense: maximize, expression: sum(x)}
+    expect: {raises: LanguageError, says: "reads 'on' under given:"}
