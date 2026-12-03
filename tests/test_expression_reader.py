@@ -222,7 +222,7 @@ class TestOffAnArchive:
         )
 
     def test_a_declared_name_off_an_archive_is_served_from_disk_not_compiled(self, archived, monkeypatch):
-        """A declared name was written, so it reads back without a rebuild or a lowering."""
+        """A declared name was written, so it reads back without a rebuild; only another name reaches the reader."""
         monkeypatch.setattr(api, 'expression_node', lambda *a, **k: pytest.fail('a declared name must not lower'))
         table = sps.read_archive(archived).evaluate('total_gen')
         assert table.columns == ['snapshot', 'value'], 'a declared name off an archive reads its written table'

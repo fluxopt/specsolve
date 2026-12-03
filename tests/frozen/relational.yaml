@@ -102,6 +102,7 @@ cases:
       objective: {sense: minimize, expression: 'sum(x, over=node)'}
     sources: {node: [a, b], cap: {node: [a, b], value: [1.0, 2.0]}}
     call: solve
+    tolerance: 0
     expect: {rows: 0, objective: 0.0}
   - id: a-variable-and-a-constraint-may-share-a-name
     why: Columns and rows are numbered apart, and pad pushes the variable's columns off the rows of the constraint named like it.
