@@ -227,14 +227,17 @@ class TestAnArchivedSolution:
                 result.evaluate('price')
 
         assert loaded.evaluate('twice').equals(pl.DataFrame({'t': [0, 1], 'value': [4.0, 6.0]}))
-        with pytest.raises(sps.errors.SpecsolveError, match='integer'):
+        with pytest.raises(sps.errors.SpecsolveError) as loaded_no_dual:
             loaded.dual('meet')
         with pytest.raises(sps.errors.SpecsolveError) as loaded_no_price:
             loaded.evaluate('price')
-        assert (str(loaded_no_price.value), str(no_price.value)) == (str(no_price.value), str(no_price.value)), (
+        assert 'integer' in str(no_dual.value), 'the solve left no dual because the model is integer'
+        assert str(loaded_no_dual.value) == str(no_dual.value), (
+            'the dual refuses for the reason it refused in the process that solved'
+        )
+        assert str(loaded_no_price.value) == str(no_price.value), (
             'the expression names the same reason it named in the process that solved'
         )
-        assert 'integer' in str(no_dual.value), 'and the dual refuses for the reason it refused there'
 
     def test_a_solve_that_left_no_values_reads_back_and_still_has_none(self, tmp_path):
         """A run that did not solve is an answer, and reads back as that answer."""

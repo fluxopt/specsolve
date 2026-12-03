@@ -41,6 +41,14 @@ WITH_A_QUADRATIC_ROW = PLAIN | {
     'constraints': {**PLAIN['constraints'], 'ball': {'dims': ['g'], 'expression': 'p * p <= 9'}}
 }
 
+#: What a caller is told to do where a solver's package is not installed, written out here so that the
+#: test does not read the sentence off the solver it is checking.
+WHAT_TO_DO_WITHOUT = {
+    'highs': 'highspy ships with specsolve, so a build without it is broken',
+    'gurobi': 'pip install "specsolve[gurobi]"',
+    'xpress': 'pip install "specsolve[xpress]"',
+}
+
 #: The same model with an integer decision.
 INTEGRAL = PLAIN | {'variables': {'p': {'dims': ['g'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}}}
 
@@ -211,10 +219,10 @@ class TestHowARefusalNamesTheSinks:
 
     @pytest.mark.parametrize('name', sorted(SOLVERS))
     def test_a_solver_whose_package_is_missing_says_what_to_install(self, name: str, monkeypatch) -> None:
-        """A caller without the package meets the solver's own sentence, before a model is handed over."""
+        """A caller without the package is told what to do about it, before a model is handed over."""
         monkeypatch.setattr(SOLVERS[name], 'requires', ('a_package_nothing_installs',))
         assert not SOLVERS[name].is_available()
-        with pytest.raises(ModuleNotFoundError, match=re.escape(SOLVERS[name].unavailable_message)):
+        with pytest.raises(ModuleNotFoundError, match=re.escape(WHAT_TO_DO_WITHOUT[name])):
             sps.solve(*LP.inputs, solver_name=name)
 
     def test_a_suffix_is_a_sink_however_the_path_spelled_it(self):

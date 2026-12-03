@@ -1081,7 +1081,10 @@ class TestASweepArchive:
         assert study.records['slice'].to_list() == runs.records['slice'].to_list(), (
             'a record still names its slice as the solve did'
         )
-        assert study.primal('p').drop('scenario').equals(runs.primal('p').drop('scenario'))
+        in_utc = pl.col('scenario').dt.convert_time_zone('UTC')
+        assert study.primal('p').with_columns(in_utc).equals(runs.primal('p').with_columns(in_utc)), (
+            'each row keeps the instant it was solved at, as well as its value'
+        )
 
     def test_a_scenario_sweep_is_an_archive_and_runs_again(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path

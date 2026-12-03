@@ -661,8 +661,8 @@ WINDOW = {
     'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
 }
 
-#: The window model solved whole, over three hours: the store fills on spare wind in the first two and
-#: has only the third to discharge in, so there is one optimum.
+#: The window model solved whole, over three snapshots: the store fills on spare wind in the first two
+#: and has only the third to discharge in, so there is one optimum.
 STORAGE = Model('storage', WINDOW, span_sources(3))
 
 #: The one contiguous geometry most window tests share — frozen, so sharing is safe.

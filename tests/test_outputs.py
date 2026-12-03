@@ -190,9 +190,9 @@ class TestEveryShapeAnAnswerTakes:
         for (key,), table in slices.items():
             expected = getattr(alone[key], kind)(ENTRY[kind])
             rows = sorted(set(expected.columns) - {'value'})
-            mine, theirs = table.select(expected.columns).sort(rows), expected.sort(rows)
+            mine, theirs = (answer.select(sorted(answer.columns)).sort(rows) for answer in (table, expected))
             assert mine.schema == theirs.schema, (
-                f'the {kind} of slice {key!r} has the columns and dtypes of its own solve'
+                f'the {kind} of slice {key!r} has the columns and dtypes of its own solve, and no other column'
             )
             assert mine.drop('value').equals(theirs.drop('value')), f'slice {key!r} has the rows of its own solve'
             assert mine['value'].to_list() == pytest.approx(theirs['value'].to_list()), (
