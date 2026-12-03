@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from dataclasses import replace
 
 import polars as pl
@@ -10,8 +11,10 @@ import pytest
 
 import specsolve as sps
 from specsolve import _collect as collect
+from specsolve import _encoding
 from specsolve._names import COEFF
 from specsolve._sources import attachable, tidy_sources
+from specsolve.errors import DataError
 from tests.conftest import (
     expanded,
     override,
@@ -23,6 +26,8 @@ from tests.models import (
     DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_GENERATORS,
     DENSE_SOURCES_SPEC,
+    TIMINGS_GROUPED,
+    TIMINGS_GROUPED_DATA,
     data_parity_tidy,
     data_parity_written,
     dense_sources_dense,
@@ -257,3 +262,23 @@ class TestPolarsWithoutStreaming:
     def test_polars_chooses_the_engine_where_it_has_streaming(self):
         collect.collect_engine.cache_clear()
         assert collect.collect_engine() == 'auto', 'the polars this suite runs on has the streaming engine'
+
+
+class TestEntriesCheckedAtOnce:
+    def test_the_refusal_raised_is_the_first_in_the_program_s_order(self, monkeypatch):
+        """`load` and `p_max` both hold a stray label; `load`'s check finishes last and is still the one raised."""
+        real = _encoding._checked_entry
+
+        def slow(name, *args):
+            if name == 'load':
+                time.sleep(0.3)
+            return real(name, *args)
+
+        monkeypatch.setattr(_encoding, '_checked_entry', slow)
+        data = {
+            **TIMINGS_GROUPED_DATA,
+            'p_max': pl.DataFrame({'generator': ['g1', 'g9'], 'value': [10.0, 10.0]}),
+            'load': pl.DataFrame({'bus': ['north', 'east'], 'value': [4.0, 6.0]}),
+        }
+        with pytest.raises(DataError, match="parameter 'load'"):
+            sps.build(TIMINGS_GROUPED, data)
