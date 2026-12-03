@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import polars as pl
@@ -54,9 +54,28 @@ class Basis:
 class SolveAnswer:
     """What a solve concluded, and the vectors it left.
 
-    A member builds one from what its library returned; [`Solver.run`][]
-    hands back only what [`of`][] makes of it, so every rule there holds for
-    every solver.
+    A member's ``_run`` builds one from what its library returned, and
+    [`Solver.run`][] hands back a copy that holds, for every solver:
+
+    - A solve that left no primal (``status.is_readable`` false) has a ``nan``
+      objective and no primal, dual, activity or basis. ``_run`` returns just
+      the status there.
+    - A model that branches, an integer column or a set
+      ([`discrete`][specsolve._sinks.tables.SinkTables.discrete]), has no dual
+      and no basis. Gurobi hands back an empty dual vector for one with no
+      rows, and Xpress a trivial basis after branching on a set.
+    - A ``dual_ray`` comes only after an infeasible solve.
+    - A ``dual_bound`` comes only from a search that proved one, after an
+      ``ok`` solve, and only a finite one. After an infeasible or unbounded
+      stop HiGHS reports ``0.0`` and Xpress ``-1e40``, which bound nothing.
+      Whether a search ran is the library's fact: Gurobi searches a
+      continuous model that is not convex.
+
+    Each member holds the rest, which depend on its library:
+    ``tests/test_solve_status.py`` pins the termination conditions to linopy's
+    table, and ``tests/test_dual_ray.py`` the sign of a ray. The objective
+    constant is in ``objective`` and ``dual_bound``, and a dual has the sign
+    [`Result.dual`][specsolve._answer.result.Result.dual] states.
     """
 
     status: SolveStatus
@@ -76,64 +95,10 @@ class SolveAnswer:
     #: in it as in ``objective``.
     dual_bound: float | None = None
 
-    @classmethod
-    def of(
-        cls,
-        tables: SinkTables,
-        read: SolveAnswer,
-        *,
-        dual_ray: pl.Series | None = None,
-        basis: Basis | None = None,
-        dual_bound: float | None = None,
-    ) -> SolveAnswer:
-        """What a solve answered, in one meaning whichever solver *read* it.
 
-        Holds, whatever the library returned:
-
-        - A solve that left no primal (``status.is_readable`` false) has a
-          ``nan`` objective and no primal, dual, activity or basis.
-        - A model that branches, an integer column or a set
-          ([`discrete`][specsolve._sinks.tables.SinkTables.discrete]), has no
-          dual and no basis. Gurobi hands back an empty dual vector for one
-          with no rows, and Xpress a trivial basis after branching on a set.
-        - Only a model that branches has a ``dual_bound``, only after an ``ok``
-          solve, and only a finite one. After an infeasible or unbounded stop
-          HiGHS reports ``0.0`` and Xpress ``-1e40``, which bound nothing.
-
-        Each member holds the rest, which depend on its library:
-        ``tests/test_solve_status.py`` pins the termination conditions to
-        linopy's table, and ``tests/test_dual_ray.py`` the sign of a ray. The
-        objective constant is in ``objective`` and ``dual_bound``, and a dual
-        has the sign [`Result.dual`][specsolve._answer.result.Result.dual]
-        states.
-
-        Args:
-            tables: The model the solve answered.
-            read: The status, objective, primal, dual and activity the solver
-                returned.
-            dual_ray: The certificate of an infeasible solve.
-            basis: The basis it ended on, where one was asked for.
-            dual_bound: The bound the solver reports.
-        """
-        if not read.status.is_readable:
-            return cls(read.status, dual_ray=dual_ray, dual_bound=_proved(tables, read.status, dual_bound))
-        return cls(
-            read.status,
-            read.objective,
-            read.primal,
-            None if tables.discrete else read.dual,
-            read.activity,
-            dual_ray,
-            None if tables.discrete else basis,
-            _proved(tables, read.status, dual_bound),
-        )
-
-
-def _proved(tables: SinkTables, status: SolveStatus, dual_bound: float | None) -> float | None:
-    """*dual_bound* where it bounds something: a model that branches, an ``ok`` solve, a finite number."""
-    if not tables.discrete or not status.is_ok or dual_bound is None or not math.isfinite(dual_bound):
-        return None
-    return dual_bound
+def _finite(bound: float | None) -> float | None:
+    """*bound* unless it is infinite or ``nan``: what a search reports before it has proved anything."""
+    return bound if bound is not None and math.isfinite(bound) else None
 
 
 @dataclass(frozen=True)
@@ -307,16 +272,20 @@ class Solver(ABC):
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
         """Solve what is loaded and read it back, with the [`Basis`][] it ended on where *basis* asks.
 
+        Asks the member only for what the answer may carry, so every rule
+        [`SolveAnswer`][] states holds whatever the library returns.
+
         Raises:
             SpecsolveError: A solver vector that does not span the model.
         """
         read = self._run(tables)
-        answer = SolveAnswer.of(
-            tables,
+        status = read.status
+        answer = replace(
             read,
-            dual_ray=self.dual_ray() if read.status.termination_condition == 'infeasible' else None,
-            basis=self._seated(tables) if basis and read.primal is not None else None,
-            dual_bound=self.dual_bound(tables) if read.status.is_ok else None,
+            dual=None if self._discrete else read.dual,
+            dual_ray=self.dual_ray() if status.termination_condition == 'infeasible' else None,
+            basis=self._seated(tables) if basis and status.is_readable and not self._discrete else None,
+            dual_bound=_finite(self.dual_bound(tables)) if status.is_ok else None,
         )
         self._refuse_another_length('primal', answer.primal, tables.column_count)
         self._refuse_another_length('dual', answer.dual, tables.row_count)
@@ -338,10 +307,11 @@ class Solver(ABC):
     def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
         """The basis the last [`run`][] ended on as [`BASIS_STATUSES`][] codes, columns then rows.
 
-        Called only where a basis is asked for and the run left a primal.
-        ``None`` where it ended at no vertex: an interior-point run without
-        crossover, or a mixed-integer solve where the library says so. A nonbasic row may carry any nonbasic code, and a column at
-        equal bounds either bound's: [`_seated`][] reads both off the model.
+        Called only where a basis is asked for, the run left a primal and the
+        model does not branch. ``None`` where it ended at no vertex: an
+        interior-point run without crossover. A nonbasic row may carry any
+        nonbasic code, and a column at equal bounds either bound's:
+        [`_seated`][] reads both off the model.
         """
 
     def _refuse_another_length(self, quantity: str, values: Sized | None, expected: int) -> None:
@@ -359,8 +329,8 @@ class Solver(ABC):
         """Solve what is loaded and read back its status, objective, primal, dual and activity.
 
         Just the status where the solve left nothing to read. *tables* is read
-        only for the objective's constant. Whatever the library returned, the
-        answer is what [`SolveAnswer.of`][] makes of it.
+        only for the objective's constant. [`run`][] fills in the ray, the
+        basis and the bound, and drops what a model that branches has none of.
         """
 
     @abstractmethod
@@ -368,8 +338,8 @@ class Solver(ABC):
         """The bound the solver proved on the optimum, with the objective constant in it as in the objective.
 
         Called by [`run`][] after an ``ok`` solve, with a solution or stopped
-        at a limit before one; [`SolveAnswer.of`][] keeps it only where it
-        bounds something.
+        at a limit before one. ``None`` where no search ran, which the member
+        reads off its library; [`run`][] drops an infinite or ``nan`` one.
         """
 
     @abstractmethod

@@ -210,8 +210,13 @@ class Gurobi(Solver):
         )
 
     def dual_bound(self, tables: SinkTables) -> float | None:
-        """``ObjBound``, which holds the constant through ``ObjCon``."""
-        return self._m.ObjBound
+        """``ObjBound``, which holds the constant through ``ObjCon``, where Gurobi searched.
+
+        ``IsMIP`` says it did: on a model that branches, and on a continuous
+        one that is not convex. An LP's ``ObjBound`` is its objective, which no
+        search proved.
+        """
+        return self._m.ObjBound if self._m.IsMIP else None
 
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal.

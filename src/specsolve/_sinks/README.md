@@ -31,7 +31,7 @@ that evidence at the load; a subclass owns **the handoff**:
 | | |
 |---|---|
 | `loaded(held, name, …)` | reuse or load again — the whole of that decision |
-| `Solver.run(tables, basis=)` | `_run`, the ray, basis and bound it asks for, and the answer `SolveAnswer.of` makes of them — the one place the rules every solver's answer holds are written and applied; plus the refusal of a vector that does not span the model |
+| `Solver.run(tables, basis=)` | `_run`, then only the ray, basis and bound the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start_from_basis(basis)` / `start_from_values(values)` | `_start_from_basis` / `_start_from_values`, plus the refusal of either that does not span the model |
 | `_load(tables)` | hand the model over and hold what reads it back |
 | `push(tables)` | only after `loaded` matched the digest — new bounds, costs and right-hand sides |
@@ -39,7 +39,7 @@ that evidence at the load; a subclass owns **the handoff**:
 | `_basis()` | the basis the last run ended on, in `BASIS_STATUSES`' words, or `None` |
 | `_start_from_basis(basis)` | set a `Basis` on the loaded model in the solver's own statuses |
 | `_start_from_values(values)` | hand a value per column to the solver to start from, as a mixed-integer model's where `self._discrete` says it branches |
-| `dual_bound(tables)` | the bound the solver reports on the optimum, the objective constant in it, or `None` |
+| `dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
 | `forget()` | discard the work the last solve did, keeping the model loaded |
 | `close()` | drop the handle, and any licence with it |
@@ -160,9 +160,11 @@ module boundary is the fence, the lazy import is what keeps this package free
 to import for callers who will never use it. Copy linopy's status map for it
 and pin the copy in `tests/test_solve_status.py`, including anywhere you
 deliberately diverge. Read what the library returns and nothing more:
-`SolveAnswer.of` decides what an answer may carry. Where a start depends on
-whether the model branches, an integer column or a set, read `self._discrete`,
-taken off the tables at the load, never the solver's own attribute.
+`Solver.run` asks only for what an answer may carry, and drops a dual from a
+model that branches. Where a start depends on whether the model branches, an
+integer column or a set, read `self._discrete`, taken off the tables at the
+load, never the solver's own attribute. Whether a search proved a bound is the
+library's to say.
 
 **A writer:** `<format>.py`, one line in `WRITERS` keyed by suffix,
 holding a `Writer(write, capabilities)` — a function has nowhere to carry a

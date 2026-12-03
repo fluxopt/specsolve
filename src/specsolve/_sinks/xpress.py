@@ -165,8 +165,12 @@ class Xpress(Solver):
         )
 
     def dual_bound(self, tables: SinkTables) -> float | None:
-        """``bestbound``, which holds the constant the objective's fixed column carries."""
-        return float(self._p.attributes.bestbound)
+        """``bestbound``, which holds the constant the objective's fixed column carries, on a model that branches.
+
+        This sink hands Xpress no Hessian, so a model that does not branch is
+        an LP, and its ``bestbound`` is the objective, which no search proved.
+        """
+        return float(self._p.attributes.bestbound) if self._discrete else None
 
     def dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants.
