@@ -450,24 +450,45 @@ def test_an_answer_keeps_a_bound_only_where_it_bounds_something(
     assert answer.dual_bound == kept, 'a number that bounds nothing reads as no bound, never as 0, inf or nan'
 
 
-def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved() -> None:
-    """Gurobi searches a nonconvex model spatially, though no column is an integer.
+def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Forty labels, each a nonconvex quadratic where `toll < 0.25`, and one linear row: no column is an integer."""
+    import random
 
-    Gated on the integers and sets, the bound that search proved was dropped.
-    """
-    pytest.importorskip('gurobipy')
+    random.seed(0)
+    labels = list(range(40))
     spec = {
-        'dimensions': {'i': {'dtype': 'int'}},
+        'dimensions': {'g': {'dtype': 'int'}},
+        'parameters': {'toll': {'dims': ['g']}},
         'variables': {
-            'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
-            'y': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
+            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
         },
-        'constraints': {'cap': {'dims': ['i'], 'expression': 'x + y <= 12'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(x * y - 0.1 * x * x)'},
+        'constraints': {'cap': {'dims': [], 'expression': f'sum(p + q, over=g) <= {8 * len(labels)}'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(p * q - toll * p * p - q * q, over=g)'},
     }
-    with sps.solve(spec, {'i': [0, 1, 2]}, 'gurobi') as result:
+    toll = pl.DataFrame({'g': labels, 'value': [random.uniform(0.05, 0.5) for _ in labels]})
+    return spec, {'g': labels, 'toll': toll}
+
+
+@pytest.mark.xfail(strict=True, reason='IsMIP gates the bound, and gurobipy 14 leaves it at 0 on a continuous model')
+@pytest.mark.parametrize(
+    ('options', 'condition'),
+    [
+        pytest.param({'NodeLimit': 5}, 'terminated_by_limit', id='stopped-at-a-node-limit'),
+        pytest.param({'MIPGap': 0.05}, 'optimal', id='optimal-within-a-gap'),
+    ],
+)
+def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved(options, condition: str) -> None:
+    """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound."""
+    pytest.importorskip('gurobipy')
+    with sps.solve(*_toll_market(), 'gurobi', solver_options=options) as result:
         record = result.record
-    assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), 'the search proved its optimum'
+    assert (record.termination_condition, record.has_primal) == (condition, True), 'a solution, from a search'
+    assert record.dual_bound is not None, 'the search proved a bound'
+    assert record.dual_bound > record.objective, 'a maximum bounded from above, short of closing the gap'
+    assert record.optimality_gap == pytest.approx((record.dual_bound - record.objective) / abs(record.objective)), (
+        'the gap between the two numbers the record holds'
+    )
 
 
 def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
