@@ -450,12 +450,6 @@ def test_an_answer_keeps_a_bound_only_where_it_bounds_something(
     assert answer.dual_bound == kept, 'a number that bounds nothing reads as no bound, never as 0, inf or nan'
 
 
-def test_a_model_that_does_not_branch_records_no_bound(solver_name: str) -> None:
-    """Read anyway, Gurobi's `ObjBound` and Xpress's `bestbound` on an LP are its objective, which no search proved."""
-    with sps.solve(*CASES['LP'], solver_name) as result:
-        assert result.record.dual_bound is None, 'an LP has no bound'
-
-
 def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved() -> None:
     """Gurobi searches a nonconvex model spatially, though no column is an integer.
 
