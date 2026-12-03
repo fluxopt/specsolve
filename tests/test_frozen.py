@@ -33,6 +33,7 @@ REPO = Path(__file__).parent.parent
 CALLS = frozenset({'check', 'build', 'solve', 'both', 'evaluate'})
 CASE_WORDS = frozenset(
     {'id', 'why', 'spec', 'patch', 'sources', 'call', 'over', 'expect', 'xfail', 'lp', 'outputs', 'solver', 'options'}
+    | {'tolerance'}
 )
 EXPECT_WORDS = frozenset(
     {'raises', 'says', 'matches', 'unsaid', 'message', 'warns', 'rows', 'columns', 'status', 'termination'}
@@ -42,19 +43,27 @@ ERRORS = (specsolve.errors, mathspec.errors, builtins)
 
 
 def _cases() -> list[Any]:
-    """Every case of every file, as parameters named ``<file>/<id>``."""
+    """Every case of every file, as parameters named ``<file>/<id>``; a file that does not read is one failing case."""
     found = []
     for path in sorted(FROZEN.glob('*.yaml')):
-        ids = set()
-        for case in yaml.safe_load(path.read_text())['cases']:
-            at = f'{path.name}: case {case.get("id")!r}'
-            if unknown := (set(case) - CASE_WORDS) | (set(case.get('expect') or {}) - EXPECT_WORDS):
-                raise ValueError(f'{at} is written in words the runner does not read: {sorted(unknown)}')
-            if case['id'] in ids or (case['call'] not in CALLS and not isinstance(case['call'], dict)):
-                raise ValueError(f'{at} repeats an id of its file, or makes a call that is none of {sorted(CALLS)}')
-            ids.add(case['id'])
-            marks = [pytest.mark.xfail(reason=case['xfail'], strict=True)] if 'xfail' in case else []
-            found.append(pytest.param(case, id=f'{path.stem}/{case["id"]}', marks=marks))
+        try:
+            found += _of(path)
+        except Exception as unread:  # whatever stops a file reading is reported as that file's failure
+            found.append(pytest.param({'unread': f'{path.name}: {unread!r}'}, id=f'{path.stem}/unread'))
+    return found
+
+
+def _of(path: Path) -> list[Any]:
+    found, ids = [], set()
+    for case in yaml.safe_load(path.read_text())['cases']:
+        at = f'case {case.get("id")!r}'
+        if unknown := (set(case) - CASE_WORDS) | (set(case.get('expect') or {}) - EXPECT_WORDS):
+            raise ValueError(f'{at} is written in words the runner does not read: {sorted(unknown)}')
+        if case['id'] in ids or (case['call'] not in CALLS and not isinstance(case['call'], dict)):
+            raise ValueError(f'{at} repeats an id of its file, or makes a call that is none of {sorted(CALLS)}')
+        ids.add(case['id'])
+        marks = [pytest.mark.xfail(reason=case['xfail'], strict=True)] if 'xfail' in case else []
+        found.append(pytest.param(case, id=f'{path.stem}/{case["id"]}', marks=marks))
     return found
 
 
@@ -84,7 +93,14 @@ def _by_coordinate(table: pl.DataFrame) -> dict[str, Any]:
     return {','.join(str(label) for label in row[:-1]): row[-1] for row in table.select(*dims, 'value').iter_rows()}
 
 
-def _reads(table: pl.DataFrame, expected: Any, what: str) -> None:
+def _near(expected: Any, tolerance: float | None) -> Any:
+    """*expected* to the case's relative tolerance: pytest's own where it states none, and exactly at ``0``."""
+    if tolerance == 0:
+        return expected
+    return pytest.approx(expected, rel=tolerance, abs=1e-9)
+
+
+def _reads(table: pl.DataFrame, expected: Any, what: str, tolerance: float | None = None) -> None:
     """*table* holds *expected*: a mapping by coordinate, or the values in coordinate order."""
     got = _by_coordinate(table)
     if not isinstance(expected, dict):
@@ -93,7 +109,7 @@ def _reads(table: pl.DataFrame, expected: Any, what: str) -> None:
     else:
         expected = {str(key): value for key, value in expected.items()}
     numbers = all(isinstance(value, int | float) and not isinstance(value, bool) for value in _flat(expected))
-    assert got == (pytest.approx(expected, abs=1e-9) if numbers else expected), f'{what} reads {got}'
+    assert got == (_near(expected, tolerance) if numbers else expected), f'{what} reads {got}'
 
 
 def _flat(expected: Any) -> list[Any]:
@@ -130,7 +146,7 @@ def _listed(value: Any) -> list[Any]:
     return [] if value is None else value if isinstance(value, list) else [value]
 
 
-def _answered(expect: dict[str, Any], metrics: Any, answer: Any) -> None:
+def _answered(expect: dict[str, Any], metrics: Any, answer: Any, tolerance: float | None = None) -> None:
     """What the model built and the solve left is what the case states; *answer* is a result or a sweep."""
     for word in ('rows', 'columns'):
         if word in expect:
@@ -142,14 +158,14 @@ def _answered(expect: dict[str, Any], metrics: Any, answer: Any) -> None:
     if 'termination' in expect:
         assert answer.termination_condition == expect['termination']
     if 'objective' in expect:
-        assert answer.objective == pytest.approx(expect['objective']), 'the objective'
+        assert answer.objective == _near(expect['objective'], tolerance), 'the objective'
     if 'keys' in expect:
         assert answer.keys == expect['keys'], 'the keys of the sweep, in the order it holds them'
     if 'objectives' in expect:
-        assert answer.records['objective'].to_list() == pytest.approx(expect['objectives']), 'one objective a slice'
+        assert answer.records['objective'].to_list() == _near(expect['objectives'], tolerance), 'an objective a slice'
     for kind, read in (('primal', answer.primal), ('dual', answer.dual), ('expression', answer.evaluate)):
         for name, expected in (expect.get(kind) or {}).items():
-            _reads(read(name), expected, f'the {kind} of {name!r}')
+            _reads(read(name), expected, f'the {kind} of {name!r}', tolerance)
 
 
 def _on_the_linopy_lane(expect: dict[str, Any], linopy_model: Any) -> None:
@@ -179,12 +195,14 @@ def _run(case: dict[str, Any]) -> None:
         if 'raises' in expect:
             return _worded(expect, both_lanes_refuse(spec, sources, re.escape(_listed(expect['says'])[0])))
         with differential(spec, sources, lp=case.get('lp', False), outputs=frozenset(case.get('outputs', ()))) as run:
-            _answered(expect, run.relational.metrics(), run.result)
+            _answered(expect, run.relational.metrics(), run.result, case.get('tolerance'))
             return _on_the_linopy_lane(expect, run.model)
     if call == 'check':
         act = lambda: sps.check(spec)  # noqa: E731
     elif call == 'evaluate':
-        act = lambda: _reads(sps.evaluate(spec, sources, expression), expect['value'], f'`{expression}`')  # noqa: E731
+        act = lambda: _reads(  # noqa: E731
+            sps.evaluate(spec, sources, expression), expect['value'], f'`{expression}`', case.get('tolerance')
+        )
     else:
         act = lambda: _built(case, spec, sources, expect)  # noqa: E731
     if 'raises' in expect:
@@ -204,14 +222,15 @@ def _built(case: dict[str, Any], spec: Any, sources: dict[str, Any], expect: dic
     asked |= {'solver_name': case['solver']} if 'solver' in case else {}
     asked |= {'solver_options': case['options']} if 'options' in case else {}
     if 'over' in case:
-        return _answered(expect, None, sps.solve_over(spec, sources, case['over'], **asked))
+        return _answered(expect, None, sps.solve_over(spec, sources, case['over'], **asked), case.get('tolerance'))
     with sps.solve(spec, sources, **asked) as result:
-        return _answered(expect, result.metrics, result)
+        return _answered(expect, result.metrics, result, case.get('tolerance'))
 
 
 class TestTheFrozenCases:
     @pytest.mark.parametrize('case', _cases())
     def test_a_case_gives_what_its_file_states(self, case: dict[str, Any]) -> None:
+        assert 'unread' not in case, case.get('unread')
         if not SOLVERS[case.get('solver', 'highs')].is_available():
             pytest.skip(f'{case["solver"]} is not installed')
         _run(case)
