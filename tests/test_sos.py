@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import warnings
 from typing import Any
 
 import polars as pl
@@ -19,7 +20,8 @@ from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._names import COL
-from specsolve.errors import LanguageError, SpecsolveError
+from specsolve._sinks import SOLVERS
+from specsolve.errors import LanguageError, SpecsolveError, SpecsolveWarning
 from tests.conftest import EXAMPLES_DIR, expanded, solve_written_file
 
 SOS_YAML = EXAMPLES_DIR / 'sos.yaml'
@@ -286,6 +288,27 @@ def test_a_set_written_out_is_integrality_and_the_dual_message_names_it():
         result.dual('pick_pick')
 
 
+#: A row that does not bind, beside the set.
+ROW = {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
+
+
+@pytest.mark.parametrize('solver_name', ['gurobi', 'xpress'])
+@pytest.mark.parametrize('rows', [pytest.param({}, id='no-rows'), pytest.param(ROW, id='one-row')])
+def test_a_set_kept_as_a_set_has_no_duals_and_the_message_names_it(solver_name: str, rows: dict[str, Any]) -> None:
+    """A solver that branches on the set itself prices nothing, though Gurobi hands back a dual vector.
+
+    It was read as prices on a model with no rows, and refused on one with a row
+    as a run stopped short of a simplex basis, which an optimal solve is not.
+    """
+    if not SOLVERS[solver_name].is_available():
+        pytest.skip(f'{solver_name} is not installed here')
+    with (
+        sps.solve(spec(2) | rows, DATA, solver_name, outputs={'reduced_cost'}) as result,
+        pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
+    ):
+        result.reduced_cost('take')
+
+
 def test_a_sos2_set_of_one_member_restricts_nothing():
     """A set with one member has no segment, so it restricts nothing.
 
@@ -511,3 +534,55 @@ def _without_the_set() -> dict[str, Any]:
         'cost': {'dims': ['snapshot', 'generator'], 'expression': 'op_cost == sum(lam * bp_y, over=bp)'},
     }
     return raw
+
+
+# ---------------------------------------------------------------------------
+# a set kept as a set makes the model mixed-integer on every solver
+# ---------------------------------------------------------------------------
+
+#: ``spec(2)`` with one row that does not bind, so the answer has rows to price.
+WITH_A_ROW = spec(2) | {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
+
+SET_SOLVERS = ['gurobi', 'xpress']
+
+
+def _installed(solver_name: str) -> None:
+    if not SOLVERS[solver_name].is_available():
+        pytest.skip(f'{solver_name} is not installed here')
+
+
+@pytest.mark.parametrize('solver_name', SET_SOLVERS)
+def test_a_model_kept_as_sets_ends_on_no_basis(solver_name: str) -> None:
+    """Xpress counted only integer columns as mixed-integer, and read its trivial basis off a set as the answer's."""
+    _installed(solver_name)
+    with (
+        sps.solve(WITH_A_ROW, DATA, solver_name, outputs={'basis'}) as result,
+        pytest.raises(SpecsolveError, match='ended on no basis'),
+    ):
+        result.variable_basis('take')
+
+
+@pytest.mark.parametrize('solver_name', SET_SOLVERS)
+def test_a_partial_start_on_a_model_kept_as_sets_is_a_mixed_integer_start(solver_name: str) -> None:
+    """Read-back and Xpress counted only integer variables, so a set-only model was started as an LP.
+
+    Gurobi warned that an LP start of values gains nothing, and Xpress refused
+    one that leaves a column out, which a mixed-integer start may.
+    """
+    _installed(solver_name)
+    start = {'primal': {'take': pl.DataFrame({'site': ['north'], 'size': [1], 'value': [2.0]})}}
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', SpecsolveWarning)
+        with sps.solve(WITH_A_ROW, DATA, solver_name, start=start) as result:
+            assert result.objective == pytest.approx(best(2)), "a start is a hint: the optimum is still the sets' own"
+
+
+@pytest.mark.parametrize('solver_name', SET_SOLVERS)
+def test_a_model_kept_as_sets_starts_from_an_earlier_answer(solver_name: str) -> None:
+    """Gurobi was started as for an LP, and warned; Xpress was started from the trivial basis it read off a set."""
+    _installed(solver_name)
+    with (
+        sps.solve(WITH_A_ROW, DATA, solver_name, outputs={'basis'}) as earlier,
+        sps.solve(WITH_A_ROW, DATA, solver_name, start=earlier) as result,
+    ):
+        assert result.objective == pytest.approx(best(2)), 'started from its own optimum, the solve stays there'

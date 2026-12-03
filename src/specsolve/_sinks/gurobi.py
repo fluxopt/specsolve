@@ -179,7 +179,7 @@ class Gurobi(Solver):
         import numpy as np
 
         given = np.where(np.isnan(values), _gurobipy().GRB.UNDEFINED, values)
-        self._m.setAttr('Start' if self._m.IsMIP else 'PStart', given)
+        self._m.setAttr('Start' if self._discrete else 'PStart', given)
         self._m.update()
 
     def _run(self, tables: SinkTables) -> SolveAnswer:
@@ -200,19 +200,23 @@ class Gurobi(Solver):
             ) from None
         status = _status_of(self._m)
         if not status.is_readable:
-            return self._unreadable(status, tables)
+            return SolveAnswer(status)
         return SolveAnswer(
             status,
             self._m.ObjVal,
             solver_vector(np.asarray(self._m.getAttr('X'), dtype=np.float64)),
             _duals(self._m),
             _activity(self._m),
-            dual_bound=self.dual_bound(tables),
         )
 
     def dual_bound(self, tables: SinkTables) -> float | None:
-        """``ObjBound``, which holds the constant through ``ObjCon``."""
-        return self._m.ObjBound if tables.discrete else None
+        """``ObjBound``, which holds the constant through ``ObjCon``, where Gurobi searched.
+
+        ``IsMIP`` says it did: on a model that branches, and on a continuous
+        one that is not convex. An LP's ``ObjBound`` is its objective, which no
+        search proved.
+        """
+        return self._m.ObjBound if self._m.IsMIP else None
 
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal.

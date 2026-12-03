@@ -120,12 +120,8 @@ class Xpress(Solver):
     def _basis(self) -> tuple[Any, Any] | None:
         """``getBasis``, which returns rows first; each status is ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic.
 
-        After a mixed-integer solve Xpress hands back a trivial all-slack
-        basis rather than none, so that is asked of the problem directly; after
-        a barrier run without crossover it refuses.
+        After a barrier run without crossover it refuses.
         """
-        if int(self._p.attributes.mipents):
-            return None
         try:
             rows, columns = self._p.getBasis()
         except _xpress().SolverError:
@@ -148,7 +144,7 @@ class Xpress(Solver):
         """``addMipSol`` over the columns given a value, or for an LP ``loadLPSol``, which takes only a value for every column."""
         import numpy as np
 
-        if not int(self._p.attributes.mipents):
+        if not self._discrete:
             self._p.loadLPSol(values, None, None, None)
             return
         given = np.flatnonzero(~np.isnan(values))
@@ -159,19 +155,22 @@ class Xpress(Solver):
         self._p.optimize()
         status = _status_of(self._p)
         if not status.is_readable:
-            return self._unreadable(status, tables)
+            return SolveAnswer(status)
         return SolveAnswer(
             status,
             float(self._p.attributes.objval),
             solver_vector(self._p.getSolution()),
             _duals(self._p),
             _activity(self._p),
-            dual_bound=self.dual_bound(tables),
         )
 
     def dual_bound(self, tables: SinkTables) -> float | None:
-        """``bestbound``, which holds the constant the objective's fixed column carries."""
-        return float(self._p.attributes.bestbound) if tables.discrete else None
+        """``bestbound``, which holds the constant the objective's fixed column carries, on a model that branches.
+
+        This sink hands Xpress no Hessian, so a model that does not branch is
+        an LP, and its ``bestbound`` is the objective, which no search proved.
+        """
+        return float(self._p.attributes.bestbound) if self._discrete else None
 
     def dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants.
@@ -319,10 +318,11 @@ def _activity(p: Any) -> pl.Series:
 def _duals(p: Any) -> pl.Series | None:
     """Shadow prices in row order, or ``None`` on a mixed-integer model, where Xpress refuses ``getDuals``.
 
-    ``getDuals`` raises on a continuous problem with no rows too, which has an
-    empty vector of them.
+    ``getDuals`` raises on a problem with no rows too, which has an empty
+    vector of them. `Solver.run` drops the duals of a mixed-integer model,
+    whatever a sink returns.
     """
-    if not (int(p.attributes.rows) or int(p.attributes.mipents) or int(p.attributes.sets)):
+    if not int(p.attributes.rows):
         return solver_vector([])
     xpress = _xpress()
     try:

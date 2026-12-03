@@ -165,19 +165,18 @@ class Record(NamedTuple):
         """The row a solve that terminated this way writes; each argument fills the column of its name.
 
         ``status`` is derived from *termination_condition*, *objective* is
-        kept only where *has_primal* says there are values, *dual_bound* only
-        where it is finite, ``optimality_gap`` is computed from the two, and
+        kept only where *has_primal* says there are values, ``optimality_gap``
+        is computed from it and *dual_bound*, and
         *provenance* fills its own fields' columns.
         """
         reached = objective if has_primal else None
-        bound = dual_bound if dual_bound is not None and math.isfinite(dual_bound) else None
         return cls(
             status=status_of(termination_condition),
             termination_condition=termination_condition,
             objective=reached,
             has_primal=has_primal,
-            dual_bound=bound,
-            optimality_gap=_relative_gap(reached, bound),
+            dual_bound=dual_bound,
+            optimality_gap=_relative_gap(reached, dual_bound),
             solved_at=solved_at,
             **provenance._asdict(),
         )

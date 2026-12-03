@@ -149,6 +149,7 @@ CATALOGUE = [
     Case('maximisation_and_constant', *CASES['MAX'], unique_duals=True),
     Case('mip', *CASES['MIP']),
     Case('sos2', SOS2, SOS_DATA, reference=expanded(SOS2)),
+    Case('sos2_no_rows', sos_spec(2), SOS_DATA, reference=expanded(sos_spec(2))),
     Case('no_rows', NO_ROWS, {'t': [0, 1]}, unique_duals=True),
     Case('integer_no_rows', INTEGER_NO_ROWS, {'t': [0, 1]}),
     Case('quadratic_objective', *CASES['QP'], unique_duals=True),
@@ -161,10 +162,6 @@ CATALOGUE = [
 
 #: Every difference from HiGHS the suite accepts, by ``(solver, case, field)``.
 DIVERGENCES: Mapping[tuple[str, str, str], str] = {
-    ('gurobi', 'integer_no_rows', 'reasons'): (
-        'a bug: Gurobi hands back an empty dual vector for a mixed-integer model with no rows, '
-        'and the result reads it as prices'
-    ),
     ('gurobi', 'unbounded', 'termination'): (
         "Gurobi's presolve stops at INF_OR_UNBD without telling the two apart; DualReductions=0 would"
     ),

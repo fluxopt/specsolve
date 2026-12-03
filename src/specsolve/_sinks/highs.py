@@ -336,7 +336,7 @@ class Highs(Solver):
             )
         status = _status_of(self._handle)
         if not status.is_readable:
-            return self._unreadable(status, tables)
+            return SolveAnswer(status)
 
         info = self._handle.getInfo()
         objective = info.objective_function_value + tables.objective_constant
@@ -344,7 +344,7 @@ class Highs(Solver):
         primal = solver_vector(solution.col_value)
         dual = solver_vector(solution.row_dual) if solution.dual_valid else None
         activity = solver_vector(solution.row_value)
-        return SolveAnswer(status, objective, primal, dual, activity, dual_bound=self.dual_bound(tables))
+        return SolveAnswer(status, objective, primal, dual, activity)
 
     def dual_bound(self, tables: SinkTables) -> float | None:
         """``mip_dual_bound``, with the constant HiGHS never held added as the objective has it.
@@ -353,8 +353,6 @@ class Highs(Solver):
         ``solve_relaxation`` skips the search and leaves the field at 0, which
         bounds nothing.
         """
-        if not tables.discrete:
-            return None
         info = self._handle.getInfo()
         return info.mip_dual_bound + tables.objective_constant if info.mip_node_count >= 0 else None
 
