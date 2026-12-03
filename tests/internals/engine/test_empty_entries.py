@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import polars as pl
 import pytest
 
@@ -187,11 +189,15 @@ class TestAnEntryThatHoldsNoRow:
         assert not counted, f'counted over {counted}, a dimension without a label, with a query'
 
     def test_entries_that_hold_no_row_over_the_same_dimensions_share_one_empty_table(self, monkeypatch):
-        """PyPSA's spec has hundreds of entries without a row, and an empty table for each was a fixed cost each."""
+        """PyPSA's spec has hundreds of entries without a row, and an empty table for each was a fixed cost each.
+
+        Slowed, so the constraints that build at once all ask while the first is still building it.
+        """
         built, real = [], indices.nothing
 
         def counted(scope, dims, index):
             built.append((tuple(sorted(dims)), index))
+            time.sleep(0.05)
             return real(scope, dims, index)
 
         monkeypatch.setattr(indices, 'nothing', counted)
