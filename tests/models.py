@@ -15,7 +15,7 @@ here and to solve under a size-limited licence.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -651,6 +651,11 @@ WINDOW = {
 
 #: The one contiguous geometry most window tests share — frozen, so sharing is safe.
 WINDOW_AXIS = sps.EachWindow('snapshot', horizon=4, lookahead=0)
+
+#: The overlapping rolling horizon the archive tests solve.
+ROLLING_AXIS = sps.EachWindow('snapshot', horizon=4, lookahead=2)
+#: The same rolling horizon, each window handing the state of charge at its horizon end to the next.
+CARRIED_AXIS = replace(ROLLING_AXIS, carry={'soc_initial': 'soc'})
 
 #: The window model with its cost named twice: `spend` keeps the window's labels
 #: (pointwise in `t`, so it can be stitched) and `window_spend` reduces over them

@@ -44,7 +44,7 @@ from tests.fixtures import (  # noqa: F401
 from tools import constructs
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from specsolve._engine.assembly import BuiltModel
     from specsolve.types import Result, Sweep
@@ -300,6 +300,25 @@ def dispatch_table_inputs():
         'snapshot': pl.DataFrame({'snapshot': range(DISPATCH_SNAPSHOTS)}),
         'generator': pl.DataFrame({'generator': generators}),
     }
+
+
+@pytest.fixture
+def dispatch_result(dispatch_yaml, dispatch_table_inputs):
+    """The dispatch model solved on the native lane, closed after the test."""
+    with sps.solve(dispatch_yaml, dispatch_table_inputs) as result:
+        yield result
+
+
+def load_by_scenario(names: list[str]) -> pl.DataFrame:
+    """The dispatch load once per name, keyed by a ``scenario`` column: what a sweep of ``dispatch.yaml`` cuts."""
+    return pl.concat(
+        [
+            pl.DataFrame({'snapshot': range(DISPATCH_SNAPSHOTS), 'value': _dispatch_load()}).with_columns(
+                pl.lit(name).alias('scenario')
+            )
+            for name in names
+        ]
+    )
 
 
 @pytest.fixture
@@ -604,6 +623,13 @@ EXECUTORS = [
         ),
     ),
 ]
+
+
+def rolling_archive(tmp_path: Path, spec: Mapping[str, Any] | None = None, **archive: object) -> Sweep:
+    """The carried rolling horizon of *spec*, ``WINDOW`` by default, archived to ``roll.zip`` with *archive*'s keywords."""
+    from tests.models import CARRIED_AXIS, WINDOW, span_sources
+
+    return sps.solve_over(spec or WINDOW, span_sources(12), CARRIED_AXIS, archive=tmp_path / 'roll.zip', **archive)
 
 
 def _pooled(pool):
