@@ -152,11 +152,3 @@ class TestStartingOptionsAndLoading:
         problem = Xpress(tables).handle
         assert (problem.attributes.rows, problem.attributes.cols) == (tables.row_count, tables.column_count)
         assert int(problem.attributes.solvestatus) == 0, 'constructing Xpress loads the model and does not solve it'
-
-    def test_the_missing_extra_is_named(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A caller without the package is told which extra to install, once —
-        the same sentence whether the refusal lands early or at the import."""
-        monkeypatch.setattr(Xpress, 'requires', ('xpress_not_installed',))
-        assert not Xpress.is_available()
-        with pytest.raises(ModuleNotFoundError, match=r'\[xpress\] extra'):
-            sps.solve(*LP.inputs, solver_name='xpress')

@@ -8,7 +8,6 @@ Reproducibility (#109) and chunk-invariance are pinned as for the LP sink.
 
 from __future__ import annotations
 
-import hashlib
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
@@ -207,15 +206,6 @@ class TestTheFormatsOwnSpelling:
         named = {line.split()[0] for line in text.split('COLUMNS\n')[1].split('RHS\n')[0].splitlines()}
         bounded = {line.split()[2] for line in text.split('BOUNDS\n')[1].split('ENDATA')[0].strip().splitlines()}
         assert named == bounded, 'a column the file bounds but never names is a column the reader does not have'
-
-    def test_one_model_writes_the_same_bytes_every_time(self, tmp_path: Path) -> None:
-        """#109, for the writer whose section order comes out of a sort."""
-        digests = []
-        for attempt in range(3):
-            path = tmp_path / f'model{attempt}.mps'
-            sps.write(COMMITMENT, COMMITMENT_DATA, path)
-            digests.append(hashlib.sha256(path.read_bytes()).hexdigest())
-        assert len(set(digests)) == 1, 'three writes of one model produced different bytes'
 
     @pytest.mark.parametrize('budget', [1, 3, 10, 2_000_000], ids=lambda n: f'budget-{n}')
     def test_chunking_the_columns_section_leaves_the_bytes_alone(

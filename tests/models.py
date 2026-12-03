@@ -15,14 +15,14 @@ here and to solve under a size-limited licence.
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import polars as pl
 
 import specsolve as sps
-from tests.fixtures import expanded, override
+from tests.fixtures import DISPATCH_SPEC, expanded, override
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -587,6 +587,18 @@ STATIC = {
     'cost': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [1.0, 50.0]}),
 }
 
+#: The dispatch model at one load, which wind serves alone and below its capacity, so no solver has a second basis to end on.
+DISPATCH = Model(
+    'dispatch',
+    DISPATCH_SPEC,
+    {
+        **STATIC,
+        'snapshot': pl.DataFrame({'snapshot': range(4)}),
+        'load': pl.DataFrame({'snapshot': range(4), 'value': [5.0, 6.0, 7.0, 8.0]}),
+    },
+    unique_duals=True,
+)
+
 
 def scenario_sources() -> dict[str, object]:
     """Three scenarios differing only in load — `load` carries the slice key."""
@@ -649,8 +661,17 @@ WINDOW = {
     'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
 }
 
+#: The window model solved whole, over three snapshots: the store fills on spare wind in the first two
+#: and has only the third to discharge in, so there is one optimum.
+STORAGE = Model('storage', WINDOW, span_sources(3))
+
 #: The one contiguous geometry most window tests share — frozen, so sharing is safe.
 WINDOW_AXIS = sps.EachWindow('snapshot', horizon=4, lookahead=0)
+
+#: The overlapping rolling horizon the archive tests solve.
+ROLLING_AXIS = sps.EachWindow('snapshot', horizon=4, lookahead=2)
+#: The same rolling horizon, each window handing the state of charge at its horizon end to the next.
+CARRIED_AXIS = replace(ROLLING_AXIS, carry={'soc_initial': 'soc'})
 
 #: The window model with its cost named twice: `spend` keeps the window's labels
 #: (pointwise in `t`, so it can be stitched) and `window_spend` reduces over them

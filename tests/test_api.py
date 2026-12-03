@@ -7,8 +7,8 @@ of the bridges out say so with an ``importorskip``.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
-import shutil
 import subprocess
 import sys
 import textwrap
@@ -24,6 +24,7 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUTS
 from specsolve._names import COEFF
+from specsolve._sinks import WRITERS
 from specsolve.errors import DimensionError
 from tests.conftest import (
     DISPATCH_COST,
@@ -33,25 +34,9 @@ from tests.conftest import (
     _dispatch_load,
     override,
     raw_of,
+    scaled_dispatch,
     solve_written_file,
 )
-from tests.models import INFEASIBLE
-
-
-@pytest.fixture
-def dispatch_result(dispatch_yaml, dispatch_table_inputs):
-    """The dispatch model solved on the native lane, closed after the test."""
-    sources = dispatch_table_inputs
-    with sps.solve(dispatch_yaml, sources) as result:
-        yield result
-
-
-@pytest.fixture
-def dispatch_archived(dispatch_yaml, dispatch_table_inputs, tmp_path):
-    """The dispatch model solved with its archive at ``solution/``, closed after the test."""
-    with sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'solution') as result:
-        yield result, tmp_path / 'solution'
-
 
 #: ``examples/dispatch.yaml``'s numbers as plain Python rather than tables.
 _PLAIN = {
@@ -119,6 +104,21 @@ class TestTheVerbs:
         assert out.stat().st_size > 0
         with pytest.raises(ValueError, match='unknown output format'):
             sps.write(dispatch_yaml, sources, tmp_path / 'm.nc')
+
+    @pytest.mark.parametrize('suffix', sorted(WRITERS))
+    def test_one_model_writes_the_same_bytes_every_time(self, suffix: str, tmp_path) -> None:
+        """#109 — reproducible output, which is a property of the whole file, in every format a model is written in.
+
+        Sized well past one morsel: a parallel engine hands back one row's joined
+        terms in whatever order it finished them, so the model needs many terms per
+        row and enough rows for the engine to split the work.
+        """
+        spec, sources = scaled_dispatch(n_generators=20, n_snapshots=200)
+        written = set()
+        for attempt in range(3):
+            path = sps.write(spec, sources, tmp_path / f'{attempt}{suffix}')
+            written.add(hashlib.sha256(path.read_bytes()).hexdigest())
+        assert len(written) == 1, f'three writes of one model produced different {suffix} bytes'
 
     def test_runtime_is_linopy_free(self, dispatch_yaml):
         """Import the package, build and solve on Arrow sources — linopy, xarray, pandas and pyarrow never load.
@@ -682,241 +682,6 @@ TWO_VARIABLE_SPEC = {
     },
     'objective': {'sense': 'minimize', 'expression': 'sum(shed)'},
 }
-
-
-class TestAnArchivedSolution:
-    """An answer written to disk reads back as the result it was."""
-
-    def test_an_archived_solution_holds_every_kind_it_answered_with(self, dispatch_archived, dispatch_yaml):
-        """Every kind the solve answered with, tidy, as `answer/<kind>/<name>.parquet`."""
-        dispatch_result, archive = dispatch_archived
-        assert dispatch_result.is_ok
-        out = archive / 'answer'
-        table = pl.read_parquet(out / 'primal' / 'p.parquet')
-        assert set(table.columns) == {'snapshot', 'generator', 'value', 'specsolve_run'}, (
-            'the tidy columns, and the run every archived table carries'
-        )
-        assert table.height == dispatch_result.primal('p').height
-        assert {p.stem for p in (out / 'dual').iterdir()} == set(sps.check(dispatch_yaml).constraints), (
-            'one dual file per constraint'
-        )
-
-    def test_an_archived_solution_says_how_it_terminated(self, dispatch_archived):
-        """The record beside the tables, as the row a sweep writes per slice."""
-        dispatch_result, archive = dispatch_archived
-        record = pl.read_parquet(archive / 'answer' / 'record.parquet')
-        assert record.columns == [
-            'status',
-            'termination_condition',
-            'objective',
-            'has_primal',
-            'dual_bound',
-            'optimality_gap',
-            'solved_at',
-            'specsolve_run',
-            'slice_axis',
-            'slice',
-            'solver',
-            'solver_version',
-            'solver_options',
-            'specsolve_version',
-            'mathspec_version',
-        ], 'the columns a sweep writes per slice, the slice null'
-        assert record.height == 1, 'one solve, one row'
-        assert record.row(0, named=True) == {
-            'status': dispatch_result.status,
-            'termination_condition': dispatch_result.termination_condition,
-            'objective': dispatch_result.objective,
-            'has_primal': dispatch_result.has_primal,
-            'dual_bound': None,
-            'optimality_gap': None,
-            'solved_at': dispatch_result.solved_at,
-            'specsolve_run': 'solution',
-            'slice_axis': None,
-            'slice': None,
-            **dispatch_result.provenance._asdict(),
-        }, 'the row carries what the result itself reports, not a second reading of the solve'
-
-    def test_an_export_writes_the_kinds_the_solve_answered_with(self, tmp_path):
-        """An integer variable leaves the duals undefined and the export leaves
-        them out; an expression that cannot be evaluated on this data is left out
-        the same way, and `expression()` still says why."""
-        spec = {
-            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-            'parameters': {'load': {'dims': ['t']}},
-            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-            'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-            'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
-        sources = {'t': range(2), 'load': [1.5, 2.5]}
-        with sps.solve(spec, sources, archive=tmp_path / 'case') as result:
-            out = tmp_path / 'case' / 'answer'
-            with pytest.raises(sps.errors.SpecsolveError):
-                result.evaluate('price')
-            with pytest.raises(sps.errors.SpecsolveError, match='integer'):
-                result.to_dataset(kind='dual')
-        assert sorted(p.name for p in out.iterdir()) == [
-            'expression',
-            'format.json',
-            'metrics.parquet',
-            'primal',
-            'reasons.parquet',
-            'record.parquet',
-            'spec.yaml',
-        ], 'no dual/ — there are none to write, and reasons.parquet says so; no activity/, which was not asked for'
-        assert [p.name for p in (out / 'expression').iterdir()] == ['twice.parquet'], 'the one that evaluated'
-        assert pl.read_parquet(out / 'expression' / 'twice.parquet')['value'].to_list() == [4.0, 6.0], (
-            'twice the integer dispatch that meets 1.5 and 2.5'
-        )
-
-    def test_an_archived_solution_carries_the_activities_it_was_asked_for(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path
-    ):
-        """An answer asked for its activities archives each row's left-hand side, and reads it back."""
-        with sps.solve(dispatch_yaml, dispatch_table_inputs, outputs={'activity'}, archive=tmp_path / 'case') as result:
-            out = tmp_path / 'case' / 'answer'
-            constraints = set(sps.check(dispatch_yaml).constraints)
-            assert {p.stem for p in (out / 'activity').iterdir()} == constraints, 'one activity file per constraint'
-            loaded = sps.read_archive(tmp_path / 'case')
-            for name in constraints:
-                written = pl.read_parquet(out / 'activity' / f'{name}.parquet').drop('specsolve_run')
-                assert written.equals(result.activity(name))
-                assert loaded.activity(name).equals(result.activity(name))
-
-    def test_an_archived_solution_says_why_a_kind_is_absent(self, tmp_path):
-        """An absence is a fact about the answer, so it is written down with its reason."""
-        spec = {
-            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-            'parameters': {'load': {'dims': ['t']}},
-            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-            'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-            'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
-        sources = {'t': range(2), 'load': [1.5, 2.5]}
-        with sps.solve(spec, sources, archive=tmp_path / 'case') as result:
-            with pytest.raises(sps.errors.SpecsolveError) as no_dual:
-                result.dual('meet')
-            with pytest.raises(sps.errors.SpecsolveError) as no_price:
-                result.evaluate('price')
-
-        absent = pl.read_parquet(tmp_path / 'case' / 'answer' / 'reasons.parquet').drop('specsolve_run')
-        assert absent.columns == ['kind', 'name', 'reason'], 'the kind, what is missing under it, and why'
-        assert absent.sort('kind', 'name').rows() == [
-            ('dual', '', str(no_dual.value)),
-            ('expression', 'price', str(no_price.value)),
-        ], 'the whole kind for the duals, one name for the expression, each with the sentence the reader gives'
-
-    def test_an_archived_solution_reads_back_as_the_result_it_was(self, dispatch_archived, dispatch_yaml):
-        """Every reader answers what it answered, off the directory rather than a session."""
-        dispatch_result, archive = dispatch_archived
-        loaded = sps.read_archive(archive)
-
-        assert (loaded.status, loaded.termination_condition) == (
-            dispatch_result.status,
-            dispatch_result.termination_condition,
-        ), 'the outcome as recorded, on both axes'
-        assert loaded.objective == dispatch_result.objective
-        assert loaded.has_primal
-        program = sps.check(dispatch_yaml)
-        for name in program.variables:
-            assert loaded.primal(name).equals(dispatch_result.primal(name))
-        for name in program.constraints:
-            assert loaded.dual(name).equals(dispatch_result.dual(name))
-
-    def test_a_result_read_back_gives_the_reason_the_solve_gave(self, tmp_path):
-        """An absence reads back as the sentence, not as an unknown name."""
-        spec = {
-            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-            'parameters': {'load': {'dims': ['t']}},
-            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-            'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-            'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
-        sources = {'t': range(2), 'load': [1.5, 2.5]}
-        with sps.solve(spec, sources, archive=tmp_path / 'case') as result:
-            loaded = sps.read_archive(tmp_path / 'case')
-            with pytest.raises(sps.errors.SpecsolveError) as no_dual:
-                result.dual('meet')
-            with pytest.raises(sps.errors.SpecsolveError) as no_price:
-                result.evaluate('price')
-
-        assert loaded.evaluate('twice').equals(pl.DataFrame({'t': [0, 1], 'value': [4.0, 6.0]}))
-        with pytest.raises(sps.errors.SpecsolveError, match='integer'):
-            loaded.dual('meet')
-        with pytest.raises(sps.errors.SpecsolveError) as loaded_no_price:
-            loaded.evaluate('price')
-        assert (str(loaded_no_price.value), str(no_price.value)) == (str(no_price.value), str(no_price.value)), (
-            'the expression names the same reason it named in the process that solved'
-        )
-        assert 'integer' in str(no_dual.value), 'and the dual refuses for the reason it refused there'
-
-    def test_a_solve_that_left_no_values_reads_back_and_still_has_none(self, tmp_path):
-        """A run that did not solve is an answer, and reads back as that answer."""
-        sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'infeasible')
-        loaded = sps.read_archive(tmp_path / 'infeasible')
-        assert loaded.termination_condition == 'infeasible'
-        assert not loaded.has_primal, 'the record says the solve produced none, so no reader is offered any'
-        assert loaded.objective != loaded.objective, 'nan, as the solve reported it'
-        with pytest.raises(sps.errors.NoSolutionError, match='infeasible'):
-            loaded.primal('p')
-
-    def test_an_archive_whose_answer_has_no_record_is_refused(self, dispatch_archived):
-        _, archive = dispatch_archived
-        (archive / 'answer' / 'record.parquet').unlink()
-        with pytest.raises(sps.errors.LayoutError, match=r'record\.parquet'):
-            sps.read_archive(archive)
-
-    def test_an_answer_read_whole_outlives_the_directory_and_a_scanned_one_does_not(self, dispatch_archived):
-        """`read_archive` holds the values when it returns; `scan_archive` reads each table when asked."""
-        dispatch_result, saved = dispatch_archived
-        loaded = sps.read_archive(saved)
-        scanned = sps.scan_archive(saved)
-        expected = dispatch_result.primal('p')
-        assert scanned.primal('p').equals(expected), 'both read the same answer while the directory is there'
-        shutil.rmtree(saved)
-
-        assert loaded.primal('p').equals(expected), 'the answer read whole was in memory before the files went'
-        with pytest.raises(FileNotFoundError):
-            scanned.primal('p')
-
-    def test_a_scanned_answer_reads_its_tables_at_the_call_that_asks(self, dispatch_archived):
-        """A scan returns what the file holds at the read; a read, what it held at the read."""
-        dispatch_result, saved = dispatch_archived
-        loaded = sps.read_archive(saved)
-        scanned = sps.scan_archive(saved)
-        was = dispatch_result.primal('p')
-        was.with_columns(pl.col('value') * 2).write_parquet(saved / 'answer' / 'primal' / 'p.parquet')
-
-        assert scanned.primal('p')['value'].to_list() == (was['value'] * 2).to_list(), (
-            'the scan reads the file it finds'
-        )
-        assert loaded.primal('p').equals(was), 'and the answer read whole is what the file held at the read'
-
-    def test_read_back_is_in_index_order_and_stays_there(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
-        """A read is a join, and a join settles no order — so the read states one.
-
-        Index order is row-major over the coordinate product of the dimensions
-        sorted by name: `generator` varies slowest, in the order its data gave
-        the labels, and `snapshot` varies within it.
-        """
-        sources = dispatch_table_inputs
-        generators = list(sources['p_max']['generator'])
-        with sps.solve(dispatch_yaml, sources) as result:
-            first = result.primal('p')
-            assert first.equals(result.primal('p')), 'a second read agrees, to the row'
-
-            by_declaration = first.with_columns(
-                pl.col('generator').replace_strict(generators, range(len(generators))).alias('ord')
-            )
-            assert by_declaration.equals(by_declaration.sort('ord', 'snapshot'))
-
-        for i in range(3):
-            sps.solve(dispatch_yaml, sources, archive=tmp_path / str(i) / 'solution')
-        written = [(tmp_path / str(i) / 'solution' / 'answer' / 'primal' / 'p.parquet').read_bytes() for i in range(3)]
-        assert len(set(written)) == 1, 'the same model and data archive the same bytes'
 
 
 class TestAnEntryWithNoDimensions:
