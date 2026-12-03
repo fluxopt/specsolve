@@ -27,10 +27,11 @@ from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
 from specsolve._sinks.solver import Basis, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
-from tests.conftest import CASES
+from tests.models import INFEASIBLE, LP, MIP
 
 if TYPE_CHECKING:
     from specsolve._sinks.tables import SinkTables
+    from tests.models import Model
 
 # ---------------------------------------------------------------------------
 # linopy as the oracle for the vocabulary
@@ -145,7 +146,7 @@ def test_ok_means_values_worth_reading_not_optimality():
 
 
 def test_an_infeasible_solve_reports_both_axes_and_a_nan_objective():
-    with sps.solve(*CASES['INFEASIBLE']) as result:
+    with sps.solve(*INFEASIBLE.inputs) as result:
         assert result.status == 'warning'
         assert result.termination_condition == 'infeasible'
         assert not result.is_ok
@@ -155,7 +156,7 @@ def test_an_infeasible_solve_reports_both_axes_and_a_nan_objective():
 def test_reading_results_without_a_solution_raises():
     """HiGHS returns a full-length vector of zeros whatever the status, so
     handing it back would be indistinguishable from an answer."""
-    with sps.solve(*CASES['INFEASIBLE']) as result:
+    with sps.solve(*INFEASIBLE.inputs) as result:
         with pytest.raises(NoSolutionError, match='infeasible'):
             result.primal('p')
         with pytest.raises(NoSolutionError, match='infeasible'):
@@ -164,7 +165,7 @@ def test_reading_results_without_a_solution_raises():
 
 def test_a_solve_that_left_no_values_archives_the_record_and_no_tables(tmp_path):
     """The answer of a run that did not solve is the record alone."""
-    sps.solve(*CASES['INFEASIBLE'], archive=tmp_path / 'infeasible')
+    sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'infeasible')
     out = tmp_path / 'infeasible' / 'answer'
     assert sorted(path.name for path in out.iterdir()) == [
         'format.json',
@@ -177,7 +178,7 @@ def test_a_solve_that_left_no_values_archives_the_record_and_no_tables(tmp_path)
     assert record['objective'].to_list() == [None], 'no objective was reached, so the column holds none'
 
 
-@pytest.mark.parametrize('case', ['LP', 'MIP', 'INFEASIBLE'])
+@pytest.mark.parametrize('case', [LP, MIP, INFEASIBLE], ids=str)
 def test_a_result_hands_back_the_row_its_archive_writes(case, tmp_path):
     """`result.record` is the record as a value, so reading it needs no archive and no parquet.
 
@@ -185,11 +186,11 @@ def test_a_result_hands_back_the_row_its_archive_writes(case, tmp_path):
     the archive holds, and the result `read_archive` reads back off that file,
     the archive adding only its run.
     """
-    with sps.solve(*CASES[case], archive=tmp_path / case) as result:
+    with sps.solve(*case.inputs, archive=tmp_path / case.name) as result:
         record = result.record
-    written = Record(**pl.read_parquet(tmp_path / case / 'answer' / 'record.parquet').row(0, named=True))
+    written = Record(**pl.read_parquet(tmp_path / case.name / 'answer' / 'record.parquet').row(0, named=True))
     assert record == written._replace(specsolve_run=None), 'the property and the file are one row'
-    assert sps.read_archive(tmp_path / case).record == written, (
+    assert sps.read_archive(tmp_path / case.name).record == written, (
         'and a result read back hands back the row it was read from'
     )
     assert (record.objective is None) == (not record.has_primal), 'null where nothing was reached, never nan'
@@ -201,8 +202,8 @@ def test_a_case_that_reached_no_objective_does_not_poison_the_others(tmp_path):
     nan is a *number* to every aggregate that meets it: one infeasible case
     among a hundred turns the mean of the hundred into nan.
     """
-    for name, case in (('solved', 'LP'), ('unsolved', 'INFEASIBLE')):
-        sps.solve(*CASES[case], archive=tmp_path / name)
+    for name, case in (('solved', LP), ('unsolved', INFEASIBLE)):
+        sps.solve(*case.inputs, archive=tmp_path / name)
 
     table = pl.read_parquet(tmp_path / '*' / 'answer' / 'record.parquet')
     assert table['objective'].null_count() == 1, 'one of the two cases reached no objective'
@@ -329,7 +330,7 @@ def test_a_mixed_integer_solve_records_the_bound_it_proved_and_its_gap(knapsack,
 def test_a_linear_solve_records_no_bound_and_no_gap(solver_name: str):
     """An LP solved to optimality has no branch-and-bound, so no solver-proved bound distinct from its objective."""
     pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-    with sps.solve(*CASES['LP'], solver_name) as result:
+    with sps.solve(*LP.inputs, solver_name) as result:
         assert (result.record.dual_bound, result.record.optimality_gap) == (None, None), (
             'null on a model with no integers'
         )
@@ -428,9 +429,9 @@ class _Answering(Solver):
         pass
 
 
-def _answered(case: str, status: SolveStatus, bound: float = 90.0) -> SolveAnswer:
+def _answered(case: Model, status: SolveStatus, bound: float = 90.0) -> SolveAnswer:
     """What `Solver.run` hands back from `_Answering` over *case*, with a basis asked for."""
-    with sps.build(*CASES[case]) as model:
+    with sps.build(*case.inputs) as model:
         tables = model._built.tables
         return _Answering(tables, status, bound).run(tables, basis=True)
 
@@ -438,14 +439,12 @@ def _answered(case: str, status: SolveStatus, bound: float = 90.0) -> SolveAnswe
 @pytest.mark.parametrize(
     ('case', 'status', 'kept'),
     [
-        pytest.param('LP', SolveStatus('optimal'), {'dual', 'basis', 'dual_bound'}, id='an-lp-keeps-prices-and-basis'),
-        pytest.param('MIP', SolveStatus('optimal'), {'dual_bound'}, id='a-discrete-model-has-no-prices-or-basis'),
-        pytest.param(
-            'LP', SolveStatus('infeasible', has_primal=False), {'dual_ray'}, id='an-infeasible-stop-has-a-ray'
-        ),
+        pytest.param(LP, SolveStatus('optimal'), {'dual', 'basis', 'dual_bound'}, id='an-lp-keeps-prices-and-basis'),
+        pytest.param(MIP, SolveStatus('optimal'), {'dual_bound'}, id='a-discrete-model-has-no-prices-or-basis'),
+        pytest.param(LP, SolveStatus('infeasible', has_primal=False), {'dual_ray'}, id='an-infeasible-stop-has-a-ray'),
     ],
 )
-def test_an_answer_carries_only_what_the_solve_defines(case: str, status: SolveStatus, kept: set[str]) -> None:
+def test_an_answer_carries_only_what_the_solve_defines(case: Model, status: SolveStatus, kept: set[str]) -> None:
     """Read anyway, Gurobi hands back an empty dual vector for a mixed-integer model with no rows, Xpress a
     trivial basis after branching on a set, and a basis read after a solve that left no primal describes nothing."""
     answer = _answered(case, status)
@@ -462,29 +461,29 @@ _NO_PRIMAL = {'has_primal': False}
 @pytest.mark.parametrize(
     ('case', 'status', 'basis', 'asked'),
     [
-        pytest.param('LP', SolveStatus('optimal'), True, _SOLUTION | {'dual', 'basis', 'dual_bound'}, id='an-lp'),
-        pytest.param('LP', SolveStatus('optimal'), False, _SOLUTION | {'dual', 'dual_bound'}, id='no-basis-asked-for'),
-        pytest.param('MIP', SolveStatus('optimal'), True, _SOLUTION | {'dual_bound'}, id='a-discrete-model'),
-        pytest.param('MIP', SolveStatus('time_limit'), True, _SOLUTION | {'dual_bound'}, id='a-limit-on-a-solution'),
+        pytest.param(LP, SolveStatus('optimal'), True, _SOLUTION | {'dual', 'basis', 'dual_bound'}, id='an-lp'),
+        pytest.param(LP, SolveStatus('optimal'), False, _SOLUTION | {'dual', 'dual_bound'}, id='no-basis-asked-for'),
+        pytest.param(MIP, SolveStatus('optimal'), True, _SOLUTION | {'dual_bound'}, id='a-discrete-model'),
+        pytest.param(MIP, SolveStatus('time_limit'), True, _SOLUTION | {'dual_bound'}, id='a-limit-on-a-solution'),
         pytest.param(
-            'MIP', SolveStatus('time_limit', **_NO_PRIMAL), True, {'dual_bound'}, id='a-limit-before-a-solution'
+            MIP, SolveStatus('time_limit', **_NO_PRIMAL), True, {'dual_bound'}, id='a-limit-before-a-solution'
         ),
-        pytest.param('LP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-lp'),
+        pytest.param(LP, SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-lp'),
         pytest.param(
-            'MIP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-discrete-model'
+            MIP, SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-discrete-model'
         ),
-        pytest.param('MIP', SolveStatus('unbounded', **_NO_PRIMAL), True, set(), id='an-unbounded-stop'),
-        pytest.param('MIP', SolveStatus('internal_solver_error', **_NO_PRIMAL), True, set(), id='a-solve-that-errored'),
+        pytest.param(MIP, SolveStatus('unbounded', **_NO_PRIMAL), True, set(), id='an-unbounded-stop'),
+        pytest.param(MIP, SolveStatus('internal_solver_error', **_NO_PRIMAL), True, set(), id='a-solve-that-errored'),
     ],
 )
 def test_a_solver_is_asked_only_for_what_the_answer_may_carry(
-    case: str, status: SolveStatus, basis: bool, asked: set[str]
+    case: Model, status: SolveStatus, basis: bool, asked: set[str]
 ) -> None:
     """A reader that is never called has nothing to get wrong.
 
     Asked for a basis after branching on a set, Xpress answers with a trivial one.
     """
-    with sps.build(*CASES[case]) as model:
+    with sps.build(*case.inputs) as model:
         tables = model._built.tables
         solver = _Answering(tables, status, 90.0)
         solver.run(tables, basis=basis)
@@ -504,7 +503,7 @@ def test_a_solver_is_asked_only_for_what_the_answer_may_carry(
 def test_an_answer_keeps_a_bound_only_where_it_bounds_something(
     status: SolveStatus, reported: float, kept: float | None
 ) -> None:
-    answer = _answered('MIP', status, reported)
+    answer = _answered(MIP, status, reported)
     assert answer.dual_bound == kept, 'a number that bounds nothing reads as no bound, never as 0, inf or nan'
 
 

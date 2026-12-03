@@ -22,7 +22,7 @@ from specsolve._engine.readback import _counted
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError, SpecsolveWarning
-from tests.conftest import ITEMS, KNAPSACK, knapsack_sources
+from tests.models import ITEMS, KNAPSACK, ROOT_ONLY
 from tests.test_warm_start import DISPATCH, DISPATCH_CAPPED, GENERATORS, SIMPLEX_ITERATIONS, dispatch_sources
 
 if TYPE_CHECKING:
@@ -220,7 +220,7 @@ def test_the_warning_of_a_start_with_no_gain_names_the_callers_line(call: Any) -
 
 
 def test_a_start_from_another_model_lands_nowhere_and_is_refused() -> None:
-    before = sps.solve(KNAPSACK, knapsack_sources(), outputs=BASIS)
+    before = sps.solve(*KNAPSACK.inputs, outputs=BASIS)
     with pytest.raises(SpecsolveError, match='no value at any coordinate'):
         sps.solve(DISPATCH, snapshots(40), start=before)
 
@@ -235,7 +235,7 @@ def test_an_answer_off_disk_on_a_fresh_model_is_refused_before_the_solver_instan
     loaded = sps.read_archive(tmp_path / 'answer')
     monkeypatch.setattr(sinks, 'loaded', lambda *_: pytest.fail('the solver loaded before the refusal'))
     with pytest.raises(SpecsolveError, match='no value at any coordinate'):
-        sps.solve(KNAPSACK, knapsack_sources(), start=loaded)
+        sps.solve(*KNAPSACK.inputs, start=loaded)
 
 
 def test_a_closed_answer_is_refused() -> None:
@@ -249,14 +249,6 @@ def test_a_closed_answer_is_refused() -> None:
 # a mixed-integer model starts from values
 # ---------------------------------------------------------------------------
 
-#: Each sink stopped at its root node with nothing that finds a solution of its
-#: own, so that any incumbent it returns is one it was started from.
-ROOT_ONLY = {
-    'highs': {'mip_max_nodes': 0, 'mip_heuristic_effort': 0.0, 'presolve': 'off'},
-    'gurobi': {'NodeLimit': 0, 'Heuristics': 0, 'Presolve': 0, 'Cuts': 0},
-    'xpress': {'maxnode': 0, 'heuremphasis': 0, 'presolve': 0, 'cutstrategy': 0},
-}
-
 #: Two items that fit together, worth 8 + 2, far short of the optimum of 56.
 TWO_ITEMS = pl.DataFrame({'item': ['item1', 'item2'], 'value': [1.0, 1.0]})
 
@@ -265,9 +257,7 @@ FITS = pl.DataFrame({'value': ['basic']})
 
 
 def _at_the_root(solver_name: str, **solve: Any) -> Result:
-    return sps.solve(
-        KNAPSACK, knapsack_sources(), solver_name=solver_name, solver_options=ROOT_ONLY[solver_name], **solve
-    )
+    return sps.solve(*KNAPSACK.inputs, solver_name=solver_name, solver_options=ROOT_ONLY[solver_name], **solve)
 
 
 def test_a_mixed_integer_solve_holds_no_incumbent_of_its_own_at_the_root(solver_name: str) -> None:
@@ -314,7 +304,7 @@ def test_a_partial_start_is_completed_by_the_solver(solver_name: str) -> None:
 
 
 def test_an_earlier_answer_starts_a_mixed_integer_solve_at_its_optimum(solver_name: str) -> None:
-    before = sps.solve(KNAPSACK, knapsack_sources(), solver_name=solver_name)
+    before = sps.solve(*KNAPSACK.inputs, solver_name=solver_name)
     assert _at_the_root(solver_name, start=before).objective == pytest.approx(before.objective), (
         'its primal is the incumbent'
     )
@@ -360,14 +350,14 @@ def test_an_earlier_answer_starts_a_mixed_integer_solve_at_its_optimum(solver_na
 )
 def test_a_start_that_cannot_start_the_model_is_refused(start: dict, match: str) -> None:
     with pytest.raises(SpecsolveError, match=match):
-        sps.solve(KNAPSACK, knapsack_sources(), start=start)
+        sps.solve(*KNAPSACK.inputs, start=start)
 
 
 def test_an_answer_of_another_model_places_nothing_and_is_refused() -> None:
     """Its names match no variable here, so it would start nothing; that is a mistake, not a hint."""
     before = sps.solve(DISPATCH, snapshots(40))
     with pytest.raises(SpecsolveError, match='no value at any coordinate'):
-        sps.solve(KNAPSACK, knapsack_sources(), start=before)
+        sps.solve(*KNAPSACK.inputs, start=before)
 
 
 # ---------------------------------------------------------------------------
@@ -434,7 +424,7 @@ def test_a_carried_basis_has_as_many_basic_statuses_as_rows(
 def knapsack_draws(**capacity: float) -> dict[str, pl.DataFrame]:
     """The knapsack once per draw, its capacity carrying the `draw` column a sweep cuts on."""
     drawn = pl.DataFrame({'draw': list(capacity), 'value': list(capacity.values())})
-    return {**knapsack_sources(), 'capacity': drawn}
+    return {**KNAPSACK.sources, 'capacity': drawn}
 
 
 #: Two draws of the knapsack, each a whole model.
@@ -445,7 +435,7 @@ BY_DRAW = sps.EachLabel('draw')
 
 def _swept_at_the_root(solver_name: str, start: Any, executor: Any = None) -> sps.types.Sweep:
     return sps.solve_over(
-        KNAPSACK,
+        KNAPSACK.spec,
         DRAWS,
         BY_DRAW,
         solver_name=solver_name,
@@ -467,7 +457,7 @@ def test_each_slice_starts_from_its_slice_of_an_earlier_sweep(how: str | None) -
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
 
-    earlier = sps.solve_over(KNAPSACK, DRAWS, BY_DRAW)
+    earlier = sps.solve_over(KNAPSACK.spec, DRAWS, BY_DRAW)
     if how is None:
         sweep = _swept_at_the_root('highs', earlier)
     else:
@@ -484,7 +474,7 @@ def test_each_slice_starts_from_its_slice_of_an_earlier_sweep(how: str | None) -
 
 
 def test_one_answer_starts_every_slice() -> None:
-    before = sps.solve(KNAPSACK, knapsack_sources())
+    before = sps.solve(*KNAPSACK.inputs)
     sweep = _swept_at_the_root('highs', before)
     assert sweep.records['objective'].to_list() == pytest.approx([before.objective] * 2), (
         'every slice, stopped at its root, returns the one answer as its incumbent'
@@ -560,9 +550,11 @@ EMPTY_HANDED = -1.0
 @pytest.mark.parametrize(
     'start',
     [
-        pytest.param(lambda: sps.solve_over(KNAPSACK, knapsack_draws(a=20.0), BY_DRAW), id='a-sweep-short-of-a-key'),
         pytest.param(
-            lambda: sps.solve_over(KNAPSACK, knapsack_draws(a=20.0, b=EMPTY_HANDED), BY_DRAW),
+            lambda: sps.solve_over(KNAPSACK.spec, knapsack_draws(a=20.0), BY_DRAW), id='a-sweep-short-of-a-key'
+        ),
+        pytest.param(
+            lambda: sps.solve_over(KNAPSACK.spec, knapsack_draws(a=20.0, b=EMPTY_HANDED), BY_DRAW),
             id='a-sweep-with-a-slice-that-left-no-values',
         ),
         pytest.param(
@@ -574,7 +566,7 @@ def test_a_slice_its_start_leaves_no_row_starts_from_nothing_with_a_warning(star
     """A missing start costs the slice its head start, not the sweep its answer."""
     given = start()
     with pytest.warns(SpecsolveWarning, match=r"start= gives the slices \['b'\] no row"):
-        sweep = sps.solve_over(KNAPSACK, DRAWS, BY_DRAW, start=given)
+        sweep = sps.solve_over(KNAPSACK.spec, DRAWS, BY_DRAW, start=given)
     assert sweep.records['has_primal'].to_list() == [True, True], 'both draws solve, the second from nothing'
 
 
@@ -637,7 +629,7 @@ def test_each_window_starts_from_the_window_before_it(monkeypatch: pytest.Monkey
 
 
 def test_a_slice_after_one_that_left_no_values_carries_on_and_solves() -> None:
-    sweep = sps.solve_over(KNAPSACK, knapsack_draws(a=20.0, b=EMPTY_HANDED, c=20.0), BY_DRAW)
+    sweep = sps.solve_over(KNAPSACK.spec, knapsack_draws(a=20.0, b=EMPTY_HANDED, c=20.0), BY_DRAW)
     assert sweep.records['has_primal'].to_list() == [True, False, True], (
         "the middle draw cannot be packed, and 'c' solves on the solver it left"
     )
@@ -659,12 +651,12 @@ def test_previous_under_an_executor_starts_every_slice_from_nothing(monkeypatch:
     ('call', 'match'),
     [
         pytest.param(
-            lambda: sps.solve_over(KNAPSACK, DRAWS, BY_DRAW, start='prev'),
+            lambda: sps.solve_over(KNAPSACK.spec, DRAWS, BY_DRAW, start='prev'),
             "takes 'previous' as a word, and not 'prev'",
             id='another-word',
         ),
         pytest.param(
-            lambda: sps.solve(KNAPSACK, knapsack_sources(), start='prev'),
+            lambda: sps.solve(*KNAPSACK.inputs, start='prev'),
             "takes 'previous' as a word, and not 'prev'",
             id='another-word-on-one-solve',
         ),
@@ -689,4 +681,4 @@ def test_a_start_refused_stops_the_sweep_before_a_slice_is_built(
 
     monkeypatch.setattr(driver, 'build', lambda *_: pytest.fail('a slice was built before the refusal'))
     with pytest.raises(SpecsolveError, match=match):
-        sps.solve_over(KNAPSACK, DRAWS, BY_DRAW, start=start)
+        sps.solve_over(KNAPSACK.spec, DRAWS, BY_DRAW, start=start)

@@ -25,7 +25,6 @@ import specsolve as sps
 from specsolve._names import COEFF
 from specsolve.errors import DimensionError
 from tests.conftest import (
-    CASES,
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
@@ -35,6 +34,7 @@ from tests.conftest import (
     raw_of,
     solve_written_file,
 )
+from tests.models import INFEASIBLE
 
 
 @pytest.fixture
@@ -733,7 +733,7 @@ def test_a_result_read_back_gives_the_reason_the_solve_gave(tmp_path):
 
 def test_a_solve_that_left_no_values_reads_back_and_still_has_none(tmp_path):
     """A run that did not solve is an answer, and reads back as that answer."""
-    sps.solve(*CASES['INFEASIBLE'], archive=tmp_path / 'infeasible')
+    sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'infeasible')
     loaded = sps.read_archive(tmp_path / 'infeasible')
     assert loaded.termination_condition == 'infeasible'
     assert not loaded.has_primal, 'the record says the solve produced none, so no reader is offered any'

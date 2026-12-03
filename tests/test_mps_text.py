@@ -26,12 +26,10 @@ from tests.conftest import (
     schema_of,
     solve_written_file,
 )
+from tests.models import SOS_DATA, sos_best, sos_spec
 from tests.test_milp import COMMITMENT_YAML
 from tests.test_quadratic_objective import SOURCES as QUADRATIC_DATA
 from tests.test_quadratic_objective import SPEC as QUADRATIC_OBJECTIVE_SPEC
-from tests.test_sos import DATA as SOS_DATA
-from tests.test_sos import best
-from tests.test_sos import spec as sos_spec
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -153,7 +151,7 @@ def test_a_set_survives_the_file(sos_type: int, tmp_path: Path) -> None:
     model = gp.read(str(path))
     model.setParam('OutputFlag', 0)
     model.optimize()
-    assert model.ObjVal == pytest.approx(best(sos_type)), 'the written sets do not restrict what they should'
+    assert model.ObjVal == pytest.approx(sos_best(sos_type)), 'the written sets do not restrict what they should'
 
 
 def test_an_objective_constant_is_written_negated(tmp_path: Path) -> None:

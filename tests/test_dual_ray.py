@@ -15,37 +15,12 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError
-
-#: Two rows that cannot both hold, and no bound in the argument: ``p`` is held
-#: only by a lower bound of zero, which delivers nothing into the combination,
-#: so the certificate is the simple ``Σ weight * rhs > 0``.
-SHORT = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'need': {'dims': ['snapshot']}, 'cap': {'dims': ['snapshot']}},
-    'variables': {'p': {'dims': ['snapshot'], 'bounds': {'lower': 0}}},
-    'constraints': {
-        'demand': {'dims': ['snapshot'], 'expression': 'p >= need'},
-        'limit': {'dims': ['snapshot'], 'expression': 'p <= cap'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
-
-NEED = [3.0, 0.0]
-CAP = [1.0, 5.0]
-SOURCES = {
-    'snapshot': pl.DataFrame({'snapshot': [0, 1]}),
-    'need': pl.DataFrame({'snapshot': [0, 1], 'value': NEED}),
-    'cap': pl.DataFrame({'snapshot': [0, 1], 'value': CAP}),
-}
-
-#: What each sink has to be asked before it will certify anything, as the
-#: engine's refusal names it. HiGHS needs nothing.
-ASKED: dict[str, dict[str, Any]] = {'highs': {}, 'gurobi': {'InfUnbdInfo': 1}, 'xpress': {'presolve': 0}}
+from tests.models import SHORT
 
 
 def certified(solver_name: str, options: dict[str, Any] | None) -> sps.types.Result:
     """*SHORT* solved, which is infeasible on every sink."""
-    with sps.build(SHORT, SOURCES) as model:
+    with sps.build(*SHORT.inputs) as model:
         answer = model.solve(solver_name, solver_options=options)
         assert answer.termination_condition == 'infeasible'
         return answer
@@ -57,7 +32,7 @@ def test_every_sink_signs_a_row_the_same_way(solver_name: str) -> None:
     The values as well as the signs, since these two rows are the same
     combination whichever simplex found it.
     """
-    answer = certified(solver_name, ASKED[solver_name])
+    answer = certified(solver_name, SHORT.options[solver_name])
     assert answer.dual_ray('demand')['value'].to_list() == pytest.approx([1.0, 0.0]), (
         'a >= row that cannot be met is weighted positively, and the slack snapshot not at all'
     )
@@ -69,7 +44,7 @@ def test_every_sink_signs_a_row_the_same_way(solver_name: str) -> None:
 
 def test_a_ray_spans_the_constraint_it_names(solver_name: str) -> None:
     """One weight per row, laid out over the constraint's own coordinates — ``dual``'s shape."""
-    answer = certified(solver_name, ASKED[solver_name])
+    answer = certified(solver_name, SHORT.options[solver_name])
     ray = answer.dual_ray('demand')
     assert ray.columns == ['snapshot', 'value'], (
         'a ray is tidy over the dimensions of the constraint, like every other reader'
@@ -97,8 +72,8 @@ def test_a_sink_that_was_not_asked_names_what_to_ask(needs: str, names: str) -> 
 
 def test_a_solve_that_found_an_answer_has_nothing_to_certify() -> None:
     """A ray is about the absence of a solution, so a solve with one says to read dual() instead."""
-    feasible = {**SOURCES, 'need': pl.DataFrame({'snapshot': [0, 1], 'value': [0.5, 0.0]})}
-    with sps.solve(SHORT, feasible) as answer:
+    feasible = {**SHORT.sources, 'need': pl.DataFrame({'snapshot': [0, 1], 'value': [0.5, 0.0]})}
+    with sps.solve(SHORT.spec, feasible) as answer:
         assert answer.termination_condition == 'optimal'
         with pytest.raises(SpecsolveError, match='terminated'):
             answer.dual_ray('demand')
@@ -110,7 +85,7 @@ def test_an_archived_answer_says_it_holds_no_ray(tmp_path) -> None:
     The archived answer carried neither a ray nor a reason for having none, so
     the read reached an internal assertion.
     """
-    sps.solve(SHORT, SOURCES, archive=tmp_path / 'short')
+    sps.solve(*SHORT.inputs, archive=tmp_path / 'short')
     with sps.read_archive(tmp_path / 'short') as answer:
         assert answer.termination_condition == 'infeasible'
         with pytest.raises(SpecsolveError, match='an archive holds none'):

@@ -23,11 +23,8 @@ import pytest
 import specsolve as sps
 from specsolve._sinks.xpress import Xpress
 from specsolve.errors import NoSolutionError, SpecsolveError
-from tests.conftest import (
-    CASES,
-    expanded,
-    port_sources,
-)
+from tests.conftest import expanded, port_sources
+from tests.models import INFEASIBLE, LP, MAX, MIP, SOS_DATA, sos_best, sos_spec
 
 xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
 
@@ -53,7 +50,7 @@ def test_every_port_reaches_its_reference_optimum_on_xpress(port: dict[str, Any]
 
 def test_an_infeasible_solve_is_refused_in_xpress_wording() -> None:
     with (
-        sps.solve(*CASES['INFEASIBLE'], solver_name='xpress') as result,
+        sps.solve(*INFEASIBLE.inputs, solver_name='xpress') as result,
         pytest.raises(NoSolutionError, match='INFEASIBLE'),
     ):
         result.primal('p')
@@ -63,7 +60,7 @@ def test_a_mixed_integer_model_has_no_duals() -> None:
     """Xpress refuses the read rather than handing back zeros, and the refusal
     is the answer — a zero vector would be indistinguishable from real prices."""
     with (
-        sps.solve(*CASES['MIP'], solver_name='xpress') as result,
+        sps.solve(*MIP.inputs, solver_name='xpress') as result,
         pytest.raises(SpecsolveError, match='mixed-integer'),
     ):
         result.dual('budget')
@@ -76,7 +73,7 @@ def test_the_objective_constant_rides_on_the_model_not_the_answer() -> None:
     where the other two sinks set an attribute — so a sign error here is a
     model that solves and answers wrong by a constant.
     """
-    with sps.solve(*CASES['MAX'], solver_name='xpress') as result:
+    with sps.solve(*MAX.inputs, solver_name='xpress') as result:
         assert result.objective == pytest.approx(12.0), 'cap 3 + cap 4, plus the declared 5'
 
 
@@ -108,7 +105,7 @@ def test_forgetting_makes_the_next_solve_start_cold() -> None:
 
 def test_solver_options_reach_xpress() -> None:
     """Forwarded verbatim, in the solver's own vocabulary — a control name here."""
-    spec, data = CASES['LP']
+    spec, data = LP.inputs
     with sps.build(spec, data) as model:
         tables = model._built.tables
     problem = Xpress(tables, solver_options={'timelimit': 42}).handle
@@ -117,7 +114,7 @@ def test_solver_options_reach_xpress() -> None:
 
 def test_constructing_xpress_loads_the_model_and_stops() -> None:
     """The handoff `bench/` measures: a loaded problem, unsolved."""
-    spec, data = CASES['LP']
+    spec, data = LP.inputs
     with sps.build(spec, data) as model:
         tables = model._built.tables
     problem = Xpress(tables).handle
@@ -128,18 +125,16 @@ def test_constructing_xpress_loads_the_model_and_stops() -> None:
 def test_a_set_reaches_the_solver_natively() -> None:
     """``sos`` is listed, so the family hands the sets over as sets — asserted
     on the enumerated optimum, plus the count the solver itself reports."""
-    from tests.test_sos import DATA, best, spec
-
-    with sps.build(spec(2), DATA) as model:
+    with sps.build(sos_spec(2), SOS_DATA) as model:
         tables = model._built.tables
     problem = Xpress(tables).handle
     assert int(problem.attributes.sets) == 2, 'both declared sets reached the solver as sets'
     problem.optimize()
-    assert float(problem.attributes.objval) == pytest.approx(best(2))
+    assert float(problem.attributes.objval) == pytest.approx(sos_best(2))
 
 
-#: A model whose optimum leaves a row **slack**. Every case in ``CASES`` binds
-#: every constraint, so ``rhs - slack`` and ``rhs`` agree there and the
+#: A model whose optimum leaves a row **slack**. Every model in ``tests.models``
+#: binds every constraint, so ``rhs - slack`` and ``rhs`` agree there and the
 #: subtraction is invisible — this is the model that separates them.
 SLACK = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
@@ -157,7 +152,7 @@ SLACK_DATA = {
 
 
 def test_activity_is_the_row_value_and_not_its_right_hand_side() -> None:
-    """A non-binding row, which no case in ``CASES`` has.
+    """A non-binding row, which no model in ``tests.models`` has.
 
     Xpress reports a *slack* and this sink subtracts it from the right-hand
     side to recover the row's own value. Here the minimum parks both variables
@@ -196,7 +191,7 @@ def test_the_missing_extra_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Xpress, 'requires', ('xpress_not_installed',))
     assert not Xpress.is_available()
     with pytest.raises(ModuleNotFoundError, match=r'\[xpress\] extra'):
-        sps.solve(*CASES['LP'], solver_name='xpress')
+        sps.solve(*LP.inputs, solver_name='xpress')
 
 
 def test_a_basis_is_loaded_in_the_row_statuses_xpress_itself_reports() -> None:

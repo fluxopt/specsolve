@@ -17,6 +17,7 @@ import pytest
 import specsolve as sps
 from specsolve.errors import NoSolutionError, SpecsolveError
 from tests.differential import differential
+from tests.models import INTEGER_NO_ROWS
 from tests.oracle import pd  # through the guard: a bare import would beat it
 from tests.test_milp import COMMITMENT_YAML
 
@@ -177,18 +178,10 @@ def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(
     )
 
 
-#: Two integer columns, their bounds, an objective, and not one row.
-INTEGER_NO_ROWS = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'variables': {'p': {'dims': ['t'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t)'},
-}
-
-
 def test_a_mixed_integer_model_with_no_rows_prices_nothing(solver_name: str) -> None:
     """Gurobi hands back an empty dual vector here, which was read as prices: the objective's coefficients."""
     with (
-        sps.solve(INTEGER_NO_ROWS, {'t': [0, 1]}, solver_name, outputs={'reduced_cost'}) as result,
+        sps.solve(*INTEGER_NO_ROWS.inputs, solver_name, outputs={'reduced_cost'}) as result,
         pytest.raises(SpecsolveError, match='mixed-integer model'),
     ):
         result.reduced_cost('p')

@@ -22,13 +22,8 @@ import pytest
 import specsolve as sps
 from specsolve._sinks.gurobi import Gurobi
 from specsolve.errors import NoSolutionError, SpecsolveError
-from tests.conftest import (
-    CASES,
-    QP,
-    QP_SOURCES,
-    expanded,
-    port_sources,
-)
+from tests.conftest import expanded, port_sources
+from tests.models import INFEASIBLE, LP, MAX, MIP, QP
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
 
@@ -59,7 +54,7 @@ def test_every_port_reaches_its_reference_optimum_on_gurobi(port: dict[str, Any]
 
 def test_an_infeasible_solve_is_refused_in_gurobis_wording() -> None:
     with (
-        sps.solve(*CASES['INFEASIBLE'], solver_name='gurobi') as result,
+        sps.solve(*INFEASIBLE.inputs, solver_name='gurobi') as result,
         pytest.raises(NoSolutionError, match='INFEASIBLE'),
     ):
         result.primal('p')
@@ -68,19 +63,21 @@ def test_an_infeasible_solve_is_refused_in_gurobis_wording() -> None:
 def test_gurobi_takes_the_two_quadratic_models_highs_refuses() -> None:
     """The capability axis from the side that has the capability: naming this
     sink in a refusal is only true if it actually solves what HiGHS will not."""
-    need = QP_SOURCES
+    need = QP.sources
 
-    nonconvex = QP | {'objective': {'sense': 'minimize', 'expression': '-sum(p * p, over=g)'}}
+    nonconvex = QP.spec | {'objective': {'sense': 'minimize', 'expression': '-sum(p * p, over=g)'}}
     with pytest.raises(SpecsolveError, match='not positive semidefinite'):
         sps.solve(nonconvex, need)
     assert sps.solve(nonconvex, need, solver_name='gurobi').objective == pytest.approx(-200.0), (
         'the concave objective is driven to the bound on both columns, which only a spatial branch-and-bound finds'
     )
 
-    integral = QP | {'variables': {**QP['variables'], 'p': {**QP['variables']['p'], 'domain': 'integer'}}}
+    integral = QP.spec | {
+        'variables': {**QP.spec['variables'], 'p': {**QP.spec['variables']['p'], 'domain': 'integer'}}
+    }
     with pytest.raises(SpecsolveError, match='separately and refuses them together'):
         sps.solve(integral, need)
-    with sps.solve(integral, need, solver_name='gurobi') as mixed, sps.solve(QP, need, solver_name='gurobi') as lp:
+    with sps.solve(integral, need, solver_name='gurobi') as mixed, sps.solve(QP.spec, need, solver_name='gurobi') as lp:
         assert mixed.is_ok
         assert mixed.objective == pytest.approx(lp.objective), (
             'the integral optimum is integral here, so the MIQP reaches the relaxation exactly — '
@@ -92,12 +89,12 @@ def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates() -> None
     """What an update must not do twice. ``setMObjective`` replaces the whole
     objective, which is why the linear cost is passed to it again; accumulating
     would answer twice the curvature on the second solve."""
-    scaled = QP | {
+    scaled = QP.spec | {
         'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
         'objective': {'sense': 'minimize', 'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)'},
     }
-    soft = QP_SOURCES | {'wear': pl.DataFrame({'value': [1.0]})}
-    stiff = QP_SOURCES | {'wear': pl.DataFrame({'value': [4.0]})}
+    soft = QP.sources | {'wear': pl.DataFrame({'value': [1.0]})}
+    stiff = QP.sources | {'wear': pl.DataFrame({'value': [4.0]})}
 
     with sps.build(scaled, soft) as model:
         first = model.solve(solver_name='gurobi').objective
@@ -116,7 +113,7 @@ def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates() -> None
 def test_a_mixed_integer_model_has_no_duals() -> None:
     """Gurobi refuses ``Pi`` rather than returning zeros; the sink passes the
     refusal on as the ``None`` that makes ``dual`` explain itself."""
-    with sps.solve(*CASES['MIP'], solver_name='gurobi') as result:
+    with sps.solve(*MIP.inputs, solver_name='gurobi') as result:
         assert result.has_primal
         with pytest.raises(SpecsolveError, match='mixed-integer'):
             result.dual('budget')
@@ -124,10 +121,10 @@ def test_a_mixed_integer_model_has_no_duals() -> None:
 
 def test_solver_options_reach_gurobi() -> None:
     """Verbatim, in Gurobi's own vocabulary — ``TimeLimit``, not HiGHS' ``time_limit``."""
-    with sps.solve(*CASES['MIP'], solver_options={'TimeLimit': 0.0}, solver_name='gurobi') as result:
+    with sps.solve(*MIP.inputs, solver_options={'TimeLimit': 0.0}, solver_name='gurobi') as result:
         assert result.termination_condition == 'time_limit'
     with pytest.raises(gurobipy.GurobiError, match='no_such_parameter'):
-        sps.solve(*CASES['MIP'], solver_options={'no_such_parameter': 1}, solver_name='gurobi')
+        sps.solve(*MIP.inputs, solver_options={'no_such_parameter': 1}, solver_name='gurobi')
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +140,7 @@ def test_solver_options_land_on_the_environment() -> None:
     the model sees as its default.
     """
     with (
-        sps.build(*CASES['MIP']) as model,
+        sps.build(*MIP.inputs) as model,
         Gurobi(model._built.tables, solver_options={'TimeLimit': 5.0}) as solver,
     ):
         assert solver.handle.Params.TimeLimit == 5.0
@@ -152,7 +149,7 @@ def test_solver_options_land_on_the_environment() -> None:
 def test_constructing_gurobi_loads_the_model_and_stops() -> None:
     """What `bench/` measures: the handoff with no search behind it, so what it
     reports is what was loaded rather than what was solved."""
-    with sps.build(*CASES['MIP']) as model:
+    with sps.build(*MIP.inputs) as model:
         tables = model._built.tables
         with Gurobi(tables) as solver:
             m = solver.handle
@@ -169,7 +166,7 @@ def test_a_dropped_solver_disposes_the_model_it_holds() -> None:
     :class:`Gurobi` without ``close()`` disposes the model too. Asserted through
     a model the caller still holds, where a refcount could not release it.
     """
-    with sps.build(*CASES['MIP']) as model:
+    with sps.build(*MIP.inputs) as model:
         solver = Gurobi(model._built.tables)
         m = solver.handle
         del solver
@@ -180,7 +177,7 @@ def test_a_dropped_solver_disposes_the_model_it_holds() -> None:
 
 def test_close_disposes_a_model_the_caller_still_holds() -> None:
     """``close()`` is the release, not a hint to the collector — and it is idempotent."""
-    with sps.build(*CASES['MIP']) as model:
+    with sps.build(*MIP.inputs) as model:
         solver = Gurobi(model._built.tables)
         m = solver.handle
         solver.close()
@@ -210,7 +207,7 @@ def test_a_load_that_fails_releases_its_environment(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(gurobipy, 'Env', Env)
     monkeypatch.setattr(sink, step, lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
-    with sps.build(*CASES['MIP']) as model:
+    with sps.build(*MIP.inputs) as model:
         try:
             Gurobi(model._built.tables)
         except RuntimeError:
@@ -233,7 +230,7 @@ def test_a_load_that_fails_after_the_model_exists_frees_the_model(monkeypatch: p
 
     monkeypatch.setattr(sink, '_loaded', keep)
     monkeypatch.setattr(sink, '_completed', lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
-    with sps.build(*CASES['MIP']) as model, pytest.raises(RuntimeError):
+    with sps.build(*MIP.inputs) as model, pytest.raises(RuntimeError):
         Gurobi(model._built.tables)
     with pytest.raises(gurobipy.GurobiError, match='freed'):
         loaded[0].getAttr('NumVars')
@@ -255,7 +252,7 @@ def test_a_model_with_no_set_and_no_quadratic_row_never_reads_the_variable_list(
 
     monkeypatch.setattr(sink, '_add_sets', refused)
     monkeypatch.setattr(sink, '_add_quadratic_rows', refused)
-    with sps.build(*CASES['MIP']) as model, Gurobi(model._built.tables) as loaded:
+    with sps.build(*MIP.inputs) as model, Gurobi(model._built.tables) as loaded:
         assert loaded.handle.NumVars == model._built.tables.column_count
 
 
@@ -268,9 +265,9 @@ def test_a_push_into_a_linear_model_leaves_the_objective_to_the_costs(monkeypatc
         raise AssertionError('a push into a linear model rebuilt the objective')
 
     monkeypatch.setattr(sink, '_set_quadratic', refused)
-    with sps.build(*CASES['LP']) as model:
+    with sps.build(*LP.inputs) as model:
         model.solve(solver_name='gurobi').close()
-        model.update(CASES['LP'][1])
+        model.update(LP.sources)
         model.solve(solver_name='gurobi').close()
         assert model.metrics().solver_instances == 1, 'nothing moved, so the second solve pushed into the loaded model'
 
@@ -300,7 +297,7 @@ def test_the_objective_constant_rides_on_the_model_not_the_answer() -> None:
     """Gurobi has ``ObjCon``, so the constant is part of the model it holds —
     which makes the sink tables a complete model rather than a model plus a
     number to remember."""
-    with sps.build(*CASES['MAX']) as model, Gurobi(model._built.tables) as solver:
+    with sps.build(*MAX.inputs) as model, Gurobi(model._built.tables) as solver:
         assert solver.handle.ObjCon == pytest.approx(5.0)
 
 
@@ -314,7 +311,7 @@ def test_the_missing_extra_is_named() -> None:
             raise ModuleNotFoundError(f'No module named {name!r}')
         return real_import(name, *args, **kwargs)
 
-    with sps.build(*CASES['LP']) as model, pytest.MonkeyPatch.context() as patch:
+    with sps.build(*LP.inputs) as model, pytest.MonkeyPatch.context() as patch:
         patch.setattr(builtins, '__import__', refuse)
         with pytest.raises(ModuleNotFoundError, match=r'\[gurobi\] extra \(gurobipy, scipy\)'):
             model.solve(solver_name='gurobi')
