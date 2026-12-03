@@ -1829,3 +1829,123 @@ def test_a_bare_string_of_options_to_record_is_refused(dispatch_yaml: Path, disp
     """A string is a sequence of letters, so `also_record='Seed'` would name `S`, `e` and `d`."""
     with pytest.raises(sps.errors.SpecsolveError, match=r"also_record=\['mip_max_nodes'\]"):
         sps.solve(dispatch_yaml, dispatch_table_inputs, also_record='mip_max_nodes')
+
+
+def test_an_archived_answer_solves_again_with_the_settings_it_recorded(
+    dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+) -> None:
+    """The spec, the sources and the settings are everything a solve takes, so an archive asks its question again whole."""
+    sps.solve(
+        dispatch_yaml, dispatch_table_inputs, solver_options={'time_limit': 60.0}, archive=tmp_path / 'case'
+    ).close()
+    archived = sps.read_archive(tmp_path / 'case')
+
+    assert archived.solver_settings == {'solver_name': 'highs', 'solver_options': {'time_limit': 60.0}}, (
+        'the solver and every option it recorded, in the keywords a solve takes'
+    )
+    with sps.solve(archived.spec, archived.sources, **archived.solver_settings) as again:
+        assert again.objective == archived.objective
+        assert again.provenance.solver_options == archived.provenance.solver_options
+
+
+def test_the_settings_are_the_record_with_nothing_converted() -> None:
+    """The record writes `time_limit=inf` and a file name `inf` alike, so reading either back as a number would guess.
+
+    HiGHS reads the string `'inf'` as the number. Gurobi and Xpress refuse it, loudly, and the caller passes
+    the number again.
+    """
+    from specsolve._answer.records import settings_of
+
+    written = _provenance('highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=['log_file'])
+
+    assert settings_of(written, 'this answer')['solver_options'] == {'log_file': 'inf', 'time_limit': 'inf'}, (
+        'every value as the record holds it'
+    )
+
+
+def test_highs_solves_again_with_an_infinite_option_read_back_as_the_string(
+    dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+) -> None:
+    sps.solve(
+        dispatch_yaml, dispatch_table_inputs, solver_options={'time_limit': math.inf}, archive=tmp_path / 'case'
+    ).close()
+    archived = sps.read_archive(tmp_path / 'case')
+    with sps.solve(archived.spec, archived.sources, **archived.solver_settings) as again:
+        assert again.objective == archived.objective
+
+
+def test_an_answer_no_solve_wrote_has_no_settings_to_solve_with() -> None:
+    from specsolve._answer.records import NO_PROVENANCE, settings_of
+
+    with pytest.raises(sps.errors.SpecsolveError, match='records no solver'):
+        settings_of(NO_PROVENANCE, 'this answer')
+
+
+def _solve_with(verb: str, dispatch_yaml: Path, sources, solver_options: dict[str, object]) -> None:
+    """Solve through *verb*, each of the three calls that take solver options."""
+    if verb == 'solve':
+        sps.solve(dispatch_yaml, sources, solver_options=solver_options).close()
+    elif verb == 'solve_over':
+        swept = {**sources, 'load': _by_scenario(['low', 'high'])}
+        sps.solve_over(dispatch_yaml, swept, sps.EachLabel('scenario'), solver_options=solver_options)
+    else:
+        with sps.build(dispatch_yaml, sources) as model:
+            model.solve(solver_options=solver_options).close()
+
+
+@pytest.mark.parametrize('verb', ['solve', 'solve_over', 'Model.solve'])
+def test_a_value_an_archive_did_not_keep_is_refused_by_name(
+    verb: str, dispatch_yaml: Path, dispatch_table_inputs
+) -> None:
+    """`<not recorded>` stands where an archive kept no value, so a solve handed it would run on a setting nobody chose."""
+    options = {'time_limit': 60.0, 'mip_max_nodes': '<not recorded>'}
+
+    with pytest.raises(sps.errors.SpecsolveError, match=r"'mip_max_nodes'.*also_record"):
+        _solve_with(verb, dispatch_yaml, dispatch_table_inputs, options)
+
+
+def test_an_answer_whose_value_was_not_kept_solves_again_once_the_value_is_given(
+    dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+) -> None:
+    sps.solve(
+        dispatch_yaml, dispatch_table_inputs, solver_options={'mip_max_nodes': 1000}, archive=tmp_path / 'case'
+    ).close()
+    archived = sps.read_archive(tmp_path / 'case')
+    settings = archived.solver_settings
+
+    assert settings['solver_options'] == {'mip_max_nodes': '<not recorded>'}, 'an option off every list keeps its name'
+    options = {**settings['solver_options'], 'mip_max_nodes': 1000}
+    with sps.solve(
+        archived.spec, archived.sources, solver_name=settings['solver_name'], solver_options=options
+    ) as again:
+        assert again.objective == archived.objective
+
+
+def test_a_sweep_solves_again_with_the_settings_every_slice_recorded(
+    dispatch_yaml: Path, dispatch_table_inputs
+) -> None:
+    sources = {**dispatch_table_inputs, 'load': _by_scenario(['low', 'high'])}
+    sweep = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), solver_options={'time_limit': 60.0})
+
+    assert sweep.solver_settings == {'solver_name': 'highs', 'solver_options': {'time_limit': 60.0}}, (
+        'the one setting every slice recorded'
+    )
+    again = sps.solve_over(sweep.spec, sources, sweep.axis, **sweep.solver_settings)
+    assert again.records['objective'].to_list() == sweep.records['objective'].to_list()
+
+
+def test_a_sweep_whose_slices_were_solved_apart_names_no_one_setting(
+    dispatch_yaml: Path, dispatch_table_inputs
+) -> None:
+    """A directory archive resumes slices under whatever options the second run passed, so the slices can differ."""
+    sources = {**dispatch_table_inputs, 'load': _by_scenario(['low', 'high'])}
+    sweep = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'))
+    mixed = sweep.records.with_columns(
+        pl.when(pl.int_range(pl.len()) == 0)
+        .then(pl.lit('{"time_limit": 60.0}'))
+        .otherwise(pl.col('solver_options'))
+        .alias('solver_options')
+    )
+
+    with pytest.raises(sps.errors.SpecsolveError, match='2 different solver settings'):
+        _ = replace(sweep, records=mixed).solver_settings

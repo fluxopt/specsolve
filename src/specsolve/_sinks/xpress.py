@@ -307,16 +307,29 @@ def _wording(solution: int) -> str:
 
 
 def _activity(p: Any) -> pl.Series:
-    """Each row's left-hand side at the solution, as ``rhs - slack``: Xpress exposes only the slack."""
+    """Each row's left-hand side at the solution, as ``rhs - slack``: Xpress exposes only the slack.
+
+    ``getSlacks`` raises on a problem with no rows rather than returning an
+    empty array.
+    """
     import numpy as np
 
+    if not int(p.attributes.rows):
+        return solver_vector([])
     slack = np.asarray(p.getSlacks(), dtype=np.float64)
     rhs = np.asarray(p.getRHS(), dtype=np.float64)
     return solver_vector(rhs - slack)
 
 
 def _duals(p: Any) -> pl.Series | None:
-    """Shadow prices in row order, or ``None`` on a mixed-integer model, where Xpress refuses ``getDuals``."""
+    """Shadow prices in row order, or ``None`` on a mixed-integer model, where Xpress refuses ``getDuals``.
+
+    ``getDuals`` raises on a problem with no rows too, which has an empty
+    vector of them. `Solver.run` drops the duals of a mixed-integer model,
+    whatever a sink returns.
+    """
+    if not int(p.attributes.rows):
+        return solver_vector([])
     xpress = _xpress()
     try:
         return solver_vector(p.getDuals())
