@@ -1,0 +1,63 @@
+# a map keyed by several columns: read under a condition its row carries, on both lanes, and what its data is held to.
+models:
+  - &zonal
+    dimensions: {generator: {dtype: str}, period: {dtype: int, ordered: true}, zone: {dtype: str}}
+    relations: {zone_of: {key: [generator, period], values: zone, missing: absent}}
+    parameters: {cost: {dims: [generator]}, zone_cap: {dims: [period, zone]}, demand: {dims: [period]}}
+    variables: {p: {dims: [generator, period], bounds: {lower: 0}}}
+    constraints:
+      zonal: {dims: [period, zone], expression: 'sum(p, over=generator, by=zone_of[zone]) <= zone_cap'}
+      meet_demand: {dims: [period], expression: 'sum(p, over=generator) >= demand'}
+    objective: {sense: minimize, expression: sum(p * cost)}
+data:
+  - &zones
+    generator: [g1, g2]
+    period: [1, 2]
+    zone: ['n', s]
+    zone_of: {generator: [g1, g1, g2, g2], period: [1, 2, 1, 2], zone: ['n', s, s, s]}
+    cost: {generator: [g1, g2], value: [1.0, 2.0]}
+    zone_cap: {period: [1, 1, 2, 2], zone: ['n', s, 'n', s], value: [4.0, 10.0, 10.0, 6.0]}
+    demand: {period: [1, 2], value: [10.0, 5.0]}
+
+cases:
+  - &conditioned
+    id: a-map-keyed-by-two-columns-groups-per-condition
+    why: Period 1 caps g1 at 4 in zone n, and period 2 puts both generators in zone s, where the cheaper g1 serves it all.
+    spec: *zonal
+    sources: *zones
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect: {objective: 21.0, primal: {p: {'g1,1': 4.0, 'g1,2': 5.0, 'g2,1': 6.0, 'g2,2': 0.0}}}
+  - <<: *conditioned
+    id: a-pair-the-map-leaves-out-is-in-no-group
+    why: An unmapped pair is not an unmapped label, so no cap reaches g1 in period 1 and period 2 is untouched.
+    sources: {<<: *zones, zone_of: {generator: [g1, g2, g2], period: [2, 1, 2], zone: [s, s, s]}}
+    expect: {objective: 15.0, primal: {p: {'g1,1': 10.0, 'g1,2': 5.0, 'g2,1': 0.0, 'g2,2': 0.0}}}
+  - <<: *conditioned
+    id: a-pullback-reads-a-conditioned-map-at-the-row-it-stands-on
+    why: at(by=) reads the cap of this generator's zone in this period, so (g2, 1) reads zone s.
+    patch: {constraints.zonal: {dims: [generator, period], expression: 'p <= at(zone_cap, by=zone_of[zone])'}}
+  - <<: *conditioned
+    id: a-where-reads-a-conditioned-map-at-both-key-dimensions
+    why: zone_of == 'n' selects the pairs and not the generators, and only (g1, 1) sits in zone n.
+    patch: {variables.p.where: zone_of == 'n'}
+    sources: {<<: *zones, demand: {period: [1, 2], value: [4.0, 0.0]}}
+    expect: {objective: 4.0, primal: {p: {'g1,1': 4.0}}}
+  - &refused
+    id: a-pair-supplied-twice-is-refused
+    why: The key is the pair, so a second row for one pair is what single-valued refuses.
+    spec: *zonal
+    sources: {<<: *zones, zone_of: {generator: [g1, g1, g2, g2, g1], period: [1, 2, 1, 2, 1], zone: ['n', s, s, s, 'n']}}
+    call: solve
+    expect: {raises: DataError, says: 'maps 1 key(s) more than once: generator=g1, period=1'}
+  - <<: *refused
+    id: a-conditioned-map-short-of-a-key-column-is-refused
+    why: Every declared column arrives, and the message names the ones it wants.
+    sources: {<<: *zones, zone_of: {generator: [g1, g1, g2, g2], zone: ['n', s, s, s]}}
+    expect: {raises: DataError, says: "must carry a column per column it declares, ['generator', 'period', 'zone']"}
+  - <<: *refused
+    id: a-key-column-naming-no-label-is-refused
+    why: Both halves of the key are checked against their own dimension's labels.
+    sources: {<<: *zones, zone_of: {generator: [g1, g1, g2, g2], period: [9, 2, 1, 2], zone: ['n', s, s, s]}}
+    expect: {raises: DataError, says: "relation 'zone_of' has value(s) in 'period' that are not 'period' labels: 9"}

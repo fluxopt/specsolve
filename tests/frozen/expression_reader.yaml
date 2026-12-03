@@ -1,0 +1,230 @@
+# expression reader: what a solved result reads for a declared name or an expression the file never named.
+models:
+  - &priced
+    dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
+    parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, load: {dims: [snapshot]}}
+    variables: {p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}}
+    expressions:
+      total_gen: 'sum(p, over=generator)'
+      spend: 'sum(p * cost, over=generator)'
+      answer: 21 * 2
+      total_cost: 'sum(sum(p * cost, over=generator), over=snapshot)'
+      squared: 'sum(p * p, over=generator)'
+      price: dual(balance)
+      weighted: dual(balance) * total_gen
+      rational: 1 / (1 + total_gen)
+    constraints: {balance: {dims: [snapshot], expression: total_gen == load}}
+    objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator), over=snapshot)'}
+  - &sized
+    dimensions: {g: {dtype: str}}
+    parameters:
+      fixed: {dims: [g], missing: absent}
+      sizable: {dims: [g], dtype: bool, missing: false}
+      out: {dims: [g]}
+    variables: {chosen: {dims: [g], where: sizable, bounds: {lower: 0, upper: 10}}}
+    expressions:
+      size: {dims: [g], cases: {given: {when: fixed, expression: fixed}}, otherwise: chosen}
+    constraints: {enough: {dims: [g], where: sizable, expression: chosen >= out}}
+    objective: {sense: minimize, expression: 'sum(chosen, over=g)'}
+data:
+  - &three_hours
+    snapshot: [0, 1, 2]
+    generator: [g1, g2]
+    p_max: {generator: [g1, g2], value: [100.0, 100.0]}
+    cost: {generator: [g1, g2], value: [10.0, 20.0]}
+    load: {snapshot: [0, 1, 2], value: [50.0, 120.0, 80.0]}
+  - &absent_at_c
+    g: {g: [a, b, c]}
+    fixed: {g: [a], value: [4.0]}
+    sizable: {g: [b], value: [true]}
+    out: {g: [a, b, c], value: [2.0, 5.0, 1.0]}
+  - &given_zero_at_c
+    g: {g: [a, b, c]}
+    fixed: {g: [a, c], value: [4.0, 0.0]}
+    sizable: {g: [b], value: [true]}
+    out: {g: [a, b, c], value: [2.0, 5.0, 1.0]}
+  - &solved_zero_at_b
+    g: {g: [a, b, c]}
+    fixed: {g: [a, c], value: [4.0, 2.0]}
+    sizable: {g: [b], value: [true]}
+    out: {g: [a, b, c], value: [2.0, 0.0, 1.0]}
+  - &dispatched {'g1,0': 50.0, 'g1,1': 100.0, 'g1,2': 80.0, 'g2,0': 0.0, 'g2,1': 20.0, 'g2,2': 0.0}
+
+cases:
+  - &read
+    id: a-variable-free-expression-is-legal-and-reads-its-constant
+    why: The grammar admits a named expression with no variable, and its value is the constant it spells.
+    spec: *priced
+    sources: *three_hours
+    call: solve
+    expect: {expression: {answer: {'': 42.0}}}
+  - <<: *read
+    id: an-expression-nothing-references-reads-the-value-the-primal-implies
+    why: An expression no constraint references still reads sum(p * cost) at the primal the solve left.
+    tolerance: 0
+    expect: {primal: {p: *dispatched}, expression: {spend: [500.0, 1400.0, 800.0]}}
+  - <<: *read
+    id: a-scalar-expression-is-one-row-matching-the-objective
+    why: An expression with no dimensions is a single value, and this one restates the objective.
+    tolerance: 0
+    expect: {objective: 2700.0, expression: {total_cost: {'': 2700.0}}}
+  - &dims
+    <<: *read
+    id: the-table-carries-exactly-the-dims-the-expression-survives-over/summed-over-one-of-two
+    why: The table answers over the dimensions the expression still ranges over after its sums.
+    expect: {expression: {total_gen: {0: 50.0, 1: 120.0, 2: 80.0}}}
+  - <<: *dims
+    id: the-table-carries-exactly-the-dims-the-expression-survives-over/a-product-summed-over-one-of-two
+    expect: {expression: {spend: {0: 500.0, 1: 1400.0, 2: 800.0}}}
+  - <<: *dims
+    id: the-table-carries-exactly-the-dims-the-expression-survives-over/a-constant
+    expect: {expression: {answer: {'': 42.0}}}
+  - <<: *dims
+    id: the-table-carries-exactly-the-dims-the-expression-survives-over/summed-over-both
+    expect: {expression: {total_cost: {'': 2700.0}}}
+  - id: an-absent-coordinate-has-no-row
+    why: Absence reaches a reader as it does a constraint, so the absent generator has no rows rather than zeros.
+    spec: *priced
+    patch:
+      variables.p.where: p_max > 0
+      expressions: {scaled: p * cost}
+      constraints.balance.expression: 'sum(p, over=generator) == load'
+    sources: {<<: *three_hours, p_max: {generator: [g1, g2], value: [200.0, 0.0]}}
+    call: solve
+    expect: {expression: {scaled: {'g1,0': 500.0, 'g1,1': 1200.0, 'g1,2': 800.0}}}
+  - <<: *read
+    id: an-entry-reads-a-constraints-dual
+    why: An entry that is dual(balance) is the constraint's own dual table, row for row.
+    tolerance: 0
+    expect: {dual: {balance: [10.0, 20.0, 10.0]}, expression: {price: [10.0, 20.0, 10.0]}}
+  - <<: *read
+    id: a-dual-multiplies-like-any-number
+    why: The balance pins total_gen to load, so dual(balance) * total_gen is the dual times the load.
+    tolerance: 0
+    expect: {dual: {balance: [10.0, 20.0, 10.0]}, expression: {weighted: [500.0, 2400.0, 800.0]}}
+  - <<: *read
+    id: a-divisor-that-adds-is-added-up-before-it-divides
+    why: No degree rule holds an entry the math never reads, so 1 / (1 + total_gen) is one value per snapshot.
+    expect: {expression: {rational: [0.0196078431372549, 0.008264462809917356, 0.012345679012345678]}}
+  - &whole
+    <<: *read
+    id: an-operand-that-is-a-sum-is-read-whole/a-base
+    why: The power and the quotient are taken of the sum as its total, not of each generator's output and added (#1777).
+    expect: {expression: {'sum(p, over=generator) ** 2': {0: 2500.0, 1: 14400.0, 2: 6400.0}}}
+  - <<: *whole
+    id: an-operand-that-is-a-sum-is-read-whole/a-divisor
+    expect: {expression: {'1 / sum(p, over=generator)': {0: 0.02, 1: 0.008333333333333333, 2: 0.0125}}}
+  - &quotient
+    id: a-quotient-is-absent-where-its-divisor-is-absent-or-zero/absent-through-cases
+    why: A reported quotient has no row where its divisor is absent or zero, however it got there, and no inf (#1775).
+    spec: *sized
+    patch: {expressions.q: out / size}
+    sources: *absent_at_c
+    call: solve
+    expect: {expression: {q: {a: 0.5, b: 1.0}}}
+  - <<: *quotient
+    id: a-quotient-is-absent-where-its-divisor-is-absent-or-zero/absent-variable
+    patch: {expressions.q: out / chosen}
+    expect: {expression: {q: {b: 1.0}}}
+  - <<: *quotient
+    id: a-quotient-is-absent-where-its-divisor-is-absent-or-zero/absent-beside-a-constant
+    patch: {expressions.q: 1 + out / size}
+    expect: {expression: {q: {a: 1.5, b: 2.0}}}
+  - <<: *quotient
+    id: a-quotient-is-absent-where-its-divisor-is-absent-or-zero/zero-in-the-data
+    sources: *given_zero_at_c
+  - <<: *quotient
+    id: a-quotient-is-absent-where-its-divisor-is-absent-or-zero/zero-beside-a-constant
+    patch: {expressions.q: 1 + out / size}
+    sources: *given_zero_at_c
+    expect: {expression: {q: {a: 1.5, b: 2.0}}}
+  - <<: *quotient
+    id: a-quotient-is-absent-where-its-divisor-is-absent-or-zero/zero-from-the-solve
+    sources: *solved_zero_at_b
+    expect: {expression: {q: {a: 0.5, c: 0.5}}}
+  - <<: *quotient
+    id: a-zero-term-does-not-make-a-divisor-that-is-a-sum-zero
+    why: The zero rule reads the total of a divisor that is a sum, 4 + 0, so every coordinate divides by 4.
+    patch: {expressions.q: 'out / sum(fixed, over=g)'}
+    sources: *given_zero_at_c
+    expect: {expression: {q: {a: 0.5, b: 1.25, c: 0.25}}}
+  - &skipped
+    <<: *quotient
+    id: a-sum-of-quotients-skips-the-one-whose-divisor-is-absent-or-zero/absent
+    why: A term of a sum with no value is one term fewer, so the sum reads 2/4 + 5/5 and skips c (#1775).
+    patch: {expressions.q: 'sum(out / size, over=g)'}
+    expect: {expression: {q: {'': 1.5}}}
+  - <<: *skipped
+    id: a-sum-of-quotients-skips-the-one-whose-divisor-is-absent-or-zero/zero
+    sources: *given_zero_at_c
+  - &zero_divisor
+    id: a-reported-divisor-that-a-missing-row-makes-zero-is-refused-at-load/the-parameter
+    why: A missing row of a parameter whose missing value is 0 makes the divisor 0, so the entry is refused at load.
+    spec: *sized
+    patch:
+      expressions.q: out / fixed
+      parameters.fixed.missing: 0
+      parameters.spare: {dims: [g], missing: 0}
+    sources: {<<: *absent_at_c, spare: {g: [a], value: [1.0]}}
+    call: solve
+    expect:
+      raises: SchemaError
+      says: "Named expression 'q': the divisor contains 'fixed', which is declared missing: 0"
+  - <<: *zero_divisor
+    id: a-reported-divisor-that-a-missing-row-makes-zero-is-refused-at-load/beside-a-variable
+    patch:
+      expressions.q: out / (fixed * chosen)
+      parameters.fixed.missing: 0
+      parameters.spare: {dims: [g], missing: 0}
+  - <<: *zero_divisor
+    id: a-reported-divisor-that-a-missing-row-makes-zero-is-refused-at-load/a-sum-of-two
+    patch:
+      expressions.q: out / (fixed + spare)
+      parameters.fixed.missing: 0
+      parameters.spare: {dims: [g], missing: 0}
+  - &crossed
+    id: a-product-is-absent-where-either-factor-is/a-product
+    why: r is 1 at g1 and absent at g2; presence leaves a product from both sides, so bonus is owed at g1 alone.
+    spec: *priced
+    patch:
+      parameters.r_max: {dims: [generator]}
+      parameters.bonus: {dims: [snapshot, generator]}
+      variables.r: {dims: [snapshot, generator], bounds: {lower: 1, upper: 1}, where: r_max > 0}
+      expressions.summed_with: 'sum(p * r + bonus, over=generator)'
+    sources:
+      <<: *three_hours
+      r_max: {generator: [g1, g2], value: [1.0, 0.0]}
+      bonus:
+        snapshot: [0, 0, 1, 1, 2, 2]
+        generator: [g1, g2, g1, g2, g1, g2]
+        value: [10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
+    call: solve
+    tolerance: 0
+    expect: {primal: {p: *dispatched}, expression: {summed_with: [60.0, 110.0, 90.0]}}
+  - <<: *crossed
+    id: a-product-is-absent-where-either-factor-is/a-power
+    patch:
+      parameters.r_max: {dims: [generator]}
+      parameters.bonus: {dims: [snapshot, generator]}
+      variables.r: {dims: [snapshot, generator], bounds: {lower: 1, upper: 1}, where: r_max > 0}
+      expressions.summed_with: 'sum(p ** r + bonus, over=generator)'
+  - id: a-variable-declared-zero-is-zero-under-a-nonlinear-read
+    why: A variable whose missing value is 0 is zero where it has no row, so the absent generator adds 0.5 ** 0.
+    spec: *priced
+    patch:
+      variables.p.where: p_max > 0
+      variables.p.missing: 0
+      expressions.grown: 'sum(0.5 ** p, over=generator)'
+    sources: {<<: *three_hours, p_max: {generator: [g1, g2], value: [200.0, 0.0]}}
+    call: solve
+    expect: {primal: {p: {'g1,0': 50.0, 'g1,1': 120.0, 'g1,2': 80.0}}, expression: {grown: [1.0, 1.0, 1.0]}}
+  - <<: *read
+    id: an-expression-may-read-a-dual-the-file-never-priced
+    why: The math reads nothing evaluated, so a dual stands in an expression as it stands in a declared entry.
+    tolerance: 0
+    expect: {dual: {balance: [10.0, 20.0, 10.0]}, expression: {dual(balance) * 2: [20.0, 40.0, 20.0]}}
+  - <<: *read
+    id: the-splice-steps-over-an-entry-of-its-own-name
+    why: The spliced entry lands beside a declared one of its own name, so an expression still reads the declared one.
+    patch: {expressions._evaluated: 'sum(p, over=generator) * 3'}
+    expect: {expression: {_evaluated * 2: [300.0, 720.0, 480.0]}}

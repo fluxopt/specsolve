@@ -1,0 +1,11 @@
+# Dispatch whose cost is bounded below by the segment lines of a curve; `running` is a binary no row reads.
+dimensions: {snapshot: {dtype: int, ordered: true}, bp: {dtype: int, ordered: true}}
+parameters: {load: {dims: [snapshot]}, bp_x: {dims: [bp]}, bp_y: {dims: [bp]}}
+variables:
+  p: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+  op_cost: {dims: [snapshot], bounds: {lower: 0}}
+  running: {dims: [snapshot], domain: binary}
+piecewise:
+  cost_curve: {along: bp, dims: [snapshot], links: {p: [p, bp_x], op_cost: [op_cost, bp_y, '>=']}, method: lp}
+constraints: {balance: {dims: [snapshot], expression: p == load}}
+objective: {sense: minimize, expression: 'sum(op_cost, over=snapshot)'}

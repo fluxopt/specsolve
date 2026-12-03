@@ -1,0 +1,135 @@
+# at(): the pullback, read through a reduction, through a relation that leaves a label out, and where it cannot be written.
+models:
+  - &dangling
+    dimensions: {flow: {dtype: str}, component: {dtype: str}}
+    relations: {component_of: {key: flow, values: component, missing: absent}}
+    variables:
+      level: {dims: [component], bounds: {lower: 0, upper: 10}}
+      take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+    constraints: {link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}}
+    objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(level, over=component)'}
+data:
+  - &f3_maps_nowhere
+    flow: {flow: [f1, f2, f3]}
+    component_of: {flow: [f1, f2], component: [c1, c1]}
+    component: [c1, c2]
+
+cases:
+  - id: one-binary-gates-every-flow-of-its-component
+    why: A per-component binary is read on each of that component's flows, so c1 alone runs and gates f1 and f2 (#185).
+    spec:
+      dimensions: {flow: {dtype: str}, component: {dtype: str}, t: {dtype: int, ordered: true}}
+      relations: {component_of: {key: flow, values: component}}
+      parameters: {cost: {dims: [flow]}, oncost: {dims: [component]}}
+      variables:
+        rate: {dims: [flow, t], bounds: {lower: 0, upper: 10}}
+        'on': {dims: [component, t], domain: binary}
+      constraints:
+        gate: {dims: [flow, t], expression: 'rate <= at(on, by=component_of[component]) * 10'}
+        need: {dims: [t], expression: 'sum(rate, over=flow) >= 12'}
+      objective: {sense: minimize, expression: sum(rate * cost) + sum(on * oncost)}
+    sources:
+      t: [0, 1]
+      flow: {flow: [f1, f2, f3]}
+      component_of: {flow: [f1, f2, f3], component: [c1, c1, c2]}
+      component: {component: [c1, c2]}
+      cost: {flow: [f1, f2, f3], value: [1.0, 2.0, 1.5]}
+      oncost: {component: [c1, c2], value: [5.0, 7.0]}
+    call: solve
+    expect:
+      objective: 38.0
+      primal:
+        'on': {'c1,0': 1.0, 'c1,1': 1.0, 'c2,0': 0.0, 'c2,1': 0.0}
+        rate: {'f1,0': 10.0, 'f1,1': 10.0, 'f2,0': 2.0, 'f2,1': 2.0, 'f3,0': 0.0, 'f3,1': 0.0}
+  - id: at-agrees-with-the-oracle-through-a-reduction
+    why: A pullback summed back over flow brings two copies of one column into a row, and they add.
+    spec:
+      dimensions: {flow: {dtype: str}, component: {dtype: str}}
+      relations: {component_of: {key: flow, values: component}}
+      parameters: {cost: {dims: [flow]}, share: {dims: [flow]}}
+      variables:
+        level: {dims: [component], bounds: {lower: 0, upper: 10}}
+        take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+      constraints:
+        draw: {dims: [], expression: 'sum(at(level, by=component_of[component]) * share, over=flow) >= 9'}
+        link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}
+      objective: {sense: minimize, expression: sum(level * 1.0) + sum(take * cost)}
+    sources:
+      flow: {flow: [f1, f2, f3]}
+      component_of: {flow: [f1, f2, f3], component: [c1, c1, c2]}
+      component: [c1, c2]
+      cost: {flow: [f1, f2, f3], value: [1.0, 2.0, 1.5]}
+      share: {flow: [f1, f2, f3], value: [1.0, 2.0, 3.0]}
+    call: both
+    expect: {objective: 3.0}
+  - &nowhere
+    id: at-through-a-null-relation-takes-the-row-with-it
+    why: A flow mapping nowhere has no value to read, so its row is not built and take[f3] is held by its own bound (#897).
+    spec: *dangling
+    sources: *f3_maps_nowhere
+    call: both
+    expect: {objective: 10.0, linopy: {link: {rows: 2, absent: [2]}}}
+  - <<: *nowhere
+    id: at-through-a-null-relation-agrees-between-lanes
+    why: The relational lane builds the two rows the linopy lane does, and the LP file re-solves to them (#897, #968).
+    lp: true
+    expect: {objective: 10.0, rows: 2}
+  - <<: *nowhere
+    id: at-through-a-pair-the-relation-leaves-out-takes-the-row-with-it
+    why: A pullback reads a tuple of labels, so one null anywhere leaves nothing and f3 has no row.
+    spec:
+      dimensions: {flow: {dtype: str}, component: {dtype: str}, kind: {dtype: str}}
+      relations: {placed: {key: flow, values: [component, kind], missing: absent}}
+      variables:
+        level: {dims: [component, kind], bounds: {lower: 0, upper: 10}}
+        take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+      constraints: {link: {dims: [flow], expression: 'take <= at(level, by=placed[component, kind])'}}
+      objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(sum(level, over=component), over=kind)'}
+    sources:
+      flow: {flow: [f1, f2, f3]}
+      placed: {flow: [f1, f2], component: [c1, c1], kind: [k1, k1]}
+      component: [c1, c2]
+      kind: [k1]
+    lp: true
+    expect: {objective: 10.0, rows: 2}
+  - <<: *nowhere
+    id: at-over-a-narrowed-variable-takes-the-row-with-it
+    why: A pullback carries the condition under it and not only the relation's own gaps, so f3 reads an absent level (#968).
+    patch: {parameters.usable: {dims: [component]}, variables.level.where: usable > 0}
+    sources:
+      flow: {flow: [f1, f2, f3]}
+      component_of: {flow: [f1, f2, f3], component: [c1, c1, c2]}
+      component: [c1, c2]
+      usable: {component: [c1, c2], value: [1.0, 0.0]}
+    lp: true
+    expect: {objective: 10.0, rows: 2}
+  - <<: *nowhere
+    id: a-pullbacks-absence-reaches-a-shift-that-spans-more-dims
+    why: An absence that arrived before the shift is not the edge, so it is not filled and f3 keeps no row at either t (#987).
+    spec:
+      dimensions: {flow: {dtype: str}, component: {dtype: str}, t: {dtype: int, ordered: true}, u: {dtype: str}}
+      relations: {component_of: {key: flow, values: component, missing: absent}}
+      variables:
+        level: {dims: [component, t, u], bounds: {lower: 0, upper: 10}}
+        take: {dims: [flow, t, u], bounds: {lower: 0, upper: 10}}
+      constraints:
+        link:
+          dims: [flow, t, u]
+          expression: 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)'
+      objective:
+        sense: maximize
+        expression: 'sum(sum(sum(take, over=flow), over=t), over=u) - 1000 * sum(sum(sum(level, over=component), over=t), over=u)'
+    sources: {<<: *f3_maps_nowhere, t: [0, 1], u: [a, b]}
+    lp: true
+    expect: {rows: 8, objective: 40.0}
+  - id: a-constant-without-the-looked-up-dimension-is-refused-by-name
+    why: A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator.
+    spec:
+      dimensions: {h: {dtype: str}, k: {dtype: str}}
+      relations: {r: {key: k, values: h}}
+      variables: {x: {dims: [h], bounds: {lower: 0, upper: 1}}}
+      constraints: {c: {dims: [k], expression: 'at(x + 3, by=r[h]) <= 5'}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources: {h: [h1], k: [k1, k2], r: {k: [k1, k2], h: [h1, h1]}}
+    call: solve
+    expect: {raises: SpecsolveError, matches: 'at\(by=\) acts along \[''h''\].*specsolve cannot build that'}

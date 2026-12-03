@@ -185,9 +185,17 @@ an existing file or output holds still raises it.
   the broken tree is testing something else, and the fix it certifies is not the
   fix. `xfail_strict` does the rest: the moment the fix lands the test XPASSes
   and the suite goes red, so the marker comes off in the same PR and what was
-  wrong moves into the docstring
+  wrong becomes the one sentence of the docstring, beside the issue's number
   (`test_a_constraint_row_left_with_no_variables` is the model). A bug filed and
   not yet fixed keeps its `xfail`, `reason` naming the issue.
+- **A test that is one model, its data, one call and what came back is a case,
+  not a function**: an entry in the file of its construct under
+  `tests/frozen/`, in the words [tests/README.md](tests/README.md#a-case)
+  lists. Its `why:` is the docstring, and `xfail:` is the marker.
+- **A test that patches a function or reads a private name stands under
+  `tests/internals/<component>/`**, and a test outside it calls what a user
+  calls. `tests/test_suite_layout.py` refuses one in the wrong place, and
+  [tests/README.md](tests/README.md#rules) says which file it goes in.
 - **Two comments are not explanation, and stay where the eye lands**: a **case
   label** where parametrizing would distort the test, and a **one-line
   justification of a line that reads as a mistake** — a bare
@@ -234,8 +242,9 @@ name is the *caller*, not the implementer.
   link that lands nowhere, rendered or not; the suite refuses a Sphinx role.
 - **The gate is `src/`**, where a docstring is a contract with a caller. Under
   `tests/`, `bench/`, `tools/` and `examples/` the `D` rules are off and so are
-  the bullets above: there a docstring argues for one assertion or narrates a
-  script, and a summary line it has to fit in is the worse sentence.
+  the bullets above. A test's docstring is one sentence and its `#nnn`: what
+  the test holds, not how the bug was found, which the PR behind the number
+  says. A script's docstring narrates the script.
 
 ```python
 def solve(sources: Mapping[str, Any], solver_name: str = 'highs') -> Result:
