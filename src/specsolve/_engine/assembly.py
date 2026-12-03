@@ -7,6 +7,9 @@ during a build, because an entry built later reads what earlier ones produced.
 from __future__ import annotations
 
 import math
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ParamSpec, TypeVar, get_args
 
@@ -42,7 +45,13 @@ _Built = TypeVar('_Built')
 _Args = ParamSpec('_Args')
 
 #: One constraint's ``rows``, its share of the matrix, and its quadratic share.
-_ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]
+#: How many constraints, and the objective, build at once. Each also runs its
+#: queries on polars' own pool, and on four cores eight keep it busier than four.
+_WORKERS = 8
+
+#: A constraint's ``rows``, its share of the matrix, its quadratic share, and how
+#: many rows it holds, all numbered from zero.
+_ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None, int]
 
 #: The tables a sink reads, as schemas.
 _COLS = ('lb', 'ub', 'vtype')
@@ -180,6 +189,7 @@ class Assembly:
         self.obj_const = 0.0
         self.obj_sense: ObjectiveSense | None = None
         self._empty_tables = {}
+        self._empty_tables_lock = threading.Lock()
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
@@ -189,6 +199,12 @@ class Assembly:
         each half. The matrix and ``rows`` leave in ``(row, col)`` order, as
         ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
+
+        The constraints and the objective build at once, [`_WORKERS`][] at a
+        time, once every variable holds its columns: each constraint numbers
+        its rows from zero, and [`_numbered`][] moves them, in order, to follow
+        the rows before them. A build that raises raises the first error in
+        that order, as one entry after another would.
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
             cols = [
@@ -200,9 +216,18 @@ class Assembly:
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [self._timed('constraint', name, self._build_constraint, name, c) for name, c in ordered]
             o = self.program.objective
-            objective = None if o is None else self._timed('objective', None, self._build_objective, o)
+            pool = ThreadPoolExecutor(max_workers=_WORKERS)
+            try:
+                shares = [pool.submit(copy_context().run, self._build_constraint, name, c) for name, c in ordered]
+                pending = None if o is None else pool.submit(copy_context().run, self._build_objective, o)
+                built = [
+                    self._timed('constraint', name, self._numbered, name, share)
+                    for (name, _), share in zip(ordered, shares, strict=True)
+                ]
+                objective = None if pending is None else self._timed('objective', None, pending.result)
+            finally:
+                pool.shutdown(cancel_futures=True)
 
         stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
         matrix_starts = _row_starts(stacked, self.n_rows)
@@ -234,13 +259,40 @@ class Assembly:
     ) -> _Built:
         """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises.
 
-        Each entry collects its own share before it returns, so the seconds are
-        its own and do not move with the order entries build in.
+        A variable's or a set's seconds are its own. A constraint and the
+        objective build at once ([`run`][]), and their laps are taken in order
+        as each is handed over, so their seconds are how long the build waited
+        for it after the one before it.
         """
         try:
             return build(*args, **kwargs)
         finally:
             self.lap('build', step, entry)
+
+    def _numbered(
+        self, name: str, share: Future[_ConstraintShare]
+    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+        """Constraint *name*'s *share*, its rows moved from zero to follow the rows numbered before it.
+
+        Called in [`run`][]'s order, so it also moves what the build measured
+        of *name* behind the constraints before it: a measurement is written as
+        its constraint finishes, and the diagnostics list them in build order.
+        """
+        rows, matrix, qmatrix, height = share.result()
+        offset, held = self.n_rows, self.constraints[name]
+        self.n_rows = offset + height
+        _to_the_end(self.measured.omitted, name)
+        _to_the_end(self.measured.coefficients, name)
+        _to_the_end(self.measured.rhs, name)
+        if not offset:
+            return rows, matrix, qmatrix
+        moved = pl.col(ROW) + offset
+        self.constraints[name] = indices.Indexed(held.table.with_columns(moved), offset, held.height)
+        return (
+            rows.with_columns(moved),
+            None if matrix is None else matrix.with_columns(moved),
+            None if qmatrix is None else qmatrix.with_columns(moved),
+        )
 
     def _reach(self) -> int:
         """The columns or the rows the model would have with no ``where``, whichever is more: known before the build.
@@ -343,7 +395,7 @@ class Assembly:
         return built
 
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """One constraint as its ``rows``, its share of the matrix, and its quadratic share.
+        """One constraint as its ``rows``, its share of the matrix, its quadratic share, and its height, rows from zero.
 
         The [`coverage`][] checks run in its table's order, before an aggregate
         can hide a hole. A row is built where either matrix has a term, and the
@@ -352,12 +404,11 @@ class Assembly:
         indexed only once the presences that narrow it are known, so a sparse
         absence never meets the full product of its dimensions.
         """
-        start = self.n_rows
         if is_empty(c, self.attached):
-            return self._without_a_row(name, self._empty_table(c.dims, ROW), start)
-        admitted = None if c.where is None else indices.table(self.scope, c.dims, c.where, ROW, start)
+            return self._without_a_row(name, self._empty_table(c.dims, ROW))
+        admitted = None if c.where is None else indices.table(self.scope, c.dims, c.where, ROW, 0)
         if admitted is not None and not admitted.height:
-            return self._without_a_row(name, admitted, start)
+            return self._without_a_row(name, admitted)
         admits = declares_quadratic(c)
         lhs = self.builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
         rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
@@ -366,9 +417,9 @@ class Assembly:
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
         if admitted is None:
-            indexed = indices.table(self.scope, c.dims, None, ROW, start, presences)
+            indexed = indices.table(self.scope, c.dims, None, ROW, 0, presences)
         elif presences:
-            indexed = indices.narrowed_by(admitted, c.dims, ROW, start, presences)
+            indexed = indices.narrowed_by(admitted, c.dims, ROW, 0, presences)
         else:
             indexed = admitted
         if presences:
@@ -377,9 +428,8 @@ class Assembly:
             )
             if declared > indexed.height:
                 self.measured.omitted[name] = self.measured.omitted.get(name, 0) + declared - indexed.height
-        self.n_rows = start + indexed.height
         table = indexed.lazy()
-        self.constraints[name] = indices.Indexed(table, start, indexed.height)
+        self.constraints[name] = indices.Indexed(table, 0, indexed.height)
 
         subject = f"constraint '{name}'"
         coverage.refuse_null_constants(
@@ -391,15 +441,15 @@ class Assembly:
 
         if not linear and not quadratic:
             none = pl.Series(ROW, [], dtype=_DTYPES[ROW])
-            rows, _, _, self.n_rows = self._drop_termless_rows(name, rows, _stack([], _MATRIX), None, none, start)
-            return rows, None, None
+            rows, _, _, height = self._drop_termless_rows(name, rows, _stack([], _MATRIX), None, none)
+            return rows, None, None, height
 
         tables = []
         carried_order: MaintainOrderJoin | None = 'left_right' if len(linear) == 1 else None
         dense = c.where is None and not presences
         for p, sign in linear:
             if dense and set(p.dims) == set(c.dims):
-                placed = p.table.with_columns(self._dense_row(c.dims, start).alias(ROW))
+                placed = p.table.with_columns(self._dense_row(c.dims).alias(ROW))
             else:
                 placed = join_on(table, p.table, p.dims, 'inner', maintain_order=carried_order)
             tables.append(
@@ -417,38 +467,38 @@ class Assembly:
         qmatrix, quadratic_rows = self._quadratic_share(table, quadratic, name, c)
         if qmatrix is not None:
             term_rows = pl.concat([term_rows, quadratic_rows]).unique()
-        rows, matrix, qmatrix, self.n_rows = self._drop_termless_rows(name, rows, matrix, qmatrix, term_rows, start)
+        rows, matrix, qmatrix, height = self._drop_termless_rows(name, rows, matrix, qmatrix, term_rows)
         spread = _magnitude_range(matrix, COEFF)
         if spread is not None:
             self.measured.coefficients[name] = spread
         if (sides := _magnitude_range(rows, 'rhs')) is not None:
             self.measured.rhs[name] = sides
-        return rows, matrix, qmatrix
+        return rows, matrix, qmatrix, height
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """What an empty entry gets in place of its indexed table: its columns, no rows.
 
         One per dimensions and index column, shared, since building it is most
-        of what such an entry costs.
+        of what such an entry costs. Constraints build at once, so the first
+        to ask builds it under a lock and the others wait for it.
         """
-        if (dims, index) not in self._empty_tables:
-            self._empty_tables[dims, index] = indices.nothing(self.scope, dims, index)
-        return self._empty_tables[dims, index]
+        with self._empty_tables_lock:
+            if (dims, index) not in self._empty_tables:
+                self._empty_tables[dims, index] = indices.nothing(self.scope, dims, index)
+            return self._empty_tables[dims, index]
 
-    def _without_a_row(
-        self, name: str, indexed: pl.DataFrame, start: int
-    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+    def _without_a_row(self, name: str, indexed: pl.DataFrame) -> _ConstraintShare:
         """A constraint that holds no row, with no query built for its terms.
 
         Its terms could only narrow its rows further, so querying them would
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self.constraints[name] = indices.Indexed(indexed.lazy(), start, 0)
-        return _stack([], _ROWS), None, None
+        self.constraints[name] = indices.Indexed(indexed.lazy(), 0, 0)
+        return _stack([], _ROWS), None, None, 0
 
-    def _dense_row(self, dims: tuple[str, ...], start: int) -> pl.Expr:
-        """The row a coordinate lands on in an entry indexed over the whole product of *dims* from *start*.
+    def _dense_row(self, dims: tuple[str, ...]) -> pl.Expr:
+        """The row a coordinate lands on in an entry indexed over the whole product of *dims* from zero.
 
         Such an entry numbers its rows row-major over the positions
         ([`indices.table`][specsolve._engine.indices.table]), so a term
@@ -456,7 +506,7 @@ class Assembly:
         [`tidy_sources`][specsolve._sources.tidy_sources] admits no label outside its dimension, so every coordinate a
         term carries is a row of the entry, as the join would find.
         """
-        return pl.lit(start, dtype=pl.Int64) + self.scope.row_major(dims, self.scope.position_of)
+        return self.scope.row_major(dims, self.scope.position_of)
 
     def _quadratic_share(
         self, table: pl.LazyFrame, quadratic: list[tuple[Term, float]], name: str, c: program.Constraint
@@ -493,20 +543,19 @@ class Assembly:
         matrix: pl.DataFrame,
         qmatrix: pl.DataFrame | None,
         kept: pl.Series,
-        start: int,
     ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None, int]:
         """Rows that kept no variable term are not built, and the entry's rows close up.
 
         *kept* is read before zeros are pruned, so a row whose every term is
-        zero stays: ``0 >= 10`` is infeasible. Survivors renumber from *start*,
+        zero stays: ``0 >= 10`` is infeasible. Survivors renumber from zero,
         because the dual read-back reads an entry's rows by position. Every row either
         share holds is in *kept*, so each of its coefficients moves with its row.
         """
         if kept.len() == rows.height:
-            return rows, matrix, qmatrix, start + rows.height
+            return rows, matrix, qmatrix, rows.height
 
         surviving = rows.filter(pl.col(ROW).is_in(kept)).sort(ROW)
-        renumber = surviving.select(ROW).with_row_index('__new__', offset=start)
+        renumber = surviving.select(ROW).with_row_index('__new__')
         self.measured.omitted[name] = self.measured.omitted.get(name, 0) + rows.height - surviving.height
         remap = dict(zip(renumber.get_column(ROW), renumber.get_column('__new__'), strict=True))
         rows = surviving.with_columns(pl.col(ROW).replace_strict(remap))
@@ -516,8 +565,8 @@ class Assembly:
         kept_table = (
             self.constraints[name].table.filter(pl.col(ROW).is_in(kept)).with_columns(pl.col(ROW).replace_strict(remap))
         )
-        self.constraints[name] = indices.Indexed(kept_table, start, surviving.height)
-        return rows, matrix, qmatrix, start + surviving.height
+        self.constraints[name] = indices.Indexed(kept_table, 0, surviving.height)
+        return rows, matrix, qmatrix, surviving.height
 
     def _build_objective(self, o: program.Objective | None) -> pl.DataFrame | None:
         """The objective as ``(col, coeff)``, or ``None`` if it has no terms.
@@ -726,6 +775,12 @@ def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, 
     starts = np.zeros(row_count + 1, dtype=np.int64)
     starts[runs.struct.field('value').to_numpy() + 1] = runs.struct.field('len').to_numpy()
     return np.cumsum(starts, out=starts)
+
+
+def _to_the_end[V](measured: dict[str, V], name: str) -> None:
+    """*name*'s entry of *measured*, if it has one, moved behind every other."""
+    if name in measured:
+        measured[name] = measured.pop(name)
 
 
 def _stack(tables: list[pl.DataFrame], columns: tuple[str, ...]) -> pl.DataFrame:

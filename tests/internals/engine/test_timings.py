@@ -71,15 +71,13 @@ class TestTheLapsOfABuildAndItsRuns:
             'every other phase is the result'
         )
 
-    def test_a_slow_entry_shows_in_its_own_row(self, monkeypatch):
-        """Ten seconds added to one constraint's build land in that constraint's row and in no other."""
-        added = [0.0]
-        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+    def test_a_slow_constraint_shows_in_its_own_row(self, monkeypatch):
+        """A second spent in one constraint's build lands in that constraint's row: the build waits for it there."""
         real = assembly.Assembly._build_constraint
 
         def slow(self, name, c):
             if name == 'cap':
-                added[0] += 10.0
+                time.sleep(1.0)
             return real(self, name, c)
 
         monkeypatch.setattr(assembly.Assembly, '_build_constraint', slow)
@@ -87,8 +85,8 @@ class TestTheLapsOfABuildAndItsRuns:
             took = dict(
                 model.timings().filter(phase='build').select(pl.coalesce('entry', 'step'), 'seconds').iter_rows()
             )
-        assert took['cap'] >= 10.0, 'the slowed constraint carries its delay'
-        assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
+        assert took['cap'] >= 0.5, 'the slowed constraint carries its delay'
+        assert max(s for entry, s in took.items() if entry != 'cap') < 0.5, 'and no other entry does'
 
     @pytest.mark.parametrize(
         ('module', 'slowed', 'row'),

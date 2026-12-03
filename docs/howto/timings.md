@@ -118,9 +118,10 @@ print(model.timings().filter(phase='build').sort('seconds', descending=True))
 
 The build's steps follow it: one `variable`, `sos` or `constraint` row per entry,
 the `objective`, then `matrix`, which stacks every constraint into one matrix,
-and `sink_tables`, the rest of what the solver is handed. An
-entry's seconds are its own: they hold when the entries build in another
-order.
+and `sink_tables`, the rest of what the solver is handed. A variable's or a
+set's seconds are its own. The constraints and the objective build at once,
+several at a time, so each of their rows is how long the build waited for that
+entry after the one before it: a slow constraint still shows in its own row.
 
 ## The steps of a handoff
 
