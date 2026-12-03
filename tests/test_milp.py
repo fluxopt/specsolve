@@ -17,38 +17,7 @@ from mathspec import program
 
 from specsolve._sinks.highs import Highs
 from tests.differential import differential
-
-COMMITMENT_YAML = """
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-
-parameters:
-  p_max: {dims: [generator]}
-  cost: {dims: [generator]}
-  fix_cost: {dims: [generator]}
-  load: {dims: [snapshot]}
-
-variables:
-  u:
-    dims: [snapshot, generator]
-    domain: binary
-  p:
-    dims: [snapshot, generator]
-    bounds: {lower: 0, upper: p_max}
-
-constraints:
-  commitment:
-    dims: [snapshot, generator]
-    expression: p <= p_max * u
-  balance:
-    dims: [snapshot]
-    expression: sum(p, over=generator) == load
-
-objective:
-  sense: minimize
-  expression: sum(p * cost) + sum(u * fix_cost)
-"""
+from tests.models import COMMITMENT_YAML
 
 
 @pytest.fixture

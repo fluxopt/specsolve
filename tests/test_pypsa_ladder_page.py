@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.test_models_gallery import _fences
+from tests.conftest import fenced
 from tools import ladder
 
 STEMS = ladder.stems()
@@ -38,19 +38,19 @@ def test_every_stamped_rung_has_a_page_and_a_projection():
 
 @pytest.mark.parametrize('stem', STEMS, ids=STEMS)
 def test_the_specsolve_tab_shows_the_projection_that_solves(stem: str):
-    fences = _fences((ladder.PAGES / f'{stem}.md').read_text(), 'yaml')
+    fences = fenced((ladder.PAGES / f'{stem}.md').read_text(), 'yaml')
     assert (ladder.RUNGS / f'{stem}.yaml').read_text().rstrip() + '\n' in fences, 'the projected model has drifted'
 
 
 @pytest.mark.parametrize('stem', STEMS, ids=STEMS)
 def test_the_pypsa_tab_shows_the_script_that_builds_the_network(stem: str):
-    fences = _fences((ladder.PAGES / f'{stem}.md').read_text(), 'python')
+    fences = fenced((ladder.PAGES / f'{stem}.md').read_text(), 'python')
     assert (ladder.RUNGS / f'{stem}.py').read_text().rstrip() + '\n' in fences, 'the rung script has drifted'
 
 
 @pytest.mark.parametrize('stem', STEMS, ids=STEMS)
 def test_the_data_section_shows_the_tables_the_binding_produced(stem: str):
-    fences = _fences((ladder.PAGES / f'{stem}.md').read_text(), 'csv')
+    fences = fenced((ladder.PAGES / f'{stem}.md').read_text(), 'csv')
     for path in sorted((ladder.LADDER / 'tables' / stem).glob('*.csv')):
         assert path.read_text().rstrip() + '\n' in fences, f'{path.name} is not embedded byte for byte'
 

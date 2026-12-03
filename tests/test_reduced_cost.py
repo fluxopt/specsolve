@@ -21,6 +21,7 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import NoSolutionError, SpecsolveError
+from tests.models import QUADRATIC_ROW
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -164,12 +165,7 @@ def test_a_quadratic_row_contributes_its_gradient_weighted_by_its_dual() -> None
     Leaving out the row's quadratic gradient would read 1, the objective's cost.
     """
     pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
-    from tests.test_quadratic_constraint import SOURCES as QUADRATIC_SOURCES
-    from tests.test_quadratic_constraint import SPEC as QUADRATIC
-
-    with sps.solve(
-        QUADRATIC, QUADRATIC_SOURCES, solver_name='gurobi', solver_options={'QCPDual': 1}, outputs=RC
-    ) as answer:
+    with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi', solver_options={'QCPDual': 1}, outputs=RC) as answer:
         for name in ('p', 'q'):
             assert answer.reduced_cost(name)['value'].to_list() == pytest.approx([0.0, 0.0], abs=1e-3), (
                 f'{name} is interior on both generators; 1e-3 is the barrier the QCP stops at'

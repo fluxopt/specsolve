@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 import pytest
 from mathspec import to_spec
 
+from tests.conftest import fenced
 from tools import constructs, gallery_math
 
 GALLERY = Path(__file__).resolve().parent.parent / 'docs' / 'examples'
@@ -35,24 +36,10 @@ def example(request: pytest.FixtureRequest) -> tuple[str, Path]:
     return request.param
 
 
-def _fences(markdown: str, lang: str) -> list[str]:
-    """Every ``lang`` fence, dedented.
-
-    A fence inside a content tab is indented by the tab's four spaces, so that
-    indent is stripped from every line that carries it, and a blank line passes
-    through.
-    """
-    bodies = []
-    for match in re.finditer(rf'^([ \t]*)```{lang}\n(.*?)^\1```', markdown, re.MULTILINE | re.DOTALL):
-        prefix, body = match.group(1), match.group(2)
-        bodies.append(''.join(line.removeprefix(prefix) for line in body.splitlines(keepends=True)))
-    return bodies
-
-
 def test_the_page_shows_the_model_that_runs(example: tuple[str, Path]) -> None:
     """A YAML fence on the page equals the model file, byte for byte."""
     name, path = example
-    fences = _fences((GALLERY / f'{name}.md').read_text(), 'yaml')
+    fences = fenced((GALLERY / f'{name}.md').read_text(), 'yaml')
     assert path.read_text().rstrip() + '\n' in fences, f'docs/examples/{name}.md has drifted from {path}'
 
 
@@ -193,7 +180,7 @@ def test_the_page_shows_the_reference_that_runs(reference: Path) -> None:
         f'{page} shows no `=== "{title}"` tab — a reference with no tab is invisible to the reader it was written for'
     )
     assert '=== "specsolve"' in text, f'{page} has an arm tab but no `=== "specsolve"` tab beside it'
-    assert _build_slice(reference) in _fences(text, 'python'), (
+    assert _build_slice(reference) in fenced(text, 'python'), (
         f'{page} has drifted from the build function of {reference}'
     )
 
@@ -244,7 +231,7 @@ def test_the_specsolve_tab_shows_the_call(reference: Path) -> None:
     the committed instance to the verified optimum.
     """
     page = GALLERY / f'{reference.stem}.md'
-    assert _call_snippet(reference.stem) in _fences(page.read_text(), 'python'), (
+    assert _call_snippet(reference.stem) in fenced(page.read_text(), 'python'), (
         f'{page} does not show the call for {reference.stem} — regenerate it from _call_snippet, '
         f'which derives it from references.json'
     )

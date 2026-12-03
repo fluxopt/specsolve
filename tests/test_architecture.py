@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any, Literal, get_args, get_origin
 
 import pytest
 
+from tests.conftest import sources_annotations
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
@@ -687,13 +689,6 @@ def test_every_table_is_collected_through_one_function():
         f'{sorted(calls)} collect a table directly; pipe it through _collect.collected, '
         f'or polars picks the engine and reorders the joins'
     )
-
-
-def sources_annotations(functions: dict[str, Any]) -> set[str]:
-    """What each function annotates ``sources`` with — ``tests/test_linopy_lane.py`` asks the same of the lane's."""
-    import inspect
-
-    return {str(inspect.signature(function).parameters['sources'].annotation) for function in functions.values()}
 
 
 def _gen_bus_joins(program: Any) -> tuple[Any, Any]:

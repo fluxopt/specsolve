@@ -18,6 +18,8 @@ import pytest
 import specsolve as sps
 from specsolve._answer.outputs import NO_BASIS
 from specsolve.errors import SpecsolveError
+from tests.fixtures import DISPATCH_SPEC
+from tests.models import VERTEX, scenario_sources
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -25,23 +27,6 @@ if TYPE_CHECKING:
     from specsolve.types import Output, Sweep
 
 BASIS: frozenset[Output] = frozenset({'basis'})
-
-SPEC = {
-    'variables': {
-        'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
-        'y': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
-        'z': {'dims': [], 'bounds': {'lower': 3, 'upper': 3}},
-        'w': {'dims': [], 'bounds': {'lower': -10, 'upper': 10}},
-        'u': {'dims': [], 'bounds': {'lower': 0, 'upper': 2}},
-    },
-    'constraints': {
-        'cap': {'dims': [], 'expression': 'x + y <= 4'},
-        'floor': {'dims': [], 'expression': 'x - y >= 1'},
-        'fixed': {'dims': [], 'expression': 'w + z == 5'},
-        'loose': {'dims': [], 'expression': 'x <= 100'},
-    },
-    'objective': {'sense': 'maximize', 'expression': 'x + 2*y + w + u'},
-}
 
 #: ``x = 2.5`` and ``y = 1.5`` sit where ``cap`` and ``floor`` cross, ``w = 2``
 #: is what ``fixed`` leaves it, ``u`` is pushed onto its cap, and ``z`` cannot
@@ -51,7 +36,7 @@ BY_HAND_ROWS = {'cap': 'at_upper', 'floor': 'at_lower', 'fixed': 'fixed', 'loose
 
 
 def test_every_sink_reads_the_same_basis_in_the_same_words(solver_name: str) -> None:
-    with sps.solve(SPEC, {}, solver_name=solver_name, outputs=BASIS) as answer:
+    with sps.solve(*VERTEX.inputs, solver_name=solver_name, outputs=BASIS) as answer:
         columns = {name: answer.variable_basis(name)['value'].item() for name in BY_HAND_COLUMNS}
         rows = {name: answer.constraint_basis(name)['value'].item() for name in BY_HAND_ROWS}
     assert columns == BY_HAND_COLUMNS, 'the columns of the vertex worked out by hand'
@@ -59,13 +44,13 @@ def test_every_sink_reads_the_same_basis_in_the_same_words(solver_name: str) -> 
 
 
 def test_a_basis_reads_back_as_an_enum_of_the_five_statuses() -> None:
-    with sps.solve(SPEC, {}, outputs=BASIS) as answer:
+    with sps.solve(*VERTEX.inputs, outputs=BASIS) as answer:
         dtype = answer.variable_basis('x')['value'].dtype
     assert dtype == pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic']), 'the five words, in order'
 
 
 def test_an_archived_answer_reads_back_its_basis(tmp_path: Path) -> None:
-    with sps.solve(SPEC, {}, outputs=BASIS, archive=tmp_path) as answer:
+    with sps.solve(*VERTEX.inputs, outputs=BASIS, archive=tmp_path) as answer:
         live = answer.variable_basis('u'), answer.constraint_basis('cap')
     loaded = sps.read_archive(tmp_path)
     assert loaded.variable_basis('u').equals(live[0])
@@ -78,8 +63,8 @@ def test_a_constraint_named_as_a_variable_keeps_its_own_basis(tmp_path: Path) ->
     ``loose`` is renamed ``x`` here: one directory for both halves would hold
     one ``x.parquet``, and one of the two statuses would be lost.
     """
-    constraints = {('x' if name == 'loose' else name): row for name, row in SPEC['constraints'].items()}
-    spec = {**SPEC, 'constraints': constraints}
+    constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
+    spec = {**VERTEX.spec, 'constraints': constraints}
     sps.solve(spec, {}, outputs=BASIS, archive=tmp_path / 'case')
     loaded = sps.scan_archive(tmp_path / 'case')
     archived = sps.read_archive(tmp_path / 'case')
@@ -97,15 +82,18 @@ def test_a_constraint_named_as_a_variable_keeps_its_own_basis(tmp_path: Path) ->
 @pytest.mark.parametrize(('reader', 'name'), [('variable_basis', 'x'), ('constraint_basis', 'cap')])
 def test_a_solve_not_asked_for_its_basis_names_the_output(reader: str, name: str) -> None:
     with (
-        sps.solve(SPEC, {}) as answer,
+        sps.solve(*VERTEX.inputs) as answer,
         pytest.raises(SpecsolveError, match=r"outputs=\{'basis'\}"),
     ):
         getattr(answer, reader)(name)
 
 
 INTEGER = {
-    **SPEC,
-    'variables': {**SPEC['variables'], 'u': {'dims': [], 'bounds': {'lower': 0, 'upper': 2}, 'domain': 'integer'}},
+    **VERTEX.spec,
+    'variables': {
+        **VERTEX.spec['variables'],
+        'u': {'dims': [], 'bounds': {'lower': 0, 'upper': 2}, 'domain': 'integer'},
+    },
 }
 
 #: Each sink's own way to an LP answer that is not a vertex. HiGHS's presolve
@@ -121,7 +109,7 @@ NO_CROSSOVER = {
     ('spec', 'how'),
     [
         pytest.param(INTEGER, None, id='mixed-integer'),
-        pytest.param(SPEC, 'no-crossover', id='interior-point-without-crossover'),
+        pytest.param(VERTEX.spec, 'no-crossover', id='interior-point-without-crossover'),
     ],
 )
 def test_a_solve_that_ended_on_no_basis_says_why(solver_name: str, spec: dict, how: str | None) -> None:
@@ -136,7 +124,10 @@ def test_a_solve_that_ended_on_no_basis_says_why(solver_name: str, spec: dict, h
 def test_a_model_with_a_quadratic_constraint_ends_on_no_basis() -> None:
     """Gurobi solves one by barrier, which has no crossover to a vertex for it to take."""
     pytest.importorskip('gurobipy')
-    spec = {**SPEC, 'constraints': {**SPEC['constraints'], 'disc': {'dims': [], 'expression': 'x*x + y*y <= 9'}}}
+    spec = {
+        **VERTEX.spec,
+        'constraints': {**VERTEX.spec['constraints'], 'disc': {'dims': [], 'expression': 'x*x + y*y <= 9'}},
+    }
     with (
         sps.solve(spec, {}, solver_name='gurobi', outputs=BASIS) as answer,
         pytest.raises(SpecsolveError, match=NO_BASIS[:40]),
@@ -154,19 +145,17 @@ SHAPES = [pytest.param(how, id=how) for how in ('held', 'process-pool', 'archivi
 
 
 def _swept(tmp_path: Path, how: str, outputs: frozenset[Output] = BASIS) -> Sweep:
-    from tests.test_solve_over import DISPATCH, scenario_sources
-
     axis = sps.EachLabel('scenario')
     if how == 'archived':
-        sps.solve_over(DISPATCH, scenario_sources(), axis, outputs=outputs, archive=tmp_path / 'run.zip')
+        sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=outputs, archive=tmp_path / 'run.zip')
         archive = sps.read_archive(tmp_path / 'run.zip')
         assert isinstance(archive, sps.types.Sweep)
         return archive
     if how == 'process-pool':
         with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('spawn')) as pool:
-            return sps.solve_over(DISPATCH, scenario_sources(), axis, outputs=outputs, executor=pool)
+            return sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=outputs, executor=pool)
     archiving = {'archive': tmp_path / 'run'} if how == 'archiving' else {}
-    return sps.solve_over(DISPATCH, scenario_sources(), axis, outputs=outputs, **archiving)
+    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=outputs, **archiving)
 
 
 @pytest.mark.parametrize('how', SHAPES)
@@ -180,10 +169,8 @@ def test_a_sweep_reads_each_slices_basis(tmp_path: Path, how: str) -> None:
 
 
 def test_a_sweep_of_slices_that_ended_on_no_basis_says_why(tmp_path: Path) -> None:
-    from tests.test_solve_over import DISPATCH, scenario_sources
-
     sweep = sps.solve_over(
-        DISPATCH,
+        DISPATCH_SPEC,
         scenario_sources(),
         sps.EachLabel('scenario'),
         solver_options=NO_CROSSOVER['highs'],
@@ -211,4 +198,4 @@ def test_a_basis_that_does_not_span_the_model_is_refused(monkeypatch: pytest.Mon
     monkeypatch.setitem(SOLVERS, 'highs', Crooked)
     which = {'columns': 'column basis values for a model with 5', 'rows': 'row basis values for a model with 4'}
     with pytest.raises(SpecsolveError, match=which[side]):
-        sps.solve(SPEC, {}, outputs=BASIS)
+        sps.solve(*VERTEX.inputs, outputs=BASIS)

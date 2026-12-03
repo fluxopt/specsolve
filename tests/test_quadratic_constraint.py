@@ -24,6 +24,7 @@ import specsolve as sps
 from specsolve._names import COL_L, COL_R
 from specsolve.errors import SpecsolveError
 from tests.conftest import recomputed_row_values
+from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
 
@@ -35,28 +36,9 @@ RTOL = 1e-6
 #: still two orders inside the ~30% that separates the models under test.
 SEARCHED = 1e-2
 
-#: ``p·q >= floor`` per generator, with a linear cap over the pair. Four
-#: columns, so it runs under the bundled licence — and the optimum is
-#: arithmetic: at the bound ``p = q = 2`` on each generator.
-SPEC = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'floor': {'dims': []}},
-    'variables': {
-        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-        'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'constraints': {
-        'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
-        'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p + q, over=g)'},
-}
-
-SOURCES = {'g': ['a', 'b'], 'floor': pl.DataFrame({'value': [4.0]})}
-
 
 def spec(**patch) -> dict:
-    return {**SPEC, **patch}
+    return {**QUADRATIC_ROW.spec, **patch}
 
 
 def _read_back(path) -> float:
@@ -91,11 +73,13 @@ def test_the_two_encodings_reach_one_optimum(expression, tmp_path):
     """One path goes through ``addMQConstr`` and numpy, the other through the
     writer's text and Gurobi's parser: a coefficient doubled, a pair
     transposed or a linear half dropped shows up as two different numbers."""
-    varied = spec(constraints={**SPEC['constraints'], 'coupled': {'dims': ['g'], 'expression': expression}})
-    with sps.solve(varied, SOURCES, solver_name='gurobi') as direct:
+    varied = spec(
+        constraints={**QUADRATIC_ROW.spec['constraints'], 'coupled': {'dims': ['g'], 'expression': expression}}
+    )
+    with sps.solve(varied, QUADRATIC_ROW.sources, solver_name='gurobi') as direct:
         assert direct.is_ok
         path = tmp_path / 'model.lp'
-        sps.write(varied, SOURCES, path)
+        sps.write(varied, QUADRATIC_ROW.sources, path)
         assert _read_back(path) == pytest.approx(direct.objective, rel=RTOL), (
             'the written file and the direct handoff are the same model by two routes; a '
             'disagreement is an encoding error in one of them'
@@ -108,7 +92,7 @@ def test_the_activity_is_the_whole_left_hand_side():
     Not ``Ax``: for ``p·q >= 4`` it is 4 at the optimum where
     ``Ax`` is 0, the row owning no linear coefficient at all.
     """
-    with sps.build(SPEC, SOURCES) as model:
+    with sps.build(*QUADRATIC_ROW.inputs) as model:
         result = model.solve(solver_name='gurobi', outputs={'activity'})
         recomputed = recomputed_row_values(model._built, result)
         indexed = model._built.constraints['coupled']
@@ -125,7 +109,7 @@ def test_the_optimum_is_the_one_done_by_hand():
     number is what a shared misreading looks like, and arithmetic is what is
     left to catch it.
     """
-    with sps.solve(SPEC, SOURCES, solver_name='gurobi') as result:
+    with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi') as result:
         assert result.objective == pytest.approx(8.0, rel=RTOL)
         # looser than the objective's: the search closes a gap, not a point
         assert result.primal('p')['value'].to_list() == pytest.approx([2.0, 2.0], rel=1e-3)
@@ -147,7 +131,7 @@ def test_quadratic_entries_take_the_tail_of_the_label_space():
             'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
         }
     )
-    with sps.build(first, SOURCES) as model:
+    with sps.build(first, QUADRATIC_ROW.sources) as model:
         tables = model._built.tables
         assert model._built.constraints['cap'].start == 0, 'the linear entry is built first'
         assert [row for row, _ in tables.quadratic_rows()] == [1, 2], (
@@ -162,8 +146,10 @@ def test_an_infeasible_model_of_quadratic_rows_alone_reads_back_with_no_dual_ray
     With a linear row beside it, reading one raises; with none, it reads an
     empty vector, which is a ray of the wrong length rather than no ray.
     """
-    alone = spec(constraints={'coupled': SPEC['constraints']['coupled']})
-    with sps.solve(alone, {**SOURCES, 'floor': pl.DataFrame({'value': [200.0]})}, solver_name='gurobi') as result:
+    alone = spec(constraints={'coupled': QUADRATIC_ROW.spec['constraints']['coupled']})
+    with sps.solve(
+        alone, {**QUADRATIC_ROW.sources, 'floor': pl.DataFrame({'value': [200.0]})}, solver_name='gurobi'
+    ) as result:
         assert result.termination_condition == 'infeasible', 'p·q tops out at 100 under the bounds of 10'
         with pytest.raises(sps.errors.SpecsolveError, match='ray'):
             result.dual_ray('coupled')
@@ -186,7 +172,7 @@ def test_a_quadratic_row_whose_pairs_all_cancel_reaches_gurobi(expression, condi
         parameters={'floor': {'dims': []}, 'weight': {'dims': ['g']}},
         constraints={'coupled': {'dims': ['g'], 'expression': expression}},
     )
-    sources = {**SOURCES, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 0.0]})}
+    sources = {**QUADRATIC_ROW.sources, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 0.0]})}
     with sps.solve(weighted, sources, solver_name='gurobi') as result:
         assert result.termination_condition == condition
 
@@ -223,12 +209,12 @@ def test_a_quadratic_row_has_no_price_unless_the_caller_asks():
     solves without it fails outright with it (*Constraint Q not PSD*). A caller
     whose model is convex asks.
     """
-    with sps.solve(SPEC, SOURCES, solver_name='gurobi') as silent:
+    with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi') as silent:
         with pytest.raises(SpecsolveError, match='QCPDual'):
             silent.dual('coupled')
         assert silent.is_ok, 'and the answer itself is unaffected'
 
-    with sps.solve(SPEC, SOURCES, solver_name='gurobi', solver_options={'QCPDual': 1}) as priced:
+    with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi', solver_options={'QCPDual': 1}) as priced:
         assert priced.dual('coupled')['value'].to_list() == pytest.approx([0.5, 0.5], rel=RTOL), (
             'the price of relaxing p·q >= 4 at p = q = 2'
         )
@@ -241,17 +227,17 @@ def test_asking_for_prices_on_a_nonconvex_row_says_which_option_did_it():
     nonconvex = spec(
         constraints={'coupled': {'dims': ['g'], 'expression': 'p * p + q * q >= floor'}},
     )
-    assert sps.solve(nonconvex, SOURCES, solver_name='gurobi').objective == pytest.approx(4.0, rel=RTOL), (
-        'the nonconvex region solves by default — spatial branch-and-bound needs no parameter'
-    )
+    assert sps.solve(nonconvex, QUADRATIC_ROW.sources, solver_name='gurobi').objective == pytest.approx(
+        4.0, rel=RTOL
+    ), 'the nonconvex region solves by default — spatial branch-and-bound needs no parameter'
     with pytest.raises(SpecsolveError, match=r'not convex.*QCPDual'):
-        sps.solve(nonconvex, SOURCES, solver_name='gurobi', solver_options={'QCPDual': 1})
+        sps.solve(nonconvex, QUADRATIC_ROW.sources, solver_name='gurobi', solver_options={'QCPDual': 1})
 
 
 def _coefficients(expression: str, sources=None) -> pl.DataFrame:
     """The quadratic stream of a model whose row is *expression*."""
     varied = spec(constraints={'coupled': {'dims': ['g'], 'expression': expression}})
-    with sps.build(varied, dict(sources or SOURCES)) as model:
+    with sps.build(varied, dict(sources or QUADRATIC_ROW.sources)) as model:
         return model._built.tables.qmatrix
 
 
@@ -280,9 +266,9 @@ def test_a_quadratic_row_is_structure_whole_and_a_update_reloads():
         parameters={'floor': {'dims': []}, 'weight': {'dims': ['g']}},
         constraints={'coupled': {'dims': ['g'], 'expression': 'p * q * weight >= floor'}},
     )
-    both = {**SOURCES, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 1.0]})}
-    heavier = {**SOURCES, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [2.0, 2.0]})}
-    dropped = {**SOURCES, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 0.0]})}
+    both = {**QUADRATIC_ROW.sources, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 1.0]})}
+    heavier = {**QUADRATIC_ROW.sources, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [2.0, 2.0]})}
+    dropped = {**QUADRATIC_ROW.sources, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 0.0]})}
 
     for moved in (heavier, dropped, {**both, 'floor': pl.DataFrame({'value': [9.0]})}):
         with sps.build(weighted, both) as model:
@@ -304,11 +290,11 @@ def test_a_linear_right_hand_side_beside_a_quadratic_row_is_pushed():
     one per linear row — it refuses a vector that also spans the quadratic tail."""
     capped = spec(
         parameters={'floor': {'dims': []}, 'limit': {'dims': []}},
-        constraints={**SPEC['constraints'], 'cap': {'dims': [], 'expression': 'sum(p, over=g) <= limit'}},
+        constraints={**QUADRATIC_ROW.spec['constraints'], 'cap': {'dims': [], 'expression': 'sum(p, over=g) <= limit'}},
         objective={'sense': 'maximize', 'expression': 'sum(p + q, over=g)'},
     )
-    loose = {**SOURCES, 'limit': pl.DataFrame({'value': [9.0]})}
-    tight = {**SOURCES, 'limit': pl.DataFrame({'value': [7.0]})}
+    loose = {**QUADRATIC_ROW.sources, 'limit': pl.DataFrame({'value': [9.0]})}
+    tight = {**QUADRATIC_ROW.sources, 'limit': pl.DataFrame({'value': [7.0]})}
     with sps.build(capped, loose) as model:
         model.solve(solver_name='gurobi').close()
         model.update(tight)
@@ -329,7 +315,7 @@ def test_the_pair_a_row_holds_is_structure_even_at_the_same_coefficient():
     which pair a row holds also changes how many there are. Asked of the tables
     directly instead: one coefficient at a different column, same value.
     """
-    with sps.build(SPEC, SOURCES) as model:
+    with sps.build(*QUADRATIC_ROW.inputs) as model:
         tables = model._built.tables
         assert tables.qmatrix.height, 'the model under test carries a quadratic row'
         moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(COL_R) + 1))
@@ -354,14 +340,14 @@ def test_the_linopy_lane_refuses_it_in_the_languages_own_words(tmp_path):
     from tests.oracle import specsolve_linopy
 
     path = tmp_path / 'spec.yaml'
-    path.write_text(pyyaml.safe_dump(SPEC))
+    path.write_text(pyyaml.safe_dump(QUADRATIC_ROW.spec))
     with pytest.raises(OracleCannotBuildError, match='linopy lane cannot build'):
-        specsolve_linopy.build(path, SOURCES)
+        specsolve_linopy.build(path, QUADRATIC_ROW.sources)
 
 
 def test_highs_refuses_it_before_the_load_and_names_who_takes_it():
     with pytest.raises(SpecsolveError, match='no such concept') as refused:
-        sps.solve(SPEC, SOURCES)
+        sps.solve(*QUADRATIC_ROW.inputs)
     assert 'gurobi' in str(refused.value), 'the refusal names the sink that takes a quadratic row'
 
 
@@ -371,10 +357,13 @@ def test_the_highs_handoff_refuses_one_even_when_reached_directly():
     well — as a different model, answering a number nothing would question."""
     from specsolve._sinks.highs import Highs
 
-    with sps.build(SPEC, SOURCES) as model, pytest.raises(SpecsolveError, match='no quadratic-constraint concept'):
+    with (
+        sps.build(*QUADRATIC_ROW.inputs) as model,
+        pytest.raises(SpecsolveError, match='no quadratic-constraint concept'),
+    ):
         Highs(model._built.tables)
 
 
 def test_a_bare_check_stays_silent_about_all_of_it():
     """Whether a model is in the language does not depend on the solver, and this one is."""
-    sps.check(SPEC)
+    sps.check(QUADRATIC_ROW.spec)

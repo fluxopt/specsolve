@@ -16,6 +16,7 @@ import difflib
 import importlib.util
 import io
 import json
+import re
 import sys
 from functools import cache
 from pathlib import Path
@@ -190,6 +191,20 @@ def run_example(path: Path, name: str) -> str:
     finally:
         del sys.modules[name]
     return buffer.getvalue()
+
+
+def fenced(markdown: str, lang: str) -> list[str]:
+    """Every ``lang`` fence, dedented.
+
+    A fence inside a content tab is indented by the tab's four spaces, so that
+    indent is stripped from every line that carries it, and a blank line passes
+    through.
+    """
+    bodies = []
+    for match in re.finditer(rf'^([ \t]*)```{lang}\n(.*?)^\1```', markdown, re.MULTILINE | re.DOTALL):
+        prefix, body = match.group(1), match.group(2)
+        bodies.append(''.join(line.removeprefix(prefix) for line in body.splitlines(keepends=True)))
+    return bodies
 
 
 def assert_golden(output: str, golden: Path, pytestconfig: pytest.Config, drifted: str) -> None:
@@ -454,6 +469,13 @@ SOLVER_VECTOR_SPEC = {
 
 
 SOLVER_VECTOR_LOAD = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
+
+
+def sources_annotations(functions: dict[str, Any]) -> set[str]:
+    """What each function annotates ``sources`` with, which is one type wherever either lane takes it."""
+    import inspect
+
+    return {str(inspect.signature(function).parameters['sources'].annotation) for function in functions.values()}
 
 
 @pytest.fixture(params=sorted(SOLVERS))

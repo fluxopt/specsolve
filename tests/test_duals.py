@@ -17,9 +17,8 @@ import pytest
 import specsolve as sps
 from specsolve.errors import NoSolutionError, SpecsolveError
 from tests.differential import differential
-from tests.models import INTEGER_NO_ROWS, KNAPSACK, MIP, Model
+from tests.models import COMMITMENT_YAML, INTEGER_NO_ROWS, KNAPSACK, MIP, Model
 from tests.oracle import pd  # through the guard: a bare import would beat it
-from tests.test_milp import COMMITMENT_YAML
 
 DUAL_RTOL = 1e-9
 

@@ -46,7 +46,7 @@ from tests.conftest import (
     port_spec,
     raw_of,
 )
-from tests.test_solve_over import SPENDING, WINDOW, span_sources
+from tests.models import SPENDING, WINDOW, span_sources
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -1107,8 +1107,6 @@ def test_a_windowed_sweep_runs_again_from_its_archive_whatever_shape_a_source_ov
     it cut from the sources. `soc_initial`, one number over no dimension, is
     the same in every window.
     """
-    from tests.test_solve_over import WINDOW, span_sources
-
     spec = {**WINDOW, 'parameters': {**WINDOW['parameters'], 'price': {'dims': ['snapshot'], 'missing': 0}}}
     spec['objective'] = {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price * charge)'}
     axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0, carry={'soc_initial': 'soc'})
@@ -1699,8 +1697,6 @@ def test_a_spec_and_sources_in_another_layout_are_refused_with_the_files_that_so
 
 
 def test_read_inputs_gives_back_what_a_sweep_runs_again_with(tmp_path: Path) -> None:
-    from tests.test_solve_over import WINDOW, span_sources
-
     sps.solve_over(WINDOW, span_sources(12), CARRIED, archive=tmp_path / 'roll')
     archived = sps.read_archive(tmp_path / 'roll')
     inputs = sps.read_inputs(tmp_path / 'roll')

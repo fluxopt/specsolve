@@ -17,6 +17,8 @@ import pytest
 import specsolve as sps
 from specsolve._engine import readback
 from specsolve.errors import SpecsolveError
+from tests.fixtures import DISPATCH_SPEC
+from tests.models import scenario_sources
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -106,16 +108,14 @@ SHAPES = [pytest.param(how, id=how) for how in ('held', 'archiving', 'archived')
 
 
 def _swept(tmp_path: Path, how: str) -> Sweep:
-    from tests.test_solve_over import DISPATCH, scenario_sources
-
     axis = sps.EachLabel('scenario')
     if how == 'archived':
-        sps.solve_over(DISPATCH, scenario_sources(), axis, outputs=SLACK, archive=tmp_path / 'run.zip')
+        sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=SLACK, archive=tmp_path / 'run.zip')
         archive = sps.read_archive(tmp_path / 'run.zip')
         assert isinstance(archive, sps.types.Sweep)
         return archive
     archiving = {'archive': tmp_path / 'run'} if how == 'archiving' else {}
-    return sps.solve_over(DISPATCH, scenario_sources(), axis, outputs=SLACK, **archiving)
+    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=SLACK, **archiving)
 
 
 @pytest.mark.parametrize('how', SHAPES)

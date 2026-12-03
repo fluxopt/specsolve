@@ -26,10 +26,7 @@ from tests.conftest import (
     schema_of,
     solve_written_file,
 )
-from tests.models import SOS_DATA, sos_best, sos_spec
-from tests.test_milp import COMMITMENT_YAML
-from tests.test_quadratic_objective import SOURCES as QUADRATIC_DATA
-from tests.test_quadratic_objective import SPEC as QUADRATIC_OBJECTIVE_SPEC
+from tests.models import COMMITMENT_YAML, QUADRATIC_COST, SOS_DATA, sos_best, sos_spec
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -37,9 +34,9 @@ if TYPE_CHECKING:
 #: The quadratic-objective fixture with its objective moved into a row — the
 #: other position degree 2 reaches, and the one whose rows would arrive empty.
 QUADRATIC_ROW_SPEC = {
-    **QUADRATIC_OBJECTIVE_SPEC,
+    **QUADRATIC_COST.spec,
     'constraints': {
-        **QUADRATIC_OBJECTIVE_SPEC['constraints'],
+        **QUADRATIC_COST.spec['constraints'],
         'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'},
     },
     'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
@@ -251,7 +248,7 @@ def test_a_format_nothing_writes_names_both_of_the_ones_that_do(tmp_path: Path) 
 #: is declared over. ``.lp`` writes both, which is what makes the refusal the
 #: *format's* rather than a ban on degree 2.
 QUADRATIC = {
-    'a-quadratic-objective': QUADRATIC_OBJECTIVE_SPEC,
+    'a-quadratic-objective': QUADRATIC_COST.spec,
     'a-quadratic-constraint': QUADRATIC_ROW_SPEC,
 }
 
@@ -266,7 +263,7 @@ def test_a_construct_this_format_cannot_spell_is_refused_rather_than_written(spe
     file back at 30.0 against the 9.0 the model itself reaches.
     """
     with pytest.raises(SpecsolveError, match=r"the '\.mps' sink cannot take a quadratic"):
-        sps.write(spec, QUADRATIC_DATA, tmp_path / 'model.mps')
+        sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'model.mps')
 
-    sps.write(spec, QUADRATIC_DATA, tmp_path / 'model.lp')
+    sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'model.lp')
     assert '[' in (tmp_path / 'model.lp').read_text(), 'the same model is a section the LP writer does emit'

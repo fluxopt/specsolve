@@ -14,8 +14,8 @@ import specsolve as sps
 from specsolve.errors import NoSolutionError, SpecsolveError
 from tests.conftest import recomputed_row_values
 from tests.differential import differential
+from tests.models import COMMITMENT_YAML
 from tests.oracle import pd  # through the guard: a bare import would beat it
-from tests.test_milp import COMMITMENT_YAML
 
 ACTIVITY_RTOL = 1e-9
 ACTIVITY = frozenset({'activity'})

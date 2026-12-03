@@ -19,7 +19,8 @@ import pytest
 
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUT_KINDS, OUTPUTS
-from tests.test_solve_over import DISPATCH, STATIC, WINDOW, WINDOW_AXIS, scenario_sources, span_sources
+from tests.fixtures import DISPATCH_SPEC
+from tests.models import STATIC, WINDOW, WINDOW_AXIS, scenario_sources, span_sources
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -52,9 +53,11 @@ def test_every_output_carries_a_kind_and_every_kind_has_its_output() -> None:
 
 
 VERBS = [
-    pytest.param(lambda outputs: sps.solve(DISPATCH, ONE, outputs=outputs), id='solve'),
-    pytest.param(lambda outputs: sps.build(DISPATCH, ONE).solve(outputs=outputs), id='model-solve'),
-    pytest.param(lambda outputs: sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs=outputs), id='sweep'),
+    pytest.param(lambda outputs: sps.solve(DISPATCH_SPEC, ONE, outputs=outputs), id='solve'),
+    pytest.param(lambda outputs: sps.build(DISPATCH_SPEC, ONE).solve(outputs=outputs), id='model-solve'),
+    pytest.param(
+        lambda outputs: sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs), id='sweep'
+    ),
 ]
 
 
@@ -76,11 +79,11 @@ def test_a_request_that_names_no_output_is_refused(verb: Callable[[object], obje
     ('module', 'verb'),
     [
         pytest.param(
-            'specsolve._api', lambda: sps.solve(DISPATCH, ONE, outputs={'activty'}), id='solve-before-the-build'
+            'specsolve._api', lambda: sps.solve(DISPATCH_SPEC, ONE, outputs={'activty'}), id='solve-before-the-build'
         ),
         pytest.param(
             'specsolve._sweep.solve_over',
-            lambda: sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs={'activty'}),
+            lambda: sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs={'activty'}),
             id='sweep-before-a-slice',
         ),
     ],
@@ -102,37 +105,37 @@ def test_a_misspelled_output_is_refused_before_anything_is_built(monkeypatch, mo
 
 
 def _live(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve(DISPATCH, ONE, outputs=outputs)
+    return sps.solve(DISPATCH_SPEC, ONE, outputs=outputs)
 
 
 def _scanned(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(DISPATCH, ONE, outputs=outputs, archive=tmp_path / 'run')
+    sps.solve(DISPATCH_SPEC, ONE, outputs=outputs, archive=tmp_path / 'run')
     return sps.scan_archive(tmp_path / 'run')
 
 
 def _archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(DISPATCH, ONE, outputs=outputs, archive=tmp_path / 'run.zip')
+    sps.solve(DISPATCH_SPEC, ONE, outputs=outputs, archive=tmp_path / 'run.zip')
     archive = sps.read_archive(tmp_path / 'run.zip')
     assert isinstance(archive, sps.types.Result)
     return archive
 
 
 def _swept(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs=outputs)
+    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs)
 
 
 def _threaded(outputs: frozenset[Output], tmp_path: Path) -> Answer:
     with ThreadPoolExecutor(2) as pool:
-        return sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs=outputs, executor=pool)
+        return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, executor=pool)
 
 
 def _in_processes(outputs: frozenset[Output], tmp_path: Path) -> Answer:
     with ProcessPoolExecutor(2, mp_context=get_context('spawn')) as pool:
-        return sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs=outputs, executor=pool)
+        return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, executor=pool)
 
 
 def _archiving(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs=outputs, archive=tmp_path / 'run')
+    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, archive=tmp_path / 'run')
 
 
 def _sweep_read(outputs: frozenset[Output], tmp_path: Path) -> Answer:
@@ -146,7 +149,7 @@ def _sweep_scanned(outputs: frozenset[Output], tmp_path: Path) -> Answer:
 
 
 def _sweep_archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs=outputs, archive=tmp_path / 'run.zip')
+    sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, archive=tmp_path / 'run.zip')
     archive = sps.read_archive(tmp_path / 'run.zip')
     assert isinstance(archive, sps.types.Sweep)
     return archive
@@ -227,9 +230,11 @@ def test_an_answer_not_asked_for_an_output_writes_none(answered, tmp_path: Path)
 @pytest.mark.parametrize(
     'written',
     [
-        pytest.param(lambda outputs, at: sps.solve(DISPATCH, ONE, outputs=outputs, archive=at), id='result'),
+        pytest.param(lambda outputs, at: sps.solve(DISPATCH_SPEC, ONE, outputs=outputs, archive=at), id='result'),
         pytest.param(
-            lambda outputs, at: sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, outputs=outputs, archive=at),
+            lambda outputs, at: sps.solve_over(
+                DISPATCH_SPEC, scenario_sources(), SCENARIO, outputs=outputs, archive=at
+            ),
             id='sweep',
         ),
     ],
@@ -243,7 +248,7 @@ def test_the_stamp_names_the_outputs_the_answer_carries(written, outputs: frozen
 def test_an_output_a_later_specsolve_wrote_is_ignored_rather_than_refused(tmp_path: Path) -> None:
     """A new output adds no layout bump, so this package can meet a name it has no reader for."""
     out = tmp_path / 'run'
-    sps.solve(DISPATCH, ONE, outputs=ACTIVITY, archive=out)
+    sps.solve(DISPATCH_SPEC, ONE, outputs=ACTIVITY, archive=out)
     stamp = json.loads((out / 'answer' / 'format.json').read_text())
     (out / 'answer' / 'format.json').write_text(json.dumps({**stamp, 'outputs': ['activity', 'from_the_future']}))
     assert sps.read_archive(out).activity('balance')['value'].to_list() == pytest.approx(LOAD), (
@@ -254,15 +259,15 @@ def test_an_output_a_later_specsolve_wrote_is_ignored_rather_than_refused(tmp_pa
 def test_an_archive_solved_with_other_outputs_is_refused_rather_than_resumed(tmp_path: Path) -> None:
     """A slice on disk carries what it was solved with, so a resume asking for more would mix two answers."""
     at = tmp_path / 'run'
-    sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, archive=at)
+    sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, archive=at)
     with pytest.raises(sps.errors.SpecsolveError, match=r"outputs=\[\], and this run asks for outputs=\['activity'\]"):
-        sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, archive=at, outputs=ACTIVITY)
+        sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, archive=at, outputs=ACTIVITY)
 
 
 def test_an_archive_solved_with_the_same_outputs_resumes(tmp_path: Path) -> None:
     at = tmp_path / 'run'
-    first = sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, archive=at, outputs=ACTIVITY)
-    again = sps.solve_over(DISPATCH, scenario_sources(), SCENARIO, archive=at, outputs=ACTIVITY)
+    first = sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, archive=at, outputs=ACTIVITY)
+    again = sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, archive=at, outputs=ACTIVITY)
     assert again.activity('balance').equals(first.activity('balance'))
 
 

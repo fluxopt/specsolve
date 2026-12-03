@@ -22,8 +22,21 @@ from specsolve._engine.readback import _counted
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError, SpecsolveWarning
-from tests.models import ITEMS, KNAPSACK, ROOT_ONLY
-from tests.test_warm_start import DISPATCH, DISPATCH_CAPPED, GENERATORS, SIMPLEX_ITERATIONS, dispatch_sources
+from tests.fixtures import DISPATCH_SPEC
+from tests.models import (
+    BUSY_DISPATCH,
+    BUSY_DISPATCH_CAPPED,
+    BUSY_GENERATORS,
+    ITEMS,
+    KNAPSACK,
+    ROOT_ONLY,
+    SIMPLEX_ITERATIONS,
+    WINDOW,
+    WINDOW_AXIS,
+    busy_sources,
+    scenario_sources,
+    span_sources,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,7 +46,7 @@ if TYPE_CHECKING:
 BASIS: frozenset[Output] = frozenset({'basis'})
 
 #: One set of numbers over 44 snapshots, so a build over fewer is a subset of it.
-FULL = dispatch_sources(list(range(44))) | {'snapshot': list(range(44))}
+FULL = busy_sources(list(range(44)))
 
 
 def snapshots(n: int) -> dict[str, Any]:
@@ -50,8 +63,8 @@ def solved(spec: dict, given: dict, solver_name: str, **solve: Any) -> tuple[Res
 
 
 def test_an_unchanged_model_started_from_its_own_answer_does_no_simplex_work(solver_name: str) -> None:
-    before, cold = solved(DISPATCH, snapshots(40), solver_name, outputs=BASIS)
-    after, warm = solved(DISPATCH, snapshots(40), solver_name, start=before)
+    before, cold = solved(BUSY_DISPATCH.spec, snapshots(40), solver_name, outputs=BASIS)
+    after, warm = solved(BUSY_DISPATCH.spec, snapshots(40), solver_name, start=before)
     assert cold > 0, 'the model must make the simplex work, or warmth would be unobservable'
     assert warm == 0, 'the basis an optimum ended on starts the same model at that optimum'
     assert after.objective == pytest.approx(before.objective), 'a start moves the route, never the optimum'
@@ -63,37 +76,39 @@ def test_an_unchanged_model_started_from_its_own_answer_does_no_simplex_work(sol
 )
 def test_a_model_that_gained_or_lost_coordinates_starts_from_the_ones_it_shares(solver_name: str, now: int) -> None:
     """Each coordinate both builds hold keeps its status; a column gained starts at a bound, a row gained basic."""
-    before, _ = solved(DISPATCH, snapshots(40), solver_name, outputs=BASIS)
-    cold_answer, cold = solved(DISPATCH, snapshots(now), solver_name)
-    warm_answer, warm = solved(DISPATCH, snapshots(now), solver_name, start=before)
+    before, _ = solved(BUSY_DISPATCH.spec, snapshots(40), solver_name, outputs=BASIS)
+    cold_answer, cold = solved(BUSY_DISPATCH.spec, snapshots(now), solver_name)
+    warm_answer, warm = solved(BUSY_DISPATCH.spec, snapshots(now), solver_name, start=before)
     assert warm < cold, 'the shared coordinates carry the work done on them'
     assert warm_answer.objective == pytest.approx(cold_answer.objective), 'a start moves the route, never the optimum'
 
 
 def test_a_constraint_gained_enters_without_moving_the_optimum(solver_name: str) -> None:
     """A cutting-plane master re-solved after gaining a cut: the case #382 left open."""
-    before, _ = solved(DISPATCH, snapshots(40), solver_name, outputs=BASIS)
-    capped = snapshots(40) | {'cap': pl.DataFrame({'generator': GENERATORS, 'value': [1500.0] * len(GENERATORS)})}
-    cold_answer, cold = solved(DISPATCH_CAPPED, capped, solver_name)
-    warm_answer, warm = solved(DISPATCH_CAPPED, capped, solver_name, start=before)
+    before, _ = solved(BUSY_DISPATCH.spec, snapshots(40), solver_name, outputs=BASIS)
+    capped = snapshots(40) | {
+        'cap': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [1500.0] * len(BUSY_GENERATORS)})
+    }
+    cold_answer, cold = solved(BUSY_DISPATCH_CAPPED.spec, capped, solver_name)
+    warm_answer, warm = solved(BUSY_DISPATCH_CAPPED.spec, capped, solver_name, start=before)
     assert warm < cold, 'the rows the cut leaves alone carry their statuses'
     assert warm_answer.objective == pytest.approx(cold_answer.objective), 'the cut binds the same way however it starts'
 
 
 def test_one_solvers_basis_starts_another(solver_name: str) -> None:
     """The statuses cross in one vocabulary, so the solver that read them need not be the one that takes them."""
-    before, _ = solved(DISPATCH, snapshots(40), 'highs', outputs=BASIS)
-    _, warm = solved(DISPATCH, snapshots(40), solver_name, start=before)
+    before, _ = solved(BUSY_DISPATCH.spec, snapshots(40), 'highs', outputs=BASIS)
+    _, warm = solved(BUSY_DISPATCH.spec, snapshots(40), solver_name, start=before)
     assert warm == 0, "HiGHS's optimal basis is every solver's"
 
 
 @pytest.mark.parametrize('kept', [pytest.param('run', id='directory'), pytest.param('run.zip', id='zip')])
 def test_an_answer_off_disk_starts_a_solve(tmp_path: Path, kept: str) -> None:
-    sps.solve(DISPATCH, snapshots(40), outputs=BASIS, archive=tmp_path / kept)
+    sps.solve(BUSY_DISPATCH.spec, snapshots(40), outputs=BASIS, archive=tmp_path / kept)
     archive = sps.read_archive(tmp_path / kept)
     assert isinstance(archive, sps.types.Result)
     before = archive
-    _, warm = solved(DISPATCH, snapshots(40), 'highs', start=before)
+    _, warm = solved(BUSY_DISPATCH.spec, snapshots(40), 'highs', start=before)
     assert warm == 0, 'the tables on disk are the tables the live answer held'
 
 
@@ -122,14 +137,14 @@ def test_an_entry_whose_dims_changed_starts_as_new() -> None:
 
 def _as_tables(answer: Result, reader: str) -> dict[str, pl.DataFrame]:
     """Every table *reader* returns off *answer*, a status as plain text: a start as one written elsewhere would be."""
-    names = DISPATCH['constraints'] if reader == 'constraint_basis' else DISPATCH['variables']
+    names = BUSY_DISPATCH.spec['constraints'] if reader == 'constraint_basis' else BUSY_DISPATCH.spec['variables']
     return {name: getattr(answer, reader)(name).with_columns(pl.col('value').cast(pl.String)) for name in names}
 
 
 def test_a_basis_given_as_tables_starts_an_lp_as_an_answer_does(solver_name: str) -> None:
-    before, _ = solved(DISPATCH, snapshots(40), solver_name, outputs=BASIS)
+    before, _ = solved(BUSY_DISPATCH.spec, snapshots(40), solver_name, outputs=BASIS)
     start = {reader: _as_tables(before, reader) for reader in ('variable_basis', 'constraint_basis')}
-    _, warm = solved(DISPATCH, snapshots(40), solver_name, start=start)
+    _, warm = solved(BUSY_DISPATCH.spec, snapshots(40), solver_name, start=start)
     assert warm == 0, 'the tables carry the basis the optimum ended on'
 
 
@@ -139,14 +154,16 @@ def test_half_a_basis_is_completed_and_reaches_the_optimum() -> None:
     On this model it does not: the columns alone took more iterations than a
     cold start, so the claim here is only that the start is taken.
     """
-    before, _ = solved(DISPATCH, snapshots(40), 'highs', outputs=BASIS)
-    after, _ = solved(DISPATCH, snapshots(40), 'highs', start={'variable_basis': _as_tables(before, 'variable_basis')})
+    before, _ = solved(BUSY_DISPATCH.spec, snapshots(40), 'highs', outputs=BASIS)
+    after, _ = solved(
+        BUSY_DISPATCH.spec, snapshots(40), 'highs', start={'variable_basis': _as_tables(before, 'variable_basis')}
+    )
     assert after.objective == pytest.approx(before.objective), 'a start moves the route, never the optimum'
 
 
 def test_an_lp_answer_without_its_basis_starts_from_its_values() -> None:
-    before, cold = solved(DISPATCH, snapshots(40), 'highs')
-    _, warm = solved(DISPATCH, snapshots(40), 'highs', start=before)
+    before, cold = solved(BUSY_DISPATCH.spec, snapshots(40), 'highs')
+    _, warm = solved(BUSY_DISPATCH.spec, snapshots(40), 'highs', start=before)
     assert warm < cold, 'HiGHS uses a primal that gives every column a value'
 
 
@@ -165,7 +182,7 @@ def test_a_start_of_values_for_an_lp_is_used_warned_of_or_refused_as_its_sink_sa
 ) -> None:
     from specsolve import _sinks as sinks
 
-    before = sps.solve(DISPATCH, snapshots(40), solver_name=solver_name)
+    before = sps.solve(BUSY_DISPATCH.spec, snapshots(40), solver_name=solver_name)
     primal = before.primal('p')
     start = {'primal': {'p': primal if given == 'complete' else primal.head(primal.height // 2)}}
     expected = LP_VALUES[solver_name][given]
@@ -173,27 +190,27 @@ def test_a_start_of_values_for_an_lp_is_used_warned_of_or_refused_as_its_sink_sa
     if expected == 'refused':
         monkeypatch.setattr(sinks, 'loaded', lambda *_: pytest.fail('the solver loaded before the refusal'))
         with pytest.raises(SpecsolveError, match='leave a column out'):
-            sps.solve(DISPATCH, snapshots(40), solver_name=solver_name, start=start)
+            sps.solve(BUSY_DISPATCH.spec, snapshots(40), solver_name=solver_name, start=start)
         return
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
-        after = sps.solve(DISPATCH, snapshots(40), solver_name=solver_name, start=start)
+        after = sps.solve(BUSY_DISPATCH.spec, snapshots(40), solver_name=solver_name, start=start)
     warned = [w for w in caught if issubclass(w.category, SpecsolveWarning) and 'no gain' in str(w.message)]
     assert bool(warned) == (expected == 'no_gain'), 'the solve warns exactly where no gain is known'
     assert after.objective == pytest.approx(before.objective), 'the sink took the values and still solved'
 
 
 def _through_model_solve(start: dict[str, Any]) -> None:
-    with sps.build(DISPATCH, snapshots(40)) as model:
+    with sps.build(BUSY_DISPATCH.spec, snapshots(40)) as model:
         model.solve(start=start)
 
 
 def _through_solve(start: dict[str, Any]) -> None:
-    sps.solve(DISPATCH, snapshots(40), start=start)
+    sps.solve(BUSY_DISPATCH.spec, snapshots(40), start=start)
 
 
 def _through_solve_over(start: dict[str, Any]) -> None:
-    sps.solve_over(DISPATCH, snapshots(40), sps.EachWindow('snapshot', horizon=40, lookahead=0), start=start)
+    sps.solve_over(BUSY_DISPATCH.spec, snapshots(40), sps.EachWindow('snapshot', horizon=40, lookahead=0), start=start)
 
 
 @pytest.mark.parametrize(
@@ -210,7 +227,7 @@ def test_the_warning_of_a_start_with_no_gain_names_the_callers_line(call: Any) -
     A fixed stack level counted from Model.solve, so a solve asked for through
     sps.solve or solve_over named a line inside specsolve.
     """
-    primal = sps.solve(DISPATCH, snapshots(40)).primal('p')
+    primal = sps.solve(BUSY_DISPATCH.spec, snapshots(40)).primal('p')
     start = {'primal': {'p': primal.head(primal.height // 2)}}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter('always')
@@ -222,7 +239,7 @@ def test_the_warning_of_a_start_with_no_gain_names_the_callers_line(call: Any) -
 def test_a_start_from_another_model_lands_nowhere_and_is_refused() -> None:
     before = sps.solve(*KNAPSACK.inputs, outputs=BASIS)
     with pytest.raises(SpecsolveError, match='no value at any coordinate'):
-        sps.solve(DISPATCH, snapshots(40), start=before)
+        sps.solve(BUSY_DISPATCH.spec, snapshots(40), start=before)
 
 
 def test_an_answer_off_disk_on_a_fresh_model_is_refused_before_the_solver_instances(
@@ -231,7 +248,7 @@ def test_an_answer_off_disk_on_a_fresh_model_is_refused_before_the_solver_instan
     """Neither an answer read back nor a model never solved bears a mark, and two absent marks are not one solve."""
     from specsolve import _sinks as sinks
 
-    sps.solve(DISPATCH, snapshots(40), archive=tmp_path / 'answer')
+    sps.solve(BUSY_DISPATCH.spec, snapshots(40), archive=tmp_path / 'answer')
     loaded = sps.read_archive(tmp_path / 'answer')
     monkeypatch.setattr(sinks, 'loaded', lambda *_: pytest.fail('the solver loaded before the refusal'))
     with pytest.raises(SpecsolveError, match='no value at any coordinate'):
@@ -239,10 +256,10 @@ def test_an_answer_off_disk_on_a_fresh_model_is_refused_before_the_solver_instan
 
 
 def test_a_closed_answer_is_refused() -> None:
-    before = sps.solve(DISPATCH, snapshots(40), outputs=BASIS)
+    before = sps.solve(BUSY_DISPATCH.spec, snapshots(40), outputs=BASIS)
     before.close()
     with pytest.raises(SpecsolveError, match='closed'):
-        sps.solve(DISPATCH, snapshots(40), start=before)
+        sps.solve(BUSY_DISPATCH.spec, snapshots(40), start=before)
 
 
 # ---------------------------------------------------------------------------
@@ -355,7 +372,7 @@ def test_a_start_that_cannot_start_the_model_is_refused(start: dict, match: str)
 
 def test_an_answer_of_another_model_places_nothing_and_is_refused() -> None:
     """Its names match no variable here, so it would start nothing; that is a mistake, not a hint."""
-    before = sps.solve(DISPATCH, snapshots(40))
+    before = sps.solve(BUSY_DISPATCH.spec, snapshots(40))
     with pytest.raises(SpecsolveError, match='no value at any coordinate'):
         sps.solve(*KNAPSACK.inputs, start=before)
 
@@ -483,7 +500,6 @@ def test_one_answer_starts_every_slice() -> None:
 
 def test_each_window_starts_from_the_same_window_of_an_earlier_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
     from specsolve._sinks.highs import Highs
-    from tests.test_solve_over import WINDOW, WINDOW_AXIS, span_sources
 
     earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, outputs=BASIS)
     warmed: list[object] = []
@@ -498,8 +514,6 @@ def test_each_window_starts_from_the_same_window_of_an_earlier_sweep(monkeypatch
 
 def test_a_table_covering_one_window_starts_that_window_and_says_which_start_from_nothing() -> None:
     """A window's own table is over the dimension's labels, so it is cut like any other."""
-    from tests.test_solve_over import WINDOW, WINDOW_AXIS, span_sources
-
     earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
     first = earlier.primal('soc', per_window=True).filter(pl.col('snapshot_start') == 0).drop('snapshot_start')
     with (
@@ -514,7 +528,6 @@ def test_a_table_over_the_sliced_dimension_starts_each_window_from_the_hours_it_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from specsolve._sinks.highs import Highs
-    from tests.test_solve_over import WINDOW, WINDOW_AXIS, span_sources
 
     earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
     tables = {name: earlier.primal(name) for name in WINDOW['variables']}
@@ -532,8 +545,6 @@ def test_a_table_over_the_sliced_dimension_starts_each_window_from_the_hours_it_
 
 
 def test_an_archived_window_sweep_starts_a_sweep_from_its_answer(tmp_path: Path) -> None:
-    from tests.test_solve_over import WINDOW, WINDOW_AXIS, span_sources
-
     earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, archive=tmp_path / 'run.zip')
     archived = sps.read_archive(tmp_path / 'run.zip')
     assert isinstance(archived, sps.types.Sweep)
@@ -601,14 +612,11 @@ SCENARIOS = sps.EachLabel('scenario')
 def test_each_slice_carries_on_from_the_one_before_it_unless_start_is_none(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from tests.test_solve_over import DISPATCH as SWEPT
-    from tests.test_solve_over import scenario_sources
-
     forgotten = _forgotten(monkeypatch)
-    cold = sps.solve_over(SWEPT, scenario_sources(), SCENARIOS, start=None)
+    cold = sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIOS, start=None)
     assert len(forgotten) == len(cold.keys) - 1, 'under start=None every slice after the first forgets the work'
     forgotten.clear()
-    chained = sps.solve_over(SWEPT, scenario_sources(), SCENARIOS, archive=tmp_path)
+    chained = sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIOS, archive=tmp_path)
     assert not [path.name for path in (tmp_path / 'answer').iterdir() if path.name.endswith('_basis')], (
         'no basis is read to chain the slices, so none is archived'
     )
@@ -621,8 +629,6 @@ def test_each_slice_carries_on_from_the_one_before_it_unless_start_is_none(
 
 
 def test_each_window_starts_from_the_window_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests.test_solve_over import WINDOW, WINDOW_AXIS, span_sources
-
     forgotten = _forgotten(monkeypatch)
     sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start='previous')
     assert not forgotten, 'windows of one length keep the solver, so each carries on from the window before it'
@@ -637,12 +643,9 @@ def test_a_slice_after_one_that_left_no_values_carries_on_and_solves() -> None:
 
 def test_previous_under_an_executor_starts_every_slice_from_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each slice builds its own model, so there is no solver to carry on in and nothing is matched."""
-    from tests.test_solve_over import DISPATCH as SWEPT
-    from tests.test_solve_over import scenario_sources
-
     warmed = _warmed(monkeypatch)
     with ThreadPoolExecutor(2) as pool:
-        sweep = sps.solve_over(SWEPT, scenario_sources(), SCENARIOS, executor=pool)
+        sweep = sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIOS, executor=pool)
     assert sweep.records['has_primal'].all()
     assert not warmed, 'no slice is warmed from another'
 

@@ -20,7 +20,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._sinks.xpress import Xpress
-from tests.models import LP, SOS_DATA, sos_best, sos_spec
+from tests.models import BUSY_DISPATCH, LP, SOS_DATA, VERTEX, sos_best, sos_spec
 
 xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
 
@@ -31,9 +31,7 @@ def test_forgetting_makes_the_next_solve_start_cold() -> None:
     A re-solve that kept the basis does no simplex work, and one that forgot it
     does the same work as the first.
     """
-    from tests.test_warm_start import DISPATCH, SNAPSHOTS, dispatch_sources
-
-    with sps.build(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}) as model:
+    with sps.build(*BUSY_DISPATCH.inputs) as model:
         tables = model._built.tables
     session = Xpress(tables)
     try:
@@ -148,9 +146,7 @@ def test_a_basis_is_loaded_in_the_row_statuses_xpress_itself_reports() -> None:
     Which side of its slack a nonbasic row names is not observable here: Xpress
     puts the slack at its one finite bound on load, whichever side it was given.
     """
-    from tests.test_basis import SPEC
-
-    with sps.build(SPEC, {}) as model:
+    with sps.build(*VERTEX.inputs) as model:
         tables = model._built.tables
     first = Xpress(tables)
     try:

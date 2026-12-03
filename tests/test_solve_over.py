@@ -32,53 +32,17 @@ from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import CarryRule, Slice, as_built, axis_from
 from tests.conftest import DISPATCH_SPEC, override
+from tests.models import SPENDING, STATIC, SWEEP_GENERATORS, WINDOW, WINDOW_AXIS, scenario_sources, span_sources
 
 # ---------------------------------------------------------------------------
 # models
 # ---------------------------------------------------------------------------
 
-GENERATORS = ['wind', 'gas']
 STORES = ['battery', 'pumped']
 
 #: Dispatch, declaring no scenario: the slice column never appears
 #: in the model.
 DISPATCH = DISPATCH_SPEC
-
-#: Storage over a window's *own* labels, with the initial condition split out by a `where` on a dimension
-#: literal. `soc_step` carries no `edge=`, so its vacated row drops and the
-#: narrowed `soc_open` supplies it from a carried parameter.
-WINDOW = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['generator']},
-        'load': {'dims': ['snapshot']},
-        'soc_initial': {'dims': []},
-    },
-    'variables': {
-        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'charge': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 30}},
-        'discharge': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 30}},
-        'soc': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 100}},
-    },
-    'constraints': {
-        'balance': {
-            'dims': ['snapshot'],
-            'expression': 'sum(p, over=generator) + discharge - charge == load',
-        },
-        'soc_open': {
-            'dims': ['snapshot'],
-            'where': 'position(snapshot) == 0',
-            'expression': 'soc == soc_initial + charge * 0.9 - discharge',
-        },
-        'soc_step': {
-            'dims': ['snapshot'],
-            'where': 'position(snapshot) > 0',
-            'expression': 'soc == shift(soc, along=snapshot, offset=1) + charge * 0.9 - discharge',
-        },
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
 
 #: The same storage, but two of them — so `soc` is over `(t, storage)` and the
 #: carried `soc_initial` over `(storage)`. The carry drops `t` and `storage`
@@ -146,20 +110,6 @@ MYOPIC = {
     'objective': {'sense': 'minimize', 'expression': 'sum(build * cost, over=generator)'},
 }
 
-STATIC = {
-    'generator': pl.DataFrame({'generator': GENERATORS}),
-    'p_max': pl.DataFrame({'generator': GENERATORS, 'value': [10.0, 100.0]}),
-    'cost': pl.DataFrame({'generator': GENERATORS, 'value': [1.0, 50.0]}),
-}
-
-
-def scenario_sources() -> dict[str, object]:
-    """Three scenarios differing only in load — `load` carries the slice key."""
-    rows = []
-    for scenario, scale in (('low', 1.0), ('mid', 2.0), ('high', 3.0)):
-        rows += [{'scenario': scenario, 'snapshot': t, 'value': 5.0 * scale + t} for t in range(4)]
-    return {**STATIC, 'snapshot': pl.DataFrame({'snapshot': range(4)}), 'load': pl.DataFrame(rows)}
-
 
 def _draw(base: dict, scenario: str, snapshots: int = 4) -> pl.DataFrame:
     """One scenario's load, cut to its first *snapshots* coordinates."""
@@ -179,21 +129,10 @@ def multi_store_sources() -> dict[str, object]:
 def myopic_sources() -> dict[str, object]:
     """Three periods of rising demand — `demand` carries the slice key."""
     return {
-        'generator': pl.DataFrame({'generator': GENERATORS}),
-        'cost': pl.DataFrame({'generator': GENERATORS, 'value': [1.0, 50.0]}),
-        'existing': pl.DataFrame({'generator': GENERATORS, 'value': [0.0, 0.0]}),
+        'generator': pl.DataFrame({'generator': SWEEP_GENERATORS}),
+        'cost': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [1.0, 50.0]}),
+        'existing': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [0.0, 0.0]}),
         'demand': pl.DataFrame({'period': [1, 2, 3], 'value': [10.0, 25.0, 40.0]}),
-    }
-
-
-def span_sources(periods: int = 12) -> dict[str, object]:
-    """A load profile of any length — the pattern repeats past twelve."""
-    load = [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
-    return {
-        **STATIC,
-        'snapshot': range(periods),
-        'load': pl.DataFrame({'snapshot': range(periods), 'value': [load[t % len(load)] for t in range(periods)]}),
-        'soc_initial': pl.DataFrame({'value': [0.0]}),
     }
 
 
@@ -222,9 +161,6 @@ GEOMETRIES = [
     for horizon in (1, 2, 3, 6)
     for lookahead in range(7 - horizon)
 ]
-
-#: The one contiguous geometry most window tests share — frozen, so sharing is safe.
-WINDOW_AXIS = sps.EachWindow('snapshot', horizon=4, lookahead=0)
 
 
 @pytest.fixture(scope='module')
@@ -610,17 +546,6 @@ def test_per_window_keeps_every_row_the_answer_drops(overlapping):
 # ---------------------------------------------------------------------------
 # named expressions across a sweep
 # ---------------------------------------------------------------------------
-
-#: The window model with its cost named twice: `spend` keeps the window's labels
-#: (pointwise in `t`, so it can be stitched) and `window_spend` reduces over them
-#: (one number per window, so it cannot).
-SPENDING = override(
-    WINDOW,
-    **{
-        'expressions.spend': 'sum(p * cost, over=generator)',
-        'expressions.window_spend': 'sum(sum(p * cost, over=generator), over=snapshot)',
-    },
-)
 
 
 @pytest.fixture(scope='module')
@@ -1738,7 +1663,7 @@ def _typed_apart(in_load: object, in_cost: object) -> dict[str, object]:
     """
     load = pl.DataFrame({'draw': [in_load] * 4, 'snapshot': range(4), 'value': [5.0, 6.0, 7.0, 8.0]})
     drawn = in_cost.extend_constant(in_cost[0], 1) if isinstance(in_cost, pl.Series) else [in_cost] * 2
-    cost = pl.DataFrame({'draw': drawn, 'generator': GENERATORS, 'value': [1.0, 50.0]})
+    cost = pl.DataFrame({'draw': drawn, 'generator': SWEEP_GENERATORS, 'value': [1.0, 50.0]})
     return {**STATIC, 'snapshot': range(4), 'load': load, 'cost': cost}
 
 
@@ -2079,7 +2004,7 @@ def test_an_offset_the_data_decides_is_read_off_the_data(delays, axis, refused):
         {'dims': ['snapshot', 'generator'], 'expression': 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100'},
         delay={'dims': ['generator'], 'dtype': 'int'},
     )
-    sources = {**span_sources(8), 'delay': pl.DataFrame({'generator': GENERATORS, 'value': delays})}
+    sources = {**span_sources(8), 'delay': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': delays})}
     if refused:
         with pytest.raises(sps.errors.SpecsolveError, match='the model reads 3 ahead'):
             sps.solve_over(spec, sources, axis)
@@ -2118,7 +2043,7 @@ def test_a_position_counts_within_each_window_and_nothing_warns():
         pytest.param(-3.0, id='one-number-for-every-generator'),
         pytest.param({'wind': -3, 'gas': -1}, id='a-map-from-label-to-value'),
         pytest.param([-3, -1], id='a-sequence-in-label-order'),
-        pytest.param(pl.DataFrame({'generator': GENERATORS, 'value': [-3, -1]}), id='a-tidy-table'),
+        pytest.param(pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [-3, -1]}), id='a-tidy-table'),
     ],
 )
 def test_an_offset_is_read_off_every_shape_a_source_may_arrive_in(delay):
@@ -2214,7 +2139,9 @@ def test_a_source_short_of_a_coordinate_of_the_axis_is_reported():
     coordinate it lacks, and a source that has it.
     """
     sources = myopic_sources()
-    sources['cost'] = pl.DataFrame({'period': [1, 1, 2, 2], 'generator': GENERATORS * 2, 'value': [1.0, 50.0] * 2})
+    sources['cost'] = pl.DataFrame(
+        {'period': [1, 1, 2, 2], 'generator': SWEEP_GENERATORS * 2, 'value': [1.0, 50.0] * 2}
+    )
     with pytest.warns(sps.errors.SpecsolveWarning, match=r"'cost' has no rows for period 3, which 'demand' has"):
         runs = sps.solve_over(
             override(MYOPIC, **{'parameters.cost.missing': 0}),
@@ -2727,7 +2654,7 @@ def _a_load_raised() -> dict[str, object]:
 
 
 def _a_generator_added() -> dict[str, object]:
-    added = [*GENERATORS, 'coal']
+    added = [*SWEEP_GENERATORS, 'coal']
     return {
         **scenario_sources(),
         'generator': pl.DataFrame({'generator': added}),
@@ -3127,9 +3054,9 @@ def test_the_labels_of_another_dimension_carrying_the_axis_are_refused_before_a_
 def test_a_window_cuts_what_the_spec_declares_over_the_dimension_and_nothing_else():
     """A window cuts what the spec declares, so the labels table of another dimension that happens to carry a column
     of the windowed name is read as the labels table it is."""
-    sources = {**span_sources(8), 'generator': pl.DataFrame({'generator': GENERATORS, 'snapshot': [0, 1]})}
+    sources = {**span_sources(8), 'generator': pl.DataFrame({'generator': SWEEP_GENERATORS, 'snapshot': [0, 1]})}
     runs = sps.solve_over(WINDOW, sources, WINDOW_AXIS)
-    assert runs.primal('p')['generator'].unique().sort().to_list() == sorted(GENERATORS), 'every window has both'
+    assert runs.primal('p')['generator'].unique().sort().to_list() == sorted(SWEEP_GENERATORS), 'every window has both'
 
 
 def test_one_window_over_the_whole_windowed_dimension_is_the_single_solve():

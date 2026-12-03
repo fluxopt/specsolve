@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
 import polars as pl
 import pytest
 
@@ -26,76 +25,27 @@ import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.solver import Basis
 from specsolve.errors import NoSolutionError
-from tests.models import ITEMS, KNAPSACK, knapsack_sources
+from tests.models import (
+    BUSY_DISPATCH,
+    BUSY_DISPATCH_CAPPED,
+    BUSY_GENERATORS,
+    BUSY_SNAPSHOTS,
+    ITEMS,
+    KNAPSACK,
+    SIMPLEX_ITERATIONS,
+    busy_sources,
+    knapsack_sources,
+)
 
 # ---------------------------------------------------------------------------
 # models: an LP big enough to make the simplex work, and a MIP
 # ---------------------------------------------------------------------------
-
-SNAPSHOTS = list(range(40))
-GENERATORS = [f'g{i}' for i in range(6)]
-DISPATCH = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['snapshot', 'generator']},
-        'load': {'dims': ['snapshot']},
-    },
-    'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) == load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
-
-
-def dispatch_sources(snapshots: list[int] = SNAPSHOTS, generators: list[str] = GENERATORS) -> dict[str, pl.DataFrame]:
-    """Deterministic data whose per-snapshot costs keep the simplex busy."""
-    rng = np.random.default_rng(7)
-    return {
-        'snapshot': snapshots,
-        'generator': generators,
-        'p_max': pl.DataFrame({'generator': generators, 'value': rng.uniform(50.0, 150.0, len(generators))}),
-        'cost': pl.DataFrame(
-            {
-                'snapshot': [s for s in snapshots for _ in generators],
-                'generator': generators * len(snapshots),
-                'value': rng.uniform(1.0, 50.0, len(snapshots) * len(generators)),
-            }
-        ),
-        'load': pl.DataFrame({'snapshot': snapshots, 'value': rng.uniform(60.0, 250.0, len(snapshots))}),
-    }
-
-
-#: The same columns under more rows — what makes the row-span refusal its own
-#: case rather than the column refusal arriving first.
-DISPATCH_CAPPED = {
-    **DISPATCH,
-    'parameters': {**DISPATCH['parameters'], 'cap': {'dims': ['generator']}},
-    'constraints': {
-        **DISPATCH['constraints'],
-        'capped': {'dims': ['generator'], 'expression': 'sum(p, over=snapshot) <= cap'},
-    },
-}
-
-
-def capped_sources() -> dict[str, pl.DataFrame]:
-    return {
-        **dispatch_sources(),
-        'cap': pl.DataFrame({'generator': GENERATORS, 'value': [4000.0] * len(GENERATORS)}),
-    }
 
 
 def _tables(spec: dict[str, Any], given: dict[str, Any]) -> Any:
     """*model*'s solver tables, read off it built on *given*."""
     with sps.build(spec, given) as built:
         return built._built.tables
-
-
-#: Each member's own iteration counter — the noise-free observable of warmth.
-SIMPLEX_ITERATIONS = {
-    'highs': lambda solver: int(solver._handle.getInfo().simplex_iteration_count),
-    'gurobi': lambda solver: int(solver._m.IterCount),
-    'xpress': lambda solver: int(solver._p.attributes.simplexiter),
-}
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +59,7 @@ def test_a_carried_basis_starts_at_the_optimum_not_from_scratch(solver_name):
     Sink-level on purpose — the iteration counters are the members' own, so
     this is where warmth is observable rather than inferred from timing.
     """
-    tables = _tables(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS})
+    tables = _tables(*BUSY_DISPATCH.inputs)
     member = SOLVERS[solver_name]
     first = member(tables)
     try:
@@ -132,7 +82,7 @@ def test_a_carried_basis_starts_at_the_optimum_not_from_scratch(solver_name):
 
 def test_a_carried_basis_answers_what_the_cold_session_answered(solver_name):
     """A carry moves the route, never the answer — the oracle for the carry."""
-    tables = _tables(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS})
+    tables = _tables(*BUSY_DISPATCH.inputs)
     member = SOLVERS[solver_name]
     first = member(tables)
     try:
@@ -174,7 +124,7 @@ def _matched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def test_a_re_solve_with_no_start_begins_from_nothing_on_the_solver_still_loaded(solver_name):
     """The solver kept shows up as `solver_instances`, the work forgotten as the iteration count."""
-    with sps.build(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}) as model:
+    with sps.build(*BUSY_DISPATCH.inputs) as model:
         first = model.solve(solver_name=solver_name)
         scratch = SIMPLEX_ITERATIONS[solver_name](model._solver)
         assert scratch > 0, 'the model must make the simplex work, or none of this is observable'
@@ -189,7 +139,7 @@ def test_a_re_solve_with_no_start_begins_from_nothing_on_the_solver_still_loaded
 
 def test_a_re_solve_carries_on_in_the_solver_by_default(solver_name, monkeypatch):
     """Nothing is read or matched: the solver still holds where the last solve ended."""
-    with sps.build(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}) as model:
+    with sps.build(*BUSY_DISPATCH.inputs) as model:
         first = model.solve(solver_name=solver_name)
         scratch = SIMPLEX_ITERATIONS[solver_name](model._solver)
         matched = _matched(monkeypatch)
@@ -206,7 +156,7 @@ def test_a_re_solve_carries_on_in_the_solver_by_default(solver_name, monkeypatch
 @pytest.mark.parametrize('last', [pytest.param(True, id='the-last-answer'), pytest.param(False, id='an-older-answer')])
 def test_an_answer_given_is_matched(monkeypatch, last):
     """An answer given as `start=` is laid onto the build by coordinate, even the model's last."""
-    with sps.build(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}) as model:
+    with sps.build(*BUSY_DISPATCH.inputs) as model:
         given = model.solve(outputs={'basis'})
         if not last:
             model.solve()
@@ -217,9 +167,9 @@ def test_an_answer_given_is_matched(monkeypatch, last):
 
 def test_the_default_begins_from_nothing_once_an_update_loads_the_solver_again(monkeypatch):
     """A snapshot fewer changes the structure, so the solver it would carry on in is gone, and nothing is matched."""
-    with sps.build(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}) as model:
+    with sps.build(*BUSY_DISPATCH.inputs) as model:
         model.solve()
-        model.update(dispatch_sources(SNAPSHOTS[:-1]))
+        model.update(busy_sources(BUSY_SNAPSHOTS[:-1]))
         matched = _matched(monkeypatch)
         again = model.solve()
         assert model.metrics().solver_instances == 2, 'the update loaded the solver again'
@@ -230,8 +180,8 @@ def test_the_default_begins_from_nothing_once_an_update_loads_the_solver_again(m
 @pytest.mark.parametrize('last', [pytest.param(True, id='the-last-answer'), pytest.param(False, id='an-older-answer')])
 def test_a_start_from_an_answer_with_no_values_is_refused(last):
     """An infeasible answer gives nothing to start from, whether or not it is the model's last."""
-    with sps.build(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}) as model:
-        sources = dispatch_sources()
+    with sps.build(*BUSY_DISPATCH.inputs) as model:
+        sources = busy_sources()
         infeasible = model.update({'load': sources['load'].with_columns(pl.col('value') * 100)}).solve()
         assert not infeasible.has_primal, 'a load past every generator leaves no values'
         if not last:
@@ -273,15 +223,13 @@ def test_a_mixed_integer_solve_carries_an_incumbent_not_a_basis(solver_name):
 
 SHAPES = [
     pytest.param(
-        DISPATCH,
-        dispatch_sources() | {'snapshot': SNAPSHOTS},
-        (DISPATCH, dispatch_sources(SNAPSHOTS, GENERATORS[:5])),
+        *BUSY_DISPATCH.inputs,
+        (BUSY_DISPATCH.spec, busy_sources(BUSY_SNAPSHOTS, BUSY_GENERATORS[:5])),
         id='a column short',
     ),
     pytest.param(
-        DISPATCH,
-        dispatch_sources() | {'snapshot': SNAPSHOTS},
-        (DISPATCH_CAPPED, capped_sources() | {'snapshot': SNAPSHOTS}),
+        *BUSY_DISPATCH.inputs,
+        BUSY_DISPATCH_CAPPED.inputs,
         id='rows extra under the same columns',
     ),
     pytest.param(
@@ -341,7 +289,7 @@ class _Refusing:
 
 
 HINTS = [
-    pytest.param(DISPATCH, dispatch_sources() | {'snapshot': SNAPSHOTS}, 'setBasis', id='a basis'),
+    pytest.param(*BUSY_DISPATCH.inputs, 'setBasis', id='a basis'),
     pytest.param(*KNAPSACK.inputs, 'setSolution', id='an incumbent'),
 ]
 
