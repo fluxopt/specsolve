@@ -75,80 +75,68 @@ def _inputs(snapshots=SNAPSHOTS):
     }
 
 
-# ---------------------------------------------------------------------------
-# both lanes
-# ---------------------------------------------------------------------------
+class TestABoundaryNamedByPosition:
+    def test_a_boundary_survives_the_snapshots_being_relabelled(self):
+        """The optimum, hand-derived, on snapshots that start at 4.
 
+        35 units of energy exist across the modelled period and no more — 20 carried in,
+        5 arriving in each of three periods — and the price rises, so everything
+        is held back and released in the last period. Revenue is 35·3.
 
-def test_a_boundary_survives_the_snapshots_being_relabelled():
-    """The optimum, hand-derived, on snapshots that start at 4.
+        The seeded row is what caps it: without it nothing ties the first period's
+        level to `soc_initial`, and the total stops being 35 at all.
+        """
+        sources = _inputs()
+        with differential(SPEC, sources, lp=True) as run:
+            assert run.oracle == pytest.approx(35 * 3.0, rel=RTOL)
+            levels = dict(run.result.primal('soc').select('snapshot', 'value').iter_rows())
 
-    35 units of energy exist across the modelled period and no more — 20 carried in,
-    5 arriving in each of three periods — and the price rises, so everything
-    is held back and released in the last period. Revenue is 35·3.
+        assert levels[4] == pytest.approx(25.0), 'the seeded row: 20 carried in, 5 arriving, nothing released'
+        assert levels[6] == pytest.approx(0.0), 'and the recurrence carries it to the end, where it all goes'
 
-    The seeded row is what caps it: without it nothing ties the first period's
-    level to `soc_initial`, and the total stops being 35 at all.
-    """
-    sources = _inputs()
-    with differential(SPEC, sources, lp=True) as run:
-        assert run.oracle == pytest.approx(35 * 3.0, rel=RTOL)
-        levels = dict(run.result.primal('soc').select('snapshot', 'value').iter_rows())
+    def test_the_label_that_happens_to_be_first_is_not_the_rule(self):
+        """The same model with the snapshots at 0..2 gives the same answer.
 
-    assert levels[4] == pytest.approx(25.0), 'the seeded row: 20 carried in, 5 arriving, nothing released'
-    assert levels[6] == pytest.approx(0.0), 'and the recurrence carries it to the end, where it all goes'
+        Which is the claim: the clause names the position, so relabelling the dimension
+        moves the boundary with it rather than silently seeding nothing.
+        """
+        sources = _inputs(snapshots=[0, 1, 2])
+        with differential(SPEC, sources) as run:
+            assert run.oracle == pytest.approx(105.0, rel=RTOL)
 
+    def test_the_hardcoded_label_is_what_this_replaces(self):
+        """A clause naming the label seeds no row on the relabelled snapshots, and solves (#707).
 
-def test_the_label_that_happens_to_be_first_is_not_the_rule():
-    """The same model with the snapshots at 0..2 gives the same answer.
+        The seeding clause matches nothing, the recurrence's own first row is
+        dropped because the level it shifts from does not exist, and the first
+        period's release is left in no constraint at all. The solve comes back
+        `optimal` with an objective four times the true one.
+        """
+        sources = _inputs()
+        hardcoded = pyyaml.safe_load(SPEC.replace('position(snapshot) == 0', 'snapshot == 0'))
+        with sps.solve(hardcoded, _relational(sources)) as result:
+            assert result.is_ok, 'the point is that nothing complains'
+            assert result.objective == pytest.approx(420.0), (
+                'an unanchored recurrence releases energy the model never had — 420 against the true 105'
+            )
 
-    Which is the claim: the clause names the position, so relabelling the dimension
-    moves the boundary with it rather than silently seeding nothing.
-    """
-    sources = _inputs(snapshots=[0, 1, 2])
-    with differential(SPEC, sources) as run:
-        assert run.oracle == pytest.approx(105.0, rel=RTOL)
-
-
-def test_the_hardcoded_label_is_what_this_replaces():
-    """A clause naming the label seeds no row on the relabelled snapshots, and solves (#707).
-
-    The seeding clause matches nothing, the recurrence's own first row is
-    dropped because the level it shifts from does not exist, and the first
-    period's release is left in no constraint at all. The solve comes back
-    `optimal` with an objective four times the true one.
-    """
-    sources = _inputs()
-    hardcoded = pyyaml.safe_load(SPEC.replace('position(snapshot) == 0', 'snapshot == 0'))
-    with sps.solve(hardcoded, _relational(sources)) as result:
-        assert result.is_ok, 'the point is that nothing complains'
-        assert result.objective == pytest.approx(420.0), (
-            'an unanchored recurrence releases energy the model never had — 420 against the true 105'
-        )
-
-
-def test_a_negative_position_counts_from_the_end():
-    """`-1` is the last coordinate — the cyclic boundary's other half."""
-    sources = _inputs()
-    cyclic = SPEC.replace(
-        """objective:""",
-        """  soc_final:
+    def test_a_negative_position_counts_from_the_end(self):
+        """`-1` is the last coordinate — the cyclic boundary's other half."""
+        sources = _inputs()
+        cyclic = SPEC.replace(
+            """objective:""",
+            """  soc_final:
     dims: [snapshot]
     where: "position(snapshot) == -1"
     expression: soc >= 10
     description: the last period ends with at least ten stored
 
 objective:""",
-    )
-    with differential(cyclic, sources) as run:
-        assert run.oracle == pytest.approx(25 * 3.0, rel=RTOL), (
-            'ten held back at the end is ten not sold at the top price'
         )
-
-
-# ---------------------------------------------------------------------------
-# refusals
-# ---------------------------------------------------------------------------
+        with differential(cyclic, sources) as run:
+            assert run.oracle == pytest.approx(25 * 3.0, rel=RTOL), (
+                'ten held back at the end is ten not sold at the top price'
+            )
 
 
 def _relational(sources):
@@ -161,53 +149,50 @@ def _relational(sources):
     }
 
 
-@pytest.mark.parametrize('position', [3, -4], ids=['past-the-end', 'past-the-start'])
-def test_a_position_no_coordinate_occupies_is_an_error_at_bind(tmp_path, position):
-    """Not a condition that holds nowhere: seeding no row is exactly what the construct prevents.
+class TestRefusals:
+    @pytest.mark.parametrize('position', [3, -4], ids=['past-the-end', 'past-the-start'])
+    def test_a_position_no_coordinate_occupies_is_an_error_at_bind(self, tmp_path, position):
+        """Not a condition that holds nowhere: seeding no row is exactly what the construct prevents.
 
-    Three snapshots, so positions 0..2 and -1..-3 exist and nothing else. Both
-    lanes have to say so — a lane that quietly matched nothing would put the
-    model back where the hardcoded label left it.
-    """
-    sources = _inputs()
-    spec = SPEC.replace('position(snapshot) == 0', f'position(snapshot) == {position}')
-    path = tmp_path / 'spec.yaml'
-    path.write_text(spec)
+        Three snapshots, so positions 0..2 and -1..-3 exist and nothing else. Both
+        lanes have to say so — a lane that quietly matched nothing would put the
+        model back where the hardcoded label left it.
+        """
+        sources = _inputs()
+        spec = SPEC.replace('position(snapshot) == 0', f'position(snapshot) == {position}')
+        path = tmp_path / 'spec.yaml'
+        path.write_text(spec)
 
-    with pytest.raises(DataError, match=r'which has 3 coordinate\(s\)'):
-        sps.solve(pyyaml.safe_load(spec), _relational(sources))
+        with pytest.raises(DataError, match=r'which has 3 coordinate\(s\)'):
+            sps.solve(pyyaml.safe_load(spec), _relational(sources))
 
-    from tests.oracle import specsolve_linopy
+        from tests.oracle import specsolve_linopy
 
-    with pytest.raises(DataError, match=r'which has 3 coordinate\(s\)'):
-        specsolve_linopy.build(path, sources)
+        with pytest.raises(DataError, match=r'which has 3 coordinate\(s\)'):
+            specsolve_linopy.build(path, sources)
 
+    def test_a_position_along_a_dimension_the_entry_lacks_is_refused(self):
+        """Counting along a dimension the constraint is not indexed over is refused.
 
-def test_a_position_along_a_dimension_the_entry_lacks_is_refused():
-    """Counting along a dimension the constraint is not indexed over is refused.
-
-    `position(dim)` yields an integer, so the ordinary dimension-algebra rule every
-    where-comparison meets is the one that speaks.
-    """
-    spec = SPEC.replace(
-        'dimensions:\n  snapshot: {dtype: int, description: dispatch periods in order, ordered: true}',
-        'dimensions:\n  snapshot: {dtype: int, description: dispatch periods in order, ordered: true}\n'
-        '  other: {dtype: int, description: a second axis, ordered: true}',
-    ).replace('"position(snapshot) == 0"', '"position(other) == 0"')
-    with pytest.raises(
-        SpecsolveError, match=r"where-dimension 'other' reads dims \['other'\] outside the declared dims \['snapshot'\]"
-    ):
-        schema_of(spec)
+        `position(dim)` yields an integer, so the ordinary dimension-algebra rule every
+        where-comparison meets is the one that speaks.
+        """
+        spec = SPEC.replace(
+            'dimensions:\n  snapshot: {dtype: int, description: dispatch periods in order, ordered: true}',
+            'dimensions:\n  snapshot: {dtype: int, description: dispatch periods in order, ordered: true}\n'
+            '  other: {dtype: int, description: a second axis, ordered: true}',
+        ).replace('"position(snapshot) == 0"', '"position(other) == 0"')
+        with pytest.raises(
+            SpecsolveError,
+            match=r"where-dimension 'other' reads dims \['other'\] outside the declared dims \['snapshot'\]",
+        ):
+            schema_of(spec)
 
 
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
 
-
-# ---------------------------------------------------------------------------
-# by=relation — the boundary of each group
-# ---------------------------------------------------------------------------
 
 #: Irregular on purpose: two snapshots in the first period, three in the second,
 #: and one belonging to no period at all. A rectangular grid would let a wrong
@@ -268,108 +253,105 @@ def _selected(where: str) -> list[int]:
         return sorted(int(s) for s in rows.select('snapshot').to_series())
 
 
-def test_each_group_is_seeded_at_its_own_first_position():
-    """The whole point: one boundary per group, not one for the axis."""
-    assert _selected('position(snapshot, within=period_of[period]) == 0') == [10, 20], (
-        "each period's first snapshot, not just the first of all"
-    )
-    assert _selected('position(snapshot) == 0') == [10], 'and the ungrouped spelling still names one'
+class TestTheBoundaryOfEachGroup:
+    """`by=` a relation: a position counts inside each group."""
 
-
-def test_a_negative_position_is_each_group_s_last():
-    """`-1` per group — the tail an ungrouped `index` cannot reach.
-
-    With periods of different lengths there is no single position that is the
-    last of both.
-    """
-    assert _selected('position(snapshot, within=period_of[period]) == -1') == [11, 22]
-
-
-def test_a_comparator_reads_the_same_grouped_as_ungrouped():
-    """`>=` is 'at or after that position in my group', for every group.
-
-    A guard against arithmetic that only works at zero: the offsets a row is
-    compared through are signed, and an unsigned rank subtracted past zero
-    wraps to a huge positive number instead — which `==` cannot see and every
-    other comparator reads backwards.
-    """
-    assert _selected('position(snapshot, within=period_of[period]) >= 1') == [11, 21, 22], (
-        "everything from each period's second snapshot on"
-    )
-    assert _selected('position(snapshot, within=period_of[period]) < 1') == [10, 20], 'and its complement'
-
-
-@pytest.mark.parametrize(
-    'where',
-    [
-        pytest.param('position(snapshot, within=period_of[period]) == 0', id='first'),
-        pytest.param('position(snapshot, within=period_of[period]) == -1', id='last'),
-        pytest.param('position(snapshot, within=period_of[period]) >= 0', id='everything'),
-    ],
-)
-def test_a_coordinate_in_no_group_has_no_boundary(where):
-    """Snapshot 99 maps nowhere, so no group's boundary is its own.
-
-    The same reading a null relation value gets everywhere else — it belongs to
-    no group, so `sum(by=)` places its terms nowhere and this places no row.
-    """
-    assert 99 not in _selected(where), f'{where} claimed a coordinate that is in no group'
-
-
-def test_a_group_shorter_than_the_position_is_an_error_at_bind(tmp_path):
-    """Not a condition that is false there: one short period would go unseeded.
-
-    Position 2 exists in the three-snapshot period and not in the two-snapshot
-    one, which is precisely the failure grouping makes easy to write and
-    impossible to see in the answer.
-    """
-    spec = NARROWED_SPEC.replace('WHERE', 'position(snapshot, within=period_of[period]) == 2')
-    path = tmp_path / 'spec.yaml'
-    path.write_text(spec)
-    sources = _grouped_sources()
-
-    with pytest.raises(DataError, match=r'1 of them are shorter than that'):
-        sps.solve(pyyaml.safe_load(spec), sources)
-
-    from tests.oracle import specsolve_linopy
-
-    with pytest.raises(DataError, match=r'1 of them are shorter than that'):
-        specsolve_linopy.build(path, sources)
-
-
-@pytest.mark.parametrize(
-    ('by', 'match'),
-    [
-        pytest.param('price', r'position\(within=price\[\.\.\.\]\) does not name a relation', id='by-a-parameter'),
-        pytest.param('period', r"'period' is a dimension, not a relation", id='by-a-dimension'),
-        pytest.param('nowhere', r'position\(within=nowhere\[\.\.\.\]\) does not name a relation', id='by-nothing'),
-    ],
-)
-def test_by_takes_a_relation(by, match):
-    """`within=` names a relation and its columns, as `by=` does in `sum(by=)` and `at(by=)`, or it is nothing."""
-    spec = NARROWED_SPEC.replace('WHERE', f'position(snapshot, within={by}[period]) == 0')
-    with pytest.raises(LanguageError, match=match):
-        schema_of(spec)
-
-
-def test_a_relation_over_another_dimension_carries_no_position():
-    """Grouping needs a relation over the dimension being counted.
-
-    A relation over something else names groups no row of this dimension is in,
-    so there is no position within a group for the clause to be about.
-    """
-    spec = (
-        NARROWED_SPEC.replace('WHERE', 'position(snapshot, within=plant_period[period]) == 0')
-        .replace(
-            '  period: {dtype: int, ordered: true}', '  period: {dtype: int, ordered: true}\n  plant: {dtype: str}'
+    def test_each_group_is_seeded_at_its_own_first_position(self):
+        """The whole point: one boundary per group, not one for the axis."""
+        assert _selected('position(snapshot, within=period_of[period]) == 0') == [10, 20], (
+            "each period's first snapshot, not just the first of all"
         )
-        .replace(
-            '  period_of: {key: snapshot, values: period, missing: absent}',
-            '  period_of: {key: snapshot, values: period, missing: absent}\n  plant_period: {key: plant, values: period}',
+        assert _selected('position(snapshot) == 0') == [10], 'and the ungrouped spelling still names one'
+
+    def test_a_negative_position_is_each_group_s_last(self):
+        """`-1` per group — the tail an ungrouped `index` cannot reach.
+
+        With periods of different lengths there is no single position that is the
+        last of both.
+        """
+        assert _selected('position(snapshot, within=period_of[period]) == -1') == [11, 22]
+
+    def test_a_comparator_reads_the_same_grouped_as_ungrouped(self):
+        """`>=` is 'at or after that position in my group', for every group.
+
+        A guard against arithmetic that only works at zero: the offsets a row is
+        compared through are signed, and an unsigned rank subtracted past zero
+        wraps to a huge positive number instead — which `==` cannot see and every
+        other comparator reads backwards.
+        """
+        assert _selected('position(snapshot, within=period_of[period]) >= 1') == [11, 21, 22], (
+            "everything from each period's second snapshot on"
         )
+        assert _selected('position(snapshot, within=period_of[period]) < 1') == [10, 20], 'and its complement'
+
+    @pytest.mark.parametrize(
+        'where',
+        [
+            pytest.param('position(snapshot, within=period_of[period]) == 0', id='first'),
+            pytest.param('position(snapshot, within=period_of[period]) == -1', id='last'),
+            pytest.param('position(snapshot, within=period_of[period]) >= 0', id='everything'),
+        ],
     )
-    with pytest.raises(LanguageError, match=r"'plant_period' has no key column over 'snapshot'"):
-        schema_of(spec)
+    def test_a_coordinate_in_no_group_has_no_boundary(self, where):
+        """Snapshot 99 maps nowhere, so no group's boundary is its own.
+
+        The same reading a null relation value gets everywhere else — it belongs to
+        no group, so `sum(by=)` places its terms nowhere and this places no row.
+        """
+        assert 99 not in _selected(where), f'{where} claimed a coordinate that is in no group'
+
+    def test_a_group_shorter_than_the_position_is_an_error_at_bind(self, tmp_path):
+        """Not a condition that is false there: one short period would go unseeded.
+
+        Position 2 exists in the three-snapshot period and not in the two-snapshot
+        one, which is precisely the failure grouping makes easy to write and
+        impossible to see in the answer.
+        """
+        spec = NARROWED_SPEC.replace('WHERE', 'position(snapshot, within=period_of[period]) == 2')
+        path = tmp_path / 'spec.yaml'
+        path.write_text(spec)
+        sources = _grouped_sources()
+
+        with pytest.raises(DataError, match=r'1 of them are shorter than that'):
+            sps.solve(pyyaml.safe_load(spec), sources)
+
+        from tests.oracle import specsolve_linopy
+
+        with pytest.raises(DataError, match=r'1 of them are shorter than that'):
+            specsolve_linopy.build(path, sources)
+
+    @pytest.mark.parametrize(
+        ('by', 'match'),
+        [
+            pytest.param('price', r'position\(within=price\[\.\.\.\]\) does not name a relation', id='by-a-parameter'),
+            pytest.param('period', r"'period' is a dimension, not a relation", id='by-a-dimension'),
+            pytest.param('nowhere', r'position\(within=nowhere\[\.\.\.\]\) does not name a relation', id='by-nothing'),
+        ],
+    )
+    def test_by_takes_a_relation(self, by, match):
+        """`within=` names a relation and its columns, as `by=` does in `sum(by=)` and `at(by=)`, or it is nothing."""
+        spec = NARROWED_SPEC.replace('WHERE', f'position(snapshot, within={by}[period]) == 0')
+        with pytest.raises(LanguageError, match=match):
+            schema_of(spec)
+
+    def test_a_relation_over_another_dimension_carries_no_position(self):
+        """Grouping needs a relation over the dimension being counted.
+
+        A relation over something else names groups no row of this dimension is in,
+        so there is no position within a group for the clause to be about.
+        """
+        spec = (
+            NARROWED_SPEC.replace('WHERE', 'position(snapshot, within=plant_period[period]) == 0')
+            .replace(
+                '  period: {dtype: int, ordered: true}', '  period: {dtype: int, ordered: true}\n  plant: {dtype: str}'
+            )
+            .replace(
+                '  period_of: {key: snapshot, values: period, missing: absent}',
+                '  period_of: {key: snapshot, values: period, missing: absent}\n  plant_period: {key: plant, values: period}',
+            )
+        )
+        with pytest.raises(LanguageError, match=r"'plant_period' has no key column over 'snapshot'"):
+            schema_of(spec)
 
 
 # ---------------------------------------------------------------------------
@@ -395,26 +377,6 @@ def _seasons_sources():
         'inflow': pl.DataFrame({'snapshot': snapshots, 'value': [0.0, 10.0, 0.0, 0.0, 0.0, 6.0, 0.0]}),
         'price': pl.DataFrame({'snapshot': snapshots, 'value': [1.0, 2.0, 5.0, 3.0, 4.0, 1.0, 2.0]}),
     }
-
-
-def test_the_seasons_page_number():
-    """The optimum `docs/examples/seasons.md` quotes, and the trajectory behind it.
-
-    Summer is what the numbers are for: it opens holding 6 and sells that at the
-    price-4 snapshot *before* its own inflow arrives, which only a cycle closed
-    per season allows — the 6 is its own, returned by snapshot 7.
-    """
-    with differential(SEASONS, _seasons_sources()) as run:
-        assert run.oracle == pytest.approx(74.0, rel=RTOL), 'winter 50 and summer 24, agreed by both lanes'
-        released = primal_by_coordinate(run.result, 'release', 'snapshot')
-        held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-
-    assert released[3] == pytest.approx(10.0), "winter's inflow leaves at winter's own best price"
-    assert held[4] == pytest.approx(0.0), 'and winter closes where it opened, handing summer nothing'
-    assert released[5] == pytest.approx(6.0), 'summer sells a snapshot before its inflow arrives'
-    assert held[7] == pytest.approx(6.0), 'and closes holding what it opened with, three snapshots later'
-
-    assert '74.0' in SEASONS_PAGE.read_text(), 'the page quotes an optimum this test does not hold'
 
 
 #: One balance row whose edge the case under test swaps in. `release` carries an
@@ -451,92 +413,108 @@ def _partitioned(edge: str) -> str:
     return PARTITIONED.replace('EDGE', edge)
 
 
-def test_a_bare_partitioned_shift_vacates_each_group_s_first():
-    """Two rows drop, one per season — not one for the whole axis.
+class TestTheTeachingModel:
+    def test_the_seasons_page_number(self):
+        """The optimum `docs/examples/seasons.md` quotes, and the trajectory behind it.
 
-    Bare, the vacated position is absent and takes its row with it, and with
-    `by=` the position vacated is each *season's* first rather than the axis's.
-    """
-    spec = _partitioned('within=season_of[season]')
-    with differential(spec, _seasons_sources()) as run:
-        assert run.result.is_ok, 'both lanes reach the same answer with two rows missing from it'
-    with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
-        omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
-    assert omitted['season_balance'] == 2, 'one row per season, not one for the whole axis'
+        Summer is what the numbers are for: it opens holding 6 and sells that at the
+        price-4 snapshot *before* its own inflow arrives, which only a cycle closed
+        per season allows — the 6 is its own, returned by snapshot 7.
+        """
+        with differential(SEASONS, _seasons_sources()) as run:
+            assert run.oracle == pytest.approx(74.0, rel=RTOL), 'winter 50 and summer 24, agreed by both lanes'
+            released = primal_by_coordinate(run.result, 'release', 'snapshot')
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
 
+        assert released[3] == pytest.approx(10.0), "winter's inflow leaves at winter's own best price"
+        assert held[4] == pytest.approx(0.0), 'and winter closes where it opened, handing summer nothing'
+        assert released[5] == pytest.approx(6.0), 'summer sells a snapshot before its inflow arrives'
+        assert held[7] == pytest.approx(6.0), 'and closes holding what it opened with, three snapshots later'
 
-def test_a_filled_partitioned_edge_builds_every_row():
-    """`edge=0` per group: the row survives and its first snapshot starts empty."""
-    spec = _partitioned('edge=0, within=season_of[season]')
-    with differential(spec, _seasons_sources()) as run:
-        held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-    with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
-        assert built.diagnostics().omissions.is_empty(), 'a filled edge builds every row'
-    assert held[5] == pytest.approx(0.0), "summer's first snapshot starts from the 0 its own edge was filled with"
+        assert '74.0' in SEASONS_PAGE.read_text(), 'the page quotes an optimum this test does not hold'
 
+    def test_a_bare_partitioned_shift_vacates_each_group_s_first(self):
+        """Two rows drop, one per season — not one for the whole axis.
 
-def test_the_axis_wrap_is_a_different_model():
-    """The same balance wrapped over the whole axis leaks across the boundary.
+        Bare, the vacated position is absent and takes its row with it, and with
+        `by=` the position vacated is each *season's* first rather than the axis's.
+        """
+        spec = _partitioned('within=season_of[season]')
+        with differential(spec, _seasons_sources()) as run:
+            assert run.result.is_ok, 'both lanes reach the same answer with two rows missing from it'
+        with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
+            omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
+        assert omitted['season_balance'] == 2, 'one row per season, not one for the whole axis'
 
-    Without `by=`, winter opens on summer's closing level, which is feasible,
-    higher, and wrong.
-    """
-    with differential(_partitioned("edge='wrap'"), _seasons_sources()) as run:
-        assert run.oracle == pytest.approx(80.0, rel=RTOL), 'the whole axis as one cycle, worth 6 more to winter'
-        held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-    assert held[1] == pytest.approx(6.0), "winter's first snapshot opens on what summer left"
+    def test_a_filled_partitioned_edge_builds_every_row(self):
+        """`edge=0` per group: the row survives and its first snapshot starts empty."""
+        spec = _partitioned('edge=0, within=season_of[season]')
+        with differential(spec, _seasons_sources()) as run:
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+        with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
+            assert built.diagnostics().omissions.is_empty(), 'a filled edge builds every row'
+        assert held[5] == pytest.approx(0.0), "summer's first snapshot starts from the 0 its own edge was filled with"
 
-    with differential(_partitioned("edge='wrap', within=season_of[season]"), _seasons_sources()) as run:
-        assert run.oracle == pytest.approx(74.0, rel=RTOL), 'each season closed on itself, and 6 poorer for it'
+    def test_the_axis_wrap_is_a_different_model(self):
+        """The same balance wrapped over the whole axis leaks across the boundary.
 
+        Without `by=`, winter opens on summer's closing level, which is feasible,
+        higher, and wrong.
+        """
+        with differential(_partitioned("edge='wrap'"), _seasons_sources()) as run:
+            assert run.oracle == pytest.approx(80.0, rel=RTOL), 'the whole axis as one cycle, worth 6 more to winter'
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+        assert held[1] == pytest.approx(6.0), "winter's first snapshot opens on what summer left"
 
-@pytest.mark.parametrize(
-    ('edge', 'omissions'),
-    [
-        pytest.param("edge='wrap', within=season_of[season]", 2, id='wrap'),
-        pytest.param('edge=0, within=season_of[season]', 2, id='zero'),
-        pytest.param('within=season_of[season]', 4, id='bare'),
-    ],
-)
-def test_coordinates_in_no_group_translate_from_nothing(edge, omissions):
-    """Snapshots the relation sends nowhere are in no group, so they reach nothing.
+        with differential(_partitioned("edge='wrap', within=season_of[season]"), _seasons_sources()) as run:
+            assert run.oracle == pytest.approx(74.0, rel=RTOL), 'each season closed on itself, and 6 poorer for it'
 
-    **Two** of them, which is the case that separates "in no group" from "in a
-    group of its own": a lane that let the nulls fall together would give the
-    second a predecessor — the first — and write a balance row about a season
-    that does not exist. Under a wrap it would close them onto each other.
-
-    Each edge policy is its own case: a numeric edge must not read "reached
-    nothing" as "the shift vacated this" and fill it (#1061). The bare edge
-    drops each season's first row as well, so its omission count is higher.
-    """
-    sources = _seasons_sources()
-    snapshots = [1, 2, 3, 4, 5, 6, 7, 98, 99]
-    sources['snapshot'] = pl.DataFrame({'snapshot': snapshots})
-    sources['season_of'] = relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None])
-    for name in ('inflow', 'price'):
-        sources[name] = pl.concat([sources[name], pl.DataFrame({'snapshot': [98, 99], 'value': [1.0, 1.0]})])
-
-    spec = _partitioned(edge)
-    with differential(spec, sources) as run:
-        held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-    with sps.build(pyyaml.safe_load(spec), sources) as built:
-        omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
-
-    assert omitted['season_balance'] == omissions, f'{edge}: the two group-less snapshots build no row'
-    assert held[98] == pytest.approx(0.0), f'{edge}: and their levels sit in no balance at all'
-    assert held[99] == pytest.approx(0.0), f'{edge}: neither reads the other'
-
-
-def test_a_relation_over_another_dimension_cannot_partition_a_translation():
-    """`by=` groups the axis being walked, or no coordinate has a neighbour in one."""
-    spec = (
-        _partitioned("edge='wrap', within=plant_season[season]")
-        .replace(
-            'relations:\n  season_of:',
-            'relations:\n  plant_season: {key: plant, values: season}\n  season_of:',
-        )
-        .replace('  season: {dtype: str}', '  season: {dtype: str}\n  plant: {dtype: str}')
+    @pytest.mark.parametrize(
+        ('edge', 'omissions'),
+        [
+            pytest.param("edge='wrap', within=season_of[season]", 2, id='wrap'),
+            pytest.param('edge=0, within=season_of[season]', 2, id='zero'),
+            pytest.param('within=season_of[season]', 4, id='bare'),
+        ],
     )
-    with pytest.raises(SpecsolveError, match=r"'plant_season' has no key column over 'snapshot'"):
-        schema_of(spec)
+    def test_coordinates_in_no_group_translate_from_nothing(self, edge, omissions):
+        """Snapshots the relation sends nowhere are in no group, so they reach nothing.
+
+        **Two** of them, which is the case that separates "in no group" from "in a
+        group of its own": a lane that let the nulls fall together would give the
+        second a predecessor — the first — and write a balance row about a season
+        that does not exist. Under a wrap it would close them onto each other.
+
+        Each edge policy is its own case: a numeric edge must not read "reached
+        nothing" as "the shift vacated this" and fill it (#1061). The bare edge
+        drops each season's first row as well, so its omission count is higher.
+        """
+        sources = _seasons_sources()
+        snapshots = [1, 2, 3, 4, 5, 6, 7, 98, 99]
+        sources['snapshot'] = pl.DataFrame({'snapshot': snapshots})
+        sources['season_of'] = relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None])
+        for name in ('inflow', 'price'):
+            sources[name] = pl.concat([sources[name], pl.DataFrame({'snapshot': [98, 99], 'value': [1.0, 1.0]})])
+
+        spec = _partitioned(edge)
+        with differential(spec, sources) as run:
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+        with sps.build(pyyaml.safe_load(spec), sources) as built:
+            omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
+
+        assert omitted['season_balance'] == omissions, f'{edge}: the two group-less snapshots build no row'
+        assert held[98] == pytest.approx(0.0), f'{edge}: and their levels sit in no balance at all'
+        assert held[99] == pytest.approx(0.0), f'{edge}: neither reads the other'
+
+    def test_a_relation_over_another_dimension_cannot_partition_a_translation(self):
+        """`by=` groups the axis being walked, or no coordinate has a neighbour in one."""
+        spec = (
+            _partitioned("edge='wrap', within=plant_season[season]")
+            .replace(
+                'relations:\n  season_of:',
+                'relations:\n  plant_season: {key: plant, values: season}\n  season_of:',
+            )
+            .replace('  season: {dtype: str}', '  season: {dtype: str}\n  plant: {dtype: str}')
+        )
+        with pytest.raises(SpecsolveError, match=r"'plant_season' has no key column over 'snapshot'"):
+            schema_of(spec)

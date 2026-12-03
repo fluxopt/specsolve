@@ -91,89 +91,77 @@ def _inputs() -> dict[str, object]:
     }
 
 
-# ---------------------------------------------------------------------------
-# both lanes
-# ---------------------------------------------------------------------------
+class TestBothLanes:
+    def test_a_map_keyed_by_two_columns_groups_per_condition(self):
+        """The optimum, hand-derived, and the same on both lanes and the LP file.
 
+        Period 1 caps `g1` at 4 in zone n, so the 10 it owes comes as 4 at cost 1
+        and 6 at cost 2. Period 2 puts both generators in zone s under a cap of 6,
+        which the 5 it owes fits inside, so the cheaper `g1` takes all of it.
+        """
+        with differential(SPEC, _inputs(), lp=True) as run:
+            assert run.oracle == pytest.approx(4 * 1.0 + 6 * 2.0 + 5 * 1.0, rel=RTOL), (
+                'the hand-derived optimum, reached through the same map on both lanes and in the LP file'
+            )
+            built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
 
-def test_a_map_keyed_by_two_columns_groups_per_condition():
-    """The optimum, hand-derived, and the same on both lanes and the LP file.
+        assert built[('g1', 1)] == pytest.approx(4.0), "zone n's cap binds in period 1"
+        assert built[('g2', 1)] == pytest.approx(6.0), 'the rest of period 1 comes from the dearer generator'
+        assert built[('g1', 2)] == pytest.approx(5.0), 'period 2 puts both in one zone and the cheaper one serves it'
+        assert built[('g2', 2)] == pytest.approx(0.0), 'priced out where it shares the zone'
 
-    Period 1 caps `g1` at 4 in zone n, so the 10 it owes comes as 4 at cost 1
-    and 6 at cost 2. Period 2 puts both generators in zone s under a cap of 6,
-    which the 5 it owes fits inside, so the cheaper `g1` takes all of it.
-    """
-    with differential(SPEC, _inputs(), lp=True) as run:
-        assert run.oracle == pytest.approx(4 * 1.0 + 6 * 2.0 + 5 * 1.0, rel=RTOL), (
-            'the hand-derived optimum, reached through the same map on both lanes and in the LP file'
+    def test_a_pair_the_map_leaves_out_is_in_no_group(self):
+        """An unmapped *pair* is not an unmapped label: only (g1, 1) goes missing.
+
+        `g1` is in no zone in period 1, so no cap reaches it there and it serves
+        the whole 10 at cost 1 — while period 2, where it is mapped, is untouched.
+        """
+        sources = _inputs()
+        sources['zone_of'] = ZONE_OF.filter(~((pl.col('generator') == 'g1') & (pl.col('period') == 1)))
+
+        with differential(SPEC, sources) as run:
+            assert run.oracle == pytest.approx(10 * 1.0 + 5 * 1.0, rel=RTOL), (
+                'the unmapped pair costs the cheap generator nothing, and its mapped period is unchanged'
+            )
+            built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
+
+        assert built[('g1', 1)] == pytest.approx(10.0), 'in no zone in period 1, so no cap binds it'
+        assert built[('g1', 2)] == pytest.approx(5.0), 'still mapped in period 2, where its zone caps the pair'
+
+    def test_a_pullback_reads_a_conditioned_map_at_the_row_it_stands_on(self):
+        """`at(by=)` reads the cap of this generator's zone in this period: (g2, 1) reads zone s."""
+        spec = override(
+            raw_of(SPEC),
+            **{
+                'constraints.zonal': {
+                    'dims': ['generator', 'period'],
+                    'expression': 'p <= at(zone_cap, by=zone_of[zone])',
+                }
+            },
         )
-        built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
+        with differential(spec, _inputs()) as run:
+            assert run.oracle == pytest.approx(4 * 1.0 + 6 * 2.0 + 5 * 1.0, rel=RTOL), (
+                'each generator bounded by the cap of the zone its own pair reads'
+            )
+            built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
 
-    assert built[('g1', 1)] == pytest.approx(4.0), "zone n's cap binds in period 1"
-    assert built[('g2', 1)] == pytest.approx(6.0), 'the rest of period 1 comes from the dearer generator'
-    assert built[('g1', 2)] == pytest.approx(5.0), 'period 2 puts both in one zone and the cheaper one serves it'
-    assert built[('g2', 2)] == pytest.approx(0.0), 'priced out where it shares the zone'
+        assert built[('g1', 1)] == pytest.approx(4.0), "read through its own pair, g1 takes zone n's cap"
+        assert built[('g2', 1)] == pytest.approx(6.0), 'its pair reads zone s, whose cap is the larger one'
 
+    def test_a_where_reads_a_conditioned_map_at_both_key_dimensions(self):
+        """`zone_of == 'n'` selects the pairs, not the generators.
 
-def test_a_pair_the_map_leaves_out_is_in_no_group():
-    """An unmapped *pair* is not an unmapped label: only (g1, 1) goes missing.
+        Only (g1, 1) sits in zone n.
+        """
+        spec = override(raw_of(SPEC), **{'variables.p.where': "zone_of == 'n'"})
+        sources = _inputs()
+        sources['demand'] = pd.Series([4.0, 0.0], index=pd.Index(PERIODS, name='period'))
 
-    `g1` is in no zone in period 1, so no cap reaches it there and it serves
-    the whole 10 at cost 1 — while period 2, where it is mapped, is untouched.
-    """
-    sources = _inputs()
-    sources['zone_of'] = ZONE_OF.filter(~((pl.col('generator') == 'g1') & (pl.col('period') == 1)))
+        with differential(spec, sources) as run:
+            assert run.oracle == pytest.approx(4.0, rel=RTOL), 'the one surviving pair serves its own period'
+            built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
 
-    with differential(SPEC, sources) as run:
-        assert run.oracle == pytest.approx(10 * 1.0 + 5 * 1.0, rel=RTOL), (
-            'the unmapped pair costs the cheap generator nothing, and its mapped period is unchanged'
-        )
-        built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
-
-    assert built[('g1', 1)] == pytest.approx(10.0), 'in no zone in period 1, so no cap binds it'
-    assert built[('g1', 2)] == pytest.approx(5.0), 'still mapped in period 2, where its zone caps the pair'
-
-
-def test_a_pullback_reads_a_conditioned_map_at_the_row_it_stands_on():
-    """`at(by=)` reads the cap of this generator's zone in this period: (g2, 1) reads zone s."""
-    spec = override(
-        raw_of(SPEC),
-        **{
-            'constraints.zonal': {
-                'dims': ['generator', 'period'],
-                'expression': 'p <= at(zone_cap, by=zone_of[zone])',
-            }
-        },
-    )
-    with differential(spec, _inputs()) as run:
-        assert run.oracle == pytest.approx(4 * 1.0 + 6 * 2.0 + 5 * 1.0, rel=RTOL), (
-            'each generator bounded by the cap of the zone its own pair reads'
-        )
-        built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
-
-    assert built[('g1', 1)] == pytest.approx(4.0), "read through its own pair, g1 takes zone n's cap"
-    assert built[('g2', 1)] == pytest.approx(6.0), 'its pair reads zone s, whose cap is the larger one'
-
-
-def test_a_where_reads_a_conditioned_map_at_both_key_dimensions():
-    """`zone_of == 'n'` selects the pairs, not the generators.
-
-    Only (g1, 1) sits in zone n.
-    """
-    spec = override(raw_of(SPEC), **{'variables.p.where': "zone_of == 'n'"})
-    sources = _inputs()
-    sources['demand'] = pd.Series([4.0, 0.0], index=pd.Index(PERIODS, name='period'))
-
-    with differential(spec, sources) as run:
-        assert run.oracle == pytest.approx(4.0, rel=RTOL), 'the one surviving pair serves its own period'
-        built = primal_by_coordinate(run.result, 'p', 'generator', 'period')
-
-    assert sorted(built) == [('g1', 1)], 'the one pair the map sends to zone n'
-
-
-# ---------------------------------------------------------------------------
-# what the linopy lane refuses, and the relational lane builds
-# ---------------------------------------------------------------------------
+        assert sorted(built) == [('g1', 1)], 'the one pair the map sends to zone n'
 
 
 def _shaped(relations: dict, expression: str, dims: list[str]) -> dict:
@@ -192,58 +180,53 @@ def _shaped(relations: dict, expression: str, dims: list[str]) -> dict:
     }
 
 
-@pytest.mark.parametrize(
-    ('relations', 'expression', 'dims', 'match'),
-    [
-        pytest.param(
-            {'season_of': {'key': ['generator', 'period'], 'values': 'bus'}},
-            'shift(p, along=period, offset=1, edge=0, within=season_of[bus]) >= load',
-            ['generator', 'period'],
-            r"a partition by 'season_of' groups by a map keyed by \['generator', 'period'\]",
-            id='a-partition-by-a-conditioned-map',
-        ),
-    ],
-)
-def test_the_linopy_lane_refuses_a_shape_it_does_not_build_and_names_the_lane_that_does(
-    relations: dict, expression: str, dims: list[str], match: str
-) -> None:
-    """An `OracleCannotBuildError` as the linopy lane starts, before any data is read, naming the relational lane."""
-    spec = _shaped(relations, expression, dims)
-    sps.check(spec)
-    with pytest.raises(OracleCannotBuildError, match=match) as caught:
-        specsolve_linopy.build(spec, {})
-    assert 'sps.build()/sps.solve()' in str(caught.value), 'the refusal names the route around it'
+class TestWhatTheLinopyLaneRefuses:
+    @pytest.mark.parametrize(
+        ('relations', 'expression', 'dims', 'match'),
+        [
+            pytest.param(
+                {'season_of': {'key': ['generator', 'period'], 'values': 'bus'}},
+                'shift(p, along=period, offset=1, edge=0, within=season_of[bus]) >= load',
+                ['generator', 'period'],
+                r"a partition by 'season_of' groups by a map keyed by \['generator', 'period'\]",
+                id='a-partition-by-a-conditioned-map',
+            ),
+        ],
+    )
+    def test_the_linopy_lane_refuses_a_shape_it_does_not_build_and_names_the_lane_that_does(
+        self, relations: dict, expression: str, dims: list[str], match: str
+    ) -> None:
+        """An `OracleCannotBuildError` as the linopy lane starts, before any data is read, naming the relational lane."""
+        spec = _shaped(relations, expression, dims)
+        sps.check(spec)
+        with pytest.raises(OracleCannotBuildError, match=match) as caught:
+            specsolve_linopy.build(spec, {})
+        assert 'sps.build()/sps.solve()' in str(caught.value), 'the refusal names the route around it'
 
 
-# ---------------------------------------------------------------------------
-# tidy_sources
-# ---------------------------------------------------------------------------
+class TestWhatTidySourcesRefuses:
+    def test_a_pair_supplied_twice_is_refused(self):
+        """The key is the pair, so a second row for one pair is what "single-valued" refuses."""
+        sources = _inputs()
+        sources['zone_of'] = pl.concat([ZONE_OF, ZONE_OF.head(1)])
+        with pytest.raises(DataError, match=r'maps 1 key\(s\) more than once: generator=g1, period=1'):
+            sps.solve(SPEC, sources)
 
+    def test_a_conditioned_map_short_of_a_key_column_is_refused(self):
+        """Every declared column arrives, and the message names the ones it wants."""
+        sources = _inputs()
+        sources['zone_of'] = ZONE_OF.drop('period')
+        with pytest.raises(
+            DataError, match=r"must carry a column per column it declares, \['generator', 'period', 'zone'\]"
+        ):
+            sps.solve(SPEC, sources)
 
-def test_a_pair_supplied_twice_is_refused():
-    """The key is the pair, so a second row for one pair is what "single-valued" refuses."""
-    sources = _inputs()
-    sources['zone_of'] = pl.concat([ZONE_OF, ZONE_OF.head(1)])
-    with pytest.raises(DataError, match=r'maps 1 key\(s\) more than once: generator=g1, period=1'):
-        sps.solve(SPEC, sources)
-
-
-def test_a_conditioned_map_short_of_a_key_column_is_refused():
-    """Every declared column arrives, and the message names the ones it wants."""
-    sources = _inputs()
-    sources['zone_of'] = ZONE_OF.drop('period')
-    with pytest.raises(
-        DataError, match=r"must carry a column per column it declares, \['generator', 'period', 'zone'\]"
-    ):
-        sps.solve(SPEC, sources)
-
-
-def test_a_key_column_naming_no_label_is_refused():
-    """Both halves of the key are checked against their own dimension's labels."""
-    sources = _inputs()
-    strayed = (pl.col('generator') == 'g1') & (pl.col('period') == 1)
-    sources['zone_of'] = ZONE_OF.with_columns(pl.when(strayed).then(9).otherwise(pl.col('period')).alias('period'))
-    with pytest.raises(
-        DataError, match=r"relation 'zone_of' has value\(s\) in 'period' that are not 'period' labels: 9"
-    ):
-        sps.solve(SPEC, sources)
+    def test_a_key_column_naming_no_label_is_refused(self):
+        """Both halves of the key are checked against their own dimension's labels."""
+        sources = _inputs()
+        strayed = (pl.col('generator') == 'g1') & (pl.col('period') == 1)
+        sources['zone_of'] = ZONE_OF.with_columns(pl.when(strayed).then(9).otherwise(pl.col('period')).alias('period'))
+        with pytest.raises(
+            DataError, match=r"relation 'zone_of' has value\(s\) in 'period' that are not 'period' labels: 9"
+        ):
+            sps.solve(SPEC, sources)

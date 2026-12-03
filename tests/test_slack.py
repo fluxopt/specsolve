@@ -59,48 +59,43 @@ WRITTEN = [
 ]
 
 
-@pytest.mark.parametrize('rows', WRITTEN)
-def test_the_slack_is_the_distance_to_binding_however_the_row_is_written(solver_name: str, rows) -> None:
-    with sps.solve(spec(rows), {}, solver_name=solver_name, outputs=SLACK) as answer:
-        got = {name: answer.slack(name)['value'].item() for name in rows}
-    assert got == pytest.approx(BY_HAND, abs=1e-9), 'a binding row reads zero, a loose one how far it is from binding'
+class TestTheSlackOfOneSolve:
+    @pytest.mark.parametrize('rows', WRITTEN)
+    def test_the_slack_is_the_distance_to_binding_however_the_row_is_written(self, solver_name: str, rows) -> None:
+        with sps.solve(spec(rows), {}, solver_name=solver_name, outputs=SLACK) as answer:
+            got = {name: answer.slack(name)['value'].item() for name in rows}
+        assert got == pytest.approx(BY_HAND, abs=1e-9), (
+            'a binding row reads zero, a loose one how far it is from binding'
+        )
 
+    def test_an_equality_off_its_right_hand_side_reads_below_zero_either_way(self) -> None:
+        """``==`` holds only at zero, so a residual of either sign is a violation of that size."""
+        with sps.build(spec({'fixed': 'y == 2'}), {}) as model:
+            tables = model._built.tables
+            over = readback.slacks(tables, pl.Series('value', [2.5]))
+            under = readback.slacks(tables, pl.Series('value', [1.5]))
+        assert (over.item(), under.item()) == pytest.approx((-0.5, -0.5)), 'the residual, signed as a violation'
 
-def test_an_equality_off_its_right_hand_side_reads_below_zero_either_way() -> None:
-    """``==`` holds only at zero, so a residual of either sign is a violation of that size."""
-    with sps.build(spec({'fixed': 'y == 2'}), {}) as model:
-        tables = model._built.tables
-        over = readback.slacks(tables, pl.Series('value', [2.5]))
-        under = readback.slacks(tables, pl.Series('value', [1.5]))
-    assert (over.item(), under.item()) == pytest.approx((-0.5, -0.5)), 'the residual, signed as a violation'
+    def test_an_integer_answer_has_a_slack(self) -> None:
+        """Like the activity, and unlike a dual, the slack exists at any incumbent."""
+        rows = {'floor': 'x >= 1.5', 'cap': 'x <= 4'}
+        with sps.solve(spec(rows, domain='integer'), {}, outputs=SLACK) as answer:
+            assert answer.primal('x')['value'].item() == pytest.approx(2.0), 'the first integer above the floor'
+            assert answer.slack('floor')['value'].item() == pytest.approx(0.5), 'half a unit above a floor of 1.5'
+            assert answer.slack('cap')['value'].item() == pytest.approx(2.0), 'two below a cap of 4'
 
+    def test_an_archived_answer_reads_back_its_slack(self, tmp_path: Path) -> None:
+        with sps.solve(spec({'cap': 'x <= 4', 'floor': 'x >= 1'}), {}, outputs=SLACK, archive=tmp_path) as answer:
+            live = answer.slack('cap')
+        assert sps.read_archive(tmp_path).slack('cap').equals(live)
 
-def test_an_integer_answer_has_a_slack() -> None:
-    """Like the activity, and unlike a dual, the slack exists at any incumbent."""
-    rows = {'floor': 'x >= 1.5', 'cap': 'x <= 4'}
-    with sps.solve(spec(rows, domain='integer'), {}, outputs=SLACK) as answer:
-        assert answer.primal('x')['value'].item() == pytest.approx(2.0), 'the first integer above the floor'
-        assert answer.slack('floor')['value'].item() == pytest.approx(0.5), 'half a unit above a floor of 1.5'
-        assert answer.slack('cap')['value'].item() == pytest.approx(2.0), 'two below a cap of 4'
+    def test_a_solve_not_asked_for_its_slack_names_the_output(self) -> None:
+        with (
+            sps.solve(spec({'cap': 'x <= 4', 'floor': 'x >= 1'}), {}) as answer,
+            pytest.raises(SpecsolveError, match=r"outputs=\{'slack'\}"),
+        ):
+            answer.slack('cap')
 
-
-def test_an_archived_answer_reads_back_its_slack(tmp_path: Path) -> None:
-    with sps.solve(spec({'cap': 'x <= 4', 'floor': 'x >= 1'}), {}, outputs=SLACK, archive=tmp_path) as answer:
-        live = answer.slack('cap')
-    assert sps.read_archive(tmp_path).slack('cap').equals(live)
-
-
-def test_a_solve_not_asked_for_its_slack_names_the_output() -> None:
-    with (
-        sps.solve(spec({'cap': 'x <= 4', 'floor': 'x >= 1'}), {}) as answer,
-        pytest.raises(SpecsolveError, match=r"outputs=\{'slack'\}"),
-    ):
-        answer.slack('cap')
-
-
-# ---------------------------------------------------------------------------
-# sweeps
-# ---------------------------------------------------------------------------
 
 #: The dispatch model of ``test_solve_over``: ``balance`` is an equality, met at
 #: every snapshot, so its slack is zero in every scenario.
@@ -118,8 +113,11 @@ def _swept(tmp_path: Path, how: str) -> Sweep:
     return sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, outputs=SLACK, **archiving)
 
 
-@pytest.mark.parametrize('how', SHAPES)
-def test_a_sweep_reads_each_slices_slack(tmp_path: Path, how: str) -> None:
-    table = _swept(tmp_path, how).slack('balance')
-    assert table.height == 12, 'three scenarios of four snapshots'
-    assert np.abs(table['value'].to_numpy()).max() < 1e-9, 'an equality met at every snapshot is zero away from binding'
+class TestTheSlackOfASweep:
+    @pytest.mark.parametrize('how', SHAPES)
+    def test_a_sweep_reads_each_slices_slack(self, tmp_path: Path, how: str) -> None:
+        table = _swept(tmp_path, how).slack('balance')
+        assert table.height == 12, 'three scenarios of four snapshots'
+        assert np.abs(table['value'].to_numpy()).max() < 1e-9, (
+            'an equality met at every snapshot is zero away from binding'
+        )

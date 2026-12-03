@@ -176,58 +176,47 @@ def _undefined_attributes(tree: ast.AST) -> list[str]:
     )
 
 
-# --------------------------------------------------------------------------
-# python blocks
-# --------------------------------------------------------------------------
+class TestPythonBlocks:
+    @pytest.mark.parametrize('block', _blocks('python'), ids=lambda b: b.where)
+    def test_python_block_parses(self, block: Block) -> None:
+        if block.note == 'skip':
+            pytest.skip('explicitly skipped')
+        try:
+            ast.parse(block.code)
+        except SyntaxError as exc:  # pragma: no cover - only on a broken doc
+            pytest.fail(f'{block.where} is not valid Python: {exc}')
 
+    @pytest.mark.parametrize('block', _blocks('python'), ids=lambda b: b.where)
+    def test_python_block_uses_real_api(self, block: Block) -> None:
+        """Every ``sps.x`` / ``result.x`` an example shows must exist."""
+        if block.note == 'skip':
+            pytest.skip('explicitly skipped')
+        if missing := _unresolvable(block.code):
+            pytest.skip(_EXTRA.format(sorted(missing)))
+        bad = _undefined_attributes(ast.parse(block.code))
+        assert not bad, f'{block.where} uses names that do not exist: {bad}. Fix the example, or the API it documents.'
 
-@pytest.mark.parametrize('block', _blocks('python'), ids=lambda b: b.where)
-def test_python_block_parses(block: Block) -> None:
-    if block.note == 'skip':
-        pytest.skip('explicitly skipped')
-    try:
-        ast.parse(block.code)
-    except SyntaxError as exc:  # pragma: no cover - only on a broken doc
-        pytest.fail(f'{block.where} is not valid Python: {exc}')
+    def test_readme_example_runs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The README example solves to the objective its trailing comment states."""
+        yaml_blocks = [b for b in _blocks('yaml') if b.doc == 'README.md']
+        py_blocks = [b for b in _blocks('python') if b.doc == 'README.md']
+        model = next(b for b in yaml_blocks if '# dispatch.yaml' in b.code)
+        script = next(b for b in py_blocks if 'sps.solve' in b.code)
 
+        (tmp_path / 'dispatch.yaml').write_text(model.code)
+        monkeypatch.chdir(tmp_path)
 
-@pytest.mark.parametrize('block', _blocks('python'), ids=lambda b: b.where)
-def test_python_block_uses_real_api(block: Block) -> None:
-    """Every ``sps.x`` / ``result.x`` an example shows must exist."""
-    if block.note == 'skip':
-        pytest.skip('explicitly skipped')
-    if missing := _unresolvable(block.code):
-        pytest.skip(_EXTRA.format(sorted(missing)))
-    bad = _undefined_attributes(ast.parse(block.code))
-    assert not bad, f'{block.where} uses names that do not exist: {bad}. Fix the example, or the API it documents.'
+        ns: dict[str, Any] = {}
+        exec(compile(script.code, 'README.md', 'exec'), ns)
 
+        result = ns['result']
+        assert result.is_ok
 
-def test_readme_example_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The README example solves to the objective its trailing comment states."""
-    yaml_blocks = [b for b in _blocks('yaml') if b.doc == 'README.md']
-    py_blocks = [b for b in _blocks('python') if b.doc == 'README.md']
-    model = next(b for b in yaml_blocks if '# dispatch.yaml' in b.code)
-    script = next(b for b in py_blocks if 'sps.solve' in b.code)
-
-    (tmp_path / 'dispatch.yaml').write_text(model.code)
-    monkeypatch.chdir(tmp_path)
-
-    ns: dict[str, Any] = {}
-    exec(compile(script.code, 'README.md', 'exec'), ns)
-
-    result = ns['result']
-    assert result.is_ok
-
-    claimed = re.search(r'#\s*([0-9]+\.?[0-9]*)\s*$', script.code, re.MULTILINE)
-    assert claimed, 'README example no longer states its objective in a comment'
-    assert result.objective == pytest.approx(float(claimed.group(1))), (
-        f'README claims objective {claimed.group(1)}, run produced {result.objective}'
-    )
-
-
-# --------------------------------------------------------------------------
-# yaml blocks
-# --------------------------------------------------------------------------
+        claimed = re.search(r'#\s*([0-9]+\.?[0-9]*)\s*$', script.code, re.MULTILINE)
+        assert claimed, 'README example no longer states its objective in a comment'
+        assert result.objective == pytest.approx(float(claimed.group(1))), (
+            f'README claims objective {claimed.group(1)}, run produced {result.objective}'
+        )
 
 
 def _entry_model(section: str) -> Any:
@@ -236,85 +225,44 @@ def _entry_model(section: str) -> Any:
     return args[1] if len(args) == 2 else None
 
 
-@pytest.mark.parametrize('block', _blocks('yaml'), ids=lambda b: b.where)
-def test_yaml_block_validates(block: Block) -> None:
-    """A YAML example must be a thing the schema accepts.
+class TestYamlBlocks:
+    @pytest.mark.parametrize('block', _blocks('yaml'), ids=lambda b: b.where)
+    def test_yaml_block_validates(self, block: Block) -> None:
+        """A YAML example must be a thing the schema accepts.
 
-    A ``wrap=`` block is checked against its section's entry model; everything
-    else is validated whole.
-    """
-    if block.note == 'skip':
-        pytest.skip('explicitly skipped')
+        A ``wrap=`` block is checked against its section's entry model; everything
+        else is validated whole.
+        """
+        if block.note == 'skip':
+            pytest.skip('explicitly skipped')
 
-    doc = yaml.safe_load(block.code)
-    assert isinstance(doc, dict), f'{block.where} is not a YAML mapping'
+        doc = yaml.safe_load(block.code)
+        assert isinstance(doc, dict), f'{block.where} is not a YAML mapping'
 
-    if block.note.startswith('wrap='):
-        section = block.note.removeprefix('wrap=')
-        assert section in Spec.model_fields, f'{block.where}: wrap={section!r} is not a schema section'
-        model = _entry_model(section)
-        for name, entry in doc.items():
-            try:
-                model.model_validate(entry)
-            except Exception as exc:
-                pytest.fail(f'{block.where}: entry {name!r} does not validate:\n{exc}')
-        return
+        if block.note.startswith('wrap='):
+            section = block.note.removeprefix('wrap=')
+            assert section in Spec.model_fields, f'{block.where}: wrap={section!r} is not a schema section'
+            model = _entry_model(section)
+            for name, entry in doc.items():
+                try:
+                    model.model_validate(entry)
+                except Exception as exc:
+                    pytest.fail(f'{block.where}: entry {name!r} does not validate:\n{exc}')
+            return
 
-    try:
-        to_spec(doc)
-    except Exception as exc:
-        pytest.fail(
-            f'{block.where} does not validate:\n{exc}\n\n'
-            'If the block is not meant to be a complete model — a section shown '
-            'on its own still has to resolve its cross-references, so a lone '
-            '`parameters:` must declare the dimensions it names — annotate the fence '
-            'instead:\n'
-            '  <!-- doctest: wrap=<section> -->  a single entry of that section\n'
-            '  <!-- doctest: skip -->            not a model, or wrong on purpose'
-        )
+        try:
+            to_spec(doc)
+        except Exception as exc:
+            pytest.fail(
+                f'{block.where} does not validate:\n{exc}\n\n'
+                'If the block is not meant to be a complete model — a section shown '
+                'on its own still has to resolve its cross-references, so a lone '
+                '`parameters:` must declare the dimensions it names — annotate the fence '
+                'instead:\n'
+                '  <!-- doctest: wrap=<section> -->  a single entry of that section\n'
+                '  <!-- doctest: skip -->            not a model, or wrong on purpose'
+            )
 
-
-# --------------------------------------------------------------------------
-# the anti-rot guard
-# --------------------------------------------------------------------------
-
-
-def test_every_fence_is_seen() -> None:
-    """`_FENCE` must match every python/yaml block a language-agnostic scan finds."""
-    missed = []
-    for doc in TRACKED:
-        text = (REPO / doc).read_text()
-        seen = {b.line for b in _blocks() if b.doc == doc}
-        for line, lang in _fence_openings(text):
-            if lang in ('python', 'yaml') and line not in seen:
-                missed.append(f'{doc}:{line} (```{lang})')
-    assert not missed, (
-        'these blocks exist but _FENCE did not match them, so nothing checks '
-        'them and no other test would notice:\n  ' + '\n  '.join(missed)
-    )
-
-
-def test_every_block_is_covered() -> None:
-    """A new example must be checkable or explicitly skipped — never ignored."""
-    unhandled = []
-    for block in _blocks():
-        if block.note == 'skip' or block.note.startswith('wrap='):
-            continue
-        if block.lang == 'python':
-            continue
-        keys = yaml.safe_load(block.code)
-        if not isinstance(keys, dict) or not set(keys) <= set(Spec.model_fields):
-            unhandled.append(block.where)
-    assert not unhandled, (
-        'these YAML blocks are neither whole schema sections nor annotated, so '
-        'nothing checks them:\n  ' + '\n  '.join(unhandled) + '\n'
-        'Add <!-- doctest: wrap=<section> --> or <!-- doctest: skip --> above the fence.'
-    )
-
-
-# --------------------------------------------------------------------------
-# module docstrings
-# --------------------------------------------------------------------------
 
 DOCSTRING_MODULES = ['src/specsolve/__init__.py', 'src/specsolve/_api.py', 'tests/linopy_lane/__init__.py']
 
@@ -368,28 +316,62 @@ def _docstring_cases() -> list[Example]:
     ]
 
 
-@pytest.mark.parametrize('module', DOCSTRING_MODULES)
-def test_module_documents_its_api(module: str) -> None:
-    """A module docstring with no example would leave the per-example tests collecting nothing."""
-    assert _docstring_examples(REPO / module), f'{module}: no API example found in the module docstring'
+class TestEveryBlockIsChecked:
+    """The guard against an example nothing above sees."""
+
+    def test_every_fence_is_seen(self) -> None:
+        """`_FENCE` must match every python/yaml block a language-agnostic scan finds."""
+        missed = []
+        for doc in TRACKED:
+            text = (REPO / doc).read_text()
+            seen = {b.line for b in _blocks() if b.doc == doc}
+            for line, lang in _fence_openings(text):
+                if lang in ('python', 'yaml') and line not in seen:
+                    missed.append(f'{doc}:{line} (```{lang})')
+        assert not missed, (
+            'these blocks exist but _FENCE did not match them, so nothing checks '
+            'them and no other test would notice:\n  ' + '\n  '.join(missed)
+        )
+
+    def test_every_block_is_covered(self) -> None:
+        """A new example must be checkable or explicitly skipped — never ignored."""
+        unhandled = []
+        for block in _blocks():
+            if block.note == 'skip' or block.note.startswith('wrap='):
+                continue
+            if block.lang == 'python':
+                continue
+            keys = yaml.safe_load(block.code)
+            if not isinstance(keys, dict) or not set(keys) <= set(Spec.model_fields):
+                unhandled.append(block.where)
+        assert not unhandled, (
+            'these YAML blocks are neither whole schema sections nor annotated, so '
+            'nothing checks them:\n  ' + '\n  '.join(unhandled) + '\n'
+            'Add <!-- doctest: wrap=<section> --> or <!-- doctest: skip --> above the fence.'
+        )
+
+    def test_tracked_docs_exist(self) -> None:
+        """Renaming a doc must not silently drop its examples from the sweep."""
+        missing = [d for d in TRACKED if not (REPO / d).is_file()]
+        assert not missing, f'tracked docs missing (update TRACKED): {missing}'
+        assert _blocks('python'), 'no python examples found — the regex has drifted'
+        assert _blocks('yaml'), 'no yaml examples found — the regex has drifted'
 
 
-@pytest.mark.parametrize('example', _docstring_cases(), ids=lambda e: e.where)
-def test_docstring_example_uses_real_api(example: Example) -> None:
-    """Every name a module docstring's example dots into has to exist; the name check needs the extra."""
-    try:
-        tree = ast.parse(example.code)
-    except SyntaxError as exc:
-        pytest.fail(f'{example.where} is not valid Python: {exc}\n{example.code}')
-    if missing := _unresolvable(example.code):
-        pytest.skip(_EXTRA.format(sorted(missing)))
-    bad = _undefined_attributes(tree)
-    assert not bad, f'{example.where} uses names that do not exist: {bad}'
+class TestModuleDocstrings:
+    @pytest.mark.parametrize('module', DOCSTRING_MODULES)
+    def test_module_documents_its_api(self, module: str) -> None:
+        """A module docstring with no example would leave the per-example tests collecting nothing."""
+        assert _docstring_examples(REPO / module), f'{module}: no API example found in the module docstring'
 
-
-def test_tracked_docs_exist() -> None:
-    """Renaming a doc must not silently drop its examples from the sweep."""
-    missing = [d for d in TRACKED if not (REPO / d).is_file()]
-    assert not missing, f'tracked docs missing (update TRACKED): {missing}'
-    assert _blocks('python'), 'no python examples found — the regex has drifted'
-    assert _blocks('yaml'), 'no yaml examples found — the regex has drifted'
+    @pytest.mark.parametrize('example', _docstring_cases(), ids=lambda e: e.where)
+    def test_docstring_example_uses_real_api(self, example: Example) -> None:
+        """Every name a module docstring's example dots into has to exist; the name check needs the extra."""
+        try:
+            tree = ast.parse(example.code)
+        except SyntaxError as exc:
+            pytest.fail(f'{example.where} is not valid Python: {exc}\n{example.code}')
+        if missing := _unresolvable(example.code):
+            pytest.skip(_EXTRA.format(sorted(missing)))
+        bad = _undefined_attributes(tree)
+        assert not bad, f'{example.where} uses names that do not exist: {bad}'

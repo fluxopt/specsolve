@@ -25,60 +25,6 @@ from tests.models import BUSY_DISPATCH, LP, SOS_DATA, VERTEX, sos_best, sos_spec
 xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
 
 
-def test_forgetting_makes_the_next_solve_start_cold() -> None:
-    """``keepbasis``, not ``problem.reset()``, which clears the problem itself.
-
-    A re-solve that kept the basis does no simplex work, and one that forgot it
-    does the same work as the first.
-    """
-    with sps.build(*BUSY_DISPATCH.inputs) as model:
-        tables = model._built.tables
-    session = Xpress(tables)
-    try:
-        session.run(tables)
-        cold = int(session._p.attributes.simplexiter)
-        assert cold > 0, 'the model must make the simplex work, or this is unobservable'
-
-        session.run(tables)
-        assert int(session._p.attributes.simplexiter) == 0, 'a re-solve that kept the basis has nothing to do'
-
-        session.forget()
-        session.run(tables)
-        assert int(session._p.attributes.simplexiter) == cold, 'forget() must send the next solve back to scratch'
-    finally:
-        session.close()
-
-
-def test_solver_options_reach_xpress() -> None:
-    """Forwarded verbatim, in the solver's own vocabulary — a control name here."""
-    spec, data = LP.inputs
-    with sps.build(spec, data) as model:
-        tables = model._built.tables
-    problem = Xpress(tables, solver_options={'timelimit': 42}).handle
-    assert int(problem.controls.timelimit) == 42, 'the option did not reach the problem'
-
-
-def test_constructing_xpress_loads_the_model_and_stops() -> None:
-    """The handoff `bench/` measures: a loaded problem, unsolved."""
-    spec, data = LP.inputs
-    with sps.build(spec, data) as model:
-        tables = model._built.tables
-    problem = Xpress(tables).handle
-    assert (problem.attributes.rows, problem.attributes.cols) == (tables.row_count, tables.column_count)
-    assert int(problem.attributes.solvestatus) == 0, 'constructing Xpress loads the model and does not solve it'
-
-
-def test_a_set_reaches_the_solver_natively() -> None:
-    """``sos`` is listed, so the family hands the sets over as sets — asserted
-    on the enumerated optimum, plus the count the solver itself reports."""
-    with sps.build(sos_spec(2), SOS_DATA) as model:
-        tables = model._built.tables
-    problem = Xpress(tables).handle
-    assert int(problem.attributes.sets) == 2, 'both declared sets reached the solver as sets'
-    problem.optimize()
-    assert float(problem.attributes.objval) == pytest.approx(sos_best(2))
-
-
 #: A model whose optimum leaves a row **slack**. Every model in ``tests.models``
 #: binds every constraint, so ``rhs - slack`` and ``rhs`` agree there and the
 #: subtraction is invisible — this is the model that separates them.
@@ -97,70 +43,120 @@ SLACK_DATA = {
 }
 
 
-def test_activity_is_the_row_value_and_not_its_right_hand_side() -> None:
-    """A non-binding row, which no model in ``tests.models`` has.
+class TestWhatXpressTakesAndAnswers:
+    def test_a_set_reaches_the_solver_natively(self) -> None:
+        """``sos`` is listed, so the family hands the sets over as sets — asserted
+        on the enumerated optimum, plus the count the solver itself reports."""
+        with sps.build(sos_spec(2), SOS_DATA) as model:
+            tables = model._built.tables
+        problem = Xpress(tables).handle
+        assert int(problem.attributes.sets) == 2, 'both declared sets reached the solver as sets'
+        problem.optimize()
+        assert float(problem.attributes.objval) == pytest.approx(sos_best(2))
 
-    Xpress reports a *slack* and this sink subtracts it from the right-hand
-    side to recover the row's own value. Here the minimum parks both variables
-    at 0 against caps of 10 and 20, so activity and rhs differ by the whole of
-    each bound.
-    """
-    with sps.solve(SLACK, SLACK_DATA, solver_name='xpress', outputs={'activity'}) as result:
-        assert result.activity('lim')['value'].to_list() == pytest.approx([0.0, 0.0]), (
-            'activity is the row value at the solution, not the bound it was compared against'
-        )
+    def test_activity_is_the_row_value_and_not_its_right_hand_side(self) -> None:
+        """A non-binding row, which no model in ``tests.models`` has.
+
+        Xpress reports a *slack* and this sink subtracts it from the right-hand
+        side to recover the row's own value. Here the minimum parks both variables
+        at 0 against caps of 10 and 20, so activity and rhs differ by the whole of
+        each bound.
+        """
+        with sps.solve(SLACK, SLACK_DATA, solver_name='xpress', outputs={'activity'}) as result:
+            assert result.activity('lim')['value'].to_list() == pytest.approx([0.0, 0.0]), (
+                'activity is the row value at the solution, not the bound it was compared against'
+            )
+
+    def test_a_solve_that_errored_is_not_reported_as_unknown(self) -> None:
+        """The second axis, which linopy's map does not read.
+
+        A unit probe rather than a solve, since the suite cannot make the Optimizer
+        *fail* reliably. A failure and a model nobody solved do not arrive as the
+        same word.
+        """
+        from types import SimpleNamespace
+
+        from specsolve._sinks.xpress import _status_of
+
+        failed = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=2, solstatus=0)))
+        assert failed.termination_condition == 'internal_solver_error'
+        assert failed.status == 'error'
+        assert not failed.has_primal
+
+        unsolved = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=0, solstatus=0)))
+        assert unsolved.termination_condition == 'unknown', 'nothing solved yet is not a solver failure'
 
 
-def test_a_solve_that_errored_is_not_reported_as_unknown() -> None:
-    """The second axis, which linopy's map does not read.
+class TestStartingOptionsAndLoading:
+    def test_forgetting_makes_the_next_solve_start_cold(self) -> None:
+        """``keepbasis``, not ``problem.reset()``, which clears the problem itself.
 
-    A unit probe rather than a solve, since the suite cannot make the Optimizer
-    *fail* reliably. A failure and a model nobody solved do not arrive as the
-    same word.
-    """
-    from types import SimpleNamespace
+        A re-solve that kept the basis does no simplex work, and one that forgot it
+        does the same work as the first.
+        """
+        with sps.build(*BUSY_DISPATCH.inputs) as model:
+            tables = model._built.tables
+        session = Xpress(tables)
+        try:
+            session.run(tables)
+            cold = int(session._p.attributes.simplexiter)
+            assert cold > 0, 'the model must make the simplex work, or this is unobservable'
 
-    from specsolve._sinks.xpress import _status_of
+            session.run(tables)
+            assert int(session._p.attributes.simplexiter) == 0, 'a re-solve that kept the basis has nothing to do'
 
-    failed = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=2, solstatus=0)))
-    assert failed.termination_condition == 'internal_solver_error'
-    assert failed.status == 'error'
-    assert not failed.has_primal
+            session.forget()
+            session.run(tables)
+            assert int(session._p.attributes.simplexiter) == cold, 'forget() must send the next solve back to scratch'
+        finally:
+            session.close()
 
-    unsolved = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=0, solstatus=0)))
-    assert unsolved.termination_condition == 'unknown', 'nothing solved yet is not a solver failure'
+    def test_a_basis_is_loaded_in_the_row_statuses_xpress_itself_reports(self) -> None:
+        """A basis read from Xpress and loaded back is the one Xpress holds, row by row and column by column.
 
+        Which side of its slack a nonbasic row names is not observable here: Xpress
+        puts the slack at its one finite bound on load, whichever side it was given.
+        """
+        with sps.build(*VERTEX.inputs) as model:
+            tables = model._built.tables
+        first = Xpress(tables)
+        try:
+            basis = first.run(tables, basis=True).basis
+            native_rows, native_columns = first._p.getBasis()
+        finally:
+            first.close()
+        assert basis is not None
 
-def test_the_missing_extra_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A caller without the package is told which extra to install, once —
-    the same sentence whether the refusal lands early or at the import."""
-    monkeypatch.setattr(Xpress, 'requires', ('xpress_not_installed',))
-    assert not Xpress.is_available()
-    with pytest.raises(ModuleNotFoundError, match=r'\[xpress\] extra'):
-        sps.solve(*LP.inputs, solver_name='xpress')
+        fresh = Xpress(tables)
+        try:
+            fresh.start_from_basis(basis)
+            loaded_rows, loaded_columns = fresh._p.getBasis()
+        finally:
+            fresh.close()
+        assert list(loaded_rows) == list(native_rows), 'the rows go back in the statuses they were read in'
+        assert list(loaded_columns) == list(native_columns), 'and the columns'
 
+    def test_solver_options_reach_xpress(self) -> None:
+        """Forwarded verbatim, in the solver's own vocabulary — a control name here."""
+        spec, data = LP.inputs
+        with sps.build(spec, data) as model:
+            tables = model._built.tables
+        problem = Xpress(tables, solver_options={'timelimit': 42}).handle
+        assert int(problem.controls.timelimit) == 42, 'the option did not reach the problem'
 
-def test_a_basis_is_loaded_in_the_row_statuses_xpress_itself_reports() -> None:
-    """A basis read from Xpress and loaded back is the one Xpress holds, row by row and column by column.
+    def test_constructing_xpress_loads_the_model_and_stops(self) -> None:
+        """The handoff `bench/` measures: a loaded problem, unsolved."""
+        spec, data = LP.inputs
+        with sps.build(spec, data) as model:
+            tables = model._built.tables
+        problem = Xpress(tables).handle
+        assert (problem.attributes.rows, problem.attributes.cols) == (tables.row_count, tables.column_count)
+        assert int(problem.attributes.solvestatus) == 0, 'constructing Xpress loads the model and does not solve it'
 
-    Which side of its slack a nonbasic row names is not observable here: Xpress
-    puts the slack at its one finite bound on load, whichever side it was given.
-    """
-    with sps.build(*VERTEX.inputs) as model:
-        tables = model._built.tables
-    first = Xpress(tables)
-    try:
-        basis = first.run(tables, basis=True).basis
-        native_rows, native_columns = first._p.getBasis()
-    finally:
-        first.close()
-    assert basis is not None
-
-    fresh = Xpress(tables)
-    try:
-        fresh.start_from_basis(basis)
-        loaded_rows, loaded_columns = fresh._p.getBasis()
-    finally:
-        fresh.close()
-    assert list(loaded_rows) == list(native_rows), 'the rows go back in the statuses they were read in'
-    assert list(loaded_columns) == list(native_columns), 'and the columns'
+    def test_the_missing_extra_is_named(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A caller without the package is told which extra to install, once —
+        the same sentence whether the refusal lands early or at the import."""
+        monkeypatch.setattr(Xpress, 'requires', ('xpress_not_installed',))
+        assert not Xpress.is_available()
+        with pytest.raises(ModuleNotFoundError, match=r'\[xpress\] extra'):
+            sps.solve(*LP.inputs, solver_name='xpress')
