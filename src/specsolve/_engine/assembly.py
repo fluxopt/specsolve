@@ -471,8 +471,10 @@ class Assembly:
         indexed: pl.DataFrame | None
         if all_positional and admitted is None and c.dims and not presences:
             indexed = None
-        elif admitted is None or presences:
-            indexed = indices.table(self.scope, c.dims, c.where, ROW, start, presences)
+        elif admitted is None:
+            indexed = indices.table(self.scope, c.dims, None, ROW, start, presences)
+        elif presences:
+            indexed = indices.narrowed_by(admitted, c.dims, ROW, start, presences)
         else:
             indexed = admitted
         declared = self.attached.size(c.dims) if admitted is None else admitted.height
