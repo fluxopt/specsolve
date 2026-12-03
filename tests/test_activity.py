@@ -1,8 +1,6 @@
-"""Activity: a constraint row's left-hand side, read back after a solve.
+"""Activity: a constraint row's left-hand side, read back after a solve, at a mixed-integer incumbent too.
 
-The value is the solver's own, so a CSR recomputation agreeing with it checks
-the whole chain: matrix, handoff, solve, read-back. Unlike a dual, an
-activity exists at any mixed-integer incumbent.
+The value is the solver's own, so a CSR recomputation agreeing with it checks matrix, handoff, solve and read-back.
 """
 
 from __future__ import annotations

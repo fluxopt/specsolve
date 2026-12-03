@@ -30,13 +30,7 @@ class TestWhatEverySolverPromisesAboutRelease:
         solver.close()
 
     def test_a_dropped_holder_releases_its_model(self, solver_name: str) -> None:
-        """A holder dropped without ``close()`` still releases what it holds.
-
-        Asked through a weak reference to the native object: the member whose
-        library releases on collection passes by refcount, the one with a
-        finalizer passes because the finalizer holds the objects and not the
-        holder. Either way nothing in this package keeps the model alive.
-        """
+        """A holder dropped without ``close()`` still releases what it holds."""
         solver = SOLVERS[solver_name](_tables(solver_name))
         reference = weakref.ref(solver.handle)
         del solver

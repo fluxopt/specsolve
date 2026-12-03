@@ -1,14 +1,6 @@
-"""Row order carries no meaning: the same data builds the same model.
+"""Row order carries no meaning: the same data, with every parameter and relation table shuffled, builds the same model.
 
-A source table's rows arrive in whatever order its writer chose, and polars
-promises no row order from a join or a group-by that was not asked for one. So
-each referenced model is built twice from the same sources, and again with the
-rows of every parameter and relation table shuffled, and each build must
-be the same: matrix, bounds, costs and right-hand sides, bit for bit. One
-that moves solves the same data to an answer that differs in its last bits.
-
-Dimension tables keep their order: a dimension's row order is its coordinate
-order, which ``shift`` reads.
+The same is matrix, bounds, costs and right-hand sides, bit for bit. A dimension's rows are its coordinate order.
 """
 
 from __future__ import annotations
@@ -91,11 +83,7 @@ class TestRowOrderCarriesNoMeaning:
         monkeypatch: pytest.MonkeyPatch,
         request: pytest.FixtureRequest,
     ) -> None:
-        """Every port holds below `IN_MEMORY_REACH`, a ``MOVES`` one included: there the build runs in memory.
-
-        Above it the build is left to polars, whose streaming engine sums the same
-        rows of osemosys_utopia in another order from one build to the next.
-        """
+        """Every port holds below `IN_MEMORY_REACH`, where the build runs in memory; above it a ``MOVES`` one moves."""
         if above_the_limit:
             monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
             if (reason := MOVES.get(port['name'])) and AUTO_STREAMS:
@@ -111,12 +99,7 @@ class TestRowOrderCarriesNoMeaning:
         )
 
     def test_a_parameter_filled_with_its_declared_value_builds_the_same_model(self) -> None:
-        """A parameter that declares a value for a missing row builds the same model at every build.
-
-        The rows that fill it came back from two joins in no fixed order, so a sum
-        over them added the same numbers in another order with several polars
-        threads, and the cost of an ``x`` differed in its last bit between builds.
-        """
+        """The rows that fill a missing value come back from two joins in no fixed order, and the build still holds."""
         rng = np.random.default_rng(0)
         items, periods = 200, 50
         spec = {
@@ -139,12 +122,7 @@ class TestRowOrderCarriesNoMeaning:
         assert len(builds) == 1, 'five builds from the same sources gave more than one model'
 
     def test_the_same_numbers_in_another_row_order_keep_the_loaded_solver(self) -> None:
-        """A coefficient summed over rows in another order differs in its last bit, which is no reason to load again.
-
-        The solver was kept only while every coefficient matched to the last bit,
-        so the same numbers in another row order loaded it again at every update
-        and lost the warm start.
-        """
+        """A coefficient summed over rows in another order differs in its last bit, which is no reason to load again."""
         rng = np.random.default_rng(0)
         items, periods = 2_000, 50
         spec = {

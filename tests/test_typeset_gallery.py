@@ -195,9 +195,7 @@ class TestEveryModelRendered:
         [('latex', 'typst'), ('typst', 'latex'), ('markdown', 'typst')],
     )
     def test_no_format_leaks_another_formats_syntax(self, name: str, foreign: str):
-        """The format interface's whole job. Typst syntax in the LaTeX output means the walk is
-        spelling something itself instead of asking the format to.
-        """
+        """The format interface's whole job."""
         text = '\n'.join(typeset(p, name, standalone=True) for p in TYPESET_PATHS)
         assert any(mark in text for mark in _FINGERPRINTS[name if name != 'markdown' else 'latex']), (
             f'{name} output contains none of its own syntax — is this test still reading anything?'
@@ -219,8 +217,7 @@ class TestEveryModelRendered:
                 assert eaten not in block, f'{eaten!r} does not survive GitHub inside math: {block!r}'
 
     def test_every_summary_declares_itself(self):
-        """A page with hand-written math is checked against the generator, or says
-        why not. Being in neither list is the failure this guards."""
+        """A page with hand-written math is checked against the generator, or says why not."""
         with_math = {p.stem for p in GALLERY.glob('*.md') if p.stem != 'index' and _summary(p.stem).strip()}
         undeclared = with_math - set(REPRODUCIBLE) - set(DIVERGENT)
         assert not undeclared, (
@@ -232,9 +229,7 @@ class TestEveryModelRendered:
 
     @pytest.mark.parametrize('stem', REPRODUCIBLE)
     def test_a_reproducible_summary_uses_only_symbols_the_generator_emits(self, stem: str):
-        """The oracle direction: the hand-written notation is the expectation, and
-        the renderer is what has to meet it.
-        """
+        """The oracle direction: the hand-written notation is the expectation, and the renderer is what has to meet it."""
         generated = _generated(stem)
         missing = sorted(_symbols(_summary(stem)) - _symbols(generated))
         assert not missing, (
@@ -260,11 +255,9 @@ class TestEveryModelRendered:
         assert _structural_errors(to_latex(path, standalone=True)) == []
 
     def test_a_generated_variable_carries_the_description_its_expander_gave_it(self):
-        """`piecewise:` invents the λ weights, so nothing the author wrote can
-        describe them — the expander is the only thing that knows what they are.
-
-        Asked of the expanded model, because a block left as written typesets as
-        the curve it states rather than as the rows that state it."""
+        """`piecewise:` invents the λ weights, so nothing the author wrote can describe them — the expander is the only
+        thing that knows what they are.
+        """
         expanded = to_spec('examples/piecewise.yaml').expand('piecewise')
 
         assert 'convex-combination weight on a breakpoint' in to_latex(expanded)

@@ -1,0 +1,9 @@
+# The generators of mathspec's composition how-to: each adds its injection and its cost to the network's sums.
+dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}, generator: {dtype: str}}
+relations: {Generator_bus: {key: generator, values: bus}}
+parameters: {Generator_p_nom: {dims: [generator]}, Generator_marginal_cost: {dims: [generator]}}
+variables: {Generator_p: {dims: [snapshot, generator], bounds: {lower: 0, upper: Generator_p_nom}}}
+given: {expressions: {Bus_injection: {dims: [snapshot, bus]}, total_cost: {dims: []}}}
+expressions:
+  Generator_injection: {expression: 'sum(Generator_p, over=generator, by=Generator_bus[bus])', adds_to: Bus_injection}
+  Generator_cost: {expression: sum(Generator_p * Generator_marginal_cost), adds_to: total_cost}

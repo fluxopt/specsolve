@@ -1,0 +1,83 @@
+# relation shapes: a bare relation on both lanes, two columns over one dimension, and the two refusals.
+cases:
+  - id: a-walk-onto-a-dimension-the-operand-carries-is-refused-and-names-the-rewrite
+    why: A walk brings the dimension it lands on, so an operand that already carries it is refused.
+    spec:
+      dimensions: {generator: {dtype: str}, bus: {dtype: str}}
+      relations: {gen_bus: {key: generator, values: bus}}
+      parameters: {load: {dims: [bus]}, cap: {dims: [bus]}}
+      variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
+      constraints: {capped: {dims: [bus], expression: 'sum(load * p, over=generator, by=gen_bus[bus]) <= cap'}}
+      objective: {sense: maximize, expression: sum(p)}
+    call: check
+    expect: {raises: DimensionError, says: "sum(by=gen_bus[bus]) groups by ['bus'], which the expression already carries"}
+  - id: both-lanes-keep-the-pairs-a-bare-where-relates
+    why: The linopy lane reads a bare where as the relational lane does, one unit per related pair, rather than crashing (#1897).
+    spec:
+      dimensions: {generator: {dtype: str}, bus: {dtype: str}}
+      relations: {connection: {key: [generator, bus], missing: absent}}
+      parameters: {}
+      variables: {x: {dims: [generator, bus], where: connection, bounds: {lower: 0, upper: 1}}}
+      constraints: {}
+      objective: {sense: maximize, expression: sum(x)}
+    sources: {generator: [g1, g2], bus: [a, b], connection: {generator: [g1, g1, g2], bus: [a, b, b]}}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 3.0}
+  - id: both-lanes-carry-a-member-through-a-bare-relation-whose-two-roles-range-over-one-dimension
+    why: start and covered are both snapshots, and the one start made opens the cheapest window, from 1 over 1 and 2.
+    spec:
+      dimensions: {snapshot: {dtype: int, ordered: true}}
+      relations: {cover: {key: {start: snapshot, covered: snapshot}, missing: absent}}
+      parameters: {cost: {dims: [snapshot]}}
+      variables:
+        s: {dims: [snapshot], bounds: {lower: 0, upper: 1}}
+        m: {dims: [snapshot], bounds: {lower: 0, upper: 1}}
+      constraints:
+        window: {dims: [snapshot], expression: 'm == sum(s, over=start, by=cover[covered])'}
+        once: {dims: [], expression: sum(s) == 1}
+      objective: {sense: minimize, expression: sum(m * cost)}
+    sources:
+      snapshot: [0, 1, 2, 3]
+      cover: {start: [0, 0, 1, 1, 2, 2, 3], covered: [0, 1, 1, 2, 2, 3, 3]}
+      cost: {snapshot: [0, 1, 2, 3], value: [5.0, 1.0, 1.0, 5.0]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 2.0}
+  - id: a-bare-relation-holding-a-pair-twice-is-refused
+    why: A table has each coordinate at most once, and a bare relation's coordinate is the whole row.
+    spec:
+      dimensions: {generator: {dtype: str}, bus: {dtype: str}}
+      relations: {connection: {key: [generator, bus], missing: absent}}
+      parameters: {limit: {dims: [bus]}, w: {dims: [generator]}}
+      variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
+      constraints: {capped: {dims: [bus], expression: 'sum(p, over=generator, by=connection[bus]) <= limit'}}
+      objective: {sense: maximize, expression: sum(p)}
+    sources:
+      generator: [g1, g2]
+      bus: [a, b, c]
+      connection: {generator: [g1, g1, g2, g1], bus: [a, b, b, a]}
+      limit: {bus: [a, b, c], value: [5.0, 5.0, 5.0]}
+      w: {generator: [g1, g2], value: [1.0, 2.0]}
+    call: solve
+    expect: {raises: DataError, says: 'relates 1 tuple(s) more than once: bus=a, generator=g1'}
+  - id: a-where-compares-two-columns-of-one-relation-row-by-row
+    why: ends[bus0] != ends[bus1] excludes the self-loop l3 and nothing else.
+    spec:
+      dimensions: {line: {dtype: str}, bus: {dtype: str}}
+      relations: {ends: {key: line, values: {bus0: bus, bus1: bus}}}
+      parameters: {load: {dims: [bus]}, cost: {dims: [bus]}}
+      variables:
+        f: {dims: [line], where: 'ends[bus0] != ends[bus1]', bounds: {lower: 0, upper: 10}}
+        gen: {dims: [bus], bounds: {lower: 0, upper: 10}}
+      constraints:
+        balance: {dims: [bus], expression: 'gen + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load'}
+      objective: {sense: minimize, expression: sum(gen * cost)}
+    sources:
+      line: [l1, l2, l3]
+      bus: [a, b, c]
+      ends: {line: [l1, l2, l3], bus0: [a, b, c], bus1: [b, c, c]}
+      load: {bus: [a, b, c], value: [0.0, 0.0, 5.0]}
+      cost: {bus: [a, b, c], value: [1.0, 2.0, 3.0]}
+    call: solve
+    expect: {primal: {f: {l1: 5.0, l2: 5.0}}}

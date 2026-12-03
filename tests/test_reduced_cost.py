@@ -1,13 +1,6 @@
 """Reduced costs: computed from the duals, so one sign convention on every sink.
 
-Three oracles. A finite difference holds the reader to its docstring with no
-solver's convention in the loop: raise the binding bound, re-solve, and the
-objective moves by the reduced cost. Each sink's own reduced costs, read off
-the loaded solver, agree with the computed ones, which catches a sink whose
-duals are signed or scaled differently. And one optimum is done by hand.
-
-Every answer here asks for ``outputs={'reduced_cost'}``; ``test_outputs`` holds
-the rule for one that does not.
+The oracles are a finite difference in the binding bound, each sink's own reduced costs, and one optimum done by hand.
 """
 
 from __future__ import annotations
@@ -128,12 +121,7 @@ class TestWhatAReducedCostIs:
 
     @pytest.mark.parametrize(('sense', 'balance'), CASES)
     def test_the_reduced_cost_does_not_depend_on_how_the_balance_is_written(self, sense: str, balance: str) -> None:
-        """By hand: ``b`` is marginal at a price of 2, so ``a`` at its bound is worth 1 less and ``c`` 1 more.
-
-        Minimizing, ``a`` is at its cap and ``c`` at its floor; maximizing, the
-        reverse. The reduced costs come out the same either way, because each is
-        the rate in the bound that binds.
-        """
+        """By hand: ``b`` is marginal at a price of 2, so ``a`` at its bound is worth 1 less and ``c`` 1 more."""
         with sps.solve(spec(sense, balance), SOURCES, outputs=RC) as answer:
             assert answer.reduced_cost('p')['value'].to_list() == pytest.approx([-1.0, 0.0, 1.0], abs=RTOL), (
                 'one reduced cost per generator, in label order'
@@ -162,10 +150,7 @@ class TestWhatAReducedCostIs:
         assert computed[2] != pytest.approx(0.0, abs=RTOL), 'c is held at its floor, so its bound has a price'
 
     def test_a_quadratic_row_contributes_its_gradient_weighted_by_its_dual(self) -> None:
-        """``p·q >= 4`` holds both columns strictly inside their bounds, so each reduced cost is zero.
-
-        Leaving out the row's quadratic gradient would read 1, the objective's cost.
-        """
+        """``p·q >= 4`` holds both columns strictly inside their bounds, so each reduced cost is zero."""
         pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
         with sps.solve(
             *QUADRATIC_ROW.inputs, solver_name='gurobi', solver_options={'QCPDual': 1}, outputs=RC
@@ -192,10 +177,7 @@ class TestWhereThereIsNoneToRead:
 
     @pytest.mark.parametrize('archived', [pytest.param(False, id='live'), pytest.param(True, id='archived')])
     def test_an_integer_answer_bridged_to_xarray_gives_the_duals_reason(self, tmp_path: Path, archived: bool) -> None:
-        """A bridge reads every name the output holds, and a mixed-integer answer holds none.
-
-        It listed nothing and failed unpacking that, rather than giving the reason.
-        """
+        """A bridge reads every name the output holds, and a mixed-integer answer holds none."""
         pytest.importorskip('xarray', reason='specsolve does not install xarray, and the floors environment has none')
         integer = spec('minimize', 'sum(p, over=g) >= total', domain='integer')
         with sps.solve(integer, SOURCES, outputs=RC, archive=tmp_path / 'case') as answer:
@@ -238,7 +220,6 @@ SHAPES = sweep_shapes('held', 'archiving', 'archived')
 class TestSweeps:
     @pytest.mark.parametrize('swept', SHAPES)
     def test_a_sweep_reads_each_slices_reduced_costs(self, tmp_path: Path, swept) -> None:
-        """Each slice's reduced costs, keyed by slice, as that slice solved alone reads them."""
         sweep = swept(tmp_path, spec('minimize', 'sum(p, over=g) >= total'), SCENARIOS, AXIS, outputs=RC)
         for (scenario,), table in sweep.reduced_cost('p').partition_by('scenario', as_dict=True).items():
             assert table['value'].to_list() == pytest.approx(BY_HAND[scenario], abs=RTOL), (

@@ -110,12 +110,7 @@ class TestToolingPins:
         )
 
     def test_mathspec_is_capped_below_the_next_minor_of_its_floor(self):
-        """A specsolve release keeps installing with the mathspec it was released against.
-
-        `format.json` names the specsolve that wrote an archive, and reading one in an old
-        layout means installing that release. With a bare floor, that install takes the
-        newest mathspec, whose next minor may load no spec the release can build.
-        """
+        """A specsolve release keeps installing with the mathspec it was released against."""
         floor = _declared_floors()['mathspec']
         major, minor = floor.split('.')[:2]
         assert _declared_ceilings().get('mathspec') == f'{major}.{int(minor) + 1}', (

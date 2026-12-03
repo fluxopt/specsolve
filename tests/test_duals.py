@@ -1,9 +1,6 @@
 """Duals: the shadow price read-back, and the two models that have none.
 
-The differential test compares values, not just presence: a sign convention
-that disagreed with linopy would be a silently wrong answer. A MILP has no dual
-solution and an infeasible solve has no valid one, and zeros for either would
-look like an answer.
+A sign that disagreed with linopy would be a silently wrong answer, and so would zeros where there is no dual.
 """
 
 from __future__ import annotations
@@ -95,13 +92,7 @@ class TestWhatADualIs:
     def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(
         self, solver_name: str, row: str, moves: int, sense: str
     ) -> None:
-        """The sign mathspec defines `dual(c)` with: read `lhs <= rhs` as `lhs <= rhs + d`, and the dual is the rate in `d`.
-
-        The same for every comparator and under either sense, so which side a
-        term is written on decides the sign. A finite difference in `b` is that
-        rate times how `b` moves the right side, and the row binds, so the
-        difference is exact.
-        """
+        """`dual(c)` is the rate in `d` where `lhs <= rhs` reads `lhs <= rhs + d`, for every comparator and sense."""
         step = 1e-3
 
         def solved(b: float) -> tuple[float, float]:
@@ -118,11 +109,7 @@ class TestWhatADualIs:
 
 class TestWhereThereIsNoneToRead:
     def test_milp_refuses_duals_and_names_the_variable(self, commitment_inputs):
-        """Integrality is decidable from the program, so the message says which.
-
-        A deliberate divergence from the linopy lane (#78): linopy returns zeros for
-        the duals of this model, a plausible number with no signal attached.
-        """
+        """Integrality is decidable from the program, so the message says which (#78)."""
         data = commitment_inputs
 
         with differential(COMMITMENT_YAML, data) as run:
@@ -161,26 +148,14 @@ class TestWhereThereIsNoneToRead:
         ],
     )
     def test_reading_back_an_unknown_name_says_what_was_built(self, asked, expected):
-        """A name that was never built is refused with the names that were.
-
-        One name can expand into several (a `piecewise:` block, a rule split into
-        ``x`` and ``x_initial``), so a caller can ask for one that was never built.
-        The message is one line: a ``KeyError`` prints the repr of its argument,
-        so a newline would reach the reader as a literal ``\\n``.
-        """
-        import polars as pl
-
+        """A name that was never built is refused with the names that were, in one line."""
         sources = {'t': [0, 1, 2], 'lim': pl.DataFrame({'t': [0, 1, 2], 'value': [10.0, 10.0, 10.0]})}
         with sps.solve(RAMP_BLOCK, sources) as sol, pytest.raises(KeyError, match=re.escape(expected)):
             sol.dual(asked)
 
     @pytest.mark.parametrize('model', [MIP, KNAPSACK, INTEGER_NO_ROWS], ids=str)
     def test_a_mixed_integer_model_prices_nothing(self, model: Model, solver_name: str) -> None:
-        """A solver refuses the read or hands back a vector, and neither is a price.
-
-        Gurobi hands back an empty dual vector for a model with no rows, which was
-        read as prices: the objective's coefficients.
-        """
+        """A solver refuses the read or hands back a vector, and neither is a price."""
         (variable,) = model.spec['variables']
         with sps.solve(*model.inputs, solver_name, outputs={'reduced_cost'}) as result:
             assert result.has_primal, 'the values are there, only the prices are not'

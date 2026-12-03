@@ -1,9 +1,6 @@
-"""The relational lane as such: matrix assembly, solver indices, and the solver handoff.
+"""The relational lane as such: matrix assembly, solver indices and the solver handoff, read off what a build holds.
 
-A repeated cell collapsing, a column being positional, a bound attached by
-position rather than joined, a solution read back in index order: none is a
-construct a modeller writes, and each is a way this lane can be wrong while
-every objective still agrees.
+What attaching refuses and takes, and where the lanes differ by design, are in ``frozen/relational.yaml``.
 """
 
 from __future__ import annotations
@@ -59,7 +56,7 @@ from tests.conftest import (
     solve_written_file,
 )
 from tests.differential import RTOL, differential
-from tests.oracle import linopy, pd, specsolve_linopy, transport_linopy_objective, xr
+from tests.oracle import linopy, pd, transport_linopy_objective, xr
 
 # ---------------------------------------------------------------------------
 # model 1: dispatch (the spec example)
@@ -68,10 +65,7 @@ from tests.oracle import linopy, pd, specsolve_linopy, transport_linopy_objectiv
 
 @pytest.fixture
 def dispatch_data():
-    """The spec's dispatch instance, with one generator retired to `p_max = 0`.
-
-    That row is what the model's `where` leaves absent.
-    """
+    """The spec's dispatch instance, with one generator retired to `p_max = 0`, which the `where` leaves absent."""
     rng = np.random.default_rng(7)
     n_s, n_g = 40, 6
     gens = pd.DataFrame(
@@ -144,9 +138,7 @@ RHS_SPEC = {
 }
 
 
-#: The smallest string-dimension model: `x` bounded by `cap` over `node`, forced to
-#: it by `k`, minimized. The string-dimension tests below each override one
-#: entry of it.
+#: The smallest string-dimension model: `x` bounded by `cap` over `node`, forced to it by `k`, minimized.
 NODE_CAP_SPEC = {
     'dimensions': {'node': {'dtype': 'str'}},
     'parameters': {'cap': {'dims': ['node']}},
@@ -154,44 +146,6 @@ NODE_CAP_SPEC = {
     'constraints': {'k': {'dims': ['node'], 'expression': 'x >= cap'}},
     'objective': {'sense': 'minimize', 'expression': 'sum(x, over=node)'},
 }
-
-
-LABEL_SPEC = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['f'], 'missing': 0}, 'cap': {'dims': ['f']}},
-    'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'k': {'dims': ['f'], 'expression': 'x <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-}
-
-
-_CAP = pl.DataFrame({'f': ['a', 'b'], 'value': [5.0, 5.0]})
-
-
-#: A constant term beside a linear one, under each operator that acts along a dimension the
-#: constant does not carry. `check` accepts every one, compiling passes it,
-#: and the linopy lane builds and solves it — so the file is in the language and only this
-#: lane is short (#1137).
-CONSTANT_BESIDE_A_TERM = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'k': {'dims': ['t']}, 'd': {'dims': []}, 'load': {'dims': []}},
-    'variables': {'x': {'dims': ['t'], 'where': 't != 2', 'bounds': {'lower': 0}}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
-}
-
-
-#: Every operator that acts along a dimension, with the objective the linopy lane
-#: reaches from the file *as written* — which is the number the rewrite owes.
-CONSTANT_BESIDE_A_TERM_CASES = [
-    ('sum(x * k + d, over=t) >= load', 8.0, 'sum-over'),
-    ('sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load', 8.0, 'sum-by'),
-    ('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load', 8.0, 'shift'),
-    ('sum(sum_back(x * k + d, along=t, window=2), over=t) >= load', 3.0, 'sum-back'),
-]
-
-
-#: Empty since #1142; kept as the place a future one-operator hole goes.
-REWRITE_IS_BROKEN_ON: dict[str, pytest.MarkDecorator] = {}
 
 
 def dispatch_linopy_objective(gens: pd.DataFrame, load: pd.DataFrame) -> float:
@@ -283,12 +237,7 @@ def transport_program() -> Program:
 
 
 def transport_sources(gens, lines, load) -> dict:
-    """The transport instance as tidy sources.
-
-    Below `specsolve.build`: the engine's `build` takes a *program* and the tables
-    a built model reads, which is the same shape `tidy_sources` hands over — a
-    table of labels per dimension, and each map as its own two-column relation.
-    """
+    """The transport instance as `tidy_sources` hands it to the engine: a labels table a dimension, a relation a map."""
     return {
         'p_max': gens[['generator', 'p_max']].rename(columns={'p_max': 'value'}),
         'cost': gens[['generator', 'cost']].rename(columns={'cost': 'value'}),
@@ -306,11 +255,7 @@ def transport_sources(gens, lines, load) -> dict:
 
 
 class TestTwoModelsRoundTrip:
-    """Two whole models, each built three ways, required to reach one objective.
-
-    The engine into ``highs``, the engine into an LP file HiGHS re-reads, and
-    the linopy build as the oracle.
-    """
+    """Two whole models reach one objective built into ``highs``, into an LP file HiGHS re-reads, and by linopy."""
 
     def test_dispatch_roundtrip(self, dispatch_data, tmp_path):
         """Solver and LP file agree with the linopy oracle, down to the dispatch."""
@@ -357,23 +302,8 @@ class TestTwoModelsRoundTrip:
         assert (primal_f['value'].abs() <= limits + 1e-6).all()
 
 
-#: A scalar parameter used in a bound and in the objective — the two places a
-#: silent row multiplication is least visible.
-SCALAR_SPEC = {
-    'dimensions': {'i': {'dtype': 'int'}},
-    'parameters': {'s': {'dims': []}},
-    'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 's'}}},
-    'constraints': {'floor': {'dims': ['i'], 'expression': 'x >= 1'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x * s, over=i)'},
-}
-
-
 class TestWhatBindRefusesAndWhatItTakes:
-    """Settled before a solver is opened, so none of these reaches an objective.
-
-    Each asserts a refusal or an acceptance at attach, where the only inputs are
-    the model and the shape of the data.
-    """
+    """Settled at attach, before a solver is opened, where the only inputs are the model and the shape of the data."""
 
     def test_missing_source_rejected(self, dispatch_data):
         gens, load = dispatch_data
@@ -382,67 +312,8 @@ class TestWhatBindRefusesAndWhatItTakes:
         with pytest.raises(DataError, match="no data provided for parameter 'cost'"):
             tidy_sources(dispatch_program(), sources)
 
-    def test_a_bound_parameter_short_of_a_coordinate_reads_its_declared_zero(self):
-        """`cap` is `missing: 0`, so `x` at `i=2`, where `cap` has no row, is held to 0."""
-        spec = {
-            'dimensions': {'i': {'dtype': 'int'}},
-            'parameters': {'cap': {'dims': ['i'], 'missing': 0}},
-            'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            'constraints': {'c': {'dims': ['i'], 'expression': 'x >= 0'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x, over=i)'},
-        }
-        sources = {'i': [0, 1, 2], 'cap': pl.DataFrame({'i': [0, 1], 'value': [5.0, 6.0]})}
-        assert sps.solve(spec, sources).objective == pytest.approx(11.0), (
-            'x runs to 5 and 6, and to 0 where cap has no row'
-        )
-
-    @pytest.mark.parametrize('rows', [2, 0])
-    def test_a_dimensionless_parameter_must_be_one_row(self, rows):
-        """No dimensions means one value broadcast everywhere, so a second row is refused (#166).
-
-        A dimensionless parameter is broadcast by joining on nothing, which is
-        right for one row and a silent row multiplication for two — duplicate
-        columns for one variable in a bound, duplicate condition rows in a where.
-        """
-        data = {'s': pl.DataFrame({'value': [1.0] * rows}, schema={'value': pl.Float64})}
-        with pytest.raises(DataError, match=f"parameter 's' .* its source has {rows} rows"):
-            sps.build(SCALAR_SPEC, data)
-
-    def test_a_dimensionless_parameter_of_one_row_still_builds(self):
-        """The control: the shape the check exists to let through."""
-        data = {'i': [0, 1], 's': pl.DataFrame({'value': [10.0]})}
-        with sps.solve(SCALAR_SPEC, data) as result:
-            assert result.objective == pytest.approx(20.0), 'x == 1 at both coordinates of i, times s'
-
-    def test_a_dimension_named_n_is_still_a_legal_dimension(self):
-        """No check may claim a legal dimension name for a column of its own.
-
-        The duplicate-row check counts rows beside the dimensions it grouped by, so its
-        count column must not collide with a dimension named `n`.
-        """
-        spec = {
-            'dimensions': {'n': {'dtype': 'int'}},
-            'parameters': {'cost': {'dims': ['n']}},
-            'variables': {'x': {'dims': ['n'], 'bounds': {'lower': 0, 'upper': 5}}},
-            'constraints': {'c': {'dims': ['n'], 'expression': 'x <= 5'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-        }
-        with sps.solve(spec, {'n': [1, 2], 'cost': pl.DataFrame({'n': [1, 2], 'value': [1.0, 2.0]})}) as result:
-            assert result.objective == pytest.approx(15.0)
-
-        # the check the column belongs to still catches its own case
-        doubled = {'n': [1, 2], 'cost': pl.DataFrame({'n': [1, 1, 2], 'value': [1.0, 9.0, 2.0]})}
-        with pytest.raises(DataError, match="parameter 'cost'"):
-            sps.build(spec, doubled)
-
     def test_an_awkward_path_is_a_value_not_syntax(self, tmp_path):
-        """Paths come from the calling program, so no language rule constrains them.
-
-        ``o'brien`` is a legal directory name, and a quote in one must be as
-        uninteresting as a quote in a label. Every path-carrying sink and source is
-        exercised here: a parquet source, an explicit labels source, the LP writer,
-        and the parquet sink.
-        """
+        """A quote in a directory name is as dull as one in a label, to a parquet source, the LP writer and archive."""
         odd = tmp_path / "o'brien"
         odd.mkdir()
         pl.DataFrame({'snapshot': [0, 1], 'value': [1.0, 2.0]}).write_parquet(odd / 'load.parquet')
@@ -463,12 +334,7 @@ class TestWhatBindRefusesAndWhatItTakes:
         assert (odd / 'solution' / 'answer' / 'primal' / 'p.parquet').exists()
 
     def test_a_dictionary_encoded_source_column_binds_like_a_plain_one(self):
-        """A `Categorical` dimension column is a source encoding, not a different model.
-
-        Each writer's dictionary is its own, and polars will not join dictionaries
-        that disagree, so attaching re-encodes every dimension column into the one
-        dictionary the dimension declares.
-        """
+        """A `Categorical` dimension column is a source encoding, re-encoded at attach into the dimension's own."""
         encoded = pl.DataFrame({'node': ['a', 'b'], 'value': [3.0, 4.0]}).with_columns(
             pl.col('node').cast(pl.Categorical)
         )
@@ -482,55 +348,12 @@ class TestWhatBindRefusesAndWhatItTakes:
         assert from_encoded == pytest.approx(7.0)
         assert from_encoded == pytest.approx(from_plain), 'the encoding changed the model'
 
-    def test_a_dimension_with_no_labels_is_refused_rather_than_taking_them_from_the_data(self):
-        """Which is what makes the stranger above a stranger.
-
-        Labels read out of the parameters would *be* the definition, so a mistyped
-        one could not be told from a new one — the check above would have nothing
-        left to ask.
-        """
-        data = {'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 2.0]}), 'cap': _CAP}
-
-        with pytest.raises(DataError, match="dimension 'f' has no labels"):
-            sps.solve(LABEL_SPEC, data)
-
-        supplied = {**data, 'f': pl.DataFrame({'f': ['a', 'b']})}
-        assert sps.solve(LABEL_SPEC, supplied).objective == pytest.approx(15.0)
-
-
-#: A `line` whose two endpoints are *both* multi-valued for one label.
-TWO_BAD_COORDINATES_SPEC = {
-    'dimensions': {'bus': {'dtype': 'str'}, 'line': {}},
-    'relations': {
-        'from': {'key': 'line', 'values': 'bus'},
-        'to': {'key': 'line', 'values': 'bus'},
-    },
-    'parameters': {'cap': {'dims': ['line']}},
-    'variables': {'f': {'dims': ['line'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'k': {'dims': ['line'], 'expression': 'f <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(f)'},
-}
-
 
 class TestTheIndexSpace:
-    """Which rows exist, and in what order — decided by the entry, never the data.
-
-    The shared claim is that order is a property of the *model*: a condition does not
-    reorder what it keeps, a string dimension keeps its declared order rather
-    than a bytewise one, and a label the dimension does not have is a stranger
-    rather than a new label. A lane that read order off the rows would pass
-    every objective assertion in this file and fail here.
-    """
+    """Which rows exist, and in what order, is decided by the entry and never by the data."""
 
     def test_a_narrowed_variable_is_indexed_row_major_over_its_dimensions_sorted_by_name(self):
-        """A column index is the solver's own column, so its order is the contract.
-
-        Column indices are contiguous ``0..n-1`` over the coordinates the condition leaves, assigned
-        row-major over the dimensions sorted by name, `node` slowest, each on its
-        labels' positions. An off-by-one here is a different
-        model rather than a slower one, so it is asserted against the order spelled
-        out by hand rather than against whatever the engine produced.
-        """
+        """Column indices are contiguous over what the condition leaves, row-major over the dimensions in name order."""
         spec = {
             'dimensions': {
                 'snapshot': {'dtype': 'int', 'ordered': True},
@@ -587,13 +410,7 @@ class TestTheIndexSpace:
         )
 
     def test_a_string_dimension_is_enum_encoded_up_to_the_read_back(self):
-        """A string dimension is an ``Enum`` over its labels in label order for the
-        whole build — and plain ``String`` the moment it is handed back.
-
-        A caller joins the result against their own data, which an ``Enum``
-        refuses. Label order survives the cast because it is the row order,
-        and `to_pandas` puts the ordered categories back for the bridge out.
-        """
+        """A string dimension is an ``Enum`` in label order for the whole build, and ``String`` once handed back."""
         cap = pl.DataFrame({'node': ['a', 'b', 'c'], 'value': [1.0, 2.0, 3.0]})
         declared = pl.Enum(['c', 'a', 'b'])
 
@@ -613,13 +430,7 @@ class TestTheIndexSpace:
         ],
     )
     def test_an_integer_dimension_out_of_ascending_order_keeps_each_row_on_its_label(self, labels):
-        """Integer labels that are a run only once sorted are not a run.
-
-        A constraint over the whole of a dimension computes each term's row from
-        the label when the labels are consecutive ascending integers. A set of
-        labels that only sorts into a run must still be placed by its declared
-        order, or each ``x`` lands on the row of another label's ``cap``.
-        """
+        """Integer labels that are a run only once sorted are placed by their declared order, each on its own row."""
         spec = {
             'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
             'parameters': {'cap': {'dims': ['t']}},
@@ -637,24 +448,8 @@ class TestTheIndexSpace:
         for label, bound in cap.items():
             assert x[label] == pytest.approx(bound), f'x at t={label} is held by the cap of t={label}, no other'
 
-    def test_a_where_naming_an_undeclared_label_admits_nothing(self):
-        """A quoted label the dimension does not carry leaves everything absent (the
-        where-string rules); the comparison is in String space, since the Enum
-        would refuse the stranger."""
-        spec = override(NODE_CAP_SPEC, **{'constraints.k.where': "node == 'zzz'"})
-        cap = pl.DataFrame({'node': ['a', 'b'], 'value': [1.0, 2.0]})
-
-        with sps.build(spec, {'node': ['a', 'b'], 'cap': cap}) as model:
-            assert model._built.tables.rows.height == 0, 'the condition holds nowhere, so no constraint row is built'
-            assert model.solve().objective == pytest.approx(0.0)
-
     def test_a_condition_that_removes_nothing_indexes_exactly_like_no_condition(self, dispatch_data):
-        """A vacuous `where` must not shift a single solver index.
-
-        Column indices are the solver's own column numbers, so "the condition removed nothing"
-        and "there was no condition" have to produce identical tables rather than merely
-        the same row count.
-        """
+        """A vacuous `where` shifts no solver index, so the two index tables are identical and not merely as long."""
         gens, load = dispatch_data
         gens = gens.assign(p_max=gens['p_max'].where(gens['p_max'] > 0, 1.0))  # the condition leaves nothing absent
 
@@ -667,15 +462,7 @@ class TestTheIndexSpace:
         assert indexed[0].equals(indexed[1])
 
     def test_a_condition_a_missing_value_can_satisfy_keeps_the_rows_with_no_value(self):
-        """`not` and `or` select rows the condition's own join must not have dropped.
-
-        A condition's parameters are joined for, and under a plain conjunction that join
-        can be an inner one: a coordinate the parameter has no row for fails the
-        conjunct anyway, so keeping it only widens the table the filter then
-        narrows. Under `not` or `or` a missing value is what makes the condition *true*,
-        and an inner join would have thrown the row away before the filter could
-        say so.
-        """
+        """Under `not` or `or` a missing value is what makes the condition true, so its join may not drop the row."""
         spec = {
             'dimensions': {'i': {'dtype': 'int'}},
             'parameters': {'a': {'dims': ['i'], 'missing': 'absent'}, 'b': {'dims': ['i'], 'missing': 'absent'}},
@@ -705,15 +492,7 @@ class TestTheIndexSpace:
         }
 
     def test_every_entry_owns_a_contiguous_run_of_solver_indices(self):
-        """What reading a solve back by position rests on.
-
-        A solver vector is positional in the solver indices, so an entry's
-        share of it is a slice — but only if its indices are a contiguous run and
-        the runs tile the whole index. Both are how `indices.table` numbers
-        an entry, and neither is visible from the tables: an entry's rows
-        that started one late would report a neighbour's numbers under this
-        entry's coordinates, with nothing out of range and nothing null.
-        """
+        """An entry's share of a solver vector is a slice, so its indices are one contiguous run and the runs tile."""
         spec = {
             'dimensions': {'i': {'dtype': 'int'}, 'j': {'dtype': 'str'}},
             'parameters': {'cap': {'dims': ['i']}},
@@ -745,102 +524,6 @@ class TestTheIndexSpace:
                     at += height
                 assert at == total, 'the runs do not tile the index'
 
-    def test_a_variable_and_a_constraint_may_share_a_name(self):
-        """Columns and rows are numbered independently, so the maps are separate.
-
-        `pypsa_unit_commitment` names both `start_up`, and linopy — which the linopy lane
-        checks the whole corpus against — keeps variables and constraints in
-        separate namespaces, so the model is legal and the read-back has to tell
-        the two apart. `pad` exists to push the variable's columns off the
-        constraint's rows: sharing a start, the wrong entry returns plausible numbers
-        from the wrong entry rather than a length error.
-        """
-        spec = {
-            'dimensions': {'i': {'dtype': 'int'}},
-            'parameters': {'cap': {'dims': ['i']}},
-            'variables': {
-                'pad': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 0}},
-                'x': {'dims': ['i'], 'bounds': {'lower': 0}},
-            },
-            'constraints': {'x': {'dims': ['i'], 'expression': 'x >= cap'}},
-            'objective': {'sense': 'minimize', 'expression': 'sum(x, over=i)'},
-        }
-        with sps.solve(
-            spec, {'i': [0, 1, 2], 'cap': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
-        ) as result:
-            assert result.primal('x')['value'].to_list() == pytest.approx([1.0, 2.0, 3.0]), (
-                "variable 'x' read back over the constraint of the same name"
-            )
-            assert result.primal('pad')['value'].to_list() == pytest.approx([0.0, 0.0, 0.0])
-            assert result.dual('x')['value'].to_list() == pytest.approx([1.0, 1.0, 1.0]), (
-                "constraint 'x' read back over the variable of the same name"
-            )
-
-    def test_a_label_the_dimension_does_not_have_is_refused(self):
-        """A label the dimension does not have is refused, not read as a zero (#350).
-
-        `b` mistyped as `zz` would leave `b` with no cost row, which reads as a
-        zero coefficient: the model would solve, report optimal, and return 5.0
-        where 15.0 is right.
-        """
-        ok = {'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 2.0]}), 'cap': _CAP}
-        assert sps.solve(LABEL_SPEC, {'f': ['a', 'b'], **ok}).objective == pytest.approx(15.0)
-
-        typo = {'cost': pl.DataFrame({'f': ['a', 'zz'], 'value': [1.0, 2.0]}), 'cap': _CAP}
-        with pytest.raises(DataError) as exc:
-            sps.solve(LABEL_SPEC, {'f': ['a', 'b'], **typo})
-        assert "'zz'" in str(exc.value), 'the refusal must name the offending label'
-        assert 'typo' in str(exc.value)
-
-    @pytest.mark.parametrize(
-        ('name', 'labels'),
-        [
-            pytest.param('cost', [None, 'b'], id='a cost leading with a null'),
-            pytest.param('cap', [None, 'b'], id='a bound leading with a null'),
-            pytest.param('cap', ['b', None], id='a bound ending with a null'),
-        ],
-    )
-    def test_a_null_label_is_refused(self, name, labels):
-        """A null label is refused like any label the dimension does not have.
-
-        It used to pass the known-label check, which skipped nulls: a null cost
-        label joined nothing and the model solved to 10.0 with no error, and a
-        null bound label failed deep in the build with an ``IndexError``.
-        """
-        table = pl.DataFrame({'f': labels, 'value': [1.0, 2.0]}, schema={'f': pl.String, 'value': pl.Float64})
-        data = {'f': ['a', 'b'], 'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 2.0]}), 'cap': _CAP}
-        with pytest.raises(DataError) as exc:
-            sps.solve(LABEL_SPEC, {**data, name: table})
-        assert 'None' in str(exc.value), 'the refusal must name the null as the offending label'
-
-    def test_a_missing_row_is_still_only_sparse(self):
-        """The distinction the refusal above rests on. A row that is *absent* is
-        ordinary — it reads as a zero coefficient (the data-attachment rules) — and
-        only a row that is present and unaddressable is a typo.
-        """
-        sparse = {'cost': pl.DataFrame({'f': ['a'], 'value': [1.0]}), 'cap': _CAP}
-        assert sps.solve(LABEL_SPEC, {'f': ['a', 'b'], **sparse}).objective == pytest.approx(5.0)
-
-    def test_every_multi_valued_coordinate_is_named_at_once(self):
-        """Every multi-valued coordinate is named in one refusal (#273).
-
-        The pass is over the relation's rows, so both labels it maps twice arrive
-        in one count and are named together.
-        """
-        data = {
-            'cap': pl.DataFrame({'line': ['l1', 'l2'], 'value': [1.0, 1.0]}),
-            'line': pl.DataFrame({'line': ['l1', 'l2']}),
-            'bus': ['b1', 'b2'],
-            'from': pl.DataFrame({'line': ['l1', 'l1', 'l2', 'l2'], 'bus': ['b1', 'b2', 'b1', 'b2']}),
-            'to': pl.DataFrame({'line': ['l1', 'l2'], 'bus': ['b2', 'b1']}),
-        }
-
-        with pytest.raises(DataError) as exc:
-            sps.solve(TWO_BAD_COORDINATES_SPEC, data)
-
-        message = str(exc.value)
-        assert 'l1' in message and 'l2' in message, f'both offenders must be named; got: {message}'
-
     @pytest.mark.parametrize(
         ('declared', 'dtype', 'grown'),
         [
@@ -849,14 +532,7 @@ class TestTheIndexSpace:
         ],
     )
     def test_a_dimension_with_no_labels_keeps_its_declared_dtype(self, declared, dtype, grown):
-        """polars infers `Null` from no labels, and a `Null` key joins nothing.
-
-        A dimension whose labels a caller appends to between solves starts empty —
-        a Benders cut set is the motivating case — and the parameter attached to it
-        carries the right dtype from the first call. Only the entry knows
-        what the column should be, and it always answers: the default `dtype`
-        (`str`) carries the same weight as a declared one.
-        """
+        """polars infers `Null` from no labels and a `Null` key joins nothing, so an empty dimension keeps its dtype."""
         spec = {
             'dimensions': {'cut': declared},
             'parameters': {'c': {'dims': ['cut']}},
@@ -871,11 +547,7 @@ class TestTheIndexSpace:
             assert model._built.tables.column_count == 2
 
     def test_two_solutions_over_different_members_concatenate(self):
-        """An `Enum` column will not concatenate against different categories.
-
-        A sweep holds one table per slice and joins them on read, so slices that
-        attached different labels of a dimension still have to concatenate.
-        """
+        """An `Enum` column will not concatenate against other categories, and a sweep joins slices of other labels."""
         tables = []
         for members in (['a', 'b'], ['a', 'c']):
             cap = pl.DataFrame({'node': members, 'value': [1.0, 2.0]})
@@ -928,18 +600,6 @@ def _network(ends: tuple[str, str]) -> tuple[dict, dict]:
     return spec, sources
 
 
-PINNED_SPEC = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'relmax': {'dims': ['f']}, 'size_lb': {'dims': ['f']}, 'size_ub': {'dims': ['f']}},
-    'variables': {
-        'rate': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 1000}},
-        'size': {'dims': ['f'], 'bounds': {'lower': 'size_lb', 'upper': 'size_ub'}},
-    },
-    'constraints': {'envelope': {'dims': ['f'], 'expression': 'rate - relmax * size <= 0'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(rate, over=f)'},
-}
-
-
 #: `a` spells its sparsity out as zeros rather than as absent rows, which is
 #: what a caller handing over a dense table does. `i=1` is zero throughout, so
 #: that row asserts `0 >= 10` and is infeasible.
@@ -965,22 +625,10 @@ def _spelled_zeros(rows: list[list[float]]) -> pl.DataFrame:
 
 
 class TestWhatReachesTheSolverAsACoefficient:
-    """One cell of the matrix is one coefficient, however many terms wrote to it.
-
-    These are the ways a matrix can be wrong while the model is right: a cell
-    written twice and left duplicated, two reductions colliding, a zero handed
-    over as though it were a coefficient. All of them survive an objective
-    assertion on the models above.
-    """
+    """One cell of the matrix is one coefficient, however many terms wrote to it."""
 
     def test_a_variable_appearing_twice_in_a_row_is_summed_not_duplicated(self):
-        """The case the skipped aggregate must not break.
-
-        `x + 2 * x` is two linear terms landing on one solver column, so the
-        assembly has to add them. Its coefficient must be 3, and the row must hold
-        one coefficient for that column rather than two — a solver handed the same
-        column twice in one row is entitled to refuse the model.
-        """
+        """`x + 2 * x` is two terms on one solver column, so the row holds one coefficient of 3 for it."""
         spec = override(RHS_SPEC, **{'constraints.c.expression': 'x + 2 * x >= rhs'})
         sources = {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [6.0, 9.0]})}
         with sps.build(spec, sources) as model:
@@ -1012,13 +660,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         ],
     )
     def test_the_matrix_collapses_a_repeated_cell_and_leaves_the_rest_alone(self, expression, height, coeff):
-        """Both outcomes of the terminal aggregate, on models differing only in overlap.
-
-        Two terms over disjoint variables repeat nothing and must come out
-        untouched; two over the same variable land on one cell and must be summed.
-        A matrix holding the same `(row, col)` twice is not a slower model, it is
-        one the sinks disagree about.
-        """
+        """Two terms over disjoint variables come out untouched, and two over one variable are summed onto its cell."""
         spec = override(
             RHS_SPEC,
             **{
@@ -1042,19 +684,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         ],
     )
     def test_two_sums_of_one_variable_collide_only_where_the_coordinates_meet(self, ends):
-        """`group_by=to` and `group_by=from` reach one cell exactly on a line to itself.
-
-        Both terms carry `f`, so counting variables says the aggregate is
-        reachable and every nonzero in the model gets sorted to find out. Which
-        labels they share is decided by the *line* table — two rows here, forty at
-        the `l` rung, against 12.6M nonzeros — so it is asked there.
-
-        The self-loop is the case the collapse exists for: `l1` leaves and arrives
-        at `b0`, so `+f - f` lands twice on one cell. A matrix holding the same
-        `(row, col)` twice is not a slower model, it is one the sinks disagree
-        about — an LP reader sums the pair and a solver handed duplicate coefficients is
-        entitled to do either.
-        """
+        """`by=to` and `by=from` reach one cell only on a line to itself, where `+f - f` lands twice and collapses."""
         spec, sources = _network(ends)
         with sps.build(spec, sources) as model:
             program = Spec(**spec).program
@@ -1091,15 +721,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         assert _objective_table(Spec(**base).program, sources) == (expected, 2)
 
     def test_the_objective_aggregate_survives_a_reduction_that_hides_extra_rows(self):
-        """A term's dimensions can match the variable's while its rows do not.
-
-        `sum(q * price, over=generator)` with `q` indexed by snapshot alone reduces
-        to dimensions `('snapshot',)` — exactly `q`'s entry — but `_sum_term`
-        *projects*, so the term still carries one row per generator. Those rows
-        all name one column, and `obj` must hold their sum: the LP file would
-        quietly re-sum |generator| rows, while `cols` joined to `obj` in the HiGHS
-        sink would hand the solver more columns than the model has.
-        """
+        """`sum(q * price)` with `q` over snapshot alone has a row a generator on one column, and `obj` sums them."""
         spec = {
             'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
             'parameters': {'price': {'dims': ['snapshot', 'generator']}, 'load': {'dims': ['snapshot']}},
@@ -1120,11 +742,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         )
 
     def test_a_coefficient_of_zero_is_not_handed_to_the_solver(self):
-        """Absence and a spelled-out zero say the same thing, so they cost the same.
-
-        A sparse parameter never builds a term, and one that spells its zeros out
-        builds none either.
-        """
+        """Absence and a spelled-out zero say the same thing, so neither builds a term."""
         a = _spelled_zeros([[1.0, 0.0, 0.0, 2.0], [0.0, 3.0, 0.0, 0.0]])
         with sps.build(SPELLED_ZEROS_SPEC, SPELLED_ZEROS_LABELS | {'a': a}) as model:
             tables = model._built.tables
@@ -1132,13 +750,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             assert list(tables.matrix[COEFF]) == [1.0, 2.0, 3.0], 'the surviving coefficients are the nonzero ones'
 
     def test_a_row_of_only_zeros_stays_the_infeasibility_it_is(self):
-        """Pruning may not turn `0 >= 10` into no constraint at all.
-
-        A row whose every coefficient is zero owns no coefficients once they are
-        pruned, which is exactly the shape `_drop_termless_rows` removes — so the
-        prune has to run after that rule rather than before it. Removing the row
-        would report `optimal` for a model with no feasible point.
-        """
+        """Zeros are pruned after termless rows are dropped, so `0 >= 10` stays a row and the model infeasible."""
         a = _spelled_zeros([[1.0, 1.0], [0.0, 0.0]])
         with sps.build(SPELLED_ZEROS_SPEC, {'i': [0, 1], 'j': [0, 1], 'a': a}) as model:
             tables = model._built.tables
@@ -1147,12 +759,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             assert model.solve().termination_condition == 'infeasible', 'a row asserting 0 >= 10 came back feasible'
 
     def test_a_quadratic_row_of_only_zeros_stays_the_infeasibility_it_is(self):
-        """`0·x·y >= 10` is as infeasible as `0·x >= 10`, so it is built as one.
-
-        The quadratic share read which rows had a term after its zeros were
-        pruned, so a row of only zero pairs looked like a row with no terms and
-        was not built: the model lost its infeasibility.
-        """
+        """`0·x·y >= 10` is as infeasible as `0·x >= 10`, so a row of only zero pairs is still built."""
         spec = {
             'dimensions': {'i': {'dtype': 'int'}},
             'parameters': {'a': {'dims': ['i']}},
@@ -1188,24 +795,6 @@ class TestWhatReachesTheSolverAsACoefficient:
         built = build_program(unbounded, dispatch_sources(gens, load))
         assert built.tables.cols['ub'].is_infinite().all()
         assert solve_built(built).is_ok
-
-    def test_equal_bounds_pin_a_variable_so_one_equation_covers_both_regimes(self):
-        """A capacity that is data in one model and a decision in another.
-
-        Pinning with equal bounds writes the row form once and lets presolve
-        substitute the fixed column, so both regimes come out of the single
-        equation.
-        """
-        data = {
-            'f': ['fixed', 'sized'],
-            'relmax': pd.Series({'fixed': 0.8, 'sized': 0.8}),
-            'size_lb': pd.Series({'fixed': 10.0, 'sized': 0.0}),
-            'size_ub': pd.Series({'fixed': 10.0, 'sized': 50.0}),
-        }
-        with differential(PINNED_SPEC, data, lp=True) as run:
-            rate = primal_by_coordinate(run.result, 'rate', 'f')
-            assert rate['fixed'] == pytest.approx(8.0, rel=RTOL), 'pinned at 10, so the envelope is 0.8 * 10'
-            assert rate['sized'] == pytest.approx(40.0, rel=RTOL), 'free to 50, so the envelope is 0.8 * 50'
 
 
 #: Two dimensions on purpose (see the test below): a single-dimension index table is a scan
@@ -1281,23 +870,10 @@ FLAT_SPEC = {
 
 
 class TestThePositionalHandoff:
-    """The sink is handed positions, not an index column, and position is the whole contract.
-
-    A column index *is* the solver column, a bound is attached by position
-    rather than joined, and a chunk is a range of coefficients. Every test here
-    would still pass if the column indices were wrong and only the arithmetic right,
-    and every one fails if the order the sink is handed disagrees with the
-    order the model believes.
-    """
+    """The sink is handed positions, not an index column, and position is the whole contract."""
 
     def test_a_solution_is_read_back_in_index_order_without_sorting_for_it(self):
-        """The order is produced where the solver indices are assigned, so the read-back only reads it.
-
-        Seeding the vector with an ``arange`` makes every value its own solver index, so a
-        read-back in index order comes out ascending, which is the contract
-        `sol.primal` states. The plan holds no sort, which would move a full copy
-        of the coordinates while the solver's own model is still resident.
-        """
+        """An ``arange`` for a solver vector reads back ascending, and the plan that reads it holds no sort."""
         spec = {
             'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
             'parameters': {'cap': {'dims': ['g']}, 'load': {'dims': ['t']}},
@@ -1323,20 +899,7 @@ class TestThePositionalHandoff:
 
     @pytest.mark.parametrize('length', [2, 5], ids=['short', 'long'])
     def test_a_solver_vector_that_does_not_span_the_model_is_refused(self, monkeypatch, length):
-        """A wrong length is a different model's answer, not a short one.
-
-        Reading a solution back is positional. A short vector leaves the trailing
-        entries reading past the end; a long one leaves every entry
-        reading the right slice of the wrong vector. Neither is recoverable, so
-        both are refused where the solver hands them over — not where they are
-        read: the objective comes straight from the solver, so a `Result` built on
-        a broken vector reports a plausible number and fails only if someone asks
-        for a coordinate.
-
-        The double overrides `_primal`, one of the readers a sink writes; the
-        guard is the base's `run` around it, so every sink is checked. Everything
-        else it goes through is the real one.
-        """
+        """A short or a long vector is another model's answer, refused by the base's `run` for whichever sink."""
 
         class Crooked(Highs):
             def _primal(self):
@@ -1351,16 +914,7 @@ class TestThePositionalHandoff:
 
     @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
     def test_a_solver_hands_back_a_vector_and_not_an_index(self, solver_name):
-        """A solution is positional, so there is nothing to key it by.
-
-        Solver output is indexed by the solver's own index, which *is* our column index —
-        so an ``(index, value)`` table carries an ``arange`` beside every value that
-        the read-back never reads, 8 bytes a column for as long as the result is
-        held.
-
-        Read off the sink tables rather than off the `Result`, which lays these
-        vectors into its tables and keeps no second copy of them.
-        """
+        """A solution is positional, so a sink's answer is a `value` series spanning the model, with no index."""
         with sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model:
             assert model.solve(solver_name=solver_name).is_ok
             assert model._solver is not None, 'a solve leaves the solver holding the model'
@@ -1372,17 +926,7 @@ class TestThePositionalHandoff:
                 assert len(values) == count, 'the read-back slices it positionally, so it spans the model'
 
     def test_row_chunks_are_bounded_by_nonzeros_not_by_rows(self):
-        """A chunk of rows is a chunk of *coefficients*, and only coefficients are residency.
-
-        The solver handoff reads ``matrix`` a range at a time and holds that range
-        while it works it. Sizing the range in rows bounds the wrong quantity: the
-        same 100k-row range is 900k coefficients in ``transport`` and 10M in
-        ``dispatch``, so what the sink holds would be set by the model's shape
-        rather than by the budget.
-
-        Wide rows are the case that separates the two, so this builds them: 50
-        generators summed into each of 4 snapshots is 50 coefficients per row.
-        """
+        """A chunk is sized in coefficients, which rows of 50 generators a snapshot tell apart from a size in rows."""
         n_g, n_s = 50, 4
         gens = pd.DataFrame(
             {
@@ -1412,15 +956,7 @@ class TestThePositionalHandoff:
         [(0, 100, 1.0), (1, 100, 1.0), (10, 3, 1.0), (10, 100, 1.0), (10, 3, 7.0), (10, 3, 0.25), (10, 1, 1e9)],
     )
     def test_chunk_ranges_are_contiguous_gapless_and_cover_everything(self, total, budget, width):
-        """The property the whole handoff rests on, at every awkward size.
-
-        ``addCols`` and ``addRows`` append: column *k* must be the *k*-th row handed
-        over. That holds only if the ranges are ordered, consecutive and gapless —
-        a dropped range silently shortens the model, an overlapping one renumbers
-        it, and neither shows up as an error. The widths here include one below 1
-        and one far above the budget, the two ends where a ``//`` can produce a
-        zero step or a chunk wider than asked for.
-        """
+        """``addCols`` and ``addRows`` append, so the ranges are ordered, consecutive and gapless at every size."""
         got = list(ranges(total, budget, width))
 
         assert all(lo < hi for lo, hi in got), 'an empty range means a wasted pass'
@@ -1431,14 +967,7 @@ class TestThePositionalHandoff:
             assert widest * max(1.0, width) <= max(budget, max(1.0, width)), 'a chunk exceeded the budget'
 
     def test_dense_columns_does_not_edit_the_model_it_projects(self):
-        """Two solvers, two spellings of infinity, one model — and it survives both.
-
-        `cols` has no `col` column: it is one row per column in index order, so the
-        vectors a solver sink is handed are *views* of the table rather than the
-        scatter's fresh arrays. Replacing an infinity in place through one would
-        rewrite the built model to suit whichever solver asked last, and the second
-        ask would read bounds the first had already edited.
-        """
+        """Two solvers spell infinity differently, and replacing one in place would hand the second the first's."""
         with sps.build(RHS_SPEC, {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [1.0, 2.0]})}) as model:
             tables = model._built.tables
             first = tables.dense_columns(1e30).lb
@@ -1453,20 +982,7 @@ class TestThePositionalHandoff:
 
     @pytest.mark.parametrize('where', [None, 'cap > 0'])
     def test_cols_is_positional_so_a_row_index_is_its_solver_column(self, where):
-        """Every row of `cols` sits at its own column index, with a `where` or without.
-
-        `cols` carries no `col`: it is one row per column in index order, so a
-        row's position *is* the solver's index. Both arithmetic index paths get
-        that order from the emission order of a **cross join**, which is a property
-        of polars rather than of this package — so it is checked here against the
-        index table, which knows the answer independently.
-
-        Two dimensions on purpose: one dimension is a scan and cannot be out of order, so a
-        single-dimension model would pass whatever the product did. Bounds are distinct
-        per coordinate for the same reason — a table permuted by a condition, a join, or
-        a change in someone else's engine still has the right *multiset* of bounds
-        and the wrong row for every one of them.
-        """
+        """Every row of `cols` sits at its own column index, with a `where` or without, over two dimensions."""
         caps = [
             {'i': i, 'j': j, 'value': 0.0 if where and (i, j) == (1, 'b') else float(10 * i + ord(j))}
             for i in range(4)
@@ -1485,17 +1001,7 @@ class TestThePositionalHandoff:
             assert tables.cols['ub'].to_list() == expected, 'a bound is attached to the wrong column'
 
     def test_a_bound_dense_over_the_product_is_attached_by_position_not_joined(self, monkeypatch):
-        """The shape xarray gets for free: position *is* the coordinate.
-
-        `avail` spans exactly `p`'s dimensions and has a row per coordinate, so the
-        index table and the parameter describe the same product — and the index
-        table is in index order by construction. Sorting the parameter by the
-        dimension positions reproduces that order, so the value column is attached
-        rather than joined, which on `profiled/l` is most of a 0.58 s join.
-
-        Checked against the linopy lane, because a misaligned bound is a different model
-        rather than an error.
-        """
+        """`avail` spans `p`'s dimensions with a row a coordinate, so it is attached in index order; linopy agrees."""
         data = FLAT_LABELS | {
             'avail': pd.Series({'a': 1.0, 'b': 2.0, 'c': 3.0}),
             'cost': pd.Series({'a': 1.0, 'b': 1.0, 'c': 1.0}),
@@ -1508,12 +1014,7 @@ class TestThePositionalHandoff:
             )
 
     def test_the_positional_attach_sorts_rather_than_trusting_the_source_order(self, monkeypatch):
-        """The same numbers arriving shuffled must give the same model.
-
-        A parameter's rows come in whatever order its source had. Attaching without
-        sorting would be right only for a file that happened to be written in label
-        order and silently wrong for every other one.
-        """
+        """The same numbers arriving shuffled give the same model, because the attach sorts by label position."""
         shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND, 'cost': FLAT_COST}
         assert _aligned_for(DENSE_BOUND_SPEC, shuffled, monkeypatch) == {'avail': True}
 
@@ -1523,14 +1024,7 @@ class TestThePositionalHandoff:
             assert got == pytest.approx([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 'each coordinate got its own bound'
 
     def test_a_condition_or_a_sparse_bound_keeps_the_join(self, monkeypatch):
-        """Both ways position stops meaning the coordinate, refused by the density check.
-
-        A `where` makes the index table a subset of the product, and a parameter
-        with a missing row makes the *parameter* one — either way the two sides no
-        longer line up row for row, and attaching would pair a coordinate with
-        another coordinate's bound. Neither is a shape the join cannot handle, so
-        the check declines and nothing else changes.
-        """
+        """A `where` or a missing row leaves the two sides no longer row for row, so the density check declines."""
         masked = override(DENSE_BOUND_SPEC, **{'variables.p.where': 't > 0'})
         shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND, 'cost': FLAT_COST}
         assert _aligned_for(masked, shuffled, monkeypatch) == {'avail': False}
@@ -1540,107 +1034,49 @@ class TestThePositionalHandoff:
         assert _aligned_for(sparse, holey, monkeypatch) == {'avail': False}
 
 
-def _constant_beside_a_term_sources(expression: str, *, over_the_dim: bool = False) -> dict:
-    """Data for the model above, carrying only what that model declares.
+#: A constant term beside a linear one, under each operator that acts along a dimension the
+#: constant does not carry. `check` accepts every one, compiling passes it,
+#: and the linopy lane builds and solves it — so the file is in the language and only this
+#: lane is short (#1137).
+CONSTANT_BESIDE_A_TERM = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'k': {'dims': ['t']}, 'd': {'dims': []}, 'load': {'dims': []}},
+    'variables': {'x': {'dims': ['t'], 'where': 't != 2', 'bounds': {'lower': 0}}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
+}
 
-    The variable is absent at ``t = 2``, so a reduction over it counts two slots
-    and not three — which is the whole reason cardinality cannot stand in for
-    the count.
-    """
-    sources: dict = {'k': [1.0, 1.0, 1.0], 'load': 10.0, 't': pl.DataFrame({'t': [0, 1, 2]})}
-    sources['d'] = [1.0, 1.0, 1.0] if over_the_dim else 1.0
-    if 'r_of' in expression:
-        sources['r'] = ['n', 's']
-        sources['r_of'] = pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})
-    return sources
-
-
-REFUSAL_CASES = [pytest.param(expression, id=name) for expression, _, name in CONSTANT_BESIDE_A_TERM_CASES]
-
-
-REWRITE_CASES = [
-    pytest.param(
-        expression, answer, id=name, marks=[REWRITE_IS_BROKEN_ON[name]] if name in REWRITE_IS_BROKEN_ON else []
-    )
-    for expression, answer, name in CONSTANT_BESIDE_A_TERM_CASES
-]
-
-
-def _constant_beside_a_term(expression: str, *, over_the_dim: bool = False) -> dict:
-    """The model, optionally with the rewrite the refusal names applied.
-
-    `r` and its relation are added only for the case that groups into them:
-    `check` advises on a dimension nothing uses as an axis, and the suite turns
-    warnings into errors.
-    """
-    spec = {**CONSTANT_BESIDE_A_TERM}
-    parameters = dict(spec['parameters'])
-    if over_the_dim:
-        parameters['d'] = {'dims': ['t']}
-    if 'r_of' in expression:
-        spec['dimensions'] = {**spec['dimensions'], 'r': {'dtype': 'str'}}
-        spec['relations'] = {'r_of': {'key': 't', 'values': 'r'}}
-    return {
-        **spec,
-        'parameters': parameters,
-        'constraints': {'bal': {'dims': [], 'expression': expression}},
-    }
-
-
-#: A constant beside a term **absent** at one slot, under every operator that moves or
-#: reduces along a dimension. The variable is absent at ``t = 2`` and the
-#: constant is not, so each operator has to decide whether the constant survives
-#: that slot; the powers of ten make a disagreement name the slot it kept.
-ABSENT_SLOT_CASES = [
+#: Every operator that acts along a dimension the constant does not carry.
+REFUSAL_CASES = [
     pytest.param('sum(x * k + d, over=t) >= load', id='sum-over'),
     pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load', id='sum-by'),
-    pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load', id='shift-forward'),
-    pytest.param('sum(shift(x * k + d, along=t, offset=-1, edge=0), over=t) >= load', id='shift-back'),
-    pytest.param("sum(shift(x * k + d, along=t, offset=1, edge='wrap'), over=t) >= load", id='shift-wrap'),
-    pytest.param('sum(at(sum(x * k + d, over=t, by=r_of[r]), by=r_of[r]), over=t) >= load', id='at'),
+    pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load', id='shift'),
     pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t) >= load', id='sum-back'),
 ]
 
 
-ABSENT_SLOT_SOURCES = {
-    't': pl.DataFrame({'t': [0, 1, 2]}),
-    'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']}),
-    'r': ['n', 's'],
-    'k': [1.0, 1.0, 1.0],
-    'd': [1.0, 10.0, 100.0],
-    'load': 1000.0,
-}
+def _constant_beside_a_term(expression: str) -> dict:
+    """The model above with *expression* its one row, and `r` with its relation only where the row groups into it."""
+    spec = {**CONSTANT_BESIDE_A_TERM, 'constraints': {'bal': {'dims': [], 'expression': expression}}}
+    if 'r_of' in expression:
+        spec['dimensions'] = {**spec['dimensions'], 'r': {'dtype': 'str'}}
+        spec['relations'] = {'r_of': {'key': 't', 'values': 'r'}}
+    return spec
 
 
-def _absent_slot_spec(expression: str) -> dict:
-    return {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'r': {'dtype': 'str'}},
-        'relations': {'r_of': {'key': 't', 'values': 'r'}},
-        'parameters': {'k': {'dims': ['t']}, 'd': {'dims': ['t']}, 'load': {'dims': []}},
-        'variables': {'x': {'dims': ['t'], 'where': 't != 2', 'bounds': {'lower': 0}}},
-        'constraints': {'bal': {'dims': [], 'expression': expression}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
-    }
+def _constant_beside_a_term_sources(expression: str) -> dict:
+    """Data for that model, carrying only what it declares; the variable is absent at ``t = 2``."""
+    sources: dict = {'k': [1.0, 1.0, 1.0], 'load': 10.0, 't': pl.DataFrame({'t': [0, 1, 2]}), 'd': 1.0}
+    if 'r_of' in expression:
+        sources |= {'r': ['n', 's'], 'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})}
+    return sources
 
 
 class TestWhereTheLanesDifferByDesign:
-    """Not a bug in either lane: the linopy one builds what this one refuses by name.
-
-    The shared claim is that the refusal is deliberate and carries its own
-    rewrite (#1137). A test here going green without the message changing means
-    the boundary moved, which is a decision rather than a fix.
-    """
+    """The linopy lane builds what this one refuses by name, and the refusal carries its own rewrite (#1137)."""
 
     @pytest.mark.parametrize('expression', REFUSAL_CASES)
     def test_a_constant_beside_a_term_is_a_lane_gap_not_a_language_error(self, expression):
-        """#1137: the refusal is this lane's, so it may not wear the language's class.
-
-        `LanguageError` here says the file is unsayable, which is false twice over:
-        `check` passes with no data, and the linopy lane builds the model and
-        reaches *answer*. What is true is that this lane cannot represent a constant
-        term with no rows for the dimension the operator acts along, so the refusal is
-        a `SpecsolveError` that names the rewrite.
-        """
+        """`check` passes and linopy builds it, so the refusal names the rewrite and is no `LanguageError` (#1137)."""
         spec = _constant_beside_a_term(expression)
         sps.check(spec)
 
@@ -1651,38 +1087,6 @@ class TestWhereTheLanesDifferByDesign:
         assert 'Declare the parameter over' in text, 'and the rewrite that reaches the same number'
         assert not isinstance(refusal.value, LanguageError), (
             'a lane gap is not a language error — the file is in the language and the linopy lane builds it'
-        )
-
-    @pytest.mark.parametrize(('expression', 'answer'), REWRITE_CASES)
-    def test_the_rewrite_the_lane_gap_names_reaches_the_answer(self, expression, answer):
-        """The rewrite the refusal names reaches the linopy lane's answer.
-
-        Declaring the constant over the dimension gives the term the rows this lane
-        needs, and the number it then reaches is the one the linopy lane reaches from
-        the unrewritten file.
-        """
-        rewritten = _constant_beside_a_term(expression, over_the_dim=True)
-        sources = _constant_beside_a_term_sources(expression, over_the_dim=True)
-        assert sps.solve(rewritten, sources).objective == pytest.approx(answer), (
-            'the rewrite answers what the linopy lane answers for the file as written'
-        )
-
-    @pytest.mark.parametrize('expression', ABSENT_SLOT_CASES)
-    def test_a_constant_at_an_absent_slot_reads_the_same_on_both_lanes(self, expression):
-        """#1142: every operator that moves along a dimension drops the constant with the term.
-
-        Differential rather than a pinned number, because the question is not what
-        the answer is but whether the two lanes give the same one — and the linopy
-        lane is the reference for exactly this reading of v1 §13.
-        """
-        spec = _absent_slot_spec(expression)
-        relational = sps.solve(spec, ABSENT_SLOT_SOURCES).objective
-
-        linopy_lane = specsolve_linopy.build(spec, ABSENT_SLOT_SOURCES)
-        linopy_lane.solve(solver_name='highs')
-
-        assert relational == pytest.approx(float(linopy_lane.objective.value), rel=RTOL), (
-            'the lanes disagree about whether a constant survives a slot its term is absent from'
         )
 
 
@@ -1698,11 +1102,7 @@ CAPS = {('n1', 'n1'): 1.0, ('n2', 'n1'): 5.0, ('n1', 'n2'): 500.0, ('n2', 'n2'):
 
 
 def _tidy_cap(names):
-    """`cap` keyed by (from_bus, to_bus), read back off the normalised table.
-
-    The columns come back by name — which is the point: a transposition shows
-    up as swapped values rather than hiding in the order they were written.
-    """
+    """`cap` keyed by (from_bus, to_bus), read back off the normalised table by column name."""
     import pandas as pd
 
     wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=[*names, 'value'])
@@ -1728,24 +1128,9 @@ class TestAttachingAnIndexToADimension:
     """By name where there is one, by position otherwise."""
 
     def test_a_named_column_attaches_by_name_not_position(self):
-        """Two dimensions over the same label space make a transposed source type-check
-        and cover every coordinate, so nothing downstream can catch it. Attaching by
-        name is what makes the transposition visible instead.
-        """
+        """Two dimensions over one label space let a transposed source type-check, so attaching by name shows it."""
         assert _tidy_cap(['from_bus', 'to_bus']) == CAPS
         assert _tidy_cap(['to_bus', 'from_bus']) == {(f, t): v for (t, f), v in CAPS.items()}
-
-    def test_a_column_name_outside_the_declared_dims_is_an_error(self):
-        """Refused by attaching, which asks it of a parquet path as well as a table.
-
-        ``tidy_sources`` only ever sees the in-memory half, so asking there too
-        would be a second wording of one defect covering fewer sources.
-        """
-        import pandas as pd
-
-        wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=['banana', 'to_bus', 'value'])
-        with pytest.raises(DataError, match='is missing columns'):
-            sps.build(Spec(**NETWORK), {'cap': wide})
 
     @pytest.mark.parametrize(
         ('name', 'short', 'match'),

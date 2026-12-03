@@ -1,9 +1,6 @@
 """Basis status: where each column and row sat when the solve ended, in one vocabulary on every sink.
 
-The oracle is a two-variable LP whose vertex is worked out by hand, built so
-that every status but ``superbasic`` appears: a column strictly inside its
-bounds, one at each bound, one whose bounds are equal, and a row binding from
-each side next to one that is loose.
+The oracle is ``VERTEX``, an LP whose vertex is worked out by hand so that every status but ``superbasic`` appears.
 """
 
 from __future__ import annotations
@@ -64,11 +61,7 @@ class TestTheBasisOfOneSolve:
         assert dtype == pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic']), 'the five words, in order'
 
     def test_a_constraint_named_as_a_variable_keeps_its_own_basis(self, tmp_path: Path) -> None:
-        """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own.
-
-        ``loose`` is renamed ``x`` here: one directory for both halves would hold
-        one ``x.parquet``, and one of the two statuses would be lost.
-        """
+        """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
         constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
         spec = {**VERTEX.spec, 'constraints': constraints}
         sps.solve(spec, {}, outputs=BASIS, archive=tmp_path / 'case')
@@ -114,11 +107,7 @@ class TestTheBasisOfOneSolve:
 
     @pytest.mark.parametrize('side', ['columns', 'rows'])
     def test_a_basis_that_does_not_span_the_model_is_refused(self, monkeypatch: pytest.MonkeyPatch, side: str) -> None:
-        """A basis is positional, as a primal is, so one a member reads short is a different model's.
-
-        The double overrides `_basis`, the half a sink writes; the guard is the
-        base's `run` around it, so every sink is checked.
-        """
+        """A basis is positional, as a primal is, so one a member reads short is a different model's."""
         from specsolve._sinks import SOLVERS
         from specsolve._sinks.highs import Highs
 

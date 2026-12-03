@@ -1,13 +1,6 @@
-"""What only the ``gurobi`` sink does.
+"""What only the ``gurobi`` sink does, on models small enough for the licence in gurobipy's wheel; all skip without it.
 
-That it answers the shared cases as HiGHS does is `test_solver_conformance.py`'s
-claim. Where a value is asserted here it comes from
-``examples/ports/references.json``, somebody else's published optimum.
-
-Every test skips without ``gurobipy``. Its wheel ships a licence limited to
-2000 columns, so the models here stay small. A port that outgrows it is named in
-``OVER_THE_GUROBI_LIMIT`` and skipped rather than shrunk, since half a model
-reaches no published number.
+The two quadratic models HiGHS refuses and Gurobi solves are in ``frozen/gurobi_sink.yaml``.
 """
 
 from __future__ import annotations
@@ -20,45 +13,16 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._sinks import gurobi as gurobi_sink
 from specsolve._sinks.gurobi import Gurobi
-from specsolve.errors import SpecsolveError
 from tests.models import LP, MAX, MIP, QP
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
 
 
 class TestWhatGurobiTakesAndAnswers:
-    def test_gurobi_takes_the_two_quadratic_models_highs_refuses(self) -> None:
-        """The capability axis from the side that has the capability: naming this
-        sink in a refusal is only true if it actually solves what HiGHS will not."""
-        need = QP.sources
-
-        nonconvex = QP.spec | {'objective': {'sense': 'minimize', 'expression': '-sum(p * p, over=g)'}}
-        with pytest.raises(SpecsolveError, match='not positive semidefinite'):
-            sps.solve(nonconvex, need)
-        assert sps.solve(nonconvex, need, solver_name='gurobi').objective == pytest.approx(-200.0), (
-            'the concave objective is driven to the bound on both columns, which only a spatial branch-and-bound finds'
-        )
-
-        integral = QP.spec | {
-            'variables': {**QP.spec['variables'], 'p': {**QP.spec['variables']['p'], 'domain': 'integer'}}
-        }
-        with pytest.raises(SpecsolveError, match='separately and refuses them together'):
-            sps.solve(integral, need)
-        with (
-            sps.solve(integral, need, solver_name='gurobi') as mixed,
-            sps.solve(QP.spec, need, solver_name='gurobi') as lp,
-        ):
-            assert mixed.is_ok
-            assert mixed.objective == pytest.approx(lp.objective), (
-                'the integral optimum is integral here, so the MIQP reaches the relaxation exactly — '
-                'what is under test is that the pair loads at all'
-            )
-
     def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates(self) -> None:
-        """What an update must not do twice. ``setMObjective`` replaces the whole
-        objective, which is why the linear cost is passed to it again; accumulating
-        would answer twice the curvature on the second solve."""
+        """``setMObjective`` replaces the whole objective, so an update passes the linear cost again too."""
         scaled = QP.spec | {
             'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
             'objective': {'sense': 'minimize', 'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)'},
@@ -83,33 +47,25 @@ class TestWhatGurobiTakesAndAnswers:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Only an SOS and a quadratic row need Gurobi's ``Var`` objects.
-
-        ``getVars`` makes one Python object per column, which on a large linear
-        model costs more than the whole load, so such a model never reaches the
-        step that reads it.
-        """
-        from specsolve._sinks import gurobi as sink
+        """Only an SOS and a quadratic row need ``getVars``, which costs a large linear model more than its load."""
 
         def refused(*args: Any) -> None:
             raise AssertionError('a linear model reached the step that reads the variable list')
 
-        monkeypatch.setattr(sink, '_add_sets', refused)
-        monkeypatch.setattr(sink, '_add_quadratic_rows', refused)
+        monkeypatch.setattr(gurobi_sink, '_add_sets', refused)
+        monkeypatch.setattr(gurobi_sink, '_add_quadratic_rows', refused)
         with sps.build(*MIP.inputs) as model, Gurobi(model._built.tables) as loaded:
             assert loaded.handle.NumVars == model._built.tables.column_count
 
     def test_a_push_into_a_linear_model_leaves_the_objective_to_the_costs(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """``setMObjective`` rebuilds the whole objective, which on a large model
-        costs more than setting the costs, so a model with no quadratic part never calls it."""
-        from specsolve._sinks import gurobi as sink
+        """``setMObjective`` rebuilds the whole objective, so a model with no quadratic part never calls it."""
 
         def refused(*args: Any) -> None:
             raise AssertionError('a push into a linear model rebuilt the objective')
 
-        monkeypatch.setattr(sink, '_set_quadratic', refused)
+        monkeypatch.setattr(gurobi_sink, '_set_quadratic', refused)
         with sps.build(*LP.inputs) as model:
             model.solve(solver_name='gurobi').close()
             model.update(LP.sources)
@@ -139,9 +95,7 @@ class TestWhatGurobiTakesAndAnswers:
                 assert sink._dual_ray() is None
 
     def test_the_objective_constant_rides_on_the_model_not_the_answer(self) -> None:
-        """Gurobi has ``ObjCon``, so the constant is part of the model it holds —
-        which makes the sink tables a complete model rather than a model plus a
-        number to remember."""
+        """Gurobi has ``ObjCon``, so the constant is part of the model it holds, not a number kept beside it."""
         with sps.build(*MAX.inputs) as model, Gurobi(model._built.tables) as solver:
             assert solver.handle.ObjCon == pytest.approx(5.0)
 
@@ -155,12 +109,7 @@ class TestOptionsLoadingAndDisposal:
             sps.solve(*MIP.inputs, solver_options={'no_such_parameter': 1}, solver_name='gurobi')
 
     def test_solver_options_land_on_the_environment(self) -> None:
-        """Options land on the environment, where a licence parameter has to go.
-
-        ``WLSAccessID``, ``ComputeServer`` and ``TokenServer`` can only be set
-        before an environment starts. Asserted through an ordinary parameter, which
-        the model sees as its default.
-        """
+        """Options land on the environment, where a licence parameter has to go, and the model sees them as defaults."""
         with (
             sps.build(*MIP.inputs) as model,
             Gurobi(model._built.tables, solver_options={'TimeLimit': 5.0}) as solver,
@@ -168,8 +117,7 @@ class TestOptionsLoadingAndDisposal:
             assert solver.handle.Params.TimeLimit == 5.0
 
     def test_constructing_gurobi_loads_the_model_and_stops(self) -> None:
-        """What `bench/` measures: the handoff with no search behind it, so what it
-        reports is what was loaded rather than what was solved."""
+        """What `bench/` measures is the handoff with no search behind it: what was loaded, not what was solved."""
         with sps.build(*MIP.inputs) as model:
             tables = model._built.tables
             with Gurobi(tables) as solver:
@@ -180,12 +128,7 @@ class TestOptionsLoadingAndDisposal:
                 assert m.SolCount == 0
 
     def test_a_dropped_solver_disposes_the_model_it_holds(self) -> None:
-        """The licence a loaded model holds is released when its holder goes.
-
-        Gurobi keeps an environment until its last model is gone, so dropping a
-        :class:`Gurobi` without ``close()`` disposes the model too. Asserted through
-        a model the caller still holds, where a refcount could not release it.
-        """
+        """Dropping a `Gurobi` without ``close()`` disposes its model, even one the caller still holds."""
         with sps.build(*MIP.inputs) as model:
             solver = Gurobi(model._built.tables)
             m = solver.handle
@@ -206,15 +149,7 @@ class TestOptionsLoadingAndDisposal:
 
     @pytest.mark.parametrize('step', ['_loaded', '_completed'], ids=['before-the-model', 'after-the-model'])
     def test_a_load_that_fails_releases_its_environment(self, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
-        """An environment started for a load that raises is disposed before the error leaves.
-
-        Otherwise a model the sink refuses part way — a bad option value, a
-        matrix Gurobi refuses — would hold a licence until the collector found the
-        half-built model. The load fails either before the model exists or while
-        the SOS and quadratic rows go onto it.
-        """
-        from specsolve._sinks import gurobi as sink
-
+        """An environment started for a load that raises is disposed before the error leaves, not at collection."""
         events: list[str] = []
         real_env = gurobipy.Env
 
@@ -224,7 +159,7 @@ class TestOptionsLoadingAndDisposal:
                 super().dispose()
 
         monkeypatch.setattr(gurobipy, 'Env', Env)
-        monkeypatch.setattr(sink, step, lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
+        monkeypatch.setattr(gurobi_sink, step, lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
         with sps.build(*MIP.inputs) as model:
             try:
                 Gurobi(model._built.tables)
@@ -236,25 +171,22 @@ class TestOptionsLoadingAndDisposal:
 
     def test_a_load_that_fails_after_the_model_exists_frees_the_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A model loaded before the failure is freed too, not left to the collector with the licence it holds."""
-        from specsolve._sinks import gurobi as sink
-
         loaded: list[Any] = []
-        real_loaded = sink._loaded
+        real_loaded = gurobi_sink._loaded
 
         def keep(*args: Any) -> Any:
             loaded.append(real_loaded(*args))
             return loaded[-1]
 
-        monkeypatch.setattr(sink, '_loaded', keep)
-        monkeypatch.setattr(sink, '_completed', lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
+        monkeypatch.setattr(gurobi_sink, '_loaded', keep)
+        monkeypatch.setattr(gurobi_sink, '_completed', lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
         with sps.build(*MIP.inputs) as model, pytest.raises(RuntimeError):
             Gurobi(model._built.tables)
         with pytest.raises(gurobipy.GurobiError, match='freed'):
             loaded[0].getAttr('NumVars')
 
     def test_the_missing_extra_is_named(self) -> None:
-        """What a caller without gurobipy meets — both halves named, since the
-        absent one is as often scipy."""
+        """A caller without gurobipy is told both halves of the extra, since the absent one is as often scipy."""
         real_import = builtins.__import__
 
         def refuse(name: str, *args: Any, **kwargs: Any) -> Any:

@@ -406,33 +406,6 @@ def law_spec(
     }
 
 
-def narrowed_operand_spec(constraint: str, expression: str, *, grouped: bool = False, narrowed: bool = True) -> dict:
-    """The probe behind the shift and window edge cases, over one partly absent operand.
-
-    ``level`` is absent where ``usable`` says so (present everywhere under
-    ``narrowed=False``), and ``take`` is capped only by *expression*'s row. The
-    1000x penalty on ``level`` makes "row dropped" and "row built and binding"
-    separable from the objective alone. ``grouped`` adds ``season_of``.
-    """
-    spec: dict[str, Any] = {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-        'parameters': {'usable': {'dims': ['t']}},
-        'variables': {
-            'level': {'dims': ['t'], 'where': 'usable > 0', 'bounds': {'lower': 0, 'upper': 10}},
-            'take': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}},
-        },
-        'constraints': {constraint: {'dims': ['t'], 'expression': expression}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(take, over=t) - 1000 * sum(level, over=t)'},
-    }
-    if grouped:
-        spec['dimensions']['season'] = {'dtype': 'str'}
-        spec['relations'] = {'season_of': {'key': 't', 'values': 'season'}}
-    if not narrowed:
-        del spec['parameters']
-        del spec['variables']['level']['where']
-    return spec
-
-
 @pytest.fixture
 def transport_data():
     """A four-bus ring plus one chord, feasible with zero flow and cheaper with some."""

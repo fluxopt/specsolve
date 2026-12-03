@@ -88,13 +88,7 @@ class TestARungsPage:
         assert not missing, f'rungs the index does not list: {missing}'
 
     def test_a_projection_orders_its_names_the_same_whatever_the_hash_seed(self, tmp_path):
-        """The projection is diff-gated, so nothing in it may be *ordered* by a set.
-
-        Python seeds string hashing per process, so a set that decides emit order
-        writes a different file on every run, and the committed projection goes red
-        on a tree nobody touched (#1466). Subprocesses, because one interpreter has
-        one seed.
-        """
+        """The projection is diff-gated, so nothing in it may be *ordered* by a set (#1466)."""
         import subprocess
         import sys
 
@@ -158,14 +152,7 @@ class TestTheDifferencesARungDeclares:
         assert not doubled, f'deviations.yaml names these more than once: {doubled}'
 
     def test_every_negated_dual_is_checked_rather_than_excused(self):
-        """A ``negated:`` reason is a claim under test, not an exemption.
-
-        It says the file states PyPSA's row negated, so the runner compares our
-        dual against the negative of theirs and the rung is red if that fails. The
-        ``duals:`` key beside it is the opposite — a difference no comparison can
-        reach — so one name carrying both would let the exemption swallow the
-        claim.
-        """
+        """A ``negated:`` reason is a claim under test, not an exemption."""
         stamped = json.loads((ladder.LADDER / 'references.json').read_text())
         reasons = yaml.safe_load((ladder.LADDER / 'deviations.yaml').read_text()) or {}
         index = ladder.INDEX.read_text()
@@ -203,14 +190,7 @@ class TestTheDifferencesARungDeclares:
         ],
     )
     def test_a_conjunct_no_rung_varies_is_reported(self, marks, expected):
-        """The half the entry-level sweep cannot reach — mathspec#312.
-
-        A condition of `a AND b` is exercised as a whole the moment `a` varies, so a `b`
-        true at every coordinate of every rung passes unnoticed and a regime it
-        alone guards could be missing. ``tf`` is the case a per-rung check gets
-        wrong: neither rung is partial, and the conjunct is exercised anyway
-        because the two disagree.
-        """
+        """The half the entry-level sweep cannot reach — mathspec#312."""
         import sys
 
         if str(ladder.LADDER) not in sys.path:

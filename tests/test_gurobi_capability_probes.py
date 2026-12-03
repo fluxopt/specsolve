@@ -1,7 +1,6 @@
 """The Gurobi column of the sink-capability table, measured rather than read.
 
-`test_sink_capability_probes.py`'s twin. Every model is two columns wide, so it
-runs under the size-limited licence gurobipy ships in its own wheel.
+`test_sink_capability_probes.py`'s twin, on models two columns wide, which the licence in gurobipy's wheel takes.
 """
 
 from __future__ import annotations
@@ -57,8 +56,7 @@ class TestWhatGurobiTakes:
         assert _solved(m) == pytest.approx(2.0), f'{TABLE} says a quadratic objective is native on Gurobi'
 
     def test_gurobi_takes_a_nonconvex_quadratic_objective_at_default_parameters(self, model):
-        """The automatic default reaches spatial branch-and-bound without `NonConvex=2`,
-        so a refusal that names Gurobi needs no "…if you set a parameter"."""
+        """The default reaches spatial branch-and-bound without `NonConvex=2`, so a refusal names Gurobi alone."""
         m = model()
         x = m.addVars(2, lb=0, ub=10)
         m.addConstr(x[0] + x[1] >= 2)
@@ -85,8 +83,7 @@ class TestWhatGurobiTakes:
         )
 
     def test_both_quadratic_parts_take_a_matrix_through_their_bulk_method(self, model):
-        """`addSOS` has no bulk form; the quadratic parts do. Measured through the
-        matrix APIs the table names, since those are what this package calls."""
+        """`addSOS` has no bulk form and the quadratic parts do, measured through the matrix APIs this package calls."""
         m = model()
         x = m.addVars(2, lb=0, ub=10)
         columns = [x[0], x[1]]
@@ -98,11 +95,7 @@ class TestWhatGurobiTakes:
         )
 
     def test_the_gurobi_descriptor_says_what_this_sink_does_with_what_it_measured(self):
-        """The claim beside its evidence — `test_sink_capability_probes.py`'s twin.
-
-        This sink hands gurobipy every model above, the quadratic constraint
-        included.
-        """
+        """The claim beside its evidence: this sink hands gurobipy every model above, the quadratic row included."""
         capabilities = SOLVERS['gurobi'].capabilities
         for capability in ALL_CAPABILITIES:
             assert capability in capabilities.supports, f'{capability} solved natively above'

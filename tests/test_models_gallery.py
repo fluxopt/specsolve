@@ -44,10 +44,7 @@ class TestAModelsPage:
         assert path.read_text().rstrip() + '\n' in fences, f'docs/examples/{name}.md has drifted from {path}'
 
     def test_the_model_says_what_it_is(self, example: tuple[str, Path]) -> None:
-        """Every gallery model carries a file `description:`.
-
-        The legend a page generates opens with it.
-        """
+        """Every gallery model carries a file `description:`."""
         _, path = example
         assert to_spec(path).description, (
             f'{path} has no top-level `description:` — the generated legend on its page opens with it'
@@ -72,11 +69,8 @@ class TestAModelsPage:
         )
 
     def test_every_math_block_opts_into_markdown_inside_html(self, example: tuple[str, Path]) -> None:
-        """`<details>` without `markdown="1"` renders its contents as literal text
-        on the site, and the strict build does not notice — literal text is valid.
-
-        GitHub processes Markdown inside `<details>` regardless; the site's
-        `md_in_html` needs the attribute.
+        """`<details>` without `markdown="1"` renders its contents as literal text on the site, and the strict build
+        does not notice — literal text is valid.
         """
         name, _ = example
         page = (GALLERY / f'{name}.md').read_text()
@@ -86,11 +80,7 @@ class TestAModelsPage:
         )
 
     def test_the_catalogue_lists_every_model(self, example: tuple[str, Path]) -> None:
-        """The section head says *every* model, and the nav is what makes that true.
-
-        The catalogue is generated from the *groups* under Models in the nav, so a
-        page filed anywhere else still builds and is missing from the list.
-        """
+        """The section head says *every* model, and the nav is what makes that true."""
         name, _ = example
         listed = {name for _, pages in constructs.nav_groups() for _, name in pages}
         assert name in listed, (
@@ -108,12 +98,7 @@ def exercised() -> set[str]:
 class TestTheGeneratedBlocks:
     @pytest.mark.parametrize('path', constructs.PAGES, ids=lambda p: p.name)
     def test_the_generated_blocks_are_current(self, path: Path) -> None:
-        """Every generated block on the page is current.
-
-        The catalogue comes from the nav and each page's opening line, the
-        construct matrix from the resolved program, and the reference table from
-        ``references.json``, the file ``test_ports.py`` asserts against.
-        """
+        """Every generated block on the page is current."""
         page = path.read_text()
         assert constructs.rendered(page, path) == page, (
             f'{path.name} is stale — run `pixi run python -m tools.constructs`'
@@ -134,10 +119,7 @@ class TestTheGeneratedBlocks:
 
     @pytest.mark.parametrize('column', constructs.COLUMNS)
     def test_every_construct_is_exercised_by_some_model(self, column: str, exercised: set[str]) -> None:
-        """No column of the construct matrix is all dots.
-
-        The checks above keep the matrix *true*; this one keeps it *full*.
-        """
+        """No column of the construct matrix is all dots."""
         assert column in exercised, (
             f'`{column}` ships, but no model in examples/ or examples/ports/ exercises it — '
             f'the gallery matrix renders it as an empty column'
@@ -219,12 +201,7 @@ class TestTheReferenceTabs:
         )
 
     def test_the_specsolve_tab_shows_the_call(self, reference: Path) -> None:
-        """Beside a runnable script, a bare YAML file is half an answer.
-
-        The arm tab is a complete program — build, solve, read the duals — so the
-        specsolve tab carries the same journey: the model, then the call that takes
-        the committed instance to the verified optimum.
-        """
+        """Beside a runnable script, a bare YAML file is half an answer."""
         page = GALLERY / f'{reference.stem}.md'
         assert _call_snippet(reference.stem) in fenced(page.read_text(), 'python'), (
             f'{page} does not show the call for {reference.stem} — regenerate it from _call_snippet, '
@@ -232,11 +209,7 @@ class TestTheReferenceTabs:
         )
 
     def test_no_tab_without_a_reference(self) -> None:
-        """The reverse: a tab claiming an arm must have a script behind it.
-
-        A tab whose script was deleted or renamed would keep showing code nobody
-        can run.
-        """
+        """The reverse: a tab claiming an arm must have a script behind it."""
         arm_of = {display: arm for arm, display in ARMS.items()}
         for page in sorted(GALLERY.glob('*.md')):
             for title in re.findall(r'^=== "(.+)"$', page.read_text(), re.MULTILINE):
@@ -318,14 +291,7 @@ COUNTED_IN_PROSE = (('examples/README.md', '| `ports/` | {} models somebody else
 class TestTheProse:
     @pytest.mark.parametrize('page', TEACHING_PAGES, ids=lambda p: p.name)
     def test_the_prose_teaches_lines_that_exist(self, page: Path) -> None:
-        """Every expression a prose page shows is copied from a model that runs.
-
-        Only expressions and `where` clauses are checked; the dimension blocks are
-        written in the compact form to be read, not to be pasted. They are compared
-        as parsed values, so a folded expression is compared as math rather than
-        as its ``>-`` header. The corpus is ``constructs.models()``, the list the
-        gallery and the matrix are built from.
-        """
+        """Every expression a prose page shows is copied from a model that runs."""
         declared = {text for _, path in constructs.models() for text in _declared(yaml.safe_load(path.read_text()))}
         taught = _taught(page.read_text())
         assert taught, f'no expressions found in {page.name} — the extractor is broken'
@@ -336,11 +302,7 @@ class TestTheProse:
 
     @pytest.mark.parametrize(('page', 'sentence'), COUNTED_IN_PROSE, ids=[page for page, _ in COUNTED_IN_PROSE])
     def test_the_prose_counts_the_ports_there_are(self, page: str, sentence: str) -> None:
-        """The stated size of the port corpus is the size of the port corpus.
-
-        Written by hand: two port PRs that each bump the count from
-        the same number merge without a conflict and leave the total one short.
-        """
+        """The stated size of the port corpus is the size of the port corpus."""
         expected = sentence.format(len(constructs.ports()))
         assert expected in (constructs.ROOT / page).read_text(), (
             f'{page} does not say "{expected}", and examples/ports/ holds '

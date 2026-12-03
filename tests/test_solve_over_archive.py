@@ -1,7 +1,6 @@
 """A sweep and its archive: written as the fold goes, resumed, rebuilt slice by slice and asked for a quantity.
 
-``test_solve_over.py`` holds the fold itself. Every claim here is about what a
-sweep leaves on disk, and what is read, resumed or built again from it.
+``test_solve_over.py`` holds the fold itself; every claim here is about what a sweep leaves on disk.
 """
 
 from __future__ import annotations
@@ -58,13 +57,11 @@ if TYPE_CHECKING:
 
 
 PRICED_AXIS = sps.EachWindow('snapshot', horizon=3, lookahead=3)
-PRICED_CARRY = {'soc_initial': 'soc'}
+CARRIED = replace(PRICED_AXIS, carry={'soc_initial': 'soc'})
 
 
 def _archiving(directory, **kwargs) -> sweep_module.Sweep:
-    return sps.solve_over(
-        SPENDING, span_sources(12), replace(PRICED_AXIS, carry=PRICED_CARRY), archive=directory, **kwargs
-    )
+    return sps.solve_over(SPENDING, span_sources(12), CARRIED, archive=directory, **kwargs)
 
 
 #: A knapsack of whole items with a price on its budget, which a mixed-integer solve cannot give.
@@ -109,29 +106,19 @@ def _a_generator_added() -> dict[str, object]:
     }
 
 
-CARRIED = replace(PRICED_AXIS, carry=PRICED_CARRY)
-
-
 class TestArchivingAsTheFoldGoes:
     """Each slice is written as it is solved, in the files a single solve writes."""
 
     def test_an_archive_holds_every_kind_and_the_same_call_reads_it_back(self, priced, builds, tmp_path):
-        """The archive's answer holds all three kinds and the record, so the same
-        call pointed at it again reads it back without solving a slice."""
+        """The answer holds all three kinds and the record, so the same call reads it back and solves no slice."""
         first = _archiving(tmp_path / 'sweep')
         out = tmp_path / 'sweep' / 'answer'
         assert sorted(p.name for p in out.iterdir()) == [
-            'dual',
-            'expression',
-            'format.json',
-            'horizon.parquet',
-            'keys.parquet',
-            'metrics',
-            'primal',
-            'record',
-            'spec.yaml',
-            'sweep.json',
-        ], 'the three kinds, the record, the spec, the manifest, the keys, the layout it is in, and the way back'
+            'dual', 'expression', 'format.json', 'horizon.parquet', 'keys.parquet', 'metrics', 'primal', 'record',
+            'spec.yaml', 'sweep.json',
+        ], (
+            'the three kinds, the record, the spec, the manifest, the keys, the layout it is in, and the way back'
+        )  # fmt: skip
         assert sorted(p.name for p in (out / 'expression').iterdir()) == ['spend', 'window_spend'], (
             'every declared expression the slices evaluated'
         )
@@ -145,12 +132,7 @@ class TestArchivingAsTheFoldGoes:
         assert reopened.scan('spend', 'expression').collect().equals(priced.evaluate('spend'))
 
     def test_a_sweep_keys_every_file_it_writes_with_one_type(self, priced, tmp_path):
-        """One key, one dtype, or the files a sweep writes are not one table.
-
-        `pl.lit` reads an int as `Int32` where inference from a Python value gives
-        `Int64`; polars joins across the two, but a concatenation of them is
-        refused.
-        """
+        """`pl.lit` reads an int as `Int32` where a Python value infers `Int64`, and polars concatenates neither."""
         _archiving(tmp_path / 'sweep')
         out = tmp_path / 'sweep' / 'answer'
         keyed = {
@@ -171,12 +153,7 @@ class TestArchivingAsTheFoldGoes:
         ],
     )
     def test_a_sweep_its_assumptions_refuse_leaves_no_archive_behind(self, spec, sources, axis, tmp_path) -> None:
-        """The data the archive is written from is checked against the assumptions before anything lands.
-
-        The archive's spec, sources and axis were written first and the first slice
-        refused the data after, so the directory held the refused call's inputs and
-        refused the corrected call as a sweep solved from other inputs.
-        """
+        """The inputs were written before the first slice refused the data, so the corrected call was refused too."""
         assumed = {**spec, 'assumptions': {'load_is_non_negative': 'load >= 0'}}
         good = sources()
         negative_at_the_start = pl.when(pl.col('snapshot') == 0).then(-1.0).otherwise(pl.col('value')).alias('value')
@@ -209,10 +186,7 @@ class TestArchivingAsTheFoldGoes:
         )
 
     def test_a_bulk_export_of_a_sweep_that_solved_nothing_is_refused(self):
-        """`to_dataset` writes no empty answer: a sweep every slice of which was
-        infeasible holds no variable tables, and it refuses with the sentence
-        `primal` gives. The names are resolved before xarray is reached, so a bare
-        install gets the sentence rather than an ImportError."""
+        """`to_dataset` writes no empty answer, and gives `primal`'s sentence before it reaches for xarray."""
         sources = scenario_sources()
         sources['load'] = sources['load'].with_columns(pl.col('value') + 1_000)
         runs = sps.solve_over(DISPATCH_SPEC, sources, sps.EachLabel('scenario'))
@@ -221,11 +195,7 @@ class TestArchivingAsTheFoldGoes:
             runs.to_dataset()
 
     def test_a_sweep_that_solved_nothing_still_archives_its_records(self, tmp_path):
-        """An archive is not an export, and an infeasible study is an answer.
-
-        A single solve that left no values writes its record and no tables, and a
-        sweep of them does the same.
-        """
+        """An archive is not an export: an infeasible study writes its record and no tables, as a single solve does."""
         sources = scenario_sources()
         sources['load'] = sources['load'].with_columns(pl.col('value') + 1_000)
         sps.solve_over(DISPATCH_SPEC, sources, sps.EachLabel('scenario'), archive=tmp_path / 'sweep')
@@ -240,11 +210,7 @@ class TestArchivingAsTheFoldGoes:
 
     @pytest.mark.parametrize('lost', ['record', 'metrics'], ids=str)
     def test_a_sweep_directory_missing_its_record_is_refused_by_name(self, lost: str, tmp_path) -> None:
-        """A manifest with no record beside it is not a sweep this package wrote.
-
-        Both are written per slice as the fold goes, so a directory holding one
-        and not the other was edited or interrupted.
-        """
+        """Both are written per slice as the fold goes, so a directory with one and not the other was interrupted."""
         out = tmp_path / 'sweep'
         sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=out)
         assert sps.read_archive(out).records.height == 3, 'the whole one reads back first'
@@ -254,11 +220,7 @@ class TestArchivingAsTheFoldGoes:
             sps.read_archive(out)
 
     def test_a_sweep_read_whole_owes_its_archive_nothing_and_a_scanned_one_reads_it(self, tmp_path):
-        """The two verbs give the same study and differ in where its tables are.
-
-        `scan_archive` leaves the tables on disk, so it owes the directory every
-        read. `read_archive` reads them in, so the directory is free afterwards.
-        """
+        """`scan_archive` leaves the tables on disk and owes the directory every read; `read_archive` reads them in."""
         archived = sps.solve_over(
             DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path / 'sweep'
         )
@@ -291,9 +253,7 @@ class TestArchivingAsTheFoldGoes:
         ],
     )
     def test_a_slices_rows_are_written_in_the_columns_a_single_solve_writes(self, tmp_path, table, reader, row_type):
-        """The archive writes a slice's rows as `Record` and `Metrics` declare them, the slice named in
-        `slice_axis` and `slice` rather than in a column of the key's own name, so a glob over sweeps
-        and single solves reads one schema."""
+        """A slice is named in `slice_axis` and `slice`, not in a column of the key's name, as one solve is."""
         runs = _archiving(tmp_path / 'sweep')
         written = pl.read_parquet(sorted((tmp_path / 'sweep' / 'answer' / table).glob('*.parquet')))
 
@@ -315,12 +275,7 @@ class TestArchivingAsTheFoldGoes:
             _archiving(tmp_path / 'sweep')
 
     def test_an_archived_sweep_holds_nothing_and_scans_back_what_it_wrote(self, priced, tmp_path):
-        """`archive=` writes each slice's tables as the fold goes and keeps none of them.
-
-        What comes back through `scan` is the table the in-memory reader would
-        have returned — primal, dual and expression, the answer or per window —
-        so the two ways of running a sweep cannot answer differently.
-        """
+        """`archive=` keeps no table in memory, and `scan` gives back what the in-memory reader would."""
         runs = _archiving(tmp_path / 'sweep')
         assert answer_of(runs).equals(answer_of(priced))
         assert runs.scan('soc').collect().equals(priced.primal('soc'))
@@ -341,8 +296,7 @@ class TestArchivingAsTheFoldGoes:
         ],
     )
     def test_the_table_readers_answer_off_an_archived_sweep_as_off_one_in_memory(self, read, priced, tmp_path):
-        """An archived sweep's tables lie on disk, and a table reader reads the one
-        name it is asked for, so it answers what the sweep in memory answers."""
+        """A table reader reads the one name it is asked for off the disk, as the sweep in memory answers it."""
         assert read(_archiving(tmp_path)).equals(read(priced))
 
     def test_an_export_reads_an_archived_sweep_as_one_in_memory(self, priced, tmp_path):
@@ -351,8 +305,7 @@ class TestArchivingAsTheFoldGoes:
         assert _archiving(tmp_path).to_dataset().equals(priced.to_dataset())
 
     def test_scan_reads_an_in_memory_sweep_too(self, sweep):
-        """`scan` means the same thing on both: code written for an archived sweep
-        runs unchanged on one in memory."""
+        """`scan` means the same on both, so code written for an archived sweep runs unchanged on one in memory."""
         assert sweep.scan('p').collect().equals(sweep.primal('p'))
         with pytest.raises(sps.errors.SpecsolveError, match="no variable 'nope'"):
             sweep.scan('nope')
@@ -374,8 +327,7 @@ class TestArchivingAsTheFoldGoes:
         ], 'one file per slice, numbered by position'
 
     def test_scan_on_an_archived_sweep_says_what_it_does_hold(self, tmp_path):
-        """A name no slice wrote has no directory, and the message lists the
-        names that do — the same sentence the in-memory reader gives."""
+        """A name no slice wrote has no directory, and the message lists the names that do."""
         runs = _archiving(tmp_path)
         with pytest.raises(
             sps.errors.SpecsolveError, match=r"no variable 'nope' in this sweep — it holds 'charge', 'discharge'"
@@ -383,10 +335,7 @@ class TestArchivingAsTheFoldGoes:
             runs.scan('nope')
 
     def test_an_export_reads_the_key_off_each_row_and_skips_a_slice_with_none(self, sweep):
-        """A name is held per slice that produced it, not per slice, so an export
-        cannot count positions: it reads the key off the rows, and a slice with no
-        rows of a name — a variable every row of which the slice left absent — has no
-        key, which is what the archive writes for it."""
+        """A name is held per slice that produced it, so an export reads the key off the rows and not off a position."""
         index = sweep._by_slice('primal')['p']
         assert list(index) == ['high', 'low', 'mid'], 'one table per slice, keyed by its own key'
         assert all(sweep.key_name not in table.columns for table in index.values()), 'the key column is dropped'
@@ -399,27 +348,23 @@ class TestArchivingAsTheFoldGoes:
 class TestResuming:
     """A sweep run again into its directory solves only what the directory does not hold."""
 
-    def test_a_resume_checks_the_layout_it_is_extending_rather_than_restamping_it(self, tmp_path) -> None:
-        """`archive=` at a directory an earlier build wrote is the one place the stamp has to hold."""
+    @pytest.mark.parametrize(
+        ('stamped', 'refusal'),
+        [
+            pytest.param('answer/format.json', 'layout 99', id='the-answer'),
+            pytest.param('format.json', 'spec and sources are in layout 99', id='the-spec-and-sources'),
+        ],
+    )
+    def test_a_resume_checks_the_layout_it_is_extending_rather_than_restamping_it(
+        self, stamped, refusal, tmp_path
+    ) -> None:
+        """`archive=` at a directory an earlier build wrote is where each stamp has to hold, so none is restamped."""
         out = tmp_path / 'sweep'
         sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=out)
-        stamp = out / 'answer' / 'format.json'
+        stamp = out / stamped
         stamp.write_text(json.dumps({'layout': 99}))
 
-        with pytest.raises(sps.errors.LayoutError, match='layout 99'):
-            sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=out)
-        assert json.loads(stamp.read_text()) == {'layout': 99}, (
-            'and the stamp it was refused over is left as it was found'
-        )
-
-    def test_a_resume_checks_the_layout_of_the_spec_and_sources_it_is_extending(self, tmp_path) -> None:
-        """An archive whose spec and sources are in another layout is refused rather than written over."""
-        out = tmp_path / 'sweep'
-        sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=out)
-        stamp = out / 'format.json'
-        stamp.write_text(json.dumps({'layout': 99}))
-
-        with pytest.raises(sps.errors.LayoutError, match='spec and sources are in layout 99'):
+        with pytest.raises(sps.errors.LayoutError, match=refusal):
             sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=out)
         assert json.loads(stamp.read_text()) == {'layout': 99}, (
             'and the stamp it was refused over is left as it was found'
@@ -427,12 +372,7 @@ class TestResuming:
 
     @pytest.mark.parametrize('lost', ['keys.parquet', 'horizon.parquet'])
     def test_an_archive_stamped_halfway_is_stamped_again_rather_than_resumed(self, monkeypatch, tmp_path, lost) -> None:
-        """``sweep.json`` lands after the files a scan reads beside it.
-
-        It was written first, so a crash before ``keys.parquet`` or
-        ``horizon.parquet`` left a directory the next run took for a stamped one and
-        resumed, and a scan of it failed on the missing file.
-        """
+        """``sweep.json`` was written first, so a crash before the files beside it left a directory read as stamped."""
         write_whole = archive_layout.write_whole
 
         def crashing(table: pl.DataFrame, path) -> None:
@@ -450,12 +390,7 @@ class TestResuming:
         assert sps.scan_archive(out).records.drop('specsolve_run').equals(ran.records.drop('specsolve_run'))
 
     def test_an_archived_sweep_resumes_after_the_slice_that_failed(self, builds, monkeypatch, tmp_path):
-        """The slices that solved before the failure are not solved again.
-
-        Three scenarios, the third of which fails; the second run with the same
-        directory builds one model, and comes back identical to a sweep that
-        never failed.
-        """
+        """The third of three scenarios fails, and the second run builds one model and equals a sweep that never did."""
         axis = sps.EachLabel('scenario')
         answered = driver._answers
         seen: list[int] = []
@@ -480,13 +415,7 @@ class TestResuming:
         assert resumed.scan('p').collect().equals(fresh.primal('p'))
 
     def test_a_resumed_sweep_keeps_the_reasons_of_the_slices_it_reads_back(self, monkeypatch, tmp_path):
-        """Why an output is missing was written once, when the fold ended, and a slice read back gives no reason.
-
-        A sweep that stopped after its last record and before that file was
-        resumed without solving a slice, so nothing gave the reason again, and a
-        reader answered with another sentence. A slice's reasons now land before
-        the record that marks it done.
-        """
+        """A slice's reasons land before the record that marks it done, so a resume that solves nothing has them."""
         sources = {
             'f': ['a', 'b'],
             'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 2.0]}),
@@ -511,13 +440,7 @@ class TestResuming:
                 read.evaluate('price')
 
     def test_a_resumed_carry_reads_its_state_off_the_disk(self, monkeypatch, tmp_path):
-        """A rolling horizon interrupted after two windows continues from the
-        second window's file, and ends where an uninterrupted one does.
-
-        Both start each window from nothing: the resumed run builds the third
-        window afresh, so a carried-on solve could end on another vertex of the
-        same optimum.
-        """
+        """Interrupted after two windows, a rolling horizon goes on from the second's file, each window started cold."""
         answered = driver._answers
         seen: list[int] = []
 
@@ -536,7 +459,7 @@ class TestResuming:
         )
 
         resumed = _archiving(tmp_path, start=None)
-        cold = sps.solve_over(SPENDING, span_sources(12), replace(PRICED_AXIS, carry=PRICED_CARRY), start=None)
+        cold = sps.solve_over(SPENDING, span_sources(12), CARRIED, start=None)
         assert answer_of(resumed).equals(answer_of(cold))
         assert resumed.scan('soc').collect().equals(cold.primal('soc'))
         assert resumed.scan('soc', per_window=True).collect().equals(cold.primal('soc', per_window=True))
@@ -547,8 +470,7 @@ class TestResuming:
         )
 
     def test_a_slice_written_part_way_is_solved_again(self, builds, tmp_path):
-        """The objective file is written last and is what marks a slice done, so
-        a slice whose tables landed but whose record did not is solved again."""
+        """The record is written last and marks a slice done, so a slice whose tables landed without it is redone."""
         _archiving(tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
         built = builds(driver)
@@ -557,9 +479,7 @@ class TestResuming:
         assert resumed.keys == [0, 3, 6, 9], 'the sweep comes back whole'
 
     def test_a_slice_solved_again_leaves_none_of_its_first_attempt(self, monkeypatch, tmp_path):
-        """A slice whose record did not land is solved again, and the retry wrote
-        only the tables it produced, so a primal its first attempt left beside it
-        was read as part of the answer."""
+        """The retry wrote only the tables it produced, so a primal its first attempt left was read as the answer."""
         _scenarios()(tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
         answered = driver._answers
@@ -578,8 +498,7 @@ class TestResuming:
         'read', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scan')]
     )
     def test_an_interrupted_archive_reads_back_only_the_slices_it_finished(self, read, tmp_path):
-        """The tables were read off every file under a name, so a slice whose
-        record never landed was in the answer and missing from the records."""
+        """The tables were read off every file under a name, so a slice with no record was in the answer."""
         _scenarios()(tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
         stopped = read(tmp_path)
@@ -590,8 +509,7 @@ class TestResuming:
         'read', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scan')]
     )
     def test_an_interrupted_archive_whose_finished_slices_left_no_primal_reads_back(self, read, tmp_path):
-        """Only the unfinished slice solved, so no finished one wrote a primal and
-        the primal is absent rather than read off no file."""
+        """Only the unfinished slice solved, so no finished one wrote a primal and none is read off no file."""
         sources = scenario_sources()
         sources['load'] = sources['load'].with_columns(
             pl.when(pl.col('scenario') == 'low').then(pl.col('value')).otherwise(1000.0).alias('value')
@@ -603,8 +521,7 @@ class TestResuming:
         assert not stopped.records['has_primal'].any(), 'and neither left a primal'
 
     def test_a_directory_holding_another_sweep_is_refused(self, tmp_path):
-        """A directory answers for one sweep. Another one pointed at it would read
-        the first one's slices back as its own, so the mismatch is refused."""
+        """A directory answers for one sweep, and another pointed at it would read the first one's slices as its own."""
         _archiving(tmp_path)
         before = (tmp_path / 'sources' / 'load.parquet').read_bytes()
         with pytest.raises(sps.errors.SpecsolveError, match='holds a sweep keyed by'):
@@ -612,8 +529,7 @@ class TestResuming:
         assert (tmp_path / 'sources' / 'load.parquet').read_bytes() == before, 'and its data is left as it was found'
 
     def test_a_resume_with_the_same_inputs_writes_none_of_them_again(self, tmp_path):
-        """A resume rewrote the spec, the sources, the axis and their stamp, so a
-        stop part way through that write left a stamp no reader could parse."""
+        """A resume rewrote the spec, the sources, the axis and their stamp, so a stop part way left a broken stamp."""
         _scenarios()(tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
         inputs = [
@@ -645,9 +561,7 @@ class TestResuming:
         ],
     )
     def test_a_resume_from_other_inputs_is_refused_and_touches_nothing(self, first, second, named, tmp_path):
-        """A resume rewrote `sources/`, `spec.yaml` and `axis.json` with what the
-        second call passed, so the archive described inputs its slices on disk were
-        not solved from. The manifest held neither the carry nor the lookahead."""
+        """A resume rewrote the inputs with the second call's, and the manifest held neither carry nor lookahead."""
         first(tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
         before = _the_files_under(tmp_path)
@@ -662,8 +576,7 @@ class TestResuming:
             sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path)
 
     def test_a_pooled_sweep_resumes_too(self, builds, tmp_path):
-        """A slice the directory holds is never submitted; the pool only sees the
-        ones still to solve, and the fold reads the rest back in order."""
+        """A slice the directory holds is never submitted, and the fold reads it back in order beside the others."""
         sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
         built = builds(driver)
@@ -676,20 +589,14 @@ class TestResuming:
 
 
 class TestTheCarryInAnArchive:
-    def test_a_sweep_archive_carries_its_carry(self, tmp_path):
-        """The carry is config the tables do not hold, so the archive stores it beside the axis."""
-        sps.solve_over(
-            WINDOW, span_sources(), replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}), archive=tmp_path / 'roll'
-        )
-        assert sps.read_archive(tmp_path / 'roll').axis.carry == {'soc_initial': 'soc'}, (
-            'the carry reads back as it was given'
-        )
-
-    def test_a_sweep_archive_with_no_carry_reads_an_empty_carry(self, tmp_path):
-        """A sweep that chained nothing carries nothing — the manifest omits the key and the reader defaults it."""
-        sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, archive=tmp_path / 'plain')
-        assert sps.read_archive(tmp_path / 'plain').axis.carry == {}, (
-            'no carry given, none stored, an empty mapping read back'
+    @pytest.mark.parametrize(
+        'carry', [pytest.param({'soc_initial': 'soc'}, id='a-carry'), pytest.param({}, id='no-carry')]
+    )
+    def test_a_sweep_archive_carries_its_carry(self, carry, tmp_path):
+        """The carry is config the tables do not hold, so the archive stores it beside the axis, and no key for none."""
+        sps.solve_over(WINDOW, span_sources(), replace(WINDOW_AXIS, carry=carry), archive=tmp_path / 'roll')
+        assert sps.read_archive(tmp_path / 'roll').axis.carry == carry, (
+            'the carry reads back as it was given, and an empty mapping where none was given and none stored'
         )
 
     def test_a_carried_sweep_reruns_from_its_archive_with_the_stored_carry(self, tmp_path):
@@ -735,11 +642,7 @@ class TestBuildSlice:
     """The model of one slice, built as the sweep built it."""
 
     def test_one_slice_of_a_sweep_builds_alone(self):
-        """`build_slice` is the model of one slice the sweep would have run.
-
-        One slice builds alone, and each solved alone reaches the objective its
-        window did.
-        """
+        """`build_slice` is the model of one slice the sweep ran, so each solved alone reaches its window's optimum."""
         sources = span_sources(12)
         axis = sps.EachWindow('snapshot', horizon=3, lookahead=3)
         sweep = sps.solve_over(WINDOW, sources, axis)
@@ -808,11 +711,7 @@ class TestBuildSlice:
         ],
     )
     def test_a_slice_of_a_carried_sweep_is_built_as_the_sweep_built_it_given_the_sweep(self, read, tmp_path):
-        """Under a carry a window after the first is built from what the one before it left, which the sweep holds.
-
-        From the sources alone it is built from the seed, which is no model the
-        sweep solved.
-        """
+        """Under a carry a window after the first is built from what the one before it left, which the sweep holds."""
         axis = sps.EachWindow('snapshot', horizon=3, lookahead=3, carry={'soc_initial': 'soc'})
         sources = charging_at_each_horizon_end()
         sweep = sps.solve_over(WINDOW, sources, axis, archive=tmp_path / 'runs')
@@ -832,11 +731,7 @@ class TestBuildSlice:
         )
 
     def test_a_slice_starts_from_the_carried_parameter_its_sources_give(self):
-        """A carried parameter is a source like any other, so a slice built without the sweep starts from the value given.
-
-        Given the level the window before ended at, it is the window the sweep
-        solved. Given another level, it is another model.
-        """
+        """A carried parameter is a source like any other, so a slice built without the sweep starts from it."""
         axis = sps.EachWindow('snapshot', horizon=3, lookahead=3, carry={'soc_initial': 'soc'})
         sources = span_sources()
         sweep = sps.solve_over(WINDOW, sources, axis)
@@ -852,7 +747,7 @@ class TestBuildSlice:
         )
 
     def test_the_window_a_carried_sweep_stopped_at_builds_alone(self, tmp_path):
-        """A carried sweep stops at a window that leaves nothing to hand on, and that window is the one to build alone."""
+        """A carried sweep stops at a window that leaves nothing to hand on, and that window builds alone."""
         axis, stopped = _stopped_at_the_second_window(tmp_path / 'runs')
         ran = sps.scan_archive(tmp_path / 'runs')
         assert ran.keys == [0, 3], 'the window that solved, and the one the sweep stopped at'
@@ -876,21 +771,13 @@ class TestBuildSlice:
         ],
     )
     def test_a_slice_the_sweep_never_reached_is_refused(self, key, refusal, tmp_path):
-        """Past where a carried sweep stopped, no slice was built, so there is nothing to build one from.
-
-        Read anyway, the tables would be empty and the slice built from a carried
-        parameter with no rows.
-        """
+        """Past where a carried sweep stopped, no slice was built, so there is nothing to build one from."""
         axis, stopped = _stopped_at_the_second_window(tmp_path / 'runs')
         with pytest.raises(sps.errors.SpecsolveError, match=re.escape(refusal)):
             sps.build_slice(WINDOW, stopped, axis, key, sweep=sps.scan_archive(tmp_path / 'runs'))
 
     def test_a_slice_is_built_from_its_cut_and_what_the_one_before_handed_on(self):
-        """`as_built` threads a carry for every caller, and asks for a slice's primal only when the next slice is asked for.
-
-        A caller that solves as it goes has the primal by then. The last slice
-        hands nothing on, so it is never asked.
-        """
+        """`as_built` threads a carry for every caller, and asks for a slice's primal only when the next is wanted."""
         slices = [Slice(key, {'seed': f'the seed of {key}', 'own': key}, cut=lambda table: table) for key in 'abc']
         asked: list[object] = []
 
@@ -911,12 +798,7 @@ class TestBuildSlice:
         assert [built.sources['own'] for built in rest] == ['b', 'c'], 'beside its own cut of everything else'
 
     def test_an_archived_sweep_rebuilds_each_slice_with_the_carry_it_was_solved_with(self, tmp_path):
-        """A slice was rebuilt from the seed in the sources, whatever the slice before it had handed on.
-
-        Here the first draw leaves `seed` at 0, so the second builds no `p`. The
-        rebuild read `seed` as 1, expected a `p` table the archive does not hold,
-        and refused its own answer.
-        """
+        """The first draw leaves `seed` at 0 so the second builds no `p`, which a rebuild from the first seed wanted."""
         sources = {
             'g': ['a', 'b'],
             'seed': pl.DataFrame({'value': [1.0]}),
@@ -932,7 +814,7 @@ class TestBuildSlice:
 
 class TestEvaluateAcrossASweep:
     def test_a_sweep_archive_evaluates_a_quantity_the_file_never_named_per_slice(self, tmp_path):
-        """`Sweep.evaluate` reads an undeclared quantity at each slice's own solution — matches solving that slice alone."""
+        """`Sweep.evaluate` reads an undeclared quantity at each slice's own solution, as that slice alone does."""
         axis = sps.EachLabel('scenario')
         sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, archive=tmp_path / 'study.zip')
         sweep = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'out')
@@ -956,7 +838,7 @@ class TestEvaluateAcrossASweep:
         assert scanned.equals(whole), 'a scanned sweep evaluates against the tables on disk, the same answer'
 
     def test_a_live_sweep_has_no_model_to_evaluate_against(self):
-        """A Sweep a live solve returned retains no model, so an undeclared expression says why — the archive is what carries one — while a declared name is stitched from what the sweep holds."""
+        """A live sweep keeps no model, so an undeclared expression names the archive and a declared one still reads."""
         spec = override(DISPATCH_SPEC, **{'expressions.spend': 'sum(p * cost, over=generator)'})
         runs = sps.solve_over(spec, scenario_sources(), sps.EachLabel('scenario'))
         with pytest.raises(sps.errors.SpecsolveError, match='no model behind it') as refused:
@@ -998,7 +880,7 @@ class TestEvaluateAcrossASweep:
         assert answer.evaluate('sum(p * cost)', per_window=True).height == len(answer), 'one total per window'
 
     def test_evaluate_refuses_a_quantity_reduced_over_the_sliced_dim_and_names_per_window(self, tmp_path):
-        """A scalar-per-window quantity has no labels of the sliced dimension to restore, so its answer is refused — as `expression` is."""
+        """A scalar per window has no labels of the sliced dimension to restore, so its answer is refused."""
         sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, archive=tmp_path / 'roll.zip')
         answer = sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'roll')
         with pytest.raises(sps.errors.SpecsolveError, match=r"no answer over 'snapshot'.*per_window=True"):
@@ -1061,11 +943,7 @@ class TestASweepArchive:
     def test_an_archived_sweep_keyed_by_datetimes_in_a_time_zone_reads_back(
         self, target: str, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """An archive holds every datetime in UTC, and a record names its slice by the key's text as it was solved.
-
-        The reader took the text off the archived key, which the move to UTC had
-        rewritten, so no record found its slice and polars refused the archive.
-        """
+        """An archive holds every datetime in UTC, and a record names its slice by the key's text as it was solved."""
         paris = zoneinfo.ZoneInfo('Europe/Paris')
         days = {'low': datetime(2025, 1, 1, tzinfo=paris), 'high': datetime(2025, 1, 2, tzinfo=paris)}
         by_day = load_by_scenario(list(days)).with_columns(
@@ -1128,13 +1006,7 @@ class TestASweepArchive:
     def test_a_windowed_sweep_runs_again_from_its_archive_whatever_shape_a_source_over_the_window_took(
         self, price: object, horizon: int | tuple[int, ...], tmp_path: Path
     ) -> None:
-        """Each window attaches from the archive what it attached from the sources.
-
-        A source over the windowed dimension is cut per window whatever shape it
-        arrived in, and archived whole, so a window cuts from the archive the rows
-        it cut from the sources. `soc_initial`, one number over no dimension, is
-        the same in every window.
-        """
+        """A source over the windowed dimension is cut per window whatever shape it arrived in, and archived whole."""
         spec = {**WINDOW, 'parameters': {**WINDOW['parameters'], 'price': {'dims': ['snapshot'], 'missing': 0}}}
         spec['objective'] = {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price * charge)'}
         axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0, carry={'soc_initial': 'soc'})
@@ -1366,7 +1238,7 @@ class TestARollingHorizonArchive:
     def test_a_name_with_no_answer_has_none_off_the_archive_and_reads_per_window(
         self, spec: Mapping[str, object], kind: str, name: str, read: Callable[..., pl.DataFrame], tmp_path: Path
     ) -> None:
-        """A quantity a rolling horizon cannot stitch has no answer off the archive either, and is all there per window."""
+        """A quantity a rolling horizon cannot stitch has no answer off the archive either, and reads per window."""
         runs = rolling_archive(tmp_path, spec)
         loaded = sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'loaded')
 
@@ -1381,12 +1253,7 @@ class TestARollingHorizonArchive:
     def test_a_rolling_horizon_reads_the_same_names_live_and_off_its_archive(
         self, kind: str, unstitchable: str, tmp_path: Path
     ) -> None:
-        """`to_dataset()` with no names reads every name that has an answer, live and off the archive alike.
-
-        Live, it listed every name the windows held, so a name not over the
-        windowed dimension made it raise, where the archive had left that name
-        out and read the rest.
-        """
+        """`to_dataset()` with no names reads every name that has an answer, live and off the archive alike."""
         pytest.importorskip('xarray')
         runs = rolling_archive(tmp_path, CAPPED)
         archived = sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'loaded').to_dataset(kind=kind)
@@ -1400,11 +1267,7 @@ class TestARollingHorizonArchive:
 
     @pytest.mark.parametrize('archived', [False, True], ids=['live', 'archived'])
     def test_a_kind_with_no_answer_over_the_window_names_what_it_left_out(self, archived: bool, tmp_path: Path) -> None:
-        """Every slice solved, so `to_dataset()` names the expression it could not stitch.
-
-        Off the archive it said every slice terminated optimal and the models
-        did not solve.
-        """
+        """Every slice solved, so `to_dataset()` names the expression it could not stitch and blames no solve."""
         runs = rolling_archive(tmp_path, WINDOW_TOTAL)
         sweep = sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'loaded') if archived else runs
         with pytest.raises(sps.errors.SpecsolveError, match=r'window_spend.*not over the windowed dimension'):

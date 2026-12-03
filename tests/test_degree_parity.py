@@ -37,11 +37,7 @@ class TestDegreeOneAgainstTheLinopyLane:
         ],
     )
     def test_both_lanes_refuse_the_same_expression(self, tmp_path, dispatch_spec_inputs, patch, match):
-        """Not just "both raise": both say the same thing.
-
-        The relational lane prefixes the entry it was querying, so its
-        message ends with the linopy one.
-        """
+        """Not just "both raise": both say the same thing."""
         data = dispatch_spec_inputs
         path = dispatch_spec_path(tmp_path, **patch)
 

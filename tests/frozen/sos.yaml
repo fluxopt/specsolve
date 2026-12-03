@@ -1,0 +1,95 @@
+# sos: what a set must be at load, and the optimum a set restricts two sites choosing among four sizes to.
+# Unrestricted the sites take everything (39), an SOS2 set an adjacent pair each (26), an SOS1 set one member each (14).
+models:
+  - &sizes
+    dimensions: {site: {dtype: str}, size: {dtype: int, ordered: true}}
+    parameters: {value: {dims: [site, size]}, cap: {dims: [site, size]}}
+    variables: {take: {dims: [site, size], bounds: {lower: 0, upper: cap}}}
+    objective: {sense: maximize, expression: 'sum(sum(take * value, over=site), over=size)'}
+  - &sos1 {<<: *sizes, sos: {pick: {variable: take, along: size, type: 1}}}
+  - &sos2 {<<: *sizes, sos: {pick: {variable: take, along: size, type: 2}}}
+data:
+  - &by_site_and_size {site: [north, north, north, north, south, south, south, south], size: [0, 1, 2, 3, 0, 1, 2, 3]}
+  - &two_sites
+    site: [north, south]
+    size: [0, 1, 2, 3]
+    value: {<<: *by_site_and_size, value: [1.0, 3.0, 2.0, 2.5, 5.0, 1.0, 4.0, 0.5]}
+    cap: {<<: *by_site_and_size, value: [4.0, 2.0, 3.0, 1.0, 1.0, 6.0, 2.0, 3.0]}
+
+cases:
+  - &malformed
+    id: a-malformed-set-is-a-load-error-naming-it/no-variable
+    why: Everything about a set that is decidable without data is refused at load, in words that name it.
+    spec: *sizes
+    patch: {sos: {pick: {type: 1, variable: nope, along: size}}}
+    call: check
+    expect: {raises: LanguageError, says: "'nope' is not a declared variable"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/no-dimension
+    patch: {sos: {pick: {type: 1, variable: take, along: site2}}}
+    expect: {raises: LanguageError, says: "undeclared dimension 'site2'"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/a-dimension-the-variable-does-not-carry
+    patch: {dimensions.other: {dtype: str}, sos: {pick: {type: 1, variable: take, along: other}}}
+    expect: {raises: LanguageError, says: "along 'other' is not a dim of variable 'take'"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/two-sets-over-one-variable
+    patch: {sos: {pick: {type: 1, variable: take, along: size}, again: {variable: take, along: size, type: 2}}}
+    expect: {raises: LanguageError, says: "already carries the set declared by 'again'"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/third-order
+    patch: {sos: {pick: {variable: take, along: size, type: 3}}}
+    expect: {raises: LanguageError, says: 'Write type: 1 or 2'}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/open-above
+    patch: {variables.take: {dims: [site, size], bounds: {lower: 0}}, sos: {pick: {type: 1, variable: take, along: size}}}
+    expect: {raises: LanguageError, says: has no upper bound}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/open-below
+    patch: {variables.take: {dims: [site, size], bounds: {upper: cap}}, sos: {pick: {type: 1, variable: take, along: size}}}
+    expect: {raises: LanguageError, says: has no lower bound}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/unknown-key
+    patch: {sos: {pick: {type: 1, variable: take, along: size, kind: 1}}}
+    expect: {raises: LanguageError, says: "unknown key 'kind'"}
+  - &both_lanes
+    id: both-lanes-and-the-enumeration-agree/sos1
+    why: The set written out restricts what the set restricts; both lanes and the LP file reach the enumerated optimum.
+    spec: *sos1
+    sources: *two_sites
+    call: both
+    lp: true
+    expect: {objective: 14.0}
+  - {<<: *both_lanes, id: both-lanes-and-the-enumeration-agree/sos2, spec: *sos2, expect: {objective: 26.0}}
+  - &native
+    id: the-native-sink-reaches-the-same-optimum/sos1
+    why: Gurobi branches on the set where HiGHS is handed it written out, and both give one answer.
+    spec: *sos1
+    sources: *two_sites
+    call: solve
+    solver: gurobi
+    expect: {objective: 14.0}
+  - {<<: *native, id: the-native-sink-reaches-the-same-optimum/sos2, spec: *sos2, expect: {objective: 26.0}}
+  - id: a-set-on-a-sink-with-no-concept-is-refused-naming-the-expansion
+    why: Nothing is rewritten at the handoff; the way past is the expansion, which the sos1 case above solves, or another sink.
+    spec: *sos1
+    sources: *two_sites
+    call: solve
+    expect: {raises: SpecsolveError, says: [special-ordered sets, expand(), gurobi]}
+  - <<: *both_lanes
+    id: a-member-that-may-go-negative-is-held-at-zero-from-below
+    why: The expansion links each member to its binary from both sides, so an unpicked one allowed down to -1 sits at zero.
+    patch: {variables.take: {dims: [site, size], bounds: {lower: -1, upper: cap}}}
+    lp: false
+  - <<: *both_lanes
+    id: a-sos2-set-of-one-member-restricts-nothing
+    why: The lone member of the south's set is left alone rather than linked to a neighbour that does not exist and pinned to zero.
+    spec: *sos2
+    patch:
+      parameters.live: {dims: [site, size], dtype: bool, missing: false}
+      variables.take: {dims: [site, size], bounds: {lower: 0, upper: cap}, where: live}
+    sources:
+      <<: *two_sites
+      live: {<<: *by_site_and_size, value: [true, true, true, true, true, false, false, false]}
+    lp: false
+    expect: {objective: 17.0}

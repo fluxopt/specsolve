@@ -1,0 +1,244 @@
+# relational: what attaching refuses and takes, which rows exist, and where this lane differs from the linopy one by design.
+models:
+  # A scalar parameter in a bound and in the objective, the two places a silent row multiplication is least visible.
+  - &scalar
+    dimensions: {i: {dtype: int}}
+    parameters: {s: {dims: []}}
+    variables: {x: {dims: [i], bounds: {lower: 0, upper: s}}}
+    constraints: {floor: {dims: [i], expression: x >= 1}}
+    objective: {sense: minimize, expression: 'sum(x * s, over=i)'}
+  - &named_n
+    dimensions: {n: {dtype: int}}
+    parameters: {cost: {dims: [n]}}
+    variables: {x: {dims: [n], bounds: {lower: 0, upper: 5}}}
+    constraints: {c: {dims: [n], expression: x <= 5}}
+    objective: {sense: maximize, expression: sum(x * cost)}
+  - &labelled
+    dimensions: {f: {dtype: str}}
+    parameters: {cost: {dims: [f], missing: 0}, cap: {dims: [f]}}
+    variables: {x: {dims: [f], bounds: {lower: 0, upper: cap}}}
+    constraints: {k: {dims: [f], expression: x <= cap}}
+    objective: {sense: maximize, expression: sum(x * cost)}
+  # A constant term beside a linear one, under each operator that acts along a dimension the constant does not carry;
+  # here the constant `d` is declared over that dimension, which is the rewrite the refusal names (#1137).
+  - &constant_beside_a_term
+    dimensions: {t: {dtype: int, ordered: true}}
+    parameters: {k: {dims: [t]}, d: {dims: [t]}, load: {dims: []}}
+    variables: {x: {dims: [t], where: t != 2, bounds: {lower: 0}}}
+    objective: {sense: minimize, expression: 'sum(x, over=t)'}
+  # A constant beside a term absent at t = 2; the powers of ten make a disagreement name the slot it kept.
+  - &absent_slot
+    dimensions: {t: {dtype: int, ordered: true}, r: {dtype: str}}
+    relations: {r_of: {key: t, values: r}}
+    parameters: {k: {dims: [t]}, d: {dims: [t]}, load: {dims: []}}
+    variables: {x: {dims: [t], where: t != 2, bounds: {lower: 0}}}
+    objective: {sense: minimize, expression: 'sum(x, over=t)'}
+data:
+  - &two_caps {f: [a, b], value: [5.0, 5.0]}
+  - &two_costs {f: [a, b], value: [1.0, 2.0]}
+  - &rewritten {k: [1.0, 1.0, 1.0], load: 10.0, t: {t: [0, 1, 2]}, d: [1.0, 1.0, 1.0]}
+  - &slots {t: {t: [0, 1, 2]}, r_of: {t: [0, 1, 2], r: [n, n, s]}, r: [n, s], k: [1.0, 1.0, 1.0], d: [1.0, 10.0, 100.0], load: 1000.0}
+
+cases:
+  - id: a-bound-parameter-short-of-a-coordinate-reads-its-declared-zero
+    why: 'cap is missing: 0, so x runs to 5 and 6, and at i=2, where cap has no row, is held to 0.'
+    spec:
+      dimensions: {i: {dtype: int}}
+      parameters: {cap: {dims: [i], missing: 0}}
+      variables: {x: {dims: [i], bounds: {lower: 0, upper: cap}}}
+      constraints: {c: {dims: [i], expression: x >= 0}}
+      objective: {sense: maximize, expression: 'sum(x, over=i)'}
+    sources: {i: [0, 1, 2], cap: {i: [0, 1], value: [5.0, 6.0]}}
+    call: solve
+    expect: {objective: 11.0, primal: {x: [5.0, 6.0, 0.0]}}
+  - &one_row
+    id: a-dimensionless-parameter-must-be-one-row/2
+    why: No dimensions means one value broadcast by joining on nothing, so a second row would multiply rows and is refused (#166).
+    spec: *scalar
+    sources: {s: {value: [1.0, 1.0]}}
+    call: build
+    expect: {raises: DataError, matches: "parameter 's' .* its source has 2 rows"}
+  - <<: *one_row
+    id: a-dimensionless-parameter-must-be-one-row/0
+    sources: {s: {value: []}}
+    expect: {raises: DataError, matches: "parameter 's' .* its source has 0 rows"}
+  - id: a-dimensionless-parameter-of-one-row-still-builds
+    why: The control, the shape the check exists to let through; x is 1 at both coordinates of i, times s.
+    spec: *scalar
+    sources: {i: [0, 1], s: {value: [10.0]}}
+    call: solve
+    expect: {objective: 20.0, primal: {x: [1.0, 1.0]}}
+  - id: a-dimension-named-n-is-still-a-legal-dimension/solves
+    why: The duplicate-row check counts rows beside the dimensions it grouped by, and its count column may not claim the name n.
+    spec: *named_n
+    sources: {n: [1, 2], cost: {n: [1, 2], value: [1.0, 2.0]}}
+    call: solve
+    expect: {objective: 15.0}
+  - id: a-dimension-named-n-is-still-a-legal-dimension/a-doubled-row-is-still-refused
+    why: The check the column belongs to still catches its own case.
+    spec: *named_n
+    sources: {n: [1, 2], cost: {n: [1, 1, 2], value: [1.0, 9.0, 2.0]}}
+    call: build
+    expect: {raises: DataError, says: parameter 'cost'}
+  - id: a-dimension-with-no-labels-is-refused-rather-than-taking-them-from-the-data/refused
+    why: Labels read out of the parameters would be the definition, so a mistyped one could not be told from a new one.
+    spec: *labelled
+    sources: {cost: *two_costs, cap: *two_caps}
+    call: solve
+    expect: {raises: DataError, says: dimension 'f' has no labels}
+  - id: a-dimension-with-no-labels-is-refused-rather-than-taking-them-from-the-data/supplied
+    why: Handed its labels as a table, the same data solves.
+    spec: *labelled
+    sources: {cost: *two_costs, cap: *two_caps, f: {f: [a, b]}}
+    call: solve
+    expect: {objective: 15.0}
+  - id: a-where-naming-an-undeclared-label-admits-nothing
+    why: A quoted label the dimension does not carry holds nowhere, compared as a string since the Enum would refuse the stranger.
+    spec:
+      dimensions: {node: {dtype: str}}
+      parameters: {cap: {dims: [node]}}
+      variables: {x: {dims: [node], bounds: {lower: 0, upper: cap}}}
+      constraints: {k: {dims: [node], where: node == 'zzz', expression: x >= cap}}
+      objective: {sense: minimize, expression: 'sum(x, over=node)'}
+    sources: {node: [a, b], cap: {node: [a, b], value: [1.0, 2.0]}}
+    call: solve
+    tolerance: 0
+    expect: {rows: 0, objective: 0.0}
+  - id: a-variable-and-a-constraint-may-share-a-name
+    why: Columns and rows are numbered apart, and pad pushes the variable's columns off the rows of the constraint named like it.
+    spec:
+      dimensions: {i: {dtype: int}}
+      parameters: {cap: {dims: [i]}}
+      variables: {pad: {dims: [i], bounds: {lower: 0, upper: 0}}, x: {dims: [i], bounds: {lower: 0}}}
+      constraints: {x: {dims: [i], expression: x >= cap}}
+      objective: {sense: minimize, expression: 'sum(x, over=i)'}
+    sources: {i: [0, 1, 2], cap: {i: [0, 1, 2], value: [1.0, 2.0, 3.0]}}
+    call: solve
+    expect: {primal: {x: [1.0, 2.0, 3.0], pad: [0.0, 0.0, 0.0]}, dual: {x: [1.0, 1.0, 1.0]}}
+  - id: a-label-the-dimension-does-not-have-is-refused/the-labels-it-has-solve
+    why: The control for the typo below.
+    spec: *labelled
+    sources: {f: [a, b], cost: *two_costs, cap: *two_caps}
+    call: solve
+    expect: {objective: 15.0}
+  - id: a-label-the-dimension-does-not-have-is-refused/a-typo
+    why: b mistyped as zz would leave b a zero cost and solve to 5.0 where 15.0 is right, so the refusal names the label (#350).
+    spec: *labelled
+    sources: {f: [a, b], cost: {f: [a, zz], value: [1.0, 2.0]}, cap: *two_caps}
+    call: solve
+    expect: {raises: DataError, says: ["'zz'", typo]}
+  - &null_label
+    id: a-null-label-is-refused/a-cost-leading-with-a-null
+    why: A null label is refused like any label the dimension does not have, and named, where it once joined nothing.
+    spec: *labelled
+    sources: {f: [a, b], cost: {f: [null, b], value: [1.0, 2.0]}, cap: *two_caps}
+    call: solve
+    expect: {raises: DataError, says: None}
+  - <<: *null_label
+    id: a-null-label-is-refused/a-bound-leading-with-a-null
+    sources: {f: [a, b], cost: *two_costs, cap: {f: [null, b], value: [1.0, 2.0]}}
+  - <<: *null_label
+    id: a-null-label-is-refused/a-bound-ending-with-a-null
+    sources: {f: [a, b], cost: *two_costs, cap: {f: [b, null], value: [1.0, 2.0]}}
+  - id: a-missing-row-is-still-only-sparse
+    why: A row that is absent reads as a zero coefficient; only a row that is present and unaddressable is a typo.
+    spec: *labelled
+    sources: {f: [a, b], cost: {f: [a], value: [1.0]}, cap: *two_caps}
+    call: solve
+    expect: {objective: 5.0}
+  - id: every-multi-valued-coordinate-is-named-at-once
+    why: The pass is over the relation's rows, so both lines it maps twice arrive in one count and one refusal (#273).
+    spec:
+      dimensions: {bus: {dtype: str}, line: {}}
+      relations: {from: {key: line, values: bus}, to: {key: line, values: bus}}
+      parameters: {cap: {dims: [line]}}
+      variables: {f: {dims: [line], bounds: {lower: 0, upper: cap}}}
+      constraints: {k: {dims: [line], expression: f <= cap}}
+      objective: {sense: maximize, expression: sum(f)}
+    sources:
+      cap: {line: [l1, l2], value: [1.0, 1.0]}
+      line: {line: [l1, l2]}
+      bus: [b1, b2]
+      from: {line: [l1, l1, l2, l2], bus: [b1, b2, b1, b2]}
+      to: {line: [l1, l2], bus: [b2, b1]}
+    call: solve
+    expect: {raises: DataError, says: [l1, l2]}
+  - id: equal-bounds-pin-a-variable-so-one-equation-covers-both-regimes
+    why: Pinned at 10 the envelope is 0.8 * 10, and free to 50 it is 0.8 * 50, out of the one row.
+    spec:
+      dimensions: {f: {dtype: str}}
+      parameters: {relmax: {dims: [f]}, size_lb: {dims: [f]}, size_ub: {dims: [f]}}
+      variables: {rate: {dims: [f], bounds: {lower: 0, upper: 1000}}, size: {dims: [f], bounds: {lower: size_lb, upper: size_ub}}}
+      constraints: {envelope: {dims: [f], expression: rate - relmax * size <= 0}}
+      objective: {sense: maximize, expression: 'sum(rate, over=f)'}
+    sources:
+      f: [fixed, sized]
+      relmax: {f: [fixed, sized], value: [0.8, 0.8]}
+      size_lb: {f: [fixed, sized], value: [10.0, 0.0]}
+      size_ub: {f: [fixed, sized], value: [10.0, 50.0]}
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect: {primal: {rate: {fixed: 8.0, sized: 40.0}}}
+  - &rewrite
+    id: the-rewrite-the-lane-gap-names-reaches-the-answer/sum-over
+    why: Declared over the dimension, the constant has its rows and reaches the linopy lane's answer for the file as written (#1137).
+    spec: *constant_beside_a_term
+    patch: {constraints.bal: {dims: [], expression: 'sum(x * k + d, over=t) >= load'}}
+    sources: *rewritten
+    call: solve
+    expect: {objective: 8.0}
+  - <<: *rewrite
+    id: the-rewrite-the-lane-gap-names-reaches-the-answer/sum-by
+    patch:
+      dimensions.r: {dtype: str}
+      relations: {r_of: {key: t, values: r}}
+      constraints.bal: {dims: [], expression: 'sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load'}
+    sources: {<<: *rewritten, r: [n, s], r_of: {t: [0, 1, 2], r: [n, n, s]}}
+  - <<: *rewrite
+    id: the-rewrite-the-lane-gap-names-reaches-the-answer/shift
+    patch: {constraints.bal: {dims: [], expression: 'sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load'}}
+  - <<: *rewrite
+    id: the-rewrite-the-lane-gap-names-reaches-the-answer/sum-back
+    patch: {constraints.bal: {dims: [], expression: 'sum(sum_back(x * k + d, along=t, window=2), over=t) >= load'}}
+    expect: {objective: 3.0}
+  - &slot
+    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/sum-over
+    why: Every operator that moves along a dimension drops the constant with the term, and the linopy lane is the reference (#1142).
+    spec: *absent_slot
+    patch: {constraints.bal: {dims: [], expression: 'sum(x * k + d, over=t) >= load'}}
+    sources: *slots
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 989.0}
+  - <<: *slot
+    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/sum-by
+    patch: {constraints.bal: {dims: [], expression: 'sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load'}}
+  - <<: *slot
+    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/shift-forward
+    patch: {constraints.bal: {dims: [], expression: 'sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load'}}
+  - <<: *slot
+    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/shift-back
+    patch: {constraints.bal: {dims: [], expression: 'sum(shift(x * k + d, along=t, offset=-1, edge=0), over=t) >= load'}}
+    expect: {objective: 990.0}
+  - <<: *slot
+    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/shift-wrap
+    patch: {constraints.bal: {dims: [], expression: "sum(shift(x * k + d, along=t, offset=1, edge='wrap'), over=t) >= load"}}
+  - <<: *slot
+    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/at
+    patch: {constraints.bal: {dims: [], expression: 'sum(at(sum(x * k + d, over=t, by=r_of[r]), by=r_of[r]), over=t) >= load'}}
+    expect: {objective: 489.0}
+  - <<: *slot
+    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/sum-back
+    patch: {constraints.bal: {dims: [], expression: 'sum(sum_back(x * k + d, along=t, window=2), over=t) >= load'}}
+    expect: {objective: 489.0}
+  - id: a-column-name-outside-the-declared-dims-is-an-error
+    why: Refused by attaching, which asks it of a parquet path as well as a table, in one wording.
+    spec:
+      dimensions: {from_bus: {dtype: str}, to_bus: {dtype: str}}
+      parameters: {cap: {dims: [from_bus, to_bus]}}
+      variables: {f: {dims: [from_bus, to_bus], bounds: {lower: 0, upper: cap}}}
+      objective: {sense: maximize, expression: sum(f)}
+    sources: {cap: {banana: [n1, n2, n1, n2], to_bus: [n1, n1, n2, n2], value: [1.0, 5.0, 500.0, 1.0]}}
+    call: build
+    expect: {raises: DataError, says: is missing columns}

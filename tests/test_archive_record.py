@@ -1,7 +1,6 @@
-"""What an archive records of each solve: its cost, the solver and packages that answered, and the settings to solve it again.
+"""What an archive records of each solve: its cost, the solver and packages that answered, and the settings to redo it.
 
-``test_archive.py`` holds what an archive is and how it is read. Every claim
-here is about the record and the metrics beside an answer.
+Every claim is about the record and the metrics beside an answer; ``test_archive.py`` holds what an archive is.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._answer.layout import ANSWER_LAYOUT, METRICS_FILE
-from specsolve._answer.records import Metrics, Provenance, Record
+from specsolve._answer.records import NO_PROVENANCE, Metrics, Provenance, Record, settings_of
 from specsolve._api import _provenance
 from specsolve._archive_layout import ANSWER_DIR
 from specsolve._names import RUN
@@ -200,19 +199,15 @@ class TestTheProvenanceARecordCarries:
             'specsolve': sps.__version__,
             'outputs': [],
         }, (
-            'the layout this package writes, beside the version that wrote it and the outputs it carries, none by default'
+            'the layout this package writes, beside the version that wrote it and the outputs it carries, '
+            'none by default'
         )
 
     @pytest.mark.parametrize('scale', [pytest.param(1.0, id='with-values'), pytest.param(100.0, id='infeasible')])
     def test_a_record_names_the_solver_and_the_packages_that_produced_it(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, scale: float
     ) -> None:
-        """An answer kept for months outlives the environment that solved it.
-
-        Before, the record named no solver, no solver option and no mathspec, so an
-        archive could not say what would have to be installed to solve it again.
-        An answer with no values is read back on a path of its own, so it is a case.
-        """
+        """An archive says what to install to solve it again, and an answer with no values reads back on its own."""
         inputs = {**dispatch_table_inputs, 'load': dispatch_table_inputs['load'].with_columns(pl.col('value') * scale)}
         with sps.solve(
             dispatch_yaml, inputs, solver_options={'time_limit': 60.0, 'presolve': 'on'}, archive=tmp_path / 'case'
@@ -245,12 +240,7 @@ class TestTheProvenanceARecordCarries:
         ],
     )
     def test_the_recorded_options_are_json_every_reader_decodes(self, value: object, decoded: object) -> None:
-        """A recorded option is read back by tools that take strict JSON only.
-
-        Before, ``time_limit=math.inf``, which is HiGHS's own default, was written
-        as ``Infinity``, which is not JSON, so polars' ``str.json_decode`` raised.
-        A ``numpy.int64`` was written as the string ``"4"`` rather than the number.
-        """
+        """``math.inf``, HiGHS's default, was written as ``Infinity``, not JSON, and a ``numpy.int64`` as ``"4"``."""
         written = _provenance('highs', {'time_limit': value}).solver_options
         assert pl.Series([written]).str.json_decode().to_list() == [{'time_limit': decoded}], (
             'a non-finite number is its name as a string, and a numpy scalar is the number it holds'
@@ -271,12 +261,7 @@ class TestTheProvenanceARecordCarries:
         ],
     )
     def test_an_option_off_the_solvers_list_is_recorded_by_name_alone(self, option: str) -> None:
-        """Gurobi takes its licence credentials as options, and an archive goes to shared storage.
-
-        Only an option on the solver's list keeps its value, so a name nobody
-        listed cannot leak. The name stays, so the record still says it was set.
-        `TimeLimit` is on the list in another letter case, as Gurobi reads it.
-        """
+        """Gurobi takes licence credentials as options, so only a listed option keeps its value, in any letter case."""
         pytest.importorskip('gurobipy')
         written = json.loads(_provenance('gurobi', {option: 'hunter2', 'TimeLimit': 60}).solver_options or '')
         assert written == {option: '<not recorded>', 'TimeLimit': 60}, (
@@ -301,10 +286,7 @@ class TestTheProvenanceARecordCarries:
 
     @pytest.mark.parametrize('name', sorted(SOLVERS))
     def test_every_recorded_option_is_written_casefolded(self, name: str) -> None:
-        """A caller's option is casefolded before the lookup, so a list element with a capital never matches.
-
-        Xpress takes a control in all upper case too, so the check against the solver passes `TIMELIMIT`.
-        """
+        """A caller's option is casefolded before the lookup, so a list element with a capital never matches."""
         listed = SOLVERS[name].recorded_options
         assert [option for option in sorted(listed) if option != option.casefold()] == [], (
             f'every option {name} records is written casefolded'
@@ -380,7 +362,7 @@ class TestSolvingAgainWithTheRecordedSettings:
     def test_an_archived_answer_solves_again_with_the_settings_it_recorded(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """The spec, the sources and the settings are everything a solve takes, so an archive asks its question again whole."""
+        """The spec, the sources and the settings are all a solve takes, so an archive asks its question again whole."""
         sps.solve(
             dispatch_yaml, dispatch_table_inputs, solver_options={'time_limit': 60.0}, archive=tmp_path / 'case'
         ).close()
@@ -394,13 +376,7 @@ class TestSolvingAgainWithTheRecordedSettings:
             assert again.provenance.solver_options == archived.provenance.solver_options
 
     def test_the_settings_are_the_record_with_nothing_converted(self) -> None:
-        """The record writes `time_limit=inf` and a file name `inf` alike, so reading either back as a number would guess.
-
-        HiGHS reads the string `'inf'` as the number. Gurobi and Xpress refuse it, loudly, and the caller passes
-        the number again.
-        """
-        from specsolve._answer.records import settings_of
-
+        """The record writes `time_limit=inf` and a file name `inf` alike, so reading one back as a number guesses."""
         written = _provenance('highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=['log_file'])
 
         assert settings_of(written, 'this answer')['solver_options'] == {'log_file': 'inf', 'time_limit': 'inf'}, (
@@ -418,8 +394,6 @@ class TestSolvingAgainWithTheRecordedSettings:
             assert again.objective == archived.objective
 
     def test_an_answer_no_solve_wrote_has_no_settings_to_solve_with(self) -> None:
-        from specsolve._answer.records import NO_PROVENANCE, settings_of
-
         with pytest.raises(sps.errors.SpecsolveError, match='records no solver'):
             settings_of(NO_PROVENANCE, 'this answer')
 
@@ -427,7 +401,7 @@ class TestSolvingAgainWithTheRecordedSettings:
     def test_a_value_an_archive_did_not_keep_is_refused_by_name(
         self, verb: str, dispatch_yaml: Path, dispatch_table_inputs
     ) -> None:
-        """`<not recorded>` stands where an archive kept no value, so a solve handed it would run on a setting nobody chose."""
+        """`<not recorded>` stands where no value was kept; a solve handed it would run on a setting nobody chose."""
         options = {'time_limit': 60.0, 'mip_max_nodes': '<not recorded>'}
 
         with pytest.raises(sps.errors.SpecsolveError, match=r"'mip_max_nodes'.*also_record"):

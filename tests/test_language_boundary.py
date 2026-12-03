@@ -24,12 +24,7 @@ def _objective(expression: str) -> dict:
 class TestTheLanguageBoundary:
     @pytest.mark.parametrize('path', SPEC_PATHS, ids=lambda p: p.name)
     def test_every_shipped_example_is_inside_the_language(self, path):
-        """Every dimension rule, over the corpus this repository ships, and then compiling.
-
-        The language sweeps the rules over its own probes; this is the same sweep
-        over the gallery and the ports. Loading a ``Spec`` runs every dimension rule, and
-        the result must then lower.
-        """
+        """Every dimension rule, over the corpus this repository ships, and then compiling."""
         expanded(path, 'piecewise')
 
     @pytest.mark.parametrize(
@@ -64,13 +59,7 @@ class TestTheLanguageBoundary:
         ],
     )
     def test_outside_the_language_is_a_load_error(self, patch, match):
-        """The refusal reaches the caller through ``sps.check``, with no data attached.
-
-        Two rows, one per position the verb has to reach; the rules themselves are
-        swept in mathspec's ``test_degree.py``. A named expression is checked where
-        the math reads it, so a dual smuggled into the objective through one is
-        refused there, and one the math never reads is held to nothing.
-        """
+        """The refusal reaches the caller through ``sps.check``, with no data attached."""
         with pytest.raises(LanguageError, match=match):
             sps.check(schema_of(DISPATCH, **patch))
 

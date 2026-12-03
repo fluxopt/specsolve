@@ -48,10 +48,7 @@ class TestTheBenchmarkCorpus:
             assert model is not None
 
     def test_every_model_backs_a_case(self, bench_cases):
-        """No model nothing runs, and no case whose model was renamed away.
-
-        A case that generates its model per rung is gated by `bench/test_harness.py`.
-        """
+        """No model nothing runs, and no case whose model was renamed away."""
         static = sorted(name for name, case in bench_cases.CASES.items() if case.spec is not None)
         assert static == CASE_NAMES
         for name, case in bench_cases.CASES.items():

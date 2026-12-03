@@ -1,8 +1,6 @@
-"""The scoping divergences, checked against the linopy lane itself.
+"""The linopy lane refuses what the relational lane refuses, in the same place, and builds the same model.
 
-The rules are mathspec's and are swept there. This module checks that the
-linopy lane refuses what the relational lane refuses, in the same place, for the
-same reason.
+A bool condition and the empty coordinate are in ``frozen/resolution_parity.yaml``.
 """
 
 from __future__ import annotations
@@ -43,15 +41,15 @@ ACCEPTED = [
     'p_max > 0 OR shift(load > 100, along=snapshot, offset=1)',
 ]
 
-#: Conditions this sweep cannot host, with the test that checks each instead. A
+#: Conditions this sweep cannot host, with the test or frozen case that checks each instead. A
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
 #: ``balance`` does not (#469); dispatch declares no relation.
 COVERED_ELSEWHERE = {
-    'VariableDefined': ('tests/test_relational.py::test_a_bare_variable_name_in_a_where_asks_whether_it_exists'),
-    'RelationComparison': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
-    'RelationPairComparison': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
-    'RelationDefined': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
-    'JoinedCondition': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
+    'VariableDefined': 'tests/frozen/absence.yaml::a-bare-variable-name-in-a-where-asks-whether-it-exists',
+    'RelationComparison': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
+    'RelationPairComparison': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
+    'RelationDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
+    'JoinedCondition': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
     'ConditionReference': 'tests/test_resolution_parity.py::test_a_named_condition_builds_the_model_its_condition_builds',
 }
 
@@ -97,30 +95,6 @@ EMPTY_FOREACH_SPEC = {
 }
 
 
-BOOL_CONDITION_SPEC = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'active': {'dims': ['t'], 'dtype': 'bool', 'missing': False}, 'cap': {'dims': ['t']}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'floor': {'dims': ['t'], 'expression': 'x >= cap', 'where': 'active'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
-}
-
-
-#: A budget row over no dimensions, because `sum` reduces the only one away — and a
-#: scalar `slack` column and scalar `budget` value beside it, so one model
-#: carries the empty coordinate in all three positions it can appear in.
-SCALAR_ROW_SPEC = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['f']}, 'budget': {'dims': []}},
-    'variables': {
-        'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}},
-        'slack': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'constraints': {'budget_row': {'dims': [], 'expression': 'sum(x, over=f) - slack <= budget'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-}
-
-
 class TestBothLanesResolveAConditionAlike:
     @pytest.mark.parametrize(
         ('where', 'match'),
@@ -142,10 +116,7 @@ class TestBothLanesResolveAConditionAlike:
             sps.check(path)
 
     def test_both_lanes_refuse_a_comparison_that_carries_no_variable(self, tmp_path, dispatch_spec_inputs):
-        """A constraint whose two sides are both constants decides nothing (#1171).
-
-        It is decidable with no data attached, so both lanes refuse it at load.
-        """
+        """A constraint whose two sides are both constants decides nothing, so both lanes refuse it at load (#1171)."""
         data = dispatch_spec_inputs
         path = dispatch_spec_path(tmp_path, **{'constraints.balance.expression': 'p_max <= 1'})
 
@@ -157,12 +128,7 @@ class TestBothLanesResolveAConditionAlike:
 
     @pytest.mark.parametrize('where', ACCEPTED)
     def test_both_lanes_build_the_same_model(self, tmp_path, dispatch_spec_inputs, where):
-        """Both lanes agree on *which* model they built, feasible or not.
-
-        A condition that leaves snapshot 0 absent leaves the balance row unsatisfiable; that
-        is not the claim here, and neither lane is asked to make every condition
-        feasible.
-        """
+        """Both lanes agree on *which* model they built, feasible or not."""
         _both_lanes_agree(dispatch_spec_path(tmp_path, **{'variables.p.where': where}), dispatch_spec_inputs, where)
 
     def test_a_named_condition_builds_the_model_its_condition_builds(self, tmp_path, dispatch_spec_inputs):
@@ -173,7 +139,7 @@ class TestBothLanesResolveAConditionAlike:
         _both_lanes_agree(named, dispatch_spec_inputs, 'NOT generates')
 
     def test_every_resolved_condition_is_parity_tested(self):
-        """Every resolved condition is exercised by ACCEPTED or COVERED_ELSEWHERE, so a new node cannot arrive untested."""
+        """Every resolved condition is in ACCEPTED or COVERED_ELSEWHERE, so a new node cannot arrive untested."""
         import dataclasses
         from typing import get_args
 
@@ -201,19 +167,6 @@ class TestBothLanesResolveAConditionAlike:
             f'resolved conditions with no both-lanes test: {sorted(t.__name__ for t in missing)}. '
             f'Add it to ACCEPTED, or to COVERED_ELSEWHERE naming the test that does cover it.'
         )
-
-    def test_a_bool_parameter_is_a_condition_on_both_lanes(self):
-        """A bool parameter reads as its own value: true keeps the row, false leaves it absent,
-        and an absent row leaves it absent.
-        """
-        data = {
-            't': [0, 1, 2],
-            'active': pd.Series({0: True, 1: False}),
-            'cap': pd.Series({0: 1.0, 1: 1.0, 2: 1.0}),
-        }
-
-        with differential(BOOL_CONDITION_SPEC, data) as run:
-            assert run.oracle == 1.0, 'true keeps the floor at t=0 only, so exactly one x sits at its cap'
 
     def test_a_datetime_boundary_is_sayable_on_both_lanes(self, tmp_path):
         """A quoted ISO date in a `where` names a boundary on a datetime dimension (#460)."""
@@ -268,13 +221,7 @@ class TestARowLeftWithNothing:
     """A row with no variable, or over no member, is built on neither lane."""
 
     def test_a_constraint_row_left_with_no_variables(self, tmp_path, dispatch_spec_inputs):
-        """A *variable* left absent can orphan a *constraint* row no `where` touches, and neither lane builds it.
-
-        `where: "snapshot > 0"` on `p` leaves `balance` at snapshot 0 with no
-        terms; kept, the row reads `0 == 80` and the model is infeasible. The
-        omission is asserted too: dropping a declared row is only defensible
-        because the build says it happened.
-        """
+        """A variable left absent orphans a row no `where` touches; neither lane builds it, and the build says so."""
         data = dispatch_spec_inputs
         path = dispatch_spec_path(tmp_path, **{'variables.p.where': 'snapshot > 0'})
 
@@ -291,12 +238,7 @@ class TestARowLeftWithNothing:
 
     @pytest.mark.parametrize('sense', ['==', '<=', '>='], ids=['equality', 'upper-bound', 'lower-bound'])
     def test_a_row_over_a_dimension_with_no_members_is_not_built_on_either_lane(self, sense: str):
-        """The same rule as above, reached where the *dimension* is empty (#1108).
-
-        A reduction over a set with no labels is `0`, so `sum(w, over=k) == 1`
-        is a row about constants alone and neither lane builds it, whatever the
-        sense.
-        """
+        """A sum over a dimension with no labels is 0, so the row is about constants alone in any sense (#1108)."""
         spec = override(EMPTY_AXIS_SPEC, **{'constraints.convex.expression': f'sum(w, over=k) {sense} 1'})
         data = {
             'g': pd.Index(['a', 'b'], name='g'),
@@ -319,11 +261,7 @@ class TestARowLeftWithNothing:
             assert run.oracle == 20.0, 'both `p` reach their bound — an absent row pins nothing'
 
     def test_a_constraint_ranging_over_a_dimension_with_no_members_is_not_built_on_either_lane(self):
-        """The rule of the test above, reached from the term the sum keeps.
-
-        The sum reduces a full dimension while its term carries the empty one, so
-        every row of the result is empty and neither lane builds the constraint.
-        """
+        """The sum reduces a full dimension while its term carries the empty one, so every row it leaves is empty."""
         data = {
             't': pd.Index([0, 1], name='t', dtype='int64'),
             'cycle': pd.Index([], name='cycle', dtype='object'),
@@ -342,38 +280,3 @@ class TestARowLeftWithNothing:
             assert 'kvl' not in run.model.constraints, 'a constraint with no rows was built anyway'
             assert run.relational.metrics().rows == 0, 'the relational lane built a row over an empty dimension'
             assert run.oracle == 0.0, 'nothing pins `s` above its lower bound — an absent constraint constrains nothing'
-
-    def test_the_empty_coordinate_builds_on_both_lanes(self):
-        """A scalar row, a scalar column and a scalar value, in one model (#320).
-
-        A product over no dimensions has one coordinate, not none.
-        """
-        data = {'f': ['a', 'b', 'c'], 'cost': pd.Series({'a': 1.0, 'b': 2.0, 'c': 3.0}), 'budget': 120.0}
-
-        with differential(SCALAR_ROW_SPEC, data) as run:
-            assert run.oracle == 360.0
-            assert run.result.dual('budget_row').height == 1, 'each claim is one — not zero, and not one per f'
-            assert run.result.primal('slack').to_dicts() == [{'value': 10.0}]
-            assert run.result.primal('x').sort('f')['value'].to_list() == [0.0, 30.0, 100.0]
-
-    @pytest.mark.parametrize(
-        ('threshold', 'rows', 'objective'),
-        [
-            pytest.param(999.0, 0, 600.0, id='left-absent'),
-            pytest.param(10.0, 1, 360.0, id='kept'),
-        ],
-    )
-    def test_a_narrowed_scalar_variable_takes_its_row_with_it(self, threshold, rows, objective):
-        """Absence spreads through arithmetic at no dimension either (#340).
-
-        The condition is data, so the *same file* drops the row or keeps it depending
-        only on what `budget` turns out to be.
-        """
-        spec = override(SCALAR_ROW_SPEC, **{'variables.slack.where': f'budget > {threshold}'})
-        data = {'f': ['a', 'b', 'c'], 'cost': pd.Series({'a': 1.0, 'b': 2.0, 'c': 3.0}), 'budget': 120.0}
-
-        with differential(spec, data) as run:
-            assert run.oracle == objective
-            assert run.result.dual('budget_row').height == rows, (
-                'the row is gone, not slackened: a dropped row has no dual'
-            )

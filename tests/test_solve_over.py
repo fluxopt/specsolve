@@ -1,7 +1,6 @@
 """The fold: one plan per slice, and the answers stitched back together.
 
-Every claim here is about slicing, coupling and folding, not the language: the
-windowed model ``WINDOW`` uses only constructs that ship.
+What a sweep refuses, the key a slice is read under and what a carry hands on are in ``frozen/solve_over.yaml``.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ from specsolve._inputs import as_program
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import axis_from
-from tests.conftest import DISPATCH_SPEC, EXECUTORS, Inline, answer_of, entered, override
+from tests.conftest import DISPATCH_SPEC, EXECUTORS, SWEEP_SHAPES, Inline, answer_of, entered, override
 from tests.models import (
     SPENDING,
     STATIC,
@@ -47,17 +46,11 @@ from tests.models import (
 
 STORES = ['battery', 'pumped']
 
-#: Dispatch, declaring no scenario: the slice column never appears
-#: in the model.
+#: Dispatch, declaring no scenario: the slice column never appears in the model.
 DISPATCH = DISPATCH_SPEC
 
-#: The same storage, but two of them — so `soc` is over `(t, storage)` and the
-#: carried `soc_initial` over `(storage)`. The carry drops `t` and `storage`
-#: rides along.
-#:
-#: `charge` and `discharge` are capped well below a window's worth so a store
-#: cannot empty itself before its horizon end; otherwise every window ends at zero and
-#: carrying the state is indistinguishable from not carrying it.
+#: Two stores, so `soc` is over `(snapshot, storage)` and the carried `soc_initial` over `(storage)`. `charge` and
+#: `discharge` are capped below a window's worth, or every window ends empty and a carry is told from none by nothing.
 MULTI_STORE = {
     'dimensions': {
         'snapshot': {'dtype': 'int', 'ordered': True},
@@ -97,15 +90,9 @@ MULTI_STORE = {
 }
 
 #: A myopic pathway: what a period builds is what the next period already has.
-#: `total` and `existing` are both over `(generator)`, so the carry drops
-#: nothing and the whole vector moves.
 MYOPIC = {
     'dimensions': {'generator': {'dtype': 'str'}},
-    'parameters': {
-        'existing': {'dims': ['generator']},
-        'cost': {'dims': ['generator']},
-        'demand': {'dims': []},
-    },
+    'parameters': {'existing': {'dims': ['generator']}, 'cost': {'dims': ['generator']}, 'demand': {'dims': []}},
     'variables': {
         'build': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 50}},
         'total': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 200}},
@@ -153,9 +140,8 @@ def coordinate_sources(coordinates: list, load: float = 5.0) -> dict[str, object
     }
 
 
-#: Window geometries whose *tail* differs: a final window of one, a final
-#: window of ``horizon``, a windowed dimension shorter than a single window, and a tail that
-#: divides exactly.
+#: Window geometries whose *tail* differs: a final window of one, a final window of ``horizon``, a windowed dimension
+#: shorter than a single window, and a tail that divides exactly.
 GEOMETRIES = [
     pytest.param(periods, horizon, lookahead, id=f'n{periods}-h{horizon}-la{lookahead}')
     for periods in (1, 2, 5, 7, 12)
@@ -177,31 +163,16 @@ def overlapping() -> sweep_module.Sweep:
 _OPTIONS = {'time_limit': math.inf, 'presolve': 'on'}
 
 
-def _serial(tmp_path) -> pl.DataFrame:
-    return sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario'), solver_options=_OPTIONS).records
-
-
-def _pooled(tmp_path) -> pl.DataFrame:
-    with ThreadPoolExecutor(2) as pool:
-        axis = sps.EachLabel('scenario')
-        return sps.solve_over(DISPATCH, scenario_sources(), axis, executor=pool, solver_options=_OPTIONS).records
+def _by_scenario(shape):
+    """The record of the scenario sweep in one of ``SWEEP_SHAPES``."""
+    return lambda tmp_path: (
+        shape(tmp_path, DISPATCH, scenario_sources(), sps.EachLabel('scenario'), solver_options=_OPTIONS).records
+    )
 
 
 def _rolling(tmp_path) -> pl.DataFrame:
     carry = {'soc_initial': 'soc'}
     return sps.solve_over(WINDOW, span_sources(), replace(WINDOW_AXIS, carry=carry), solver_options=_OPTIONS).records
-
-
-def _scanned(tmp_path) -> pl.DataFrame:
-    axis = sps.EachLabel('scenario')
-    sps.solve_over(DISPATCH, scenario_sources(), axis, archive=tmp_path / 'case', solver_options=_OPTIONS)
-    return sps.scan_archive(tmp_path / 'case').records
-
-
-def _read(tmp_path) -> pl.DataFrame:
-    axis = sps.EachLabel('scenario')
-    sps.solve_over(DISPATCH, scenario_sources(), axis, archive=tmp_path / 'case.zip', solver_options=_OPTIONS)
-    return sps.read_archive(tmp_path / 'case.zip').records
 
 
 def _archived(tmp_path) -> pl.DataFrame:
@@ -214,29 +185,16 @@ class TestEachLabel:
     """The independent case."""
 
     def test_a_scenario_sweep_solves_each_slice_and_keys_the_answers(self, sweep):
-        """The model never mentions `scenario`; the driver filters and drops it."""
+        """The model never mentions `scenario`, so the driver filters on it and drops it."""
         runs = sweep
 
         assert len(runs) == 3
         assert runs.keys == ['high', 'low', 'mid'], 'keys come back sorted, not in data order'
         assert runs.records.columns == [
-            'scenario',
-            'status',
-            'termination_condition',
-            'objective',
-            'has_primal',
-            'dual_bound',
-            'optimality_gap',
-            'solved_at',
-            'specsolve_run',
-            'slice_axis',
-            'slice',
-            'solver',
-            'solver_version',
-            'solver_options',
-            'specsolve_version',
-            'mathspec_version',
-        ], 'the record, keyed'
+            'scenario', 'status', 'termination_condition', 'objective', 'has_primal', 'dual_bound', 'optimality_gap',
+            'solved_at', 'specsolve_run', 'slice_axis', 'slice', 'solver', 'solver_version', 'solver_options',
+            'specsolve_version', 'mathspec_version',
+        ], 'the record, keyed'  # fmt: skip
         assert set(runs.primal('p').columns) == {'scenario', 'snapshot', 'generator', 'value'}
         assert runs.primal('p').height == 3 * 4 * 2
 
@@ -247,11 +205,11 @@ class TestEachLabel:
     @pytest.mark.parametrize(
         'swept',
         [
-            pytest.param(_serial, id='serial'),
-            pytest.param(_pooled, id='pooled'),
+            pytest.param(_by_scenario(SWEEP_SHAPES['held']), id='serial'),
+            pytest.param(_by_scenario(SWEEP_SHAPES['threaded']), id='pooled'),
             pytest.param(_rolling, id='rolling'),
-            pytest.param(_scanned, id='scanned-archive'),
-            pytest.param(_read, id='read-zip'),
+            pytest.param(_by_scenario(SWEEP_SHAPES['scanned']), id='scanned-archive'),
+            pytest.param(_by_scenario(SWEEP_SHAPES['archived']), id='read-zip'),
             pytest.param(_archived, id='archive-file'),
         ],
     )
@@ -273,10 +231,7 @@ class TestEachLabel:
         )
 
     def test_a_serial_fold_builds_once_and_updates(self, builds):
-        """The fold is an update loop: nothing after the first slice pays for the YAML, the program or a fresh solver.
-
-        The difference is invisible in the answer, so it is counted at `build`.
-        """
+        """Nothing after the first slice pays for the YAML, the program or a fresh solver, which only `build` shows."""
         built = builds(driver)
 
         runs = sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario'))
@@ -315,10 +270,6 @@ class TestEachLabel:
             with sps.solve(DISPATCH, one) as result:
                 assert result.objective == pytest.approx(expected)
 
-    def test_an_axis_naming_a_column_no_source_carries_says_so(self):
-        with pytest.raises(sps.errors.DataError, match="no source carries a 'draw' column"):
-            sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('draw'))
-
     def test_a_name_the_sweep_does_not_hold_says_what_it_does_hold(self, sweep):
         """Everything a slice produced is kept, so a miss is a name, not a flag."""
         with pytest.raises(sps.errors.SpecsolveError, match="no variable 'q' in this sweep"):
@@ -327,10 +278,7 @@ class TestEachLabel:
             sweep.dual('nope')
 
     def test_a_sweep_that_solved_nothing_blames_the_solve(self):
-        """An absent table has one cause, and the message says which.
-
-        The load is pushed past total capacity, so every slice is infeasible.
-        """
+        """Every slice is infeasible, its load past total capacity, and an absent table names that one cause."""
         sources = scenario_sources()
         sources['load'] = sources['load'].with_columns(pl.col('value') + 1_000)
         runs = sps.solve_over(DISPATCH, sources, sps.EachLabel('scenario'))
@@ -342,12 +290,7 @@ class TestEachLabel:
         assert 'infeasible' in str(raised.value), 'the message names what the slices actually did'
 
     def test_a_sweep_that_solved_and_holds_no_expression_does_not_blame_the_solve(self, sweep):
-        """A kind the sweep holds no table of was read as a sweep that solved nothing.
-
-        The dispatch spec declares no expression, so every slice is optimal and
-        the sweep holds none. The refusal said the slices terminated optimal and
-        that the models did not solve, in one breath.
-        """
+        """A kind the sweep holds no table of was read as a sweep that solved nothing, though every slice solved."""
         assert sweep.records['has_primal'].all()
         with pytest.raises(sps.errors.SpecsolveError, match='holds no named expression tables') as raised:
             sweep.evaluate('2 * p')
@@ -355,11 +298,7 @@ class TestEachLabel:
         assert '3 of its 3 slices left values' in str(raised.value), 'the refusal says what is true of them'
 
     def test_a_slice_that_reached_no_objective_does_not_poison_the_sweep(self):
-        """`objective` is a table, and in a table an absent number is null.
-
-        nan is a *number* to every aggregate that meets it, so one infeasible
-        slice makes the mean over the sweep nan.
-        """
+        """An absent objective is null, since nan is a number to every aggregate and would make the sweep's mean nan."""
         sources = scenario_sources()
         sources['load'] = sources['load'].with_columns(
             pl.when(pl.col('scenario') == 'high').then(pl.col('value') + 1_000).otherwise(pl.col('value'))
@@ -381,11 +320,7 @@ class TestEachWindow:
     """The coupled case."""
 
     def test_a_rolling_horizon_carries_state_on_from_each_horizon_end(self):
-        """Three contiguous windows, the store's level handed forward.
-
-        `soc_initial` is updated per window from the previous window's last `soc`,
-        which is the carry doing its one job — a copy, at a named index.
-        """
+        """Three contiguous windows, each opening on the `soc` the one before it ended on."""
         runs = sps.solve_over(WINDOW, span_sources(), replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
 
         assert runs.keys == [0, 4, 8]
@@ -412,7 +347,6 @@ class TestEachWindow:
 
     @pytest.mark.parametrize(('periods', 'horizon', 'lookahead'), GEOMETRIES)
     def test_a_window_geometry_covers_every_coordinate_exactly_once(self, periods, horizon, lookahead):
-        """A stitched sweep reproduces the coordinate list, whatever the tail."""
         runs = sps.solve_over(
             WINDOW,
             span_sources(periods),
@@ -427,12 +361,7 @@ class TestEachWindow:
 
     @pytest.mark.parametrize(('periods', 'horizon', 'lookahead'), GEOMETRIES)
     def test_a_carry_finds_the_horizon_end_in_every_geometry(self, periods, horizon, lookahead):
-        """The coordinate a carry hands on is the window's horizon end.
-
-        A non-final window's horizon is exactly ``horizon=`` labels; a final one's is
-        whatever is left, which can be one. Both are in range by construction,
-        because a window's horizon is rows it solved.
-        """
+        """A final window's horizon is whatever is left, which can be one, and its end is still a row it solved."""
         runs = sps.solve_over(
             WINDOW,
             span_sources(periods),
@@ -443,10 +372,7 @@ class TestEachWindow:
         )
 
     def test_stitch_keeps_the_whole_of_the_final_short_window(self):
-        """A tail window holds at most `horizon`, so its horizon is all of it.
-
-        12 coordinates kept 5 at a time leaves a final window of two.
-        """
+        """12 coordinates kept 5 at a time leave a final window of two, whose horizon is all of it."""
         runs = sps.solve_over(
             WINDOW,
             span_sources(12),
@@ -476,11 +402,7 @@ class TestEachWindow:
             read(sweep, tmp_path)
 
     def test_duals_stitch_the_same_way_primals_do(self, overlapping):
-        """A price at a coordinate is the one of the window whose horizon holds it, not a blend.
-
-        What has to be undone is a property of the *axis*, so a dual stitches as a
-        primal does.
-        """
+        """A price at a coordinate is the one of the window whose horizon holds it, not a blend."""
         runs = overlapping
         windows, answer = runs.dual('balance', per_window=True), runs.dual('balance')
         assert windows.columns == ['snapshot_start', 'snapshot', 'value']
@@ -500,11 +422,7 @@ class TestEachWindow:
 
 class TestNamedExpressionsAcrossASweep:
     def test_a_stitched_expression_prices_only_the_rows_of_each_horizon(self, priced):
-        """The answer of an expression drops the lookahead double-count.
-
-        The oracle is the answer's dispatch priced by hand. The per-window sum
-        exceeds it, since the per-window tables carry the overlap.
-        """
+        """The answer of an expression is its dispatch priced by hand, without the lookahead the windows count twice."""
         stitched = priced.evaluate('spend')
         assert stitched.columns == ['snapshot', 'value']
         assert stitched['snapshot'].to_list() == list(range(12)), 'one value per coordinate, like a stitched primal'
@@ -549,12 +467,7 @@ class TestNamedExpressionsAcrossASweep:
             priced.evaluate('nope')
 
     def test_an_expression_no_slice_could_evaluate_carries_its_reason(self):
-        """A failing evaluation is carried per name, never raised mid-fold.
-
-        `price` reads the duals of a model with an integer variable, so every
-        slice's evaluation fails — and the sweep must still complete, hold every
-        other table, and hand the caller the reason on read.
-        """
+        """`price` reads the duals of a model with an integer variable, so it fails in every slice and only on read."""
         spec = override(SPENDING, **{'variables.charge.domain': 'integer', 'expressions.price': 'dual(balance)'})
         runs = sps.solve_over(spec, span_sources(12), sps.EachWindow('snapshot', horizon=6, lookahead=0))
 
@@ -564,13 +477,15 @@ class TestNamedExpressionsAcrossASweep:
             runs.evaluate('price')
 
 
+HOURS = [datetime.datetime(2030, 1, 1, h) for h in range(6)]
+
 #: Six coordinates, three windows of two, whatever the coordinates *are*:
 #: `horizon` and `lookahead` count coordinates rather than coordinate values.
 COORDINATE_TYPES = [
     pytest.param(list(range(6)), id='dense-ints'),
     pytest.param([0, 10, 20, 30, 40, 50], id='gapped-ints'),
     pytest.param(list(range(100, 106)), id='ints-not-from-zero'),
-    pytest.param([datetime.datetime(2030, 1, 1, h) for h in range(6)], id='datetimes'),
+    pytest.param(HOURS, id='datetimes'),
     pytest.param([f's{i}' for i in range(6)], id='strings'),
 ]
 
@@ -580,9 +495,6 @@ def windowed(coordinates) -> dict:
     first = coordinates[0]
     dtype = 'datetime' if isinstance(first, datetime.datetime) else 'str' if isinstance(first, str) else 'int'
     return {**WINDOW, 'dimensions': {**WINDOW['dimensions'], 'snapshot': {'dtype': dtype, 'ordered': True}}}
-
-
-HOURS = [datetime.datetime(2030, 1, 1, h) for h in range(6)]
 
 
 def _in_unit(unit: str, *, nanoseconds: int = 0) -> pl.Series:
@@ -639,11 +551,7 @@ class TestTheCoordinatesAWindowCuts:
 
     @pytest.mark.parametrize('coordinates', COORDINATE_TYPES)
     def test_a_window_spans_coordinates_whatever_they_are_numbered(self, coordinates):
-        """The only requirement on a windowed dimension is that it is orderable.
-
-        The initial condition's `where: "position(snapshot) == 0"` counts within the window, so
-        it matches each window's first label whatever the labels are.
-        """
+        """`position(snapshot) == 0` counts within the window, so it is each window's first label, whatever its type."""
         runs = sps.solve_over(
             windowed(coordinates), coordinate_sources(coordinates), sps.EachWindow('snapshot', horizon=2, lookahead=0)
         )
@@ -656,11 +564,7 @@ class TestTheCoordinatesAWindowCuts:
 
     @pytest.mark.parametrize('coordinates', COORDINATE_TYPES)
     def test_stitch_recovers_coordinates_no_arithmetic_could(self, coordinates):
-        """`snapshot_start + t` is meaningless for a datetime or a string axis.
-
-        The window→coordinate mapping is the axis's to keep, and stitching is the
-        only way back to it: nothing the caller holds could reconstruct these.
-        """
+        """`snapshot_start + t` means nothing on a datetime or a string axis, so the stitch is the only way back."""
         runs = sps.solve_over(
             windowed(coordinates),
             coordinate_sources(coordinates, load=10.0),
@@ -678,11 +582,7 @@ class TestTheCoordinatesAWindowCuts:
         ],
     )
     def test_a_sweep_over_a_datetime_axis_in_any_unit_solves(self, unit, kind):
-        """A window over a nanosecond or millisecond axis crashed in its first slice.
-
-        The coordinates were read out as python datetimes, which are microseconds,
-        and met a column in another unit.
-        """
+        """The coordinates were read out as python datetimes, which are microseconds, and met a column in another."""
         keys = _in_unit(unit)
         if kind == 'window':
             runs = sps.solve_over(
@@ -695,10 +595,7 @@ class TestTheCoordinatesAWindowCuts:
 
     @pytest.mark.parametrize('kind', ['window', 'label'])
     def test_a_sweep_over_a_datetime_axis_finer_than_a_microsecond_is_refused(self, kind):
-        """A key read out as a python datetime dropped its nanoseconds and no longer matched its own rows.
-
-        A window crashed, and a label sweep built that slice empty.
-        """
+        """A key read out as a python datetime dropped its nanoseconds and no longer matched its own rows."""
         keys = _in_unit('ns', nanoseconds=1)
         with pytest.raises(sps.errors.DataError, match='finer than a microsecond'):
             if kind == 'window':
@@ -707,10 +604,7 @@ class TestTheCoordinatesAWindowCuts:
                 sps.solve_over(DISPATCH, _keyed_by_datetime(keys), sps.EachLabel('scenario'))
 
     def test_a_window_key_column_never_shadows_the_dimension_it_cut(self, sweep):
-        """`snapshot_start` holds window starts, beside the `snapshot` every row of a window carries.
-
-        A key column called `snapshot` would collide with the dimension itself.
-        """
+        """`snapshot_start` holds window starts, beside the `snapshot` every row of a window carries."""
         runs = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
         soc = runs.primal('soc', per_window=True)
         assert soc.columns == ['snapshot_start', 'snapshot', 'value'], 'the key, then the window in its own labels'
@@ -735,7 +629,6 @@ class TestTheCoordinatesAWindowCuts:
         ],
     )
     def test_the_window_geometry_is_checked_at_construction(self, geometry, expected):
-        """A bad geometry is refused when the axis is constructed."""
         with pytest.raises(ValueError, match=expected):
             sps.EachWindow('snapshot', **geometry)
 
@@ -755,12 +648,7 @@ class TestTheCoordinatesAWindowCuts:
 
     @pytest.mark.parametrize(('horizon', 'periods', 'expected'), OVERSHOOTING)
     def test_the_horizons_partition_the_axis_and_never_claim_more_than_is_left(self, horizon, periods, expected):
-        """A probe, because no solved sweep can tell `min(horizon, left)` from `horizon`.
-
-        Only the *last* horizon can overshoot, and its carry is never read, so
-        trimming it changes no answer. It keeps each window's horizon true, which the
-        stitch and the carry both read.
-        """
+        """A probe: only the last horizon can overshoot and its carry is never read, so no solved sweep shows it."""
         axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
 
         assert axis._horizon_lengths(periods) == expected, 'each horizon is trimmed to what the axis has left'
@@ -774,26 +662,8 @@ class TestTheCoordinatesAWindowCuts:
                 'no horizon end is a label its window does not hold'
             )
 
-    def test_a_horizon_list_that_stops_short_of_the_axis_is_refused(self):
-        """The coordinates past the last horizon would be solved by no window.
-
-        Trimming them silently is the one outcome a sweep must not have: the stitch
-        would come back short and read as a complete schedule.
-        """
-        with pytest.raises(sps.errors.DataError, match=r'keeps 7 label\(s\) across 2 window\(s\).*has 12'):
-            sps.solve_over(
-                WINDOW,
-                span_sources(12),
-                sps.EachWindow('snapshot', horizon=[3, 4], lookahead=0),
-            )
-
     def test_the_lookahead_the_model_needs_is_one_number_whatever_the_horizons(self):
-        """`Separability.ahead` is one integer for the dimension, so the gate is one check.
-
-        `shift(soc, along=snapshot, offset=-1)` reads one label ahead, so a lookahead
-        of zero is refused and one is enough — for uniform horizons and unequal ones
-        alike, since no horizon size enters the arithmetic.
-        """
+        """A shift by -1 reads one label ahead, so a lookahead of zero is refused and one is enough at any horizon."""
         ahead = 'soc == shift(soc, along=snapshot, offset=-1) + charge * 0.9 - discharge'
         reaching = override(WINDOW, **{'constraints.soc_step.expression': ahead})
 
@@ -807,52 +677,6 @@ class TestTheCoordinatesAWindowCuts:
             assert runs.records['termination_condition'].to_list() == ['optimal'] * len(runs), (
                 'one label of lookahead is what the model reads, so every window is whole'
             )
-
-
-#: The five ways a carry cannot line up.
-_PERIOD_AXIS = sps.EachLabel('period')
-#: The stores with a size to choose, which is over no snapshot, and a budget for it.
-BUILDING_STORES = override(
-    MULTI_STORE,
-    **{
-        'parameters.budget': {'dims': []},
-        'variables.built': {'dims': ['storage'], 'bounds': {'lower': 0, 'upper': 100}},
-    },
-)
-
-UNSOUND_CARRIES = [
-    pytest.param(
-        WINDOW, span_sources, WINDOW_AXIS, {'soc_initial': 'p'},
-        r'would collapse .*at once', "['generator', 'snapshot']",
-        id='collapses-two-dimensions',
-    ),
-    pytest.param(
-        WINDOW, span_sources, WINDOW_AXIS, {'p_max': 'soc'},
-        'cannot line up', None,
-        id='parameter-over-more-than-the-variable',
-    ),
-    pytest.param(
-        WINDOW, span_sources, WINDOW_AXIS, {'soc_initial': 'nope'},
-        'does not declare', None,
-        id='a-name-neither-side-declares',
-    ),
-    pytest.param(
-        WINDOW, span_sources, WINDOW_AXIS, {'load': 'soc'},
-        r"carry 'load' <- 'soc' keeps 'snapshot'", 'no two windows hold the same labels',
-        id='a-window-carrying-a-whole-table-over-the-dimension-it-windows',
-    ),
-    pytest.param(
-        WINDOW, span_sources, sps.EachLabel('scenario'), {'soc_initial': 'soc'},
-        r"collapses 'snapshot', and this axis advances along none", 'Reduce',
-        id='a-label-sweep-collapsing-a-dimension-it-does-not-advance-along',
-    ),
-    pytest.param(
-        BUILDING_STORES, lambda: {**multi_store_sources(), 'budget': pl.DataFrame({'value': [1.0]})},
-        WINDOW_AXIS, {'budget': 'built'},
-        r"collapses 'storage', and this axis advances along 'snapshot'", 'Reduce',
-        id='a-window-collapsing-a-dimension-that-is-not-its-own',
-    ),
-]  # fmt: skip
 
 
 #: The window model over hours, a datetime dimension.
@@ -901,7 +725,7 @@ class TestAnAxisIsAValue:
         assert axis_from(json.loads(json.dumps(axis.to_dict()))) == axis
 
     def test_an_axis_that_carries_nothing_writes_no_carry_key(self):
-        """The ``axis.json`` of an archive whose sweep carried nothing holds no ``carry``, as ``INPUTS_LAYOUT`` has it."""
+        """The ``axis.json`` of an archive whose sweep carried nothing holds no ``carry``, as ``INPUTS_LAYOUT`` says."""
         assert sps.EachLabel('period').to_dict() == {'each': 'label', 'dim': 'period'}, (
             'no carry key where nothing is carried'
         )
@@ -919,29 +743,6 @@ class TestAnAxisIsAValue:
         axis = replace(WINDOW_AXIS, carry={'soc_initial': 'soc'})
         sps.solve_over(WINDOW, span_sources(), axis, archive=tmp_path / 'roll')
         assert json.loads((tmp_path / 'roll' / 'axis.json').read_text()) == axis.to_dict()
-
-    @pytest.mark.parametrize(
-        ('given', 'expected'),
-        [
-            pytest.param(
-                {'dim': 'snapshot'}, "under 'each', one of \\['label', 'window'\\] \\(got None\\)", id='no-each'
-            ),
-            pytest.param({'each': 'slice', 'dim': 'snapshot'}, "\\(got 'slice'\\)", id='an-each-that-names-no-axis'),
-            pytest.param(
-                {'each': 'label', 'dim': 'period', 'carries': {}},
-                "takes 'each' and \\['dim', 'carry', 'key_name'\\].*\\['carries'\\] is not one of them",
-                id='a-key-the-axis-does-not-take',
-            ),
-            pytest.param(
-                {'each': 'window', 'dim': 'snapshot', 'horizon': 4},
-                "\\['dim', 'horizon', 'lookahead'\\] are required: \\['lookahead'\\] is missing",
-                id='a-key-the-axis-needs',
-            ),
-        ],
-    )
-    def test_an_axis_dict_that_names_no_axis_is_refused_with_the_keys_it_takes(self, given, expected):
-        with pytest.raises(sps.errors.SpecsolveError, match=expected):
-            sps.solve_over(WINDOW, span_sources(), given)
 
 
 def _p_max_as_a_path(directory) -> tuple[dict[str, object], pl.DataFrame]:
@@ -965,22 +766,16 @@ class Elsewhere(Inline):
 
 
 def _typed_apart(in_load: object, in_cost: object) -> dict[str, object]:
-    """Dispatch sources whose `load` and `cost` each carry one `draw`, typed as the two labels are.
-
-    A label given as a one-row series keeps that series' type.
-    """
+    """Dispatch sources whose `load` and `cost` each carry one `draw`; a label given as a series keeps its type."""
     load = pl.DataFrame({'draw': [in_load] * 4, 'snapshot': range(4), 'value': [5.0, 6.0, 7.0, 8.0]})
     drawn = in_cost.extend_constant(in_cost[0], 1) if isinstance(in_cost, pl.Series) else [in_cost] * 2
     cost = pl.DataFrame({'draw': drawn, 'generator': SWEEP_GENERATORS, 'value': [1.0, 50.0]})
     return {**STATIC, 'snapshot': range(4), 'load': load, 'cost': cost}
 
 
-AWARE = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
-
-
 class TestWhatIsRefusedBeforeASliceIsCut:
     def test_a_start_with_a_status_that_is_none_is_refused_before_a_slice_is_solved(self, tmp_path):
-        """A basis status was read when its slice was solved, so a bad one in the second window left the first on disk."""
+        """A status was read when its slice was solved, so a bad one in the second window left the first on disk."""
         sources = span_sources(8)
         basis = (
             sps.solve(WINDOW, sources, outputs={'basis'})
@@ -996,19 +791,6 @@ class TestWhatIsRefusedBeforeASliceIsCut:
         assert not out.exists(), 'refused before the archive is opened, so before any slice is solved'
 
     @pytest.mark.parametrize(
-        'over',
-        [
-            pytest.param([('low', {}), ('high', {})], id='a-list-of-pairs'),
-            pytest.param('scenario', id='the-name-of-a-dimension'),
-        ],
-    )
-    def test_an_over_that_is_no_axis_is_refused_before_anything_is_read(self, over):
-        """Anything else reached the first attribute an axis has, and raised an `AttributeError` from inside."""
-        with pytest.raises(sps.errors.SpecsolveError, match=r'over= takes EachLabel or EachWindow') as raised:
-            sps.solve_over(DISPATCH, scenario_sources(), over)
-        assert f'(got {type(over).__name__})' in str(raised.value), 'the refusal names what it was given'
-
-    @pytest.mark.parametrize(
         ('options', 'refusal'),
         [
             pytest.param({'solver_name': 'cplex'}, "unknown solver 'cplex'", id='a-solver-nothing-serves'),
@@ -1021,10 +803,7 @@ class TestWhatIsRefusedBeforeASliceIsCut:
     def test_a_solve_option_no_slice_could_solve_with_is_refused_before_any_slice_is_cut(
         self, options, refusal, monkeypatch
     ):
-        """Every slice solves with the same options, so a bad one is refused before the sweep spends anything.
-
-        The options were checked only by the first slice's solve, after every slice was cut and one was built.
-        """
+        """Every slice solves with the same options, so a bad one is refused before the sweep cuts or builds a slice."""
         from specsolve._sinks import SOLVERS
 
         monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
@@ -1034,11 +813,6 @@ class TestWhatIsRefusedBeforeASliceIsCut:
         monkeypatch.setattr(driver, 'build', lambda *_a, **_k: pytest.fail('a slice was built before the refusal'))
         with pytest.raises((sps.errors.SpecsolveError, ModuleNotFoundError), match=re.escape(refusal)):
             sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario'), **options)
-
-
-# ---------------------------------------------------------------------------
-# the model is asked before it is sliced
-# ---------------------------------------------------------------------------
 
 
 def _window_with(constraint: dict, **parameters: dict) -> dict:
@@ -1051,83 +825,6 @@ def _window_with(constraint: dict, **parameters: dict) -> dict:
 
 
 class TestTheModelIsAskedBeforeItIsSliced:
-    def test_a_budget_over_the_whole_windowed_dimension_is_refused_with_the_change_that_would_lift_it(self):
-        spec = _window_with({'dims': [], 'expression': 'sum(discharge, over=snapshot) <= 100'})
-        with pytest.raises(sps.errors.SpecsolveError, match=r"constraint 'extra': sums over snapshot") as refused:
-            sps.solve_over(spec, span_sources(8), WINDOW_AXIS)
-        assert 'sum_back(window=n)' in str(refused.value), 'the refusal names the rolling form that windows'
-
-    def test_a_window_must_look_ahead_as_far_as_the_rows_read(self):
-        """`shift(load, along=snapshot, offset=-2)` reads two rows ahead; a contiguous
-        window would read past its end, an overlap of two covers it."""
-        spec = _window_with(
-            {
-                'dims': ['snapshot'],
-                'expression': 'sum(p, over=generator) >= shift(load, along=snapshot, offset=-2, edge=0)',
-            }
-        )
-        with pytest.raises(
-            sps.errors.SpecsolveError, match=r'looks ahead by 0 label\(s\), and the model reads 2 ahead'
-        ):
-            sps.solve_over(spec, span_sources(8), sps.EachWindow('snapshot', horizon=4, lookahead=0))
-        runs = sps.solve_over(spec, span_sources(8), sps.EachWindow('snapshot', horizon=4, lookahead=2))
-        assert runs.keys == [0, 4], 'with the lookahead covered, every window solves'
-
-    @pytest.mark.parametrize(
-        ('delays', 'axis', 'refused'),
-        [
-            pytest.param(
-                [1, 2],
-                sps.EachWindow('snapshot', horizon=4, lookahead=0),
-                False,
-                id='a-delay-behind-needs-no-overlap',
-            ),
-            pytest.param(
-                [-1, -3],
-                sps.EachWindow('snapshot', horizon=4, lookahead=0),
-                True,
-                id='a-delay-ahead-needs-the-overlap',
-            ),
-            pytest.param(
-                [-1, -3],
-                sps.EachWindow('snapshot', horizon=4, lookahead=3),
-                False,
-                id='and-an-overlap-of-three-covers-it',
-            ),
-        ],
-    )
-    def test_an_offset_the_data_decides_is_read_off_the_data(self, delays, axis, refused):
-        """`shift(..., offset=delay)` names a parameter, so the language cannot say
-        how far a row reads; the driver reads the values, whose sign says which way."""
-        spec = _window_with(
-            {
-                'dims': ['snapshot', 'generator'],
-                'expression': 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100',
-            },
-            delay={'dims': ['generator'], 'dtype': 'int'},
-        )
-        sources = {**span_sources(8), 'delay': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': delays})}
-        if refused:
-            with pytest.raises(sps.errors.SpecsolveError, match='the model reads 3 ahead'):
-                sps.solve_over(spec, sources, axis)
-        else:
-            assert len(sps.solve_over(spec, sources, axis)) == 2, 'every window solved'
-
-    def test_a_reach_a_relation_decides_is_refused_with_the_relation_named(self):
-        """`shift(..., within=day_of[day])` reaches within the groups the relation makes, and
-        whether a window cuts a group is nothing the driver computes."""
-        spec = _window_with(
-            {
-                'dims': ['snapshot', 'generator'],
-                'expression': 'p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0) - at(day_cap, by=day_of[day])',
-            },
-            day_cap={'dims': ['day']},
-        )
-        spec['dimensions'] = {**spec['dimensions'], 'day': {'dtype': 'int', 'ordered': True}}
-        spec['relations'] = {'day_of': {'key': 'snapshot', 'values': 'day'}}
-        with pytest.raises(sps.errors.SpecsolveError, match=r"constraint 'extra': through the relation 'day_of'"):
-            sps.solve_over(spec, span_sources(8), WINDOW_AXIS)
-
     def test_a_position_counts_within_each_window_and_nothing_warns(self):
         """`position(snapshot) == 0` is each window's first row, which is how an initial condition is written."""
         spec = _window_with({'dims': ['snapshot'], 'where': 'position(snapshot) == 0', 'expression': 'soc <= 50'})
@@ -1148,8 +845,7 @@ class TestTheModelIsAskedBeforeItIsSliced:
         ],
     )
     def test_an_offset_is_read_off_every_shape_a_source_may_arrive_in(self, delay):
-        """The reach is the same whatever the caller wrote, because the least value
-        of a source does not depend on the labels it is spread over."""
+        """The least value of a source does not depend on the labels it is spread over, so every shape reaches alike."""
         spec = _window_with(
             {
                 'dims': ['snapshot', 'generator'],
@@ -1160,48 +856,9 @@ class TestTheModelIsAskedBeforeItIsSliced:
         with pytest.raises(sps.errors.SpecsolveError, match='the model reads 3 ahead'):
             sps.solve_over(spec, {**span_sources(8), 'delay': delay}, WINDOW_AXIS)
 
-    def test_a_window_over_a_dimension_the_spec_does_not_declare_is_refused_by_name(self):
-        with pytest.raises(
-            sps.errors.SpecsolveError, match=r"EachWindow\('snapshots'\).*Did you mean 'snapshot'"
-        ) as refused:
-            sps.solve_over(WINDOW, span_sources(8), sps.EachWindow('snapshots', horizon=4, lookahead=0))
-        assert 'is sliced with EachLabel' in str(refused.value), (
-            'the refusal names the axis for a dimension the spec does not declare'
-        )
 
-    def test_a_window_over_a_dimension_not_declared_ordered_is_refused(self):
-        """A window is a run of consecutive labels, and only an ordered dimension says which labels are consecutive.
-
-        Nothing in the dispatch model steps along `snapshot`, so the coupling
-        check passes it, and the windows would follow the row order of its labels.
-        """
-        unordered = override(DISPATCH, **{'dimensions.snapshot': {'dtype': 'int'}})
-        sources = {
-            **STATIC,
-            'snapshot': range(4),
-            'load': pl.DataFrame({'snapshot': range(4), 'value': [5.0, 6.0, 7.0, 8.0]}),
-        }
-        with pytest.raises(
-            sps.errors.SpecsolveError,
-            match=r"EachWindow\('snapshot'\) reads the order of 'snapshot', which is not declared ordered",
-        ) as refused:
-            sps.solve_over(unordered, sources, sps.EachWindow('snapshot', horizon=2, lookahead=0))
-        assert "'snapshot: {ordered: true}'" in str(refused.value), 'the refusal names the rewrite'
-
-    def test_a_label_sweep_over_a_dimension_the_spec_declares_is_refused(self):
-        """`EachLabel` squeezes its dimension out of every source, so a declared dimension would be left with no data.
-
-        The key an `EachLabel` derives is that dimension, so a key-name collision
-        was refused first, about a `key_name` the caller never wrote.
-        """
-        with pytest.raises(sps.errors.SpecsolveError, match=r"EachLabel\('generator'\) squeezes 'generator'"):
-            sps.solve_over(WINDOW, span_sources(8), sps.EachLabel('generator'))
-
-
-#: Every shape `build` takes for a source that does not carry the axis: a
-#: number for a scalar parameter, a bare sequence for a dimension's labels, a
-#: `{label: value}` map. None of them is a table: the axis has nothing to filter
-#: in them.
+#: Every shape `build` takes for a source that does not carry the axis: a number for a scalar parameter, a bare
+#: sequence for a dimension's labels, a `{label: value}` map. None is a table, so the axis has nothing to filter in it.
 NOT_A_TABLE = [
     pytest.param(WINDOW, span_sources, WINDOW_AXIS, {'soc_initial': 0.0}, id='a-number'),
     pytest.param(DISPATCH, scenario_sources, sps.EachLabel('scenario'), {'snapshot': range(4)}, id='bare-labels'),
@@ -1212,12 +869,7 @@ NOT_A_TABLE = [
 class TestTheSourcesASweepTakes:
     @pytest.mark.parametrize(('spec', 'sources', 'axis', 'plain'), NOT_A_TABLE)
     def test_a_sweep_takes_every_source_shape_solve_takes(self, spec, sources, axis, plain):
-        """The same `sources` dict moves from `solve` to `solve_over` unchanged.
-
-        A source that is not a table cannot carry the axis, so it passes through
-        untouched — and under a process pool it crosses as itself, since a number
-        pickles.
-        """
+        """A source that is not a table cannot carry the axis, so it passes through and crosses a process as itself."""
         with_tables = sources()
         as_plain = {**with_tables, **plain}
         runs = sps.solve_over(spec, as_plain, axis)
@@ -1229,36 +881,12 @@ class TestTheSourcesASweepTakes:
             pooled = sps.solve_over(spec, as_plain, axis, executor=pool)
         assert answer_of(pooled).equals(answer_of(runs)), 'the plain shapes cross a process as themselves'
 
-    def test_a_source_short_of_a_coordinate_of_the_axis_is_reported(self):
-        """`cost`, declared `missing: 0`, stops at period 2 while `demand` runs to 3, so period 3 builds with no cost at all.
-
-        The warning comes before a slice is taken, naming the source, the
-        coordinate it lacks, and a source that has it.
-        """
-        sources = myopic_sources()
-        sources['cost'] = pl.DataFrame(
-            {'period': [1, 1, 2, 2], 'generator': SWEEP_GENERATORS * 2, 'value': [1.0, 50.0] * 2}
-        )
-        with pytest.warns(sps.errors.SpecsolveWarning, match=r"'cost' has no rows for period 3, which 'demand' has"):
-            runs = sps.solve_over(
-                override(MYOPIC, **{'parameters.cost.missing': 0}),
-                sources,
-                sps.EachLabel('period', carry={'existing': 'total'}),
-            )
-        assert runs.records['objective'].to_list()[-1] == 0.0, 'the sweep still runs, and period 3 is free'
-
 
 class TestTheCarry:
     """The row at the horizon end is handed to the next window as a parameter."""
 
     def test_a_short_tail_window_carries_off_its_own_last_row(self):
-        """A final window's horizon is shorter than ``horizon``, and its horizon end is its own last row.
-
-        12 coordinates kept 5 at a time leaves a final window of two, which
-        holds no fifth row. Nothing reads the last slice's carry, so the value is
-        never computed — but a window short of ``horizon`` in the *middle* of a sweep
-        cannot happen, which is what keeps every horizon end in range.
-        """
+        """12 coordinates kept 5 at a time leave a final window of two, whose horizon end is its own last row."""
         runs = sps.solve_over(
             WINDOW,
             span_sources(12),
@@ -1269,12 +897,7 @@ class TestTheCarry:
         assert runs.primal('soc', per_window=True).filter(pl.col('snapshot_start') == 10).height == 2
 
     def test_a_carry_collapses_one_dimension_and_every_other_rides_along(self):
-        """`soc` is over `(snapshot, storage)` and `soc_initial` over `(storage)`.
-
-        The two entries say what is copied: `snapshot` is what the parameter
-        lacks, so it is the one the carry collapses, and `storage` passes through —
-        both stores are handed forward, each its own level.
-        """
+        """`soc` is over `(snapshot, storage)` and `soc_initial` over `(storage)`, so each store hands on its own."""
         runs = sps.solve_over(MULTI_STORE, multi_store_sources(), replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
 
         assert runs.keys == [0, 4, 8]
@@ -1305,18 +928,7 @@ class TestTheCarry:
         )
 
     def test_the_carried_row_is_the_horizon_end_and_not_the_last_one_solved(self):
-        """Under overlap the two differ, and only the horizon end holds the state to hand on.
-
-        At `length=6, step=3` a window solves six rows, 0..5 from its start, and its horizon is 0..2. The lookahead
-        rows 3..5 are solved against a window that ends at 5, so the store empties
-        into them; the next window recomputes those coordinates as its own
-        horizon. Handing row 5 forward would seed it with a level that was never
-        going to happen.
-
-        The first assertion is what makes the rest discriminating: where the two
-        rows hold the same level, reading either passes. The load at each window's
-        horizon end is low, so the store is charging there and not empty.
-        """
+        """Under a lookahead the store empties into rows the next window recomputes, so the horizon end is handed on."""
         runs = sps.solve_over(
             WINDOW,
             charging_at_each_horizon_end(),
@@ -1342,48 +954,8 @@ class TestTheCarry:
                 'and not on the last row it solved, which is lookahead the next window recomputes'
             )
 
-    def test_a_myopic_pathway_carries_a_whole_vector(self):
-        """Capacity per generator, handed forward as a table rather than a number.
-
-        `total` and `existing` are both over `(generator)`, so nothing is dropped
-        and the table *is* the carry.
-        """
-        runs = sps.solve_over(
-            MYOPIC,
-            myopic_sources(),
-            sps.EachLabel('period', carry={'existing': 'total'}),
-        )
-
-        assert runs.keys == [1, 2, 3]
-        built = runs.primal('build').filter(pl.col('generator') == 'wind').sort('period')['value'].to_list()
-        total = runs.primal('total').filter(pl.col('generator') == 'wind').sort('period')['value'].to_list()
-        assert built == pytest.approx([10.0, 15.0, 15.0]), (
-            'each period builds only the increment: what the last one built came back as `existing`'
-        )
-        assert total == pytest.approx([10.0, 25.0, 40.0]), 'demand 10 -> 25 -> 40 is met exactly'
-
-    @pytest.mark.parametrize(('spec', 'sources', 'axis', 'carry', 'expected', 'names'), UNSOUND_CARRIES)
-    def test_a_carry_that_cannot_line_up_says_so_before_anything_solves(
-        self, spec, sources, axis, carry, expected, names
-    ):
-        """Every one of these is answerable from the two entries and the axis alone.
-
-        The axis decides the last two: the coordinate handed on is a slice's
-        horizon end, so only the dimension the axis advances along can be the one a
-        carry collapses. Any other and there is no coordinate to choose without
-        doing the model's arithmetic here.
-        """
-        with pytest.raises(sps.errors.SpecsolveError, match=expected) as raised:
-            sps.solve_over(spec, sources(), replace(axis, carry=carry))
-        if names is not None:
-            assert names in str(raised.value), 'the message names the dimensions it could not choose between'
-
     def test_a_carry_is_refused_before_a_single_source_is_read(self, tmp_path):
-        """ "Early" has to mean before the data, not merely before the solve.
-
-        The unreadable path is the assertion: reaching it at all means the check
-        ran after the data was read.
-        """
+        """A path that cannot be read is the probe: a carry refused first was checked before the data, not the solve."""
         missing = tmp_path / 'not-written-yet.parquet'
         sources = {**span_sources(), 'load': str(missing)}
 
@@ -1394,73 +966,17 @@ class TestTheCarry:
             sps.solve_over(WINDOW, sources, replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
         assert not isinstance(raised.value, sps.errors.SpecsolveError), 'the file, not the carry, is what failed'
 
-    def test_a_carry_with_no_seed_says_the_first_slice_needs_one(self):
-        """`carry` supplies `soc_initial` from the second slice on; the first has
-        nothing to start from, and the error says so rather than reporting a
-        parameter with no data as if the carry did not exist.
-        """
-        sources = span_sources(12)
-        del sources['soc_initial']
-        with pytest.raises(sps.errors.SpecsolveError, match=r"carry writes 'soc_initial' from the second slice on"):
-            sps.solve_over(WINDOW, sources, replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
 
-    def test_a_slice_that_leaves_nothing_to_carry_stops_the_sweep_by_name(self):
-        """One infeasible window under a carry: the next window has no level to
-        start from, so the sweep cannot go on — and the error names the slice
-        that terminated, how, and the slice left waiting.
-        """
-        sources = span_sources(12)
-        sources['load'] = sources['load'].with_columns(
-            pl.when(pl.col('snapshot') == 5).then(10_000.0).otherwise(pl.col('value')).alias('value')
-        )
-        with pytest.raises(sps.errors.SpecsolveError, match=r'slice 4 .*infeasible') as raised:
-            sps.solve_over(WINDOW, sources, replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
-        assert 'slice 8' in str(raised.value), 'the message names the slice that had nothing to start from'
-
-
-def _with_a_short_last_scenario() -> tuple[dict[str, object], dict[str, object]]:
-    """Scenario sources whose last scenario in key order is `top`, whole and then short of two snapshots."""
+def _with_a_short_last_scenario() -> dict[str, object]:
+    """Scenario sources whose last scenario in key order is `top`, short of two snapshots."""
     base = scenario_sources()
-    whole = base['load'].with_columns(pl.col('scenario').replace('high', 'top'))
-    rest = whole.filter(pl.col('scenario') != 'top')
+    rest = base['load'].filter(pl.col('scenario') != 'high')
     short = pl.DataFrame({'scenario': ['top', 'top'], 'snapshot': [0, 1], 'value': [1.0, 2.0]})
-    return {**base, 'load': whole}, {**base, 'load': pl.concat([rest, short])}
+    return {**base, 'load': pl.concat([rest, short])}
 
 
 class TestTheSliceKey:
     """The column a slice is read under: one type, one name, and none the build reserves."""
-
-    def test_a_row_with_no_label_in_the_sliced_column_is_refused_by_name(self):
-        """A null among the labels reached the sort that orders the keys, which raised a bare `TypeError`."""
-        sources = scenario_sources()
-        unlabelled = sources['load'].with_columns(
-            pl.when(pl.col('scenario') == 'mid').then(None).otherwise(pl.col('scenario')).alias('scenario')
-        )
-        with pytest.raises(sps.errors.DataError, match="source 'load' holds a null 'scenario'") as refused:
-            sps.solve_over(DISPATCH, {**sources, 'load': unlabelled}, sps.EachLabel('scenario'))
-        assert "drop_nulls('scenario')" in str(refused.value), 'the refusal names the rewrite'
-
-    @pytest.mark.parametrize(
-        ('in_load', 'in_cost', 'kinds'),
-        [
-            pytest.param(1, 'a', 'as str and int', id='an-int-and-a-str'),
-            pytest.param(AWARE, datetime.datetime(2021, 1, 1), 'as datetime and datetime in UTC', id='aware-and-naive'),
-            pytest.param(datetime.date(2020, 1, 1), datetime.datetime(2021, 1, 1), 'as datetime and Date', id='a-date'),
-            pytest.param(1, 2.5, 'as float and int', id='an-int-and-a-float'),
-            pytest.param(0, True, 'as bool and int', id='an-int-and-a-bool'),
-        ],
-    )
-    def test_two_sources_that_type_the_axis_apart_are_refused_by_name(self, in_load, in_cost, kinds):
-        """Two sources carried the sliced column as two types, and the sweep failed wherever the pair first clashed.
-
-        An int beside a str, a naive datetime beside an aware one and a date
-        beside a datetime raised a bare `TypeError` from sorting the labels. An
-        int beside a float or a bool reached a refusal about keys that named
-        neither source. The schemas say it before a label is read.
-        """
-        with pytest.raises(sps.errors.DataError, match=rf"sources 'cost' and 'load' carry 'draw' {kinds}") as refused:
-            sps.solve_over(DISPATCH, _typed_apart(in_load, in_cost), sps.EachLabel('draw'))
-        assert "Cast 'draw' in one of them" in str(refused.value), 'the refusal names the rewrite'
 
     @pytest.mark.filterwarnings('ignore:.* has no rows for draw')
     @pytest.mark.parametrize(
@@ -1480,24 +996,14 @@ class TestTheSliceKey:
     def test_keys_that_cannot_key_one_sweep_are_refused_before_a_slice_is_taken(
         self, tmp_path, in_load, in_cost, match
     ):
-        """The record and metrics name a slice by its key's text, and every file writes the key as one type.
-
-        Two sources that each carry a NaN give two keys of one text, which failed
-        in polars' ``replace_strict`` when the fold ended — after every slice had
-        solved — and again on every read of the archive. Integers that
-        span more than any one integer type holds have no type to be written as.
-        """
+        """Two NaN keys read as one text, and integers wider than any one integer type have no type to be written as."""
         out = tmp_path / 'case'
         with pytest.raises(sps.errors.SpecsolveError, match=match):
             sps.solve_over(DISPATCH, _typed_apart(in_load, in_cost), sps.EachLabel('draw'), archive=out)
         assert not out.exists(), 'refused before the archive is opened, so before any slice is solved'
 
     def test_an_axis_key_name_overrides_what_it_derived_and_refuses_a_collision(self):
-        """The derived name is right by default and the caller's word wins.
-
-        A key that is a declared dimension would collide with a column the tables
-        carry.
-        """
+        """The caller's word wins over the derived name, unless it is a declared dimension the tables already carry."""
         runs = sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name='case'))
         assert runs.records.columns[0] == 'case'
         assert set(runs.primal('p').columns) == {'case', 'snapshot', 'generator', 'value'}
@@ -1521,38 +1027,12 @@ class TestTheSliceKey:
         assert study.axis == axis, 'the axis reads back with the key name it was given'
         assert sps.solve_over(study.spec, study.sources, study.axis).key_name == 'draw'
 
-    @pytest.mark.parametrize('key_name', ['specsolve_case', 'Specsolve_case', 'SPECSOLVE_CASE'], ids=str)
-    def test_a_slice_key_with_the_reserved_prefix_is_refused_in_any_letter_case(self, key_name):
-        """A capital passed the reserved prefix, though a query engine reads `Specsolve_run` as `specsolve_run`."""
-        with pytest.raises(sps.errors.SpecsolveError, match=rf"key_name='{key_name}' starts with 'specsolve_'"):
-            sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name=key_name))
-
-    @pytest.mark.parametrize('key_name', ['value', 'status', 'termination_condition', 'objective'])
-    def test_a_key_that_collides_with_a_fixed_column_is_refused(self, key_name):
-        """`value` collides in every table a reader returns, and the other three
-        in `objective` — where the key would silently replace the column rather
-        than join it."""
-        with pytest.raises(sps.errors.SpecsolveError, match=f'key_name={key_name!r} .* column'):
-            sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name=key_name))
-
-    @pytest.mark.parametrize('key_name', ['columns', 'rows', 'solves', 'solver_instances', 'build_seconds'], ids=str)
-    def test_a_key_named_like_a_metrics_column_is_refused_before_a_slice_is_solved(self, key_name):
-        """`Sweep.metrics` carries the key beside every `Metrics` column.
-
-        The guard named only the `Record` columns, so a key named like a metric
-        passed it: every slice solved, then polars refused the table with a
-        `DuplicateError`, and again on every read of an archived sweep.
-        """
-        with pytest.raises(sps.errors.SpecsolveError, match=f'key_name={key_name!r} .* column'):
-            sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name=key_name))
-
 
 class TestExecutors:
     """Every executor gives the same answers in the same order."""
 
     def test_carry_and_executor_are_refused_together(self):
-        """Sequential by definition, so the combination is a call-time error rather
-        than something discovered at slice two."""
+        """A carry is sequential by definition, so the pair is refused at the call rather than at slice two."""
         with pytest.raises(sps.errors.SpecsolveError, match='mutually exclusive'):
             sps.solve_over(
                 WINDOW,
@@ -1563,11 +1043,7 @@ class TestExecutors:
 
     @pytest.mark.parametrize('make_executor', EXECUTORS)
     def test_every_executor_gives_the_same_answers_in_the_same_order(self, make_executor):
-        """One fold, four pools, one answer — and the sequential run is the oracle.
-
-        Same numbers *and* the same order. Futures complete out of order, so a
-        sweep that read them by completion would reorder itself run to run.
-        """
+        """Futures complete out of order, so a sweep that read them by completion would reorder itself run to run."""
         sources = scenario_sources()
         sequential = sps.solve_over(DISPATCH, sources, sps.EachLabel('scenario'))
 
@@ -1580,11 +1056,7 @@ class TestExecutors:
 
     @pytest.mark.parametrize('make_executor', EXECUTORS)
     def test_every_executor_carries_expressions_the_same(self, make_executor):
-        """Expression tables cross the wire the way primals do — encoded and back.
-
-        The process pools are the point: a thread pool never encodes, so only they
-        exercise `_encode`/`_decode` on the expression tables a worker returns.
-        """
+        """A thread pool never encodes, so only the process pools take an expression table through `_encode`."""
         spec = override(DISPATCH, **{'expressions.spend': 'sum(p * cost, over=generator)'})
         sources = scenario_sources()
         sequential = sps.solve_over(spec, sources, sps.EachLabel('scenario'))
@@ -1597,10 +1069,7 @@ class TestExecutors:
         )
 
     def test_a_thread_pool_does_not_encode_for_a_boundary_it_never_crosses(self, monkeypatch):
-        """In-process, so a parquet round trip would be paid for nothing: 31% of a thread-pool sweep, measured.
-
-        Every other executor is assumed to cross, because none of them can be asked.
-        """
+        """In-process, so a parquet round trip would be paid for nothing: 31% of a thread-pool sweep, measured."""
         seen: list[str] = []
         original = driver._encode
 
@@ -1618,10 +1087,7 @@ class TestExecutors:
         assert seen, 'a process pool did not encode its sources'
 
     def test_the_model_and_its_plan_both_cross_a_process(self):
-        """A worker is handed the document and the compiled program, under every executor.
-
-        A slice reads no file: it is handed the `Spec`.
-        """
+        """A worker is handed the `Spec` and the compiled program, so a slice reads no file."""
         spec = to_spec(DISPATCH)
         serial = sps.solve_over(spec, scenario_sources(), sps.EachLabel('scenario'))
         with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('spawn')) as pool:
@@ -1630,12 +1096,7 @@ class TestExecutors:
         assert pooled.primal('p').equals(serial.primal('p'))
 
     def test_a_failing_slice_reports_the_real_error_across_a_process_boundary(self):
-        """An exception has to survive pickling or the cause is lost.
-
-        A custom ``__init__`` signature is the classic way this breaks, and it
-        shows up as an unrelated ``TypeError`` raised while *unpickling* — so the
-        worker's real complaint never arrives.
-        """
+        """An exception with its own ``__init__`` signature fails to unpickle, and the worker's complaint is lost."""
         broken = {**scenario_sources()}
         broken.pop('cost')
         with (
@@ -1680,11 +1141,7 @@ class TestExecutors:
         assert answer_of(inline).equals(answer_of(pooled)), 'both executors read the same file'
 
     def test_a_worker_that_cannot_read_a_path_says_to_pass_the_table(self, tmp_path, monkeypatch):
-        """A worker in another directory does not see a relative path, and the refusal names the source and the fix.
-
-        Without the refusal the worker raises polars' own `FileNotFoundError`,
-        which names the file but not that a table would have crossed.
-        """
+        """A worker in another directory does not see a relative path, and the refusal names the source and the fix."""
         monkeypatch.chdir(tmp_path)
         sources, table = _p_max_as_a_path(tmp_path)
         elsewhere = tmp_path / 'worker'
@@ -1702,27 +1159,19 @@ class TestExecutors:
 
     @pytest.mark.parametrize('make_executor', [pytest.param(None, id='serial'), *EXECUTORS[:2]])
     def test_a_failing_slice_is_named(self, make_executor):
-        """Slice three of three fails to build, and the traceback says so.
-
-        The error is the engine's own, with a note added, so a caller matching on
-        the message still matches.
-        """
+        """Slice three of three fails to build, and the engine's own error carries a note that says so."""
         with (
             entered(make_executor() if make_executor else None) as executor,
             pytest.raises(sps.errors.DataError) as raised,
         ):
-            sps.solve_over(DISPATCH, _with_a_short_last_scenario()[1], sps.EachLabel('scenario'), executor=executor)
+            sps.solve_over(DISPATCH, _with_a_short_last_scenario(), sps.EachLabel('scenario'), executor=executor)
         assert any("slice 'top'" in note and '3 of 3' in note for note in raised.value.__notes__), (
             'the note names the slice by key and by position'
         )
 
     @pytest.mark.parametrize('make_executor', EXECUTORS[:2])
     def test_a_pooled_sweep_parses_the_spec_once(self, make_executor, monkeypatch):
-        """The spec is parsed once per call, whichever executor runs the slices.
-
-        What a worker receives is the document already read, so no slice reads
-        the YAML again. Counted at `to_spec`, where the language reads a file.
-        """
+        """A worker receives the document already read, so no slice reads the YAML again, counted at `to_spec`."""
         from mathspec import _validation as validation
         from mathspec.spec import Spec
 
@@ -1747,7 +1196,6 @@ class TestReadingASweepBack:
     """Result's readers, one dimension wider."""
 
     def test_the_readers_mirror_result_with_the_slice_key_as_one_more_dimension(self, sweep):
-        """Every reader here is `Result`'s under the same name, with the slice key as one more dimension."""
         pytest.importorskip('xarray')
         runs = sweep
 
@@ -1772,9 +1220,7 @@ class TestReadingASweepBack:
         assert dataset['p'].dims == ('scenario', 'generator', 'snapshot'), 'the same order the array has'
 
     def test_every_bridge_takes_a_kind_on_a_sweep(self, priced):
-        """The same `kind=` on a sweep's bridges, `per_window` included: a
-        stitched price comes back as an array over time, and a dataset of every
-        expression per window is one call."""
+        """A stitched price comes back as an array over time, and every expression per window is one dataset."""
         pytest.importorskip('xarray')
         price = priced.to_dataarray('balance', 'dual')
         assert price.dims == ('snapshot',), 'the answer is over the dimension the axis sliced'
@@ -1804,11 +1250,7 @@ class TestReadingASweepBack:
         assert prices.height == runs.primal('p').height // 2, 'one price per row, not per column'
 
     def test_a_slice_without_duals_does_not_fail_the_sweep(self):
-        """An integer variable leaves duals undefined, and that is one slice's news.
-
-        The sweep still returns, and asked for a price it says what a single solve
-        says: which variable is not continuous.
-        """
+        """An integer variable leaves duals undefined, which the sweep says on read as a single solve does."""
         integral = override(DISPATCH, **{'variables.p.domain': 'integer'})
         runs = sps.solve_over(integral, scenario_sources(), sps.EachLabel('scenario'))
 
@@ -1819,11 +1261,7 @@ class TestReadingASweepBack:
         assert "'p' is not continuous" in str(raised.value), 'the sweep names the variable, as one solve does'
 
     def test_a_bad_name_is_reported_without_the_optional_dependency(self, sweep):
-        """`to_pandas` answers about the model before it asks about the environment.
-
-        A bad name reads the same on every install; a name the sweep does hold
-        still needs the dependency, and says which package to install.
-        """
+        """`to_pandas` answers about the model before the environment, and a name it holds says what to install."""
         with mock.patch.dict(sys.modules, {'pandas': None}):
             with pytest.raises(sps.errors.SpecsolveError, match="no variable 'q' in this sweep"):
                 sweep.to_pandas('q')
@@ -1832,14 +1270,7 @@ class TestReadingASweepBack:
 
     @pytest.mark.parametrize('make_executor', [pytest.param(None, id='serial'), *EXECUTORS])
     def test_a_sweep_reports_what_each_slice_cost(self, make_executor):
-        """`runs.metrics` is one row per slice: the model's size, whether the
-        solver was loaded from scratch, and the seconds each phase took —
-        `Model.diagnostics()` one dimension wider, the same way the readers are.
-
-        A serial sweep updates one model, so after the first slice the solver is
-        pushed values rather than loaded; a pooled sweep builds each slice alone,
-        so every one loads.
-        """
+        """`runs.metrics` is one row per slice: a serial sweep loads the solver once, a pooled one for every slice."""
         with entered(make_executor() if make_executor else None) as executor:
             runs = sps.solve_over(DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=executor)
         table = runs.metrics
@@ -1877,11 +1308,7 @@ class TestAWindowIsCutAsASingleSolveReads:
     """A window takes, and refuses, the labels and the sources one solve does."""
 
     def test_a_window_refuses_a_label_finer_than_a_microsecond_as_a_single_solve_does(self):
-        """A window cast every label to microseconds before matching it, so a row a nanosecond past a label took that label's place.
-
-        A single solve refuses the row. The window read its value at the label
-        beside it.
-        """
+        """A window cast every label to microseconds to match it, so a row a nanosecond past a label took its place."""
         hours = [datetime.datetime(2030, 1, 1, h) for h in range(8)]
         nanoseconds = pl.Series(hours).dt.cast_time_unit('ns').to_physical()
         a_nanosecond_past = (nanoseconds + pl.Series([0, 1, 0, 0, 0, 0, 0, 0])).cast(pl.Datetime('ns'))
@@ -1893,11 +1320,7 @@ class TestAWindowIsCutAsASingleSolveReads:
             sps.solve_over(BY_THE_HOUR, sources, WINDOW_AXIS)
 
     def test_a_window_takes_a_date_over_a_datetime_dimension_as_a_single_solve_does(self):
-        """A date is the microsecond its day starts on, and a window compared it with a datetime as it came.
-
-        polars refused the comparison, so a table a single solve attaches stopped
-        the sweep.
-        """
+        """A date is the microsecond its day starts on, and a window compared it with a datetime as it came."""
         days = [datetime.datetime(2030, 1, d) for d in range(1, 9)]
         by_datetime = sps.solve_over(BY_THE_HOUR, _dated_sources(days, pl.Series(days)), WINDOW_AXIS)
         by_date = sps.solve_over(BY_THE_HOUR, _dated_sources(days, pl.Series(days).cast(pl.Date)), WINDOW_AXIS)
@@ -1917,33 +1340,11 @@ class TestAWindowIsCutAsASingleSolveReads:
         swept = sps.solve_over(BY_THE_HOUR, sources, WINDOW_AXIS, start=by_date)
         assert swept.records['has_primal'].all(), 'every window solved from the rows of the start it covers'
 
-    def test_a_window_refuses_labels_that_carry_a_relation_as_a_single_solve_does(self):
-        """A window replaced the labels table with its own labels, so a column `tidy_sources` refuses there went unseen."""
-        spec = override(
-            WINDOW,
-            **{'dimensions.season': {'dtype': 'str'}, 'relations.season_of': {'key': 'snapshot', 'values': 'season'}},
-        )
-        seasons = ['winter'] * 4 + ['summer'] * 4
-        sources = {
-            **span_sources(8),
-            'season': ['winter', 'summer'],
-            'season_of': pl.DataFrame({'snapshot': range(8), 'season': seasons}),
-            'snapshot': pl.DataFrame({'snapshot': range(8), 'season_of': seasons}),
-        }
-        carried = "the labels table of dimension 'snapshot' carries a 'season_of' column"
-        with pytest.raises(sps.errors.DataError, match=carried):
-            sps.solve(spec, sources)
-        with pytest.raises(sps.errors.DataError, match=carried):
-            sps.solve_over(spec, sources, WINDOW_AXIS)
-
     @pytest.mark.parametrize(('spec', 'sources', 'axis', 'match'), CUT_LABELS)
     def test_the_labels_of_another_dimension_carrying_the_axis_are_refused_before_a_slice(
         self, spec, sources, axis, match
     ):
-        """A labels table lists the labels every slice has; which of them a slice has is a parameter or a relation.
-
-        Cut by the axis, the labels table would make each slice a model over other labels.
-        """
+        """A labels table lists the labels every slice has, so cut by the axis each slice would be over other labels."""
         with (
             mock.patch.object(type(axis), '_slice', side_effect=AssertionError('the axis cut the sources')),
             pytest.raises(sps.errors.DataError, match=re.escape(match)) as refused,
@@ -1952,8 +1353,7 @@ class TestAWindowIsCutAsASingleSolveReads:
         assert 'in a parameter or a relation over' in str(refused.value), 'the message names the rewrite'
 
     def test_a_window_cuts_what_the_spec_declares_over_the_dimension_and_nothing_else(self):
-        """A window cuts what the spec declares, so the labels table of another dimension that happens to carry a column
-        of the windowed name is read as the labels table it is."""
+        """The labels table of another dimension that carries a column of the windowed name is read as labels."""
         sources = {**span_sources(8), 'generator': pl.DataFrame({'generator': SWEEP_GENERATORS, 'snapshot': [0, 1]})}
         runs = sps.solve_over(WINDOW, sources, WINDOW_AXIS)
         assert runs.primal('p')['generator'].unique().sort().to_list() == sorted(SWEEP_GENERATORS), (
@@ -1968,21 +1368,3 @@ class TestAWindowIsCutAsASingleSolveReads:
         assert windowed.records['objective'].to_list() == pytest.approx([whole.objective]), 'one window, one objective'
         assert windowed.primal('soc').equals(whole.primal('soc')), "the answer is the single solve's table"
         assert windowed.primal('p').columns == whole.primal('p').columns, 'with its dimensions in the same order'
-
-    def test_a_label_the_dimension_does_not_have_is_refused_under_windows_as_for_a_single_solve(self):
-        """A row whose label the dimension does not have falls in no window, so cutting alone would drop it without a word.
-
-        Every window keeps such rows, and `tidy_sources` refuses them as it does for a
-        single solve.
-        """
-        sources = span_sources(8)
-        sources['load'] = pl.concat([sources['load'], pl.DataFrame({'snapshot': [99], 'value': [1.0]})])
-        with pytest.raises(sps.errors.DataError, match=r"label\(s\) in dimension 'snapshot' that are not labels"):
-            sps.solve_over(WINDOW, sources, WINDOW_AXIS)
-
-    def test_a_window_needs_the_labels_a_single_solve_needs(self):
-        """The labels a window cuts are the dimension's own, in label order, so they have to be there."""
-        sources = span_sources(8)
-        del sources['snapshot']
-        with pytest.raises(sps.errors.DataError, match="dimension 'snapshot' has no labels"):
-            sps.solve_over(WINDOW, sources, WINDOW_AXIS)

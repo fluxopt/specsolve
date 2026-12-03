@@ -1,8 +1,6 @@
 """A variable times a sum of parameters is the model the distributed product writes, built once.
 
-`x * (a - b)` pairs `x` with each of `a` and `-b`, and the matrix summed the two
-copies back. The query builder adds the parameters up first where that sum is the
-same coefficient, so a piecewise chord row costs one term per variable.
+The query builder adds the parameters up first where that sum is one coefficient, so a row costs a term a variable.
 """
 
 from __future__ import annotations
@@ -110,7 +108,7 @@ class TestAVariableTimesASumOfParameters:
         assert stacked == [1], f'x * (a - b) stacked {stacked} tables, not one'
 
     def test_a_divisor_over_a_missing_row_under_a_folded_coefficient_reads_the_declared_zero(self) -> None:
-        """`e` is `missing: 0` with no row at 1, so `b / (1 + e)` is 4 / 1 there and the row reads `x * (4 + 4) <= 10`."""
+        """`e` is `missing: 0` with no row at 1, so `b / (1 + e)` is 4 / 1 there and the row is `x * (4 + 4) <= 10`."""
         spec = {**SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'x * (a + b / (1 + e)) <= 10'}}}
         with sps.solve(spec, SOURCES) as solution:
             x = dict(solution.primal('x').select('i', 'value').iter_rows())

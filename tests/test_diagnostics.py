@@ -1,8 +1,6 @@
 """What the build reports about itself: omissions, clocks, magnitudes, sparsity.
 
-A row that lost every term is not built, and is reported; a range names the
-constraint that holds an outlier; a parameter short of its dimensions is reported
-rather than judged.
+A row that lost every term is reported, a range names the entry holding its outlier, and a short parameter is reported.
 """
 
 from __future__ import annotations
@@ -22,11 +20,6 @@ class TestOmissions:
 
     @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
     def test_a_row_with_no_terms_is_not_built_and_is_reported(self, solver_name):
-        """A row that lost every term is not a constraint, and the build says so.
-
-        `where: "t > 0"` leaves `balance` at `t = 0` with nothing to sum, and the
-        row indices close up around it, so every solver loads the narrower matrix.
-        """
         spec = {
             'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
             'parameters': {'load': {'dims': ['t']}},
@@ -76,12 +69,6 @@ class TestOmissions:
             )
 
     def test_rows_a_presence_removed_and_rows_with_no_terms_are_counted_together(self):
-        """A presence and a missing term can each remove a row of one constraint, and the report adds both.
-
-        ``p`` is absent at ``a``, so its presence removes that row. ``k`` has no
-        value at ``b``, so that row has no term. Only ``c`` is built. The count of
-        rows with no term used to replace the count the presence recorded.
-        """
         spec = {
             'dimensions': {'g': {'dtype': 'str'}},
             'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
@@ -173,10 +160,6 @@ SPARSE_SOURCES = {
 
 class TestTheClocks:
     def test_diagnostics_say_where_the_time_went(self, tmp_path):
-        """A run that is slower than it should be can say which phase the time went to.
-
-        The clocks are advisory wall time, so nothing here asserts a magnitude.
-        """
         with sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model:
             built = model.metrics()
             assert _ran(built) == {'load', 'tidy', 'attach', 'build'}, (
@@ -198,11 +181,6 @@ class TestTheClocks:
             )
 
     def test_a_build_that_raises_reports_the_bind_it_got_through_and_no_size(self):
-        """A build that raised reports no size, neither its own nor the previous build's.
-
-        What the attach measured is still true, though the build then refused
-        the zero it divided by.
-        """
         with sps.build(UNDEFINED_DIVISOR, DENSE_DIVISOR) as model:
             built = model.metrics()
             assert (built.columns, built.rows) == (2, 2), 'the model under test builds before it is asked not to'
@@ -246,7 +224,8 @@ class TestTheMagnitudeRanges:
             {'constraint': 'ordinary', 'smallest': 1.0, 'largest': 4.0},
             {'constraint': 'signed', 'smallest': 1.0, 'largest': 4.0},
         ], (
-            'one row per constraint, sorted by name as the build takes them, and `signed` is scaled exactly as `ordinary` is'
+            'one row per constraint, sorted by name as the build takes them, '
+            'and `signed` is scaled exactly as `ordinary` is'
         )
 
         worst = spread.select((pl.col('largest') / pl.col('smallest')).max()).item()
@@ -325,11 +304,7 @@ class TestTheMagnitudeRanges:
         assert released.objective_range == held.objective_range
 
     def test_the_largest_magnitude_agrees_with_the_oracle(self):
-        """linopy answers the same question per constraint, and the two must not drift.
-
-        Its `coefficientrange` is a signed min/max, so only the larger magnitude is
-        comparable.
-        """
+        """linopy answers the same question per constraint, and the two must not drift."""
         with differential(SCALING, SCALING_SOURCES) as run:
             ours = {
                 row['constraint']: row['largest'] for row in run.relational.diagnostics().coefficient_range.to_dicts()
