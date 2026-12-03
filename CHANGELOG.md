@@ -7,6 +7,16 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(data): a failed assumption names the first coordinate it fails at on every run ([#2296](https://github.com/fluxopt/specsolve/pull/2296))
+- fix(sinks): a nonconvex model records Gurobi's bound on gurobipy 14 too ([#2287](https://github.com/fluxopt/specsolve/pull/2287))
+- fix(sinks): a model with a set answers as mixed-integer on every solver ([#2283](https://github.com/fluxopt/specsolve/pull/2283))
+- feat(api): a mixed-integer answer records the bound it proved and its optimality gap ([#2278](https://github.com/fluxopt/specsolve/pull/2278))
+- fix(sinks): a model with no constraints solves on xpress ([#2281](https://github.com/fluxopt/specsolve/pull/2281))
+- feat(api): an archived answer solves again with the settings it recorded ([#2277](https://github.com/fluxopt/specsolve/pull/2277))
+- fix(api): an update keeps the iterators and Arrow readers a build read ([#2266](https://github.com/fluxopt/specsolve/pull/2266))
+- fix(sweep): a sweep refuses a solve option before it cuts a slice ([#2265](https://github.com/fluxopt/specsolve/pull/2265))
+- fix(sweep): build_slice refuses the key name a sweep refuses ([#2261](https://github.com/fluxopt/specsolve/pull/2261))
+- refactor(api): timings show the program specialized once, in the attach ([#2260](https://github.com/fluxopt/specsolve/pull/2260))
 - refactor(api): eight steps of timings are renamed to say what each does ([#2259](https://github.com/fluxopt/specsolve/pull/2259))
 - docs(development): one diagram draws a build and solve, phase by phase ([#2258](https://github.com/fluxopt/specsolve/pull/2258))
 - fix(data): tidy returns the labels of a str dimension as String, whatever encoding they arrived in ([#2256](https://github.com/fluxopt/specsolve/pull/2256))

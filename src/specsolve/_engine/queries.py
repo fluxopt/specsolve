@@ -202,235 +202,7 @@ class QueryBuilder:
         program-boundary backstop to ``mathspec.degree``. No join in the walk
         maintains order; the code that reads a table verifies order there.
         """
-
-        def product(a: ExpressionTerms, b: ExpressionTerms) -> ExpressionTerms:
-            """``a * b``, every pairing of both operands' terms formed once, both mixed products included.
-
-            A variable meets the other factor's constants added up
-            ([`_one_coefficient`][]); a constant meets them one by one, since
-            the coverage check reads those products term by term and region by
-            region. A constant term owes a factor's parameters only where the
-            other factor carries no variable ([`Term.parameters`][]).
-            """
-            assert not ((a.quadratic and b.linear) or (b.quadratic and a.linear) or (a.quadratic and b.quadratic)), (
-                f'in {context}: a product of degree 3 reached the query builder'
-            )
-            assert admits_quadratic or not (a.linear and b.linear), (
-                f'in {context}: a quadratic product in an affine position'
-            )
-            a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
-            quadratic = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
-            quadratic += tuple(times_constant(q, c, 'quadratic') for q in a.quadratic for c in b_one)
-            quadratic += tuple(times_constant(q, c, 'quadratic') for q in b.quadratic for c in a_one)
-            linear = tuple(times_constant(t, c, t.kind) for t in a.linear for c in b_one)
-            linear += tuple(times_constant(t, c, t.kind) for t in b.linear for c in a_one)
-            a_carries, b_carries = bool(a.linear or a.quadratic), bool(b.linear or b.quadratic)
-            constant = tuple(
-                replace(
-                    times_constant(x, c, 'constant'),
-                    parameters=(frozenset() if b_carries else x.parameters)
-                    | (frozenset() if a_carries else c.parameters),
-                )
-                for x in a.constant
-                for c in b.constant
-            )
-            return ExpressionTerms(linear, constant, quadratic)
-
-        def quotient(e: program.Divide) -> ExpressionTerms:
-            """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
-
-            *a* is repeated along the dimensions of *b* it lacks first: joined across
-            the divisor's rows, a coordinate the divisor has no row for would
-            drop the quotient rather than leave the null its refusal looks for.
-            """
-            a, b = ev(e.numerator), self._added_up(ev(e.divisor), e.divisor, absent='spreads')
-            assert not (b.linear or b.quadratic), (
-                f'in {context}: a divisor carrying a variable reached the query builder'
-            )
-            assert len(b.constant) == 1, 'a variable-free divisor is added up to one term'
-            inv = self._read_divisor(b.constant[0]) if reported else b.constant[0]
-            a = map_terms(a, lambda p: spread_term(self.scope, p, inv.dims))
-            linear = tuple(times_constant(t, inv, t.kind, divide=True) for t in a.linear)
-            quadratic = tuple(times_constant(q, inv, 'quadratic', divide=True) for q in a.quadratic)
-            constant = tuple(times_constant(x, inv, 'constant', divide=True) for x in a.constant)
-            return ExpressionTerms(linear, constant, quadratic)
-
-        def power(e: program.Power) -> ExpressionTerms:
-            """``a ** b``, where neither side carries a variable; each side is added up first."""
-            a = self._added_up(ev(e.base), e.base, absent='zero')
-            b = self._added_up(ev(e.exponent), e.exponent, absent='zero')
-            assert not (a.linear or a.quadratic or b.linear or b.quadratic), (
-                f'in {context}: a power over variables reached the query builder'
-            )
-            assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
-            return ExpressionTerms((), (to_the_power(a.constant[0], b.constant[0]),))
-
-        def shaped(
-            e: program.Sum | program.Join | program.Translate | program.WindowSum,
-            rewrite: Callable[[Term], Term],
-            reads: tuple[str, ...],
-            acts: tuple[str, ...],
-            inner: ExpressionTerms | None = None,
-        ) -> ExpressionTerms:
-            """One shape operator applied to its operand's terms, *inner* where the caller already holds them.
-
-            *reads* are the dimensions the rewrite keys each term by, and *acts*
-            those among them it moves or sums along. A term lacking one is
-            constant along it, so it is repeated there first, as the
-            operator's input: a term along all of them, and a constant along
-            the ones it does not act along, since the rewrite refuses a
-            constant short of those ([`refuse_a_term_without_the_dims`][]).
-            A node that is not one-to-one mixes input slots, so absence reaches
-            the operand next, a repeated term with it, before the rewrite
-            consumes it.
-            """
-            inner = ev(e.operand) if inner is None else inner
-            constant_along = tuple(d for d in reads if d not in acts)
-            inner = map_terms(
-                inner, lambda p: spread_term(self.scope, p, constant_along if p.kind == 'constant' else reads)
-            )
-            if fan_in(e) != 'one-to-one':
-                assert isinstance(e, program.Sum | program.WindowSum), 'only a sum fans in'
-                inner = propagate_absence(inner, self.scope, acted_along(e))
-            return map_terms(inner, rewrite)
-
-        def region(r: program.Region) -> ExpressionTerms:
-            """One region's value, kept only where that region applies.
-
-            The coordinates it claims are read once, over the dimensions its
-            condition reads. In a build, a region that claims none builds no
-            term: each term would carry presences over the full product of its
-            dimensions, read only to be cut away. A read keeps it, since a read
-            takes its dimensions from its terms and the region may be the only
-            one over a dimension.
-            """
-            on = tuple(d for d in self.scope.program.dimensions if d in r.when.dims)
-            truth = narrowed(self.scope, on, r.when).select(*on).pipe(collected) if on else None
-            if truth is not None and not truth.height and self.builds:
-                return ExpressionTerms((), ())
-            truth = truth.lazy() if truth is not None else None
-
-            def relaxed(x: Presence, dims: tuple[str, ...]) -> Presence:
-                """A region's presence, silent about the coordinates the region does not claim.
-
-                Unwidened, it would unmake rows another region covers. The
-                regions are disjoint, so each coordinate is still held to the
-                one region that claims it. Keyed by no dimension, both halves are
-                the scalar marker [`PRESENT`][], since a table with no columns
-                holds no rows.
-                """
-                have = x.join_columns(dims)
-                join_columns = tuple(dict.fromkeys((*have, *on)))
-                complement = narrowed(self.scope, on, ~r.when)
-                if not join_columns:
-                    marks = [f.with_columns(pl.lit(True).alias(PRESENT)).select(PRESENT) for f in (x.table, complement)]
-                    return Presence(pl.concat(marks).unique(), join_columns)
-                elsewhere = complement.select(*on) if on else complement.select(UNIT)
-                widened = [self.scope.widen(x.table, have, join_columns), self.scope.widen(elsewhere, on, join_columns)]
-                return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns)
-
-            def kept(p: Term) -> Term:
-                """One term cut down to the region's coordinates.
-
-                An inner join, so a value narrower than the condition gains
-                the condition's dimensions. A condition reading no dimension
-                filters by its own constant instead.
-                """
-                if truth is None:
-                    carrier, condition = query_condition(self.scope, p.table, r.when, p.dims)
-                    table = carrier.filter(falsy_if_null(condition)).select(*p.dims, *p.carried)
-                    presences = tuple(relaxed(x, p.dims) for x in p.presences)
-                    return replace(p, table=table, presences=presences, region=both_regions(p.region, r.when))
-                shared = tuple(d for d in p.dims if d in on)
-                out_dims = p.dims + tuple(d for d in on if d not in p.dims)
-                table = join_on(p.table, truth, shared, 'inner').select(*out_dims, *p.carried)
-                presences = tuple(relaxed(x, p.dims) for x in p.presences)
-                return replace(
-                    p, dims=out_dims, table=table, presences=presences, region=both_regions(p.region, r.when)
-                )
-
-            return map_terms(ev(r.value), kept)
-
-        def cases(e: program.Cases) -> ExpressionTerms:
-            """Every region added; the language proved them disjoint at load, so nothing is ranked or subtracted.
-
-            A region worth the literal zero adds nothing, so it builds no
-            term: a term would carry its region's claim, which a pullback
-            cannot follow, and be owed at every row it lands on.
-            """
-            built = [region(r) for r in e.regions if not _zero(r.value)]
-            return ExpressionTerms(
-                tuple(f for c in built for f in c.linear),
-                tuple(f for c in built for f in c.constant),
-                tuple(f for c in built for f in c.quadratic),
-            )
-
-        def ev(e: program.Expression) -> ExpressionTerms:
-            if isinstance(e, program.Constant):
-                table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
-                return ExpressionTerms((), (Term((), table, 'constant'),))
-            if isinstance(e, program.ParameterReference):
-                return ExpressionTerms((), (self._parameter_term(e.name),))
-            if isinstance(e, program.VariableReference):
-                if self.solution is None:
-                    return ExpressionTerms((self._variable_term(e.name),), ())
-                return ExpressionTerms((), (self._solved_term(e.name),))
-            if isinstance(e, program.Dual):
-                assert self.solution is not None, (
-                    f'in {context}: a dual reached a build — the language keeps one out of the math'
-                )
-                return ExpressionTerms((), (self._dual_term(e.constraint),))
-            if isinstance(e, program.Negate):
-                return map_terms(ev(e.operand), negate)
-            if isinstance(e, program.Add):
-                a, b = ev(e.left), ev(e.right)
-                return ExpressionTerms(a.linear + b.linear, a.constant + b.constant, a.quadratic + b.quadratic)
-            if isinstance(e, program.Multiply):
-                return product(*(self._factor(ev(f), f) for f in (e.left, e.right)))
-            if isinstance(e, program.Divide):
-                return quotient(e)
-            if isinstance(e, program.Power):
-                return power(e)
-            if isinstance(e, program.Sum):
-                if isinstance(e.operand, program.Join) and e.operand.columns.axes:
-                    join = e.operand
-                    assert e.over == join.columns.axes, 'a sum through a relation sums exactly the axes its join opens'
-                    columns = join.columns
-                    return shaped(
-                        e,
-                        lambda p: self._group_term(p, columns, context),
-                        columns.joined_dims,
-                        columns.dropped_dims,
-                        ev(join.operand),
-                    )
-                over = _dimensions(e.over)
-                return shaped(e, lambda p: self._sum_term(p, over, context), over, over)
-            if isinstance(e, program.Join):
-                assert not e.columns.axes, f'in {context}: a join that opens axes stands under the sum over them'
-                at = e.columns
-                return shaped(e, lambda p: self._at_term(p, at, context), at.joined_dims, at.dropped_dims)
-            if isinstance(e, program.Translate):
-                operand = ev(e.operand)
-                over_a_variable = bool(operand.linear or operand.quadratic)
-                return shaped(
-                    e,
-                    lambda p: translate_term(self.scope, p, e, context, over_a_variable=over_a_variable),
-                    walked_dims(self.scope, e),
-                    (e.along,),
-                    operand,
-                )
-            if isinstance(e, program.WindowSum):
-                if isinstance(e.width, str):
-                    refuse_a_negative_window(self.scope.data, e.width)
-                walk = walked_dims(self.scope, e)
-                return shaped(e, lambda p: self._empty_sums(window_term(self.scope, p, e, context)), walk, (e.along,))
-            if isinstance(e, program.Cases):
-                return cases(e)
-            if isinstance(e, program.ExpressionReference):
-                return ev(e.body)
-            assert_never(e)
-
-        return ev(expr)
+        return _ExpressionWalk(self, context, admits_quadratic, reported).terms(expr)
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, keyed by its declared dimensions, present only at its rows under ``missing: absent``."""
@@ -686,6 +458,254 @@ class QueryBuilder:
         """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
         table, dims = walk_join(p.table, mapping(self.scope.data.relations, columns), columns, p.dims, p.carried)
         return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
+
+
+@dataclass(frozen=True)
+class _ExpressionWalk:
+    """One call of [`QueryBuilder.expression`][]: the builder, and the position the expression stands in.
+
+    Every operator reads the same four values: the builder, the context its
+    assertions name, whether a product of two variables is admitted, and
+    whether a quotient is read. One walk holds them, one method per operator.
+    """
+
+    builder: QueryBuilder
+    context: str
+    admits_quadratic: bool
+    reported: bool
+
+    @property
+    def scope(self) -> Scope:
+        return self.builder.scope
+
+    def terms(self, e: program.Expression) -> ExpressionTerms:
+        """*e*'s terms, one operator at a time."""
+        builder, context = self.builder, self.context
+        if isinstance(e, program.Constant):
+            table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
+            return ExpressionTerms((), (Term((), table, 'constant'),))
+        if isinstance(e, program.ParameterReference):
+            return ExpressionTerms((), (builder._parameter_term(e.name),))
+        if isinstance(e, program.VariableReference):
+            if builder.solution is None:
+                return ExpressionTerms((builder._variable_term(e.name),), ())
+            return ExpressionTerms((), (builder._solved_term(e.name),))
+        if isinstance(e, program.Dual):
+            assert builder.solution is not None, (
+                f'in {context}: a dual reached a build — the language keeps one out of the math'
+            )
+            return ExpressionTerms((), (builder._dual_term(e.constraint),))
+        if isinstance(e, program.Negate):
+            return map_terms(self.terms(e.operand), negate)
+        if isinstance(e, program.Add):
+            a, b = self.terms(e.left), self.terms(e.right)
+            return ExpressionTerms(a.linear + b.linear, a.constant + b.constant, a.quadratic + b.quadratic)
+        if isinstance(e, program.Multiply):
+            return self._product(*(builder._factor(self.terms(f), f) for f in (e.left, e.right)))
+        if isinstance(e, program.Divide):
+            return self._quotient(e)
+        if isinstance(e, program.Power):
+            return self._power(e)
+        if isinstance(e, program.Sum):
+            if isinstance(e.operand, program.Join) and e.operand.columns.axes:
+                join = e.operand
+                assert e.over == join.columns.axes, 'a sum through a relation sums exactly the axes its join opens'
+                columns = join.columns
+                return self._shaped(
+                    e,
+                    lambda p: builder._group_term(p, columns, context),
+                    columns.joined_dims,
+                    columns.dropped_dims,
+                    self.terms(join.operand),
+                )
+            over = _dimensions(e.over)
+            return self._shaped(e, lambda p: builder._sum_term(p, over, context), over, over)
+        if isinstance(e, program.Join):
+            assert not e.columns.axes, f'in {context}: a join that opens axes stands under the sum over them'
+            at = e.columns
+            return self._shaped(e, lambda p: builder._at_term(p, at, context), at.joined_dims, at.dropped_dims)
+        if isinstance(e, program.Translate):
+            operand = self.terms(e.operand)
+            over_a_variable = bool(operand.linear or operand.quadratic)
+            return self._shaped(
+                e,
+                lambda p: translate_term(self.scope, p, e, context, over_a_variable=over_a_variable),
+                walked_dims(self.scope, e),
+                (e.along,),
+                operand,
+            )
+        if isinstance(e, program.WindowSum):
+            if isinstance(e.width, str):
+                refuse_a_negative_window(self.scope.data, e.width)
+            walk = walked_dims(self.scope, e)
+            return self._shaped(
+                e, lambda p: builder._empty_sums(window_term(self.scope, p, e, context)), walk, (e.along,)
+            )
+        if isinstance(e, program.Cases):
+            return self._cases(e)
+        if isinstance(e, program.ExpressionReference):
+            return self.terms(e.body)
+        assert_never(e)
+
+    def _product(self, a: ExpressionTerms, b: ExpressionTerms) -> ExpressionTerms:
+        """``a * b``, every pairing of both operands' terms formed once, both mixed products included.
+
+        A variable meets the other factor's constants added up
+        ([`_one_coefficient`][]); a constant meets them one by one, since
+        the coverage check reads those products term by term and region by
+        region. A constant term owes a factor's parameters only where the
+        other factor carries no variable ([`Term.parameters`][]).
+        """
+        assert not ((a.quadratic and b.linear) or (b.quadratic and a.linear) or (a.quadratic and b.quadratic)), (
+            f'in {self.context}: a product of degree 3 reached the query builder'
+        )
+        assert self.admits_quadratic or not (a.linear and b.linear), (
+            f'in {self.context}: a quadratic product in an affine position'
+        )
+        a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
+        quadratic = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
+        quadratic += tuple(times_constant(q, c, 'quadratic') for q in a.quadratic for c in b_one)
+        quadratic += tuple(times_constant(q, c, 'quadratic') for q in b.quadratic for c in a_one)
+        linear = tuple(times_constant(t, c, t.kind) for t in a.linear for c in b_one)
+        linear += tuple(times_constant(t, c, t.kind) for t in b.linear for c in a_one)
+        a_carries, b_carries = bool(a.linear or a.quadratic), bool(b.linear or b.quadratic)
+        constant = tuple(
+            replace(
+                times_constant(x, c, 'constant'),
+                parameters=(frozenset() if b_carries else x.parameters) | (frozenset() if a_carries else c.parameters),
+            )
+            for x in a.constant
+            for c in b.constant
+        )
+        return ExpressionTerms(linear, constant, quadratic)
+
+    def _quotient(self, e: program.Divide) -> ExpressionTerms:
+        """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
+
+        *a* is repeated along the dimensions of *b* it lacks first: joined across
+        the divisor's rows, a coordinate the divisor has no row for would
+        drop the quotient rather than leave the null its refusal looks for.
+        """
+        a = self.terms(e.numerator)
+        b = self.builder._added_up(self.terms(e.divisor), e.divisor, absent='spreads')
+        assert not (b.linear or b.quadratic), (
+            f'in {self.context}: a divisor carrying a variable reached the query builder'
+        )
+        assert len(b.constant) == 1, 'a variable-free divisor is added up to one term'
+        inv = self.builder._read_divisor(b.constant[0]) if self.reported else b.constant[0]
+        a = map_terms(a, lambda p: spread_term(self.scope, p, inv.dims))
+        linear = tuple(times_constant(t, inv, t.kind, divide=True) for t in a.linear)
+        quadratic = tuple(times_constant(q, inv, 'quadratic', divide=True) for q in a.quadratic)
+        constant = tuple(times_constant(x, inv, 'constant', divide=True) for x in a.constant)
+        return ExpressionTerms(linear, constant, quadratic)
+
+    def _power(self, e: program.Power) -> ExpressionTerms:
+        """``a ** b``, where neither side carries a variable; each side is added up first."""
+        a = self.builder._added_up(self.terms(e.base), e.base, absent='zero')
+        b = self.builder._added_up(self.terms(e.exponent), e.exponent, absent='zero')
+        assert not (a.linear or a.quadratic or b.linear or b.quadratic), (
+            f'in {self.context}: a power over variables reached the query builder'
+        )
+        assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
+        return ExpressionTerms((), (to_the_power(a.constant[0], b.constant[0]),))
+
+    def _shaped(
+        self,
+        e: program.Sum | program.Join | program.Translate | program.WindowSum,
+        rewrite: Callable[[Term], Term],
+        reads: tuple[str, ...],
+        acts: tuple[str, ...],
+        inner: ExpressionTerms | None = None,
+    ) -> ExpressionTerms:
+        """One shape operator applied to its operand's terms, *inner* where the caller already holds them.
+
+        *reads* are the dimensions the rewrite keys each term by, and *acts*
+        those among them it moves or sums along. A term lacking one is
+        constant along it, so it is repeated there first, as the
+        operator's input: a term along all of them, and a constant along
+        the ones it does not act along, since the rewrite refuses a
+        constant short of those ([`refuse_a_term_without_the_dims`][]).
+        A node that is not one-to-one mixes input slots, so absence reaches
+        the operand next, a repeated term with it, before the rewrite
+        consumes it.
+        """
+        inner = self.terms(e.operand) if inner is None else inner
+        constant_along = tuple(d for d in reads if d not in acts)
+        inner = map_terms(
+            inner, lambda p: spread_term(self.scope, p, constant_along if p.kind == 'constant' else reads)
+        )
+        if fan_in(e) != 'one-to-one':
+            assert isinstance(e, program.Sum | program.WindowSum), 'only a sum fans in'
+            inner = propagate_absence(inner, self.scope, acted_along(e))
+        return map_terms(inner, rewrite)
+
+    def _cases(self, e: program.Cases) -> ExpressionTerms:
+        """Every region added; the language proved them disjoint at load, so nothing is ranked or subtracted.
+
+        A region worth the literal zero adds nothing, so it builds no
+        term: a term would carry its region's claim, which a pullback
+        cannot follow, and be owed at every row it lands on.
+        """
+        built = [self._region(r) for r in e.regions if not _zero(r.value)]
+        return ExpressionTerms(
+            tuple(f for c in built for f in c.linear),
+            tuple(f for c in built for f in c.constant),
+            tuple(f for c in built for f in c.quadratic),
+        )
+
+    def _region(self, r: program.Region) -> ExpressionTerms:
+        """One region's value, kept only where that region applies.
+
+        The coordinates it claims are read once, over the dimensions its
+        condition reads. In a build, a region that claims none builds no
+        term: each term would carry presences over the full product of its
+        dimensions, read only to be cut away. A read keeps it, since a read
+        takes its dimensions from its terms and the region may be the only
+        one over a dimension.
+        """
+        on = tuple(d for d in self.scope.program.dimensions if d in r.when.dims)
+        truth = narrowed(self.scope, on, r.when).select(*on).pipe(collected) if on else None
+        if truth is not None and not truth.height and self.builder.builds:
+            return ExpressionTerms((), ())
+        claimed = truth.lazy() if truth is not None else None
+        return map_terms(self.terms(r.value), lambda p: self._kept(p, r.when, on, claimed))
+
+    def _kept(self, p: Term, when: program.Mask, on: tuple[str, ...], claimed: pl.LazyFrame | None) -> Term:
+        """One term cut down to the coordinates *claimed* over *on*, where the region's condition *when* holds.
+
+        An inner join, so a value narrower than the condition gains
+        the condition's dimensions. A condition reading no dimension
+        filters by its own constant instead, and *claimed* is ``None``.
+        """
+        presences = tuple(self._relaxed(x, p.dims, when, on) for x in p.presences)
+        region = both_regions(p.region, when)
+        if claimed is None:
+            carrier, condition = query_condition(self.scope, p.table, when, p.dims)
+            table = carrier.filter(falsy_if_null(condition)).select(*p.dims, *p.carried)
+            return replace(p, table=table, presences=presences, region=region)
+        shared = tuple(d for d in p.dims if d in on)
+        out_dims = p.dims + tuple(d for d in on if d not in p.dims)
+        table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
+        return replace(p, dims=out_dims, table=table, presences=presences, region=region)
+
+    def _relaxed(self, x: Presence, dims: tuple[str, ...], when: program.Mask, on: tuple[str, ...]) -> Presence:
+        """A region's presence, silent about the coordinates the region does not claim.
+
+        Unwidened, it would unmake rows another region covers. The
+        regions are disjoint, so each coordinate is still held to the
+        one region that claims it. Keyed by no dimension, both halves are
+        the scalar marker [`PRESENT`][], since a table with no columns
+        holds no rows.
+        """
+        have = x.join_columns(dims)
+        join_columns = tuple(dict.fromkeys((*have, *on)))
+        complement = narrowed(self.scope, on, ~when)
+        if not join_columns:
+            marks = [f.with_columns(pl.lit(True).alias(PRESENT)).select(PRESENT) for f in (x.table, complement)]
+            return Presence(pl.concat(marks).unique(), join_columns)
+        elsewhere = complement.select(*on) if on else complement.select(UNIT)
+        widened = [self.scope.widen(x.table, have, join_columns), self.scope.widen(elsewhere, on, join_columns)]
+        return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns)
 
 
 def _dimensions(over: tuple[program.Axis, ...]) -> tuple[str, ...]:

@@ -530,11 +530,19 @@ def result(
     no_duals = (
         None
         if answer.dual is not None
-        else _no_duals_message(discrete(model), status.termination_condition, _quadratic_constraints(model))
+        else _no_duals_message(
+            discrete_variables(model), _sets(model), status.termination_condition, _quadratic_constraints(model)
+        )
     )
     return Result(
         Answer(
-            Record.of(status.termination_condition, answer.objective, has_primal=status.is_readable, solved_at=None),
+            Record.of(
+                status.termination_condition,
+                answer.objective,
+                has_primal=status.is_readable,
+                solved_at=None,
+                dual_bound=answer.dual_bound,
+            ),
             tables={
                 'primal': primals,
                 'dual': duals,
@@ -662,9 +670,18 @@ def expressions_of(program: program.Program, attached: AttachedSources, lower: L
     return expressions(QueryBuilder(Scope(program, attached, {})), program.expressions, lower)
 
 
-def discrete(model: BuiltModel) -> list[str]:
+def discrete_variables(model: BuiltModel) -> list[str]:
     """The variables *model* declared as anything but continuous."""
     return sorted(n for n, v in model.program.variables.items() if v.domain != 'continuous')
+
+
+def _sets(model: BuiltModel) -> list[str]:
+    """The ``sos:`` sets *model* declared, which make it mixed-integer whether or not a variable is.
+
+    A solver that branches on a set can still hand back a dual vector, an
+    empty one on a model with no rows, and it prices nothing.
+    """
+    return sorted(model.program.sos)
 
 
 def _quadratic_constraints(model: BuiltModel) -> list[str]:
@@ -690,23 +707,33 @@ def _no_dual_ray_message(status: SolveStatus, solver_name: str) -> str:
     )
 
 
-def _no_duals_message(discrete: Sequence[str], termination_condition: str, quadratic_rows: Sequence[str]) -> str:
+def _quoted(names: Sequence[str]) -> str:
+    return ', '.join(f"'{n}'" for n in names)
+
+
+def _no_duals_message(
+    discrete: Sequence[str], sets: Sequence[str], termination_condition: str, quadratic_rows: Sequence[str]
+) -> str:
     """The message for a solve that left values but no duals."""
-    if quadratic_rows and not discrete:
-        names = ', '.join(f"'{n}'" for n in quadratic_rows)
+    if quadratic_rows and not (discrete or sets):
         return (
             f"a quadratic constraint prices only under gurobi's QCPDual, which is off by default: "
-            f'{names} {"is" if len(quadratic_rows) == 1 else "are"} quadratic. Asking for those '
+            f'{_quoted(quadratic_rows)} {"is" if len(quadratic_rows) == 1 else "are"} quadratic. Asking for those '
             f'prices makes the solver take the convex path, so a nonconvex row that solves without '
             f'them fails with them — which is why this is yours to ask for rather than ours to '
             f"assume. Re-solve with solver_options={{'QCPDual': 1}} if the model is convex."
         )
-    if discrete:
-        names = ', '.join(f"'{n}'" for n in discrete)
+    if discrete or sets:
+        held = []
+        if discrete:
+            held.append(f'{_quoted(discrete)} {"is" if len(discrete) == 1 else "are"} not continuous')
+        if sets:
+            held.append(
+                f'{_quoted(sets)} {"is a special-ordered set" if len(sets) == 1 else "are special-ordered sets"}'
+            )
         return (
-            f'duals are undefined for a mixed-integer model: {names} '
-            f'{"is" if len(discrete) == 1 else "are"} not continuous. '
-            f'Drop the integrality to price the LP relaxation instead.'
+            f'duals are undefined for a mixed-integer model: {", and ".join(held)}. '
+            f'Drop the integrality{" and the sets" if sets else ""} to price the LP relaxation instead.'
         )
     return (
         f'the solver returned no dual solution, though the solve terminated '
@@ -736,13 +763,13 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    mixed_integer = bool(discrete(model))
-    if not mixed_integer and (given.get('variable_basis') or given.get('constraint_basis')):
+    discrete = model.tables.is_discrete
+    if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
         return matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
     if not given.get('primal'):
-        raise SpecsolveError(_nothing_to_start_message(mixed_integer))
+        raise SpecsolveError(_nothing_to_start_message(discrete))
     values = matched_values(model, given['primal'])
-    if not mixed_integer:
+    if not discrete:
         _checked_lp_values(sinks.solver(solver_name), solver_name, values)
     return values
 

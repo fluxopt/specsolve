@@ -96,6 +96,24 @@ The option names are the solver's own; [Choosing a solver](solvers.md) shows
 how to pass them. The answer is within 1% of the optimum, and it can be a
 different schedule.
 
+The record keeps how close the solve got, also when a time limit stopped it:
+
+```python
+result.record.optimality_gap  # 0.0083: within 0.83% of the optimum
+result.record.dual_bound  # the bound the solver proved, the constant included
+```
+
+`optimality_gap` is `|objective - dual_bound| / |objective|`, one formula for every
+solver. Both are `None` where the solver proved no bound:
+
+- a model with no integer variable and no special ordered set, unless Gurobi
+  searched it because it is quadratic and not convex
+- a HiGHS solve with `solve_relaxation`, which skips the search for integers
+- an Xpress solve that a limit stopped before its first solution
+
+On HiGHS and Gurobi, a solve that a limit stopped before its first solution
+keeps the bound it proved, and has no gap.
+
 ## Relax the integers
 
 Make the integer variables continuous. The model is then an LP, which solves

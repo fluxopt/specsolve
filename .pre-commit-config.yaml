@@ -6,7 +6,7 @@ repos:
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-added-large-files
-        exclude: ^bench/ab/carbon_management/sources/
+        exclude: ^bench/ab/carbon_management[a-z_]*/sources/
       - id: check-merge-conflict
       - id: debug-statements
 
