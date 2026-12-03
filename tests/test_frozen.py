@@ -64,8 +64,12 @@ def _of(path: Path) -> list[Any]:
         at = f'case {case.get("id")!r}'
         if unknown := (set(case) - CASE_WORDS) | (set(case.get('expect') or {}) - EXPECT_WORDS):
             raise ValueError(f'{at} is written in words the runner does not read: {sorted(unknown)}')
-        if case['id'] in ids or (case['call'] not in CALLS and not isinstance(case['call'], dict)):
+        if case['id'] in ids or not (isinstance(case['call'], dict) or case['call'] in CALLS):
             raise ValueError(f'{at} repeats an id of its file, or makes a call that is none of {sorted(CALLS)}')
+        if case['call'] != 'both' and 'lp' in case:
+            raise ValueError(f'{at} asks for `lp`, which only `call: both` re-solves')
+        if case['call'] == 'both' and (case.get('expect') or {}).get('raises', 'DataError') != 'DataError':
+            raise ValueError(f'{at} names an error both lanes cannot share: the two refuse data with a DataError')
         ids.add(case['id'])
         marks = [pytest.mark.xfail(reason=case['xfail'], strict=True)] if 'xfail' in case else []
         found.append(pytest.param(case, id=f'{path.stem}/{case["id"]}', marks=marks))
@@ -145,7 +149,7 @@ def _order(table: pl.DataFrame, key: str) -> int:
     """Where *key*'s row falls when *table* is sorted by its dimensions in name order."""
     dims = sorted(column for column in table.columns if column != 'value')
     keys = [','.join(str(label) for label in row) for row in table.sort(dims).select(dims).iter_rows()]
-    return keys.index(key)
+    return keys.index(key) if dims else 0
 
 
 def _refused(expect: dict[str, Any], call: Any) -> None:
@@ -229,7 +233,10 @@ def _run(case: dict[str, Any]) -> None:
         act = lambda: sps.check(spec)  # noqa: E731
     elif call == 'evaluate':
         act = lambda: _reads(  # noqa: E731
-            lambda: sps.evaluate(spec, sources, expression), expect['value'], f'`{expression}`', case.get('tolerance')
+            lambda: sps.evaluate(spec, sources, expression),
+            expect.get('value'),
+            f'`{expression}`',
+            case.get('tolerance'),
         )
     else:
         act = lambda: _built(case, spec, sources, expect)  # noqa: E731

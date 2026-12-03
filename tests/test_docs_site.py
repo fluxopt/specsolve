@@ -109,29 +109,6 @@ class TestLinksAndTheNav:
         )
 
 
-LANGUAGE = DOCS / 'reference' / 'language'
-RULES = LANGUAGE / 'index.md'
-
-#: A rule row: `| 7 | text | [Absence](absence.md#how-absence-travels) |`
-_RULE_ROW = re.compile(r'^\|\s*(\d+)\s*\|(.+?)\|([^|]*)\|\s*$', re.MULTILINE)
-
-
-def _rules() -> list[tuple[str, str, str]]:
-    text = RULES.read_text()
-    start = text.index('## Ten rules the language reduces to')
-    return _RULE_ROW.findall(text[start : text.index('\n## The pages', start)])
-
-
-def _headings(page: Path) -> set[str]:
-    """Every heading in *page* as GitHub would slug it."""
-    slugs = set()
-    for line in page.read_text().splitlines():
-        if line.startswith('#'):
-            title = line.lstrip('#').strip()
-            slugs.add(re.sub(r'[^a-z0-9 -]', '', title.lower()).replace(' ', '-'))
-    return slugs
-
-
 def _gen_bus_lookup(program: Any) -> Any:
     """One map joined as a lookup, ``at(x, by=gen_bus[bus])``."""
     gen_bus = program.Relation((('g', 'g'), ('bus', 'bus')), ('g',))

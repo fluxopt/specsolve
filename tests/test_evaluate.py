@@ -7,7 +7,6 @@ import pytest
 
 import specsolve as sps
 from specsolve._engine.queries import QueryBuilder
-from specsolve.errors import LanguageError, SpecsolveError
 
 SPEC = {
     'dimensions': {
@@ -53,21 +52,6 @@ def evaluate(expression: str | dict) -> pl.DataFrame:
 
 
 class TestWhatAnExpressionReads:
-    def test_a_scalar_expression_is_the_arithmetic_the_data_implies(self):
-        table = evaluate('total_cost')
-        assert table.columns == ['value'] and table.height == 1, (
-            'an expression with no dimensions is a single value row'
-        )
-        assert table.item() == pytest.approx(635.0), (
-            'sum(dispatch * cost) is 10·1 + 2·50 + 20·1 + 3·50 + 5·1 + 7·50 = 635'
-        )
-
-    def test_a_sum_over_one_of_two_dims_is_the_per_coordinate_total(self):
-        got = dict(zip(*evaluate('served').sort('snapshot'), strict=True))
-        assert got == pytest.approx({0: 12.0, 1: 23.0, 2: 12.0}), (
-            'sum(dispatch, over=generator) adds the two generators at each snapshot'
-        )
-
     def test_a_grouped_sum_relabels_through_a_relation(self):
         table = evaluate('by_node').sort('snapshot', 'node')
         assert table.columns == ['node', 'snapshot', 'value'], (
@@ -79,82 +63,8 @@ class TestWhatAnExpressionReads:
             {(0, 'n1'): 10.0, (0, 'n2'): 2.0, (1, 'n1'): 20.0, (1, 'n2'): 3.0, (2, 'n1'): 5.0, (2, 'n2'): 7.0}
         ), 'each generator sits alone on its node, so the grouped value is its own dispatch'
 
-    @pytest.mark.parametrize(
-        ('name', 'dims'),
-        [
-            pytest.param('cost_by_gen', {'snapshot', 'generator'}, id='no-reduction'),
-            pytest.param('served', {'snapshot'}, id='one-dimension-summed-away'),
-            pytest.param('total_cost', set(), id='everything-summed-away'),
-        ],
-    )
-    def test_the_table_carries_exactly_the_dims_the_expression_survives_over(self, name, dims):
-        table = evaluate(name)
-        assert set(table.columns) - {'value'} == dims, (
-            'the returned table answers over the dimensions the expression still ranges over after its sums'
-        )
-
-    def test_an_expression_the_file_never_named_reads_the_same_arithmetic(self):
-        got = dict(zip(*evaluate('sum(dispatch, over=generator)').sort('snapshot'), strict=True))
-        assert got == pytest.approx({0: 12.0, 1: 23.0, 2: 12.0}), (
-            'evaluate compiles an undeclared expression against the variable-free spec and reads it as arithmetic'
-        )
-
-    def test_a_mapping_is_the_other_form_the_language_writes_an_expression_in(self):
-        assert evaluate({'expression': 'sum(dispatch, over=generator)'}).equals(evaluate('served')), (
-            'the mapping form of an entry and its bare string read one value'
-        )
-
-    def test_a_quotient_is_absent_where_its_divisor_is_zero(self):
-        """With no solve the data is the only source of a zero, and the quotient has no row there, not `inf` (#1775)."""
-        spec = {**SPEC, 'parameters': {**SPEC['parameters'], 'weight': {'dims': ['generator']}}}
-        data = sources() | {'weight': pl.DataFrame({'generator': GENERATORS, 'value': [2.0, 0.0]})}
-        table = sps.evaluate(spec, data, 'cost / weight')
-        assert dict(zip(table['generator'], table['value'], strict=True)) == pytest.approx({'wind': 0.5}), (
-            'gas divides by zero, so it has no row'
-        )
-
-    @pytest.mark.parametrize(
-        ('expression', 'expected'),
-        [
-            pytest.param('sum(cost) ** 2', 51.0**2, id='a-base'),
-            pytest.param('2 ** sum(cost / 50)', 2.0**1.02, id='an-exponent'),
-            pytest.param('102 / sum(cost)', 2.0, id='a-divisor'),
-        ],
-    )
-    def test_an_operand_that_is_a_sum_is_taken_whole(self, expression, expected):
-        """`sum(cost)` is 51, and a power or a quotient reads that total rather than each term of the sum (#1777)."""
-        assert evaluate(expression)['value'].to_list() == pytest.approx([expected]), 'the sum is taken whole'
-
 
 class TestWhatEvaluateRefusesAndSkips:
-    def test_a_name_the_spec_does_not_declare_is_refused(self):
-        with pytest.raises(LanguageError, match='nope'):
-            evaluate('nope')
-
-    @pytest.mark.parametrize(
-        ('decision', 'names'),
-        [
-            pytest.param(
-                {'variables': {'x': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'cost'}}}},
-                'variables (x)',
-                id='a-variable',
-            ),
-            pytest.param(
-                {
-                    'variables': {'x': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'cost'}}},
-                    'objective': {'sense': 'minimize', 'expression': 'sum(x * cost)'},
-                },
-                'an objective',
-                id='a-variable-and-objective',
-            ),
-        ],
-    )
-    def test_a_spec_that_declares_a_decision_is_refused_and_names_solve(self, decision, names):
-        spec = {**SPEC, **decision}
-        with pytest.raises(SpecsolveError, match=r'sps\.solve') as caught:
-            sps.evaluate(spec, sources(), 'total_cost')
-        assert names in str(caught.value), 'the refusal names the decision it found, so the author sees what to drop'
-
     def test_only_the_expression_asked_for_is_queried(self, monkeypatch):
         queried = []
         original = QueryBuilder.expression

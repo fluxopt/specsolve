@@ -72,7 +72,7 @@ cases:
     id: a-position-no-coordinate-occupies-is-an-error-at-bind/past-the-start
     patch: {constraints.soc_start.where: position(snapshot) == -4}
   - id: a-position-along-a-dimension-the-entry-lacks-is-refused
-    why: position(dim) yields an integer, so the dimension rule every where-comparison meets is the one that speaks.
+    why: "`position(dim)` yields an integer, so the dimension rule every where-comparison meets is the one that speaks."
     spec: *seeded
     patch: {dimensions.other: {dtype: int, ordered: true}, constraints.soc_start.where: position(other) == 0}
     call: check

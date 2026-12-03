@@ -543,15 +543,6 @@ def _gen_bus_joins(program: Any) -> tuple[Any, Any]:
     )
 
 
-#: A kwarg no built-in declares, which makes :func:`call_shape_error` answer with its usage line.
-_NOT_A_KEYWORD = '#no such keyword'
-
-
-def _declared_keywords(usage: str) -> set[str]:
-    """The keywords a built-in takes, read off the language's own usage line."""
-    return set(re.findall(r'([a-z_]+)=', usage))
-
-
 def _keywords_read(fn: ast.FunctionDef, helpers: Mapping[str, ast.FunctionDef]) -> set[str]:
     """Every literal key *fn* takes off a ``.kwargs`` mapping, one level of helpers included."""
     found: set[str] = set()
@@ -571,28 +562,8 @@ def _keywords_read(fn: ast.FunctionDef, helpers: Mapping[str, ast.FunctionDef]) 
     return found
 
 
-def _dispatched_by_name(fn: ast.FunctionDef) -> set[str]:
-    """The operators *fn* spells out by name — ``if node.name == 'at'``."""
-    return {
-        comparator.value
-        for node in ast.walk(fn)
-        if isinstance(node, ast.Compare) and _is_name(node.left) and isinstance(node.ops[0], ast.Eq)
-        for comparator in node.comparators[:1]
-        if isinstance(comparator, ast.Constant)
-    }
-
-
-def _is_name(node: ast.expr) -> bool:
-    return isinstance(node, ast.Attribute) and node.attr == 'name'
-
-
 def _is_kwargs(node: ast.expr) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == 'kwargs'
-
-
-def _functions(tree: ast.Module) -> dict[str, ast.FunctionDef]:
-    """Every function in *tree* by name, methods included, last definition winning."""
-    return {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
 
 class TestTheSinksAndTheSharedFunctions:
