@@ -46,7 +46,7 @@ INSTEAD = _instead()
 #: Uses left in another sense, such as a dtype declaration.
 #: A ratchet: lower it in the PR that lowers the count.
 CEILING = {
-    'declaration': 7,
+    'declaration': 6,
     'declarations': 1,
     'dim': 1,
     'dims': 6,

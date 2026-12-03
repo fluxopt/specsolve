@@ -1,0 +1,217 @@
+"""The frozen cases: one model, its data, one call, and what came back.
+
+Each file under ``tests/frozen/`` holds the cases of one construct. A case
+names a spec, its data and a call, and states what the call gives: an
+objective, a row count, a table of values, or a refusal and its words. The
+runner below is the only code a case needs, so a new case is an entry in a
+file. ``tests/README.md`` has the words a case is written in.
+"""
+
+from __future__ import annotations
+
+import builtins
+import copy
+import re
+from pathlib import Path
+from typing import Any
+
+import mathspec.errors
+import polars as pl
+import pytest
+import yaml
+
+import specsolve as sps
+import specsolve.errors
+from specsolve._sinks import SOLVERS
+from tests.fixtures import override
+
+FROZEN = Path(__file__).parent / 'frozen'
+REPO = Path(__file__).parent.parent
+
+#: The calls a case can make, and the words it can be written in. A word outside
+#: these is refused when the file is read, so no expectation is skipped unseen.
+CALLS = frozenset({'check', 'build', 'solve', 'both', 'evaluate'})
+CASE_WORDS = frozenset(
+    {'id', 'why', 'spec', 'patch', 'sources', 'call', 'over', 'expect', 'xfail', 'lp', 'outputs', 'solver', 'options'}
+)
+EXPECT_WORDS = frozenset(
+    {'raises', 'says', 'matches', 'unsaid', 'message', 'warns', 'rows', 'columns', 'status', 'termination'}
+    | {'objective', 'objectives', 'keys', 'primal', 'dual', 'expression', 'value', 'linopy'}
+)
+ERRORS = (specsolve.errors, mathspec.errors, builtins)
+
+
+def _cases() -> list[Any]:
+    """Every case of every file, as parameters named ``<file>/<id>``."""
+    found = []
+    for path in sorted(FROZEN.glob('*.yaml')):
+        ids = set()
+        for case in yaml.safe_load(path.read_text())['cases']:
+            at = f'{path.name}: case {case.get("id")!r}'
+            if unknown := (set(case) - CASE_WORDS) | (set(case.get('expect') or {}) - EXPECT_WORDS):
+                raise ValueError(f'{at} is written in words the runner does not read: {sorted(unknown)}')
+            if case['id'] in ids or (case['call'] not in CALLS and not isinstance(case['call'], dict)):
+                raise ValueError(f'{at} repeats an id of its file, or makes a call that is none of {sorted(CALLS)}')
+            ids.add(case['id'])
+            marks = [pytest.mark.xfail(reason=case['xfail'], strict=True)] if 'xfail' in case else []
+            found.append(pytest.param(case, id=f'{path.stem}/{case["id"]}', marks=marks))
+    return found
+
+
+def _spec(case: dict[str, Any]) -> Any:
+    """The case's spec: a mapping, or a file of the repository, with the case's patch applied."""
+    spec = case['spec']
+    if isinstance(spec, str):
+        spec = yaml.safe_load((REPO / spec).read_text())
+    return override(copy.deepcopy(spec), **case.get('patch', {}))
+
+
+def _sources(case: dict[str, Any]) -> dict[str, Any]:
+    """The case's data: a mapping of columns is a table, and labels and scalars stay as written."""
+    return {
+        name: pl.DataFrame(value) if isinstance(value, dict) else value
+        for name, value in (case.get('sources') or {}).items()
+    }
+
+
+def _error(name: str) -> type[BaseException]:
+    return next(getattr(module, name) for module in ERRORS if hasattr(module, name))
+
+
+def _by_coordinate(table: pl.DataFrame) -> dict[str, Any]:
+    """*table*'s values keyed by its labels, dimensions in name order, as ``'a,0'``; a scalar's key is ``''``."""
+    dims = sorted(column for column in table.columns if column != 'value')
+    return {','.join(str(label) for label in row[:-1]): row[-1] for row in table.select(*dims, 'value').iter_rows()}
+
+
+def _reads(table: pl.DataFrame, expected: Any, what: str) -> None:
+    """*table* holds *expected*: a mapping by coordinate, or the values in coordinate order."""
+    got = _by_coordinate(table)
+    if not isinstance(expected, dict):
+        expected = expected if isinstance(expected, list) else [expected]
+        got = [got[key] for key in sorted(got, key=lambda key: _order(table, key))]
+    else:
+        expected = {str(key): value for key, value in expected.items()}
+    numbers = all(isinstance(value, int | float) and not isinstance(value, bool) for value in _flat(expected))
+    assert got == (pytest.approx(expected, abs=1e-9) if numbers else expected), f'{what} reads {got}'
+
+
+def _flat(expected: Any) -> list[Any]:
+    return list(expected.values()) if isinstance(expected, dict) else expected
+
+
+def _order(table: pl.DataFrame, key: str) -> int:
+    """Where *key*'s row falls when *table* is sorted by its dimensions in name order."""
+    dims = sorted(column for column in table.columns if column != 'value')
+    keys = [','.join(str(label) for label in row) for row in table.sort(dims).select(dims).iter_rows()]
+    return keys.index(key)
+
+
+def _refused(expect: dict[str, Any], call: Any) -> None:
+    """*call* raises the error the case names, in the words the case holds it to."""
+    with pytest.raises(_error(expect['raises'])) as refused:
+        call()
+    _worded(expect, str(refused.value))
+
+
+def _worded(expect: dict[str, Any], message: str) -> None:
+    """*message* says each thing the case lists, matches each pattern, and leaves unsaid what it must."""
+    for words in _listed(expect.get('says')):
+        assert words in message, f'the refusal does not say {words!r}: {message}'
+    for pattern in _listed(expect.get('matches')):
+        assert re.search(pattern, message), f'the refusal does not match {pattern!r}: {message}'
+    for words in _listed(expect.get('unsaid')):
+        assert words not in message, f'the refusal says {words!r}, which it must not: {message}'
+    if 'message' in expect:
+        assert message == expect['message'].strip(), 'the refusal is this sentence, to the letter'
+
+
+def _listed(value: Any) -> list[Any]:
+    return [] if value is None else value if isinstance(value, list) else [value]
+
+
+def _answered(expect: dict[str, Any], metrics: Any, answer: Any) -> None:
+    """What the model built and the solve left is what the case states; *answer* is a result or a sweep."""
+    for word in ('rows', 'columns'):
+        if word in expect:
+            assert getattr(metrics, word) == expect[word], f'the model has {getattr(metrics, word)} {word}'
+    if answer is None:
+        return
+    if 'status' in expect:
+        assert answer.status == expect['status']
+    if 'termination' in expect:
+        assert answer.termination_condition == expect['termination']
+    if 'objective' in expect:
+        assert answer.objective == pytest.approx(expect['objective']), 'the objective'
+    if 'keys' in expect:
+        assert answer.keys == expect['keys'], 'the keys of the sweep, in the order it holds them'
+    if 'objectives' in expect:
+        assert answer.records['objective'].to_list() == pytest.approx(expect['objectives']), 'one objective a slice'
+    for kind, read in (('primal', answer.primal), ('dual', answer.dual), ('expression', answer.evaluate)):
+        for name, expected in (expect.get(kind) or {}).items():
+            _reads(read(name), expected, f'the {kind} of {name!r}')
+
+
+def _on_the_linopy_lane(expect: dict[str, Any], linopy_model: Any) -> None:
+    """A constraint's dimensions and the rows it built, as the reference lane holds them."""
+    for name, stated in (expect.get('linopy') or {}).items():
+        constraint = linopy_model.constraints[name]
+        if 'dims' in stated:
+            assert list(constraint.coords) == stated['dims'], f'{name!r} is over {list(constraint.coords)}'
+        if 'rows' in stated:
+            built = int((constraint.labels != -1).sum())
+            assert built == stated['rows'], f'the linopy lane built {built} rows of {name!r}'
+        if 'absent' in stated:
+            labels = constraint.labels.values.ravel()
+            assert [int(labels[at]) for at in stated['absent']] == [-1] * len(stated['absent']), (
+                f'the linopy lane built a row of {name!r} at one of the positions {stated["absent"]}'
+            )
+
+
+def _run(case: dict[str, Any]) -> None:
+    spec, sources, expect = _spec(case), _sources(case), case.get('expect') or {}
+    call = case['call']
+    if isinstance(call, dict):
+        call, expression = 'evaluate', call['evaluate']
+    if call == 'both':
+        from tests.differential import both_lanes_refuse, differential
+
+        if 'raises' in expect:
+            return _worded(expect, both_lanes_refuse(spec, sources, re.escape(_listed(expect['says'])[0])))
+        with differential(spec, sources, lp=case.get('lp', False), outputs=frozenset(case.get('outputs', ()))) as run:
+            _answered(expect, run.relational.metrics(), run.result)
+            return _on_the_linopy_lane(expect, run.model)
+    if call == 'check':
+        act = lambda: sps.check(spec)  # noqa: E731
+    elif call == 'evaluate':
+        act = lambda: _reads(sps.evaluate(spec, sources, expression), expect['value'], f'`{expression}`')  # noqa: E731
+    else:
+        act = lambda: _built(case, spec, sources, expect)  # noqa: E731
+    if 'raises' in expect:
+        return _refused(expect, act)
+    if 'warns' not in expect:
+        return act()
+    with pytest.warns(_error(expect['warns']['category'])) as warned:
+        act()
+    return _worded(expect['warns'], ' '.join(str(warning.message) for warning in warned))
+
+
+def _built(case: dict[str, Any], spec: Any, sources: dict[str, Any], expect: dict[str, Any]) -> None:
+    if case['call'] == 'build':
+        with sps.build(spec, sources) as model:
+            return _answered(expect, model.metrics(), None)
+    asked: dict[str, Any] = {'outputs': frozenset(case.get('outputs', ()))}
+    asked |= {'solver_name': case['solver']} if 'solver' in case else {}
+    asked |= {'solver_options': case['options']} if 'options' in case else {}
+    if 'over' in case:
+        return _answered(expect, None, sps.solve_over(spec, sources, case['over'], **asked))
+    with sps.solve(spec, sources, **asked) as result:
+        return _answered(expect, result.metrics, result)
+
+
+class TestTheFrozenCases:
+    @pytest.mark.parametrize('case', _cases())
+    def test_a_case_gives_what_its_file_states(self, case: dict[str, Any]) -> None:
+        if not SOLVERS[case.get('solver', 'highs')].is_available():
+            pytest.skip(f'{case["solver"]} is not installed')
+        _run(case)
