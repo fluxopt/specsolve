@@ -1,10 +1,6 @@
-"""Whether a sink takes a model is asked of the model that was built, not of the file.
+"""Whether a sink takes a model is asked of the model that was built, not of the file, and needs no installed solver.
 
-`Model.check_sink(sink)` asks it with no solve. The answer needs no installed
-solver — it is read off a declared table — and a refusal names the sinks that
-would have taken it. The file is an upper
-bound: a square the data prices at zero, an integer variable no column is
-built for and a set whose variable has no column ask for nothing.
+What a solve on HiGHS says of a set is in ``frozen/sink_refusal.yaml``.
 """
 
 from __future__ import annotations
@@ -80,13 +76,6 @@ class TestWhatASinkIsAskedOf:
     def test_a_plain_lp_is_taken_by_every_sink(self):
         assert _refusing(PLAIN) == set(), 'a model inside the common subset is turned away nowhere'
 
-    def test_a_set_on_highs_is_refused_before_the_load_naming_the_expansion(self):
-        """Nothing is rewritten at the handoff, so the refusal names the language's own way out."""
-        with pytest.raises(SpecsolveError, match="'highs' sink cannot take special-ordered sets") as refusal:
-            sps.solve(WITH_A_SET, SOURCES)
-        assert 'gurobi' in str(refusal.value), 'the sinks that take a set are named'
-        assert 'expand()' in str(refusal.value), 'and so is the expansion that writes one out for the sinks that do not'
-
     def test_which_shipped_sinks_refuse_what_the_language_can_say(self):
         """Which shipped sink refuses a set or degree 2, named individually."""
         assert _refusing(WITH_A_SET) == {'highs'}, (
@@ -147,12 +136,7 @@ class TestWhatASinkIsAskedOf:
         ],
     )
     def test_what_the_file_declares_and_the_data_never_builds_asks_highs_for_nothing(self, spec, sources):
-        """The file is an upper bound on what a build produces, and the sink is asked about the build.
-
-        Each case declares a construct HiGHS refuses — a Hessian beside
-        integrality, a quadratic row, a set — and feeds data under which the build
-        produces none of it. The built model is an LP, and HiGHS solves it.
-        """
+        """Each case declares a construct HiGHS refuses over data that builds none of it, and HiGHS solves the LP."""
         assert _refusal(spec, 'highs', sources) is None, 'the built model asks for nothing highs lacks'
         with sps.solve(spec, dict(sources)) as result:
             assert result.is_ok

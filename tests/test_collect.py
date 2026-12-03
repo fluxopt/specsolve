@@ -36,11 +36,7 @@ def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
 
 class TestTheOrderATableIsCollectedIn:
     def test_a_join_runs_in_the_order_it_was_written(self, monkeypatch):
-        """polars reorders joins by cost unless told not to.
-
-        On this plan it runs the rows' join first, keyed on ``store`` alone, which
-        holds every pair of snapshots per store before the second key cuts it down.
-        """
+        """polars reorders joins by cost unless told not to, and here would run one keyed on ``store`` alone first."""
         plans = []
         original = pl.LazyFrame.collect
 
@@ -57,11 +53,7 @@ class TestTheOrderATableIsCollectedIn:
         )
 
     def test_a_coordinate_product_arrives_in_index_order(self):
-        """The streaming engine picks which side of a cross join it buffers, and the product's order with it.
-
-        A solver index is row-major over the positions, so a product out of that
-        order has to be sorted before it is numbered.
-        """
+        """The streaming engine picks which side of a cross join it buffers, yet a solver index is row-major."""
         spec = {
             'dimensions': {'a': {'dtype': 'int'}, 'b': {'dtype': 'int'}},
             'variables': {'x': {'dims': ['a', 'b']}},
@@ -94,7 +86,7 @@ def engines(monkeypatch) -> list[str]:
 
 
 def _build_wide() -> None:
-    """A constraint over dimensions no variable spans: four labels on each of two dimensions reach 8 columns and 16 rows."""
+    """A constraint over dimensions no variable spans: four labels on each of two reach 8 columns and 16 rows."""
     labels = ['p', 'q', 'r', 's']
     sps.build(
         {
@@ -114,10 +106,7 @@ def _build_wide() -> None:
 
 class TestTheEngineACollectRunsOn:
     def test_the_bounds_are_collected_in_memory(self, monkeypatch, dispatch_yaml, dispatch_table_inputs):
-        """polars 2.0's streaming engine runs the bounds' ordered join 4.6 to 5.5 times slower than in memory (#1857).
-
-        The limit is 0, so the rest of the build is left to polars: a small one is in memory throughout.
-        """
+        """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
         monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
         engines = {}
         original = pl.LazyFrame.collect
@@ -159,11 +148,7 @@ class TestTheEngineACollectRunsOn:
     def test_the_reach_against_the_limit_decides_the_build_engine(
         self, engines, monkeypatch, limit, spec, left_to_polars, dispatch_yaml, dispatch_table_inputs
     ):
-        """Above `IN_MEMORY_REACH` the streaming engine keeps the build's peak down, so polars chooses; at it, memory.
-
-        A constraint over dimensions no variable spans counts too: its 16 rows reach past
-        a limit of 15 where its 8 columns do not.
-        """
+        """Above `IN_MEMORY_REACH` polars chooses the engine and at it memory does, rows counting as columns do."""
         monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', limit)
         if spec == 'dispatch':
             sps.build(dispatch_yaml, dispatch_table_inputs)

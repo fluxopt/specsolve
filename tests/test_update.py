@@ -1,9 +1,6 @@
-"""Re-solving one built model with new numbers.
+"""Re-solving one built model with new numbers: an update answers what a fresh build answers, on a kept solver or not.
 
-**An update answers what a fresh build answers**: `build(spec, sources |
-change)` is the reference for every rung below. The fast path is *only* a fast
-path: an update that changes which coordinates a condition admits renumbers solver indices, so the engine rebuilds and
-solves cold, and `metrics().solver_instances` says which happened.
+`metrics().solver_instances` says which; the one case that is a build alone is in ``frozen/update.yaml``.
 """
 
 from __future__ import annotations
@@ -235,12 +232,7 @@ def _laid_out_alike(got: pl.DataFrame, want: pl.DataFrame, *, values: bool, wher
 class TestAnUpdateAnswersWhatAFreshBuildAnswers:
     @pytest.mark.parametrize('rung', RUNGS)
     def test_a_update_answers_what_a_fresh_build_answers(self, dispatch_yaml, rung, solver_name):
-        """The oracle. Every rung, one assertion: the reference build is the truth.
-
-        Read-back is keyed by coordinate, so this holds even where the rung moved
-        every solver index. Over **every** entry and **every** sink that can stay
-        loaded, since each sink writes its own push.
-        """
+        """The oracle, over every entry and every sink that can stay loaded: the reference build is the truth."""
         spec, given = _case(rung, dispatch_yaml)
         program = to_spec(spec).program
         with (
@@ -258,11 +250,7 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
 
     @pytest.mark.parametrize('rung', [rung for rung in RUNGS if rung.values[0].keeps_the_solver])
     def test_an_update_and_its_undoing_answer_on_one_loaded_solver(self, dispatch_yaml, rung, solver_name):
-        """There and back: the second update restores the numbers the model was loaded with.
-
-        A sink that sends only what moved compares against what it holds, so one
-        that forgot the first push would find nothing to send on the way back.
-        """
+        """There and back: the second update restores the numbers the model was loaded with."""
         spec, given = _case(rung, dispatch_yaml)
         variables = list(to_spec(spec).program.variables)
 
@@ -279,17 +267,7 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
             assert model.metrics().solver_instances == 1, 'each update moved only numbers, so the solver stayed loaded'
 
     def test_a_update_walk_answers_what_a_fresh_build_answers(self, port):
-        """The oracle again, over ported models, three updates deep.
-
-        - **The objective and the layout, always.** A read-back that sliced the
-          solver's vector wrongly puts the right numbers on the wrong coordinates.
-        - **The numbers, where the answer carries prices**, which is where the
-          model is continuous; a discrete model's optimum is not unique. The
-          continuous ports agree to 1e-14 on both sinks, so `approx` rather than
-          `equals`.
-
-        On `highs` alone, the default.
-        """
+        """The oracle again, over ported models, three updates deep."""
         if port['name'] in TOO_SLOW_TO_WALK:
             pytest.skip(f'{port["name"]} is too slow to walk — see TOO_SLOW_TO_WALK')
 
@@ -404,13 +382,7 @@ class TestWhenTheSolverIsLoadedAgain:
 
     @pytest.mark.parametrize('rung', RUNGS)
     def test_only_a_update_that_moves_a_solver_index_loads_the_solver_again(self, dispatch_yaml, rung, solver_name):
-        """The fast path is taken exactly when the structure held.
-
-        The first solve always loads — there was nothing to keep — so a driver on
-        the fast path leaves `metrics().solver_instances` at one however many times round.
-        The rule is the digest's, so it is the same rule for every sink that can
-        stay loaded.
-        """
+        """The fast path is taken exactly when the structure held."""
         spec, given = _case(rung, dispatch_yaml)
         with sps.build(spec, given) as model:
             model.solve(solver_name=solver_name)
@@ -434,12 +406,7 @@ class TestWhenTheSolverIsLoadedAgain:
 
     @pytest.mark.parametrize('count', COUNTS)
     def test_the_digest_reads_the_counts_that_frame_its_vectors(self, count):
-        """The counts say where one hashed vector ends and the next begins.
-
-        Every vector goes in as raw bytes with nothing between them, so a model
-        with one column more and one row fewer offers the digest the same bytes in
-        the same order.
-        """
+        """The counts say where one hashed vector ends and the next begins."""
         tables = _tables(REACH)
         moved = replace(tables, **{count: getattr(tables, count) + 1})
         assert moved.structure != tables.structure, (
@@ -455,11 +422,7 @@ class TestWhenTheSolverIsLoadedAgain:
         )
 
     def test_a_rebuild_takes_the_evidence_and_the_fast_path_still_holds(self, model, monkeypatch):
-        """One digest per solve, and the fast path still holds (#1608).
-
-        A push leaves the digest still describing what the solver holds, so the
-        second rebuild finds one taken and reads nothing.
-        """
+        """One digest per solve, and the fast path still holds (#1608)."""
         taken = _hashes(monkeypatch)
         model.solve()
         model.update({'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}).solve()
@@ -474,10 +437,7 @@ class TestWhenTheSolverIsLoadedAgain:
         assert len(taken) == 3, f'each further solve adds one, not two: {len(taken)} after three solves'
 
     def test_solving_the_same_model_twice_keeps_it_without_a_rebuild_between(self, model, monkeypatch):
-        """A second solve of an *unchanged* model still takes the fast path (#1608).
-
-        `keeps` asking is itself the first ask for a digest.
-        """
+        """A second solve of an *unchanged* model still takes the fast path (#1608)."""
         taken = _hashes(monkeypatch)
         model.solve()
         model.solve()
@@ -485,12 +445,7 @@ class TestWhenTheSolverIsLoadedAgain:
         assert len(taken) == 2, f'the outgoing model and the incoming one, as ever, not {len(taken)}'
 
     def test_a_rebuild_leaves_the_held_solver_pinning_none_of_the_old_model(self, model):
-        """What outlives a build is the digest, never the tables it was read from (#1608).
-
-        A solver holding the tables it loaded has to drop them before the next
-        build allocates, or a re-solving loop stands at two models' peak. **Asked
-        between the rebuild and the next solve**, the only window where it shows.
-        """
+        """What outlives a build is the digest, never the tables it was read from (#1608)."""
         model.solve()
         released = weakref.ref(model._built.tables.matrix)
         model.update({'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [12.0, 22.0, 32.0, 42.0]})})
@@ -500,13 +455,7 @@ class TestWhenTheSolverIsLoadedAgain:
         )
 
     def test_a_solve_asking_for_other_options_loads_the_model_again(self, model, solver_name):
-        """Options are recorded at the load, so they are part of what may be kept.
-
-        A solver holds what it was told when it took the model. Keeping it for a
-        solve that asked for others would run that solve under the *first* one's
-        limits and report the answer as the one asked for — a gap left loose, or a
-        time limit that was never the caller's.
-        """
+        """Options are recorded at the load, so they are part of what may be kept."""
         option = LIMITS[solver_name]
         model.solve(solver_name=solver_name, solver_options={option: 60.0})
         model.solve(solver_name=solver_name, solver_options={option: 120.0})
@@ -516,12 +465,7 @@ class TestWhenTheSolverIsLoadedAgain:
         assert model.metrics().solver_instances == 2, 'the same options ask for the model the solver already holds'
 
     def test_a_cost_falling_to_zero_shrinks_the_objective_and_keeps_the_solver(self):
-        """The objective table may change height across an update. The solver may not.
-
-        A zero cost is pruned, so `obj` holds one row fewer, while `structure`
-        does not read `obj`. A push that read `obj` positionally would hand the
-        solver one plant's cost under another's name.
-        """
+        """The objective table may change height across an update, and the solver is not loaded again for it."""
         given = reach_sources()
         with sps.build(REACH, given) as model:
             model.solve()
@@ -559,13 +503,7 @@ class TestWhatAnUpdateTakesAndLeaves:
         assert model.metrics().solver_instances == 1, 'a scaled right-hand side moves no solver index'
 
     def test_a_result_from_before_a_update_keeps_reading(self, model):
-        """A result owns its read-back, so nothing done to the model expires it.
-
-        The index tables are immutable and shared: an update builds new ones
-        without touching what earlier results hold, so an old answer stays an
-        answer over its own coordinates — a driver keeps any result it still
-        wants, at the price of keeping that build's index tables alive.
-        """
+        """A result owns its read-back, so nothing done to the model expires it."""
         before = model.solve()
         kept = before.primal('p')
         prices = before.dual('power_balance')
@@ -577,12 +515,7 @@ class TestWhatAnUpdateTakesAndLeaves:
         assert before.dual('power_balance').equals(prices), 'its duals too'
 
     def test_closing_a_result_never_touches_the_model(self, model):
-        """`close` releases what the result holds — its values and its hold on the
-        index tables — never the model or the solver, which are the handle's to
-        close. So a result closed on the way out of a `with` block cannot take
-        down the model a loop is still solving, and a sibling result, holding its
-        own read-back, keeps reading.
-        """
+        """`close` releases what the result holds, never the model or the solver, so a sibling result keeps reading."""
         first = model.solve()
         sibling = model.solve()
         first.close()
@@ -598,30 +531,19 @@ class TestWhatAnUpdateTakesAndLeaves:
         ],
     )
     def test_a_update_refuses_a_name_the_model_does_not_declare(self, model, call, unknown):
-        """An update names what changed, so a name nothing reads is the one failure
-        a driver cannot see: it re-solves the numbers already attached and reports the
-        answer. `build` needs no such check — it attaches every declared name or
-        fails."""
+        """An update names what changed, so a name nothing reads is the one failure a driver cannot see."""
         with pytest.raises(sps.errors.DataError, match=unknown):
             call(model)
 
     def test_a_dimension_s_labels_update_as_a_source(self, model):
-        """A dimension's labels are a source (the data-attachment rules), so `update` takes them where it
-        takes any other — the refusal above is for names the model never declared,
-        not for names that happen not to be parameters."""
+        """A dimension's labels are a source (the data-attachment rules), so `update` takes them like any other."""
         change = {'snapshot': [0, 1], 'load': pl.DataFrame({'snapshot': [0, 1], 'value': [5.0, 6.0]})}
         assert model.update(change).solve().primal('p').height > 0, (
             "a dimension's labels are a source, and update as one"
         )
 
     def test_a_update_can_grow_a_dimension(self):
-        """Appending rows is an update — the Benders master, in three lines.
-
-        A cut family is declared once and its labels come from data (the data-attachment rules), so
-        an iteration hands over a longer table and the coordinates to match. The
-        indices of the rows that were already there do not move, but the model has
-        more rows than the solver holds, so it is loaded again.
-        """
+        """Appending rows is an update — the Benders master, in three lines."""
         master = {
             'dimensions': {'generator': {'dtype': 'str'}, 'cut': {'dtype': 'int'}},
             'parameters': {
@@ -679,11 +601,7 @@ class TestWhatAnUpdateTakesAndLeaves:
         assert '7' in after
 
     def test_a_update_that_cannot_build_leaves_nothing_half_built(self, model):
-        """The build's own rule, one call later: a failure releases the model.
-
-        A handle holding half a model would answer the next `solve` with a mixture
-        of two, which is worse than having nothing to answer with.
-        """
+        """The build's own rule, one call later: a failure releases the model."""
         model.solve()
         with pytest.raises(sps.errors.DataError):
             model.update({'load': pl.DataFrame({'snapshot': [0, 0, 1], 'value': [1.0, 2.0, 3.0]})})
@@ -706,11 +624,7 @@ class TestWhatAnUpdateTakesAndLeaves:
             assert updated.objective == pytest.approx(9.0), 'the new demand, met from the generators the build read'
 
     def test_diagnostics_report_the_shape_the_solver_was_handed(self, dispatch_yaml):
-        """The size question `check` cannot answer, needing no data where this needs all of it.
-
-        `examples/dispatch.yaml` has a `where:` of `p_max > 0`, so the shape is what
-        *survived* the condition rather than what the entries multiply out to.
-        """
+        """The size question `check` cannot answer, needing no data where this needs all of it."""
         with sps.build(dispatch_yaml, sources() | COORDINATES) as model:
             model.solve()
             seen = model.metrics()
@@ -720,9 +634,3 @@ class TestWhatAnUpdateTakesAndLeaves:
             assert model.diagnostics().omissions.is_empty(), 'every declared row reached the solver'
 
         assert model.metrics().nonzeros == seen.nonzeros, 'a released model still says how big it was'
-
-    def test_a_condition_that_removes_a_column_removes_it_from_the_shape(self, dispatch_yaml):
-        """Read off the built model, so a condition that admits other coordinates changes the counts with it."""
-        zeroed = {**sources(), 'p_max': pl.DataFrame({'generator': GENERATORS, 'value': [100.0, 60.0, 0.0]})}
-        with sps.build(dispatch_yaml, zeroed | COORDINATES) as model:
-            assert model.metrics().columns == len(SNAPSHOTS) * (len(GENERATORS) - 1)

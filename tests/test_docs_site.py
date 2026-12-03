@@ -84,12 +84,7 @@ class TestLinksAndTheNav:
         assert not broken, f'links to repo files that no longer exist: {broken}'
 
     def test_links_to_our_own_files_are_all_spelled_the_same_way(self):
-        """One spelling, so the check above cannot be dodged.
-
-        A file link written as `tree/`, `raw/`, a permalinked sha or another
-        branch skips the existence check, which only recognises `blob/main`. Issue
-        and PR links are not file links.
-        """
+        """One spelling, so the check above cannot be dodged."""
         file_shaped = re.compile(rf'^{re.escape(REPO_URL)}/(blob|tree|raw|blame)/')
         stray = [
             f'{page.relative_to(REPO)} -> {target}'
@@ -105,39 +100,13 @@ class TestLinksAndTheNav:
         assert len(urls) >= 15, f'expected the docs to link out to the repo; found {len(urls)}'
 
     def test_every_page_under_docs_has_a_nav_item(self):
-        """Every page has a nav item and every nav item has a page; the build checks neither.
-
-        `README.md` is the folder view GitHub renders and belongs in no nav.
-        """
+        """Every page has a nav item and every nav item has a page; the build checks neither."""
         config = yaml.safe_load((REPO / 'mkdocs.yml').read_text())
         nav = set(_nav_pages(config['nav']))
         pages = {page.relative_to(DOCS).as_posix() for page in _pages()} - {'README.md'}
         assert pages == nav, (
             f'pages with no nav item in mkdocs.yml: {sorted(pages - nav)}; nav items with no page: {sorted(nav - pages)}'
         )
-
-
-LANGUAGE = DOCS / 'reference' / 'language'
-RULES = LANGUAGE / 'index.md'
-
-#: A rule row: `| 7 | text | [Absence](absence.md#how-absence-travels) |`
-_RULE_ROW = re.compile(r'^\|\s*(\d+)\s*\|(.+?)\|([^|]*)\|\s*$', re.MULTILINE)
-
-
-def _rules() -> list[tuple[str, str, str]]:
-    text = RULES.read_text()
-    start = text.index('## Ten rules the language reduces to')
-    return _RULE_ROW.findall(text[start : text.index('\n## The pages', start)])
-
-
-def _headings(page: Path) -> set[str]:
-    """Every heading in *page* as GitHub would slug it."""
-    slugs = set()
-    for line in page.read_text().splitlines():
-        if line.startswith('#'):
-            title = line.lstrip('#').strip()
-            slugs.add(re.sub(r'[^a-z0-9 -]', '', title.lower()).replace(' ', '-'))
-    return slugs
 
 
 def _gen_bus_lookup(program: Any) -> Any:
@@ -162,11 +131,7 @@ class TestTheTablesThePagesPrint:
         )
 
     def test_the_plan_table_names_every_expression_node(self):
-        """`The program, node for node` is a copy of two dispatches, so something checks it.
-
-        The fan-in cell is read back off :func:`fan_in`, because the query builder acts
-        on that column.
-        """
+        """`The program, node for node` is a copy of two dispatches, so something checks it."""
         from mathspec import program
 
         from specsolve._engine.terms import fan_in
@@ -245,11 +210,7 @@ class TestTheApiPage:
         )
 
     def test_no_docstring_links_with_a_sphinx_role(self):
-        """A ``:func:`build``` prints on the site as the literal text, so a docstring links as ``[`build`][]``.
-
-        The strict build fails on a link of that form that resolves to nothing, but
-        it cannot tell a Sphinx role from prose.
-        """
+        """A ``:func:`build``` prints on the site as the literal text, so a docstring links as ``[`build`][]``."""
         found = [
             f'{path.relative_to(REPO)}:{number}'
             for path in sorted((REPO / 'src').rglob('*.py'))

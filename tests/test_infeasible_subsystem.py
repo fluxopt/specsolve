@@ -1,9 +1,6 @@
 """The irreducible infeasible subsystem of the last solve, read back by entry and coordinate.
 
-The model is a dispatch whose second snapshot asks for more than both
-technologies can deliver, so the one minimal conflict is that snapshot's
-balance row against the two upper bounds it pushes on. ``ramp`` and the first
-snapshot are feasible, and must stay out of it.
+``SHORT`` asks more of its second snapshot than both technologies deliver: that balance row against two upper bounds.
 """
 
 from __future__ import annotations
@@ -123,11 +120,7 @@ class TestWhatTheSubsystemNames:
         )
 
     def test_a_discrete_model_names_the_row_where_the_solver_finds_one(self, solver_name: str) -> None:
-        """Integrality is what makes ``odd`` fail, and no sink reports it: the row is the whole report.
-
-        HiGHS 1.13 finds the row. HiGHS 1.15.1 searches without integrality, where
-        ``odd`` holds, so it finds none and the refusal names the sinks that do.
-        """
+        """Integrality is what makes ``odd`` fail, and no sink reports it: the row is the whole report."""
         with sps.build(INTEGER, INTEGER_SOURCES) as model:
             assert model.solve(solver_name).termination_condition == 'infeasible'
             try:
@@ -178,7 +171,7 @@ UNSOLVED = 'not been solved since it was built, updated or closed'
 
 
 class _StoppedShort:
-    """A gurobi model whose IIS search a limit stopped: *minimal* is what ``IISMinimal`` reads, or ``None`` for unreadable."""
+    """A gurobi model whose IIS search a limit stopped: ``IISMinimal`` reads *minimal*, or nothing where ``None``."""
 
     def __init__(self, held: Any, minimal: int | None) -> None:
         self._held, self._minimal = held, minimal
@@ -211,7 +204,7 @@ class TestWhereThereIsNoneToRead:
 
     @pytest.mark.parametrize('minimal', [pytest.param(0, id='not-minimal'), pytest.param(None, id='nothing-readable')])
     def test_a_gurobi_search_stopped_short_is_refused(self, minimal: int | None) -> None:
-        """A time limit can stop ``computeIIS`` early, which no small model does reliably, so the model is stood in for."""
+        """A time limit can stop ``computeIIS`` early, which no small model does reliably, so one is stood in for."""
         if not SOLVERS['gurobi'].is_available():
             pytest.skip('gurobi is not installed here')
         with sps.build(SHORT, SOURCES) as model:

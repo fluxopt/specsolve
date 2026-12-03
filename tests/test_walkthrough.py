@@ -33,10 +33,7 @@ class TestTheWalkthrough:
         )
 
     def test_walkthrough_claims_hold(self, output: str) -> None:
-        """The golden file catches *any* change; this names the ones that matter.
-
-        A failure here says which architectural property lapsed, not which line.
-        """
+        """The golden file catches *any* change; this names the ones that matter."""
         for stage in range(1, 8):
             assert f'[{stage}]' in output, f'stage {stage} did not run'
 

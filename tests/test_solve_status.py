@@ -1,9 +1,6 @@
 """The solve outcome, and linopy as its oracle.
 
-`_answer/status.py` copies linopy's status vocabulary spelling for
-spelling, and each solver sink copies linopy's own mapping for its solver.
-These tests import linopy and compare, so a divergence on either side fails
-here.
+`_answer/status.py` and each solver sink copy linopy's status vocabulary, and these tests import linopy and compare.
 """
 
 from __future__ import annotations
@@ -47,13 +44,7 @@ class TestLinopyAsTheOracleForTheVocabulary:
         assert _linopy_condition_map('Highs', ast.Attribute, 'attr') == _CONDITION_OF_HIGHS_STATUS
 
     def test_the_gurobi_mapping_matches_linopy_where_it_claims_to(self):
-        """The copy, minus three declared exceptions.
-
-        linopy's Gurobi map contradicts Gurobi's own documented status codes in
-        three places, each listed in ``_LINOPY_DIVERGENCES`` with its reason.
-        Everything else still matches, and every declared divergence still
-        diverges.
-        """
+        """The copy, minus the exceptions ``_LINOPY_DIVERGENCES`` declares, each of which still diverges."""
         theirs = _linopy_condition_map('Gurobi', ast.Constant, 'value')
         assert set(theirs) == set(_CONDITION_OF_GUROBI_STATUS), (
             'linopy and this package no longer cover the same Gurobi status codes'
@@ -67,11 +58,7 @@ class TestLinopyAsTheOracleForTheVocabulary:
                 assert _CONDITION_OF_GUROBI_STATUS[code] == condition
 
     def test_the_xpress_mapping_matches_linopy(self):
-        """Copied key for key, with nothing claimed as an exception.
-
-        The map is keyed by ``SolStatus`` *value* here and by the enum member
-        there, so a member renamed upstream fails here.
-        """
+        """Copied key for key, with nothing claimed as an exception."""
         xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
         theirs = _linopy_condition_map('Xpress', ast.Attribute, 'attr', ast.Constant, 'value')
         assert theirs, 'linopy no longer spells its Xpress map as SolStatus attributes against strings'
@@ -80,16 +67,14 @@ class TestLinopyAsTheOracleForTheVocabulary:
         } == _CONDITION_OF_SOL_STATUS
 
     def test_the_xpress_sink_adds_to_linopys_answer_rather_than_contradicting_it(self):
-        """The xpress sink reads a second axis linopy never looks at, so there is
-        nothing to disagree with — and the word it reports still has to be one
-        linopy defines.
+        """The xpress sink reads a second axis linopy never looks at, so there is nothing to disagree with — and the
+        word it reports still has to be one linopy defines.
         """
         every = set().union(*STATUS_TO_TERMINATION_CONDITIONS.values())
         assert set(_CONDITION_OF_SOL_STATUS.values()) <= every
         assert 'internal_solver_error' in every, 'the condition the second axis reports is linopy vocabulary'
 
     def test_every_gurobi_divergence_stays_inside_linopys_vocabulary(self):
-        """Every condition this package reports is one linopy also defines."""
         assert set(_CONDITION_OF_GUROBI_STATUS.values()) <= set().union(*STATUS_TO_TERMINATION_CONDITIONS.values())
 
 
@@ -156,7 +141,6 @@ class TestWhatTheTwoAxesMean:
                 result.dual('meet')
 
     def test_a_solve_that_left_no_values_archives_the_record_and_no_tables(self, tmp_path):
-        """The answer of a run that did not solve is the record alone."""
         sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'infeasible')
         out = tmp_path / 'infeasible' / 'answer'
         assert sorted(path.name for path in out.iterdir()) == [
@@ -171,12 +155,7 @@ class TestWhatTheTwoAxesMean:
 
     @pytest.mark.parametrize('case', [LP, MIP, INFEASIBLE], ids=str)
     def test_a_result_hands_back_the_row_its_archive_writes(self, case, tmp_path):
-        """`result.record` is the record as a value, so reading it needs no archive and no parquet.
-
-        The same row whichever side it is read from: the live result, the file
-        the archive holds, and the result `read_archive` reads back off that file,
-        the archive adding only its run.
-        """
+        """`result.record` is the record as a value, so reading it needs no archive and no parquet."""
         with sps.solve(*case.inputs, archive=tmp_path / case.name) as result:
             record = result.record
         written = Record(**pl.read_parquet(tmp_path / case.name / 'answer' / 'record.parquet').row(0, named=True))
@@ -187,11 +166,7 @@ class TestWhatTheTwoAxesMean:
         assert (record.objective is None) == (not record.has_primal), 'null where nothing was reached, never nan'
 
     def test_a_case_that_reached_no_objective_does_not_poison_the_others(self, tmp_path):
-        """A directory per case is a table, and in a table an absent number is null.
-
-        nan is a *number* to every aggregate that meets it: one infeasible case
-        among a hundred turns the mean of the hundred into nan.
-        """
+        """A directory per case is a table, and in a table an absent number is null."""
         for name, case in (('solved', LP), ('unsolved', INFEASIBLE)):
             sps.solve(*case.inputs, archive=tmp_path / name)
 
@@ -243,8 +218,7 @@ def knapsack():
 
 class TestSolverOptionsAndTheIncumbentQuestion:
     def test_solver_options_reach_the_solver(self, knapsack):
-        """Forwarded verbatim, the way linopy's are. `time_limit=0` is the cheapest
-        proof: without it this model solves to optimality."""
+        """Forwarded verbatim, the way linopy's are: without `time_limit=0` this model solves to optimality."""
         spec, sources = knapsack
         with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
             assert result.termination_condition == 'time_limit'
@@ -252,11 +226,7 @@ class TestSolverOptionsAndTheIncumbentQuestion:
             assert result.termination_condition == 'optimal'
 
     def test_a_time_limit_with_no_incumbent_is_ok_but_unreadable(self, knapsack):
-        """The gap `is_ok` alone cannot see.
-
-        A MIP stopped before it found any feasible point rolls up to `ok`;
-        `has_primal` carries the solver's own verdict.
-        """
+        """A MIP stopped before any feasible point rolls up to `ok`, and `has_primal` carries the solver's verdict."""
         spec, sources = knapsack
         with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
             assert result.is_ok, "linopy's rollup says the run was not an error"
@@ -429,11 +399,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     def test_a_mixed_integer_solve_records_the_bound_it_proved_and_its_gap(
         self, knapsack, solver_name: str, sense: str
     ):
-        """The bound is the solver's own, on the objective the record holds, constant included.
-
-        The gap is computed here, as `|objective - dual_bound| / |objective|`, so one
-        formula holds for every solver, whichever side of the solver the constant was added.
-        """
+        """The bound is the solver's own, on the objective the record holds, constant included."""
         pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
         with sps.solve(*_knapsack_with_a_constant(knapsack, sense), solver_name) as result:
             record = result.record
@@ -523,10 +489,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     def test_a_solver_is_asked_only_for_what_the_answer_may_carry(
         self, case: Model, status: SolveStatus, basis: bool, asked: set[str]
     ) -> None:
-        """A reader that is never called has nothing to get wrong.
-
-        Asked for a basis after branching on a set, Xpress answers with a trivial one.
-        """
+        """A reader that is never called has nothing to get wrong."""
         with sps.build(*case.inputs) as model:
             tables = model._built.tables
             solver = _Answering(tables, status, 90.0)
@@ -559,10 +522,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved(
         self, options, condition: str
     ) -> None:
-        """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound.
-
-        Gated on `IsMIP`, the bound was dropped on gurobipy 14.0.0, which leaves it at 0 on a continuous model.
-        """
+        """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound."""
         pytest.importorskip('gurobipy')
         with sps.solve(*_toll_market(), 'gurobi', solver_options=options) as result:
             record = result.record
@@ -581,7 +541,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
         ],
     )
     def test_a_solve_stopped_before_its_first_solution_keeps_the_bound_it_proved(self, solver_name: str, options):
-        """The root relaxation bounds the optimum before any solution exists, so a limit there leaves a bound and no gap."""
+        """The root relaxation bounds the optimum before any solution, so a limit there leaves a bound and no gap."""
         pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy'}[solver_name])
         with sps.solve(*_market_split(), solver_name, solver_options=options) as result:
             record = result.record
@@ -608,11 +568,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
         )
 
     def test_highs_solving_only_the_relaxation_records_no_bound(self):
-        """`solve_relaxation=True` skips the MIP search, and HiGHS leaves `mip_dual_bound` at 0 then.
-
-        Recorded, that 0 claimed a bound of 0 on a maximum of 10: no bound at all. HiGHS says no search
-        ran with `mip_node_count == -1`.
-        """
+        """`solve_relaxation=True` skips the MIP search, and HiGHS leaves `mip_dual_bound` at 0 then."""
         spec = {
             'dimensions': {'i': {'dtype': 'int'}},
             'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},

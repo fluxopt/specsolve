@@ -53,8 +53,7 @@ class TestOverTheCorpus:
 
     @pytest.mark.parametrize('path', SPEC_PATHS, ids=lambda p: p.stem)
     def test_the_review_copy_states_the_objective_sense(self, path: Path):
-        """`sense` is emitted even at its default — the one word a reviewer must
-        not have to infer."""
+        """`sense` is emitted even at its default — the one word a reviewer must not have to infer."""
         spec = to_spec(path)
         if spec.objective is None:
             pytest.skip('no objective to state')
@@ -102,11 +101,7 @@ class TestWhatADumpKeeps:
         assert 'domain:' not in text, 'the file wrote no domain, so its default is not written either'
 
     def test_json_carries_a_model_too(self):
-        """`model_dump_json` round-trips, because an open bound is `null` and not an infinity.
-
-        JSON has no infinity. An open side is absent, so the serializer drops it
-        and JSON and `to_dict` agree.
-        """
+        """`model_dump_json` round-trips, because an open bound is `null` and not an infinity."""
         spec = to_spec(
             {
                 'dimensions': {'t': {'dtype': 'int', 'ordered': True}},

@@ -5,6 +5,7 @@ does not use and the word to write instead; this module reads it from there, so
 the glossary is the one home of both.
 
 Prose is a docstring, a comment or a string literal in ``src/`` and ``tests/``,
+the ``why:`` and ``xfail:`` of a case under ``tests/frozen/``,
 and the text of a page under ``docs/`` or at the top of the tree, outside code
 spans, code fences, link targets and generated blocks. A word is matched whole,
 in any letter case, and so is its plural.
@@ -46,10 +47,10 @@ INSTEAD = _instead()
 #: Uses left in another sense, such as a dtype declaration.
 #: A ratchet: lower it in the PR that lowers the count.
 CEILING = {
-    'declaration': 7,
+    'declaration': 5,
     'declarations': 1,
     'dim': 1,
-    'dims': 6,
+    'dims': 2,
     'lowered': 1,
     'lowers': 2,
 }
@@ -91,11 +92,21 @@ def _markdown_prose(path: Path) -> list[tuple[int, str]]:
     return list(enumerate(text.splitlines(), start=1))
 
 
+def _case_prose(path: Path) -> list[tuple[int, str]]:
+    """``(line, text)`` for each sentence a case file gives for a case: its ``why:`` and its ``xfail:``."""
+    lines = enumerate(_blanked(path.read_text(), _CODE).splitlines(), start=1)
+    return [(number, line) for number, line in lines if re.match(r'\s*(- )?(why|xfail):', line)]
+
+
+_READ_AS = {'.py': _python_prose, '.md': _markdown_prose, '.yaml': _case_prose}
+
+
 def _prose() -> list[tuple[str, int, str]]:
     """``(path, line, text)`` for the prose of every file the rule covers."""
     paths = [
         *(ROOT / 'src').rglob('*.py'),
         *(ROOT / 'tests').rglob('*.py'),
+        *(ROOT / 'tests' / 'frozen').glob('*.yaml'),
         *(ROOT / 'docs').rglob('*.md'),
         *ROOT.glob('*.md'),
     ]
@@ -104,8 +115,7 @@ def _prose() -> list[tuple[str, int, str]]:
         name = path.relative_to(ROOT).as_posix()
         if name.startswith(SKIPPED):
             continue
-        lines = _python_prose(path) if path.suffix == '.py' else _markdown_prose(path)
-        found += [(name, number, line) for number, line in lines]
+        found += [(name, number, line) for number, line in _READ_AS[path.suffix](path)]
     return found
 
 

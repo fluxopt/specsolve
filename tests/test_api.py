@@ -1,8 +1,6 @@
-"""Native API: YAML → streaming engine → solver, with linopy never imported.
+"""Native API: YAML → streaming engine → solver, with linopy never imported, which a subprocess asserts.
 
-The linopy-free guarantee is asserted in a subprocess so the suite's own
-linopy-lane imports cannot pollute the check. This module is pandas-free; the tests
-of the bridges out say so with an ``importorskip``.
+This module is pandas-free, and what a model or a source is refused for at load is in ``frozen/api.yaml``.
 """
 
 from __future__ import annotations
@@ -25,15 +23,11 @@ import specsolve as sps
 from specsolve._answer.outputs import OUTPUTS
 from specsolve._names import COEFF
 from specsolve._sinks import WRITERS
-from specsolve.errors import DimensionError
 from tests.conftest import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
-    EXAMPLES_DIR,
     _dispatch_load,
-    override,
-    raw_of,
     scaled_dispatch,
     solve_written_file,
 )
@@ -62,20 +56,26 @@ _TWO_DIMS = {
 }
 
 
-#: A model over `t` with one variable, one constraint and one named expression,
-#: so a case pair can be introduced into any namespace in turn.
-def _named(**declared) -> dict:
-    spec = {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-        'parameters': {'load': {'dims': ['t']}},
-        'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
-        'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-        'expressions': {'spend': '2 * p'},
-        'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
+#: A model whose variables `p` and `P` differ only by case.
+CASE_PAIR = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'load': {'dims': ['t']}},
+    'variables': {name: {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}} for name in ('p', 'P')},
+    'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
+    'expressions': {'spend': '2 * p'},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
+}
+
+
+def _over(name: str) -> dict:
+    """A model whose one dimension is called *name*."""
+    return {
+        'dimensions': {name: {'dtype': 'str'}},
+        'parameters': {'need': {'dims': [name]}},
+        'variables': {'p': {'dims': [name], 'bounds': {'lower': 0, 'upper': 10}}},
+        'constraints': {'meet': {'dims': [name], 'expression': 'p >= need'}},
+        'objective': {'sense': 'minimize', 'expression': f'sum(p, over={name})'},
     }
-    for section, added in declared.items():
-        spec[section] = {**spec[section], **added}
-    return spec
 
 
 class TestTheVerbs:
@@ -107,12 +107,7 @@ class TestTheVerbs:
 
     @pytest.mark.parametrize('suffix', sorted(WRITERS))
     def test_one_model_writes_the_same_bytes_every_time(self, suffix: str, tmp_path) -> None:
-        """#109 — reproducible output, which is a property of the whole file, in every format a model is written in.
-
-        Sized well past one morsel: a parallel engine hands back one row's joined
-        terms in whatever order it finished them, so the model needs many terms per
-        row and enough rows for the engine to split the work.
-        """
+        """A model sized well past one morsel is written to the same bytes every time, in every format (#109)."""
         spec, sources = scaled_dispatch(n_generators=20, n_snapshots=200)
         written = set()
         for attempt in range(3):
@@ -121,11 +116,7 @@ class TestTheVerbs:
         assert len(written) == 1, f'three writes of one model produced different {suffix} bytes'
 
     def test_runtime_is_linopy_free(self, dispatch_yaml):
-        """Import the package, build and solve on Arrow sources — linopy, xarray, pandas and pyarrow never load.
-
-        Weaker than the claim that they need not be installed, which the
-        bare-install CI job proves.
-        """
+        """Import the package, build and solve on Arrow sources — linopy, xarray, pandas and pyarrow never load."""
         absent = ('linopy', 'xarray', 'pandas', 'pyarrow')
         script = textwrap.dedent(f"""
         import sys
@@ -168,10 +159,7 @@ class TestTheVerbs:
     def test_every_verb_opens_a_model_the_way_the_language_does(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, form
     ):
-        """One first argument across the five verbs, and it is `to_spec`'s own.
-
-        Asserted per verb: each reads its first argument itself.
-        """
+        """One first argument across the five verbs, and it is `to_spec`'s own."""
         spec = {
             'path': dispatch_yaml,
             'str': str(dispatch_yaml),
@@ -203,10 +191,7 @@ class TestTheVerbs:
             sps.check([dispatch_yaml, dispatch_yaml])
 
     def test_no_operator_registry_on_this_package(self):
-        """The operator set is closed, so both lanes accept the same language.
-
-        See docs/development/architecture.md, "The expressive ceiling".
-        """
+        """The operator set is closed, so both lanes accept the same language."""
         assert not hasattr(sps, 'register')
 
 
@@ -214,7 +199,6 @@ class TestTheShapesASourceArrivesIn:
     """A parquet path, a table and plain Python reach one answer, and a shape that does not fit is refused."""
 
     def test_a_points_parameter_supplied_as_a_parquet_path_keeps_its_own_curve_length(self, tmp_path):
-        """A ``points:`` curve supplied as a file keeps its own length, as a table does."""
         from tests.conftest import expanded, port_sources, port_spec
 
         tables = port_sources('piecewise_ragged')
@@ -259,10 +243,7 @@ class TestTheShapesASourceArrivesIn:
 
     @pytest.mark.parametrize('shape', sorted(_PLAIN), ids=sorted(_PLAIN))
     def test_plain_python_sources_reach_the_same_answer_as_tables(self, dispatch_yaml, dispatch_table_inputs, shape):
-        """A dict and a sequence are sources, and mean what the tables mean.
-
-        A dict carries its own labels; a sequence is positional against the dimension's labels.
-        """
+        """A dict carries its own labels, and a sequence is positional against the dimension's labels."""
         tables = dispatch_table_inputs
         with sps.solve(dispatch_yaml, tables) as from_tables:
             expected = from_tables.objective
@@ -283,20 +264,10 @@ class TestTheShapesASourceArrivesIn:
         ):
             assert broadcast.objective == pytest.approx(written.objective, rel=1e-9)
 
-    @pytest.mark.parametrize(
-        ('sources', 'match'),
-        [
-            pytest.param({'p_max': [100.0, 60.0]}, 'one value per label', id='a-sequence-of-the-wrong-length'),
-            pytest.param({'p_max': object()}, 'cannot adapt', id='nothing-table-shaped-at-all'),
-            pytest.param({'snapshot': 3.0}, 'cannot read labels out of float', id='labels-that-are-one-number'),
-        ],
-    )
-    def test_a_plain_python_source_that_does_not_fit_is_refused(
-        self, dispatch_yaml, dispatch_table_inputs, sources, match
-    ):
-        tables = dispatch_table_inputs
-        with pytest.raises(sps.errors.DataError, match=match):
-            sps.build(dispatch_yaml, {**tables, **sources}).close()
+    def test_a_plain_python_source_that_does_not_fit_is_refused(self, dispatch_yaml, dispatch_table_inputs):
+        """Nothing table-shaped at all; a sequence of the wrong length and a number for labels are frozen cases."""
+        with pytest.raises(sps.errors.DataError, match='cannot adapt'):
+            sps.build(dispatch_yaml, {**dispatch_table_inputs, 'p_max': object()}).close()
 
     @pytest.mark.parametrize(
         ('source', 'match'),
@@ -316,18 +287,6 @@ class TestTheShapesASourceArrivesIn:
         series = pandas.Series([1.0, 2.0], index=pandas.Index(['wind', 'gas'], name='g'))
         with pytest.raises(sps.errors.DataError, match='a sequence runs along one dimension'):
             sps.build(_TWO_DIMS, {'cap': series}).close()
-
-    def test_a_positional_source_needs_the_labels_it_is_written_against(self):
-        """A sequence says what the values are and not what they are labelled, and no
-        lane reads labels off the parameters."""
-        spec = {
-            'dimensions': {'g': {}},
-            'parameters': {'cap': {'dims': ['g']}},
-            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x, over=g)'},
-        }
-        with pytest.raises(sps.errors.DataError, match='nothing else supplies the labels'):
-            sps.build(spec, {'cap': [1.0, 2.0]}).close()
 
     def test_a_parquet_source_is_read_at_the_build_so_a_file_rewritten_afterwards_does_not_reach_the_model(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path
@@ -392,36 +351,9 @@ class TestCheckAndTheErrorTree:
     """What is wrong with a model or a call is said before data is read, in one tree of errors."""
 
     def test_check_and_the_spec_program_need_no_data(self, dispatch_yaml):
-        """The program is read from the model alone, with no data."""
         for program in (sps.check(dispatch_yaml), to_spec(dispatch_yaml).program):
             assert program.variables['p'].dims == ('generator', 'snapshot'), 'the dimensions sorted by name'
             assert program.parameters['load'].dims == ('snapshot',)
-
-    @pytest.mark.parametrize(
-        ('expression', 'match'),
-        [
-            pytest.param('sum(p ** 2)', 'has a variable in its base or exponent', id='a-power-over-a-variable'),
-            pytest.param(
-                'sum(p) * sum(p)',
-                'sums of more than one term',
-                id='two-reductions-multiplied-caught-with-no-data-bound',
-            ),
-        ],
-    )
-    def test_check_reports_language_errors_before_any_data_is_bound(
-        self, dispatch_yaml, dispatch_table_inputs, expression, match
-    ):
-        """The CI verb enforces the ceiling with no data attached (mathspec's docs/about/limits.md).
-
-        The refusal is the language's; both ``check`` and ``build`` report it.
-        """
-        raw = {**to_spec(dispatch_yaml).model_dump(), 'objective': {'sense': 'minimize', 'expression': expression}}
-
-        with pytest.raises(sps.errors.LanguageError, match=match):
-            sps.check(raw)
-        sources = dispatch_table_inputs
-        with pytest.raises(sps.errors.LanguageError, match=match):
-            sps.build(raw, sources)
 
     def test_error_hierarchy_is_one_catchable_tree(self):
         """One ``except`` covers the package, and the model/run split is real."""
@@ -444,11 +376,7 @@ class TestCheckAndTheErrorTree:
     def test_a_solver_this_environment_cannot_run_is_refused_before_the_build(
         self, dispatch_yaml, dispatch_table_inputs, monkeypatch
     ):
-        """A name in the closed set is not a promise the package is installed.
-
-        Faked by naming a package nothing has, so the real probe runs wherever the
-        suite does.
-        """
+        """A name in the closed set is not a promise the package is installed, faked by naming a package nothing has."""
         from specsolve import _api as api
         from specsolve._sinks import SOLVERS
 
@@ -475,11 +403,7 @@ class TestCheckAndTheErrorTree:
         ],
     )
     def test_a_wrong_model_raises_one_tree(self, raw: dict[str, object], tmp_path):
-        """Every documented function answers with `SpecsolveError` (#527).
-
-        `Spec.__init__` is not one: defining one would run every after-validator
-        twice, the first time with no context.
-        """
+        """Every documented function answers with `SpecsolveError` (#527)."""
         functions = {
             'to_spec': lambda: to_spec(raw),
             'sps.check': lambda: sps.check(raw),
@@ -492,175 +416,35 @@ class TestCheckAndTheErrorTree:
                 call()
             assert 'errors.pydantic.dev' not in str(ei.value), f"{name} leaks pydantic's envelope"
 
-    def test_check_catches_a_dim_error_with_no_sources_bound(self):
-        """`check` reaches a dimension rule without a byte of data."""
-        raw = override(
-            raw_of(EXAMPLES_DIR / 'dispatch.yaml'),
-            **{'constraints.stray': {'dims': ['snapshot'], 'expression': 'p <= p_max'}},
-        )
-        with pytest.raises(DimensionError):
-            sps.check(raw)
-
 
 class TestTheNamesAModelMayNotTake:
     """A name that differs from another only by case, or that the build reserves, is refused at load."""
 
-    @pytest.mark.parametrize(
-        'spec',
-        [
-            pytest.param(
-                _named(variables={'P': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}}),
-                id='two variables',
-            ),
-            pytest.param(_named(parameters={'P': {'dims': ['t']}}), id='a parameter beside a variable'),
-            pytest.param(_named(dimensions={'T': {'dtype': 'int'}}), id='two dimensions'),
-            pytest.param(_named(expressions={'SPEND': '3 * p'}), id='two named expressions'),
-            pytest.param(_named(expressions={'P': '3 * p'}), id='a named expression beside a variable'),
-            pytest.param(
-                _named(constraints={'MEET': {'dims': ['t'], 'expression': 'p >= load'}}),
-                id='two constraints',
-            ),
-        ],
-    )
-    def test_two_names_in_one_namespace_differing_only_by_case_are_refused(self, spec):
-        """`p` beside `P` is refused: on a case-insensitive filesystem their files fold into one."""
-        with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
-            sps.check(spec)
-
-    def test_a_case_pair_across_two_namespaces_is_allowed(self):
-        """The rule is per namespace: a constraint is written under `dual/`, a variable under `primal/`."""
-        spec = _named(constraints={'P': {'dims': ['t'], 'expression': 'p >= load'}})
-        assert 'P' in sps.check(spec).constraints, "a constraint named like a variable is the language's to allow"
-
-    @pytest.mark.parametrize(
-        ('spec', 'named'),
-        [
-            pytest.param(
-                _named(dimensions={'specsolve_t': {'dtype': 'int'}}), "dimension 'specsolve_t'", id='a dimension'
-            ),
-            pytest.param(
-                _named(dimensions={'specsolve_position': {'dtype': 'int'}}),
-                "dimension 'specsolve_position'",
-                id='a dimension named as the column that numbers its labels',
-            ),
-            pytest.param(
-                _named(parameters={'specsolve_load': {'dims': ['t']}}), "parameter 'specsolve_load'", id='a parameter'
-            ),
-            pytest.param(
-                _named(variables={'specsolve_p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}}),
-                "variable 'specsolve_p'",
-                id='a variable',
-            ),
-            pytest.param(
-                _named(constraints={'specsolve_meet': {'dims': ['t'], 'expression': 'p >= load'}}),
-                "constraint 'specsolve_meet'",
-                id='a constraint',
-            ),
-            pytest.param(
-                _named(expressions={'specsolve_spend': '3 * p'}),
-                "named expression 'specsolve_spend'",
-                id='a named expression',
-            ),
-            pytest.param(
-                {
-                    **_named(),
-                    'relations': {
-                        'specsolve_next': {'key': {'here': 't'}, 'values': {'there': 't'}, 'missing': 'absent'}
-                    },
-                },
-                "relation 'specsolve_next'",
-                id='a relation',
-            ),
-            pytest.param(
-                {
-                    **_named(),
-                    'relations': {
-                        'next': {'key': {'specsolve_here': 't'}, 'values': {'there': 't'}, 'missing': 'absent'}
-                    },
-                },
-                "column 'specsolve_here' of relation 'next'",
-                id='a column of a relation',
-            ),
-            pytest.param(
-                {**_named(), 'sos': {'specsolve_pick': {'variable': 'p', 'along': 't', 'type': 1}}},
-                "sos set 'specsolve_pick'",
-                id='an sos set',
-            ),
-            pytest.param(
-                {**_named(), 'assumptions': {'specsolve_positive': 'load >= 0'}},
-                "assumption 'specsolve_positive'",
-                id='an assumption',
-            ),
-        ],
-    )
-    def test_a_name_that_starts_with_the_reserved_prefix_is_refused(self, spec, named):
-        """Every column specsolve adds starts with `specsolve_`, so a declared name that does could collide with one."""
-        with pytest.raises(sps.errors.SpecsolveError, match=rf"^{named} starts with 'specsolve_', which is reserved"):
-            sps.check(spec)
-
-    @pytest.mark.parametrize('name', ['Specsolve_run', 'SPECSOLVE_RUN', 'specSolve_p'], ids=str)
-    def test_the_reserved_prefix_is_refused_in_any_letter_case(self, name):
-        """A capital passed the reserved prefix, but SQL, DuckDB and Power BI read column names without case.
-
-        So a variable `Specsolve_run` and the stamped `specsolve_run` were one
-        column to every query engine an archive is read with.
-        """
-        spec = _named(variables={name: {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}})
-        with pytest.raises(
-            sps.errors.SpecsolveError, match=rf"^variable '{name}' starts with 'specsolve_', which is reserved"
-        ):
-            sps.check(spec)
-
     @pytest.mark.parametrize('name', ['value', 'Value', 'VALUE'], ids=str)
     def test_a_dimension_named_value_is_refused_at_load(self, name):
-        """A parameter's table and every answer table hold a dimension's labels beside a column named `value`.
-
-        So a dimension of that name cannot be told apart from the numbers. Query
-        engines read column names without case, so `Value` collides as well.
-        """
-        spec = {
-            'dimensions': {name: {'dtype': 'str'}},
-            'parameters': {'need': {'dims': [name]}},
-            'variables': {'p': {'dims': [name], 'bounds': {'lower': 0, 'upper': 10}}},
-            'constraints': {'meet': {'dims': [name], 'expression': 'p >= need'}},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
+        """A table holds a dimension's labels beside a column named `value`, which query engines read without case."""
         with pytest.raises(sps.errors.SpecsolveError, match=rf"^dimension '{name}' has the name of the column 'value'"):
-            sps.check(spec)
+            sps.check(_over(name))
 
     @pytest.mark.parametrize(
         'name', ['row', 'col', 'col_index', 'coeff', 'cval', 'constant', 'val', 'ord', 'label', 'position'], ids=str
     )
     def test_a_dimension_named_like_a_column_the_build_writes_builds(self, name):
-        """The engine's own tables carry their columns beside a dimension's.
-
-        They were bare names, so a dimension called ``row``, ``coeff``, ``cval`` or
-        ``ord`` was a second column of the same name and the build died in polars
-        with a ``DuplicateError``. Under the ``specsolve_`` prefix no dimension can
-        take one.
-        """
-        spec = {
-            'dimensions': {name: {'dtype': 'str'}},
-            'parameters': {'need': {'dims': [name]}},
-            'variables': {'p': {'dims': [name], 'bounds': {'lower': 0, 'upper': 10}}},
-            'constraints': {'meet': {'dims': [name], 'expression': 'p >= need'}},
-            'objective': {'sense': 'minimize', 'expression': f'sum(p, over={name})'},
-        }
+        """The engine's own columns carry the ``specsolve_`` prefix, so a dimension called ``row`` is none of them."""
         sources = {name: ['a', 'b'], 'need': pl.DataFrame({name: ['a', 'b'], 'value': [1.0, 2.0]})}
-        with sps.solve(spec, sources) as result:
+        with sps.solve(_over(name), sources) as result:
             assert result.objective == pytest.approx(3.0), 'each label meets its need, whatever the dimension is called'
             assert result.dual('meet').height == 2, 'and the row reads back once per label'
 
     @pytest.mark.parametrize('verb', ['check', 'build', 'solve', 'archive'], ids=str)
     def test_every_verb_refuses_a_case_pair_rather_than_only_the_front_one(self, verb, tmp_path):
         """A rule only `check` enforced is one `solve` walks past."""
-        spec = _named(variables={'P': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}})
         sources = {'t': range(2), 'load': [1.0, 2.0]}
         call = {
-            'check': lambda: sps.check(spec),
-            'build': lambda: sps.build(spec, sources),
-            'solve': lambda: sps.solve(spec, sources),
-            'archive': lambda: sps.solve(spec, sources, archive=tmp_path / 'case.zip'),
+            'check': lambda: sps.check(CASE_PAIR),
+            'build': lambda: sps.build(CASE_PAIR, sources),
+            'solve': lambda: sps.solve(CASE_PAIR, sources),
+            'archive': lambda: sps.solve(CASE_PAIR, sources, archive=tmp_path / 'case.zip'),
         }[verb]
         with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
             call()
@@ -683,6 +467,13 @@ TWO_VARIABLE_SPEC = {
     'objective': {'sense': 'minimize', 'expression': 'sum(shed)'},
 }
 
+TWO_VARIABLE_SOURCES = {
+    'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [100.0, 200.0]}),
+    'load': pl.DataFrame({'snapshot': list(range(4)), 'value': [90.0] * 4}),
+    'snapshot': range(4),
+    'generator': ['wind', 'gas'],
+}
+
 
 class TestAnEntryWithNoDimensions:
     @pytest.mark.parametrize(
@@ -695,14 +486,8 @@ class TestAnEntryWithNoDimensions:
         ],
     )
     def test_an_entry_with_no_dimensions_reads_back_its_one_value(self, read, expected):
-        """A product over no dimensions has one coordinate, so every reader returns one row.
-
-        On polars 2.0 each came back empty and the expression read 0.0: the reader
-        selected the entry's dimensions first, which with none is a table with no
-        columns, and polars gives that no rows.
-        """
-        sources = {'f': ['a', 'b', 'c'], 'cost': {'a': 1.0, 'b': 2.0, 'c': 3.0}, 'budget': 120.0}
-        with sps.solve(SCALAR_SPEC, sources, outputs={'activity'}) as result:
+        """A product over no dimensions has one coordinate, so each reader returns one row; polars 2.0 gave none."""
+        with sps.solve(SCALAR_SPEC, SCALAR_SOURCES, outputs={'activity'}) as result:
             assert read(result).to_dicts() == [{'value': expected}], 'one row, holding the solver value'
 
     @pytest.mark.parametrize(
@@ -729,12 +514,7 @@ class TestAnEntryWithNoDimensions:
     def test_an_expression_reads_a_variable_with_no_dimensions_at_its_one_coordinate(
         self, spec, read, expected, tmp_path
     ):
-        """A scalar variable reads through an expression as a dimensioned one does at one coordinate.
-
-        Each raised ``ColumnNotFoundError: "__unit__"`` (#1858): the reader keys a
-        variable with no dimensions on the empty product's marker column, and the
-        indexed table dropped that column, keeping only ``col_index``.
-        """
+        """A scalar variable reads through an expression as a dimensioned one does at one coordinate (#1858)."""
         spec = {**spec, 'expressions': {'twice': {'dims': [], 'expression': '2 * slack'}}}
         assert read(spec, SCALAR_SOURCES, tmp_path).to_dicts() == expected, (
             'the solved value, zero where the variable is neutral, and no row where it is absent'
@@ -745,7 +525,6 @@ class TestAResultAndItsBridges:
     """A result is tables until it is closed, and pandas and xarray are bridges out of it."""
 
     def test_a_result_stays_readable_until_it_is_closed(self, dispatch_yaml, dispatch_table_inputs):
-        """Reading is valid until `close()`, and nothing after it."""
         sources = dispatch_table_inputs
         result = sps.solve(dispatch_yaml, sources)
         height = result.primal('p').height
@@ -757,7 +536,6 @@ class TestAResultAndItsBridges:
             result.primal('p')
 
     def test_a_second_solve_does_not_rewrite_the_first_result(self, dispatch_yaml, dispatch_table_inputs):
-        """A result reports its own solve, not the model's latest."""
         key = ['snapshot', 'generator']
         sources = dispatch_table_inputs
         with sps.build(dispatch_yaml, sources) as model:
@@ -775,7 +553,6 @@ class TestAResultAndItsBridges:
             assert first.objective != pytest.approx(second.objective)
 
     def test_primal_is_a_table_and_to_pandas_is_the_bridge(self, dispatch_result):
-        """A polars DataFrame is the shape results come in; `to_pandas` converts the same table."""
         table = dispatch_result.primal('p')
         assert isinstance(table, pl.DataFrame)
         assert table.columns == ['generator', 'snapshot', 'value'], 'the dimensions sorted by name, then the value'
@@ -796,11 +573,7 @@ class TestAResultAndItsBridges:
         ],
     )
     def test_a_bridge_out_names_the_package_to_install(self, dispatch_result, absent, bridge):
-        """A bridge out of a bare install says which package to add.
-
-        The message says the package is the caller's to install. On an install
-        with neither package, `to_dataarray` names pandas, which it reads first.
-        """
+        """A bridge out of a bare install names the package to add: pandas first, where an install has neither."""
         named = absent if importlib.util.find_spec('pandas') is not None else 'pandas'
         with (
             mock.patch.dict(sys.modules, {absent: None}),
@@ -850,34 +623,17 @@ class TestAResultAndItsBridges:
             dispatch_result.to_pandas('p', 'objective')
 
     def test_a_dataset_of_expressions_holds_every_one_this_data_evaluates(self):
-        """`to_dataset(kind='expression')` is every declared expression, each over
-        its own dimensions, and one that fails on this data fails the call the way
-        `evaluate` does rather than being left out silently."""
         pytest.importorskip('xarray')
         spec = {**TWO_VARIABLE_SPEC, 'expressions': {'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'}}
-        n = 4
-        sources = {
-            'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [100.0, 200.0]}),
-            'load': pl.DataFrame({'snapshot': list(range(n)), 'value': np.full(n, 90.0)}),
-            'snapshot': range(n),
-            'generator': ['wind', 'gas'],
-        }
-        with sps.solve(spec, sources) as result:
+        with sps.solve(spec, TWO_VARIABLE_SOURCES) as result:
             ds = result.to_dataset(kind='expression')
             assert set(ds.data_vars) == {'shed_twice', 'total'}, 'every declared expression, none named'
             assert list(ds['total'].dims) == ['snapshot'], 'each over its own dimensions'
             assert set(result.to_dataset('total', kind='expression').data_vars) == {'total'}, 'named ones only'
 
     def test_to_dataset_defaults_to_every_variable(self):
-        """`to_dataset()` with no names is every variable."""
         pytest.importorskip('xarray')
-        n = 4
-        sources = {
-            'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [100.0, 200.0]}),
-            'load': pl.DataFrame({'snapshot': list(range(n)), 'value': np.full(n, 90.0)}),
-        }
-
-        with sps.solve(TWO_VARIABLE_SPEC, sources | {'snapshot': range(n), 'generator': ['wind', 'gas']}) as result:
+        with sps.solve(TWO_VARIABLE_SPEC, TWO_VARIABLE_SOURCES) as result:
             ds = result.to_dataset()
             subset = result.to_dataset('shed')
 

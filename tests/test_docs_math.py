@@ -67,12 +67,7 @@ class TestTheMathAPagePrints:
         ],
     )
     def test_the_extension_rewrites_math_and_nothing_that_only_quotes_it(self, source: str, expected: str) -> None:
-        """Inline math becomes `$…$`; a fence and a code span are left exactly as they are.
-
-        A backtick on the outer edge is a code span quoting the delimiter. The
-        last case holds the closing run to the opening one's length, because
-        markdown-exec fences its source block with eight backticks.
-        """
+        """Inline math becomes `$…$`; a fence and a code span are left exactly as they are."""
         pytest.importorskip('markdown', reason='the docs group; the default environment skips it')
         from tools.mdx_github_math import rewrite
 

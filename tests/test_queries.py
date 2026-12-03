@@ -1,21 +1,6 @@
 """The query builder is lazy: a program node goes in and a query comes out, no row read.
 
-This is the only place query shape is asserted. Every property here can
-regress while every model still solves to the right answer:
-
-- ``AGGREGATE`` absent from ``Sum``, through a relation or not; duplicates collapse once,
-  in the terminal ``SUM(coeff) GROUP BY row, col`` at assembly.
-- ``OVER`` absent from a translation, which joins the dimension table twice instead.
-- the modulo appearing only when a translation wraps.
-- a dimension comparison *filtering* a column the table already carries rather
-  than joining to find it, and a constant bound costing no join at all.
-- ``SEMI JOIN`` present for a condition that reads some of the table's dimensions and
-  absent for one that reads them all.
-- ``INNER`` rather than ``LEFT`` for a name the condition is certain of, and ``LEFT``
-  again once that name sits under an ``Or``.
-
-The tables are empty LazyFrames with the right schemas: a schema is all it takes
-to build a query. The assertions are about shape, not exact text.
+The only place query shape is asserted, on empty tables: a join or an aggregate can regress while every model solves.
 """
 
 from __future__ import annotations
@@ -67,7 +52,7 @@ LOAD = program.ParameterReference('load', dims=('snapshot',))
 #: The join every grouping case here reads: out of `generator`, into `bus`.
 GEN_BUS_JOIN = program.JoinColumns('gen_bus', GEN_BUS, joined=('generator',), grouped=('bus',))
 
-#: Each dimension's labels as they arrived, held uncast, so every table over one stays the plain type its schema names.
+#: Each dimension's labels as they arrived, held uncast, so a table over one stays the plain type its schema names.
 DIMENSIONS = {
     'snapshot': Dimension('snapshot', pl.Series(range(24), dtype=pl.Int64), None),
     'generator': Dimension('generator', pl.Series(['g0', 'g1', 'g2']), None),
@@ -150,11 +135,7 @@ class TestExpressions:
         assert 'JOIN' in query(term.table)
 
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
-        """A quadratic product in an affine position is the lane contradicting itself.
-
-        The assert stands in front of a term whose second variable would be
-        silently dropped.
-        """
+        """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
         with pytest.raises(AssertionError, match='quadratic product in an affine position'):
             builder().expression(program.Multiply(P, P, dims=P.dims), 'test')
 
@@ -189,12 +170,7 @@ class TestShapeOperators:
         assert 'AGGREGATE' not in query(term.table)
 
     def test_a_factor_with_a_sum_under_it_is_added_up_before_the_product(self):
-        """`p * sum(load, over=snapshot)` holds one row per slot of `p`.
-
-        A sum leaves one row per term for assembly to add up. Joined to `p` as
-        it was, each of those rows repeated every term, so the product held one row
-        per slot and snapshot, and a year of hourly snapshots ran out of memory.
-        """
+        """`p * sum(load, over=snapshot)` holds one row per slot of `p`, not one per slot and snapshot."""
         snapshots, generators = range(24), ['a', 'b', 'c']
         data = replace(
             attached(),
@@ -216,11 +192,7 @@ class TestShapeOperators:
         assert rows[COEFF].unique().to_list() == [24.0], 'every term carries the whole total'
 
     def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
-        """`sum(p + q)` sums where each exists, and neither is checked against itself.
-
-        Narrowing a term by its own coordinates returns the rows it was
-        given, so a lone term with a condition costs no join.
-        """
+        """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
         both = narrowed_builder().expression(
             program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
         )
@@ -388,12 +360,7 @@ class TestTablesAndBounds:
         assert bounded.row(0) == (float('-inf'), float('inf')), 'an open side is the infinity on that side'
 
     def test_a_zero_edge_writes_its_rows_like_any_other_fill(self):
-        """`edge=0` over a constant leaves a row, not a gap.
-
-        The presence branch counts a filled slot as present, so the table has a
-        row for it. Over a term there is nothing to write: the vacated slot
-        contributes no term.
-        """
+        """`edge=0` over a constant counts the filled slot as present, so it leaves a row, and a bare shift none."""
         sources = AttachedSources(
             parameters={'load': pl.LazyFrame({'snapshot': [0, 1, 2], 'value': [10.0, 20.0, 30.0]})},
             dimensions={'snapshot': Dimension.of('snapshot', pl.Series([0, 1, 2]))},

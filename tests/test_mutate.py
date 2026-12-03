@@ -128,16 +128,7 @@ class TestTheRunAndItsVerdict:
     def test_the_bytecode_is_dropped_so_a_restored_file_is_really_restored(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The precaution the whole tool rests on, and the one hardest to see fail.
-
-        Python's staleness check is mtime plus size, so a same-length restore inside
-        the same second keeps the *mutant* running and the next row measures a tree
-        nobody is looking at. Nothing else here can catch that: the mutation still
-        gets reported, just against the wrong code.
-
-        Checked directly rather than through a run, because the failure is silent by
-        construction.
-        """
+        """The precaution the whole tool rests on, and the one hardest to see fail."""
         monkeypatch.setattr(tool, 'REPO', tmp_path)
         swept = tmp_path / 'src' / 'specsolve' / '__pycache__'
         swept.mkdir(parents=True)
@@ -153,11 +144,7 @@ class TestTheRunAndItsVerdict:
     def test_an_untracked_file_does_not_block_the_run(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The narrowing: `git checkout --` cannot touch a file git does not track.
-
-        Counting untracked files would refuse to start in any working tree holding a
-        scratch note or an editor leftover, and guard nothing while doing it.
-        """
+        """The narrowing: `git checkout --` cannot touch a file git does not track."""
         repo = _repo(tmp_path)
         (repo / 'a-scratch-note.md').write_text('not committed, not at risk\n')
         monkeypatch.setattr(tool, 'REPO', repo)
@@ -172,12 +159,7 @@ class TestTheRunAndItsVerdict:
     def test_a_caught_guard_is_reported_and_the_file_is_put_back(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The end-to-end claim: mutate, notice, restore — with the restore checked.
-
-        The restore goes through ``git checkout --`` rather than a variable, so a
-        killed run leaves nothing behind, and the run says that the tree came back
-        clean.
-        """
+        """The end-to-end claim: mutate, notice, restore — with the restore checked."""
         repo = _repo(tmp_path)
         monkeypatch.setattr(tool, 'REPO', repo)
         monkeypatch.setattr(sys, 'argv', ['mutate'])
@@ -205,11 +187,7 @@ class TestTheRunAndItsVerdict:
     def test_a_verdict_needs_a_failure_not_merely_a_non_zero_exit(
         self, returncode: int, summary: str, expected: str
     ) -> None:
-        """Three different outcomes share exit code 2, and only one of them is a catch.
-
-        A collection error is the dangerous one: the mutation broke an import, no
-        test ran, and a code-only reading would certify the guard as reached.
-        """
+        """Three different outcomes share exit code 2, and only one of them is a catch."""
         assert tool.verdict(returncode, summary).startswith(expected), (
             f'exit {returncode} with {summary!r} must read as {expected!r}, not as something stronger'
         )
@@ -229,10 +207,7 @@ class TestTheRunAndItsVerdict:
         assert '**caught**' not in cell, f'and it must not read as a catch: {cell!r}'
 
     def test_the_command_only_asks_for_xdist_where_xdist_is_installed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The bare-install job has no xdist, and pytest answers `-n` with exit 4.
-
-        A row built on that reads "pytest exited 4" and proves nothing.
-        """
+        """The bare-install job has no xdist, and pytest answers `-n` with exit 4."""
         monkeypatch.setattr(tool.importlib.util, 'find_spec', lambda name: None)
         assert '-n' not in tool.command(['tests']), 'without xdist the flag is left off rather than sent and refused'
 
@@ -250,12 +225,7 @@ class TestTheRunAndItsVerdict:
     def test_a_tree_left_dirty_is_reported_rather_than_passed_over(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The last line of defence: the run says what it left behind.
-
-        Everything else here checks that the restore works; this checks what the
-        run says when it does not. Tracked only, for the same reason the start-up
-        check is.
-        """
+        """The last line of defence: the run says what it left behind."""
         repo = _repo(tmp_path)
         monkeypatch.setattr(tool, 'REPO', repo)
         calls = iter([[], ['src/g.py']])
@@ -270,13 +240,7 @@ class TestTheRunAndItsVerdict:
     def test_a_run_that_collected_nothing_is_not_a_catch(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The lie a code-only reading would tell.
-
-        Pointed at a path with no tests, pytest exits non-zero — the same way it
-        does under ``-x`` when a failure interrupts the session. A row that read the
-        exit code alone would call that "caught" and certify a guard nothing
-        touched.
-        """
+        """The lie a code-only reading would tell."""
         repo = _repo(tmp_path)
         monkeypatch.setattr(tool, 'REPO', repo)
 

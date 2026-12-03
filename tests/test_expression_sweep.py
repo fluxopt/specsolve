@@ -1,25 +1,6 @@
-"""Every expression to a bounded depth on both lanes, and the rewrites that must not move it.
+"""Every expression to a bounded depth agrees on both lanes, and no rewrite of equal meaning moves its answer (#311).
 
-The set of program nodes is closed, so the set of spellings at a given depth is finite and
-"every one of them agrees" can be checked rather than sampled. The model is the
-one ``conftest.law_spec`` builds for ``test_arithmetic_laws.py``.
-
-**Agreement**: each expression builds to one model on the linopy lane and the
-relational one.
-
-**Invariance**: a rewrite that must not change the meaning does not change the
-answer. Agreement alone misses a mistake both lanes share, such as
-``sum(a + b)`` and ``sum(a) + sum(b)`` parting where an operand is absent
-(#311).
-
-Depth three is 2,576 expressions and minutes of CPU, against depth two's thirty
-and about a second (#1203), so ``--sweep-depth 3`` is its own job, split across
-runners by ``--sweep-shard i/n``. The rewrites are built over an operand pool
-and give 480 cases at either depth.
-
-A model this fixture makes infeasible or unbounded is skipped, and
-``test_enough_of_the_sweep_reaches_an_answer`` stops that from becoming every
-case.
+Depth three is 2,576 expressions against depth two's thirty (#1203), so ``--sweep-depth 3`` is its own, sharded job.
 """
 
 from __future__ import annotations
@@ -111,8 +92,7 @@ class TestEveryExpressionToABoundedDepth:
 
     @pytest.mark.parametrize('spec', ['2/2', '-1/2', '0/0', '1', 'a/2', '0/2/2'], ids=str)
     def test_a_shard_the_division_does_not_contain_is_refused(self, spec: str) -> None:
-        """A shard nobody runs is coverage lost in a green job, so the spec is
-        checked rather than clamped: `2/2` would silently be empty."""
+        """A shard nobody runs is coverage lost in a green job, so the spec is checked rather than clamped."""
         with pytest.raises(pytest.UsageError):
             stride(expressions(1), spec)
 
@@ -127,13 +107,7 @@ class TestEveryExpressionToABoundedDepth:
             )
 
     def test_enough_of_the_sweep_reaches_an_answer(self) -> None:
-        """The floor under the skips, because a skip reads exactly like a pass.
-
-        A slice is counted two ways: a floor under the answers, and a ceiling over
-        the lane refusals. One test, so xdist cannot split the count across
-        workers, and always the depth-two slice, so the numbers do not move with
-        ``--sweep-depth``.
-        """
+        """A skip reads like a pass, so one depth-two slice holds a floor under answers and a ceiling over refusals."""
         answers = [_answer(node) for node in expressions(2)]
         answers += [_answer(pair.before) for pair in rewrites()[::CENSUS_STEP]]
         answered = sum(answer.value is not None for answer in answers)

@@ -1,10 +1,6 @@
 """A folder of archives is one warehouse: every table globs to one schema, and the warehouse joins hold.
 
-The folder holds what ``docs/howto/warehouse.md`` writes into it: two single
-solves of one spec over different data, a scenario sweep, and a rolling
-horizon archived with and without its windows. The spec carries one relation
-of each kind a warehouse joins through. Every claim the page makes is asserted
-here, and every block on the page runs against this folder.
+The folder is the one ``docs/howto/warehouse.md`` writes, whose every block runs here and whose every claim is asserted.
 """
 
 from __future__ import annotations
@@ -26,10 +22,9 @@ if TYPE_CHECKING:
 
 PAGE = Path(__file__).resolve().parent.parent / 'docs' / 'howto' / 'warehouse.md'
 
-#: One relation of each kind: keyed by one dimension (``sited``), keyed by a
-#: pair (``zone_of``), bare (``connection``), and two roles over one dimension
-#: (``ends``). ``reach`` sums through the bare relation, so a generator
-#: connected to two buses counts at both.
+#: One relation of each kind: keyed by one dimension (``sited``), by a pair (``zone_of``), bare (``connection``),
+#: and two roles over one dimension (``ends``). ``reach`` sums through the bare one, so a generator connected to
+#: two buses counts at both.
 SPEC: dict[str, Any] = {
     'dimensions': {
         't': {'dtype': 'int', 'ordered': True},
@@ -71,11 +66,7 @@ BUSES = ['north', 'south']
 
 
 def _sources(periods: int = 4, scale: float = 1.0) -> dict[str, object]:
-    """``SPEC``'s data over *periods* steps, the load scaled by *scale*.
-
-    ``wind`` is sited at ``north`` and connected to both buses; ``coal``
-    changes zone every step.
-    """
+    """``SPEC``'s data over *periods* steps, load times *scale*; ``wind`` connects to two buses, ``coal`` moves zone."""
     steps = range(periods)
     sources: dict[str, object] = {
         'generator': GENERATORS,
@@ -128,8 +119,7 @@ GIVEN = {
 #: The run names the page writes, in the order a sorted glob returns them.
 RUNS = ['base', 'peak', 'rolling', 'scenarios']
 
-#: A fence the page shows and the suite does not run, with the reason on the
-#: line before it.
+#: A fence the page shows and the suite does not run, with the reason on the line before it.
 _UNRUN = '<!-- warehouse: not run'
 
 _FENCE = re.compile(
@@ -146,11 +136,7 @@ def _blocks() -> list[tuple[str, str, bool]]:
 
 
 def _run_page(under: Path) -> dict[str, Any]:
-    """Every block on the page that runs, in order, in one namespace, from *under*.
-
-    A python block runs as written. A sql block runs through polars' own SQL
-    engine, which reads the same ``read_parquet('<glob>')`` a DuckDB query does.
-    """
+    """Every block on the page that runs, in order, in one namespace, from *under*; sql runs through polars' own."""
     namespace: dict[str, Any] = {'__name__': '__warehouse__', **GIVEN}
     with contextlib.chdir(under):
         for language, code, runs in _blocks():
@@ -248,7 +234,7 @@ STRICT = {
 
 
 def _globs(member: str) -> list[str]:
-    """*member* as the files that hold it: the one a single solve writes, and under ``answer/`` a sweep's one per slice."""
+    """*member* as the files that hold it: the one a solve writes, and under ``answer/`` a sweep's one per slice."""
     return [member, member.removesuffix('.parquet') + '/*.parquet'] if member.startswith('answer/') else [member]
 
 

@@ -57,11 +57,7 @@ class TestTheDataPreparationPage:
             )
 
     def test_the_pypsa_shapes_block_produces_tidy_sources(self) -> None:
-        """The PyPSA conversion, run against a stub carrying PyPSA's real shapes.
-
-        PyPSA is not a test dependency; the stub's index and column names
-        (``name``, ``snapshot``) match what pypsa 1.2.4 produces.
-        """
+        """The PyPSA conversion, run against a stub carrying PyPSA's real shapes."""
         from types import SimpleNamespace
 
         pd = pytest.importorskip('pandas')

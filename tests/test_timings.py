@@ -205,12 +205,7 @@ class TestTheLapsOfABuildAndItsRuns:
         ],
     )
     def test_a_runs_clocks_never_exceed_the_whole_life(self, monkeypatch, laps):
-        """A result's row is its run's laps summed; its clocks never pass the model's, which are every run's.
-
-        Three laps of 0.3, 0.2 and 0.1 s summed from the last come to one unit in the
-        last place more than the same three summed in the order they ran, which is
-        how a run's row used to pass its model's.
-        """
+        """A result's row is its run's laps summed; its clocks never pass the model's, which are every run's."""
         now = [0.0]
         monkeypatch.setattr(_clock, 'perf_counter', lambda: now[0])
         clock = _clock.Clock()

@@ -155,11 +155,7 @@ class TestEveryReferencedModelOnBothLanes:
             _linopy_matches_the_recorded_duals(name, run)
 
     def test_the_linopy_dual_check_would_notice_a_wrong_price(self) -> None:
-        """A recording one step from the truth is refused.
-
-        ``monthly_budget``'s dual is a short vector with distinct values, so a
-        perturbed element cannot coincide with another.
-        """
+        """A recording one step from the truth is refused."""
         name = 'monthly_budget'
         recorded = PORT_REFERENCES[name].get('duals')
         assert recorded, f'{name} is the probe because it records duals — give the probe another model'
@@ -172,13 +168,7 @@ class TestEveryReferencedModelOnBothLanes:
             _check_recorded_duals(name, reference, run)
 
     def test_the_two_loss_approximations_are_one_model(self) -> None:
-        """PyPSA's other loss mode is the same rows with different numbers in them.
-
-        ``pypsa_losses`` ports the tangent approximation; the secant one emits the
-        same half-planes, ``loss ± slope * f >= offset``, with other coefficients.
-        The coefficients are dumped from PyPSA
-        (``pypsa_losses.py::secant_coefficients``), not re-derived here.
-        """
+        """PyPSA's other loss mode is the same rows with different numbers in them."""
         sources = dict(port_sources('pypsa_losses'))
         sources |= {
             name: pl.DataFrame(table)

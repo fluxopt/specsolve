@@ -55,11 +55,7 @@ class TestPixiTasks:
         )
 
     def test_the_sweep_matrix_covers_every_shard_it_divides_the_space_into(self) -> None:
-        """A leg missing from the matrix is a slice of the sweep nobody runs.
-
-        The task's own `i/n` is the divisor, so the matrix has to name every offset
-        it implies.
-        """
+        """A leg missing from the matrix is a slice of the sweep nobody runs."""
         matrix = _MATRIX.search((REPO / '.github' / 'workflows' / 'sweep.yml').read_text())
         assert matrix, 'sweep.yml names no `shard:` matrix — the job takes one leg per shard'
         legs = [leg.strip().strip('\'"') for leg in matrix[1].split(',') if leg.strip()]

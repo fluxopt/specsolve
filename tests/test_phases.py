@@ -182,11 +182,7 @@ class TestThePhasesAddUpToTheCall:
     def test_the_phases_add_up_across_a_write_an_update_and_a_second_solve(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, clock
     ):
-        """The model's clocks accumulate over its life, and still account for all of it.
-
-        The archive of the second solve records that answer's share: the update
-        and the solve after it, not the build, the write or the first solve.
-        """
+        """The model's clocks accumulate over its life, and still account for all of it."""
         load = dispatch_table_inputs['load']
         halved = {'load': load.with_columns(value=load['value'] * 0.5)}
         out = tmp_path / 'case.zip'
@@ -212,11 +208,7 @@ class TestThePhasesAddUpToTheCall:
     def test_each_answer_carries_its_share_and_the_shares_add_up_to_the_model(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path
     ):
-        """Two answers of one model split its clocks between them, and every phase adds back up.
-
-        Only the archive's landing, which comes after its row is written, is the
-        model's alone.
-        """
+        """Two answers of one model split its clocks between them, and every phase adds back up."""
         load = dispatch_table_inputs['load']
         with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
             model.write(tmp_path / 'model.lp')
@@ -279,11 +271,7 @@ class TestEachStepIsClockedInThePhaseThatNamesIt:
     def test_a_slow_step_shows_in_its_own_phase(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock, steps, phase
     ):
-        """A step that takes longer is found in the phase that names it, and the phases still add up.
-
-        Started from an earlier answer's values, so the start is read, matched
-        and given too.
-        """
+        """A step that takes longer is found in the phase that names it, and the phases still add up."""
         earlier = sps.solve(dispatch_yaml, dispatch_table_inputs)
         start: sps.types.Start = {'primal': {'p': earlier.primal('p')}}
         for owner, name in steps:
@@ -299,11 +287,7 @@ class TestEachStepIsClockedInThePhaseThatNamesIt:
     def test_a_slow_step_after_the_archive_lands_shows_in_the_models_archive_clock(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
     ):
-        """The answer is handed the sources its archive carries after the archive lands, and that is the archive's too.
-
-        The archive's own row is written before the landing, so only the model's
-        clock can hold it.
-        """
+        """The answer is handed the sources its archive carries after the archive lands, and that is the archive's too."""
         monkeypatch.setattr(_api, 'carried_sources', _slowed(_api.carried_sources, clock))
         out = tmp_path / 'case.zip'
         timed = _timed(_archived(dispatch_yaml, dispatch_table_inputs, out), out, clock)
@@ -329,10 +313,7 @@ class TestEachStepIsClockedInThePhaseThatNamesIt:
     def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
     ):
-        """An update makes the held solver read its model's digest before the build lets the tables go.
-
-        That read decides whether the solver keeps its model, so it is the handoff's.
-        """
+        """An update makes the held solver read its model's digest before the build lets the tables go."""
         load = dispatch_table_inputs['load']
         halved = {'load': load.with_columns(value=load['value'] * 0.5)}
         out = tmp_path / 'case.zip'

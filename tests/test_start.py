@@ -1,9 +1,6 @@
-"""``start=``: an LP solved from an earlier answer's basis, a mixed-integer model from values, both matched by coordinate.
+"""``start=``: an LP starts from an earlier answer's basis and a mixed-integer model from values, by coordinate.
 
-Warmth is read off each solver's own simplex iteration counter, which is
-deterministic, so none of this needs an idle box. A mixed-integer start is read
-off the incumbent a solve stopped at its first solution returns. The answer is
-the oracle for correctness: a start moves the route, never the optimum.
+Warmth is read off each solver's simplex iteration counter, which is deterministic, and the answer is the oracle.
 """
 
 from __future__ import annotations
@@ -149,11 +146,7 @@ class TestAnLpStartsFromABasis:
         assert warm == 0, 'the tables carry the basis the optimum ended on'
 
     def test_half_a_basis_is_completed_and_reaches_the_optimum(self) -> None:
-        """The rows left out start basic and the count is made right, which a solver takes, though it need not pay.
-
-        On this model it does not: the columns alone took more iterations than a
-        cold start, so the claim here is only that the start is taken.
-        """
+        """The rows left out start basic and the count is made right, which a solver takes, though it need not pay."""
         before, _ = solved(BUSY_DISPATCH.spec, snapshots(40), 'highs', outputs=BASIS)
         after, _ = solved(
             BUSY_DISPATCH.spec, snapshots(40), 'highs', start={'variable_basis': _as_tables(before, 'variable_basis')}
@@ -221,11 +214,6 @@ class TestAStartThatIsWarnedOfOrRefused:
         ],
     )
     def test_the_warning_of_a_start_with_no_gain_names_the_callers_line(self, call: Any) -> None:
-        """The warning points at the line that asked for the solve, whichever verb it called.
-
-        A fixed stack level counted from Model.solve, so a solve asked for through
-        sps.solve or solve_over named a line inside specsolve.
-        """
         primal = sps.solve(BUSY_DISPATCH.spec, snapshots(40)).primal('p')
         start = {'primal': {'p': primal.head(primal.height // 2)}}
         with warnings.catch_warnings(record=True) as caught:
@@ -493,14 +481,8 @@ class TestTheStartOfASweep:
         )
 
     def test_each_window_starts_from_the_same_window_of_an_earlier_sweep(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from specsolve._sinks.highs import Highs
-
         earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, outputs=BASIS)
-        warmed: list[object] = []
-        original = Highs.start_from_basis
-        monkeypatch.setattr(
-            Highs, 'start_from_basis', lambda self, basis: (warmed.append(basis), original(self, basis))[1]
-        )
+        warmed = _warmed(monkeypatch)
         again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start=earlier)
         assert len(warmed) == len(earlier.keys), 'every window is warmed from a basis'
         assert again.records['objective'].to_list() == pytest.approx(earlier.records['objective'].to_list()), (
@@ -634,22 +616,14 @@ class TestStartPrevious:
         assert not warmed, 'no slice is warmed from another'
 
     @pytest.mark.parametrize(
-        ('call', 'match'),
+        'call',
         [
-            pytest.param(
-                lambda: sps.solve_over(KNAPSACK.spec, DRAWS, BY_DRAW, start='prev'),
-                "takes 'previous' as a word, and not 'prev'",
-                id='another-word',
-            ),
-            pytest.param(
-                lambda: sps.solve(*KNAPSACK.inputs, start='prev'),
-                "takes 'previous' as a word, and not 'prev'",
-                id='another-word-on-one-solve',
-            ),
+            pytest.param(lambda: sps.solve_over(KNAPSACK.spec, DRAWS, BY_DRAW, start='prev'), id='another-word'),
+            pytest.param(lambda: sps.solve(*KNAPSACK.inputs, start='prev'), id='another-word-on-one-solve'),
         ],
     )
-    def test_a_start_word_that_cannot_hold_is_refused(self, call: Any, match: str) -> None:
-        with pytest.raises(SpecsolveError, match=match):
+    def test_a_start_word_that_cannot_hold_is_refused(self, call: Any) -> None:
+        with pytest.raises(SpecsolveError, match="takes 'previous' as a word, and not 'prev'"):
             call()
 
     @pytest.mark.parametrize(

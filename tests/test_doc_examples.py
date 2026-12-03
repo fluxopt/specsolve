@@ -228,11 +228,7 @@ def _entry_model(section: str) -> Any:
 class TestYamlBlocks:
     @pytest.mark.parametrize('block', _blocks('yaml'), ids=lambda b: b.where)
     def test_yaml_block_validates(self, block: Block) -> None:
-        """A YAML example must be a thing the schema accepts.
-
-        A ``wrap=`` block is checked against its section's entry model; everything
-        else is validated whole.
-        """
+        """A YAML example must be a thing the schema accepts."""
         if block.note == 'skip':
             pytest.skip('explicitly skipped')
 

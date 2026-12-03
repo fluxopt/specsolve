@@ -1,17 +1,6 @@
-"""What a re-solve begins from, and the machinery under it.
+"""What a re-solve begins from: `solve(start=...)` on a kept solver, and the basis or values a sink is started from.
 
-**The public half** is `solve(start=...)`. A model keeps the solver loaded with
-it between solves, and by default each solve carries on from the last one;
-`start=None` begins from nothing, and an answer given is matched by coordinate.
-`solver_instances` says whether the model was handed over again, and the iteration count
-says whether the work survived.
-
-**The sink half** is `Solver.start_from_basis(basis)` and `start_from_values(values)`. A carried basis
-starts the simplex at the optimum, an incumbent bounds the search, and a start
-that does not span the model is refused. `tests/test_start.py` holds the
-public `start=` above them.
-
-Iteration counts are deterministic, so none of this needs an idle box.
+Iteration counts are deterministic, so none of this needs an idle box; `tests/test_start.py` holds the public `start=`.
 """
 
 from __future__ import annotations
@@ -52,11 +41,7 @@ class TestACarriedBasisIsWarm:
     """A carried basis is warm where a fresh session is cold."""
 
     def test_a_carried_basis_starts_at_the_optimum_not_from_scratch(self, solver_name):
-        """The same tables in a fresh session: cold works, warm starts done.
-
-        Sink-level on purpose — the iteration counters are the members' own, so
-        this is where warmth is observable rather than inferred from timing.
-        """
+        """The same tables in a fresh session: cold works, warm starts done."""
         tables = _tables(*BUSY_DISPATCH.inputs)
         member = SOLVERS[solver_name]
         first = member(tables)
@@ -162,7 +147,7 @@ class TestWhatAReSolveBeginsFrom:
         assert matched == ['matched_basis'], 'the answer starts the solve from its basis'
 
     def test_the_default_begins_from_nothing_once_an_update_loads_the_solver_again(self, monkeypatch):
-        """A snapshot fewer changes the structure, so the solver it would carry on in is gone, and nothing is matched."""
+        """A snapshot fewer changes the structure, so the solver to carry on in is gone, and nothing is matched."""
         with sps.build(*BUSY_DISPATCH.inputs) as model:
             model.solve()
             model.update(busy_sources(BUSY_SNAPSHOTS[:-1]))
@@ -272,11 +257,7 @@ class TestRefusals:
 
     @pytest.mark.parametrize(('spec', 'given', 'other'), SHAPES)
     def test_a_start_for_a_differently_shaped_model_is_refused(self, solver_name, spec, given, other):
-        """A basis and an incumbent are positional, so a wrong span is a start about a different model.
-
-        The engine lays a start out on the build it warms, so this guards the family
-        against an engine that did not.
-        """
+        """A basis and an incumbent are positional, so a wrong span is a start about a different model."""
         carried = _carried(solver_name, spec, given)
         other_spec, other_given = other
         tables = _tables(other_spec, other_given)
