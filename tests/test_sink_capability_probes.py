@@ -1,9 +1,6 @@
-"""The sink-capability table in `docs/about/benchmarks.md`, executed.
+"""The sink-capability table in `docs/about/benchmarks.md`, executed against the solver libraries at their own API.
 
-Every row of that table is a claim about another library, so it goes stale on
-their release. A failure here is a capability that moved, not a regression.
-Nothing here builds a specsolve model: these are the solver libraries at their
-own API.
+Every row is a claim about another library, so a failure here is a capability that moved, not a regression.
 """
 
 from __future__ import annotations
@@ -109,6 +106,15 @@ def _pass_hessian(h: Any, curvature: float) -> Any:
     )
 
 
+def _read(text: str, tmp_path: Path) -> tuple[Any, Any]:
+    """A silent HiGHS, and the status its LP reader gave *text*."""
+    path = tmp_path / 'model.lp'
+    path.write_text(text)
+    h = highspy.Highs()
+    h.setOptionValue('output_flag', False)
+    return h, h.readModel(str(path))
+
+
 class TestTheSolver:
     def test_highs_solves_a_convex_quadratic_objective(self):
         h = _highs_qp()
@@ -135,8 +141,7 @@ class TestTheSolver:
         assert named == [], f'{TABLE} says HiGHS has no quadratic-constraint concept, and {named} contradicts it'
 
     def test_a_second_hessian_replaces_the_first_and_keeps_the_model(self):
-        """What an update may push: the quadratic part goes over whole, but onto the
-        model already loaded, so only its sparsity pattern is structure."""
+        """What an update may push: the quadratic part goes over whole, onto the model already loaded."""
         h = _highs_qp()
         h.run()
         assert h.getObjectiveValue() == pytest.approx(CONVEX_OPTIMUM)
@@ -152,13 +157,9 @@ class TestTheSolver:
 
 class TestTheLpReader:
     def test_the_highs_lp_reader_takes_a_quadratic_objective_back(self, tmp_path: Path):
-        """The differential oracle re-solves a written LP, so a section HiGHS cannot
-        parse is one this package cannot write and still check."""
-        path = tmp_path / 'quadratic.lp'
-        path.write_text(QUADRATIC_LP)
-        h = highspy.Highs()
-        h.setOptionValue('output_flag', False)
-        assert h.readModel(str(path)) == highspy.HighsStatus.kOk, (
+        """The differential oracle re-solves a written LP, so a section HiGHS cannot parse is one nothing checks."""
+        h, read = _read(QUADRATIC_LP, tmp_path)
+        assert read == highspy.HighsStatus.kOk, (
             f'{TABLE} says the HiGHS reader takes the LP quadratic-objective section back'
         )
         assert h.run() == highspy.HighsStatus.kOk
@@ -167,21 +168,13 @@ class TestTheLpReader:
         )
 
     def test_the_highs_lp_reader_refuses_the_sos_section(self, tmp_path: Path):
-        path = tmp_path / 'sets.lp'
-        path.write_text(SOS_LP)
-        h = highspy.Highs()
-        h.setOptionValue('output_flag', False)
-        assert h.readModel(str(path)) == highspy.HighsStatus.kError, (
+        assert _read(SOS_LP, tmp_path)[1] == highspy.HighsStatus.kError, (
             f'{TABLE} says the HiGHS reader refuses an sos section. If it takes one now, HiGHS has the '
             f"concept and its descriptor should list `'sos'`."
         )
 
     def test_the_highs_lp_reader_refuses_the_quadratic_constraint_section(self, tmp_path: Path):
-        path = tmp_path / 'quadratic_constraint.lp'
-        path.write_text(QUADRATIC_CONSTRAINT_LP)
-        h = highspy.Highs()
-        h.setOptionValue('output_flag', False)
-        assert h.readModel(str(path)) == highspy.HighsStatus.kError, (
+        assert _read(QUADRATIC_CONSTRAINT_LP, tmp_path)[1] == highspy.HighsStatus.kError, (
             f'{TABLE} says the HiGHS reader refuses a quadratic constraint the way it refuses an sos '
             f'section — it printed "Quadratic constraints not supported by HiGHS" when this was '
             f'measured. If it takes one now, the `lp_file` column stops being write-only for that row.'
@@ -190,7 +183,6 @@ class TestTheLpReader:
 
 class TestTheDescriptor:
     def test_the_highs_descriptor_says_what_these_probes_measured(self):
-        """The HiGHS descriptor declares what the probes above measured."""
         capabilities = SOLVERS['highs'].capabilities
         assert 'quadratic_objective' in capabilities.supports, 'a convex Hessian solved, above'
         assert 'nonconvex_quadratic_objective' not in capabilities.supports, 'a non-PSD Hessian was refused, above'

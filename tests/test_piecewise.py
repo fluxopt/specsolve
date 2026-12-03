@@ -1,19 +1,16 @@
-"""piecewise costs: the λ-formulation block, and the epigraph that needs none.
+"""piecewise curves solved on generated loads, against a numpy interpolation of the curve.
 
-The ``piecewise:`` expansion runs before either backend, so both lanes receive
-identical affine entries. Nonconvex correctness is checked by the linked
-primals lying on the curve, against a numpy interpolation; the ``convex:`` flag
-produces the hull instead. The last section writes convex piecewise as
-epigraph constraints: ordinary affine YAML with no ``piecewise:`` block.
+The breakpoint guards and the curves narrowed by a `where:` are in ``frozen/piecewise.yaml``.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
 import yaml as pyyaml
-from mathspec.errors import DimensionError
 
 import specsolve as sps
 from specsolve._sources import attachable, tidy_sources
@@ -21,13 +18,13 @@ from specsolve.errors import DataError, SpecsolveError
 from tests.conftest import EXAMPLES_DIR, expanded, override, primal_by_coordinate, raw_of, schema_of
 from tests.differential import differential
 from tests.oracle import pd, specsolve_linopy
-from tests.piecewise_models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, TWO_DIM_YAML, curve_table
+from tests.piecewise_models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, curve_table
 
-#: The same model with the hull instead of the curve — `method: convex` and
-#: nothing else changed.
+#: The same model with the hull instead of the curve.
 CONVEX_SPEC = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
 
-
+#: A curve per generator whose `where:` says how far it runs.
+SHORT_CURVE = Path(__file__).parent / 'frozen' / 'models' / 'piecewise_short_curve.yaml'
 
 
 def curve(p, bp_x, bp_y) -> float:
@@ -36,11 +33,7 @@ def curve(p, bp_x, bp_y) -> float:
 
 @pytest.fixture
 def nonconvex_inputs():
-    """A concave curve — economies of scale — and a load that reaches into it.
-
-    The convex hull's lower envelope is the chord, which undercuts a concave
-    curve, so the adjacency binaries are load-bearing on this fixture.
-    """
+    """A concave curve and a load that reaches into it, so the chord undercuts the curve and the binaries bear load."""
     rng = np.random.default_rng(13)
     n_s = 12
     bp_x = pd.Series([0.0, 40.0, 100.0], index=pd.RangeIndex(3, name='bp'))
@@ -50,7 +43,7 @@ def nonconvex_inputs():
 
 
 def _of(table, generator):
-    """One generator's breakpoint values, in order — the tidy-table `xs`."""
+    """One generator's breakpoint values, in order."""
     return table.loc[table['generator'] == generator, 'value'].to_numpy()
 
 
@@ -68,11 +61,7 @@ class TestTheLambdaFormulationEndToEnd:
                 assert cost[s] == pytest.approx(curve(load_v, data['bp_x'], data['bp_y']), abs=1e-6)
 
     def test_the_convex_flag_gives_the_hull_and_stays_a_pure_lp(self, nonconvex_inputs):
-        """`method: convex` drops the binaries, and says so in the answer.
-
-        The same concave curve relaxes to its hull, whose lower envelope is the
-        chord, so the objective must land below the curve.
-        """
+        """`method: convex` drops the binaries, so the concave curve relaxes to its chord and lands below the curve."""
         data = nonconvex_inputs
 
         program = expanded(CONVEX_SPEC, 'piecewise').program
@@ -108,11 +97,7 @@ class TestTheLambdaFormulationEndToEnd:
                 assert heat[s] == pytest.approx(curve(load_v, power_bp, heat_bp), abs=1e-6)
 
     def test_activity_gates_the_curve_off(self, nonconvex_inputs):
-        """`activity:` decides whether the curve applies at a coordinate at all.
-
-        Gated on, the cost sits on the curve at the pinned load; gated off, it is
-        pinned to zero.
-        """
+        """Gated on, the cost sits on the curve at the pinned load; gated off, it is pinned to zero."""
         data = nonconvex_inputs
         on_flag = pd.Series([1.0, 0.0] * 6, index=pd.RangeIndex(12, name='snapshot'))
         data = {**data, 'on_flag': on_flag}
@@ -124,13 +109,7 @@ class TestTheLambdaFormulationEndToEnd:
                 assert cost[s] == pytest.approx(expected, abs=1e-6)
 
     def test_breakpoints_may_vary_along_another_dim(self):
-        """examples/piecewise.yaml: convex per-generator curves (breakpoints vary
-        along the generator dimension — the thing flat breakpoint lists can't do).
-
-        Each generator gets an increasing marginal cost of a different shape, and
-        each one's cost has to sit on its own curve: the hull is exact here,
-        because the curves are convex and the objective minimises.
-        """
+        """Each generator of examples/piecewise.yaml has its own convex curve, and each one's cost sits on its own."""
         example = EXAMPLES_DIR / 'piecewise.yaml'
         rng = np.random.default_rng(31)
         n_s = 24
@@ -166,12 +145,7 @@ class TestTheLambdaFormulationEndToEnd:
 
 class TestWhatTheExpansionEmitsAndRefuses:
     def test_the_sos2_method_states_the_restriction_instead_of_building_it(self):
-        """The same weights, the same convexity row, and no binaries at all.
-
-        What changes is only *how λ is restricted*: the segment variable and the
-        two rows that pick and neighbour it are gone, replaced by a set over the
-        weights the block already emits.
-        """
+        """The segment variable and its two rows are gone, replaced by a set over the weights the block emits."""
         program = expanded(SOS2_SPEC, 'piecewise').program
 
         assert list(program.variables) == ['cost_curve_lam', 'op_cost', 'p'], (
@@ -189,12 +163,7 @@ class TestWhatTheExpansionEmitsAndRefuses:
         )
 
     def test_the_sos2_method_reaches_the_curve_the_binaries_reach(self, nonconvex_inputs):
-        """Two spellings of one restriction, so they must agree on the answer.
-
-        The concave fixture is what makes this a claim: the hull undercuts the
-        curve there, so a set that failed to restrict anything would show up as
-        the chord rather than as a near miss.
-        """
+        """On the concave fixture a set that restricted nothing would give the chord rather than the curve."""
         data = nonconvex_inputs
         on_curve = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
 
@@ -205,7 +174,6 @@ class TestWhatTheExpansionEmitsAndRefuses:
                 assert cost[s] == pytest.approx(curve(load_v, data['bp_x'], data['bp_y']), abs=1e-6)
 
     def test_the_sos2_method_solves_natively_where_the_sink_has_the_concept(self, nonconvex_inputs):
-        """The whole point of saying it rather than building it."""
         pytest.importorskip('gurobipy', reason='the native SOS path needs the [gurobi] extra')
         data = nonconvex_inputs
         on_curve = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
@@ -215,19 +183,14 @@ class TestWhatTheExpansionEmitsAndRefuses:
 
     @pytest.mark.parametrize('solver_name', ['gurobi', 'xpress'])
     def test_a_model_whose_only_discrete_part_is_a_set_records_the_bound_it_proved(self, nonconvex_inputs, solver_name):
-        """No column is integral, so only the set makes the solve branch, and it is what the record reads a bound for."""
+        """No column is integral, so only the set makes the solve branch, and the record reads a bound for it."""
         pytest.importorskip({'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
         with sps.solve(expanded(SOS2_SPEC, 'piecewise'), nonconvex_inputs, solver_name) as result:
             record = result.record
         assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), 'a set alone is a branched solve'
 
     def test_the_sos2_method_gates_off_like_the_binaries_do(self, nonconvex_inputs):
-        """``activity`` is a property of the weights, so every method keeps it.
-
-        A gated-off block pins the convexity row to zero, which sets every weight
-        to zero — a state the set admits, since at most two nonzero is satisfied
-        by none. ``method: convex`` is the one that refuses ``activity``.
-        """
+        """A gated-off block sets every weight to zero, a state the set admits, so `sos2` keeps `activity`."""
         data = nonconvex_inputs
         gated = override(raw_of(GATED_YAML), **{'piecewise.cost_curve.method': 'sos2'})
         on_flag = pd.Series([1.0, 0.0] * 6, index=pd.RangeIndex(12, name='snapshot'))
@@ -239,26 +202,14 @@ class TestWhatTheExpansionEmitsAndRefuses:
                 assert cost[s] == pytest.approx(expected, abs=1e-6)
 
     def test_the_adjacency_row_survives_at_the_first_breakpoint(self, nonconvex_inputs):
-        """The adjacency row exists at the first breakpoint, where the shifted term has no predecessor.
-
-        Adjacency is ``lam <= seg + shift(seg, along=bp, offset=1, edge=0)``.
-        Filled, the missing predecessor contributes zero and the row reads
-        ``lam <= seg``. Absent, it would drop the row (#289) and leave the first
-        lambda bounded only by ``[0, 1]``, a wrong MILP that still solves.
-        """
+        """The shifted term is filled at the first breakpoint, so its row reads ``lam <= seg`` and is kept (#289)."""
         data = nonconvex_inputs
         with differential(NONCONVEX_YAML, data) as run:
             first = run.model.constraints['cost_curve_adjacency'].labels.isel({'bp': 0}).values
             assert (first != -1).all(), 'the first breakpoint lost its adjacency row'
 
-
     def test_a_curve_left_as_written_is_refused_by_both_lanes(self, tmp_path):
-        """A ``piecewise:`` block is refused rather than expanded, and the refusal names the expansion.
-
-        Both lanes compile a model through `as_program`, so both refuse the same file in
-        the same words (hard rule 3), and neither expands it on the caller's
-        behalf: nothing expands a formulation unasked, here or in the language.
-        """
+        """A ``piecewise:`` block is refused, not expanded, in the same words on both lanes, naming the expansion."""
         path = tmp_path / 'as_written.yaml'
         path.write_text(NONCONVEX_YAML)
 
@@ -271,28 +222,13 @@ class TestWhatTheExpansionEmitsAndRefuses:
         )
 
 
-
-
-# ---------------------------------------------------------------------------
-# the data guard reads the curve in the order the model builds it
-# ---------------------------------------------------------------------------
-
-
-#: `nonconvex_inputs`' three breakpoints, labelled the same and written in
-#: another order. A tidy table carries its coordinates in its labels, so this
-#: is the same curve — the engine joins it by label and reaches one model.
+#: The three breakpoints of `nonconvex_inputs`, labelled the same and written in another order.
 OUT_OF_ORDER_BP = pd.Index([2, 0, 1], name='bp')
 
 
 class TestTheCurveIsReadInTheOrderTheModelBuildsIt:
-
-
     def test_the_linopy_lane_reads_the_curve_in_label_order(self, nonconvex_inputs, tmp_path):
-        """The linopy loader lays the values out first, so the guard walks the dimension's order.
-
-        The shuffled curve is attached and the backwards labels are refused; the relational
-        lane owes the same two answers.
-        """
+        """The linopy loader walks the dimension's order: the shuffled curve attaches, the backwards labels do not."""
         path = tmp_path / 'convex.yaml'
         path.write_text(pyyaml.safe_dump(CONVEX_SPEC))
         shuffled = {
@@ -307,13 +243,7 @@ class TestTheCurveIsReadInTheOrderTheModelBuildsIt:
             specsolve_linopy.build(expanded(path), {**nonconvex_inputs, 'bp': pd.Index([2, 1, 0], name='bp')})
 
     def test_breakpoint_labels_that_run_backwards_are_refused(self, nonconvex_inputs):
-        """Breakpoint labels that run backwards are refused (#1122).
-
-        A dimension's labels are its order — `shift` walks them and `index(bp, 0)`
-        names the first — so labels written `[2, 1, 0]` put the fixture's
-        breakpoints at x = 100, 40, 0. `adjacency` would then pair segments that
-        are not neighbours, and `lp` would write its chords against a negative run.
-        """
+        """A dimension's labels are its order, so `[2, 1, 0]` puts the breakpoints at x = 100, 40, 0 (#1122)."""
         backwards = {**nonconvex_inputs, 'bp': pd.Index([2, 1, 0], name='bp')}
         schema = schema_of(CONVEX_SPEC)
 
@@ -321,24 +251,9 @@ class TestTheCurveIsReadInTheOrderTheModelBuildsIt:
             sps.tidy(schema.expand('piecewise'), backwards)
 
 
-# ---------------------------------------------------------------------------
-# the data guard: a curve carries a value at every breakpoint it is built over
-# ---------------------------------------------------------------------------
-
-
-
-
 class TestACurveCarriesAValueAtEveryBreakpoint:
-
-
-
-    def test_a_dict_shaped_curve_is_read_for_holes_too(self, ragged_inputs, tmp_path):
-        """The linopy lane takes the caller's mapping unspread, so the guard reads that spelling.
-
-        A ``{label: value}`` curve is the one plain-Python shape that can be short:
-        a sequence and a single number are dense against the labels they spread
-        over, a dict carries only the keys it was written with.
-        """
+    def test_a_dict_shaped_curve_is_read_for_holes_too(self, tmp_path):
+        """A ``{label: value}`` curve is the one plain-Python shape that can be short, and the linopy lane reads it."""
         path = tmp_path / 'one_dim.yaml'
         path.write_text(NONCONVEX_YAML)
         data = {
@@ -353,10 +268,7 @@ class TestACurveCarriesAValueAtEveryBreakpoint:
             specsolve_linopy.build(expanded(path), data)
 
 
-
-
-#: A three-breakpoint dimension where B is a two-point curve starting at (10, 100):
-#: at a load of 25 the cheap answer runs B at 20 and A at 5, for 155.
+#: B is a two-point curve from (10, 100): a load of 25 runs B at 20 and A at 5, for 155.
 A_AND_SHORT_B = {
     'x': {('A', 0): 0.0, ('A', 1): 10.0, ('A', 2): 20.0, ('B', 0): 10.0, ('B', 1): 20.0},
     'y': {('A', 0): 0.0, ('A', 1): 50.0, ('A', 2): 140.0, ('B', 0): 100.0, ('B', 1): 130.0},
@@ -378,9 +290,7 @@ def short_curve_inputs():
     }
 
 
-#: One curve over ``bp``, its breakpoints handed over as bare sequences —
-#: dense against the labels they spread over, and carrying no coordinates of
-#: their own for a length to be read from.
+#: One curve over ``bp``, its breakpoints handed over as bare sequences, dense against the labels.
 _ONE_DIM_CURVE = {
     'snapshot': [0],
     'bp': [0, 1, 2],
@@ -391,11 +301,7 @@ _ONE_DIM_CURVE = {
 
 
 def _nominated_condition_spec():
-    """`NONCONVEX_YAML` with its length named as one of its own breakpoints.
-
-    `where: bp_x` narrows the weights to where `bp_x` has a row, which is what
-    a bare parameter name means in any `where`.
-    """
+    """`NONCONVEX_YAML` narrowed by `where: bp_x`, so the weights exist where `bp_x` has a row."""
     return override(
         raw_of(NONCONVEX_YAML),
         **{
@@ -409,10 +315,8 @@ def _nominated_condition_spec():
 class TestACurveShorterThanItsBreakpointDimension:
     """A `where:` on the block narrows the curve, alike on both lanes."""
 
-
-
     def test_the_condition_is_smaller_than_padding_the_curve_out(self, short_curve_inputs):
-        """What the condition buys: the padded breakpoint costs a weight and a binary."""
+        """The padded breakpoint costs a weight and a binary that the condition does not declare."""
         padded = {k: v for k, v in short_curve_inputs.items() if k != 'bp_present'}
         padded['bp_x'] = curve_table({**A_AND_SHORT_B['x'], ('B', 2): 20.0})
         padded['bp_y'] = curve_table({**A_AND_SHORT_B['y'], ('B', 2): 130.0})
@@ -430,12 +334,7 @@ class TestACurveShorterThanItsBreakpointDimension:
         assert masked.columns < grown.columns, 'an absent breakpoint declares no weight and no segment binary'
 
     def test_an_absent_breakpoint_declares_no_segment_binary(self, short_curve_inputs):
-        """The condition is on the entries, and the binaries are half of what it saves.
-
-        The answer alone cannot see this: a binary the condition keeps at a breakpoint no
-        weight reaches is slack the solver never uses, so the objective is right
-        either way and the MILP is bigger for nothing.
-        """
+        """A binary kept where no weight reaches is slack the objective cannot see, so the columns are read."""
         result = sps.solve(expanded(raw_of(SHORT_CURVE)), short_curve_inputs)
 
         built = {(row['generator'], row['bp']) for row in result.primal('cost_curve_seg').to_dicts()}
@@ -443,17 +342,8 @@ class TestACurveShorterThanItsBreakpointDimension:
         assert ('B', 2) not in built, "B's curve stops at bp 1, so bp 2 has no segment to pick"
         assert ('A', 2) in built, 'A runs the whole axis'
 
-
-
-
-
     def test_a_curve_narrowed_by_its_own_breakpoints_asks_for_nothing_extra(self):
-        """A `where:` naming a values parameter declares no second name to attach.
-
-        The block narrows the weights by a parameter the file already wrote, so what
-        the caller attaches is exactly what the file declares and the curve still
-        solves.
-        """
+        """A `where:` naming a values parameter declares no second name to attach, and the curve still solves."""
         program = expanded(_nominated_condition_spec(), 'piecewise').program
 
         assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
@@ -467,18 +357,10 @@ class TestACurveShorterThanItsBreakpointDimension:
         )
 
 
-
 class TestAGateThatIsAbsent:
     @pytest.mark.parametrize('method', ['adjacency', 'sos2'])
     def test_a_gate_that_does_not_exist_leaves_the_curve_ungated(self, nonconvex_inputs, method):
-        """Where the gate does not exist the block is ungated, so the weights sum
-        to 1 — what a block with no `activity:` at all gets (#1158).
-
-        The convexity row is ``sum(lam, over=bp) == (activity)`` and absence does
-        not spread out of a reduction, so an absent gate that took the *row* with it
-        would relax the curve silently: 900.00 where the answer is 1050.00, on a
-        curve with a no-load intercept.
-        """
+        """Where the gate does not exist the weights sum to 1, as in a block with no `activity:` at all (#1158)."""
         raw = raw_of(GATED_YAML)
         raw['piecewise']['cost_curve']['method'] = method
         raw['parameters']['gate_rows'] = {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}
@@ -503,9 +385,7 @@ class TestAGateThatIsAbsent:
             )
 
     def test_a_narrowed_gate_declaring_its_absence_pins_the_curve_off(self, nonconvex_inputs):
-        """`missing: 0` is the spelling the refusal above asks for, and it holds
-        the formulation together: the row is built everywhere, reading
-        ``sum(lam) == 0`` where the gate does not exist."""
+        """`missing: 0` on the gate builds the convexity row everywhere, ``sum(lam) == 0`` where the gate is absent."""
         raw = raw_of(GATED_YAML)
         raw['parameters']['gate_rows'] = {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}
         raw['variables']['u'] = {

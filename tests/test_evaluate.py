@@ -1,9 +1,4 @@
-"""`sps.evaluate(spec, sources, expression)`: a spec's arithmetic, with no solver.
-
-A spec with no variables is a calculation, so each expression has a value with
-no solver. The engine is the one a solve reads named expressions through
-(``test_expression_reader.py``), handed no solution.
-"""
+"""`sps.evaluate(spec, sources, expression)`: a spec with no variables is a calculation, valued with no solver."""
 
 from __future__ import annotations
 
@@ -76,7 +71,8 @@ class TestWhatAnExpressionReads:
     def test_a_grouped_sum_relabels_through_a_relation(self):
         table = evaluate('by_node').sort('snapshot', 'node')
         assert table.columns == ['node', 'snapshot', 'value'], (
-            'sum(over=generator, by=bus[node]) replaces generator with the node it maps to, and the dimensions sort by name'
+            'sum(over=generator, by=bus[node]) replaces generator with the node it maps to, '
+            'and the dimensions sort by name'
         )
         got = {(s, n): v for n, s, v in table.iter_rows()}
         assert got == pytest.approx(
@@ -109,7 +105,7 @@ class TestWhatAnExpressionReads:
         )
 
     def test_a_quotient_is_absent_where_its_divisor_is_zero(self):
-        """With no solve the data is the only source of a zero, and the quotient has no row there; before #1775 it read `inf`."""
+        """With no solve the data is the only source of a zero, and the quotient has no row there, not `inf` (#1775)."""
         spec = {**SPEC, 'parameters': {**SPEC['parameters'], 'weight': {'dims': ['generator']}}}
         data = sources() | {'weight': pl.DataFrame({'generator': GENERATORS, 'value': [2.0, 0.0]})}
         table = sps.evaluate(spec, data, 'cost / weight')
@@ -126,10 +122,7 @@ class TestWhatAnExpressionReads:
         ],
     )
     def test_an_operand_that_is_a_sum_is_taken_whole(self, expression, expected):
-        """`sum(cost)` is 51, and a power or a quotient reads that total rather than each term of the sum.
-
-        Before #1777 `sum(cost) ** 2` read 1² + 50².
-        """
+        """`sum(cost)` is 51, and a power or a quotient reads that total rather than each term of the sum (#1777)."""
         assert evaluate(expression)['value'].to_list() == pytest.approx([expected]), 'the sum is taken whole'
 
 

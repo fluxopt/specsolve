@@ -1,8 +1,6 @@
 """The certificate an infeasible solve leaves, and the one convention the sinks sign it with.
 
-``dual_ray`` is the only reader that answers on an infeasible solve. HiGHS and
-Xpress sign a row the way the row is written; Gurobi signs it the other way and
-the sink negates, so the three come back indistinguishable.
+``dual_ray`` alone answers on an infeasible solve; Gurobi signs a row the other way round and its sink negates.
 """
 
 from __future__ import annotations
@@ -28,11 +26,7 @@ def certified(solver_name: str, options: dict[str, Any] | None) -> sps.types.Res
 
 class TestTheCertificate:
     def test_every_sink_signs_a_row_the_same_way(self, solver_name: str) -> None:
-        """The point of one convention: a driver reads a ray without asking who solved.
-
-        The values as well as the signs, since these two rows are the same
-        combination whichever simplex found it.
-        """
+        """The point of one convention: a driver reads a ray without asking who solved."""
         answer = certified(solver_name, SHORT.options[solver_name])
         assert answer.dual_ray('demand')['value'].to_list() == pytest.approx([1.0, 0.0]), (
             'a >= row that cannot be met is weighted positively, and the slack snapshot not at all'
@@ -62,7 +56,7 @@ class TestWhereThereIsNoneToRead:
         ],
     )
     def test_a_sink_that_was_not_asked_names_what_to_ask(self, needs: str, names: str) -> None:
-        """The refusal is the rewrite. Both solvers compute a certificate only on request."""
+        """Both solvers compute a certificate only on request, so the refusal is the rewrite."""
         if not SOLVERS[needs].is_available():
             pytest.skip(f'{needs} is not installed here')
         answer = certified(needs, None)
@@ -79,11 +73,7 @@ class TestWhereThereIsNoneToRead:
                 answer.dual_ray('demand')
 
     def test_an_archived_answer_says_it_holds_no_ray(self, tmp_path) -> None:
-        """A ray is live only, so an answer read back from an archive refuses it and says how to get one.
-
-        The archived answer carried neither a ray nor a reason for having none, so
-        the read reached an internal assertion.
-        """
+        """A ray is live only, so an answer read back from an archive refuses it and says how to get one."""
         sps.solve(*SHORT.inputs, archive=tmp_path / 'short')
         with sps.read_archive(tmp_path / 'short') as answer:
             assert answer.termination_condition == 'infeasible'

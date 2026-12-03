@@ -1,15 +1,10 @@
-"""``sos:`` — one construct, three sinks, and one of them without the concept.
+"""``sos:`` in what a sink is handed: the written section, the set table, and a model kept as sets.
 
-`differential` checks that the language means the same thing on both lanes.
-That a set **written out** (``Spec.expand()``) is the same feasible set as one a
-sink branches on is checked against an optimum enumerated here (:func:`best`),
-since both lanes read the expansion. Two sites choose among four sizes, and
-SOS1, SOS2 and the unrestricted LP all have *different* optima.
+The load errors and the optima a set restricts a solve to are in ``frozen/sos.yaml``.
 """
 
 from __future__ import annotations
 
-import itertools
 import json
 import warnings
 from typing import Any
@@ -21,10 +16,9 @@ from mathspec import to_spec
 import specsolve as sps
 from specsolve._names import COL
 from specsolve._sinks import SOLVERS
-from specsolve.errors import LanguageError, SpecsolveError, SpecsolveWarning
+from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.conftest import EXAMPLES_DIR, expanded, solve_written_file
 from tests.models import (
-    SOS_BASE,
     SOS_CAP,
     SOS_DATA,
     SOS_SITES,
@@ -38,102 +32,16 @@ from tests.models import (
 SOS_YAML = EXAMPLES_DIR / 'sos.yaml'
 
 
-#: A dimension the model declares and ``take`` does not carry, so a set over it has
-#: no members — the one case needing an entry the base model lacks.
-UNCARRIED = {'dimensions': SOS_BASE['dimensions'] | {'other': {'dtype': 'str'}}}
-
-#: A member the set cannot hold at zero from one side, because the model
-#: declares no coefficient there. Each replaces ``take``'s bounds block.
-OPEN_ABOVE = {'variables': {'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0}}}}
-OPEN_BELOW = {'variables': {'take': {'dims': ['site', 'size'], 'bounds': {'upper': 'cap'}}}}
-
-
-class TestTheLanguage:
-    @pytest.mark.parametrize(
-        ('blocks', 'expected', 'also'),
-        [
-            pytest.param(
-                {'pick': {'variable': 'nope', 'along': 'size'}},
-                "'nope' is not a declared variable",
-                {},
-                id='no-variable',
-            ),
-            pytest.param(
-                {'pick': {'variable': 'take', 'along': 'site2'}}, "undeclared dimension 'site2'", {}, id='no-dimension'
-            ),
-            pytest.param(
-                {'pick': {'variable': 'take', 'along': 'other'}},
-                "along 'other' is not a dim of variable 'take'",
-                UNCARRIED,
-                id='a-dimension-the-variable-does-not-carry',
-            ),
-            pytest.param(
-                {
-                    'pick': {'variable': 'take', 'along': 'size'},
-                    'again': {'variable': 'take', 'along': 'size', 'type': 2},
-                },
-                "already carries the set declared by 'again'",
-                {},
-                id='two-sets-over-one-variable',
-            ),
-            pytest.param(
-                {'pick': {'variable': 'take', 'along': 'size', 'type': 3}}, 'Write type: 1 or 2', {}, id='third-order'
-            ),
-            pytest.param(
-                {'pick': {'variable': 'take', 'along': 'size'}}, 'has no upper bound', OPEN_ABOVE, id='open-above'
-            ),
-            pytest.param(
-                {'pick': {'variable': 'take', 'along': 'size'}}, 'has no lower bound', OPEN_BELOW, id='open-below'
-            ),
-            pytest.param(
-                {'pick': {'variable': 'take', 'along': 'size', 'kind': 1}}, "unknown key 'kind'", {}, id='unknown-key'
-            ),
-        ],
-    )
-    def test_a_malformed_set_is_a_load_error_naming_it(self, blocks, expected, also):
-        """Everything decidable without data, in one table.
-
-        ``type: 1`` is filled in where the case is not about it, so each row shows
-        only what it is testing.
-        """
-        filled = {name: {'type': 1} | block for name, block in blocks.items()}
-        with pytest.raises(LanguageError, match=expected):
-            sps.check(SOS_BASE | also | {'sos': filled})
-
-
 class TestWhatTheSinksDoWithIt:
     def test_the_three_regimes_have_different_optima(self):
-        """The premise every assertion below rests on, stated as a test.
-
-        A set that does not bind is satisfied by ignoring it, so a model where the
-        LP optimum already respects the set would pass every test here with the
-        reformulation deleted.
-        """
+        """A set that does not bind is satisfied by ignoring it, so the enumeration has to separate the regimes."""
         assert (sos_best(None), sos_best(2), sos_best(1)) == (39.0, 26.0, 14.0), (
             'the enumeration no longer separates the regimes'
         )
 
     @pytest.mark.parametrize('sos_type', [1, 2], ids=['sos1', 'sos2'])
-    def test_both_lanes_and_the_enumeration_agree(self, sos_type):
-        """The differential claim, plus the one oracle that is nobody's code.
-
-        The harness is imported **inside the test**: importing it is the
-        linopy lane's guard, and the rest of this module runs on the bare install.
-        """
-        from tests.differential import differential
-
-        linopy_lane = {'site': SOS_SITES, 'size': SOS_SIZES} | {
-            name: by_site_and_size(v).to_pandas() for name, v in (('value', SOS_VALUE), ('cap', SOS_CAP))
-        }
-        with differential(sos_spec(sos_type), linopy_lane, lp=True) as run:
-            assert run.result.objective == pytest.approx(sos_best(sos_type)), (
-                'the set does not restrict what it claims to'
-            )
-
-    @pytest.mark.parametrize('sos_type', [1, 2], ids=['sos1', 'sos2'])
     def test_the_written_out_solution_is_a_member_of_the_set(self, sos_type):
-        """An optimum can be right while the formulation admits shapes it should
-        not, so the pattern itself is checked."""
+        """An optimum can be right while the formulation admits shapes it should not, so the pattern is checked."""
         result = sps.solve(expanded(sos_spec(sos_type)), SOS_DATA)
         taken = result.primal('take')
         for site in SOS_SITES:
@@ -141,12 +49,6 @@ class TestWhatTheSinksDoWithIt:
             assert len(nonzero) <= sos_type, f'{site} has {len(nonzero)} nonzero members in an SOS{sos_type} set'
             if sos_type == 2 and len(nonzero) == 2:
                 assert nonzero[1] - nonzero[0] == 1, f'{site} took two members that are not consecutive'
-
-    @pytest.mark.parametrize('sos_type', [1, 2], ids=['sos1', 'sos2'])
-    def test_the_native_sink_reaches_the_same_optimum(self, sos_type):
-        """Gurobi branches on the set; HiGHS is handed the set written out. One answer."""
-        pytest.importorskip('gurobipy', reason='the native SOS path needs the [gurobi] extra')
-        assert sps.solve(sos_spec(sos_type), SOS_DATA, 'gurobi').objective == pytest.approx(sos_best(sos_type))
 
     @pytest.mark.parametrize('sos_type', [1, 2], ids=['sos1', 'sos2'])
     def test_the_lp_file_carries_the_set_and_a_reader_agrees(self, sos_type, tmp_path):
@@ -169,58 +71,27 @@ class TestWhatTheSinksDoWithIt:
             read.dispose()
 
     def test_highs_refuses_the_written_section_which_is_why_a_set_is_written_out_for_it(self, tmp_path):
-        """The capability finding itself, pinned rather than described.
-
-        If HiGHS ever grows an SOS concept this fails, and its capability
-        descriptor should then list ``'sos'``.
-        """
+        """If HiGHS grows an SOS concept this fails, and its capability descriptor should then list ``sos``."""
         path = sps.write(sos_spec(1), SOS_DATA, tmp_path / 'model.lp')
         with pytest.raises(AssertionError):
             solve_written_file(path)
 
 
-class TestASinkWithNoConceptOfASet:
-    def test_a_set_on_a_sink_with_no_concept_is_refused_naming_the_expansion(self):
-        """Nothing is rewritten at the handoff: the language writes a set out, and the refusal says so."""
-        with pytest.raises(SpecsolveError, match='special-ordered sets') as refusal:
-            sps.solve(sos_spec(1), SOS_DATA)
-        assert 'expand()' in str(refusal.value) and 'gurobi' in str(refusal.value), (
-            'the way past the refusal is the expansion, or a sink that has the concept'
-        )
-        assert sps.solve(expanded(sos_spec(1)), SOS_DATA).objective == pytest.approx(sos_best(1)), (
-            'and the set written out restricts exactly what the set restricts'
-        )
-
-    def test_a_member_that_may_go_negative_is_held_at_zero_from_below(self):
-        """The expansion links each member to its binary from both sides.
-
-        With every member allowed down to -1, an unpicked one still sits at zero
-        rather than dropping below it, so the optimum is the one the set alone
-        admits.
-        """
-        raw = sos_spec(1)
-        raw['variables'] = {'take': {'dims': ['site', 'size'], 'bounds': {'lower': -1, 'upper': 'cap'}}}
-        assert sps.solve(expanded(raw), SOS_DATA).objective == pytest.approx(sos_best(1))
-
-
-# ---------------------------------------------------------------------------
-# what a set does to the rest of the model
-# ---------------------------------------------------------------------------
-
-
-#: A row that does not bind, beside the set.
+#: A row that does not bind, beside the set, so the answer has rows to price.
 ROW = {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
+WITH_A_ROW = sos_spec(2) | ROW
 
+SET_SOLVERS = ['gurobi', 'xpress']
 
-# examples/sos.yaml — `method: sos2`, the curve said as a set
-# ---------------------------------------------------------------------------
-
-#: A *concave* curve per generator — economies of scale. The hull's lower
-#: envelope is the chord, which undercuts a concave curve, so the set is
-#: load-bearing on this instance rather than decoration.
+#: A concave curve per generator of ``examples/sos.yaml``, so the hull undercuts it and the set bears load.
 CURVE_X = {'cheap': [0.0, 40.0, 100.0], 'mid': [0.0, 60.0, 120.0]}
 CURVE_Y = {'cheap': [0.0, 30.0, 55.0], 'mid': [0.0, 50.0, 85.0]}
 LOADS = [30.0, 95.0, 140.0, 190.0]
+
+
+def _installed(solver_name: str) -> None:
+    if not SOLVERS[solver_name].is_available():
+        pytest.skip(f'{solver_name} is not installed here')
 
 
 def _curve_sources() -> dict[str, pl.DataFrame]:
@@ -238,7 +109,6 @@ def _curve_sources() -> dict[str, pl.DataFrame]:
 
 
 def _interpolated(generator: str, dispatched: float) -> float:
-    """The curve's own cost at *dispatched* — one linear piece, read by hand."""
     xs, ys = CURVE_X[generator], CURVE_Y[generator]
     for left in range(len(xs) - 1):
         if xs[left] - 1e-9 <= dispatched <= xs[left + 1] + 1e-9:
@@ -249,13 +119,7 @@ def _interpolated(generator: str, dispatched: float) -> float:
 
 class TestWhatASetDoesToTheRestOfTheModel:
     def test_an_absent_member_leaves_the_set_and_its_neighbours_adjacent(self):
-        """Membership is the variable's own, so a condition closes the gap it leaves.
-
-        With size 1 absent at every site the members that exist are 0, 2 and
-        3. A weight orders the members and nothing more, so a sink branching on
-        the set reads ``{0, 2}`` as consecutive in the list it was handed, which
-        the model without the `where` refuses.
-        """
+        """With size 1 absent the members are 0, 2 and 3, and a weight orders them without closing the gap."""
         raw = sos_spec(2)
         raw['variables'] = {
             'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'size != 1'}
@@ -270,60 +134,21 @@ class TestWhatASetDoesToTheRestOfTheModel:
         with pytest.raises(SpecsolveError, match="mixed-integer model: 'pick_seg'"):
             result.dual('pick_pick')
 
-    @pytest.mark.parametrize('solver_name', ['gurobi', 'xpress'])
+    @pytest.mark.parametrize('solver_name', SET_SOLVERS)
     @pytest.mark.parametrize('rows', [pytest.param({}, id='no-rows'), pytest.param(ROW, id='one-row')])
     def test_a_set_kept_as_a_set_has_no_duals_and_the_message_names_it(
         self, solver_name: str, rows: dict[str, Any]
     ) -> None:
-        """A solver that branches on the set itself prices nothing, though Gurobi hands back a dual vector.
-
-        It was read as prices on a model with no rows, and refused on one with a row
-        as a run stopped short of a simplex basis, which an optimal solve is not.
-        """
-        if not SOLVERS[solver_name].is_available():
-            pytest.skip(f'{solver_name} is not installed here')
+        """A solver that branches on the set prices nothing, though Gurobi hands back a dual vector."""
+        _installed(solver_name)
         with (
             sps.solve(sos_spec(2) | rows, SOS_DATA, solver_name, outputs={'reduced_cost'}) as result,
             pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
         ):
             result.reduced_cost('take')
 
-    def test_a_sos2_set_of_one_member_restricts_nothing(self):
-        """A set with one member has no segment, so it restricts nothing.
-
-        The member is left alone rather than linked to a neighbour that does not
-        exist — which would pin the one member of the set to zero and quietly
-        delete it from the model.
-
-        Narrowed per site, so one set keeps three members and the other has
-        one: a set that is dropped whole must also not shift the rows the sets
-        after it own.
-        """
-        raw = sos_spec(2)
-        raw['parameters'] = raw['parameters'] | {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}}
-        raw['variables'] = {'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'live'}}
-        live = SOS_DATA | {
-            'live': by_site_and_size(
-                {(site, size): (site == 'north' or size == 0) for site in SOS_SITES for size in SOS_SIZES}
-            ).with_columns(pl.col('value').cast(pl.Boolean))
-        }
-        north = max(
-            SOS_VALUE['north', a] * SOS_CAP['north', a] + SOS_VALUE['north', b] * SOS_CAP['north', b]
-            for a, b in itertools.pairwise([0, 1, 2, 3])
-        )
-        south = SOS_VALUE['south', 0] * SOS_CAP['south', 0]
-        assert sps.solve(expanded(raw), live).objective == pytest.approx(north + south), (
-            'the lone member was pinned to zero'
-        )
-
     def test_regrouping_the_members_is_a_different_model_to_a_loaded_solver(self):
-        """A set is structure, and it is the one structure nothing else reports.
-
-        Two builds differ in *nothing a solver was handed* — two columns, the same
-        bounds, no rows, no matrix — except which sets those columns fall into:
-        two members of one set against one member each of two. A digest that did
-        not read the sets would call the second the model it already holds.
-        """
+        """Two builds that differ only in which sets their columns fall into have different structure digests."""
         raw = {
             'dimensions': {'site': {'dtype': 'str'}, 'size': {'dtype': 'int', 'ordered': True}},
             'parameters': {
@@ -356,14 +181,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
             assert two_sets.structure != one_set.structure, 'the digest calls a regrouped set the same model'
 
     def test_a_set_that_runs_along_a_leading_dim_still_arrives_grouped(self):
-        """The one shape where the stream is not already in ``(set, weight)`` order.
-
-        The dimensions sort by name, so ``over`` leads where its name sorts first:
-        `site` renamed `unit` puts `size` ahead of it. A set's members are then
-        ``|unit|`` apart in index order, so every set interleaves with every other.
-        The sinks read a set's edges off neighbouring rows, so an ungrouped stream
-        links members to the wrong binaries — and still reaches a plausible optimum.
-        """
+        """A set along the leading dim interleaves with every other in index order, and still arrives grouped by set."""
         raw = json.loads(json.dumps(sos_spec(1)).replace('site', 'unit'))
         data = {
             'unit': SOS_SITES,
@@ -380,18 +198,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
 
     @pytest.mark.parametrize('dims', [['site', 'size'], ['size', 'site']], ids=['over-last', 'over-first'])
     def test_a_condition_that_drops_nothing_places_the_sets_where_the_arithmetic_does(self, dims: list[str]):
-        """A column index is a position where nothing was dropped, and both paths say so.
-
-        A variable with no `where` has sets and weights that are arithmetic on the column index, which
-        *is* the coordinate's position in the declared product. A narrowed one has
-        to read the coordinates, a dropped row being a column index that no longer
-        decomposes. A condition that drops nothing sends the same model down both
-        paths, so either the two tables are one table or one of them is wrong —
-        and a member in the wrong set is linked to another set's binaries.
-
-        Both orders of the ``dims``, because the split is where ``over`` sits
-        in it: last leaves the sets contiguous, first interleaves them.
-        """
+        """A condition that drops nothing sends one model down the counted path and the arithmetic one, to one table."""
         take = {'dims': dims, 'bounds': {'lower': 0, 'upper': 'cap'}}
         raw = sos_spec(2) | {'variables': {'take': take}}
         masked = raw | {
@@ -407,17 +214,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
             )
 
     def test_a_condition_that_empties_a_set_leaves_the_numbering_dense(self):
-        """A set number is a contiguous index, the way a column's and a row's are.
-
-        A coordinate's *position* is not: it counts the product the condition never
-        materialised, which is what may pass 2^31 while every survivor fits
-        (``assembly._DTYPES``). So a set is renumbered wherever a row was dropped,
-        and what reaches a sink counts the sets that exist rather than the ones
-        the entry would have had.
-
-        The condition empties the *first* set here, which is the one arrangement where
-        a hole and no hole are different numbers.
-        """
+        """A set is renumbered where a row was dropped, so emptying the first set leaves no hole in the numbers."""
         take = {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'live'}
         raw = sos_spec(1) | {'variables': {'take': take}}
         raw['parameters'] = raw['parameters'] | {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}}
@@ -430,14 +227,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
             )
 
     def test_the_example_prices_on_the_curve_and_not_on_its_hull(self):
-        """``examples/sos.yaml``: the claim the whole model exists to make.
-
-        Every generator's cost has to sit on its *own* curve at the level it was
-        dispatched to — which is what "at most two, and neighbours" buys. Without
-        the set the same LP prices the chord, so the objective is asserted to be
-        strictly worse than that relaxation as well: a formulation that quietly
-        stopped restricting anything would match the curve nowhere.
-        """
+        """Each generator's cost sits on its own curve at its dispatch, above what the hull without the set costs."""
         sources = _curve_sources()
         result = sps.solve(expanded(SOS_YAML), sources)
         assert result.is_ok
@@ -458,12 +248,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
 
 
 def _without_the_set() -> dict[str, Any]:
-    """``examples/sos.yaml`` with the restriction dropped — the λ hull.
-
-    Written out as the weights, convexity and link rows the ``piecewise:``
-    block expands into, minus the set. ``method: convex`` cannot spell this
-    relaxation: the curvature guard refuses it on a concave curve.
-    """
+    """``examples/sos.yaml`` written out as its weights, convexity and link rows, minus the set: the λ hull."""
     raw = to_spec(SOS_YAML).to_dict()
     raw.pop('piecewise')
     raw['variables']['lam'] = {'dims': ['snapshot', 'generator', 'bp'], 'bounds': {'lower': 0, 'upper': 1}}
@@ -475,25 +260,10 @@ def _without_the_set() -> dict[str, Any]:
     return raw
 
 
-# ---------------------------------------------------------------------------
-# a set kept as a set makes the model mixed-integer on every solver
-# ---------------------------------------------------------------------------
-
-#: ``sos_spec(2)`` with one row that does not bind, so the answer has rows to price.
-WITH_A_ROW = sos_spec(2) | {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
-
-SET_SOLVERS = ['gurobi', 'xpress']
-
-
-def _installed(solver_name: str) -> None:
-    if not SOLVERS[solver_name].is_available():
-        pytest.skip(f'{solver_name} is not installed here')
-
-
 class TestAModelKeptAsSetsIsMixedInteger:
     @pytest.mark.parametrize('solver_name', SET_SOLVERS)
     def test_a_model_kept_as_sets_ends_on_no_basis(self, solver_name: str) -> None:
-        """Xpress counted only integer columns as mixed-integer, and read its trivial basis off a set as the answer's."""
+        """Xpress counted only integer columns as mixed-integer and read its trivial basis off a set as the answer's."""
         _installed(solver_name)
         with (
             sps.solve(WITH_A_ROW, SOS_DATA, solver_name, outputs={'basis'}) as result,
@@ -503,11 +273,7 @@ class TestAModelKeptAsSetsIsMixedInteger:
 
     @pytest.mark.parametrize('solver_name', SET_SOLVERS)
     def test_a_partial_start_on_a_model_kept_as_sets_is_a_mixed_integer_start(self, solver_name: str) -> None:
-        """Read-back and Xpress counted only integer variables, so a set-only model was started as an LP.
-
-        Gurobi warned that an LP start of values gains nothing, and Xpress refused
-        one that leaves a column out, which a mixed-integer start may.
-        """
+        """A set-only model is started as a mixed-integer one, so a start that leaves a column out raises no warning."""
         _installed(solver_name)
         start = {'primal': {'take': pl.DataFrame({'site': ['north'], 'size': [1], 'value': [2.0]})}}
         with warnings.catch_warnings():

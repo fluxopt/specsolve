@@ -1,9 +1,6 @@
 """A dense parameter table is held to one row per coordinate and real labels, on the path a large table takes.
 
-PyPSA hands its spec a dense table per attribute and component, millions of
-rows each, and checking them is most of what reading the sources costs. A
-large table is checked through each row's position in the product of its
-dimensions' labels; these hold it to the same refusals as a small one.
+PyPSA hands its spec millions of dense rows, checked by position in the product of their dimensions' labels.
 """
 
 from __future__ import annotations
@@ -66,7 +63,7 @@ class TestADenseParameterTable:
             sps.build(SPEC, _sources(cap))
 
     def test_a_dimension_is_read_once_however_many_parameters_and_relations_are_over_it(self, monkeypatch):
-        """PyPSA's spec declares hundreds of parameters over a dozen dimensions; each check read its dimensions' labels again."""
+        """PyPSA's spec declares hundreds of parameters over a dozen dimensions, whose labels each check read again."""
         from specsolve import _sources as reading
 
         reads, real = [], reading._labels_table
@@ -94,7 +91,7 @@ class TestADenseParameterTable:
         )
 
     def test_a_dimension_is_cast_into_its_enum_by_one_expression_however_many_tables_carry_it(self, monkeypatch):
-        """Building a cast to an `Enum` of many labels costs a fixed time per expression, and PyPSA casts hundreds of tables."""
+        """A cast to an `Enum` of many labels costs a fixed time per expression, and PyPSA casts hundreds of tables."""
         built, real = [], pl.Expr.cast
 
         def counted(self, dtype, *args, **kwargs):
@@ -113,10 +110,7 @@ class TestADenseParameterTable:
         assert casts == 1, f'`g` was cast by {casts} expressions, where the one its three tables share is enough'
 
     def test_a_large_table_over_one_dimension_is_checked_by_hashing_its_column(self):
-        """One key column hashes once either way, so a lookup of each row's label into a position only adds to it.
-
-        #2154's A/B had the position path double the tidy of `grid-dims-1-l`, a table of 1.2M rows over one dimension.
-        """
+        """One key column hashes once either way, so a lookup of each label into a position only adds to it (#2154)."""
         from specsolve._attached import Dimension
         from specsolve._encoding import _coordinate_positions
 

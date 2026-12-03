@@ -1,8 +1,6 @@
-"""``model.row``: what a named row at a named coordinate says.
+"""``model.row``: what a named row at a named coordinate says, read off the **built** row and not the declared one.
 
-It reads the **built** row, not the declared one: a coefficient that data
-scaled, a term whose variable was absent, a row a ``where`` removed. Every test
-here is a case where the file and the built row differ.
+Every test here is a case where the file and the built row differ.
 """
 
 from __future__ import annotations
@@ -96,10 +94,7 @@ class TestWhatARowSays:
             assert model.row('balance', snapshot=0).rhs == 80.0
 
     def test_a_row_spanning_two_entries_names_both(self) -> None:
-        """``p <= p_max * u`` puts a term from each of two variables in one row.
-
-        The coefficient on ``u`` is the one the *data* supplied.
-        """
+        """``p <= p_max * u`` puts a term from each of two variables in one row, ``u``'s coefficient from the data."""
         with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
             row = model.row('commit', t=1, g='gas')
 
@@ -116,7 +111,7 @@ class TestWhatARowSays:
         assert wind['u'] == -40.0, "wind's bound, where the same entry gives gas -200"
 
     def test_a_term_whose_variable_is_absent_is_absent_from_the_row(self) -> None:
-        """A variable left absent leaves a *shorter* row: the file sums over both generators, the row has one term."""
+        """A variable left absent leaves a *shorter* row: the file sums over both generators, the row has one."""
         spec = override(COMMITMENT, **{'variables.p.where': 'p_max > 100'})
         with sps.build(spec, COMMITMENT_DATA) as model:
             row = model.row('balance', t=0)
@@ -131,11 +126,7 @@ class TestWhatARowSays:
             assert model.update(moved).row('balance', snapshot=0).rhs == 7.0
 
     def test_the_row_read_is_the_row_the_solver_was_given(self) -> None:
-        """Every term of every row, against the matrix handed to the sink.
-
-        A reader that resolved the row index or the column ranges wrongly would
-        still return plausible terms.
-        """
+        """Every term of every row is the matrix handed to the sink; a wrong row index would still look plausible."""
         with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
             tables = model._built.tables
             for name in ('commit', 'balance'):
@@ -152,9 +143,7 @@ class TestWhatARowSays:
                     assert read.terms.height == given.height
 
     def test_a_coefficient_the_data_made_zero_leaves_no_term(self) -> None:
-        """The third way a built row is shorter than its file, beside an absent
-        variable and an absent row: a zero coefficient is pruned, not printed as ``+0``.
-        """
+        """A zero coefficient is pruned, not printed as ``+0``: the third way a built row is shorter than its file."""
         zeroed = {**PRECISE_DATA, 'cost': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 2.0]})}
         with sps.build(PRECISE, zeroed) as model:
             row = model.row('balance', t=0)
@@ -188,12 +177,7 @@ class TestHowARowPrints:
     def test_a_term_prints_its_coordinate_as_the_row_prints_its_own(
         self, dtype: str, labels: list[object], at: object, printed: str
     ) -> None:
-        """One line, one way of writing a coordinate: named, and the same text for a label wherever it sits.
-
-        The row printed its own coordinate named and through Python's `str()`, and
-        its terms by position through polars: `p[gas, 1]` beside `commit[g=gas, t=1]`,
-        `2026-01-01 01:00:00.000000` beside `2026-01-01 01:00:00`, `1e-7` beside `1e-07`.
-        """
+        """One line, one way of writing a coordinate: named, and the same text for a label wherever it sits."""
         spec = {
             'dimensions': {'t': {'dtype': dtype, 'ordered': True}},
             'parameters': {'need': {'dims': ['t']}},
@@ -206,11 +190,7 @@ class TestHowARowPrints:
             assert str(model.row('demand', t=at)) == printed
 
     def test_a_row_too_wide_to_spell_out_summarises_instead_of_truncating(self) -> None:
-        """Twelve terms of three hundred are twelve arbitrary ones.
-
-        A wide row prints each entry's term count and coefficient span. The
-        model here has a thousand-fold spread *inside one row*.
-        """
+        """Twelve terms of three hundred are arbitrary, so a wide row prints each entry's count and coefficient span."""
         generators = [f'g{i}' for i in range(300)]
         spec = {
             'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
@@ -248,10 +228,7 @@ class TestHowARowPrints:
             assert str(model.row('balance', snapshot=0)) == 'balance[snapshot=0]: 30 terms — p: 30 (|coef| 1) == 5'
 
     def test_a_coefficient_prints_every_digit_the_data_gave_it(self) -> None:
-        """A rendering that rounds agrees with the file in exactly the case worth reading.
-
-        ``%g`` stops at six significant digits and prints ``1.0000001`` as ``1``.
-        """
+        """A rendering that rounds, as ``%g`` does at six digits, agrees with the file in the one case worth reading."""
         with sps.build(PRECISE, PRECISE_DATA) as model:
             printed = str(model.row('balance', t=0))
 
@@ -276,8 +253,7 @@ class TestHowARowPrints:
         assert list(reversed_kwargs.coordinate) == ['g', 't'], "the dimensions sorted by name, not the call's order"
 
     def test_an_entry_over_no_dims_carries_no_bracket(self) -> None:
-        """``z``, not ``z[]`` — linopy's spelling, and an empty bracket states a
-        coordinate that does not exist."""
+        """``z``, not ``z[]``: linopy's spelling, and an empty bracket states a coordinate that does not exist."""
         spec = {
             'dimensions': {'g': {'dtype': 'str'}},
             'variables': {
@@ -291,8 +267,7 @@ class TestHowARowPrints:
             assert str(model.row('total')) == 'total: +1 p[g=wind] +1 p[g=gas] +1 z <= 10'
 
     def test_a_dimension_called_name_is_still_a_coordinate(self) -> None:
-        """``name`` is a legal dimension, and the parameter naming the constraint
-        may not take it away — so the constraint is positional."""
+        """``name`` is a legal dimension, so the parameter naming the constraint is positional and does not take it."""
         spec = {
             'dimensions': {'name': {'dtype': 'str'}},
             'parameters': {'p_max': {'dims': ['name']}},
@@ -339,11 +314,7 @@ class TestWhatARowReadRefuses:
     def test_a_label_the_dimension_cannot_hold_is_refused_in_our_own_tree(
         self, coordinate: dict[str, Any], names: str
     ) -> None:
-        """Labels arrive from JSON and CSV as the wrong type, and an ``Enum`` refuses strangers.
-
-        All three are one failure, not a label the dimension has, and none reaches
-        the caller in polars' vocabulary.
-        """
+        """A label of the wrong type and a stranger to an ``Enum`` are one failure, told in our words, not polars'."""
         with (
             sps.build(COMMITMENT, COMMITMENT_DATA) as model,
             pytest.raises(SpecsolveError, match='not one of its labels'),

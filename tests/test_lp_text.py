@@ -1,10 +1,6 @@
-"""The LP sink renders doubles exactly, and writes the same bytes twice.
+"""The LP sink renders every double so that it reads back bit for bit, and writes the same bytes twice (#109).
 
-The renderer is ``writers.text``'s, shared with the MPS sink. ``lp_file`` writes
-numbers by casting them to string, which is only correct if the cast is
-shortest-*round-trip*; a golden file proves the bytes did not move, not that
-they are correct. Reproducibility (#109) is pinned here too: a golden file
-proves one write, and the failure mode is two writes of one model differing.
+A golden file proves the bytes of one write did not move, not that they are correct.
 """
 
 from __future__ import annotations
@@ -87,24 +83,14 @@ class TestEveryNumberIsWrittenExactly:
 
     @pytest.mark.parametrize('value', AWKWARD, ids=repr)
     def test_signed_coefficient_round_trips(self, value: float) -> None:
-        """``_signed`` — how objective and matrix coefficients are written.
-
-        The sign is normalised away for ``-0.0`` (see :func:`_signed`), so the
-        round-trip is checked on magnitude there: ``+0.0`` and ``-0.0`` are the
-        same coefficient, and only one of them is expressible after a ``+``.
-        """
+        """``_signed``, how objective and matrix coefficients are written; ``-0.0`` round-trips on magnitude alone."""
         (text,) = _rendered(_signed_text, [value])
         assert text[0] in '+-', f'coefficient {text!r} carries no explicit sign'
         assert text[:2] != '+-', f'coefficient {text!r} carries two signs'
         assert float(text) == value, '-0.0 == 0.0, which is the whole point'
 
     def test_negative_zero_coefficient_is_written_once(self) -> None:
-        """The trap the spelled-out zero in :func:`_signed` exists to close.
-
-        ``-0.0`` is reachable — any negative coefficient times a zero parameter —
-        and it satisfies ``>= 0``, so a naive sign arm emits ``+`` in front of a
-        cast that still reads ``-0.0``.
-        """
+        """``-0.0`` satisfies ``>= 0``, so a naive sign arm writes ``+`` before a cast that still reads ``-0.0``."""
         (text,) = _rendered(_signed_text, [-0.0])
         assert text == '+0.0'
 
@@ -140,11 +126,7 @@ class TestEveryNumberIsWrittenExactly:
 
     @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
     def test_a_solver_reads_back_every_number_the_file_holds(self, suffix: str, tmp_path: Path) -> None:
-        """End to end through a solver's own reader: costs, bounds, coefficients and the right-hand side.
-
-        The bounds test above parses the text itself; this one asks HiGHS, which is
-        what a published file is for, and covers the rows and the MPS sink too.
-        """
+        """End to end through HiGHS's own reader, from both sinks: costs, bounds, coefficients and right-hand side."""
         import highspy
 
         g = ['a', 'b', 'c']
@@ -185,12 +167,7 @@ class TestTheSectionsAndTheBytes:
         ],
     )
     def test_the_direction_keyword_is_the_files_own(self, sense: str | None, keyword: str, tmp_path: Path) -> None:
-        """The LP format's word for the direction, including where the file names none.
-
-        A feasibility model reaches the writer with ``objective_sense=None``, and
-        the format still opens with a keyword. ``min`` over an empty objective is
-        the one every direction agrees on.
-        """
+        """The format opens with a direction even for a feasibility model, where it is ``min`` over nothing."""
         schema, data = scaled_dispatch(n_generators=2, n_snapshots=3)
         if sense is None:
             schema = {k: v for k, v in schema.items() if k != 'objective'}
@@ -205,11 +182,7 @@ class TestTheSectionsAndTheBytes:
     def test_chunking_the_constraint_section_leaves_the_bytes_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The chunk boundaries are invisible — chunking bounds the writer's peak, not its output.
-
-        The suite's models fit inside one `EMIT_BUDGET`, so a budget of a few
-        nonzeros forces a chunk boundary every handful of rows.
-        """
+        """Chunking bounds the writer's peak, not its output: a budget of three nonzeros cuts every few rows."""
         schema, data = scaled_dispatch(n_generators=5, n_snapshots=40)
 
         with sps.build(schema, data) as model:
@@ -220,12 +193,7 @@ class TestTheSectionsAndTheBytes:
         assert (tmp_path / 'one.lp').read_bytes() == (tmp_path / 'many.lp').read_bytes()
 
     def test_section_keywords_survive_sections_far_larger_than_a_buffer(self, tmp_path: Path) -> None:
-        """The sink writes the keywords itself and polars writes the sections.
-
-        Two writers on one handle agree only while polars goes through the handle's
-        buffer. Each section here is megabytes, so a keyword out of place lands in
-        the middle of one.
-        """
+        """The sink writes the keywords and polars the sections, on one handle, which megabyte sections would show."""
         n_generators, n_snapshots = 50, 2000
         schema, data = scaled_dispatch(n_generators, n_snapshots)
 
@@ -245,12 +213,7 @@ class TestTheSectionsAndTheBytes:
         assert sum(1 for line in lines[bounds + 1 : at[4]] if ' <= x' in line) == variables
 
     def test_quadratic_rows_keep_their_order_and_their_parts_in_place(self, tmp_path: Path) -> None:
-        """The quadratic rows are one sorted stream, so its key decides every line's place.
-
-        Two rows with a product and two linear terms each, then a row with no
-        linear term and two squares: a key that sorted on the wrong part would put
-        a term inside a bracket, a pair outside one, or one row's lines in another.
-        """
+        """The quadratic rows are one sorted stream, so its key decides every line's place: a term, a pair, a row."""
         schema = {
             'dimensions': {'g': {'dtype': 'str'}},
             'parameters': {'floor': {'dims': []}},

@@ -1,9 +1,6 @@
-"""The MPS sink writes the model the LP sink writes, in the format's own order.
+"""The MPS sink writes the model the LP sink writes, in the format's own order, and the same bytes twice (#109).
 
-MPS is column-major and LP is row-major, so the claim under test is "this is
-the same model", not "these bytes": every check reaches an optimum through the
-written file and compares it against the same model reached another way.
-Reproducibility (#109) and chunk-invariance are pinned as for the LP sink.
+MPS is column-major, so the claim is "the same model", not "these bytes": each check solves through the written file.
 """
 
 from __future__ import annotations
@@ -52,19 +49,10 @@ DISPATCH_DATA = {
 #: The MILP fixture as a loaded model — a ``str`` reaching the API is a path.
 COMMITMENT = schema_of(COMMITMENT_YAML)
 
-COMMITMENT_DATA = {
-    'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [40.0, 200.0]}),
-    'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [1.0, 50.0]}),
-    'fix_cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [10.0, 300.0]}),
-    'load': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [80.0, 60.0, 100.0, 45.0]}),
-    'generator': pl.DataFrame({'generator': ['wind', 'gas']}),
-    'snapshot': pl.DataFrame({'snapshot': [0, 1, 2, 3]}),
-}
+COMMITMENT_DATA = DISPATCH_DATA | {'fix_cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [10.0, 300.0]})}
 
-#: A free column beside bounded ones, so the bounds section is written through
-#: all four of its spellings in one model; ``spill``, which the objective never
-#: names; and ``idle``, which nothing names at all — the column MPS could drop
-#: without the file looking wrong.
+#: A free column beside bounded ones, so the bounds section takes all four of its spellings; ``spill``, which the
+#: objective never names; and ``idle``, which nothing names, the column MPS could drop without the file looking wrong.
 FREE_SPEC: dict[str, Any] = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
     'parameters': {'load': {'dims': ['t']}},
@@ -96,12 +84,7 @@ def _written(spec: Any, data: Any, directory: Path) -> Path:
 class TestTheFileSolvesAsTheModelDoes:
     @pytest.mark.parametrize(('spec', 'data'), CASES)
     def test_a_written_model_reaches_the_optimum_the_engine_reaches(self, spec: Any, data: Any, tmp_path: Path) -> None:
-        """The whole claim: MPS in, the same answer out.
-
-        Against the direct sink rather than against the LP file, so a fault shared
-        by both writers cannot hide — the LP file is checked here too, but as a
-        third opinion.
-        """
+        """Against the direct sink, so a fault both writers share cannot hide, with the LP file as a third opinion."""
         with sps.build(spec, data) as model:
             direct = model.solve().objective
             model.write(tmp_path / 'model.mps')
@@ -114,14 +97,7 @@ class TestTheFileSolvesAsTheModelDoes:
 
     @pytest.mark.parametrize('name', sorted(PORT_REFERENCES), ids=str)
     def test_every_referenced_model_reaches_its_optimum_through_the_file(self, name: str, tmp_path: Path) -> None:
-        """The corpus, against somebody else's published number rather than a sink.
-
-        The three fixtures above are chosen for the sections they exercise; this
-        covers every construct the ports use, at their own sizes.
-
-        Every formulation is written out first, so a port's set reaches the file
-        as the binaries HiGHS reads; the set as a section is checked above.
-        """
+        """The corpus against its published numbers, each formulation written out so a set reaches HiGHS as binaries."""
         path = tmp_path / f'{name}.mps'
         sps.write(expanded(port_spec(name)), port_sources(name), path)
         assert solve_written_file(path) == pytest.approx(PORT_REFERENCES[name]['objective'], rel=1e-6)
@@ -133,11 +109,7 @@ class TestTheFileSolvesAsTheModelDoes:
 
     @pytest.mark.parametrize('sos_type', [1, 2])
     def test_a_set_survives_the_file(self, sos_type: int, tmp_path: Path) -> None:
-        """SOS through MPS, against the enumerated optimum rather than a sink.
-
-        HiGHS has no SOS concept and refuses the section, so the reader here is
-        Gurobi — the same split ``test_sos`` already makes for the LP file.
-        """
+        """SOS through MPS against the enumerated optimum, read by Gurobi since HiGHS refuses the section."""
         pytest.importorskip('gurobipy', reason='no reader here takes an MPS SOS section without it')
         import gurobipy as gp
 
@@ -161,12 +133,7 @@ class TestTheFormatsOwnSpelling:
         assert solve_written_file(tmp_path / 'model.mps') == pytest.approx(direct)
 
     def test_only_the_integer_columns_are_wrapped_in_markers(self, tmp_path: Path) -> None:
-        """The markers are positional, so what they enclose is the assertion.
-
-        Checked against the LP file's own ``binary`` section rather than against
-        the built tables: the two writers name their columns the same way, so
-        either one disagreeing with the other is the failure this is looking for.
-        """
+        """The markers are positional, so what they enclose is checked against the LP file's own ``binary`` section."""
         with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
             model.write(tmp_path / 'model.mps')
             model.write(tmp_path / 'model.lp')
@@ -195,13 +162,7 @@ class TestTheFormatsOwnSpelling:
         )
 
     def test_a_column_in_no_row_and_no_objective_term_still_reaches_the_file(self, tmp_path: Path) -> None:
-        """MPS defines a column by *naming* one, and such a column has nothing to be
-        named in.
-
-        LP declares every column in its bounds section whatever it appears in, so
-        the same model loses two columns in one format and not the other — which a
-        reader notices only as a different answer.
-        """
+        """MPS defines a column by naming one, and such a column has nothing to be named in; LP bounds every one."""
         text = _written(FREE_SPEC, FREE_DATA, tmp_path).read_text()
         named = {line.split()[0] for line in text.split('COLUMNS\n')[1].split('RHS\n')[0].splitlines()}
         bounded = {line.split()[2] for line in text.split('BOUNDS\n')[1].split('ENDATA')[0].strip().splitlines()}
@@ -222,9 +183,7 @@ class TestTheFormatsOwnSpelling:
         assert chunked.read_bytes() == reference.read_bytes(), f'a budget of {budget} moved the bytes'
 
 
-#: The two constructs this writer has no section for, each in the position it
-#: is declared over. ``.lp`` writes both, which is what makes the refusal the
-#: *format's* rather than a ban on degree 2.
+#: The two constructs this writer has no section for; ``.lp`` writes both, so the refusal is the format's.
 QUADRATIC = {
     'a-quadratic-objective': QUADRATIC_COST.spec,
     'a-quadratic-constraint': QUADRATIC_ROW_SPEC,
@@ -241,13 +200,7 @@ class TestWhatTheFormatCannotSpell:
     def test_a_construct_this_format_cannot_spell_is_refused_rather_than_written(
         self, spec: Any, tmp_path: Path
     ) -> None:
-        """MPS spells a quadratic term in an extension section this writer does not
-        write, so writing the model without it would hand back a file that parses,
-        solves, and is a different model.
-
-        Without the refusal the quadratic rows arrive empty, and Gurobi reads the
-        file back at 30.0 against the 9.0 the model itself reaches.
-        """
+        """Written without its quadratic section the file parses, solves, and is a different model: 30.0 against 9.0."""
         with pytest.raises(SpecsolveError, match=r"the '\.mps' sink cannot take a quadratic"):
             sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'model.mps')
 

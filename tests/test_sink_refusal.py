@@ -136,7 +136,7 @@ class TestWhatASinkIsAskedOf:
         ],
     )
     def test_what_the_file_declares_and_the_data_never_builds_asks_highs_for_nothing(self, spec, sources):
-        """Each case declares a construct HiGHS refuses and feeds data under which the build is an LP, which HiGHS solves."""
+        """Each case declares a construct HiGHS refuses over data that builds none of it, and HiGHS solves the LP."""
         assert _refusal(spec, 'highs', sources) is None, 'the built model asks for nothing highs lacks'
         with sps.solve(spec, dict(sources)) as result:
             assert result.is_ok

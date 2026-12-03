@@ -1,8 +1,6 @@
 """The PyPSA parity gate accepts a differing dual only inside the range of duals PyPSA's model admits.
 
-One bus, a cheap unit `a` at 10 with a cap of 45 and a dear unit `b` at 50,
-and a balance row `a + b == load`. The balance row's dual is the price of one
-more unit of load, worked out by hand for each load.
+One bus, a cheap unit `a` at 10 capped at 45 and a dear unit `b` at 50; the dual of the balance row prices more load.
 """
 
 from __future__ import annotations

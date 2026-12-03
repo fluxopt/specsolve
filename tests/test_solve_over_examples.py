@@ -1,14 +1,5 @@
-"""The two `solve_over` examples keep making their claims.
-
-`examples/rolling/` and `examples/myopic/` each have one *substantive*
-assertion here, apart from their golden:
-
-- rolling: lookahead really does close the myopia gap, and enough of it reaches
-  full foresight exactly
-- myopic: the fleet each period starts from is the one the last period ended
-  with, which is the promise `carry` makes
-
-Regenerate the goldens with ``--update-golden``.
+"""The two `solve_over` examples keep making their claims, each beside its golden: lookahead closes the myopia gap in
+`examples/rolling/`, and each period of `examples/myopic/` starts from the fleet the last one left.
 """
 
 from __future__ import annotations
@@ -27,7 +18,7 @@ def outputs() -> dict[str, str]:
 
 class TestTheSolveOverExamples:
     def test_lookahead_closes_the_myopia_gap(self, outputs: dict[str, str]) -> None:
-        """A golden alone keeps passing if every number drifts together, or if the gap closes because storage goes unused."""
+        """A golden alone keeps passing if every number drifts together, or if the gap closes on unused storage."""
         lines = [line for line in outputs['rolling'].splitlines() if line.startswith('rolling')]
         gaps = [float(line.rsplit('+', 1)[1].rstrip('% ')) for line in lines]
         peaks = [float(line.split('peak soc')[1].split()[0]) for line in lines]

@@ -1,9 +1,6 @@
 """``outputs=``: an answer carries the primal, the duals and the declared expressions, and the rest only on request.
 
-One rule for every verb and every shape an answer takes: a live result, one read
-or scanned off its archive, and a sweep in memory, archived as it went, or read
-or scanned off its archive. Each carries what the solve was asked for, and
-each refuses the rest with the same message naming the rewrite.
+One rule for every verb and every shape an answer takes, each refusing the rest with a message naming the rewrite.
 """
 
 from __future__ import annotations
@@ -169,7 +166,6 @@ class TestEveryShapeAnAnswerTakes:
 
     @pytest.mark.parametrize('answered', SWEEPS)
     def test_a_sweep_carries_the_activity_it_was_asked_for(self, answered, tmp_path: Path) -> None:
-        """Every slice's activity, keyed by slice, as each slice's own solve reads it."""
         answer = answered(ACTIVITY, tmp_path)
         for scenario, table in answer.activity('balance').partition_by('scenario', as_dict=True).items():
             loads = scenario_sources()['load'].filter(pl.col('scenario') == scenario[0]).sort('snapshot')
@@ -283,7 +279,7 @@ class TestOnDisk:
 
 class TestWindows:
     def test_a_window_sweep_stitches_the_activity_as_it_stitches_the_duals(self, tmp_path: Path) -> None:
-        """Each snapshot carries the activity of the window whose horizon holds it; ``per_window`` reads every window."""
+        """A snapshot carries the activity of the window whose horizon holds it; ``per_window`` reads every window."""
         sweep = sps.solve_over(
             WINDOW,
             span_sources(12),

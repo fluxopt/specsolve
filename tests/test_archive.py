@@ -1,7 +1,6 @@
 """``archive=``: a spec, its data and its answer as one file, and back.
 
-What attaches from the archive is what attached from the caller's own tables,
-table for table, over every ported instance.
+What attaches from the archive is what attached from the caller's own tables, over every ported instance.
 """
 
 from __future__ import annotations
@@ -15,8 +14,10 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 from mathspec import to_spec
+from mathspec.spec import Spec
 
 import specsolve as sps
+from specsolve import _archive_layout as archive_layout
 from specsolve._answer.layout import ANSWER_LAYOUT, METRICS_FILE
 from specsolve._answer.outputs import KINDS
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
@@ -44,8 +45,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
-    from mathspec.spec import Spec
-
     from specsolve._answer.outputs import Output
 
 
@@ -58,6 +57,18 @@ def _archived(spec, sources, out: Path, outputs: frozenset[Output] = frozenset()
     """The archive a solve writes, which is the only way one is made."""
     with sps.solve(spec, sources, archive=out, outputs=outputs):
         return out
+
+
+#: An integer variable, which leaves the duals undefined, and an expression that reads one, which cannot be evaluated.
+INTEGER = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'load': {'dims': ['t']}},
+    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
+    'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
+    'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
+}
+INTEGER_SOURCES = {'t': range(2), 'load': [1.5, 2.5]}
 
 
 @pytest.fixture
@@ -121,19 +132,8 @@ class TestAnArchivedSolution:
         }, 'the row carries what the result itself reports, not a second reading of the solve'
 
     def test_an_export_writes_the_kinds_the_solve_answered_with(self, tmp_path):
-        """An integer variable leaves the duals undefined and the export leaves
-        them out; an expression that cannot be evaluated on this data is left out
-        the same way, and `expression()` still says why."""
-        spec = {
-            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-            'parameters': {'load': {'dims': ['t']}},
-            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-            'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-            'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
-        sources = {'t': range(2), 'load': [1.5, 2.5]}
-        with sps.solve(spec, sources, archive=tmp_path / 'case') as result:
+        """An integer variable leaves no duals, and an expression that reads one no value, so the export has neither."""
+        with sps.solve(INTEGER, INTEGER_SOURCES, archive=tmp_path / 'case') as result:
             out = tmp_path / 'case' / 'answer'
             with pytest.raises(sps.errors.SpecsolveError):
                 result.evaluate('price')
@@ -169,16 +169,7 @@ class TestAnArchivedSolution:
 
     def test_an_archived_solution_says_why_a_kind_is_absent(self, tmp_path):
         """An absence is a fact about the answer, so it is written down with its reason."""
-        spec = {
-            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-            'parameters': {'load': {'dims': ['t']}},
-            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-            'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-            'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
-        sources = {'t': range(2), 'load': [1.5, 2.5]}
-        with sps.solve(spec, sources, archive=tmp_path / 'case') as result:
+        with sps.solve(INTEGER, INTEGER_SOURCES, archive=tmp_path / 'case') as result:
             with pytest.raises(sps.errors.SpecsolveError) as no_dual:
                 result.dual('meet')
             with pytest.raises(sps.errors.SpecsolveError) as no_price:
@@ -210,16 +201,7 @@ class TestAnArchivedSolution:
 
     def test_a_result_read_back_gives_the_reason_the_solve_gave(self, tmp_path):
         """An absence reads back as the sentence, not as an unknown name."""
-        spec = {
-            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-            'parameters': {'load': {'dims': ['t']}},
-            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-            'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-            'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
-        sources = {'t': range(2), 'load': [1.5, 2.5]}
-        with sps.solve(spec, sources, archive=tmp_path / 'case') as result:
+        with sps.solve(INTEGER, INTEGER_SOURCES, archive=tmp_path / 'case') as result:
             loaded = sps.read_archive(tmp_path / 'case')
             with pytest.raises(sps.errors.SpecsolveError) as no_dual:
                 result.dual('meet')
@@ -282,12 +264,7 @@ class TestAnArchivedSolution:
         assert loaded.primal('p').equals(was), 'and the answer read whole is what the file held at the read'
 
     def test_read_back_is_in_index_order_and_stays_there(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
-        """A read is a join, and a join settles no order — so the read states one.
-
-        Index order is row-major over the coordinate product of the dimensions
-        sorted by name: `generator` varies slowest, in the order its data gave
-        the labels, and `snapshot` varies within it.
-        """
+        """A read states its order: row-major over the dimensions sorted by name, each in its data's label order."""
         sources = dispatch_table_inputs
         generators = list(sources['p_max']['generator'])
         with sps.solve(dispatch_yaml, sources) as result:
@@ -411,11 +388,7 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
     def test_labels_given_as_an_iterator_are_archived_as_the_solve_read_them(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """The archive read the sources a second time after the solve, so a one-shot iterator came back empty.
-
-        The solve answered, then the archive raised a `DataError` naming labels
-        the exhausted iterator did not hold, and the answer was lost.
-        """
+        """The archive read the sources a second time after the solve, so a one-shot iterator came back empty."""
         sources = {**dispatch_table_inputs, 'generator': iter(DISPATCH_GENERATORS)}
         archive = _archived(dispatch_yaml, sources, tmp_path / 'dispatch')
 
@@ -425,7 +398,7 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
     def test_a_path_rewritten_after_the_build_is_archived_as_the_table_the_solve_read(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """The archive read a path again after the solve, so a file rewritten meanwhile was archived as the new table."""
+        """The archive read a path again after the solve, so a file rewritten meanwhile was archived as rewritten."""
         path = tmp_path / 'load.parquet'
         dispatch_table_inputs['load'].write_parquet(path)
         with sps.build(dispatch_yaml, {**dispatch_table_inputs, 'load': str(path)}) as model:
@@ -442,12 +415,7 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
         """An update moves the question, and the archive holds the merged data."""
-        halved = pl.DataFrame(
-            {
-                'snapshot': dispatch_table_inputs['load']['snapshot'],
-                'value': dispatch_table_inputs['load']['value'] * 0.5,
-            }
-        )
+        halved = dispatch_table_inputs['load'].with_columns(pl.col('value') * 0.5)
         with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
             before = model.solve().objective
             after = model.update({'load': halved}).solve(archive=tmp_path / 'updated.zip')
@@ -650,8 +618,6 @@ class TestAnArchiveLandsWhole:
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, monkeypatch
     ) -> None:
         """The archive is renamed into place: a missing parent is made, and a failure leaves nothing."""
-        from mathspec.spec import Spec
-
         out = tmp_path / 'nested' / 'dispatch.zip'
         _archived(dispatch_yaml, dispatch_table_inputs, out)
         assert sorted(p.name for p in out.parent.iterdir()) == ['dispatch.zip'], 'the archive alone, no .part beside it'
@@ -683,17 +649,7 @@ class TestAnArchiveLandsWhole:
     def test_a_directory_of_archives_never_globs_one_still_being_written(
         self, archive, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, monkeypatch
     ) -> None:
-        """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there.
-
-        A sweep laid its answer out in ``<dir>/tmpXXXX/answer/``, which that glob
-        read as an archive while it was written, and a reader that globbed
-        during a solve failed once the scratch was removed. Looked at the moment
-        the catalogs are written, when the answer and the staged archive are both
-        complete on disk and nothing has landed yet. A sweep's directory archive
-        is written where it lies, slice by slice, so a zip is the one staged.
-        """
-        from specsolve import _archive_layout as archive_layout
-
+        """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
         staged: list[Path] = []
         catalogs = archive_layout._write_catalogs
 
@@ -789,7 +745,7 @@ class TestTheAnswerBesideTheQuestion:
     def test_an_answer_carries_its_sources_exactly_where_an_archive_holds_it(
         self, how: str, held: str | None, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """An archive always carries its sources and a regular answer does not, so `sources` is `None` only for the latter."""
+        """An archive always carries its sources and a regular answer does not, so only the latter's are `None`."""
         result = _solved(how, dispatch_yaml, dispatch_table_inputs, tmp_path)
         if held is None:
             assert result.sources is None, 'no archive holds this answer, so it holds no sources'
@@ -848,12 +804,7 @@ class TestTheAnswerBesideTheQuestion:
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
         """Two runs of one document hold the same spec, and comparing their sources names the input that moved."""
-        halved = pl.DataFrame(
-            {
-                'snapshot': dispatch_table_inputs['load']['snapshot'],
-                'value': dispatch_table_inputs['load']['value'] * 0.5,
-            }
-        )
+        halved = dispatch_table_inputs['load'].with_columns(pl.col('value') * 0.5)
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'base').close()
         sps.solve(dispatch_yaml, {**dispatch_table_inputs, 'load': halved}, archive=tmp_path / 'halved').close()
         base, other = sps.read_archive(tmp_path / 'base'), sps.read_archive(tmp_path / 'halved')
@@ -872,7 +823,7 @@ class TestTheAnswerBesideTheQuestion:
         dispatch_table_inputs,
         tmp_path,
     ) -> None:
-        """A scanned source is the member itself, so it carries the first archive's `specsolve_run`, which the solve leaves out."""
+        """A scanned source is the member itself, first archive's `specsolve_run` and all, which the solve drops."""
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'first').close()
         sps.solve(*_question(read(tmp_path / 'first')), archive=tmp_path / 'second').close()
         first, second = sps.read_archive(tmp_path / 'first'), sps.read_archive(tmp_path / 'second')
@@ -900,17 +851,14 @@ class TestTheAnswerBesideTheQuestion:
             'the member is the whole source the sweep was cut from, not one slice of it'
         )
         assert held[RUN].unique().to_list() == ['study'], (
-            'stamped with the archive name as a solve archive is, the sweep key belonging to the slices and not the data'
+            'stamped with the archive name as a solve archive is, '
+            'the sweep key belonging to the slices and not the data'
         )
 
     def test_a_sweep_over_labels_given_as_an_iterator_reads_them_once(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """Every slice and the archive read each source again, so a one-shot iterator was empty after the first read.
-
-        The second slice raised a `DataError` naming labels the exhausted iterator
-        did not hold.
-        """
+        """Every slice and the archive read each source again, so a one-shot iterator was empty after the first read."""
         sources = {
             **dispatch_table_inputs,
             'load': load_by_scenario(['low', 'high']),
@@ -926,12 +874,7 @@ class TestTheCatalog:
     """The catalog names every file an archive holds and the column each dimension is in."""
 
     def test_the_catalog_says_what_each_file_holds_and_which_column_holds_each_dimension(self, tmp_path: Path) -> None:
-        """``name`` was the only key, and a constraint named as a parameter is a second ``load``.
-
-        A query on ``name = 'load'`` interleaved the two. The catalog had no path to
-        tell ``sources/load.parquet`` from ``answer/dual/load.parquet``, and no run
-        to tell one archive's catalog from another's.
-        """
+        """``name`` was the only key, so a constraint named as a parameter was a second ``load``, no path or run."""
         _archived(to_spec(_CATALOGED), _cataloged_sources(50.0), tmp_path / 'base', frozenset({'activity'}))
 
         assert pl.read_parquet(tmp_path / 'base' / 'catalog.parquet').rows() == [
@@ -956,9 +899,9 @@ class TestTheCatalog:
             ('base', 'sources/sited.parquet', 'sited', 'relation', None, None, 'at', 'bus'),
             ('base', 'sources/sited.parquet', 'sited', 'relation', None, None, 'generator', 'generator'),
         ], (
-            'one row per column that holds labels of each file, in path and column order: the constraint load and the parameter '
-            'load are told apart by path, a relation names each role and its dimension, a name over no dimension has '
-            'one row with no column, and dtype is only what the spec declares'
+            'one row per column that holds labels of each file, in path and column order: the constraint load and the '
+            'parameter load are told apart by path, a relation names each role and its dimension, a name over no '
+            'dimension has one row with no column, and dtype is only what the spec declares'
         )
 
     def test_a_parameter_passed_in_another_column_order_is_catalogued_as_its_tidy_table(self, tmp_path: Path) -> None:
@@ -1003,7 +946,7 @@ class TestTheCatalog:
     def test_every_archive_catalogs_the_files_it_holds_and_no_other(
         self, north: float, sweep: bool, answered: bool, tmp_path: Path
     ) -> None:
-        """The catalog listed what the spec declares, so an infeasible solve's catalog named tables it has no file for."""
+        """The catalog listed what the spec declares, so an infeasible solve's named tables it has no file for."""
         out, sources = tmp_path / 'case', _cataloged_sources(north)
         if sweep:
             load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
@@ -1031,11 +974,7 @@ class TestTheCatalog:
 
     @pytest.mark.parametrize('sweep', [pytest.param(False, id='solve'), pytest.param(True, id='sweep')])
     def test_every_parquet_file_an_archive_holds_carries_the_run(self, sweep: bool, tmp_path: Path) -> None:
-        """Every writer of an archived answer adds the run itself, so the files the catalog leaves out need a check too.
-
-        An integer ``p`` leaves the duals out, which writes ``reasons.parquet``,
-        and ``activity`` is an output, so both are among the files checked.
-        """
+        """Every writer adds the run itself, so ``reasons.parquet`` and an activity, off the catalog, are checked."""
         integer = {**_CATALOGED, 'variables': {'p': {**_CATALOGED['variables']['p'], 'domain': 'integer'}}}
         out, sources = tmp_path / 'case', _cataloged_sources(50.0)
         if sweep:
@@ -1076,11 +1015,7 @@ class TestTheCatalog:
         dispatch_table_inputs,
         tmp_path: Path,
     ) -> None:
-        """The catalog was built from the spec, so a sweep archive's files did not hold what it listed.
-
-        A label sweep's files hold a ``scenario`` column the catalog did not
-        list, and a rolling horizon's the key that says where each window began.
-        """
+        """The catalog was built from the spec, so it missed a label sweep's ``scenario`` column and a window's key."""
         if windowed:
             rolling_archive(tmp_path)
             out = _unpacked(tmp_path / 'roll.zip', tmp_path / 'roll')
@@ -1099,7 +1034,7 @@ class TestTheCatalog:
         )
 
     def test_a_rolling_horizon_catalogs_its_windows_and_their_horizons(self, tmp_path: Path) -> None:
-        """Each window's tables and the table of each window's horizon are listed with the dimension their columns hold."""
+        """Each window's tables and the table of each window's horizon are listed with the dimension a column holds."""
         rolling_archive(tmp_path)
         out = _unpacked(tmp_path / 'roll.zip', tmp_path / 'roll')
         catalog = pl.read_parquet(out / 'catalog.parquet')
@@ -1114,7 +1049,7 @@ class TestTheCatalog:
 
 
 def _restamped(tree: Path, stamp: dict[str, object] | None, out: Path) -> Path:
-    """*tree*, a directory archive, at *out* with *stamp* as the ``format.json`` its members carry, or none; packed where *out* is a zip."""
+    """*tree*, a directory archive, at *out* with *stamp* as its ``format.json``, or none; a zip where *out* is one."""
     if stamp is None:
         (tree / 'format.json').unlink()
     else:
@@ -1153,12 +1088,7 @@ class TestSeveralArchivesReadAsOneTable:
     def test_a_directory_of_solves_and_sweeps_globs_into_one_table(
         self, table: str, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """A warehouse tool reads a glob with the schema of one file, so every archive writes the same columns.
-
-        A sweep once wrote its key under the axis's own name and a slice's metrics
-        in other columns than a solve's, and a strict glob refused the mix. A solve
-        writes one file and a sweep one per slice, so the two are one glob each.
-        """
+        """A warehouse tool reads a glob with the schema of one file, so a solve and a sweep's slices share one."""
         runs = tmp_path / 'runs'
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=runs / 'single').close()
         sweep_sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
@@ -1197,7 +1127,7 @@ class TestSeveralArchivesReadAsOneTable:
     def test_archived_cases_say_whether_they_are_comparable(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path
     ) -> None:
-        """An archived answer carries the spec it answered, so two cases compare like with like only where theirs match."""
+        """An archived answer carries the spec it answered, so two cases are like with like only where it matches."""
         other = override(raw_of(dispatch_yaml), **{'variables.p.bounds.upper': 1000.0})
         for name, spec in (('base', dispatch_yaml), ('capped', other)):
             sps.solve(spec, dispatch_table_inputs, archive=tmp_path / name)
@@ -1218,7 +1148,7 @@ class TestAnArchiveInAnotherLayout:
         ('stamp', 'named'),
         [
             pytest.param(
-                {'layout': 0, 'specsolve': '0.0.1a359'},
+                _IN_ANOTHER_LAYOUT,
                 f'layout 0, written by specsolve 0.0.1a359, and this package reads layout {ANSWER_LAYOUT}',
                 id='another-layout',
             ),
@@ -1277,11 +1207,7 @@ class TestAnArchiveInAnotherLayout:
         dispatch_table_inputs,
         tmp_path: Path,
     ) -> None:
-        """The refusal names the files that hold the spec and the data, and those files solve to the same objective.
-
-        An archive written before the spec and the sources had a stamp of their
-        own carries none, and is refused the same way.
-        """
+        """The refusal names the files that hold the spec and the data, stamped or not, and they solve as before."""
         out = _restamped(_archived(dispatch_yaml, dispatch_table_inputs, tmp_path / 'case'), stamp, tmp_path / 'old')
 
         with pytest.raises(sps.errors.LayoutError) as refused:
@@ -1325,14 +1251,7 @@ class TestAQuantityTheArchiveNeverSaved:
         assert read == pytest.approx(want, rel=1e-9), 'the archive reads the expression as the live answer did'
 
     def test_an_archive_reads_back_an_undeclared_expression_however_its_rebuild_sums(self, tmp_path: Path) -> None:
-        """``osemosys_utopia`` sums its costs over rows in no fixed order, so each build differs in the last bit.
-
-        Reading an archive compared a digest of the built model to the last bit,
-        so every archive of it refused an undeclared read as built from other
-        data. An archive is read as it was written now, with no digest compared.
-        """
-        from tests.conftest import expanded, port_sources, port_spec
-
+        """``osemosys_utopia`` sums in no fixed order, so builds differ in the last bit, which a digest once refused."""
         spec = expanded(port_spec('osemosys_utopia'))
         sps.solve(spec, port_sources('osemosys_utopia'), archive=tmp_path / 'run.zip').close()
         variable = next(iter(sps.check(spec).variables))

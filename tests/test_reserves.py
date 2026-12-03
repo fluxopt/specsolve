@@ -1,10 +1,6 @@
-"""``reserves``: every many-to-many shape at once, each proven load-bearing.
+"""``examples/reserves.yaml``: every many-to-many shape at once, each with the data mutation that moves the optimum.
 
-``examples/reserves.yaml`` holds both many-to-many idioms: a pair set reified as
-a dimension with leg relations (lines bus-to-bus, offers as (generator, market,
-tranche) triples), and weighted membership as an incidence parameter
-(overlapping reserve zones). Each shape gets the one data mutation that must
-move the optimum.
+A pair set reified as a dimension with leg relations, and weighted membership as an incidence parameter.
 """
 
 from __future__ import annotations
@@ -101,9 +97,7 @@ class TestReserves:
         assert set(zones_of_g2['value'].to_list()) == {0.5, 1.0}, 'and at different weights, so the value is a weight'
 
     def test_the_offer_cap_is_two_pullbacks_through_two_legs(self):
-        """A per-offer number assembled from two other dimensions' parameters —
-        ``at()`` through ``tranche_of`` times ``at()`` through ``gen_of`` — priced
-        into the linopy lane's own solution: o4 sits exactly at 0.25 * 80."""
+        """An offer's cap is ``at()`` through ``tranche_of`` times ``at()`` through ``gen_of``: o4 sits at 0.25 * 80."""
         with differential(RESERVES_YAML, port_sources('reserves')) as run:
             r = run.result.primal('r')
             assert r.filter(pl.col('offer') == 'o4')['value'][0] == pytest.approx(20.0, rel=RTOL), (

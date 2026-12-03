@@ -22,7 +22,7 @@ gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gu
 
 class TestWhatGurobiTakesAndAnswers:
     def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates(self) -> None:
-        """``setMObjective`` replaces the whole objective, so an update passes the linear cost again and adds no curvature."""
+        """``setMObjective`` replaces the whole objective, so an update passes the linear cost again too."""
         scaled = QP.spec | {
             'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
             'objective': {'sense': 'minimize', 'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)'},
@@ -47,7 +47,7 @@ class TestWhatGurobiTakesAndAnswers:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Only an SOS and a quadratic row need ``getVars``, which makes one Python object per column and outweighs the load."""
+        """Only an SOS and a quadratic row need ``getVars``, which costs a large linear model more than its load."""
 
         def refused(*args: Any) -> None:
             raise AssertionError('a linear model reached the step that reads the variable list')
@@ -60,7 +60,7 @@ class TestWhatGurobiTakesAndAnswers:
     def test_a_push_into_a_linear_model_leaves_the_objective_to_the_costs(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """``setMObjective`` rebuilds the whole objective, so a model with no quadratic part sets its costs and never calls it."""
+        """``setMObjective`` rebuilds the whole objective, so a model with no quadratic part never calls it."""
 
         def refused(*args: Any) -> None:
             raise AssertionError('a push into a linear model rebuilt the objective')
@@ -95,7 +95,7 @@ class TestWhatGurobiTakesAndAnswers:
                 assert sink._dual_ray() is None
 
     def test_the_objective_constant_rides_on_the_model_not_the_answer(self) -> None:
-        """Gurobi has ``ObjCon``, so the constant is part of the model it holds and not a number to remember beside it."""
+        """Gurobi has ``ObjCon``, so the constant is part of the model it holds, not a number kept beside it."""
         with sps.build(*MAX.inputs) as model, Gurobi(model._built.tables) as solver:
             assert solver.handle.ObjCon == pytest.approx(5.0)
 
@@ -109,7 +109,7 @@ class TestOptionsLoadingAndDisposal:
             sps.solve(*MIP.inputs, solver_options={'no_such_parameter': 1}, solver_name='gurobi')
 
     def test_solver_options_land_on_the_environment(self) -> None:
-        """Options land on the environment, where a licence parameter has to go; an ordinary one shows as the model's default."""
+        """Options land on the environment, where a licence parameter has to go, and the model sees them as defaults."""
         with (
             sps.build(*MIP.inputs) as model,
             Gurobi(model._built.tables, solver_options={'TimeLimit': 5.0}) as solver,
@@ -128,7 +128,7 @@ class TestOptionsLoadingAndDisposal:
                 assert m.SolCount == 0
 
     def test_a_dropped_solver_disposes_the_model_it_holds(self) -> None:
-        """Dropping a `Gurobi` without ``close()`` disposes a model the caller still holds, and so releases its licence."""
+        """Dropping a `Gurobi` without ``close()`` disposes its model, even one the caller still holds."""
         with sps.build(*MIP.inputs) as model:
             solver = Gurobi(model._built.tables)
             m = solver.handle
@@ -149,7 +149,7 @@ class TestOptionsLoadingAndDisposal:
 
     @pytest.mark.parametrize('step', ['_loaded', '_completed'], ids=['before-the-model', 'after-the-model'])
     def test_a_load_that_fails_releases_its_environment(self, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
-        """An environment started for a load that raises is disposed before the error leaves, not when the collector runs."""
+        """An environment started for a load that raises is disposed before the error leaves, not at collection."""
         events: list[str] = []
         real_env = gurobipy.Env
 

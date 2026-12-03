@@ -17,11 +17,9 @@ data:
     load: [20.0, 70.0]
     bp_x: {bp: [2, 0, 1], value: [100.0, 0.0, 40.0]}
     bp_y: {bp: [2, 0, 1], value: [55.0, 0.0, 30.0]}
-  - &a_whole
-    generator: [A, A, A, B, B, B]
-    bp: [0, 1, 2, 0, 1, 2]
-  - &whole_x {<<: *a_whole, value: [0.0, 10.0, 20.0, 10.0, 20.0, 30.0]}
-  - &whole_y {<<: *a_whole, value: [0.0, 50.0, 140.0, 100.0, 130.0, 200.0]}
+  - &grid {generator: [A, A, A, B, B, B], bp: [0, 1, 2, 0, 1, 2]}
+  - &whole_x {<<: *grid, value: [0.0, 10.0, 20.0, 10.0, 20.0, 30.0]}
+  - &whole_y {<<: *grid, value: [0.0, 50.0, 140.0, 100.0, 130.0, 200.0]}
   - &short_x {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 20.0, 10.0, 20.0]}
   - &short_y {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 50.0, 140.0, 100.0, 130.0]}
   - &ragged {snapshot: [0], generator: [A, B], bp: [0, 1, 2], load: [25.0], bp_x: *short_x, bp_y: *short_y}
@@ -32,7 +30,7 @@ data:
     p_max: {generator: [A, B], value: [20.0, 20.0]}
     bp_x: *short_x
     bp_y: *short_y
-    bp_present: {<<: *a_whole, value: [true, true, true, true, true, false]}
+    bp_present: {<<: *grid, value: [true, true, true, true, true, false]}
 
 cases:
   - id: both-lanes-check-the-entries-a-formulation-emits
@@ -111,7 +109,7 @@ cases:
     id: values-the-condition-leaves-out-are-left-alone
     why: A table wider than the block uses is ordinary; the row the condition leaves out is not read.
     patch: {}
-    sources: {<<: *short_b, bp_x: {<<: *a_whole, value: [0.0, 10.0, 20.0, 10.0, 20.0, 999.0]}}
+    sources: {<<: *short_b, bp_x: {<<: *grid, value: [0.0, 10.0, 20.0, 10.0, 20.0, 999.0]}}
   - <<: *narrowed
     id: a-condition-with-a-gap-in-it-is-refused/a-gap-in-the-condition
     why: The rows read the condition as a length, so a gap in it would build another curve; both curves are whole here.
@@ -120,7 +118,7 @@ cases:
       <<: *short_b
       bp_x: *whole_x
       bp_y: *whole_y
-      bp_present: {<<: *a_whole, value: [true, true, true, true, false, true]}
+      bp_present: {<<: *grid, value: [true, true, true, true, false, true]}
     expect: {raises: DataError, says: must mark a consecutive run}
   - <<: *narrowed
     id: a-condition-that-marks-no-breakpoint-leaves-no-curve
@@ -130,7 +128,7 @@ cases:
       <<: *short_b
       bp_x: *whole_x
       bp_y: *whole_y
-      bp_present: {<<: *a_whole, value: [true, true, true, false, false, false]}
+      bp_present: {<<: *grid, value: [true, true, true, false, false, false]}
     expect: {objective: 25.0, primal: {cost_curve_lam: {'0,A': 0.5, '1,A': 0.5, '2,A': 0.0}}}
   - <<: *narrowed
     id: values-missing-where-the-condition-says-present-are-still-refused

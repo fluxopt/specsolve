@@ -279,12 +279,16 @@ cases:
     sources: {<<: *generators_data, generator: {generator: [g1, g2, g3], gen_bus: [south, north, null]}}
     call: solve
     expect: {raises: DataError, says: "the labels table of dimension 'generator' carries a 'gen_bus' column"}
-  - id: a-map-alone-does-not-say-which-labels-exist
+  - &alone
+    id: a-map-alone-does-not-say-which-labels-exist
     why: A map may omit labels and its order is whatever was typed, so it never supplies the labels of the dimension it is over.
     spec: *generators
     sources: {<<: *no_generators, gen_bus: {generator: [g1, g2], bus: [north, south]}}
     call: solve
     expect: {raises: DataError, says: "has its maps (sources['gen_bus'])"}
+  - <<: *alone
+    id: a-supplied-map-does-not-say-which-labels-exist
+    why: Reading the labels out of the map would let an omitted row delete g3, mapped nowhere and still a generator.
   - &supplied
     id: a-supplied-relation-reaches-the-declared-map-without-touching-the-labels
     why: A generator in no row of the map is on no bus, and the labels go in as a bare list.

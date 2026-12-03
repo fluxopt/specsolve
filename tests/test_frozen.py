@@ -94,10 +94,10 @@ def _by_coordinate(table: pl.DataFrame) -> dict[str, Any]:
 
 
 def _near(expected: Any, tolerance: float | None) -> Any:
-    """*expected* to the case's relative tolerance: pytest's own where it states none, and exactly at ``0``."""
+    """*expected* to the case's relative tolerance: pytest's own 1e-6 where it states none, and exactly at ``0``."""
     if tolerance == 0:
         return expected
-    return pytest.approx(expected, rel=tolerance, abs=1e-9)
+    return pytest.approx(expected, rel=1e-6 if tolerance is None else tolerance, abs=1e-9)
 
 
 def _reads(table: pl.DataFrame, expected: Any, what: str, tolerance: float | None = None) -> None:
