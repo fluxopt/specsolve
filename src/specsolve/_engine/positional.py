@@ -21,7 +21,7 @@ and a term over one such leaf is a table from there on.
 from __future__ import annotations
 
 import math
-from functools import cached_property, reduce
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -252,13 +252,12 @@ def coefficients(
     Returns:
         The positions that keep a row, and which of *positions* they are,
         ``None`` for all of them. Then the coefficients as ``(index, COL, COEFF)``
-        in *index* order, *index* counting the positions kept. A term whose
-        variable has no column at a coordinate holds no coefficient there. Within
-        a coordinate the terms are laid out by ``last_column``, which is column
-        order for terms over different variables, so their share is not
-        sorted: each term's coefficients are read as one run in coordinate
-        order, and the runs are merged on the coordinate, one that ties
-        leaving in the order of the runs.
+        in ``(index, COL)`` order, *index* counting the positions kept. A term
+        whose variable has no column at a coordinate holds no coefficient
+        there. Within a coordinate the terms are laid out by ``last_column``,
+        which is column order for terms over different variables: each
+        coordinate's coefficients are a list, one entry per term, exploded in
+        place, so no sort runs and no tie is left to a merge.
     """
     kept = None
     there = [_columns_of(body, at) >= 0 for body, _ in terms if body.presence is not None]
@@ -268,19 +267,17 @@ def coefficients(
             kept, positions = standing, positions.filter(standing)
 
     index = pl.int_range(positions.len(), dtype=pl.Int64, eager=True).set_sorted()
+    laid_out = sorted(terms, key=lambda term: term[0].last_column)
+    columns = [_columns_of(body, at).cast(pl.Int32) for body, _ in laid_out]
+    values = [(body.values(at) * sign).cast(pl.Float64) for body, sign in laid_out]
     coordinates = pl.LazyFrame({'index': index, POSITION: positions})
-    runs = [
-        coordinates.select(
-            'index',
-            _columns_of(body, at).cast(pl.Int32).alias(COL),
-            (body.values(at) * sign).cast(pl.Float64).alias(COEFF),
-        )
-        for body, sign in sorted(terms, key=lambda term: term[0].last_column)
-    ]
-    merged = reduce(lambda merged, run: merged.merge_sorted(run, key='index'), runs).pipe(collected)
-    if merged.height and merged.get_column(COL).min() < 0:  # pyrefly: ignore[unsupported-operation] -- an Int32 column of rows has a minimum
-        merged = merged.filter(pl.col(COL) >= 0)
-    return positions, kept, merged
+    if len(laid_out) == 1:
+        placed = coordinates.select('index', columns[0].alias(COL), values[0].alias(COEFF))
+    else:
+        placed = coordinates.select(
+            'index', pl.concat_list(columns).alias(COL), pl.concat_list(values).alias(COEFF)
+        ).explode(COL, COEFF)
+    return positions, kept, placed.filter(pl.col(COL) >= 0).pipe(collected)
 
 
 def constant_sum(terms: Sequence[tuple[PositionalTerm, float]], at: Positions) -> pl.Expr:

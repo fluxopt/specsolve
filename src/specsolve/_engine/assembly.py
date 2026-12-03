@@ -258,16 +258,24 @@ class Assembly:
         )
 
     def _matrix_share(
-        self, stacked: pl.DataFrame, name: str, *expressions: program.Expression
+        self,
+        stacked: pl.DataFrame,
+        name: str,
+        *expressions: program.Expression,
+        in_order: bool = False,
+        may_repeat: bool = True,
     ) -> tuple[pl.DataFrame, pl.Series]:
         """One constraint's share from its terms' coefficients: in ``(row, col)`` order, repeated cells summed.
+
+        *in_order* and *may_repeat* are what the placing guarantees, passed on
+        to [`_collapsed`][].
 
         Returns:
             The share, and the rows that had any term, read before the prune: a
             row whose every coefficient is zero is not a row with no terms.
         """
         coverage.refuse_null_coefficients(stacked, name, *expressions)
-        share, dropped = _collapsed(stacked, (ROW, COL), ordered=True)
+        share, dropped = _collapsed(stacked, (ROW, COL), ordered=True, in_order=in_order, may_repeat=may_repeat)
         return share, stacked.get_column(ROW).unique() if dropped else _ordered_rows(share)
 
     def _placed_by_join(
@@ -497,7 +505,14 @@ class Assembly:
 
         if stacked is None:
             stacked = self._placed_by_join(linear, c, indexed, start, narrowed=bool(presences))
-        matrix, term_rows = self._matrix_share(stacked, subject, c.lhs, c.rhs)
+        matrix, term_rows = self._matrix_share(
+            stacked,
+            subject,
+            c.lhs,
+            c.rhs,
+            in_order=all_positional,
+            may_repeat=not all_positional or len({b.last_column for b, _ in by_position}) < len(by_position),
+        )
         qmatrix, quadratic_rows = self._quadratic_share(table, quadratic, name, c)
         if qmatrix is not None:
             term_rows = pl.concat([term_rows, quadratic_rows]).unique()
@@ -716,7 +731,13 @@ def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] 
 
 
 def _collapsed(
-    stacked: pl.DataFrame, keys: tuple[str, ...], *, ordered: bool, space: int | None = None
+    stacked: pl.DataFrame,
+    keys: tuple[str, ...],
+    *,
+    ordered: bool,
+    space: int | None = None,
+    in_order: bool = False,
+    may_repeat: bool = True,
 ) -> tuple[pl.DataFrame, bool]:
     """*stacked* with repeated *keys* summed and zeros dropped, in key order where *ordered* — and whether a zero went.
 
@@ -725,11 +746,17 @@ def _collapsed(
     crosses chunk boundaries that ``is_sorted`` does not. A cancelling pair
     becomes a zero only at the aggregate, so the prune runs again there.
     Unordered, a repeat is probed over *space*, the contiguous index count.
+    A caller that placed the stack in key order says so with *in_order*, and
+    one whose keys cannot repeat with *may_repeat*, and the probe that would
+    find it is not run.
     """
     pruned = _pruned(stacked.rechunk())
     dropped = pruned.height != stacked.height
     stacked = pruned
-    if ordered:
+    if ordered and in_order:
+        tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
+        repeated = may_repeat and stacked.select(tied.any()).item()
+    elif ordered:
         tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
         probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), tied.any().alias('#repeated'))
         in_order, repeated = probes.row(0)
