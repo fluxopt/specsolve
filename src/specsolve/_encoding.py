@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import math
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextvars import copy_context
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -67,11 +66,10 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
     pool = ThreadPoolExecutor(max_workers=_WORKERS)
     try:
         encodings = {
-            name: pool.submit(copy_context().run, _encoded_entry, name, entry, tidy[name], dimensions)
-            for name, entry in entries.items()
+            name: pool.submit(_encoded_entry, name, entry, tidy[name], dimensions) for name, entry in entries.items()
         }
         checks = {
-            name: pool.submit(copy_context().run, _checked_entry, name, entry, tidy[name], encodings[name], dimensions)
+            name: pool.submit(_checked_entry, name, entry, tidy[name], encodings[name], dimensions)
             for name, entry in entries.items()
         }
         tables: dict[str, pl.DataFrame] = {}
