@@ -345,6 +345,7 @@ PUBLIC_MODULES = {
         'Provenance',
         'Record',
         'Result',
+        'SolverSettings',
         'Start',
         'Sweep',
     },

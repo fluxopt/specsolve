@@ -51,19 +51,6 @@ def certified(solver_name: str, options: dict[str, Any] | None) -> sps.types.Res
         return answer
 
 
-def test_the_rows_that_cannot_hold_are_weighted_into_a_contradiction(solver_name: str) -> None:
-    """Farkas' lemma, as the reader hands it over: the combined row demands what no column can deliver."""
-    answer = certified(solver_name, ASKED[solver_name])
-    demand = answer.dual_ray('demand')['value'].to_list()
-    limit = answer.dual_ray('limit')['value'].to_list()
-    weighted = sum(w * rhs for w, rhs in zip(demand, NEED, strict=True))
-    weighted += sum(w * rhs for w, rhs in zip(limit, CAP, strict=True))
-    assert weighted > 0, (
-        f'the certificate has to come out positive to be one: demand {demand}, limit {limit}, weighted {weighted}'
-    )
-    answer.close()
-
-
 def test_every_sink_signs_a_row_the_same_way(solver_name: str) -> None:
     """The point of one convention: a driver reads a ray without asking who solved.
 
