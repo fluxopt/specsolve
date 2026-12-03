@@ -168,6 +168,16 @@ DIVERGENCES: Mapping[tuple[str, str, str], str] = {
     ('gurobi', 'unbounded', 'termination'): (
         "Gurobi's presolve stops at INF_OR_UNBD without telling the two apart; DualReductions=0 would"
     ),
+    ('gurobi', 'limit_after_a_solution', 'dual_bound'): (
+        "Gurobi stops at a heuristic's incumbent before it solves the root relaxation, so it has proved no bound"
+    ),
+    ('gurobi', 'limit_after_a_solution', 'optimality_gap'): 'no bound, so no gap',
+    ('gurobi', 'limit_before_a_solution', 'dual_bound'): (
+        'Gurobi solves the root relaxation before it counts a node, and HiGHS stops before it has'
+    ),
+    ('xpress', 'limit_after_a_solution', 'optimality_gap'): (
+        "Xpress's first incumbent is the empty knapsack, and a relative gap to an objective of zero is undefined"
+    ),
     ('xpress', 'limit_before_a_solution', 'termination'): (
         'Xpress reports a limit stop with no solution as NOTFOUND, which linopy maps to unknown'
     ),

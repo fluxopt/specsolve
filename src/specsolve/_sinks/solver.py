@@ -69,11 +69,17 @@ class SolveAnswer:
     #: The basis the solve ended on, read only where [`Solver.run`][] was asked
     #: for it, and ``None`` wherever the solve ended at no vertex.
     basis: Basis | None = None
+    #: The bound the solver proved on the optimum, with the objective constant
+    #: in it as in ``objective``; ``None`` for a model with no integer column
+    #: and no set.
+    dual_bound: float | None = None
 
     @classmethod
-    def unreadable(cls, status: SolveStatus, dual_ray: pl.Series | None = None) -> SolveAnswer:
-        """The answer for a solve that left nothing worth reading: a NaN objective and no vector but the ray."""
-        return cls(status, float('nan'), None, None, None, dual_ray)
+    def unreadable(
+        cls, status: SolveStatus, dual_ray: pl.Series | None = None, dual_bound: float | None = None
+    ) -> SolveAnswer:
+        """The answer for a solve that left nothing worth reading: a NaN objective, no vector but the ray, and any bound."""
+        return cls(status, float('nan'), None, None, None, dual_ray, dual_bound=dual_bound)
 
 
 @dataclass(frozen=True)
@@ -290,13 +296,31 @@ class Solver(ABC):
     def _run(self, tables: SinkTables) -> SolveAnswer:
         """Solve what is loaded and read it back.
 
-        *tables* is read only for the objective's constant. An infeasible solve
-        returns what [`dual_ray`][] gives.
+        *tables* is read only for the objective's constant and whether the
+        model is discrete. An infeasible solve returns what [`dual_ray`][]
+        gives, and every solve with a solution or stopped at a limit what
+        [`dual_bound`][] gives.
         """
 
-    def _unreadable(self, status: SolveStatus) -> SolveAnswer:
-        """The answer for a solve that left nothing worth reading, carrying the [`dual_ray`][] where it was infeasible."""
-        return SolveAnswer.unreadable(status, self.dual_ray() if status.termination_condition == 'infeasible' else None)
+    @abstractmethod
+    def dual_bound(self, tables: SinkTables) -> float | None:
+        """The bound the solver proved on the optimum, with the objective constant in it as in the objective.
+
+        ``None`` for a model that is not [`discrete`][specsolve._sinks.tables.SinkTables.discrete],
+        which no solver branches on. Called after a solve that left a solution
+        or stopped at a limit, where a bound may stand without one.
+        """
+
+    def _unreadable(self, status: SolveStatus, tables: SinkTables) -> SolveAnswer:
+        """The answer for a solve that left nothing worth reading.
+
+        It carries the [`dual_ray`][] where the solve was infeasible, and the
+        [`dual_bound`][] where it stopped at a limit (``ok`` with nothing to
+        read): a branch and bound stopped before its first solution has still
+        proved a bound.
+        """
+        ray = self.dual_ray() if status.termination_condition == 'infeasible' else None
+        return SolveAnswer.unreadable(status, ray, self.dual_bound(tables) if status.is_ok else None)
 
     @abstractmethod
     def dual_ray(self) -> pl.Series | None:

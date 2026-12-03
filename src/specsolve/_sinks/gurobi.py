@@ -200,14 +200,19 @@ class Gurobi(Solver):
             ) from None
         status = _status_of(self._m)
         if not status.is_readable:
-            return self._unreadable(status)
+            return self._unreadable(status, tables)
         return SolveAnswer(
             status,
             self._m.ObjVal,
             solver_vector(np.asarray(self._m.getAttr('X'), dtype=np.float64)),
             _duals(self._m),
             _activity(self._m),
+            dual_bound=self.dual_bound(tables),
         )
+
+    def dual_bound(self, tables: SinkTables) -> float | None:
+        """``ObjBound``, which holds the constant through ``ObjCon``."""
+        return self._m.ObjBound if tables.discrete else None
 
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal.

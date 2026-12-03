@@ -534,7 +534,13 @@ def result(
     )
     return Result(
         Answer(
-            Record.of(status.termination_condition, answer.objective, has_primal=status.is_readable, solved_at=None),
+            Record.of(
+                status.termination_condition,
+                answer.objective,
+                has_primal=status.is_readable,
+                solved_at=None,
+                dual_bound=answer.dual_bound,
+            ),
             tables={
                 'primal': primals,
                 'dual': duals,
