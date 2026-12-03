@@ -5,10 +5,11 @@ A test takes a model from here, never from another test's module, and
 
     with sps.solve(*MIP.inputs, 'gurobi') as result: ...
 
-``MODELS`` are the ones ``test_solver_conformance.py`` runs on each installed
-solver. A model a sweep cuts is a spec beside the function that makes its data,
-since the length of that data is what its tests vary. A model is small enough
-to read here and to solve under a size-limited licence.
+A ``Model`` declared here is in ``MODELS`` by being declared, and
+``test_solver_conformance.py`` runs each of them on every installed solver. A
+model a sweep cuts is a spec beside the function that makes its data, since the
+length of that data is what its tests vary. A model is small enough to read
+here and to solve under a size-limited licence.
 """
 
 from __future__ import annotations
@@ -663,20 +664,5 @@ SPENDING = override(
 )
 
 
-MODELS = (
-    LP,
-    MAX,
-    QP,
-    NO_ROWS,
-    MIP,
-    INTEGER_NO_ROWS,
-    KNAPSACK,
-    SOS2,
-    SOS2_NO_ROWS,
-    INFEASIBLE,
-    SHORT,
-    INFEASIBLE_MIP,
-    UNBOUNDED,
-    LIMIT_AFTER_A_SOLUTION,
-    LIMIT_BEFORE_A_SOLUTION,
-)
+#: Every model above, so a model a test shares is one every solver has answered.
+MODELS = tuple(model for model in list(globals().values()) if isinstance(model, Model))
