@@ -9,55 +9,15 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve import _api as api
-from specsolve._engine.queries import QueryBuilder
 from specsolve.errors import LanguageError, SpecsolveError
+from tests.conftest import EXPRESSION_READER_SPEC, expression_reader_sources
 from tests.fixtures import override
-
-SPEC = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
-    },
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['generator']},
-        'load': {'dims': ['snapshot']},
-    },
-    'variables': {
-        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-    },
-    'expressions': {
-        'total_gen': 'sum(p, over=generator)',
-        'spend': 'sum(p * cost, over=generator)',
-        'answer': '21 * 2',
-        'total_cost': 'sum(sum(p * cost, over=generator), over=snapshot)',
-        'squared': 'sum(p * p, over=generator)',
-        'price': 'dual(balance)',
-        'weighted': 'dual(balance) * total_gen',
-        'rational': '1 / (1 + total_gen)',
-    },
-    'constraints': {
-        'balance': {'dims': ['snapshot'], 'expression': 'total_gen == load'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(sum(p * cost, over=generator), over=snapshot)'},
-}
-
-
-def sources() -> dict[str, pl.DataFrame]:
-    return {
-        'snapshot': [0, 1, 2],
-        'generator': ['g1', 'g2'],
-        'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [100.0, 100.0]}),
-        'cost': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 20.0]}),
-        'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [50.0, 120.0, 80.0]}),
-    }
 
 
 @pytest.fixture(scope='module')
 def result():
     """One solve for the whole module, which `sps.solve` closes, so every read also proves the readers outlive it."""
-    return sps.solve(SPEC, sources())
+    return sps.solve(EXPRESSION_READER_SPEC, expression_reader_sources())
 
 
 class TestADeclaredName:
@@ -75,31 +35,8 @@ class TestADeclaredName:
         with pytest.raises(LanguageError, match='nope'):
             result.evaluate('nope')
 
-    def test_a_build_queries_no_expression_and_a_read_queries_exactly_one(self, monkeypatch):
-        queried = []
-        original = QueryBuilder.expression
-
-        def counting(self, expr, context, **kwargs):
-            queried.append(context)
-            return original(self, expr, context, **kwargs)
-
-        monkeypatch.setattr(QueryBuilder, 'expression', counting)
-        with sps.build(SPEC, sources()) as model:
-            named = [c for c in queried if c.startswith('named expression')]
-            assert named == [], 'a build queries no named expression — fifty declared and none read must cost none'
-            assert len(queried) == 2 * len(SPEC['constraints']) + 1, (
-                'a model declaring expressions queries exactly what one without them queries: '
-                'each constraint side, and the objective'
-            )
-            outcome = model.solve()
-            named = [c for c in queried if c.startswith('named expression')]
-            assert named == [], 'a solve queries none either — the readers it hands out are thunks'
-            outcome.evaluate('spend')
-            named = [c for c in queried if c.startswith('named expression')]
-            assert named == ["named expression 'spend'"], 'reading one expression queries that one expression'
-
     def test_a_closed_result_refuses_an_expression_read(self):
-        with sps.build(SPEC, sources()) as model:
+        with sps.build(EXPRESSION_READER_SPEC, expression_reader_sources()) as model:
             outcome = model.solve()
         outcome.close()
         with pytest.raises(SpecsolveError, match='closed'):
@@ -121,18 +58,12 @@ class TestDegreeTwoAndDuals:
 
     def test_a_dual_on_a_solve_that_left_none_is_refused_by_name(self):
         """An integer variable leaves no duals, so the entry reading one is refused and every other entry reads."""
-        result = sps.solve(override(SPEC, **{'variables.p.domain': 'integer'}), sources())
+        result = sps.solve(
+            override(EXPRESSION_READER_SPEC, **{'variables.p.domain': 'integer'}), expression_reader_sources()
+        )
         with pytest.raises(SpecsolveError, match='duals are undefined'):
             result.evaluate('price')
         assert result.evaluate('spend').height == 3, 'the refusal is per entry, not per result'
-
-
-@pytest.fixture
-def archived(tmp_path):
-    """A solve written to an archive, which carries the spec and sources back."""
-    with sps.build(SPEC, sources()) as model:
-        model.solve(archive=tmp_path / 'run.zip')
-    return tmp_path / 'run.zip'
 
 
 class TestAnExpressionTheFileNeverNamed:
@@ -146,7 +77,7 @@ class TestAnExpressionTheFileNeverNamed:
     def test_an_expression_the_file_never_declared_reads_what_the_primal_implies(self, result):
         external = (
             result.primal('p')
-            .join(sources()['cost'].rename({'value': 'cost'}), on='generator')
+            .join(expression_reader_sources()['cost'].rename({'value': 'cost'}), on='generator')
             .group_by('snapshot')
             .agg((pl.col('value') * pl.col('cost') * 2).sum().alias('value'))
             .sort('snapshot')
@@ -164,10 +95,15 @@ class TestAnExpressionTheFileNeverNamed:
     def test_a_mapping_carries_the_cases_a_string_cannot_say(self):
         """`cases:` is why the mapping form is not sugar: a region-varying quantity has no spelling as one string."""
         spec = {
-            **SPEC,
-            'parameters': {**SPEC['parameters'], 'peak': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}},
+            **EXPRESSION_READER_SPEC,
+            'parameters': {
+                **EXPRESSION_READER_SPEC['parameters'],
+                'peak': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
+            },
         }
-        data = sources() | {'peak': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [False, True, False]})}
+        data = expression_reader_sources() | {
+            'peak': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [False, True, False]})
+        }
         table = sps.solve(spec, data).evaluate(
             {
                 'dims': ['snapshot'],
@@ -187,10 +123,12 @@ class TestAnExpressionTheFileNeverNamed:
 
     def test_an_evaluated_expression_names_nothing_and_so_is_not_a_kind(self, tmp_path):
         """It is not archived or enumerated: a quantity worth keeping across runs is worth declaring."""
-        with sps.solve(SPEC, sources(), archive=tmp_path / 'case') as archived:
+        with sps.solve(EXPRESSION_READER_SPEC, expression_reader_sources(), archive=tmp_path / 'case') as archived:
             archived.evaluate('sum(p, over=generator)')
         written = {p.stem for p in (tmp_path / 'case' / 'answer' / 'expression').glob('*.parquet')}
-        assert written == set(SPEC['expressions']), 'an archive holds the declared names, and evaluate adds none'
+        assert written == set(EXPRESSION_READER_SPEC['expressions']), (
+            'an archive holds the declared names, and evaluate adds none'
+        )
 
 
 class TestOffAnArchive:
@@ -203,26 +141,24 @@ class TestOffAnArchive:
             pytest.param('dual(balance) * total_gen', id='a-dual-times-an-expression'),
         ],
     )
-    def test_evaluate_off_an_archive_read_whole_reads_the_archived_solution(self, result, archived, expression):
+    def test_evaluate_off_an_archive_read_whole_reads_the_archived_solution(
+        self, result, expression_reader_archived, expression
+    ):
         """A quantity the file never named reads off an archive read whole, at the values the solve left."""
-        read_back = sps.read_archive(archived).evaluate(expression)
+        read_back = sps.read_archive(expression_reader_archived).evaluate(expression)
         live = result.evaluate(expression)
         keys = live.columns[:-1]
         assert read_back.sort(keys).equals(live.sort(keys)), (
             'an archived evaluate rebuilds the model and reads the archived primal, so it matches the live answer'
         )
 
-    def test_evaluate_off_a_scanned_archive_reads_the_same(self, result, archived, tmp_path):
+    def test_evaluate_off_a_scanned_archive_reads_the_same(self, result, expression_reader_archived, tmp_path):
         """`scan_archive` leaves the tables on disk, and evaluate rebuilds against them just the same."""
-        read_back = sps.scan_archive(archived, into=tmp_path / 'unpacked').evaluate('sum(p * p_max, over=generator)')
+        read_back = sps.scan_archive(expression_reader_archived, into=tmp_path / 'unpacked').evaluate(
+            'sum(p * p_max, over=generator)'
+        )
         live = result.evaluate('sum(p * p_max, over=generator)')
         keys = live.columns[:-1]
         assert read_back.sort(keys).equals(live.sort(keys)), (
             'a scanned archive evaluates against the tables left on disk'
         )
-
-    def test_a_declared_name_off_an_archive_is_served_from_disk_not_compiled(self, archived, monkeypatch):
-        """A declared name was written, so it reads back without a rebuild; only another name reaches the reader."""
-        monkeypatch.setattr(api, 'expression_node', lambda *a, **k: pytest.fail('a declared name must not lower'))
-        table = sps.read_archive(archived).evaluate('total_gen')
-        assert table.columns == ['snapshot', 'value'], 'a declared name off an archive reads its written table'

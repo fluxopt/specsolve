@@ -15,7 +15,6 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._archive_layout import _with_run
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -398,9 +397,3 @@ class TestTheTypesEveryReaderAgreesOn:
         archived = pl.read_parquet(tmp_path / 'run' / 'answer' / 'primal' / 'p.parquet')
         assert archived['t'].dtype == written
         assert archived['t'].to_list() == live['t'].cast(written).to_list(), 'the same labels, as the same instants'
-
-    def test_an_unsigned_integer_int64_cannot_hold_is_archived_as_it_arrived(self) -> None:
-        table = _with_run(pl.LazyFrame({'id': pl.Series([2**64 - 1], dtype=pl.UInt64)}), 'run').collect()
-        assert table['id'].to_list() == [2**64 - 1], (
-            'a UInt64 past Int64 keeps its value rather than failing the archive'
-        )

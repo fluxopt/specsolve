@@ -15,6 +15,13 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.differential import both_lanes_refuse, differential
+from tests.models import (
+    DATA_PARITY_MAP,
+    DATA_PARITY_P_MAX,
+    DATA_PARITY_RELATION_SPEC,
+    data_parity_tidy,
+    data_parity_written,
+)
 from tests.oracle import pd, specsolve_linopy  # skips the module without the oracle
 
 if TYPE_CHECKING:
@@ -32,17 +39,6 @@ SPEC = {
 ACCEPTED = 'accepted'
 
 
-def _tidy(**cols: list[Any]) -> pl.DataFrame:
-    return pl.DataFrame(cols)
-
-
-def _written(tmp_path: Path, spec: dict) -> Path:
-    """*spec* on disk, because the linopy lane only takes a path."""
-    path = tmp_path / 'spec.yaml'
-    path.write_text(pyyaml.safe_dump(spec))
-    return path
-
-
 @dataclass(frozen=True)
 class Case:
     """One malformed (or valid) attachment, in both representations."""
@@ -56,7 +52,11 @@ class Case:
 
 def _cases() -> list[Case]:
     labels = {'f': ['a', 'b']}
-    good_r = {**labels, 'cost': _tidy(f=['a', 'b'], value=[1.0, 2.0]), 'cap': _tidy(f=['a', 'b'], value=[5.0, 5.0])}
+    good_r = {
+        **labels,
+        'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, 2.0]),
+        'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0]),
+    }
     good_e = {**labels, 'cost': pd.Series({'a': 1.0, 'b': 2.0}), 'cap': pd.Series({'a': 5.0, 'b': 5.0})}
     return [
         Case('valid', good_r, good_e, ACCEPTED),
@@ -68,41 +68,41 @@ def _cases() -> list[Case]:
         ),
         Case(
             'bound parameter sparse',
-            {**good_r, 'cap': _tidy(f=['a'], value=[5.0])},
+            {**good_r, 'cap': data_parity_tidy(f=['a'], value=[5.0])},
             {**good_e, 'cap': pd.Series({'a': 5.0})},
             DataError,  # a missing bound has no reading, so law 8 refuses rather than guessing
         ),
         Case(
             'coefficient sparse',
-            {**good_r, 'cost': _tidy(f=['a'], value=[1.0])},
+            {**good_r, 'cost': data_parity_tidy(f=['a'], value=[1.0])},
             {**good_e, 'cost': pd.Series({'a': 1.0})},
             # The ordinary case: a missing row is a zero coefficient (the data-attachment rules).
             ACCEPTED,
         ),
         Case(
             'duplicated coordinate row',
-            {**good_r, 'cost': _tidy(f=['a', 'a', 'b'], value=[1.0, 9.0, 2.0])},
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'a', 'b'], value=[1.0, 9.0, 2.0])},
             {**good_e, 'cost': pd.Series([1.0, 9.0, 2.0], index=pd.Index(['a', 'a', 'b'], name='f'))},
             # Which value applies is undefined, so neither lane may pick one.
             DataError,
         ),
         Case(
             'label the dimension does not have',
-            {**good_r, 'cost': _tidy(f=['a', 'zz'], value=[1.0, 2.0])},
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'zz'], value=[1.0, 2.0])},
             {**good_e, 'cost': pd.Series({'a': 1.0, 'zz': 2.0})},
             # Present and unaddressable is a typo, not sparsity (#350).
             DataError,
         ),
         Case(
             'a null value',
-            {**good_r, 'cost': _tidy(f=['a', 'b'], value=[1.0, None])},
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, None])},
             {**good_e, 'cost': pd.Series({'a': 1.0, 'b': None})},
             # A row claiming the coordinate while its value denies it says both at once.
             DataError,
         ),
         Case(
             'a NaN value',
-            {**good_r, 'cost': _tidy(f=['a', 'b'], value=[1.0, float('nan')])},
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, float('nan')])},
             {**good_e, 'cost': pd.Series({'a': 1.0, 'b': float('nan')})},
             # The same hole, in the only spelling pandas has for one.
             DataError,
@@ -116,7 +116,7 @@ def _cases() -> list[Case]:
         ),
         Case(
             'a hole in a bound',
-            {**good_r, 'cap': _tidy(f=['a', 'b'], value=[5.0, None])},
+            {**good_r, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, None])},
             {**good_e, 'cap': pd.Series({'a': 5.0, 'b': None})},
             DataError,
         ),
@@ -173,7 +173,11 @@ class TestAHole:
     def test_a_hole_is_named_where_it_sits_rather_than_as_a_divisor(self, spec_path: Path):
         """`x * cost` divides by nothing, so a hole in `cost` is refused at attach as a hole."""
         labels = {'f': ['a', 'b']}
-        holed = {**labels, 'cost': _tidy(f=['a', 'b'], value=[1.0, None]), 'cap': _tidy(f=['a', 'b'], value=[5.0, 5.0])}
+        holed = {
+            **labels,
+            'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, None]),
+            'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0]),
+        }
         linopy_lane = {**labels, 'cost': pd.Series({'a': 1.0, 'b': None}), 'cap': pd.Series({'a': 5.0, 'b': 5.0})}
 
         with pytest.raises(DataError, match="parameter 'cost'") as relational_error:
@@ -193,29 +197,17 @@ class TestAHole:
             pytest.param(float('nan'), id='a-scalar'),
             pytest.param([1.0, float('nan')], id='a-sequence'),
             pytest.param({'a': 1.0, 'b': None}, id='a-dict'),
-            pytest.param(_tidy(f=['a', 'b'], value=[1.0, None]), id='a-tidy-table'),
+            pytest.param(data_parity_tidy(f=['a', 'b'], value=[1.0, None]), id='a-tidy-table'),
         ],
     )
     def test_a_hole_is_refused_in_every_shape_a_source_arrives_in(self, spec_path: Path, holed: Any):
         """One source object, both lanes — the linopy lane asks at a different site per shape."""
-        sources = {'f': ['a', 'b'], 'cost': holed, 'cap': _tidy(f=['a', 'b'], value=[5.0, 5.0])}
+        sources = {'f': ['a', 'b'], 'cost': holed, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0])}
 
         both_lanes_refuse(spec_path, sources, match='no value')
 
 
-#: A relation-carrying dimension.
-RELATION_SPEC = {
-    'dimensions': {'g': {}, 'b': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'g', 'values': 'b'}},
-    'parameters': {'p_max': {'dims': ['g']}},
-    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=gen_bus[b]) <= 10'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
-
-_P_MAX = {'p_max': _tidy(g=['w', 's'], value=[5.0, 5.0])}
-_LABELS = {'g': _tidy(g=['w', 's']), 'b': _tidy(b=['n', 'e'])}
-_MAP = {'gen_bus': _tidy(g=['w', 's'], b=['n', 'e'])}
+_LABELS = {'g': data_parity_tidy(g=['w', 's']), 'b': data_parity_tidy(b=['n', 'e'])}
 
 
 #: A relation whose target is a temporal dimension.
@@ -268,22 +260,22 @@ class TestARelation:
         """A date and a midnight datetime are one instant, whichever spells the labels or the columns (#1630)."""
         days = _days()
         sources = {
-            **_P_MAX,
+            **DATA_PARITY_P_MAX,
             'd': _spelled(labels, {'d': days}, tmp_path / 'd.parquet'),
             'g': ['w', 's'],
             'cap': _spelled(column, {'d': days, 'value': [3.0, 7.0]}, tmp_path / 'cap.parquet'),
             'day_of': _spelled(column, {'g': ['w', 's'], 'd': [days[0], days[0]]}, tmp_path / 'day_of.parquet'),
         }
-        with differential(_written(tmp_path, TEMPORAL_RELATION_SPEC), sources) as run:
+        with differential(data_parity_written(tmp_path, TEMPORAL_RELATION_SPEC), sources) as run:
             assert run.oracle == pytest.approx(3.0), 'one day, one cap, both generators under it, on both lanes'
 
 
 class TestTheShapeOfASource:
     def test_a_multi_indexed_series_is_refused_on_both_lanes(self, tmp_path):
         """A MultiIndex restates the declared dimensions and can contradict them, so it is refused."""
-        path = _written(tmp_path, RELATION_SPEC)
+        path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
         deep = pd.MultiIndex.from_tuples([('w', 0), ('s', 0)], names=['g', 'k'])
-        sources = {'p_max': pd.Series([5.0, 5.0], index=deep), **_LABELS, **_MAP}
+        sources = {'p_max': pd.Series([5.0, 5.0], index=deep), **_LABELS, **DATA_PARITY_MAP}
 
         sentence = both_lanes_refuse(path, sources, match='MultiIndex is not a source')
         assert "['g', 'value']" in sentence, 'and it names the tidy table the caller should pass'
@@ -296,7 +288,7 @@ class TestTheShapeOfASource:
             'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
             'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
         }
-        path = _written(tmp_path, spec)
+        path = data_parity_written(tmp_path, spec)
         sources = {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))}
 
         sentence = both_lanes_refuse(path, sources, match='runs along one dimension')
@@ -324,7 +316,7 @@ def _instants(unit: str, time_zone: str | None = None, *, nanoseconds: int = 0) 
 def _temporal_sources(*, labels: pl.Series, cap: pl.Series, day_of: pl.Series) -> dict[str, Any]:
     """The temporal relation model's sources, its three datetime columns given."""
     return {
-        **_P_MAX,
+        **DATA_PARITY_P_MAX,
         'cap': pl.DataFrame({'d': cap, 'value': [3.0, 7.0]}),
         'd': pl.DataFrame({'d': labels}),
         'g': ['w', 's'],
@@ -341,28 +333,13 @@ _DATES = _EVEN.cast(pl.Date)
 class TestTheLabelsOfADimension:
     def test_a_dimension_s_labels_are_a_table_on_both_lanes(self, tmp_path):
         """A polars table of labels under the dimension's own key reaches both lanes."""
-        path = _written(tmp_path, RELATION_SPEC)
-        sources = {**_P_MAX, **_LABELS, **_MAP}
+        path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
+        sources = {**DATA_PARITY_P_MAX, **_LABELS, **DATA_PARITY_MAP}
 
         with sps.solve(path, sources) as relational:
             assert relational.is_ok
         built = specsolve_linopy.build(path, sources)
         assert set(built.variables['x'].coords['g'].to_numpy()) == {'w', 's'}, 'the linopy lane read the same labels'
-
-    def test_a_dimension_s_labels_may_be_a_parquet_path_without_pyarrow(self, tmp_path, monkeypatch, polars_parquet):
-        """The linopy lane brings pandas and xarray, and nothing says it brings pyarrow."""
-        import sys
-
-        path = _written(tmp_path, RELATION_SPEC)
-        labels = tmp_path / 'g.parquet'
-        _tidy(g=['w', 's']).write_parquet(labels)
-        sources = {**_P_MAX, **_MAP, 'b': _tidy(b=['n', 'e']), 'g': str(labels)}
-
-        monkeypatch.setitem(sys.modules, 'pyarrow', None)
-        with sps.solve(path, sources) as relational:
-            assert relational.is_ok
-        built = specsolve_linopy.build(path, sources)
-        assert set(built.variables['x'].coords['g'].to_numpy()) == {'w', 's'}, 'the linopy lane read the same path'
 
     @pytest.mark.parametrize(
         ('labels', 'column', 'zone'),
@@ -380,7 +357,7 @@ class TestTheLabelsOfADimension:
             't': pl.DataFrame({'t': _instants(labels, zone)}),
             'cap': pl.DataFrame({'t': _instants(column, zone), 'value': [3.0, 4.0]}),
         }
-        with differential(_written(tmp_path, TEMPORAL_BOUND_SPEC), sources) as run:
+        with differential(data_parity_written(tmp_path, TEMPORAL_BOUND_SPEC), sources) as run:
             assert run.oracle == pytest.approx(7.0), 'each instant takes its own cap, on both lanes'
 
     @pytest.mark.parametrize(
@@ -428,5 +405,5 @@ class TestTheLabelsOfADimension:
     )
     def test_a_datetime_label_the_dimension_cannot_hold_is_refused_on_both_lanes(self, tmp_path, sources, owner, match):
         """A cast that drops a nanosecond, or a compare across two clocks, is refused rather than made."""
-        sentence = both_lanes_refuse(_written(tmp_path, TEMPORAL_RELATION_SPEC), sources, match=match)
+        sentence = both_lanes_refuse(data_parity_written(tmp_path, TEMPORAL_RELATION_SPEC), sources, match=match)
         assert sentence.startswith(owner), 'the refusal names what carried the label'

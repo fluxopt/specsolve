@@ -14,32 +14,8 @@ import yaml as pyyaml
 import specsolve as sps
 from tests.conftest import DISPATCH_SPEC, dispatch_spec_path, override
 from tests.differential import differential
+from tests.models import RESOLUTION_PARITY_ACCEPTED
 from tests.oracle import pd, specsolve_linopy  # skips the module without the oracle
-
-#: Where-strings that must build *identically* on both lanes, covering every
-#: resolved condition type (see the exhaustiveness test below). The dimension
-#: comparisons are always-true: a condition that removes every variable from a
-#: constraint row is pinned separately below.
-ACCEPTED = [
-    'True',
-    'p_max',
-    'p_max > 0',
-    'snapshot >= 0',
-    'position(snapshot) >= 0',
-    'NOT p_max > 150',
-    'p_max > 0 AND snapshot >= 0',
-    'p_max > 0 OR snapshot >= 0',
-    #: Folded to `p_max > 0` at load; the claim is that a file may say it.
-    'p_max > 0 AND True',
-    #: The one position a literal survives to: alone, and false.
-    'False',
-    #: Two parameters compared, with arithmetic on a side, a count reducing a
-    #: dimension away, and a condition read at the neighbouring coordinate.
-    'p_max > cost',
-    'p_max >= 0.5 * p_max',
-    'count(load, over=snapshot) >= 1',
-    'p_max > 0 OR shift(load > 100, along=snapshot, offset=1)',
-]
 
 #: Conditions this sweep cannot host, with the test or frozen case that checks each instead. A
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
@@ -50,22 +26,8 @@ COVERED_ELSEWHERE = {
     'RelationPairComparison': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
     'RelationDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
     'JoinedCondition': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
-    'ConditionReference': 'tests/test_resolution_parity.py::test_a_named_condition_builds_the_model_its_condition_builds',
+    'ConditionReference': 'tests/internals/engine/test_engine.py::test_a_named_condition_builds_the_model_its_condition_builds',
 }
-
-
-def _both_lanes_agree(path, data, where):
-    """Both lanes build the same number of `p` variables from *path*, and end in the same status."""
-    m = specsolve_linopy.build(path, data)
-    linopy_rows = int((m.variables['p'].labels != -1).sum())
-    linopy_status = m.solve(solver_name='highs')[1]
-
-    with sps.build(path, data) as model:
-        relational_rows = model._built.variables['p'].table.select(pl.len()).collect().item()
-        relational_status = model.solve().termination_condition
-
-    assert linopy_rows == relational_rows, f'{where}: {linopy_rows} vs {relational_rows} variables'
-    assert linopy_status == relational_status, f'{where}: {linopy_status} vs {relational_status}'
 
 
 #: A dimension the data leaves with **no labels**, and a variable reduced over
@@ -126,18 +88,6 @@ class TestBothLanesResolveAConditionAlike:
         with pytest.raises(ValueError, match='decides nothing'):
             sps.check(path)
 
-    @pytest.mark.parametrize('where', ACCEPTED)
-    def test_both_lanes_build_the_same_model(self, tmp_path, dispatch_spec_inputs, where):
-        """Both lanes agree on *which* model they built, feasible or not."""
-        _both_lanes_agree(dispatch_spec_path(tmp_path, **{'variables.p.where': where}), dispatch_spec_inputs, where)
-
-    def test_a_named_condition_builds_the_model_its_condition_builds(self, tmp_path, dispatch_spec_inputs):
-        """A `conditions:` entry read by name leaves absent what its condition leaves absent, on both lanes."""
-        named = dispatch_spec_path(
-            tmp_path, **{'conditions.generates': {'condition': 'p_max > 150'}, 'variables.p.where': 'NOT generates'}
-        )
-        _both_lanes_agree(named, dispatch_spec_inputs, 'NOT generates')
-
     def test_every_resolved_condition_is_parity_tested(self):
         """Every resolved condition is in ACCEPTED or COVERED_ELSEWHERE, so a new node cannot arrive untested."""
         import dataclasses
@@ -157,7 +107,7 @@ class TestBothLanesResolveAConditionAlike:
                 if dataclasses.is_dataclass(child):
                     walk(child)
 
-        for where in ACCEPTED:
+        for where in RESOLUTION_PARITY_ACCEPTED:
             mask = to_spec(override(DISPATCH_SPEC, **{'variables.p.where': where})).program.variables['p'].where
             walk(None if mask is None else mask.root)
         covered |= {t for t in expected if t.__name__ in COVERED_ELSEWHERE}

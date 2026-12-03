@@ -5,9 +5,6 @@
 
 from __future__ import annotations
 
-import gc
-import weakref
-from dataclasses import replace
 from typing import Any, NamedTuple
 
 import polars as pl
@@ -15,63 +12,13 @@ import pytest
 from mathspec import to_spec
 
 import specsolve as sps
-from specsolve._sources import attachable
-from tests.conftest import expanded, override, port_sources
-from tests.models import KNAPSACK
-
-GENERATORS = ['wind', 'solar', 'gas']
-SNAPSHOTS = [0, 1, 2, 3]
-COORDINATES = {'snapshot': SNAPSHOTS, 'generator': GENERATORS}
-
-
-def sources() -> dict[str, pl.DataFrame]:
-    """`examples/dispatch.yaml`'s data, small enough to read in a failure."""
-    return {
-        'p_max': pl.DataFrame({'generator': GENERATORS, 'value': [100.0, 60.0, 200.0]}),
-        'cost': pl.DataFrame({'generator': GENERATORS, 'value': [1.0, 2.0, 50.0]}),
-        'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [40.0, 80.0, 55.0, 95.0]}),
-    }
-
-
-#: Which plants may serve which zone, and how well. Every coefficient of
-#: `examples/dispatch.yaml` is a 1 and its objective has no constant, so this
-#: model moves what that one cannot: a coefficient, a coefficient's column, a
-#: coefficient's row, and the objective constant.
-ZONES = ['north', 'south']
-PLANTS = ['a', 'b', 'c', 'd']
-REACH = {
-    'dimensions': {'zone': {'dtype': 'str'}, 'plant': {'dtype': 'str'}},
-    'parameters': {
-        'reach': {'dims': ['zone', 'plant'], 'missing': 0},
-        'cost': {'dims': ['plant']},
-        'demand': {'dims': ['zone']},
-        'levy': {'dims': []},
-    },
-    'variables': {'p': {'dims': ['plant'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'meet': {'dims': ['zone'], 'expression': 'sum(reach * p, over=plant) >= demand'}},
-    #: `levy` is the objective's **constant**: the one term with no column.
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost) + levy'},
-}
-
-
-def reaching(*served: tuple[str, str, float]) -> pl.DataFrame:
-    """A `reach` table. An absent row is a zero coefficient (the data-attachment rules), so it drops the coefficient."""
-    return pl.DataFrame(
-        {'zone': [z for z, _, _ in served], 'plant': [p for _, p, _ in served], 'value': [v for _, _, v in served]},
-        schema={'zone': pl.String, 'plant': pl.String, 'value': pl.Float64},
-    )
-
-
-def reach_sources() -> dict[str, pl.DataFrame]:
-    """North reached by the two cheap plants, south by the two dear ones."""
-    return {
-        'zone': pl.DataFrame({'zone': ZONES}),
-        'plant': pl.DataFrame({'plant': PLANTS}),
-        'reach': reaching(('north', 'a', 1.0), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)),
-        'cost': pl.DataFrame({'plant': PLANTS, 'value': [1.0, 2.0, 3.0, 4.0]}),
-        'demand': pl.DataFrame({'zone': ZONES, 'value': [60.0, 30.0]}),
-        'levy': pl.DataFrame({'value': [5.0]}),
-    }
+from tests.conftest import (
+    UPDATE_COORDINATES,
+    UPDATE_GENERATORS,
+    UPDATE_SNAPSHOTS,
+    update_sources,
+)
+from tests.models import KNAPSACK, UPDATE_REACH, update_reach_sources, update_reaching
 
 
 class Rung(NamedTuple):
@@ -85,8 +32,8 @@ class Rung(NamedTuple):
 def _case(rung: Rung, dispatch_yaml: Any) -> tuple[Any, dict[str, Any]]:
     """The rung's model and the sources that build it, labels included."""
     return {
-        'dispatch': lambda: (dispatch_yaml, sources() | COORDINATES),
-        'reach': lambda: (REACH, reach_sources()),
+        'dispatch': lambda: (dispatch_yaml, update_sources() | UPDATE_COORDINATES),
+        'reach': lambda: (UPDATE_REACH, update_reach_sources()),
         'knapsack': lambda: KNAPSACK.inputs,
     }[rung.model]()
 
@@ -100,26 +47,32 @@ def _case(rung: Rung, dispatch_yaml: Any) -> tuple[Any, dict[str, Any]]:
 #: changes the answer.
 RUNGS = [
     pytest.param(
-        Rung('dispatch', {'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}, True),
+        Rung(
+            'dispatch', {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}, True
+        ),
         id='rhs',
     ),
     pytest.param(
-        Rung('dispatch', {'cost': pl.DataFrame({'generator': GENERATORS, 'value': [9.0, 2.0, 1.0]})}, True),
+        Rung('dispatch', {'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [9.0, 2.0, 1.0]})}, True),
         id='objective',
     ),
     pytest.param(
-        Rung('dispatch', {'p_max': pl.DataFrame({'generator': GENERATORS, 'value': [80.0, 70.0, 90.0]})}, True),
+        Rung('dispatch', {'p_max': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [80.0, 70.0, 90.0]})}, True),
         id='bounds',
     ),
     pytest.param(
-        Rung('dispatch', {'p_max': pl.DataFrame({'generator': GENERATORS, 'value': [100.0, 60.0, 0.0]})}, False),
+        Rung('dispatch', {'p_max': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [100.0, 60.0, 0.0]})}, False),
         id='condition',
     ),
     pytest.param(Rung('reach', {'levy': pl.DataFrame({'value': [500.0]})}, True), id='objective constant'),
     pytest.param(
         Rung(
             'reach',
-            {'reach': reaching(('north', 'a', 0.5), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0))},
+            {
+                'reach': update_reaching(
+                    ('north', 'a', 0.5), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)
+                )
+            },
             False,
         ),
         id='a coefficient moved',
@@ -127,7 +80,11 @@ RUNGS = [
     pytest.param(
         Rung(
             'reach',
-            {'reach': reaching(('north', 'c', 1.0), ('north', 'd', 1.0), ('south', 'a', 1.0), ('south', 'b', 1.0))},
+            {
+                'reach': update_reaching(
+                    ('north', 'c', 1.0), ('north', 'd', 1.0), ('south', 'a', 1.0), ('south', 'b', 1.0)
+                )
+            },
             False,
         ),
         id='a coefficient changed column',
@@ -135,7 +92,11 @@ RUNGS = [
     pytest.param(
         Rung(
             'reach',
-            {'reach': reaching(('north', 'a', 1.0), ('south', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0))},
+            {
+                'reach': update_reaching(
+                    ('north', 'a', 1.0), ('south', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)
+                )
+            },
             False,
         ),
         id='a coefficient changed row',
@@ -144,89 +105,11 @@ RUNGS = [
 ]
 
 
-@pytest.fixture
-def model(dispatch_yaml):
-    """The example dispatch on its own data, built and open for the test's duration."""
-    with sps.build(dispatch_yaml, sources() | COORDINATES) as model:
-        yield model
-
-
 def _priced(program: Any) -> list[str]:
     """The constraints an answer carries prices for — none, where a variable is discrete."""
     if any(v.domain != 'continuous' for v in program.variables.values()):
         return []
     return list(program.constraints)
-
-
-# ---------------------------------------------------------------------------
-# the same oracle, over models nobody here wrote
-# ---------------------------------------------------------------------------
-
-#: One walk over a port's own data. **1.0 first** pins determinism: two builds
-#: of one model have to hash alike or no driver takes the fast path. Then two
-#: scalings, each updated off the state the last one left.
-WALK = [1.0, 1.25, 0.8]
-
-#: `tsp_mtz` walks nowhere: gr17's branch-and-bound is seconds a solve and a
-#: walk takes three of them per model, which is a third of the suite's runtime
-#: for one port. The other three discrete ports reach the same paths in a tenth
-#: of the time.
-TOO_SLOW_TO_WALK = {'tsp_mtz'}
-
-#: `transport_modes` prices two of its eleven connections at 12 — `d1_c1_road`
-#: and `d2_c2_rail` — so once the walk scales the stocks the optimum is reached
-#: at more than one vertex, and which one a solve lands on is a simplex route
-#: rather than an answer, so its primal values are not compared. Book data, so
-#: the tie is not ours to perturb away.
-ALTERNATE_OPTIMA = {'transport_modes'}
-
-#: Constraints whose prices the walk compares for layout but not for numbers.
-#: An investment optimum sits on a kink of the piecewise-linear value of
-#: capacity — the marginal MW is worth more than capex on one side of a load
-#: level and less on the other — so how the capacity rent splits across the
-#: snapshots binding there is a free dual ray, and a warm-started re-solve
-#: legitimately lands on a different split than a cold one. The objective, the
-#: layouts and every other price (`balance`, whose degeneracy would move the
-#: objective) stay exact.
-NONUNIQUE_PRICES: dict[str, set[str]] = {'multi_period': {'within_cap'}}
-
-
-def _declared(given: dict[str, Any], program: Any) -> dict[str, Any]:
-    """*given* less the names the model never declares, which `update` refuses and `build` ignores."""
-    return {name: value for name, value in given.items() if name in attachable(program)}
-
-
-def _scaled(given: dict[str, Any], by: float) -> dict[str, Any]:
-    """*given* with every dimensioned real-valued table scaled, and nothing else.
-
-    Dimensioned, because a **scalar** in this corpus is as often a formulation
-    constant as a quantity — `tsp_mtz`'s ``n`` is the Miller-Tucker-Zemlin
-    bound — and scaling one of those writes a different *model* rather than
-    different numbers for the same one. Real-valued for the same reason: an
-    integer index or a label is structure.
-    """
-    scalable = pl.col('value') * by
-    return {
-        name: value.with_columns(scalable)
-        if isinstance(value, pl.DataFrame) and value.schema.get('value') == pl.Float64 and len(value.columns) > 1
-        else value
-        for name, value in given.items()
-    }
-
-
-def _prices(result: Any, program: Any) -> dict[str, pl.DataFrame] | None:
-    """Every constraint's prices, or ``None`` where this answer carries none."""
-    try:
-        return {name: result.dual(name) for name in program.constraints}
-    except sps.errors.SpecsolveError:
-        return None
-
-
-def _laid_out_alike(got: pl.DataFrame, want: pl.DataFrame, *, values: bool, where: str) -> None:
-    """*got* is *want*'s table: same coordinates in the same order, same numbers."""
-    assert got.drop('value').equals(want.drop('value')), f'{where}: came back keyed or ordered differently'
-    if values:
-        assert got['value'].to_list() == pytest.approx(want['value'].to_list()), f'{where}: different numbers'
 
 
 class TestAnUpdateAnswersWhatAFreshBuildAnswers:
@@ -265,87 +148,6 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
             assert moved != first, 'the rung has to move the answer, or the way back proves nothing'
             assert back == first, 'the solver kept a number the second update took back'
             assert model.metrics().solver_instances == 1, 'each update moved only numbers, so the solver stayed loaded'
-
-    def test_a_update_walk_answers_what_a_fresh_build_answers(self, port):
-        """The oracle again, over ported models, three updates deep."""
-        if port['name'] in TOO_SLOW_TO_WALK:
-            pytest.skip(f'{port["name"]} is too slow to walk — see TOO_SLOW_TO_WALK')
-
-        program = expanded(port['spec']).program
-        given = _declared(port_sources(port['name']), program)
-
-        with sps.build(expanded(port['spec']), given) as model:
-            model.solve()
-            for step, factor in enumerate(WALK):
-                change = _scaled(given, factor)
-                where = f'{port["name"]} x{factor}'
-                with sps.solve(expanded(port['spec']), change) as reference:
-                    got = model.update(change).solve(start=None)
-
-                    assert got.termination_condition == reference.termination_condition, (
-                        f'{where}: terminated differently'
-                    )
-                    assert got.has_primal == reference.has_primal, f'{where}: one left values and the other did not'
-                    if reference.has_primal:
-                        assert got.objective == pytest.approx(reference.objective), f'{where}: a different optimum'
-                        wanted = _prices(reference, program)
-                        assert (_prices(got, program) is None) == (wanted is None), (
-                            f'{where}: one is priced and one is not'
-                        )
-                        unique = port['name'] not in ALTERNATE_OPTIMA
-                        for name in program.variables:
-                            _laid_out_alike(
-                                got.primal(name),
-                                reference.primal(name),
-                                values=wanted is not None and unique,
-                                where=f'{where} {name}',
-                            )
-                        for name in wanted or {}:
-                            exact = name not in NONUNIQUE_PRICES.get(port['name'], set())
-                            _laid_out_alike(got.dual(name), wanted[name], values=exact, where=f'{where} {name} price')
-
-                if not step:
-                    assert model.metrics().solver_instances == 1, (
-                        'the same numbers updated have to hash alike, or no driver ever takes the fast path'
-                    )
-
-
-def _tables(spec: Any) -> Any:
-    """*model*'s solver tables, read off it built on the reach data."""
-    with sps.build(spec, reach_sources()) as built:
-        return built._built.tables
-
-
-#: The three fields of the digest **no rung above can reach**: a variable's
-#: type, a row's comparison and the objective's direction all come from the
-#: YAML, so they are pinned one edit of the entry apart.
-DECLARED = [
-    pytest.param({'variables.p.domain': 'integer'}, id='a variable type'),
-    pytest.param({'constraints.meet.expression': 'sum(reach * p, over=plant) == demand'}, id="a row's comparison"),
-    pytest.param({'objective.sense': 'maximize'}, id='the sense'),
-]
-
-
-#: The counts, which no edit of an entry reaches either.
-COUNTS = [pytest.param('column_count', id='the column count'), pytest.param('row_count', id='the row count')]
-
-
-def _hashes(monkeypatch) -> list[int]:
-    """A counter of every ask for a digest, from however many objects ask.
-
-    A plain property in place of the `cached_property`, so one object asked
-    twice counts twice. Each count below is one object asked once.
-    """
-    from specsolve._sinks.tables import SinkTables
-
-    taken: list[int] = []
-    real = SinkTables.structure.func
-    monkeypatch.setattr(
-        SinkTables,
-        'structure',
-        property(lambda self: (taken.append(1), real(self))[1]),
-    )
-    return taken
 
 
 #: The option name each sink gives a time limit; `solver_options` is forwarded
@@ -397,131 +199,62 @@ class TestWhenTheSolverIsLoadedAgain:
                 'one that moves a solver index has to load the model again'
             )
 
-    @pytest.mark.parametrize('edited', DECLARED)
-    def test_the_digest_moves_where_an_entry_moved(self, edited):
-        """What a re-solve may not change, checked directly for want of a rung."""
-        assert _tables(REACH).structure != _tables(override(REACH, **edited)).structure, (
-            'a model a re-solve may not be pushed onto has to hash differently'
-        )
-
-    @pytest.mark.parametrize('count', COUNTS)
-    def test_the_digest_reads_the_counts_that_frame_its_vectors(self, count):
-        """The counts say where one hashed vector ends and the next begins."""
-        tables = _tables(REACH)
-        moved = replace(tables, **{count: getattr(tables, count) + 1})
-        assert moved.structure != tables.structure, (
-            f'{count} is framing, not decoration: the same bytes split elsewhere'
-        )
-
-    def test_a_solve_that_is_never_rebuilt_never_hashes_the_model(self, model, monkeypatch):
-        """One solve, no digest — the comparison it would feed does not exist (#1608)."""
-        taken = _hashes(monkeypatch)
-        model.solve()
-        assert taken == [], (
-            f'a first solve has nothing to compare against, so it hashed {len(taken)} time(s) for nothing'
-        )
-
-    def test_a_rebuild_takes_the_evidence_and_the_fast_path_still_holds(self, model, monkeypatch):
-        """One digest per solve, and the fast path still holds (#1608)."""
-        taken = _hashes(monkeypatch)
-        model.solve()
-        model.update({'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}).solve()
-        assert model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
-        assert len(taken) == 2, (
-            f'two solves take two digests — the outgoing model at the rebuild and the incoming one at the '
-            f'comparison — and not {len(taken)}'
-        )
-
-        model.update({'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [11.0, 21.0, 31.0, 41.0]})}).solve()
-        assert model.metrics().solver_instances == 1, 'and again'
-        assert len(taken) == 3, f'each further solve adds one, not two: {len(taken)} after three solves'
-
-    def test_solving_the_same_model_twice_keeps_it_without_a_rebuild_between(self, model, monkeypatch):
-        """A second solve of an *unchanged* model still takes the fast path (#1608)."""
-        taken = _hashes(monkeypatch)
-        model.solve()
-        model.solve()
-        assert model.metrics().solver_instances == 1, 'and keeping it means not loading it twice'
-        assert len(taken) == 2, f'the outgoing model and the incoming one, as ever, not {len(taken)}'
-
-    def test_a_rebuild_leaves_the_held_solver_pinning_none_of_the_old_model(self, model):
-        """What outlives a build is the digest, never the tables it was read from (#1608)."""
-        model.solve()
-        released = weakref.ref(model._built.tables.matrix)
-        model.update({'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [12.0, 22.0, 32.0, 42.0]})})
-        gc.collect()
-        assert released() is None, (
-            "the rebuilt-over model's matrix is still reachable, so the solver kept a whole model"
-        )
-
-    def test_a_solve_asking_for_other_options_loads_the_model_again(self, model, solver_name):
+    def test_a_solve_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
         """Options are recorded at the load, so they are part of what may be kept."""
         option = LIMITS[solver_name]
-        model.solve(solver_name=solver_name, solver_options={option: 60.0})
-        model.solve(solver_name=solver_name, solver_options={option: 120.0})
-        assert model.metrics().solver_instances == 2, 'a solver told the first options cannot be told others'
+        update_model.solve(solver_name=solver_name, solver_options={option: 60.0})
+        update_model.solve(solver_name=solver_name, solver_options={option: 120.0})
+        assert update_model.metrics().solver_instances == 2, 'a solver told the first options cannot be told others'
 
-        model.solve(solver_name=solver_name, solver_options={option: 120.0})
-        assert model.metrics().solver_instances == 2, 'the same options ask for the model the solver already holds'
-
-    def test_a_cost_falling_to_zero_shrinks_the_objective_and_keeps_the_solver(self):
-        """The objective table may change height across an update, and the solver is not loaded again for it."""
-        given = reach_sources()
-        with sps.build(REACH, given) as model:
-            model.solve()
-            before = model._built.tables.obj.height
-            assert model.metrics().solver_instances == 1, 'the first solve has nothing loaded to keep'
-
-            zeroed = pl.DataFrame({'plant': PLANTS, 'value': [0.0, 2.0, 3.0, 4.0]})
-            updated = model.update({'cost': zeroed}).solve()
-
-            assert model._built.tables.obj.height == before - 1, 'the zero cost should have left the objective table'
-            assert model.metrics().solver_instances == 1, 'a cost is pushed, so a cost falling to zero may not reload'
-
-        with sps.build(REACH, {**given, 'cost': zeroed}) as fresh:
-            assert updated.objective == fresh.solve().objective, (
-                'the pushed cost vector disagrees with the one a cold build hands over'
-            )
+        update_model.solve(solver_name=solver_name, solver_options={option: 120.0})
+        assert update_model.metrics().solver_instances == 2, (
+            'the same options ask for the model the solver already holds'
+        )
 
 
 class TestWhatAnUpdateTakesAndLeaves:
-    def test_a_update_takes_a_change_at_a_time_and_keeps_the_rest(self, dispatch_yaml, model):
+    def test_a_update_takes_a_change_at_a_time_and_keeps_the_rest(self, dispatch_yaml, update_model):
         """Partial by construction: what is not named keeps what `build` bound."""
-        every = {**sources(), 'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [1.0, 2.0, 3.0, 4.0]})}
-        with sps.solve(dispatch_yaml, every | COORDINATES) as reference:
-            updated = model.update({'load': every['load']}).solve()
+        every = {
+            **update_sources(),
+            'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [1.0, 2.0, 3.0, 4.0]}),
+        }
+        with sps.solve(dispatch_yaml, every | UPDATE_COORDINATES) as reference:
+            updated = update_model.update({'load': every['load']}).solve()
             assert updated.objective == pytest.approx(reference.objective)
 
-    def test_a_update_may_be_repeated_and_each_answer_is_its_own(self, model):
+    def test_a_update_may_be_repeated_and_each_answer_is_its_own(self, update_model):
         """The loop `update` exists for: attach, solve, read, attach again."""
         served = []
         for scale in (0.5, 1.0, 1.5):
-            load = pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [40.0 * scale] * len(SNAPSHOTS)})
-            served.append(model.update({'load': load}).solve().primal('p')['value'].sum())
+            load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [40.0 * scale] * len(UPDATE_SNAPSHOTS)})
+            served.append(update_model.update({'load': load}).solve().primal('p')['value'].sum())
 
         assert served == sorted(served), f'{served} — more load must dispatch more power'
-        assert model.metrics().solver_instances == 1, 'a scaled right-hand side moves no solver index'
+        assert update_model.metrics().solver_instances == 1, 'a scaled right-hand side moves no solver index'
 
-    def test_a_result_from_before_a_update_keeps_reading(self, model):
+    def test_a_result_from_before_a_update_keeps_reading(self, update_model):
         """A result owns its read-back, so nothing done to the model expires it."""
-        before = model.solve()
+        before = update_model.solve()
         kept = before.primal('p')
         prices = before.dual('power_balance')
 
-        after = model.update({'cost': pl.DataFrame({'generator': GENERATORS, 'value': [3.0, 1.0, 2.0]})}).solve()
+        after = update_model.update(
+            {'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [3.0, 1.0, 2.0]})}
+        ).solve()
 
         assert after.objective != before.objective, 'reordered costs move the optimum, so the two answers differ'
         assert before.primal('p').equals(kept), 'the old result still reads, and reads its own build'
         assert before.dual('power_balance').equals(prices), 'its duals too'
 
-    def test_closing_a_result_never_touches_the_model(self, model):
+    def test_closing_a_result_never_touches_the_model(self, update_model):
         """`close` releases what the result holds, never the model or the solver, so a sibling result keeps reading."""
-        first = model.solve()
-        sibling = model.solve()
+        first = update_model.solve()
+        sibling = update_model.solve()
         first.close()
 
         assert sibling.primal('p').height > 0, 'a sibling holds its own read-back'
-        assert model.solve().primal('p').height > 0, 'the model is still there to solve'
+        assert update_model.solve().primal('p').height > 0, 'the model is still there to solve'
 
     @pytest.mark.parametrize(
         ('call', 'unknown'),
@@ -530,15 +263,15 @@ class TestWhatAnUpdateTakesAndLeaves:
             pytest.param(lambda model: model.update({'snapshots': [0]}), 'snapshots', id='labels'),
         ],
     )
-    def test_a_update_refuses_a_name_the_model_does_not_declare(self, model, call, unknown):
+    def test_a_update_refuses_a_name_the_model_does_not_declare(self, update_model, call, unknown):
         """An update names what changed, so a name nothing reads is the one failure a driver cannot see."""
         with pytest.raises(sps.errors.DataError, match=unknown):
-            call(model)
+            call(update_model)
 
-    def test_a_dimension_s_labels_update_as_a_source(self, model):
+    def test_a_dimension_s_labels_update_as_a_source(self, update_model):
         """A dimension's labels are a source (the data-attachment rules), so `update` takes them like any other."""
         change = {'snapshot': [0, 1], 'load': pl.DataFrame({'snapshot': [0, 1], 'value': [5.0, 6.0]})}
-        assert model.update(change).solve().primal('p').height > 0, (
+        assert update_model.update(change).solve().primal('p').height > 0, (
             "a dimension's labels are a source, and update as one"
         )
 
@@ -590,24 +323,24 @@ class TestWhatAnUpdateTakesAndLeaves:
             assert grown.primal('cap').equals(reference.primal('cap'))
             assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
 
-    def test_a_written_file_follows_the_update(self, model, tmp_path):
+    def test_a_written_file_follows_the_update(self, update_model, tmp_path):
         """`write` reads the built model, so it reads the updated one."""
-        model.write(tmp_path / 'before.lp')
-        model.update({'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [7.0, 7.0, 7.0, 7.0]})})
-        model.write(tmp_path / 'after.lp')
+        update_model.write(tmp_path / 'before.lp')
+        update_model.update({'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [7.0, 7.0, 7.0, 7.0]})})
+        update_model.write(tmp_path / 'after.lp')
 
         after = (tmp_path / 'after.lp').read_text()
         assert (tmp_path / 'before.lp').read_text() != after
         assert '7' in after
 
-    def test_a_update_that_cannot_build_leaves_nothing_half_built(self, model):
+    def test_a_update_that_cannot_build_leaves_nothing_half_built(self, update_model):
         """The build's own rule, one call later: a failure releases the model."""
-        model.solve()
+        update_model.solve()
         with pytest.raises(sps.errors.DataError):
-            model.update({'load': pl.DataFrame({'snapshot': [0, 0, 1], 'value': [1.0, 2.0, 3.0]})})
+            update_model.update({'load': pl.DataFrame({'snapshot': [0, 0, 1], 'value': [1.0, 2.0, 3.0]})})
 
         with pytest.raises(sps.errors.SpecsolveError, match='no built model to hand over'):
-            model.solve()
+            update_model.solve()
 
     @pytest.mark.parametrize(
         'one_shot',
@@ -625,11 +358,11 @@ class TestWhatAnUpdateTakesAndLeaves:
 
     def test_diagnostics_report_the_shape_the_solver_was_handed(self, dispatch_yaml):
         """The size question `check` cannot answer, needing no data where this needs all of it."""
-        with sps.build(dispatch_yaml, sources() | COORDINATES) as model:
+        with sps.build(dispatch_yaml, update_sources() | UPDATE_COORDINATES) as model:
             model.solve()
             seen = model.metrics()
 
-            assert (seen.columns, seen.rows) == (len(SNAPSHOTS) * len(GENERATORS), len(SNAPSHOTS))
+            assert (seen.columns, seen.rows) == (len(UPDATE_SNAPSHOTS) * len(UPDATE_GENERATORS), len(UPDATE_SNAPSHOTS))
             assert seen.nonzeros == seen.columns, 'one balance row per snapshot, one coefficient per generator in it'
             assert model.diagnostics().omissions.is_empty(), 'every declared row reached the solver'
 

@@ -12,12 +12,12 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._names import COEFF, ROW
 from specsolve.errors import SpecsolveError
 from tests.conftest import DISPATCH_SPEC, override
+from tests.models import ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA
 
 if TYPE_CHECKING:
-    from specsolve._answer.result import ConstraintRow
+    from specsolve.types import ConstraintRow
 
 DATA = {
     'generator': pl.DataFrame({'generator': ['wind', 'gas']}),
@@ -25,29 +25,6 @@ DATA = {
     'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [1.0, 50.0]}),
     'snapshot': pl.DataFrame({'snapshot': [0, 1, 2, 3]}),
     'load': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [80.0, 60.0, 100.0, 45.0]}),
-}
-
-#: Two variables in one row, and a coefficient that only data knows — the two
-#: things a rendered coordinate and a built read exist for.
-COMMITMENT: dict[str, Any] = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-    'parameters': {'p_max': {'dims': ['g']}, 'load': {'dims': ['t']}},
-    'variables': {
-        'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'u': {'dims': ['t', 'g'], 'domain': 'binary'},
-    },
-    'constraints': {
-        'commit': {'dims': ['t', 'g'], 'expression': 'p <= p_max * u'},
-        'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) == load'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
-
-COMMITMENT_DATA = {
-    't': [0, 1],
-    'g': ['wind', 'gas'],
-    'p_max': pl.DataFrame({'g': ['wind', 'gas'], 'value': [40.0, 200.0]}),
-    'load': pl.DataFrame({'t': [0, 1], 'value': [80.0, 60.0]}),
 }
 
 
@@ -95,7 +72,7 @@ class TestWhatARowSays:
 
     def test_a_row_spanning_two_entries_names_both(self) -> None:
         """``p <= p_max * u`` puts a term from each of two variables in one row, ``u``'s coefficient from the data."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
+        with sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model:
             row = model.row('commit', t=1, g='gas')
 
         assert _terms(row) == [('p', 'g=gas, t=1', 1.0), ('u', 'g=gas, t=1', -200.0)], (
@@ -105,15 +82,15 @@ class TestWhatARowSays:
 
     def test_the_coefficient_is_the_one_data_produced_not_the_one_declared(self) -> None:
         """The claim `typeset` cannot make: the file says ``p_max``, the row says 40."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
+        with sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model:
             terms = model.row('commit', t=0, g='wind').terms
         wind = dict(zip(terms['variable'].to_list(), terms['coefficient'].to_list(), strict=True))
         assert wind['u'] == -40.0, "wind's bound, where the same entry gives gas -200"
 
     def test_a_term_whose_variable_is_absent_is_absent_from_the_row(self) -> None:
         """A variable left absent leaves a *shorter* row: the file sums over both generators, the row has one."""
-        spec = override(COMMITMENT, **{'variables.p.where': 'p_max > 100'})
-        with sps.build(spec, COMMITMENT_DATA) as model:
+        spec = override(ROW_READER_COMMITMENT, **{'variables.p.where': 'p_max > 100'})
+        with sps.build(spec, ROW_READER_COMMITMENT_DATA) as model:
             row = model.row('balance', t=0)
 
         assert _terms(row) == [('p', 'g=gas, t=0', 1.0)], 'wind is absent from p, so the balance row lost its term'
@@ -124,23 +101,6 @@ class TestWhatARowSays:
             assert model.row('balance', snapshot=0).rhs == 80.0
             moved = {**DATA, 'load': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [7.0, 7.0, 7.0, 7.0]})}
             assert model.update(moved).row('balance', snapshot=0).rhs == 7.0
-
-    def test_the_row_read_is_the_row_the_solver_was_given(self) -> None:
-        """Every term of every row is the matrix handed to the sink; a wrong row index would still look plausible."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
-            tables = model._built.tables
-            for name in ('commit', 'balance'):
-                indexed = model._built.constraints[name]
-                coordinates = indexed.table.collect()
-                for offset in range(indexed.height):
-                    at = indexed.start + offset
-                    given = tables.matrix_chunk(at, at + 1)
-                    where = {d: coordinates.item(offset, d) for d in coordinates.columns if d != ROW}
-                    read = model.row(name, **where)
-                    assert read.terms['coefficient'].to_list() == pytest.approx(given[COEFF].to_list()), (
-                        f'{name} at {where} does not carry the coefficients the sink was handed for row {at}'
-                    )
-                    assert read.terms.height == given.height
 
     def test_a_coefficient_the_data_made_zero_leaves_no_term(self) -> None:
         """A zero coefficient is pruned, not printed as ``+0``: the third way a built row is shorter than its file."""
@@ -154,7 +114,7 @@ class TestWhatARowSays:
 class TestHowARowPrints:
     def test_printing_a_row_gives_one_line_with_every_coordinate_named(self) -> None:
         """A row prints its identity and its terms on one line, each at its named coordinate."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
+        with sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model:
             printed = str(model.row('commit', t=1, g='gas'))
 
         assert printed == 'commit[g=gas, t=1]: +1 p[g=gas, t=1] -200 u[g=gas, t=1] <= 0'
@@ -238,14 +198,14 @@ class TestHowARowPrints:
 
     def test_a_row_echoed_at_a_prompt_is_the_line_not_the_table(self) -> None:
         """``repr`` is how a row is read in a REPL and in a notebook cell, so it is the line too."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
+        with sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model:
             row = model.row('commit', t=1, g='gas')
 
         assert repr(row) == str(row) == 'commit[g=gas, t=1]: +1 p[g=gas, t=1] -200 u[g=gas, t=1] <= 0'
 
     def test_a_row_has_one_spelling_whatever_order_its_coordinate_was_given_in(self) -> None:
         """One row, one identity: its dimensions sorted by name order the coordinate, not the caller's keywords."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model:
+        with sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model:
             by_name = model.row('commit', g='gas', t=1)
             reversed_kwargs = model.row('commit', t=1, g='gas')
 
@@ -283,17 +243,23 @@ class TestHowARowPrints:
 class TestWhatARowReadRefuses:
     def test_a_row_a_where_removed_says_so_rather_than_answering(self) -> None:
         """The coordinate is legal and the row does not exist — which is the answer."""
-        spec = override(COMMITMENT, **{'constraints.commit.where': 'p_max > 100'})
-        with sps.build(spec, COMMITMENT_DATA) as model, pytest.raises(SpecsolveError, match='built no row'):
+        spec = override(ROW_READER_COMMITMENT, **{'constraints.commit.where': 'p_max > 100'})
+        with sps.build(spec, ROW_READER_COMMITMENT_DATA) as model, pytest.raises(SpecsolveError, match='built no row'):
             model.row('commit', t=0, g='wind')
 
     def test_a_partial_coordinate_is_refused_rather_than_answered_about_one_row(self) -> None:
         """A partial coordinate names several of an entry's rows, not one row."""
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model, pytest.raises(SpecsolveError, match='declared over'):
+        with (
+            sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model,
+            pytest.raises(SpecsolveError, match='declared over'),
+        ):
             model.row('commit', t=0)
 
     def test_an_unknown_constraint_lists_the_declared_ones(self) -> None:
-        with sps.build(COMMITMENT, COMMITMENT_DATA) as model, pytest.raises(KeyError, match='balance'):
+        with (
+            sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model,
+            pytest.raises(KeyError, match='balance'),
+        ):
             model.row('nope', t=0, g='wind')
 
     def test_a_closed_model_says_it_was_closed(self) -> None:
@@ -316,7 +282,7 @@ class TestWhatARowReadRefuses:
     ) -> None:
         """A label of the wrong type and a stranger to an ``Enum`` are one failure, told in our words, not polars'."""
         with (
-            sps.build(COMMITMENT, COMMITMENT_DATA) as model,
+            sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model,
             pytest.raises(SpecsolveError, match='not one of its labels'),
         ):
             try:

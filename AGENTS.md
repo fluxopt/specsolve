@@ -192,6 +192,10 @@ an existing file or output holds still raises it.
   not a function**: an entry in the file of its construct under
   `tests/frozen/`, in the words [tests/README.md](tests/README.md#a-case)
   lists. Its `why:` is the docstring, and `xfail:` is the marker.
+- **A test that patches a function or reads a private name stands under
+  `tests/internals/<component>/`**, and a test outside it calls what a user
+  calls. `tests/test_suite_layout.py` refuses one in the wrong place, and
+  [tests/README.md](tests/README.md#rules) says which file it goes in.
 - **Two comments are not explanation, and stay where the eye lands**: a **case
   label** where parametrizing would distort the test, and a **one-line
   justification of a line that reads as a mistake** — a bare

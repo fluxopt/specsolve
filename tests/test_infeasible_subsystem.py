@@ -5,34 +5,11 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import polars as pl
-import pytest
 
 import specsolve as sps
-from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError
-
-SHORT = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'tech': {'dtype': 'str'}},
-    'parameters': {'demand': {'dims': ['snapshot']}, 'cap': {'dims': ['tech']}},
-    'variables': {'p': {'dims': ['snapshot', 'tech'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {
-        'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=tech) == demand'},
-        'ramp': {'dims': ['tech'], 'expression': 'sum(p, over=snapshot) <= 1000'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
-
-SOURCES = {
-    'snapshot': pl.DataFrame({'snapshot': [0, 1]}),
-    'tech': pl.DataFrame({'tech': ['gas', 'wind']}),
-    'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [60.0, 200.0]}),
-    'cap': pl.DataFrame({'tech': ['gas', 'wind'], 'value': [100.0, 50.0]}),
-}
-
-FEASIBLE = {**SOURCES, 'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [60.0, 120.0]})}
+from tests.models import INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES
 
 #: *SHORT* with whole units: ``2 * sum(p) == 3`` has a real solution and no
 #: integer one.
@@ -71,7 +48,7 @@ TWO_ROWS_SOURCES = {
 class TestWhatTheSubsystemNames:
     def test_the_subsystem_is_the_row_and_the_bounds_that_conflict(self, solver_name: str) -> None:
         """Snapshot 1 asks 200 of two technologies capped at 100 and 50: that row, and those two caps."""
-        with sps.build(SHORT, SOURCES) as model:
+        with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             assert model.solve(solver_name).termination_condition == 'infeasible'
             found = model.infeasible_subsystem()
 
@@ -98,7 +75,7 @@ class TestWhatTheSubsystemNames:
 
     def test_the_subsystem_prints_one_line_per_member(self) -> None:
         """What a caller reads in a terminal: the row, then each bound, at its coordinate."""
-        with sps.build(SHORT, SOURCES) as model:
+        with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             model.solve()
             printed = str(model.infeasible_subsystem())
         assert printed.splitlines() == [
@@ -109,7 +86,7 @@ class TestWhatTheSubsystemNames:
 
     def test_the_last_solve_is_the_one_explained(self, solver_name: str) -> None:
         """New numbers pushed onto the held solver move the conflict, and the subsystem moves with it."""
-        with sps.build(SHORT, SOURCES) as model:
+        with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             model.solve(solver_name)
             model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [200.0, 60.0]})})
             model.solve(solver_name)
@@ -131,85 +108,3 @@ class TestWhatTheSubsystemNames:
                 return
         assert list(found.constraints) == ['odd'], 'spare is slack'
         assert found.constraints['odd'].to_dicts() == [{'sense': '==', 'rhs': 3.0}], 'a scalar row has no dimensions'
-
-
-def _unsolved(model: Any) -> None:
-    pass
-
-
-def _solved_then_updated(model: Any) -> None:
-    model.solve()
-    model.update({'demand': SOURCES['demand']})
-
-
-def _solved_then_closed(model: Any) -> None:
-    model.solve()
-    model.close()
-
-
-def _solved_then_broken(model: Any) -> None:
-    """A second solve from nothing whose run raises: the solver no longer holds what the first solved."""
-    from specsolve._sinks.highs import Highs
-
-    def broken(self: Highs, tables: object) -> None:
-        raise RuntimeError('the run broke')
-
-    model.solve()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(Highs, '_solve', broken)
-        with pytest.raises(RuntimeError, match='the run broke'):
-            model.solve(start=None)
-
-
-def _solved_feasible(model: Any) -> None:
-    model.update({'demand': FEASIBLE['demand']})
-    assert model.solve().termination_condition == 'optimal'
-
-
-#: What every refusal for want of a solve to explain says.
-UNSOLVED = 'not been solved since it was built, updated or closed'
-
-
-class _StoppedShort:
-    """A gurobi model whose IIS search a limit stopped: ``IISMinimal`` reads *minimal*, or nothing where ``None``."""
-
-    def __init__(self, held: Any, minimal: int | None) -> None:
-        self._held, self._minimal = held, minimal
-
-    def __getattr__(self, name: str) -> Any:
-        if name != 'IISMinimal':
-            return getattr(self._held, name)
-        if self._minimal is None:
-            raise AttributeError("Unable to retrieve attribute 'IISMinimal'")
-        return self._minimal
-
-
-class TestWhereThereIsNoneToRead:
-    @pytest.mark.parametrize(
-        ('since', 'refusal'),
-        [
-            pytest.param(_unsolved, UNSOLVED, id='never-solved'),
-            pytest.param(_solved_then_updated, UNSOLVED, id='updated'),
-            pytest.param(_solved_then_closed, UNSOLVED, id='closed'),
-            pytest.param(_solved_then_broken, UNSOLVED, id='a-solve-that-raised'),
-            pytest.param(_solved_feasible, "terminated 'optimal'", id='feasible'),
-        ],
-    )
-    def test_a_model_with_nothing_to_explain_is_refused(self, since: Any, refusal: str) -> None:
-        model = sps.build(SHORT, SOURCES)
-        since(model)
-        with pytest.raises(SpecsolveError, match=refusal):
-            model.infeasible_subsystem()
-        model.close()
-
-    @pytest.mark.parametrize('minimal', [pytest.param(0, id='not-minimal'), pytest.param(None, id='nothing-readable')])
-    def test_a_gurobi_search_stopped_short_is_refused(self, minimal: int | None) -> None:
-        """A time limit can stop ``computeIIS`` early, which no small model does reliably, so one is stood in for."""
-        if not SOLVERS['gurobi'].is_available():
-            pytest.skip('gurobi is not installed here')
-        with sps.build(SHORT, SOURCES) as model:
-            model.solve('gurobi')
-            held = model._solver
-            held._m = _StoppedShort(held._m, minimal)
-            with pytest.raises(SpecsolveError, match='found no subsystem'):
-                model.infeasible_subsystem()
