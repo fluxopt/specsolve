@@ -470,7 +470,6 @@ def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
     return spec, {'g': labels, 'toll': toll}
 
 
-@pytest.mark.xfail(strict=True, reason='IsMIP gates the bound, and gurobipy 14 leaves it at 0 on a continuous model')
 @pytest.mark.parametrize(
     ('options', 'condition'),
     [
@@ -479,7 +478,10 @@ def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
     ],
 )
 def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved(options, condition: str) -> None:
-    """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound."""
+    """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound.
+
+    Gated on `IsMIP`, the bound was dropped on gurobipy 14.0.0, which leaves it at 0 on a continuous model.
+    """
     pytest.importorskip('gurobipy')
     with sps.solve(*_toll_market(), 'gurobi', solver_options=options) as result:
         record = result.record
