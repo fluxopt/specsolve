@@ -117,10 +117,11 @@ class Record(NamedTuple):
     #: say: a run stopped at a limit before any incumbent is ``ok`` with
     #: nothing to read.
     has_primal: bool
-    #: The bound the solver proved on the optimum, on the objective this row
-    #: holds: no better objective exists than this. Mixed-integer solves only,
-    #: and null where the solver proved none, as an LP or a run stopped before
-    #: its first bound. linopy calls it ``dual_bound`` too.
+    #: The bound the solver's search proved on the optimum, on the objective
+    #: this row holds: no better objective exists than this. Null where no
+    #: search proved one, as an LP or a run stopped before its first bound. A
+    #: mixed-integer solve searches, and so does Gurobi on a quadratic model
+    #: that is not convex. linopy calls it ``dual_bound`` too.
     dual_bound: float | None = None
     #: The relative optimality gap: how far [`objective`][] may still be from
     #: the optimum, ``|objective - dual_bound| / |objective|``. Not a duality

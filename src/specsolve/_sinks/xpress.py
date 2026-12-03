@@ -55,6 +55,10 @@ _HAS_PRIMAL = frozenset({1, 2})
 #: ``solstatus`` cannot say.
 _SOLVE_FAILED = 2
 
+#: ``MIPStatus.NO_SOL_FOUND``, by value: from it up, a search ran, and below
+#: it the solve stopped at the relaxation.
+_MIP_SEARCHED = 3
+
 
 class Xpress(Solver):
     """FICO Xpress, holding one model at ``.handle``, an `xpress.problem`.
@@ -165,12 +169,14 @@ class Xpress(Solver):
         )
 
     def dual_bound(self, tables: SinkTables) -> float | None:
-        """``bestbound``, which holds the constant the objective's fixed column carries, on a model that branches.
+        """``bestbound``, which holds the constant the objective's fixed column carries, where Xpress searched.
 
-        This sink hands Xpress no Hessian, so a model that does not branch is
-        an LP, and its ``bestbound`` is the objective, which no search proved.
+        ``mipstatus`` says it did, on a model with an integer column or a set.
+        An LP's ``bestbound`` is its objective, which no search proved.
         """
-        return float(self._p.attributes.bestbound) if self._discrete else None
+        if int(self._p.attributes.mipstatus) < _MIP_SEARCHED:
+            return None
+        return float(self._p.attributes.bestbound)
 
     def dual_ray(self) -> pl.Series | None:
         """``getDualRay``, signed the way the contract wants.
