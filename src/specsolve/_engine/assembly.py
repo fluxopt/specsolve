@@ -350,7 +350,9 @@ class Assembly:
         entry's index narrows to the rows that survived. A constraint whose
         ``where`` admits no row has no query built. One without a ``where`` is
         indexed only once the presences that narrow it are known, so a sparse
-        absence never meets the full product of its dimensions.
+        absence never meets the full product of its dimensions. Its rows leave
+        in row order, which the joins of the constant side do not keep: sorted
+        here, one entry at a time, the stack of every entry's rows needs no sort.
         """
         start = self.n_rows
         if is_empty(c, self.attached):
@@ -385,7 +387,7 @@ class Assembly:
             program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs)),
             subject,
         )
-        rows = coverage.constant_side(self.scope, table, constant, c, subject)
+        rows = indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
         if not linear and not quadratic:
             none = pl.Series(ROW, [], dtype=_DTYPES[ROW])
