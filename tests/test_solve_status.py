@@ -153,13 +153,18 @@ def test_an_infeasible_solve_reports_both_axes_and_a_nan_objective():
         assert result.objective != result.objective, 'nan, not 0.0'
 
 
-def test_reading_results_without_a_solution_raises():
+#: How each solver's own status names an infeasible stop, which the refusal quotes.
+INFEASIBLE_AS_THE_SOLVER_SAYS_IT = {'highs': 'Infeasible', 'gurobi': 'INFEASIBLE', 'xpress': 'INFEASIBLE'}
+
+
+def test_reading_results_without_a_solution_raises_in_the_solvers_wording(solver_name: str) -> None:
     """HiGHS returns a full-length vector of zeros whatever the status, so
     handing it back would be indistinguishable from an answer."""
-    with sps.solve(*INFEASIBLE.inputs) as result:
-        with pytest.raises(NoSolutionError, match='infeasible'):
+    wording = rf"'infeasible' \({INFEASIBLE_AS_THE_SOLVER_SAYS_IT[solver_name]}\)"
+    with sps.solve(*INFEASIBLE.inputs, solver_name=solver_name) as result:
+        with pytest.raises(NoSolutionError, match=wording):
             result.primal('p')
-        with pytest.raises(NoSolutionError, match='infeasible'):
+        with pytest.raises(NoSolutionError, match=wording):
             result.dual('meet')
 
 

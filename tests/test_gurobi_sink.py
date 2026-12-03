@@ -21,43 +21,10 @@ import pytest
 
 import specsolve as sps
 from specsolve._sinks.gurobi import Gurobi
-from specsolve.errors import NoSolutionError, SpecsolveError
-from tests.conftest import expanded, port_sources
-from tests.models import INFEASIBLE, LP, MAX, MIP, QP
+from specsolve.errors import SpecsolveError
+from tests.models import LP, MAX, MIP, QP
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
-
-
-#: `osemosys_utopia` builds 5,733 columns against the bundled licence's 2,000.
-#: On an unrestricted licence it reaches 29446.862694340936, against
-#: 29446.86269434094 from highs and OSeMOSYS's own 29446.86269.
-OVER_THE_GUROBI_LIMIT = {'osemosys_utopia'}
-
-
-def test_every_port_reaches_its_reference_optimum_on_gurobi(port: dict[str, Any]) -> None:
-    """``test_ports.py``'s corpus, solved by the other solver.
-
-    A sink that mis-loads the matrix still reaches *a* number; this checks it
-    against a published one.
-    """
-    if port['name'] in OVER_THE_GUROBI_LIMIT:
-        pytest.skip(f'{port["name"]} exceeds the bundled gurobi licence — see OVER_THE_GUROBI_LIMIT')
-    with sps.solve(expanded(port['spec'], 'piecewise'), port_sources(port['name']), solver_name='gurobi') as result:
-        assert result.is_ok, f'{port["name"]} did not solve: {result.status}'
-        assert result.objective == pytest.approx(port['objective'], rel=port['rtol'])
-
-
-# ---------------------------------------------------------------------------
-# what the sink says when there is nothing to read
-# ---------------------------------------------------------------------------
-
-
-def test_an_infeasible_solve_is_refused_in_gurobis_wording() -> None:
-    with (
-        sps.solve(*INFEASIBLE.inputs, solver_name='gurobi') as result,
-        pytest.raises(NoSolutionError, match='INFEASIBLE'),
-    ):
-        result.primal('p')
 
 
 def test_gurobi_takes_the_two_quadratic_models_highs_refuses() -> None:
@@ -108,15 +75,6 @@ def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates() -> None
             'an update answers what a fresh build answers — a quadratic part left unreplaced would '
             'report the old curvature, and one accumulated would report both'
         )
-
-
-def test_a_mixed_integer_model_has_no_duals() -> None:
-    """Gurobi refuses ``Pi`` rather than returning zeros; the sink passes the
-    refusal on as the ``None`` that makes ``dual`` explain itself."""
-    with sps.solve(*MIP.inputs, solver_name='gurobi') as result:
-        assert result.has_primal
-        with pytest.raises(SpecsolveError, match='mixed-integer'):
-            result.dual('budget')
 
 
 def test_solver_options_reach_gurobi() -> None:

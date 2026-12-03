@@ -17,7 +17,7 @@ import pytest
 import specsolve as sps
 from specsolve.errors import NoSolutionError, SpecsolveError
 from tests.differential import differential
-from tests.models import INTEGER_NO_ROWS
+from tests.models import INTEGER_NO_ROWS, KNAPSACK, MIP, Model
 from tests.oracle import pd  # through the guard: a bare import would beat it
 from tests.test_milp import COMMITMENT_YAML
 
@@ -178,10 +178,18 @@ def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(
     )
 
 
-def test_a_mixed_integer_model_with_no_rows_prices_nothing(solver_name: str) -> None:
-    """Gurobi hands back an empty dual vector here, which was read as prices: the objective's coefficients."""
-    with (
-        sps.solve(*INTEGER_NO_ROWS.inputs, solver_name, outputs={'reduced_cost'}) as result,
-        pytest.raises(SpecsolveError, match='mixed-integer model'),
-    ):
-        result.reduced_cost('p')
+@pytest.mark.parametrize('model', [MIP, KNAPSACK, INTEGER_NO_ROWS], ids=str)
+def test_a_mixed_integer_model_prices_nothing(model: Model, solver_name: str) -> None:
+    """A solver refuses the read or hands back a vector, and neither is a price.
+
+    Gurobi hands back an empty dual vector for a model with no rows, which was
+    read as prices: the objective's coefficients.
+    """
+    (variable,) = model.spec['variables']
+    with sps.solve(*model.inputs, solver_name, outputs={'reduced_cost'}) as result:
+        assert result.has_primal, 'the values are there, only the prices are not'
+        with pytest.raises(SpecsolveError, match='mixed-integer model'):
+            result.reduced_cost(variable)
+        for row in model.spec.get('constraints', {}):
+            with pytest.raises(SpecsolveError, match='mixed-integer model'):
+                result.dual(row)
