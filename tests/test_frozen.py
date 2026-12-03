@@ -32,17 +32,15 @@ REPO = Path(__file__).parent.parent
 #: these is refused when the file is read, so no expectation is skipped unseen.
 CALLS = frozenset({'check', 'build', 'solve', 'both', 'evaluate'})
 CASE_WORDS = frozenset(
-    {'id', 'why', 'spec', 'patch', 'sources', 'call', 'over', 'expect', 'xfail', 'lp', 'outputs', 'solver', 'options'}
-    | {'tolerance', 'start'}
+    {'id', 'why', 'spec', 'patch', 'sources', 'call', 'over', 'expect', 'xfail', 'lp', 'solver', 'options', 'tolerance'}
 )
 #: What a solve states of itself, by the attribute that holds it.
-STATED = {'status': 'status', 'termination': 'termination_condition', 'has_primal': 'has_primal'}
+STATED = {'status': 'status', 'termination': 'termination_condition'}
 #: The tables a solve can be read by, each by the method that reads it.
-READS = {name: name for name in ('primal', 'dual', 'reduced_cost', 'dual_ray', 'activity', 'slack')}
-READS |= {'variable_basis': 'variable_basis', 'constraint_basis': 'constraint_basis', 'expression': 'evaluate'}
+READS = {'primal': 'primal', 'dual': 'dual', 'expression': 'evaluate'}
 EXPECT_WORDS = frozenset(
     {'raises', 'says', 'matches', 'unsaid', 'message', 'warns', 'rows', 'columns', 'objective', 'objectives'}
-    | {'keys', 'record', 'value', 'linopy', *STATED, *READS}
+    | {'keys', 'value', 'linopy', *STATED, *READS}
 )
 ERRORS = (specsolve.errors, mathspec.errors, builtins)
 
@@ -92,13 +90,6 @@ def _sources(case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _start(start: Any) -> Any:
-    """A start as the case writes it: a number or a word as written, and a table wherever it holds columns."""
-    if not isinstance(start, dict):
-        return start
-    return {reader: {name: pl.DataFrame(table) for name, table in tables.items()} for reader, tables in start.items()}
-
-
 def _error(name: str) -> type[BaseException]:
     return next(getattr(module, name) for module in ERRORS if hasattr(module, name))
 
@@ -110,30 +101,17 @@ def _by_coordinate(table: pl.DataFrame) -> dict[str, Any]:
 
 
 def _near(expected: Any, tolerance: float | None) -> Any:
-    """*expected* to the case's relative tolerance: pytest's own 1e-6 where it states none, and exactly at ``0``.
-
-    A ``.nan`` is met by a NaN, which is how an objective with no solution reads.
-    """
+    """*expected* to the case's relative tolerance: pytest's own 1e-6 where it states none, and exactly at ``0``."""
     if tolerance == 0:
         return expected
-    return pytest.approx(expected, rel=1e-6 if tolerance is None else tolerance, abs=1e-9, nan_ok=True)
+    return pytest.approx(expected, rel=1e-6 if tolerance is None else tolerance, abs=1e-9)
 
 
-def _reads(read: Any, expected: Any, what: str, tolerance: float | None = None) -> None:
-    """The table *read* gives holds *expected*, or the read is refused as *expected* says.
-
-    A table is stated whole, as a mapping by coordinate or as its values in
-    coordinate order, or in part under ``some``, as a mapping by coordinate.
-    """
-    if isinstance(expected, dict) and 'raises' in expected:
-        _refused(expected, read)
-        return
-    table = read()
+def _reads(table: pl.DataFrame, expected: Any, what: str, tolerance: float | None = None) -> None:
+    """*table* holds *expected*: a mapping by coordinate, or the values in coordinate order."""
     got = _by_coordinate(table)
     if isinstance(expected, dict):
-        part = expected.get('some') if set(expected) == {'some'} else None
-        expected = {str(key): value for key, value in (expected if part is None else part).items()}
-        got = got if part is None else {key: got.get(key) for key in expected}
+        expected = {str(key): value for key, value in expected.items()}
     else:
         expected = expected if isinstance(expected, list) else [expected]
         got = [got[key] for key in sorted(got, key=lambda key: _order(table, key))]
@@ -191,13 +169,9 @@ def _answered(expect: dict[str, Any], metrics: Any, answer: Any, tolerance: floa
         assert answer.keys == expect['keys'], 'the keys of the sweep, in the order it holds them'
     if 'objectives' in expect:
         assert answer.records['objective'].to_list() == _near(expect['objectives'], tolerance), 'an objective a slice'
-    for field, recorded in (expect.get('record') or {}).items():
-        assert getattr(answer.record, field) == (recorded if recorded is None else _near(recorded, tolerance)), (
-            f'the record holds {field}={getattr(answer.record, field)}'
-        )
     for kind in READS.keys() & expect.keys():
         for name, expected in expect[kind].items():
-            _reads(lambda: getattr(answer, READS[kind])(name), expected, f'the {kind} of {name!r}', tolerance)  # noqa: B023
+            _reads(getattr(answer, READS[kind])(name), expected, f'the {kind} of {name!r}', tolerance)
 
 
 def _on_the_linopy_lane(expect: dict[str, Any], linopy_model: Any) -> None:
@@ -226,17 +200,14 @@ def _run(case: dict[str, Any]) -> None:
 
         if 'raises' in expect:
             return _worded(expect, both_lanes_refuse(spec, sources, re.escape(_listed(expect['says'])[0])))
-        with differential(spec, sources, lp=case.get('lp', False), outputs=frozenset(case.get('outputs', ()))) as run:
+        with differential(spec, sources, lp=case.get('lp', False)) as run:
             _answered(expect, run.relational.metrics(), run.result, case.get('tolerance'))
             return _on_the_linopy_lane(expect, run.model)
     if call == 'check':
         act = lambda: sps.check(spec)  # noqa: E731
     elif call == 'evaluate':
         act = lambda: _reads(  # noqa: E731
-            lambda: sps.evaluate(spec, sources, expression),
-            expect.get('value'),
-            f'`{expression}`',
-            case.get('tolerance'),
+            sps.evaluate(spec, sources, expression), expect.get('value'), f'`{expression}`', case.get('tolerance')
         )
     else:
         act = lambda: _built(case, spec, sources, expect)  # noqa: E731
@@ -253,10 +224,8 @@ def _built(case: dict[str, Any], spec: Any, sources: dict[str, Any], expect: dic
     if case['call'] == 'build':
         with sps.build(spec, sources) as model:
             return _answered(expect, model.metrics(), None)
-    asked: dict[str, Any] = {'outputs': frozenset(case.get('outputs', ()))}
-    asked |= {'solver_name': case['solver']} if 'solver' in case else {}
+    asked: dict[str, Any] = {'solver_name': case['solver']} if 'solver' in case else {}
     asked |= {'solver_options': case['options']} if 'options' in case else {}
-    asked |= {'start': _start(case['start'])} if 'start' in case else {}
     if 'over' in case:
         return _answered(expect, None, sps.solve_over(spec, sources, case['over'], **asked), case.get('tolerance'))
     with sps.solve(spec, sources, **asked) as result:
