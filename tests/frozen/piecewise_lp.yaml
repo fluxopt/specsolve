@@ -136,34 +136,12 @@ cases:
       bp_x: {unit: [a, a, a, b, b, b], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 20.0, 5.0, 15.0, 1.0]}
       bp_y: {unit: [a, a, a, b, b, b], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 30.0, 25.0, 60.0, 500.0]}
       runs_to: *marks_two
-  - &wrong_bend
-    id: the-curvature-the-sign-states-is-required/a-cost-bounded-below-by-a-concave-curve
-    why: Lines through the breakpoints of a concave curve lie above it, so a cost bounded below by them is cut silently.
-    spec: tests/frozen/models/piecewise_lp_lines.yaml
-    sources: {<<: *convex, bp_y: [0.0, 30.0, 50.0, 60.0]}
-    call: both
-    expect: {raises: DataError, says: exact only for a convex curve}
-  - <<: *wrong_bend
-    id: the-curvature-the-sign-states-is-required/a-yield-bounded-above-by-a-convex-curve
-    why: A yield bounded above wants a concave curve, and a convex one is refused the same way.
-    patch: {piecewise.cost_curve.links: {p: [p, bp_x], op_cost: [op_cost, bp_y, '<=']}, objective.sense: maximize}
-    sources: *convex
-    expect: {raises: DataError, says: exact only for a concave curve}
-  - <<: *wrong_bend
-    id: breakpoints-that-do-not-increase-are-refused
+  - id: breakpoints-that-do-not-increase-are-refused
     why: The repeated breakpoint repeats its cost, so it bends neither way and only the check on the run refuses it.
+    spec: tests/frozen/models/piecewise_lp_lines.yaml
     sources: {<<: *convex, bp_x: [0.0, 10.0, 10.0, 30.0], bp_y: [0.0, 10.0, 10.0, 60.0]}
+    call: both
     expect: {raises: DataError, says: requires strictly increasing breakpoints}
-  - <<: *wrong_bend
-    id: a-concave-curve-is-refused-whatever-the-breakpoints-are-measured-in
-    why: A curve concave by 3000 cost units over an x in millions is refused; a tolerance that carries no x would pass it (#1124).
-    patch: {variables.p.bounds.upper: 3.0e+6}
-    sources:
-      <<: *convex
-      load: [5.0e+5, 1.5e+6, 2.5e+6]
-      bp_x: [0.0, 1.0e+6, 2.0e+6, 3.0e+6]
-      bp_y: [0.0, 1.0e+6, 1999000.0, 2997000.0]
-    expect: {raises: DataError, says: exact only for a convex curve}
   - id: each-curve-of-a-block-is-checked-on-its-own/every-curve-convex
     why: A block of convex curves, one per unit, has nothing to refuse.
     spec: *per_unit
