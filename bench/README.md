@@ -247,7 +247,7 @@ variables -> Actions -> Variables.
 runner reachable from a `pull_request` runs a contributor's code on your
 machine — GitHub says not to do it, and the published benchmark is
 `workflow_dispatch` only so that it cannot happen here.
-`tests/test_architecture.py::test_no_fork_can_reach_a_runner_we_own` fails the
+`test_no_fork_can_reach_a_runner_we_own` in `tests/test_architecture.py` fails the
 moment a fork-reachable trigger is added to a workflow that names an owned
 runner. On top of that, keep *Fork pull request workflows* set to require
 approval for all outside collaborators, and prefer a throwaway cloud box to a

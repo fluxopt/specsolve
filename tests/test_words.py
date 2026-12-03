@@ -118,22 +118,22 @@ def _uses() -> dict[str, list[str]]:
     return uses
 
 
-def test_a_retired_word_is_not_written_where_its_replacement_is_meant() -> None:
-    """A word over its ceiling is a new use; the message names the word to write instead."""
-    uses = _uses()
-    over = {word: found for word, found in uses.items() if len(found) > CEILING.get(word, 0)}
-    assert not over, 'prose uses a word the glossary does not use — write its replacement:\n' + '\n'.join(
-        f'  {word!r} → {INSTEAD[word]} ({len(found)} uses, ceiling {CEILING.get(word, 0)}): {", ".join(found)}'
-        for word, found in sorted(over.items())
-    )
+class TestOneWordPerMeaning:
+    def test_a_retired_word_is_not_written_where_its_replacement_is_meant(self) -> None:
+        """A word over its ceiling is a new use; the message names the word to write instead."""
+        uses = _uses()
+        over = {word: found for word, found in uses.items() if len(found) > CEILING.get(word, 0)}
+        assert not over, 'prose uses a word the glossary does not use — write its replacement:\n' + '\n'.join(
+            f'  {word!r} → {INSTEAD[word]} ({len(found)} uses, ceiling {CEILING.get(word, 0)}): {", ".join(found)}'
+            for word, found in sorted(over.items())
+        )
 
-
-def test_each_ceiling_is_the_count_left_in_the_tree() -> None:
-    """Below its ceiling a word left headroom for a new use, so the ceiling comes down with the count."""
-    counts = {word: len(found) for word, found in _uses().items()}
-    stale = {
-        word: (ceiling, counts.get(word, 0)) for word, ceiling in CEILING.items() if counts.get(word, 0) != ceiling
-    }
-    assert not stale, 'set each ceiling to the count the tree holds: ' + ', '.join(
-        f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
-    )
+    def test_each_ceiling_is_the_count_left_in_the_tree(self) -> None:
+        """Below its ceiling a word left headroom for a new use, so the ceiling comes down with the count."""
+        counts = {word: len(found) for word, found in _uses().items()}
+        stale = {
+            word: (ceiling, counts.get(word, 0)) for word, ceiling in CEILING.items() if counts.get(word, 0) != ceiling
+        }
+        assert not stale, 'set each ceiling to the count the tree holds: ' + ', '.join(
+            f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
+        )

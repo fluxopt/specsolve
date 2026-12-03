@@ -35,17 +35,6 @@ def _quiet_linopy() -> None:
     logging.getLogger('linopy').setLevel(logging.ERROR)
 
 
-def test_the_generator_stays_inside_the_language() -> None:
-    accepted = 0
-    for seed in range(SEEDS):
-        try:
-            to_spec(generate(seed).spec)
-            accepted += 1
-        except MathSpecError:
-            pass
-    assert accepted >= ACCEPTED * SEEDS, f'only {accepted} of {SEEDS} generated models load'
-
-
 def _drawn(seed: int, hash_seed: str) -> str:
     """Seed *seed*'s spec and data, drawn in a fresh interpreter under *hash_seed*."""
     script = (
@@ -56,19 +45,6 @@ def _drawn(seed: int, hash_seed: str) -> str:
     return subprocess.run(
         [sys.executable, '-c', script, str(seed)], env=env, capture_output=True, text=True, check=True
     ).stdout
-
-
-@pytest.mark.parametrize('seed', [11, 135, 349])
-def test_a_seed_is_the_whole_reproduction(seed: int) -> None:
-    """A campaign's baseline names seeds, so a seed must draw one case in every process, whatever the hash seed."""
-    assert _drawn(seed, '1') == _drawn(seed, '2'), f'seed {seed} draws a different case under another hash seed'
-
-
-@pytest.mark.parametrize('seed', range(4))
-def test_every_oracle_runs_to_a_verdict(seed: int) -> None:
-    """The oracles return findings rather than raising, whatever the seed draws."""
-    outcome = check(generate(seed))
-    assert outcome.status in {'rejected', 'refused', 'checked'}, f'an oracle ended the case as {outcome.status!r}'
 
 
 def _model(dimensions: dict[str, Any], constraint: str, dims: list[str], **sections: Any) -> dict[str, Any]:
@@ -886,7 +862,29 @@ REDUCED = [
 ]
 
 
-@pytest.mark.parametrize('case', REDUCED)
-def test_a_reduced_case_passes_every_oracle(case: Case) -> None:
-    findings = check(case).findings
-    assert not findings, '\n'.join(f'[{f.oracle}] {f.summary}\n{f.detail[-800:]}' for f in findings)
+class TestTheFuzzer:
+    def test_the_generator_stays_inside_the_language(self) -> None:
+        accepted = 0
+        for seed in range(SEEDS):
+            try:
+                to_spec(generate(seed).spec)
+                accepted += 1
+            except MathSpecError:
+                pass
+        assert accepted >= ACCEPTED * SEEDS, f'only {accepted} of {SEEDS} generated models load'
+
+    @pytest.mark.parametrize('seed', [11, 135, 349])
+    def test_a_seed_is_the_whole_reproduction(self, seed: int) -> None:
+        """A campaign's baseline names seeds, so a seed must draw one case in every process, whatever the hash seed."""
+        assert _drawn(seed, '1') == _drawn(seed, '2'), f'seed {seed} draws a different case under another hash seed'
+
+    @pytest.mark.parametrize('seed', range(4))
+    def test_every_oracle_runs_to_a_verdict(self, seed: int) -> None:
+        """The oracles return findings rather than raising, whatever the seed draws."""
+        outcome = check(generate(seed))
+        assert outcome.status in {'rejected', 'refused', 'checked'}, f'an oracle ended the case as {outcome.status!r}'
+
+    @pytest.mark.parametrize('case', REDUCED)
+    def test_a_reduced_case_passes_every_oracle(self, case: Case) -> None:
+        findings = check(case).findings
+        assert not findings, '\n'.join(f'[{f.oracle}] {f.summary}\n{f.detail[-800:]}' for f in findings)

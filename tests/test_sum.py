@@ -53,35 +53,35 @@ def _sources(p_max: list[float]) -> dict[str, pl.DataFrame]:
     }
 
 
-@pytest.mark.parametrize('spelling', sorted(SPELLINGS), ids=sorted(SPELLINGS))
-def test_a_bare_sum_builds_what_the_nest_builds(spelling, tmp_path):
-    """The three spellings reach one optimum, and write one LP file.
+class TestASumNamingNoDimension:
+    @pytest.mark.parametrize('spelling', sorted(SPELLINGS), ids=sorted(SPELLINGS))
+    def test_a_bare_sum_builds_what_the_nest_builds(self, spelling, tmp_path):
+        """The three spellings reach one optimum, and write one LP file.
 
-    One budget of 60 buys wind at 1 up to its 20 per snapshot — 40 spent, 40
-    generated — and what is left buys 5 of gas at 4. A budget row per
-    coordinate instead of one for the model would let every generator spend the
-    whole 60 and reach 70.
-    """
-    spec = _spec(SPELLINGS[spelling])
-    sources = _sources([20.0, 20.0])
+        One budget of 60 buys wind at 1 up to its 20 per snapshot — 40 spent, 40
+        generated — and what is left buys 5 of gas at 4. A budget row per
+        coordinate instead of one for the model would let every generator spend the
+        whole 60 and reach 70.
+        """
+        spec = _spec(SPELLINGS[spelling])
+        sources = _sources([20.0, 20.0])
 
-    with differential(spec, sources, lp=True) as run:
-        assert run.result.objective == pytest.approx(45.0), 'the budget binds once for the model, not once per row'
+        with differential(spec, sources, lp=True) as run:
+            assert run.result.objective == pytest.approx(45.0), 'the budget binds once for the model, not once per row'
 
-    written = tmp_path / f'{spelling}.lp'
-    sps.write(spec, sources, written)
-    reference = tmp_path / 'reference.lp'
-    sps.write(_spec(SPELLINGS['nested']), sources, reference)
-    assert written.read_text() == reference.read_text(), 'a bare sum wrote a different model than the nest'
+        written = tmp_path / f'{spelling}.lp'
+        sps.write(spec, sources, written)
+        reference = tmp_path / 'reference.lp'
+        sps.write(_spec(SPELLINGS['nested']), sources, reference)
+        assert written.read_text() == reference.read_text(), 'a bare sum wrote a different model than the nest'
 
+    def test_a_bare_sum_skips_the_slots_its_operand_does_not_reach(self):
+        """A reduction reads absent slots as skipped, and the bare form is a reduction.
 
-def test_a_bare_sum_skips_the_slots_its_operand_does_not_reach():
-    """A reduction reads absent slots as skipped, and the bare form is a reduction.
-
-    Gas is absent, so the budget row is wind's two terms
-    and nothing standing in for a variable that is not there: 40 of wind at
-    cost 1, which the budget of 60 does not bind.
-    """
-    spec = _spec(SPELLINGS['bare'], where='p_max > 0')
-    with differential(spec, _sources([20.0, 0.0])) as run:
-        assert run.result.objective == pytest.approx(40.0)
+        Gas is absent, so the budget row is wind's two terms
+        and nothing standing in for a variable that is not there: 40 of wind at
+        cost 1, which the budget of 60 does not bind.
+        """
+        spec = _spec(SPELLINGS['bare'], where='p_max > 0')
+        with differential(spec, _sources([20.0, 0.0])) as run:
+            assert run.result.objective == pytest.approx(40.0)

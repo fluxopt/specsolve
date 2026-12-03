@@ -95,58 +95,55 @@ def _answer(node: Node) -> Answer:
         return Answer(skipped='this fixture admits no finite answer')
 
 
-def test_every_expression_means_the_same_on_both_lanes(node: Node) -> None:
-    if reason := _answer(node).skipped:
-        pytest.skip(reason)
+class TestEveryExpressionToABoundedDepth:
+    def test_every_expression_means_the_same_on_both_lanes(self, node: Node) -> None:
+        if reason := _answer(node).skipped:
+            pytest.skip(reason)
 
-
-def test_a_rewrite_that_must_not_change_the_meaning_does_not_change_the_answer(rewrite: Rewrite) -> None:
-    before, after = _answer(rewrite.before), _answer(rewrite.after)
-    if reason := before.skipped or after.skipped:
-        pytest.skip(reason)
-    assert before.value == pytest.approx(after.value, rel=RTOL), (
-        f'`{rewrite.before}` and `{rewrite.after}` are one model under {rewrite.rule}, '
-        f'and reached {before.value} and {after.value}'
-    )
-
-
-@pytest.mark.parametrize('spec', ['2/2', '-1/2', '0/0', '1', 'a/2', '0/2/2'], ids=str)
-def test_a_shard_the_division_does_not_contain_is_refused(spec: str) -> None:
-    """A shard nobody runs is coverage lost in a green job, so the spec is
-    checked rather than clamped: `2/2` would silently be empty."""
-    with pytest.raises(pytest.UsageError):
-        stride(expressions(1), spec)
-
-
-def test_every_case_is_in_exactly_one_shard() -> None:
-    cases = expressions(2)
-    for n in (2, 3, 4):
-        legs = [stride(cases, f'{i}/{n}') for i in range(n)]
-        seen = [case for leg in legs for case in leg]
-        assert sorted(map(str, seen)) == sorted(map(str, cases)), (
-            f'{n} shards of the depth-two space do not partition it — a case in none of them is '
-            f'one the sharded CI job never runs'
+    def test_a_rewrite_that_must_not_change_the_meaning_does_not_change_the_answer(self, rewrite: Rewrite) -> None:
+        before, after = _answer(rewrite.before), _answer(rewrite.after)
+        if reason := before.skipped or after.skipped:
+            pytest.skip(reason)
+        assert before.value == pytest.approx(after.value, rel=RTOL), (
+            f'`{rewrite.before}` and `{rewrite.after}` are one model under {rewrite.rule}, '
+            f'and reached {before.value} and {after.value}'
         )
 
+    @pytest.mark.parametrize('spec', ['2/2', '-1/2', '0/0', '1', 'a/2', '0/2/2'], ids=str)
+    def test_a_shard_the_division_does_not_contain_is_refused(self, spec: str) -> None:
+        """A shard nobody runs is coverage lost in a green job, so the spec is
+        checked rather than clamped: `2/2` would silently be empty."""
+        with pytest.raises(pytest.UsageError):
+            stride(expressions(1), spec)
 
-def test_enough_of_the_sweep_reaches_an_answer() -> None:
-    """The floor under the skips, because a skip reads exactly like a pass.
+    def test_every_case_is_in_exactly_one_shard(self) -> None:
+        cases = expressions(2)
+        for n in (2, 3, 4):
+            legs = [stride(cases, f'{i}/{n}') for i in range(n)]
+            seen = [case for leg in legs for case in leg]
+            assert sorted(map(str, seen)) == sorted(map(str, cases)), (
+                f'{n} shards of the depth-two space do not partition it — a case in none of them is '
+                f'one the sharded CI job never runs'
+            )
 
-    A slice is counted two ways: a floor under the answers, and a ceiling over
-    the lane refusals. One test, so xdist cannot split the count across
-    workers, and always the depth-two slice, so the numbers do not move with
-    ``--sweep-depth``.
-    """
-    answers = [_answer(node) for node in expressions(2)]
-    answers += [_answer(pair.before) for pair in rewrites()[::CENSUS_STEP]]
-    answered = sum(answer.value is not None for answer in answers)
-    refused = sum(answer.refused for answer in answers)
+    def test_enough_of_the_sweep_reaches_an_answer(self) -> None:
+        """The floor under the skips, because a skip reads exactly like a pass.
 
-    assert answered >= ANSWERS, (
-        f'{answered} of {len(answers)} sampled cases reached an answer, below the {ANSWERS} measured '
-        f'when this floor was set — the fixture has gone degenerate, not the language'
-    )
-    assert refused <= LANE_REFUSALS, (
-        f'{refused} of {len(answers)} sampled cases were refused by a lane, above the {LANE_REFUSALS} '
-        f'measured when this ceiling was set — a lane has lost ground, and a skip would have hidden it'
-    )
+        A slice is counted two ways: a floor under the answers, and a ceiling over
+        the lane refusals. One test, so xdist cannot split the count across
+        workers, and always the depth-two slice, so the numbers do not move with
+        ``--sweep-depth``.
+        """
+        answers = [_answer(node) for node in expressions(2)]
+        answers += [_answer(pair.before) for pair in rewrites()[::CENSUS_STEP]]
+        answered = sum(answer.value is not None for answer in answers)
+        refused = sum(answer.refused for answer in answers)
+
+        assert answered >= ANSWERS, (
+            f'{answered} of {len(answers)} sampled cases reached an answer, below the {ANSWERS} measured '
+            f'when this floor was set — the fixture has gone degenerate, not the language'
+        )
+        assert refused <= LANE_REFUSALS, (
+            f'{refused} of {len(answers)} sampled cases were refused by a lane, above the {LANE_REFUSALS} '
+            f'measured when this ceiling was set — a lane has lost ground, and a skip would have hidden it'
+        )

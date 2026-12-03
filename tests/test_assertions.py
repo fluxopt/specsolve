@@ -56,15 +56,16 @@ def _in_breach() -> list[str]:
     return found
 
 
-def test_an_assertion_whose_claim_is_not_on_the_line_carries_a_message() -> None:
-    """The ratchet holds in both directions: above it a claim went unwritten, below it the ceiling was not lowered."""
-    breach = _in_breach()
-    assert len(breach) <= IN_BREACH, (
-        f'{len(breach)} assertions state a claim their expression does not carry, above the {IN_BREACH} '
-        f'this ratchet was set at — put the claim in the message, since a message is what prints. '
-        f'In breach, in full:\n  ' + '\n  '.join(breach)
-    )
-    assert len(breach) == IN_BREACH, (
-        f'{len(breach)} assertions are in breach but IN_BREACH says {IN_BREACH} — set it to {len(breach)} '
-        f'in this PR, so the headroom the check leaves is the headroom the tree actually has'
-    )
+class TestTheAssertionMessageRule:
+    def test_an_assertion_whose_claim_is_not_on_the_line_carries_a_message(self) -> None:
+        """The ratchet holds in both directions: above it a claim went unwritten, below it the ceiling was not lowered."""
+        breach = _in_breach()
+        assert len(breach) <= IN_BREACH, (
+            f'{len(breach)} assertions state a claim their expression does not carry, above the {IN_BREACH} '
+            f'this ratchet was set at — put the claim in the message, since a message is what prints. '
+            f'In breach, in full:\n  ' + '\n  '.join(breach)
+        )
+        assert len(breach) == IN_BREACH, (
+            f'{len(breach)} assertions are in breach but IN_BREACH says {IN_BREACH} — set it to {len(breach)} '
+            f'in this PR, so the headroom the check leaves is the headroom the tree actually has'
+        )

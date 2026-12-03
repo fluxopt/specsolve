@@ -34,14 +34,6 @@ def _case(name: str) -> Any:
     return pytest.param(name, marks=marks, id=name)
 
 
-@pytest.mark.parametrize('name', [_case(n) for n in sorted(PORT_REFERENCES)])
-def test_both_lanes_and_the_lp_file_reach_one_objective(name: str) -> None:
-    """The harness is the whole assertion: it builds both lanes and re-solves the LP."""
-    with differential(port_spec(name), port_sources(name), lp=True) as run:
-        _same_matrix(name, run)
-        _linopy_matches_the_recorded_duals(name, run)
-
-
 def _same_matrix(name: str, run: Any) -> None:
     """The two lanes wrote the same coefficients, not merely the same shape.
 
@@ -130,24 +122,6 @@ def _tidy(dual: Any, dims: list[str], like: pl.DataFrame) -> pl.DataFrame:
     return table.with_columns(pl.col(d).cast(like.schema[d]) for d in dims).sort(dims)
 
 
-def test_the_linopy_dual_check_would_notice_a_wrong_price() -> None:
-    """A recording one step from the truth is refused.
-
-    ``monthly_budget``'s dual is a short vector with distinct values, so a
-    perturbed element cannot coincide with another.
-    """
-    name = 'monthly_budget'
-    recorded = PORT_REFERENCES[name].get('duals')
-    assert recorded, f'{name} is the probe because it records duals — give the probe another model'
-
-    constraint, table = next(iter(recorded.items()))
-    wrong = {**table, 'value': [v + 1.0 for v in table['value']]}
-    reference = {**PORT_REFERENCES[name], 'duals': {constraint: wrong}}
-
-    with differential(port_spec(name), port_sources(name)) as run, pytest.raises(AssertionError, match=constraint):
-        _check_recorded_duals(name, reference, run)
-
-
 #: PyPSA's secant loss mode on ``pypsa_losses``' own network — its default, where
 #: the ported tangent mode is deprecated. From
 #: ``examples/ports/references/pypsa/pypsa_losses.py``'s ``secant_objective``,
@@ -172,25 +146,50 @@ SECANT_LOSSES = [
 ]
 
 
-def test_the_two_loss_approximations_are_one_model() -> None:
-    """PyPSA's other loss mode is the same rows with different numbers in them.
+class TestEveryReferencedModelOnBothLanes:
+    @pytest.mark.parametrize('name', [_case(n) for n in sorted(PORT_REFERENCES)])
+    def test_both_lanes_and_the_lp_file_reach_one_objective(self, name: str) -> None:
+        """The harness is the whole assertion: it builds both lanes and re-solves the LP."""
+        with differential(port_spec(name), port_sources(name), lp=True) as run:
+            _same_matrix(name, run)
+            _linopy_matches_the_recorded_duals(name, run)
 
-    ``pypsa_losses`` ports the tangent approximation; the secant one emits the
-    same half-planes, ``loss ± slope * f >= offset``, with other coefficients.
-    The coefficients are dumped from PyPSA
-    (``pypsa_losses.py::secant_coefficients``), not re-derived here.
-    """
-    sources = dict(port_sources('pypsa_losses'))
-    sources |= {
-        name: pl.DataFrame(table)
-        for name, table in json.loads((PORTS_DATA / 'pypsa_losses_secants.json').read_text()).items()
-    }
+    def test_the_linopy_dual_check_would_notice_a_wrong_price(self) -> None:
+        """A recording one step from the truth is refused.
 
-    with differential(port_spec('pypsa_losses'), sources, lp=True) as run:
-        assert run.result.objective == pytest.approx(SECANT_OBJECTIVE, rel=1e-9), (
-            'the secant instance reaches the number PyPSA reaches under its own default mode'
-        )
-        loss = run.result.primal('loss').sort(['snapshot', 'line'])['value'].to_list()
-        assert loss == pytest.approx(SECANT_LOSSES, rel=1e-9), (
-            'and sits where PyPSA sits on the approximated curve, line by line'
-        )
+        ``monthly_budget``'s dual is a short vector with distinct values, so a
+        perturbed element cannot coincide with another.
+        """
+        name = 'monthly_budget'
+        recorded = PORT_REFERENCES[name].get('duals')
+        assert recorded, f'{name} is the probe because it records duals — give the probe another model'
+
+        constraint, table = next(iter(recorded.items()))
+        wrong = {**table, 'value': [v + 1.0 for v in table['value']]}
+        reference = {**PORT_REFERENCES[name], 'duals': {constraint: wrong}}
+
+        with differential(port_spec(name), port_sources(name)) as run, pytest.raises(AssertionError, match=constraint):
+            _check_recorded_duals(name, reference, run)
+
+    def test_the_two_loss_approximations_are_one_model(self) -> None:
+        """PyPSA's other loss mode is the same rows with different numbers in them.
+
+        ``pypsa_losses`` ports the tangent approximation; the secant one emits the
+        same half-planes, ``loss ± slope * f >= offset``, with other coefficients.
+        The coefficients are dumped from PyPSA
+        (``pypsa_losses.py::secant_coefficients``), not re-derived here.
+        """
+        sources = dict(port_sources('pypsa_losses'))
+        sources |= {
+            name: pl.DataFrame(table)
+            for name, table in json.loads((PORTS_DATA / 'pypsa_losses_secants.json').read_text()).items()
+        }
+
+        with differential(port_spec('pypsa_losses'), sources, lp=True) as run:
+            assert run.result.objective == pytest.approx(SECANT_OBJECTIVE, rel=1e-9), (
+                'the secant instance reaches the number PyPSA reaches under its own default mode'
+            )
+            loss = run.result.primal('loss').sort(['snapshot', 'line'])['value'].to_list()
+            assert loss == pytest.approx(SECANT_LOSSES, rel=1e-9), (
+                'and sits where PyPSA sits on the approximated curve, line by line'
+            )
