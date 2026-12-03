@@ -10,19 +10,27 @@ from __future__ import annotations
 
 import ast
 import inspect
-from typing import Any, NamedTuple
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+import numpy as np
 import polars as pl
 import pytest
 
 import specsolve as sps
 from specsolve._answer.records import Metrics, Record, _column_types
 from specsolve._answer.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
+from specsolve._sinks import SOLVERS
+from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
+from specsolve._sinks.solver import Basis, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
 from tests.conftest import CASES
+
+if TYPE_CHECKING:
+    from specsolve._sinks.tables import SinkTables
 
 # ---------------------------------------------------------------------------
 # linopy as the oracle for the vocabulary
@@ -279,3 +287,345 @@ def test_an_optimal_solve_is_both_ok_and_readable(knapsack):
         assert result.is_ok
         assert result.has_primal
         assert result.primal('x')['value'].sum() > 0
+
+
+def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The knapsack with `+ 1e9` in its objective, which one sink adds outside the solver and two inside.
+
+    Larger than the objective itself, so a bound that left the constant out misses by more than any tolerance.
+    """
+    spec, sources = knapsack
+    objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000000000'}
+    return {**spec, 'objective': objective}, sources
+
+
+@pytest.mark.parametrize('sense', ['maximize', 'minimize'])
+@pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+def test_a_mixed_integer_solve_records_the_bound_it_proved_and_its_gap(knapsack, solver_name: str, sense: str):
+    """The bound is the solver's own, on the objective the record holds, constant included.
+
+    The gap is computed here, as `|objective - dual_bound| / |objective|`, so one
+    formula holds for every solver, whichever side of the solver the constant was added.
+    """
+    pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+    with sps.solve(*_knapsack_with_a_constant(knapsack, sense), solver_name) as result:
+        record = result.record
+    assert record.termination_condition == 'optimal'
+    assert record.objective is not None
+    assert record.dual_bound is not None
+    proved = record.dual_bound >= record.objective if sense == 'maximize' else record.dual_bound <= record.objective
+    assert proved or record.dual_bound == pytest.approx(record.objective, rel=1e-9), (
+        'a bound lies on the far side of the objective it bounds'
+    )
+    assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), (
+        'an optimal solve closes the gap to within its default tolerance, so a bound off by the constant shows'
+    )
+    assert record.optimality_gap == pytest.approx(abs(record.objective - record.dual_bound) / abs(record.objective)), (
+        'one formula, over the two numbers the record holds'
+    )
+
+
+@pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+def test_a_linear_solve_records_no_bound_and_no_gap(solver_name: str):
+    """An LP solved to optimality has no branch-and-bound, so no solver-proved bound distinct from its objective."""
+    pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+    with sps.solve(*CASES['LP'], solver_name) as result:
+        assert (result.record.dual_bound, result.record.optimality_gap) == (None, None), (
+            'null on a model with no integers'
+        )
+
+
+@pytest.mark.parametrize(
+    ('objective', 'dual_bound', 'has_primal', 'expected'),
+    [
+        pytest.param(100.0, 90.0, True, (90.0, 0.1), id='a-gap'),
+        pytest.param(0.0, -1.0, True, (-1.0, None), id='a-zero-objective-has-no-relative-gap'),
+        pytest.param(float('nan'), 90.0, False, (90.0, None), id='a-bound-and-no-incumbent'),
+        pytest.param(100.0, None, True, (None, None), id='no-bound-reported'),
+    ],
+)
+def test_the_record_computes_the_gap_from_the_bound(
+    objective: float, dual_bound: float | None, has_primal: bool, expected: tuple[float | None, float | None]
+):
+    record = Record.of('optimal', objective, has_primal=has_primal, solved_at=None, dual_bound=dual_bound)
+    assert (record.dual_bound, record.optimality_gap) == pytest.approx(expected), (
+        'no gap without a bound, or without an objective to divide by'
+    )
+
+
+class _Answering(Solver):
+    """A library that answers every question, whatever the solve concluded, so only `Solver.run` holds the rules.
+
+    It records each question it is asked.
+    """
+
+    name = 'answering'
+    requires = ()
+    capabilities = Capabilities(supports=frozenset({'integrality', 'sos'}))
+    unavailable_message = ''
+    lp_values = MappingProxyType({'complete': 'used', 'partial': 'refused'})
+    recorded_options = frozenset()
+
+    def __init__(self, tables: SinkTables, status: SolveStatus, bound: float) -> None:
+        self.asked: list[str] = []
+        self._status, self._bound = status, bound
+        super().__init__(tables)
+
+    def _zeros(self, asked: str, length: int) -> pl.Series:
+        self.asked.append(asked)
+        return pl.zeros(length, dtype=pl.Float64, eager=True)
+
+    def _load(self, tables: SinkTables) -> None:
+        pass
+
+    def push(self, tables: SinkTables) -> None:
+        pass
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray]:
+        self.asked.append('basis')
+        return np.zeros(self._column_count, dtype=np.int8), np.zeros(self._row_count, dtype=np.int8)
+
+    def _start_from_basis(self, basis: Basis) -> None:
+        pass
+
+    def _start_from_values(self, values: Any) -> None:
+        pass
+
+    def _solve(self, tables: SinkTables) -> SolveStatus:
+        return self._status
+
+    def _objective(self, tables: SinkTables) -> float:
+        self.asked.append('objective')
+        return 0.0
+
+    def _primal(self) -> pl.Series:
+        return self._zeros('primal', self._column_count)
+
+    def _dual(self) -> pl.Series:
+        return self._zeros('dual', self._row_count)
+
+    def _activity(self) -> pl.Series:
+        return self._zeros('activity', self._row_count)
+
+    def _dual_bound(self, tables: SinkTables) -> float | None:
+        self.asked.append('dual_bound')
+        return self._bound
+
+    def _dual_ray(self) -> pl.Series:
+        return self._zeros('dual_ray', self._row_count)
+
+    def infeasible_subsystem(self) -> None:
+        return None
+
+    def forget(self) -> None:
+        pass
+
+    @property
+    def handle(self) -> None:
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+def _answered(case: str, status: SolveStatus, bound: float = 90.0) -> SolveAnswer:
+    """What `Solver.run` hands back from `_Answering` over *case*, with a basis asked for."""
+    with sps.build(*CASES[case]) as model:
+        tables = model._built.tables
+        return _Answering(tables, status, bound).run(tables, basis=True)
+
+
+@pytest.mark.parametrize(
+    ('case', 'status', 'kept'),
+    [
+        pytest.param('LP', SolveStatus('optimal'), {'dual', 'basis', 'dual_bound'}, id='an-lp-keeps-prices-and-basis'),
+        pytest.param('MIP', SolveStatus('optimal'), {'dual_bound'}, id='a-discrete-model-has-no-prices-or-basis'),
+        pytest.param(
+            'LP', SolveStatus('infeasible', has_primal=False), {'dual_ray'}, id='an-infeasible-stop-has-a-ray'
+        ),
+    ],
+)
+def test_an_answer_carries_only_what_the_solve_defines(case: str, status: SolveStatus, kept: set[str]) -> None:
+    """Read anyway, Gurobi hands back an empty dual vector for a mixed-integer model with no rows, Xpress a
+    trivial basis after branching on a set, and a basis read after a solve that left no primal describes nothing."""
+    answer = _answered(case, status)
+    carried = {field for field in ('dual', 'basis', 'dual_ray', 'dual_bound') if getattr(answer, field) is not None}
+    assert carried == kept, 'the answer carries what the solve defines, whatever the library answered'
+
+
+#: What every solve that left a primal is read for.
+_SOLUTION = {'objective', 'primal', 'activity'}
+
+_NO_PRIMAL = {'has_primal': False}
+
+
+@pytest.mark.parametrize(
+    ('case', 'status', 'basis', 'asked'),
+    [
+        pytest.param('LP', SolveStatus('optimal'), True, _SOLUTION | {'dual', 'basis', 'dual_bound'}, id='an-lp'),
+        pytest.param('LP', SolveStatus('optimal'), False, _SOLUTION | {'dual', 'dual_bound'}, id='no-basis-asked-for'),
+        pytest.param('MIP', SolveStatus('optimal'), True, _SOLUTION | {'dual_bound'}, id='a-discrete-model'),
+        pytest.param('MIP', SolveStatus('time_limit'), True, _SOLUTION | {'dual_bound'}, id='a-limit-on-a-solution'),
+        pytest.param(
+            'MIP', SolveStatus('time_limit', **_NO_PRIMAL), True, {'dual_bound'}, id='a-limit-before-a-solution'
+        ),
+        pytest.param('LP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-lp'),
+        pytest.param(
+            'MIP', SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-discrete-model'
+        ),
+        pytest.param('MIP', SolveStatus('unbounded', **_NO_PRIMAL), True, set(), id='an-unbounded-stop'),
+        pytest.param('MIP', SolveStatus('internal_solver_error', **_NO_PRIMAL), True, set(), id='a-solve-that-errored'),
+    ],
+)
+def test_a_solver_is_asked_only_for_what_the_answer_may_carry(
+    case: str, status: SolveStatus, basis: bool, asked: set[str]
+) -> None:
+    """A reader that is never called has nothing to get wrong.
+
+    Asked for a basis after branching on a set, Xpress answers with a trivial one.
+    """
+    with sps.build(*CASES[case]) as model:
+        tables = model._built.tables
+        solver = _Answering(tables, status, 90.0)
+        solver.run(tables, basis=basis)
+    assert set(solver.asked) == asked, 'a reader the status and the model rule out is never called'
+
+
+@pytest.mark.parametrize(
+    ('status', 'reported', 'kept'),
+    [
+        pytest.param(SolveStatus('optimal'), 90.0, 90.0, id='a-finite-bound'),
+        pytest.param(SolveStatus('time_limit', has_primal=False), 90.0, 90.0, id='a-limit-before-a-solution'),
+        pytest.param(SolveStatus('optimal'), float('inf'), None, id='no-bound-proved-yet'),
+        pytest.param(SolveStatus('optimal'), float('nan'), None, id='a-nan-bound'),
+        pytest.param(SolveStatus('infeasible', has_primal=False), 0.0, None, id='after-an-infeasible-stop'),
+    ],
+)
+def test_an_answer_keeps_a_bound_only_where_it_bounds_something(
+    status: SolveStatus, reported: float, kept: float | None
+) -> None:
+    answer = _answered('MIP', status, reported)
+    assert answer.dual_bound == kept, 'a number that bounds nothing reads as no bound, never as 0, inf or nan'
+
+
+def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Forty labels, each a nonconvex quadratic where `toll < 0.25`, and one linear row: no column is an integer."""
+    import random
+
+    random.seed(0)
+    labels = list(range(40))
+    spec = {
+        'dimensions': {'g': {'dtype': 'int'}},
+        'parameters': {'toll': {'dims': ['g']}},
+        'variables': {
+            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+        },
+        'constraints': {'cap': {'dims': [], 'expression': f'sum(p + q, over=g) <= {8 * len(labels)}'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(p * q - toll * p * p - q * q, over=g)'},
+    }
+    toll = pl.DataFrame({'g': labels, 'value': [random.uniform(0.05, 0.5) for _ in labels]})
+    return spec, {'g': labels, 'toll': toll}
+
+
+@pytest.mark.parametrize(
+    ('options', 'condition'),
+    [
+        pytest.param({'NodeLimit': 5}, 'terminated_by_limit', id='stopped-at-a-node-limit'),
+        pytest.param({'MIPGap': 0.05}, 'optimal', id='optimal-within-a-gap'),
+    ],
+)
+def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved(options, condition: str) -> None:
+    """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound.
+
+    Gated on `IsMIP`, the bound was dropped on gurobipy 14.0.0, which leaves it at 0 on a continuous model.
+    """
+    pytest.importorskip('gurobipy')
+    with sps.solve(*_toll_market(), 'gurobi', solver_options=options) as result:
+        record = result.record
+    assert (record.termination_condition, record.has_primal) == (condition, True), 'a solution, from a search'
+    assert record.dual_bound is not None, 'the search proved a bound'
+    assert record.dual_bound > record.objective, 'a maximum bounded from above, short of closing the gap'
+    assert record.optimality_gap == pytest.approx((record.dual_bound - record.objective) / abs(record.objective)), (
+        'the gap between the two numbers the record holds'
+    )
+
+
+def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Three equalities over thirty binaries: a solution is rare, so a solve stopped at its root has none yet."""
+    import random
+
+    random.seed(1)
+    m, n = 3, 30
+    a = [[random.randint(0, 99) for _ in range(n)] for _ in range(m)]
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}, 'k': {'dtype': 'int'}},
+        'parameters': {'a': {'dims': ['k', 'i']}, 'rhs': {'dims': ['k']}, 'c': {'dims': ['i']}},
+        'variables': {'x': {'dims': ['i'], 'domain': 'binary'}},
+        'constraints': {'split': {'dims': ['k'], 'expression': 'sum(a * x, over=i) == rhs'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(c * x, over=i)'},
+    }
+    sources = {
+        'i': list(range(n)),
+        'k': list(range(m)),
+        'a': pl.DataFrame(
+            {
+                'k': [k for k in range(m) for _ in range(n)],
+                'i': list(range(n)) * m,
+                'value': [float(v) for r in a for v in r],
+            }
+        ),
+        'rhs': pl.DataFrame({'k': list(range(m)), 'value': [float(sum(r) // 2) for r in a]}),
+        'c': pl.DataFrame({'i': list(range(n)), 'value': [float(random.randint(1, 50)) for _ in range(n)]}),
+    }
+    return spec, sources
+
+
+@pytest.mark.parametrize(
+    ('solver_name', 'options'),
+    [
+        pytest.param('highs', {'mip_max_nodes': 1}, id='highs'),
+        pytest.param('gurobi', {'NodeLimit': 0, 'Heuristics': 0}, id='gurobi'),
+    ],
+)
+def test_a_solve_stopped_before_its_first_solution_keeps_the_bound_it_proved(solver_name: str, options):
+    """The root relaxation bounds the optimum before any solution exists, so a limit there leaves a bound and no gap."""
+    pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy'}[solver_name])
+    with sps.solve(*_market_split(), solver_name, solver_options=options) as result:
+        record = result.record
+    assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False), 'stopped at the root'
+    assert record.dual_bound is not None, 'the root bound survives the stop'
+    assert record.optimality_gap is None, 'no objective to measure it against'
+
+
+@pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+def test_an_infeasible_mixed_integer_solve_records_no_bound(solver_name: str):
+    """Read anyway, HiGHS reports 0.0 and Xpress -1e40 here: finite numbers that bound nothing."""
+    pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}},
+        'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
+        'constraints': {'odd': {'dims': [], 'expression': '2 * sum(x) == 3'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+    }
+    with sps.solve(spec, {'i': [0, 1]}, solver_name) as result:
+        record = result.record
+    assert (record.termination_condition, record.dual_bound) == ('infeasible', None), 'no bound on what has no optimum'
+
+
+def test_highs_solving_only_the_relaxation_records_no_bound():
+    """`solve_relaxation=True` skips the MIP search, and HiGHS leaves `mip_dual_bound` at 0 then.
+
+    Recorded, that 0 claimed a bound of 0 on a maximum of 10: no bound at all. HiGHS says no search
+    ran with `mip_node_count == -1`.
+    """
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}},
+        'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+    }
+    with sps.solve(spec, {'i': [0]}, 'highs', solver_options={'solve_relaxation': True}) as result:
+        record = result.record
+    assert (record.objective, record.dual_bound, record.optimality_gap) == (10.0, None, None), (
+        'the relaxation reached the optimum, and proved no bound a search would have'
+    )

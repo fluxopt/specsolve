@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import warnings
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -526,19 +525,24 @@ def result(
     assert (answer.activity is None) == (answer.primal is None), (
         'activity travels with the primal: every sink reads it whenever a solution exists, mixed-integer included'
     )
-    unpriced = discrete(model), _sets(model)
-    if any(unpriced):
-        answer = replace(answer, dual=None)
     primals, duals, rays = read_back(model, answer.primal, answer.dual, answer.dual_ray)
     status = answer.status
     no_duals = (
         None
         if answer.dual is not None
-        else _no_duals_message(*unpriced, status.termination_condition, _quadratic_constraints(model))
+        else _no_duals_message(
+            discrete_variables(model), _sets(model), status.termination_condition, _quadratic_constraints(model)
+        )
     )
     return Result(
         Answer(
-            Record.of(status.termination_condition, answer.objective, has_primal=status.is_readable, solved_at=None),
+            Record.of(
+                status.termination_condition,
+                answer.objective,
+                has_primal=status.is_readable,
+                solved_at=None,
+                dual_bound=answer.dual_bound,
+            ),
             tables={
                 'primal': primals,
                 'dual': duals,
@@ -666,7 +670,7 @@ def expressions_of(program: program.Program, attached: AttachedSources, lower: L
     return expressions(QueryBuilder(Scope(program, attached, {})), program.expressions, lower)
 
 
-def discrete(model: BuiltModel) -> list[str]:
+def discrete_variables(model: BuiltModel) -> list[str]:
     """The variables *model* declared as anything but continuous."""
     return sorted(n for n, v in model.program.variables.items() if v.domain != 'continuous')
 
@@ -759,13 +763,13 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    mixed_integer = bool(discrete(model))
-    if not mixed_integer and (given.get('variable_basis') or given.get('constraint_basis')):
+    discrete = model.tables.is_discrete
+    if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
         return matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
     if not given.get('primal'):
-        raise SpecsolveError(_nothing_to_start_message(mixed_integer))
+        raise SpecsolveError(_nothing_to_start_message(discrete))
     values = matched_values(model, given['primal'])
-    if not mixed_integer:
+    if not discrete:
         _checked_lp_values(sinks.solver(solver_name), solver_name, values)
     return values
 

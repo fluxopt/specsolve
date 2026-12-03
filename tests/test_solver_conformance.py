@@ -62,6 +62,11 @@ PER_SOLVE = frozenset(
 #: ``status`` is ``status_of`` the termination condition.
 STATED = frozenset({'status', 'termination_condition', 'has_primal'})
 
+#: Record columns a limit decides: a search stopped early has proved a bound or
+#: has not, by where its solver was, so a case that ends at a limit compares
+#: neither with HiGHS.
+LIMIT_DECIDES = frozenset({'dual_bound', 'optimality_gap'})
+
 TOLERANCE = {'rel': 1e-6, 'abs': 1e-6}
 
 
@@ -267,6 +272,8 @@ def _record_differences(case: Case, got: Record, expected: Record) -> dict[str, 
     found = {}
     for name in Record._fields:
         if name in PER_SOLVE or name in STATED:
+            continue
+        if name in LIMIT_DECIDES and 'terminated_by_limit' in case.termination:
             continue
         mine, theirs = getattr(got, name), getattr(expected, name)
         if (mine is None) != (theirs is None):

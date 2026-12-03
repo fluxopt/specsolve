@@ -7,7 +7,9 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- fix(api): a model with a set or an integer variable reports no duals on any solver ([#2282](https://github.com/fluxopt/specsolve/pull/2282))
+- fix(sinks): a nonconvex model records Gurobi's bound on gurobipy 14 too ([#2287](https://github.com/fluxopt/specsolve/pull/2287))
+- fix(sinks): a model with a set answers as mixed-integer on every solver ([#2283](https://github.com/fluxopt/specsolve/pull/2283))
+- feat(api): a mixed-integer answer records the bound it proved and its optimality gap ([#2278](https://github.com/fluxopt/specsolve/pull/2278))
 - fix(sinks): a model with no constraints solves on xpress ([#2281](https://github.com/fluxopt/specsolve/pull/2281))
 - feat(api): an archived answer solves again with the settings it recorded ([#2277](https://github.com/fluxopt/specsolve/pull/2277))
 - fix(api): an update keeps the iterators and Arrow readers a build read ([#2266](https://github.com/fluxopt/specsolve/pull/2266))
