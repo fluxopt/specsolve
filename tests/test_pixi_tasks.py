@@ -43,30 +43,30 @@ def tasks() -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize('name', sorted(tasks()), ids=str)
-def test_a_task_wrapped_across_lines_is_still_one_command(name: str) -> None:
-    lines = [line.strip() for line in tasks()[name].strip().splitlines() if line.strip()]
-    dangling = [line for line in lines[:-1] if not line.endswith(CONTINUATIONS)]
-    assert not dangling, (
-        f'`{name}` wraps onto the next line after {dangling} — pixi runs each line as its own '
-        f'command, so everything below it is dropped from the invocation and then executed as a '
-        f'program. End the line with `\\` to wrap it, or with `&&` to mean a second command.'
-    )
+class TestPixiTasks:
+    @pytest.mark.parametrize('name', sorted(tasks()), ids=str)
+    def test_a_task_wrapped_across_lines_is_still_one_command(self, name: str) -> None:
+        lines = [line.strip() for line in tasks()[name].strip().splitlines() if line.strip()]
+        dangling = [line for line in lines[:-1] if not line.endswith(CONTINUATIONS)]
+        assert not dangling, (
+            f'`{name}` wraps onto the next line after {dangling} — pixi runs each line as its own '
+            f'command, so everything below it is dropped from the invocation and then executed as a '
+            f'program. End the line with `\\` to wrap it, or with `&&` to mean a second command.'
+        )
 
+    def test_the_sweep_matrix_covers_every_shard_it_divides_the_space_into(self) -> None:
+        """A leg missing from the matrix is a slice of the sweep nobody runs.
 
-def test_the_sweep_matrix_covers_every_shard_it_divides_the_space_into() -> None:
-    """A leg missing from the matrix is a slice of the sweep nobody runs.
-
-    The task's own `i/n` is the divisor, so the matrix has to name every offset
-    it implies.
-    """
-    matrix = _MATRIX.search((REPO / '.github' / 'workflows' / 'sweep.yml').read_text())
-    assert matrix, 'sweep.yml names no `shard:` matrix — the job takes one leg per shard'
-    legs = [leg.strip().strip('\'"') for leg in matrix[1].split(',') if leg.strip()]
-    divisors = {leg.partition('/')[2] for leg in legs}
-    assert len(divisors) == 1, f'the legs {legs} divide the sweep into different numbers of shards'
-    n = int(divisors.pop())
-    assert sorted(legs) == sorted(f'{i}/{n}' for i in range(n)), (
-        f'sweep.yml runs {legs}, which is not every shard of {n} — the missing offsets are cases '
-        f'no job runs, and every job still passes'
-    )
+        The task's own `i/n` is the divisor, so the matrix has to name every offset
+        it implies.
+        """
+        matrix = _MATRIX.search((REPO / '.github' / 'workflows' / 'sweep.yml').read_text())
+        assert matrix, 'sweep.yml names no `shard:` matrix — the job takes one leg per shard'
+        legs = [leg.strip().strip('\'"') for leg in matrix[1].split(',') if leg.strip()]
+        divisors = {leg.partition('/')[2] for leg in legs}
+        assert len(divisors) == 1, f'the legs {legs} divide the sweep into different numbers of shards'
+        n = int(divisors.pop())
+        assert sorted(legs) == sorted(f'{i}/{n}' for i in range(n)), (
+            f'sweep.yml runs {legs}, which is not every shard of {n} — the missing offsets are cases '
+            f'no job runs, and every job still passes'
+        )

@@ -52,6 +52,22 @@ reach.
   model whose data reaches the guard, with data small enough to read in a
   failure.
 - **A probe moves to `conftest.py` on its second importer.** Not before.
+- **A model two modules solve lives in `tests/models.py`**, as a `Model` with
+  its sources, or as a spec beside the function that makes its data. A `Model`
+  declared there is in `MODELS`, so `test_solver_conformance.py` runs it on
+  every installed solver that takes it. No test module imports from another;
+  `test_suite_layout.py` checks it.
+- **A claim about every output, or every shape of answer, is one test over the
+  list.** `OUTPUT_KINDS` names the tables an output carries and
+  `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: held, pooled,
+  archived as it went, read and scanned. `test_outputs.py` runs both, so a new
+  output or a new shape is covered by being listed, and a reader's own module
+  keeps only what is particular to that reader.
+- **Every test stands in a class.** A module gives each claim it makes a
+  class, named for the claim as a phrase: `TestWhatBindRefusesAndWhatItTakes`,
+  not `TestBind`. A module that makes one claim holds one class. A class takes
+  a docstring where the name leaves something unsaid. `test_suite_layout.py`
+  checks that no test stands outside one.
 - **A claim decided at `to_spec` lives in mathspec's own suite** (#1150),
   and nothing there imports a tool — including `specsolve` itself, whose
   top-level namespace is the runner. The function the claim is *decided at* is the test, not

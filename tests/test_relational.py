@@ -1686,10 +1686,6 @@ class TestWhereTheLanesDifferByDesign:
         )
 
 
-# ---------------------------------------------------------------------------
-# attaching an index to a dimension: by name where there is one, by position otherwise
-# ---------------------------------------------------------------------------
-
 NETWORK = {
     'dimensions': {'from_bus': {'dtype': 'str'}, 'to_bus': {'dtype': 'str'}},
     'parameters': {'cap': {'dims': ['from_bus', 'to_bus']}},
@@ -1717,28 +1713,6 @@ def _tidy_cap(names):
     return dict(zip(zip(columns['from_bus'], columns['to_bus'], strict=True), columns['value'], strict=True))
 
 
-def test_a_named_column_attaches_by_name_not_position():
-    """Two dimensions over the same label space make a transposed source type-check
-    and cover every coordinate, so nothing downstream can catch it. Attaching by
-    name is what makes the transposition visible instead.
-    """
-    assert _tidy_cap(['from_bus', 'to_bus']) == CAPS
-    assert _tidy_cap(['to_bus', 'from_bus']) == {(f, t): v for (t, f), v in CAPS.items()}
-
-
-def test_a_column_name_outside_the_declared_dims_is_an_error():
-    """Refused by attaching, which asks it of a parquet path as well as a table.
-
-    ``tidy_sources`` only ever sees the in-memory half, so asking there too
-    would be a second wording of one defect covering fewer sources.
-    """
-    import pandas as pd
-
-    wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=['banana', 'to_bus', 'value'])
-    with pytest.raises(DataError, match='is missing columns'):
-        sps.build(Spec(**NETWORK), {'cap': wide})
-
-
 #: A dimension, a relation and a parameter, so each kind of source can come short of a column.
 MAPPED = {
     'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
@@ -1750,49 +1724,71 @@ MAPPED = {
 }
 
 
-@pytest.mark.parametrize(
-    ('name', 'short', 'match'),
-    [
-        pytest.param('g', {'gg': ['w', 's']}, "without a 'g' column", id='a-labels-table'),
-        pytest.param(
-            'gen_bus',
-            {'g': ['w', 's'], 'bus': ['n', 'e']},
-            r"must carry a column per column it declares, \['g', 'b'\]",
-            id='a-relation',
-        ),
-        pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
-    ],
-)
-def test_a_parquet_path_short_of_a_column_is_refused_by_name(tmp_path, name, short, match):
-    """All parquet paths are read in one pass, and a file short of a column is left to the reader that names it."""
-    sources = {
-        'g': pl.DataFrame({'g': ['w', 's']}),
-        'b': pl.DataFrame({'b': ['n', 'e']}),
-        'gen_bus': pl.DataFrame({'g': ['w', 's'], 'b': ['n', 'e']}),
-        'p_max': pl.DataFrame({'g': ['w', 's'], 'value': [5.0, 5.0]}),
-    }
-    paths = {}
-    for key, table in {**sources, name: pl.DataFrame(short)}.items():
-        table.write_parquet(path := tmp_path / f'{key}.parquet')
-        paths[key] = str(path)
+class TestAttachingAnIndexToADimension:
+    """By name where there is one, by position otherwise."""
 
-    with pytest.raises(DataError, match=match):
-        tidy_sources(Spec(**MAPPED).program, paths)
+    def test_a_named_column_attaches_by_name_not_position(self):
+        """Two dimensions over the same label space make a transposed source type-check
+        and cover every coordinate, so nothing downstream can catch it. Attaching by
+        name is what makes the transposition visible instead.
+        """
+        assert _tidy_cap(['from_bus', 'to_bus']) == CAPS
+        assert _tidy_cap(['to_bus', 'from_bus']) == {(f, t): v for (t, f), v in CAPS.items()}
 
+    def test_a_column_name_outside_the_declared_dims_is_an_error(self):
+        """Refused by attaching, which asks it of a parquet path as well as a table.
 
-@pytest.mark.parametrize(
-    'largest',
-    [
-        pytest.param(2**20, id='the keys fit one integer'),
-        pytest.param(2**31 - 1, id='three keys overflow one integer'),
-    ],
-)
-def test_a_share_sorts_into_key_order_whether_or_not_its_keys_fit_one_integer(largest: int) -> None:
-    """Three solver indices near 2^31 have no common base under 2^63, so that share sorts on its columns."""
-    rng = np.random.default_rng(0)
-    share = pl.DataFrame(
-        {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
+        ``tidy_sources`` only ever sees the in-memory half, so asking there too
+        would be a second wording of one defect covering fewer sources.
+        """
+        import pandas as pd
+
+        wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=['banana', 'to_bus', 'value'])
+        with pytest.raises(DataError, match='is missing columns'):
+            sps.build(Spec(**NETWORK), {'cap': wide})
+
+    @pytest.mark.parametrize(
+        ('name', 'short', 'match'),
+        [
+            pytest.param('g', {'gg': ['w', 's']}, "without a 'g' column", id='a-labels-table'),
+            pytest.param(
+                'gen_bus',
+                {'g': ['w', 's'], 'bus': ['n', 'e']},
+                r"must carry a column per column it declares, \['g', 'b'\]",
+                id='a-relation',
+            ),
+            pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
+        ],
     )
-    assert _sorted(share, (ROW, COL_L, COL_R)).equals(share.sort(ROW, COL_L, COL_R)), (
-        'the share comes back in (row, col_l, col_r) order'
+    def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, name, short, match):
+        """All parquet paths are read in one pass, and a file short of a column is left to the reader that names it."""
+        sources = {
+            'g': pl.DataFrame({'g': ['w', 's']}),
+            'b': pl.DataFrame({'b': ['n', 'e']}),
+            'gen_bus': pl.DataFrame({'g': ['w', 's'], 'b': ['n', 'e']}),
+            'p_max': pl.DataFrame({'g': ['w', 's'], 'value': [5.0, 5.0]}),
+        }
+        paths = {}
+        for key, table in {**sources, name: pl.DataFrame(short)}.items():
+            table.write_parquet(path := tmp_path / f'{key}.parquet')
+            paths[key] = str(path)
+
+        with pytest.raises(DataError, match=match):
+            tidy_sources(Spec(**MAPPED).program, paths)
+
+    @pytest.mark.parametrize(
+        'largest',
+        [
+            pytest.param(2**20, id='the keys fit one integer'),
+            pytest.param(2**31 - 1, id='three keys overflow one integer'),
+        ],
     )
+    def test_a_share_sorts_into_key_order_whether_or_not_its_keys_fit_one_integer(self, largest: int) -> None:
+        """Three solver indices near 2^31 have no common base under 2^63, so that share sorts on its columns."""
+        rng = np.random.default_rng(0)
+        share = pl.DataFrame(
+            {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
+        )
+        assert _sorted(share, (ROW, COL_L, COL_R)).equals(share.sort(ROW, COL_L, COL_R)), (
+            'the share comes back in (row, col_l, col_r) order'
+        )

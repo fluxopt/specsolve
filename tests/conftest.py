@@ -16,7 +16,10 @@ import difflib
 import importlib.util
 import io
 import json
+import multiprocessing
+import re
 import sys
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +29,7 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 
+import specsolve as sps
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
@@ -43,7 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from specsolve._engine.assembly import BuiltModel
-    from specsolve.types import Result
+    from specsolve.types import Result, Sweep
 
 EXAMPLES_DIR = Path(__file__).parent.parent / 'examples'
 
@@ -190,6 +194,20 @@ def run_example(path: Path, name: str) -> str:
     finally:
         del sys.modules[name]
     return buffer.getvalue()
+
+
+def fenced(markdown: str, lang: str) -> list[str]:
+    """Every ``lang`` fence, dedented.
+
+    A fence inside a content tab is indented by the tab's four spaces, so that
+    indent is stripped from every line that carries it, and a blank line passes
+    through.
+    """
+    bodies = []
+    for match in re.finditer(rf'^([ \t]*)```{lang}\n(.*?)^\1```', markdown, re.MULTILINE | re.DOTALL):
+        prefix, body = match.group(1), match.group(2)
+        bodies.append(''.join(line.removeprefix(prefix) for line in body.splitlines(keepends=True)))
+    return bodies
 
 
 def assert_golden(output: str, golden: Path, pytestconfig: pytest.Config, drifted: str) -> None:
@@ -456,6 +474,13 @@ SOLVER_VECTOR_SPEC = {
 SOLVER_VECTOR_LOAD = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
 
 
+def sources_annotations(functions: dict[str, Any]) -> set[str]:
+    """What each function annotates ``sources`` with, which is one type wherever either lane takes it."""
+    import inspect
+
+    return {str(inspect.signature(function).parameters['sources'].annotation) for function in functions.values()}
+
+
 @pytest.fixture(params=sorted(SOLVERS))
 def solver_name(request: pytest.FixtureRequest) -> str:
     """Every sink that can stay loaded, skipping one this build cannot run."""
@@ -479,3 +504,139 @@ def solve_built(built: BuiltModel) -> Result:
 
     with Highs(built.tables) as solver:
         return readback.result(built, solver.run(built.tables), 'highs', None)
+
+
+# ---------------------------------------------------------------------------
+# sweeps: what test_solve_over.py and test_solve_over_archive.py share
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope='module')
+def sweep() -> Sweep:
+    """The scenario sweep, solved once for every test that only reads it."""
+    from tests.models import scenario_sources
+
+    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'))
+
+
+@pytest.fixture(scope='module')
+def priced() -> Sweep:
+    """The overlapping-window sweep of the expression-bearing model, solved once."""
+    from tests.models import SPENDING, span_sources
+
+    return sps.solve_over(
+        SPENDING,
+        span_sources(12),
+        sps.EachWindow('snapshot', horizon=3, lookahead=3, carry={'soc_initial': 'soc'}),
+    )
+
+
+@pytest.fixture
+def builds(monkeypatch):
+    """`spy(module)` — the models `module.build` produces from here on, live."""
+
+    def spy(module) -> list:
+        built: list = []
+        original = module.build
+        monkeypatch.setattr(module, 'build', lambda *a, **k: built.append(original(*a, **k)) or built[-1])
+        return built
+
+    return spy
+
+
+def answer_of(runs: Sweep) -> pl.DataFrame:
+    """A sweep's record without `solved_at` and `specsolve_run`, which belong to a *run* rather than an answer."""
+    return runs.records.drop('solved_at', 'specsolve_run')
+
+
+def objective_alone(spec, sources, axis, key, **given) -> float:
+    """The objective of one slice, built by `build_slice` and solved alone."""
+    with sps.build_slice(spec, sources, axis, key, **given) as model:
+        return model.solve().objective
+
+
+class CrashError(Exception):
+    """The process dying while an archive is being written."""
+
+
+class Inline:
+    """The whole protocol `solve_over` needs, in nine lines.
+
+    ``executor=`` takes any :class:`concurrent.futures.Executor`, not only a
+    `ProcessPoolExecutor`, so a dask ``Client`` or any other pool plugs in.
+    """
+
+    def submit(self, fn, /, *args, **kwargs):
+        future: Future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # a pool reports through the future, never raises
+            future.set_exception(exc)
+        return future
+
+
+def process_pool(method: str) -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(2, mp_context=multiprocessing.get_context(method))
+
+
+@contextlib.contextmanager
+def entered(pool):
+    """The live executor: entered where it is a real pool, taken as-is for `Inline`, which has no ``__enter__``."""
+    if hasattr(pool, '__enter__'):
+        with pool as live:
+            yield live
+    else:
+        yield pool
+
+
+#: Every executor shape the docs name. `fork` is absent: polars' thread pool
+#: does not survive it, and a forked worker *hangs* rather than failing.
+EXECUTORS = [
+    pytest.param(Inline, id='inline-protocol'),
+    pytest.param(lambda: ThreadPoolExecutor(2), id='threads'),
+    pytest.param(lambda: process_pool('spawn'), id='processes-spawn'),
+    pytest.param(
+        lambda: process_pool('forkserver'),
+        id='processes-forkserver',
+        marks=pytest.mark.skipif(
+            'forkserver' not in multiprocessing.get_all_start_methods(),
+            reason='forkserver is not available on this platform',
+        ),
+    ),
+]
+
+
+def _pooled(pool):
+    def shape(tmp_path, *model, **asked):
+        with pool() as live:
+            return sps.solve_over(*model, executor=live, **asked)
+
+    return shape
+
+
+def _archived_as(name: str, reader: str):
+    def shape(tmp_path, *model, **asked):
+        sps.solve_over(*model, archive=tmp_path / name, **asked)
+        return getattr(sps, reader)(tmp_path / name)
+
+    return shape
+
+
+#: Every shape the answer of a sweep takes, under the name a test id carries.
+#: Each solves the sweep it is given, as ``shape(tmp_path, spec, sources, axis, **asked)``,
+#: and hands it back in that shape: held in memory, solved in a pool, archived
+#: as it went, and read or scanned off its directory or its zip.
+SWEEP_SHAPES = {
+    'held': lambda tmp_path, *model, **asked: sps.solve_over(*model, **asked),
+    'threaded': _pooled(lambda: ThreadPoolExecutor(2)),
+    'in-processes': _pooled(lambda: process_pool('spawn')),
+    'archiving': lambda tmp_path, *model, **asked: sps.solve_over(*model, archive=tmp_path / 'run', **asked),
+    'read': _archived_as('run', 'read_archive'),
+    'scanned': _archived_as('run', 'scan_archive'),
+    'archived': _archived_as('run.zip', 'read_archive'),
+}
+
+
+def sweep_shapes(*names: str) -> list:
+    """The named `SWEEP_SHAPES` as parameters, or every one of them."""
+    return [pytest.param(SWEEP_SHAPES[name], id=name) for name in names or SWEEP_SHAPES]

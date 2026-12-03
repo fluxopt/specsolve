@@ -1,9 +1,9 @@
 """Every installed solver ends each shared model as the model states, and answers it as HiGHS does.
 
-Each of ``tests.models.MODELS`` runs on every installed solver. The model
-states how its solve may terminate and whether it leaves values, and every
+Each of ``tests.models.MODELS`` runs on every installed solver that takes it. The
+model states how its solve may terminate and whether it leaves values, and every
 solver is held to that, HiGHS included. Every other field is compared with HiGHS's, the reference
-because it always ships:
+because it always ships, where HiGHS takes the model too:
 
 - exactly, which record columns are null and which kinds the reasons refuse;
 - within a tolerance, the record's numbers, the primal values and the
@@ -192,13 +192,14 @@ def _differences_from_highs(model: Model, got: sps.types.Result, expected: sps.t
 def _differences(model: Model, solver_name: str) -> dict[str, Difference]:
     """Every field of *solver_name*'s answer to *model* that is not what it has to be.
 
-    HiGHS is held to what the model states and to the ray, and is not compared with itself.
+    HiGHS is held to what the model states and to the ray, and is not compared with itself. Neither is a solver
+    compared with it on a model HiGHS refuses and that names no ``reference`` for it to answer instead.
     """
     with _solved(_spec_for(model, solver_name), model, solver_name) as got:
         found = _stated_differences(model, got)
         if model.rhs is not None and (why := _ray_difference(model, got)) is not None:
             found['dual_ray'] = why
-        if solver_name != REFERENCE:
+        if solver_name != REFERENCE and _refusal(model, REFERENCE) is None:
             with _solved(_spec_for(model, REFERENCE), model, REFERENCE) as expected:
                 found |= _differences_from_highs(model, got, expected)
     return found
@@ -214,13 +215,14 @@ def _refused(result: sps.types.Result) -> set[tuple[str, str]]:
     return {(kind, name) for kind, names in result._answer.reasons.items() for name in names}
 
 
-def _taken_by(model: Model, solver_name: str) -> None:
-    """Skip where *solver_name*'s capabilities refuse *model*, with the refusal as the reason."""
+def _refusal(model: Model, solver_name: str) -> str | None:
+    """Why *solver_name*'s capabilities refuse *model*, or ``None`` where it takes it."""
     with sps.build(_spec_for(model, solver_name), dict(model.sources)) as built:
         try:
             built.check_sink(solver_name)
         except SpecsolveError as refused:
-            pytest.skip(str(refused))
+            return str(refused)
+    return None
 
 
 def _unaccepted(found: Mapping[str, Difference], declared: Mapping[str, Divergence]) -> dict[str, str]:
@@ -236,29 +238,35 @@ def _unaccepted(found: Mapping[str, Difference], declared: Mapping[str, Divergen
     return unaccepted
 
 
-@pytest.mark.parametrize('model', MODELS, ids=str)
-def test_every_solver_ends_as_the_model_states_and_answers_as_highs_does(model: Model, solver_name: str) -> None:
-    _taken_by(model, solver_name)
-    found = _differences(model, solver_name)
+class TestEverySolverOnEveryModel:
+    @pytest.mark.parametrize('model', MODELS, ids=str)
+    def test_every_solver_ends_as_the_model_states_and_answers_as_highs_does(
+        self, model: Model, solver_name: str
+    ) -> None:
+        if (refused := _refusal(model, solver_name)) is not None:
+            pytest.skip(refused)
+        found = _differences(model, solver_name)
 
-    declared = {key[2]: entry for key, entry in DIVERGENCES.items() if key[:2] == (solver_name, model.name)}
-    unaccepted = _unaccepted(found, declared)
-    assert not unaccepted, f'{solver_name} answers {model} wrongly, and DIVERGENCES does not accept it: {unaccepted}'
-    agreed = sorted(set(declared) - set(found))
-    assert not agreed, f'{solver_name} now answers {model} rightly on {agreed}: delete those DIVERGENCES entries'
+        declared = {key[2]: entry for key, entry in DIVERGENCES.items() if key[:2] == (solver_name, model.name)}
+        unaccepted = _unaccepted(found, declared)
+        assert not unaccepted, (
+            f'{solver_name} answers {model} wrongly, and DIVERGENCES does not accept it: {unaccepted}'
+        )
+        agreed = sorted(set(declared) - set(found))
+        assert not agreed, f'{solver_name} now answers {model} rightly on {agreed}: delete those DIVERGENCES entries'
 
 
-def test_every_divergence_names_a_model() -> None:
-    names = {model.name for model in MODELS}
-    stray = sorted(key for key in DIVERGENCES if key[1] not in names)
-    assert not stray, f'these DIVERGENCES entries name no model, so nothing checks them: {stray}'
+class TestTheDivergenceTable:
+    def test_every_divergence_names_a_model(self) -> None:
+        names = {model.name for model in MODELS}
+        stray = sorted(key for key in DIVERGENCES if key[1] not in names)
+        assert not stray, f'these DIVERGENCES entries name no model, so nothing checks them: {stray}'
 
-
-def test_a_divergence_accepts_only_the_answer_it_names() -> None:
-    declared = {'termination': Divergence('unknown', 2279, 'a bug')}
-    named = _unaccepted({'termination': Difference('unknown', 'the model allows it')}, declared)
-    assert not named, 'the answer an entry names is accepted'
-    another = _unaccepted({'termination': Difference('other', 'the model allows it')}, declared)
-    assert list(another) == ['termination'], 'a declared field that gives another wrong answer is not accepted'
-    undeclared = _unaccepted({'has_primal': Difference(True, 'the model states False')}, declared)
-    assert list(undeclared) == ['has_primal'], 'an entry accepts its own field and no other'
+    def test_a_divergence_accepts_only_the_answer_it_names(self) -> None:
+        declared = {'termination': Divergence('unknown', 2279, 'a bug')}
+        named = _unaccepted({'termination': Difference('unknown', 'the model allows it')}, declared)
+        assert not named, 'the answer an entry names is accepted'
+        another = _unaccepted({'termination': Difference('other', 'the model allows it')}, declared)
+        assert list(another) == ['termination'], 'a declared field that gives another wrong answer is not accepted'
+        undeclared = _unaccepted({'has_primal': Difference(True, 'the model states False')}, declared)
+        assert list(undeclared) == ['has_primal'], 'an entry accepts its own field and no other'

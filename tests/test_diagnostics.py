@@ -17,118 +17,92 @@ from tests.conftest import SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC
 from tests.differential import RTOL, differential
 
 
-@pytest.mark.parametrize('solver_name', sorted(SOLVERS))
-def test_a_row_with_no_terms_is_not_built_and_is_reported(solver_name):
-    """A row that lost every term is not a constraint, and the build says so.
+class TestOmissions:
+    """A declared row that is not built is reported."""
 
-    `where: "t > 0"` leaves `balance` at `t = 0` with nothing to sum, and the
-    row indices close up around it, so every solver loads the narrower matrix.
-    """
-    spec = {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-        'parameters': {'load': {'dims': ['t']}},
-        'variables': {'p': {'dims': ['t', 'g'], 'where': 't > 0', 'bounds': {'lower': 0, 'upper': 100}}},
-        'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) == load'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(sum(p, over=g), over=t)'},
-    }
-    data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0, 6.0]})}
-    with sps.build(spec, data) as model:
-        tables = model._built.tables
-        occupied = sorted(set(tables.matrix_chunk(0, tables.row_count)[ROW].to_list()))
-        assert occupied == [0, 1], "the constraint's rows close up around the gap"
-        assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'balance', 'rows_not_built': 1}]
-        with solver(solver_name)(tables) as sink:
-            answer = sink.run(tables)
-        assert answer.status.termination_condition == 'optimal'
-        assert answer.objective == pytest.approx(4.0 + 6.0, rel=RTOL), 'the two built rows still bind'
+    @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+    def test_a_row_with_no_terms_is_not_built_and_is_reported(self, solver_name):
+        """A row that lost every term is not a constraint, and the build says so.
 
+        `where: "t > 0"` leaves `balance` at `t = 0` with nothing to sum, and the
+        row indices close up around it, so every solver loads the narrower matrix.
+        """
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
+            'parameters': {'load': {'dims': ['t']}},
+            'variables': {'p': {'dims': ['t', 'g'], 'where': 't > 0', 'bounds': {'lower': 0, 'upper': 100}}},
+            'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) == load'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(sum(p, over=g), over=t)'},
+        }
+        data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0, 6.0]})}
+        with sps.build(spec, data) as model:
+            tables = model._built.tables
+            occupied = sorted(set(tables.matrix_chunk(0, tables.row_count)[ROW].to_list()))
+            assert occupied == [0, 1], "the constraint's rows close up around the gap"
+            assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'balance', 'rows_not_built': 1}]
+            with solver(solver_name)(tables) as sink:
+                answer = sink.run(tables)
+            assert answer.status.termination_condition == 'optimal'
+            assert answer.objective == pytest.approx(4.0 + 6.0, rel=RTOL), 'the two built rows still bind'
 
-def test_omissions_is_empty_when_every_declared_row_is_built():
-    """The common case says nothing."""
-    with sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model:
-        assert model.diagnostics().omissions.is_empty()
+    def test_omissions_is_empty_when_every_declared_row_is_built(self):
+        """The common case says nothing."""
+        with sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model:
+            assert model.diagnostics().omissions.is_empty()
 
+    def test_a_row_a_propagated_absence_deleted_is_reported_too(self):
+        """A row deleted by absence travelling out of ``y`` is reported too (#944)."""
+        spec = {
+            'dimensions': {'g': {'dtype': 'str'}},
+            'parameters': {'cap': {'dims': ['g']}, 'extra': {'dims': ['g'], 'missing': 'absent'}},
+            'variables': {
+                'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}},
+                'y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}},
+            },
+            'constraints': {'both': {'dims': ['g'], 'expression': 'x + y >= 5'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x, over=g)'},
+        }
+        data = {
+            'g': ['a', 'b'],
+            'cap': pl.DataFrame({'g': ['a', 'b'], 'value': [10.0, 10.0]}),
+            'extra': pl.DataFrame({'g': ['a'], 'value': [1.0]}),
+        }
+        with sps.build(spec, data) as model:
+            assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'both', 'rows_not_built': 1}], (
+                'the row absence travelled out of y and deleted is counted'
+            )
+            assert model.solve().objective == pytest.approx(5.0, rel=RTOL), (
+                'and it is worth 5: only one of the two declared rows is enforced'
+            )
 
-def test_a_row_a_propagated_absence_deleted_is_reported_too():
-    """A row deleted by absence travelling out of ``y`` is reported too (#944)."""
-    spec = {
-        'dimensions': {'g': {'dtype': 'str'}},
-        'parameters': {'cap': {'dims': ['g']}, 'extra': {'dims': ['g'], 'missing': 'absent'}},
-        'variables': {
-            'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-            'y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}},
-        },
-        'constraints': {'both': {'dims': ['g'], 'expression': 'x + y >= 5'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(x, over=g)'},
-    }
-    data = {
-        'g': ['a', 'b'],
-        'cap': pl.DataFrame({'g': ['a', 'b'], 'value': [10.0, 10.0]}),
-        'extra': pl.DataFrame({'g': ['a'], 'value': [1.0]}),
-    }
-    with sps.build(spec, data) as model:
-        assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'both', 'rows_not_built': 1}], (
-            'the row absence travelled out of y and deleted is counted'
-        )
-        assert model.solve().objective == pytest.approx(5.0, rel=RTOL), (
-            'and it is worth 5: only one of the two declared rows is enforced'
-        )
+    def test_rows_a_presence_removed_and_rows_with_no_terms_are_counted_together(self):
+        """A presence and a missing term can each remove a row of one constraint, and the report adds both.
 
-
-def test_rows_a_presence_removed_and_rows_with_no_terms_are_counted_together():
-    """A presence and a missing term can each remove a row of one constraint, and the report adds both.
-
-    ``p`` is absent at ``a``, so its presence removes that row. ``k`` has no
-    value at ``b``, so that row has no term. Only ``c`` is built. The count of
-    rows with no term used to replace the count the presence recorded.
-    """
-    spec = {
-        'dimensions': {'g': {'dtype': 'str'}},
-        'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
-        'variables': {'p': {'dims': ['g'], 'where': 'on > 0', 'bounds': {'lower': 0, 'upper': 9}}},
-        'constraints': {'cap': {'dims': ['g'], 'expression': 'k * p <= 5'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-    }
-    data = {
-        'g': ['a', 'b', 'c'],
-        'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [0.0, 1.0, 1.0]}),
-        'k': pl.DataFrame({'g': ['a', 'c'], 'value': [1.0, 1.0]}),
-    }
-    with sps.build(spec, data) as model:
-        assert model.metrics().rows == 1, 'only the row at c has a term'
-        assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'cap', 'rows_not_built': 2}], (
-            'the row the presence removed and the row with no term are both counted'
-        )
+        ``p`` is absent at ``a``, so its presence removes that row. ``k`` has no
+        value at ``b``, so that row has no term. Only ``c`` is built. The count of
+        rows with no term used to replace the count the presence recorded.
+        """
+        spec = {
+            'dimensions': {'g': {'dtype': 'str'}},
+            'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
+            'variables': {'p': {'dims': ['g'], 'where': 'on > 0', 'bounds': {'lower': 0, 'upper': 9}}},
+            'constraints': {'cap': {'dims': ['g'], 'expression': 'k * p <= 5'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
+        }
+        data = {
+            'g': ['a', 'b', 'c'],
+            'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [0.0, 1.0, 1.0]}),
+            'k': pl.DataFrame({'g': ['a', 'c'], 'value': [1.0, 1.0]}),
+        }
+        with sps.build(spec, data) as model:
+            assert model.metrics().rows == 1, 'only the row at c has a term'
+            assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'cap', 'rows_not_built': 2}], (
+                'the row the presence removed and the row with no term are both counted'
+            )
 
 
 def _ran(metrics) -> set[str]:
     return set(metrics.phases.filter(pl.col('seconds') > 0)['phase'])
-
-
-def test_diagnostics_say_where_the_time_went(tmp_path):
-    """A run that is slower than it should be can say which phase the time went to.
-
-    The clocks are advisory wall time, so nothing here asserts a magnitude.
-    """
-    with sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model:
-        built = model.metrics()
-        assert _ran(built) == {'load', 'tidy', 'attach', 'build'}, (
-            'a model only built has spent time loading the spec, reading and attaching sources and building '
-            'tables, nowhere else'
-        )
-        assert built.phases['seconds'].min() >= 0, 'a wall clock cannot run backwards'
-
-        model.solve()
-        model.write(tmp_path / 'model.lp')
-        ran = model.metrics()
-        assert _ran(ran) == {'load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write'}, (
-            'a solve adds the handoff, the solver run and the readback, a write adds the file stream'
-        )
-
-        model.solve()
-        assert model.metrics().solve_seconds >= ran.solve_seconds, (
-            'the clocks accumulate across solves, the way `solves` counts'
-        )
 
 
 #: Three constraints that differ only in scale. `badly_scaled` spans nine orders of
@@ -155,32 +129,6 @@ SCALING_SOURCES = {
 }
 
 
-def test_the_coefficient_range_names_the_constraint_that_holds_the_outlier():
-    """The spread of the matrix, per entry, in magnitudes rather than signed extremes."""
-    with sps.build(SCALING, SCALING_SOURCES) as model:
-        spread = model.diagnostics().coefficient_range
-
-    assert spread.to_dicts() == [
-        {'constraint': 'badly_scaled', 'smallest': 1e-3, 'largest': 1e6},
-        {'constraint': 'ordinary', 'smallest': 1.0, 'largest': 4.0},
-        {'constraint': 'signed', 'smallest': 1.0, 'largest': 4.0},
-    ], 'one row per constraint, sorted by name as the build takes them, and `signed` is scaled exactly as `ordinary` is'
-
-    worst = spread.select((pl.col('largest') / pl.col('smallest')).max()).item()
-    assert worst == pytest.approx(1e9), 'the conditioning number to compare against what the solver reports'
-
-
-def test_the_objective_range_is_read_beside_the_matrix_and_not_in_it():
-    """Costs and coefficients are different faults, so they are different fields."""
-    with sps.build(SCALING, SCALING_SOURCES) as model:
-        seen = model.diagnostics()
-
-    assert seen.objective_range == (0.5, 2.0), 'the objective is read off `obj`, never off the matrix'
-    assert 'objective' not in seen.coefficient_range.get_column('constraint').to_list(), (
-        'the objective is not a constraint and does not appear as one'
-    )
-
-
 #: One variable whose bounds are the outlier and one with no finite bound.
 #: `cap` carries a real cap and a 1e9 standing for uncapped.
 BOUNDS = {
@@ -205,62 +153,6 @@ BOUNDS_SOURCES = {
 }
 
 
-def test_the_bound_range_names_the_variable_whose_bounds_are_the_outlier():
-    """The bound range, per entry, on a model whose matrix is clean."""
-    with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
-        seen = model.diagnostics()
-
-    assert seen.bound_range.to_dicts() == [{'variable': 'capped', 'smallest': 50.0, 'largest': 1e9}], (
-        'one row per variable that declared a finite bound, and `free` declared none'
-    )
-    assert seen.coefficient_range.get_column('largest').max() == 1.0, (
-        'the matrix is clean, which is what makes the bound range the only place the fault shows'
-    )
-
-
-def test_a_bound_of_zero_or_infinity_is_not_a_magnitude():
-    """`lower: 0` and an unbounded side are excluded, so the pair reads as a solver's does."""
-    with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
-        reported = model.diagnostics().bound_range.get_column('variable').to_list()
-
-    assert reported == ['capped'], '`free` is lower: 0 with no upper, so it has no finite bound and no row'
-
-
-def test_the_rhs_range_is_read_per_constraint_like_the_coefficients():
-    """The fourth range a solver prints, and the last one answerable per entry."""
-    with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
-        seen = model.diagnostics().rhs_range
-
-    assert seen.to_dicts() == [
-        {'constraint': 'large_rhs', 'smallest': 250000.0, 'largest': 250000.0},
-        {'constraint': 'small_rhs', 'smallest': 1.0, 'largest': 1.0},
-    ], 'one row per constraint, sorted by name as the build takes them, magnitudes like every other range'
-
-
-def test_the_four_ranges_are_four_fields_because_they_have_four_repairs():
-    """A model can be clean on one axis and the offender on another."""
-    with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
-        seen = model.diagnostics()
-
-    def ratio(table):
-        return table.select((pl.col('largest') / pl.col('smallest')).max()).item()
-
-    assert ratio(seen.coefficient_range) == 1.0, 'every coefficient in this model is 1'
-    assert ratio(seen.bound_range) == pytest.approx(2e7), 'the bounds are the fault, and only this field says so'
-    assert ratio(seen.rhs_range) == 1.0, 'each constraint has one right-hand side, so none spreads'
-    assert seen.objective_range == (1.0, 2.0), 'costs are a separate axis with a separate repair'
-
-
-def test_a_model_with_no_objective_has_no_objective_range():
-    """A feasibility model has no costs to be badly scaled, and says so rather than lying with zeros."""
-    feasibility = {k: v for k, v in SCALING.items() if k != 'objective'}
-    with sps.build(feasibility, SCALING_SOURCES) as model:
-        seen = model.diagnostics()
-
-    assert seen.objective_range is None, 'no objective is not an objective whose coefficients span nothing'
-    assert seen.coefficient_range.height == 3, 'the matrix is still reported — every constraint is there'
-
-
 #: A coefficient short of its dimensions, and a bound that is not.
 SPARSE_SOURCE = {
     'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
@@ -279,32 +171,52 @@ SPARSE_SOURCES = {
 }
 
 
-def test_a_parameter_short_of_its_dims_is_reported_rather_than_judged():
-    """Which parameters arrived short, and by how much — not whether they should have."""
-    with sps.build(SPARSE_SOURCE, SPARSE_SOURCES) as model:
-        short = model.diagnostics().sparse_parameters
+class TestTheClocks:
+    def test_diagnostics_say_where_the_time_went(self, tmp_path):
+        """A run that is slower than it should be can say which phase the time went to.
 
-    assert short.to_dicts() == [{'parameter': 'avail', 'coordinates': 6, 'rows': 3, 'missing': 3}], (
-        'the complete parameter is not a row here — an empty table is the useful answer for a dense model'
-    )
+        The clocks are advisory wall time, so nothing here asserts a magnitude.
+        """
+        with sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model:
+            built = model.metrics()
+            assert _ran(built) == {'load', 'tidy', 'attach', 'build'}, (
+                'a model only built has spent time loading the spec, reading and attaching sources and building '
+                'tables, nowhere else'
+            )
+            assert built.phases['seconds'].min() >= 0, 'a wall clock cannot run backwards'
 
+            model.solve()
+            model.write(tmp_path / 'model.lp')
+            ran = model.metrics()
+            assert _ran(ran) == {'load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write'}, (
+                'a solve adds the handoff, the solver run and the readback, a write adds the file stream'
+            )
 
-def test_a_model_whose_parameters_all_span_their_dims_reports_none():
-    dense = {
-        **SPARSE_SOURCES,
-        'avail': pl.DataFrame({'t': [0, 0, 0, 1, 1, 1], 'g': ['wind', 'solar', 'gas'] * 2, 'value': [1.0] * 6}),
-    }
-    with sps.build(SPARSE_SOURCE, dense) as model:
-        assert model.diagnostics().sparse_parameters.is_empty(), 'empty is what a complete model reports'
+            model.solve()
+            assert model.metrics().solve_seconds >= ran.solve_seconds, (
+                'the clocks accumulate across solves, the way `solves` counts'
+            )
 
+    def test_a_build_that_raises_reports_the_bind_it_got_through_and_no_size(self):
+        """A build that raised reports no size, neither its own nor the previous build's.
 
-def test_the_sparsity_report_survives_the_model_being_released():
-    """Summarised at attach, so it outlives the tables."""
-    with sps.build(SPARSE_SOURCE, SPARSE_SOURCES) as model:
-        held = model.diagnostics()
-    released = model.diagnostics()
+        What the attach measured is still true, though the build then refused
+        the zero it divided by.
+        """
+        with sps.build(UNDEFINED_DIVISOR, DENSE_DIVISOR) as model:
+            built = model.metrics()
+            assert (built.columns, built.rows) == (2, 2), 'the model under test builds before it is asked not to'
 
-    assert released.sparse_parameters.equals(held.sparse_parameters)
+            with pytest.raises(sps.errors.DataError, match='not finite'):
+                model.update(ZERO_IN_A_DIVISOR)
+            after, size = model.diagnostics(), model.metrics()
+
+        assert (size.columns, size.rows, size.nonzeros) == (0, 0, 0), (
+            "a build that raised reported a size — a partial count, or the released build's"
+        )
+        assert after.sparse_parameters.is_empty(), (
+            'the attach that succeeded is still the one reported: a divisor with a row at every coordinate'
+        )
 
 
 #: A model whose one constraint divides by a parameter: with a value missing
@@ -321,48 +233,136 @@ DENSE_DIVISOR = {'f': ['a', 'b'], 'd': pl.DataFrame({'f': ['a', 'b'], 'value': [
 ZERO_IN_A_DIVISOR = {'f': ['a', 'b'], 'd': pl.DataFrame({'f': ['a', 'b'], 'value': [2.0, 0.0]})}
 
 
-def test_a_build_that_raises_reports_the_bind_it_got_through_and_no_size():
-    """A build that raised reports no size, neither its own nor the previous build's.
+class TestTheMagnitudeRanges:
+    """Four ranges, each naming the entry that holds its outlier."""
 
-    What the attach measured is still true, though the build then refused
-    the zero it divided by.
-    """
-    with sps.build(UNDEFINED_DIVISOR, DENSE_DIVISOR) as model:
-        built = model.metrics()
-        assert (built.columns, built.rows) == (2, 2), 'the model under test builds before it is asked not to'
+    def test_the_coefficient_range_names_the_constraint_that_holds_the_outlier(self):
+        """The spread of the matrix, per entry, in magnitudes rather than signed extremes."""
+        with sps.build(SCALING, SCALING_SOURCES) as model:
+            spread = model.diagnostics().coefficient_range
 
-        with pytest.raises(sps.errors.DataError, match='not finite'):
-            model.update(ZERO_IN_A_DIVISOR)
-        after, size = model.diagnostics(), model.metrics()
+        assert spread.to_dicts() == [
+            {'constraint': 'badly_scaled', 'smallest': 1e-3, 'largest': 1e6},
+            {'constraint': 'ordinary', 'smallest': 1.0, 'largest': 4.0},
+            {'constraint': 'signed', 'smallest': 1.0, 'largest': 4.0},
+        ], (
+            'one row per constraint, sorted by name as the build takes them, and `signed` is scaled exactly as `ordinary` is'
+        )
 
-    assert (size.columns, size.rows, size.nonzeros) == (0, 0, 0), (
-        "a build that raised reported a size — a partial count, or the released build's"
-    )
-    assert after.sparse_parameters.is_empty(), (
-        'the attach that succeeded is still the one reported: a divisor with a row at every coordinate'
-    )
+        worst = spread.select((pl.col('largest') / pl.col('smallest')).max()).item()
+        assert worst == pytest.approx(1e9), 'the conditioning number to compare against what the solver reports'
+
+    def test_the_objective_range_is_read_beside_the_matrix_and_not_in_it(self):
+        """Costs and coefficients are different faults, so they are different fields."""
+        with sps.build(SCALING, SCALING_SOURCES) as model:
+            seen = model.diagnostics()
+
+        assert seen.objective_range == (0.5, 2.0), 'the objective is read off `obj`, never off the matrix'
+        assert 'objective' not in seen.coefficient_range.get_column('constraint').to_list(), (
+            'the objective is not a constraint and does not appear as one'
+        )
+
+    def test_the_bound_range_names_the_variable_whose_bounds_are_the_outlier(self):
+        """The bound range, per entry, on a model whose matrix is clean."""
+        with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
+            seen = model.diagnostics()
+
+        assert seen.bound_range.to_dicts() == [{'variable': 'capped', 'smallest': 50.0, 'largest': 1e9}], (
+            'one row per variable that declared a finite bound, and `free` declared none'
+        )
+        assert seen.coefficient_range.get_column('largest').max() == 1.0, (
+            'the matrix is clean, which is what makes the bound range the only place the fault shows'
+        )
+
+    def test_a_bound_of_zero_or_infinity_is_not_a_magnitude(self):
+        """`lower: 0` and an unbounded side are excluded, so the pair reads as a solver's does."""
+        with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
+            reported = model.diagnostics().bound_range.get_column('variable').to_list()
+
+        assert reported == ['capped'], '`free` is lower: 0 with no upper, so it has no finite bound and no row'
+
+    def test_the_rhs_range_is_read_per_constraint_like_the_coefficients(self):
+        """The fourth range a solver prints, and the last one answerable per entry."""
+        with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
+            seen = model.diagnostics().rhs_range
+
+        assert seen.to_dicts() == [
+            {'constraint': 'large_rhs', 'smallest': 250000.0, 'largest': 250000.0},
+            {'constraint': 'small_rhs', 'smallest': 1.0, 'largest': 1.0},
+        ], 'one row per constraint, sorted by name as the build takes them, magnitudes like every other range'
+
+    def test_the_four_ranges_are_four_fields_because_they_have_four_repairs(self):
+        """A model can be clean on one axis and the offender on another."""
+        with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
+            seen = model.diagnostics()
+
+        def ratio(table):
+            return table.select((pl.col('largest') / pl.col('smallest')).max()).item()
+
+        assert ratio(seen.coefficient_range) == 1.0, 'every coefficient in this model is 1'
+        assert ratio(seen.bound_range) == pytest.approx(2e7), 'the bounds are the fault, and only this field says so'
+        assert ratio(seen.rhs_range) == 1.0, 'each constraint has one right-hand side, so none spreads'
+        assert seen.objective_range == (1.0, 2.0), 'costs are a separate axis with a separate repair'
+
+    def test_a_model_with_no_objective_has_no_objective_range(self):
+        """A feasibility model has no costs to be badly scaled, and says so rather than lying with zeros."""
+        feasibility = {k: v for k, v in SCALING.items() if k != 'objective'}
+        with sps.build(feasibility, SCALING_SOURCES) as model:
+            seen = model.diagnostics()
+
+        assert seen.objective_range is None, 'no objective is not an objective whose coefficients span nothing'
+        assert seen.coefficient_range.height == 3, 'the matrix is still reported — every constraint is there'
+
+    def test_the_coefficient_range_survives_the_model_being_released(self):
+        """Read off each share as it is built, so it outlives the tables it came from."""
+        with sps.build(SCALING, SCALING_SOURCES) as model:
+            held = model.diagnostics()
+        released = model.diagnostics()
+
+        assert released.coefficient_range.equals(held.coefficient_range), (
+            'a released model still says how it was scaled'
+        )
+        assert released.objective_range == held.objective_range
+
+    def test_the_largest_magnitude_agrees_with_the_oracle(self):
+        """linopy answers the same question per constraint, and the two must not drift.
+
+        Its `coefficientrange` is a signed min/max, so only the larger magnitude is
+        comparable.
+        """
+        with differential(SCALING, SCALING_SOURCES) as run:
+            ours = {
+                row['constraint']: row['largest'] for row in run.relational.diagnostics().coefficient_range.to_dicts()
+            }
+            theirs = run.model.constraints.coefficientrange
+
+        for name, largest in ours.items():
+            expected = max(abs(theirs.loc[name, 'min']), abs(theirs.loc[name, 'max']))
+            assert largest == pytest.approx(expected), f"the lanes disagree on the widest coefficient in '{name}'"
 
 
-def test_the_coefficient_range_survives_the_model_being_released():
-    """Read off each share as it is built, so it outlives the tables it came from."""
-    with sps.build(SCALING, SCALING_SOURCES) as model:
-        held = model.diagnostics()
-    released = model.diagnostics()
+class TestTheSparsityReport:
+    def test_a_parameter_short_of_its_dims_is_reported_rather_than_judged(self):
+        """Which parameters arrived short, and by how much — not whether they should have."""
+        with sps.build(SPARSE_SOURCE, SPARSE_SOURCES) as model:
+            short = model.diagnostics().sparse_parameters
 
-    assert released.coefficient_range.equals(held.coefficient_range), 'a released model still says how it was scaled'
-    assert released.objective_range == held.objective_range
+        assert short.to_dicts() == [{'parameter': 'avail', 'coordinates': 6, 'rows': 3, 'missing': 3}], (
+            'the complete parameter is not a row here — an empty table is the useful answer for a dense model'
+        )
 
+    def test_a_model_whose_parameters_all_span_their_dims_reports_none(self):
+        dense = {
+            **SPARSE_SOURCES,
+            'avail': pl.DataFrame({'t': [0, 0, 0, 1, 1, 1], 'g': ['wind', 'solar', 'gas'] * 2, 'value': [1.0] * 6}),
+        }
+        with sps.build(SPARSE_SOURCE, dense) as model:
+            assert model.diagnostics().sparse_parameters.is_empty(), 'empty is what a complete model reports'
 
-def test_the_largest_magnitude_agrees_with_the_oracle():
-    """linopy answers the same question per constraint, and the two must not drift.
+    def test_the_sparsity_report_survives_the_model_being_released(self):
+        """Summarised at attach, so it outlives the tables."""
+        with sps.build(SPARSE_SOURCE, SPARSE_SOURCES) as model:
+            held = model.diagnostics()
+        released = model.diagnostics()
 
-    Its `coefficientrange` is a signed min/max, so only the larger magnitude is
-    comparable.
-    """
-    with differential(SCALING, SCALING_SOURCES) as run:
-        ours = {row['constraint']: row['largest'] for row in run.relational.diagnostics().coefficient_range.to_dicts()}
-        theirs = run.model.constraints.coefficientrange
-
-    for name, largest in ours.items():
-        expected = max(abs(theirs.loc[name, 'min']), abs(theirs.loc[name, 'max']))
-        assert largest == pytest.approx(expected), f"the lanes disagree on the widest coefficient in '{name}'"
+        assert released.sparse_parameters.equals(held.sparse_parameters)

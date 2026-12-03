@@ -68,40 +68,40 @@ SOURCES = {
 }
 
 
-def test_a_merged_spec_solves_to_the_cost_a_hand_computes():
-    """Each snapshot takes all 10 of `cheap` at 1 and 5 of `dear` at 2: 20 a snapshot, over two."""
-    result = sps.solve(mathspec.merge([NETWORK, GENERATOR, LOAD]), SOURCES)
-    assert result.objective == pytest.approx(40.0), 'the terms each file adds reach the balance and the cost'
+class TestASpecComposedFromFragments:
+    def test_a_merged_spec_solves_to_the_cost_a_hand_computes(self):
+        """Each snapshot takes all 10 of `cheap` at 1 and 5 of `dear` at 2: 20 a snapshot, over two."""
+        result = sps.solve(mathspec.merge([NETWORK, GENERATOR, LOAD]), SOURCES)
+        assert result.objective == pytest.approx(40.0), 'the terms each file adds reach the balance and the cost'
 
-
-@pytest.mark.parametrize(
-    ('fragment', 'reads'),
-    [
-        pytest.param(NETWORK, "'Bus_injection', 'total_cost'", id='a-network-that-reads-its-sums'),
-        pytest.param(LOAD, "'Bus_injection'", id='a-component-that-adds-a-term'),
-        pytest.param(
-            {
-                'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'load': {'dims': ['snapshot']}},
-                'given': {'variables': {'supply': {'dims': ['snapshot']}}},
-                'constraints': {'meet': {'dims': ['snapshot'], 'expression': 'supply >= load'}},
-            },
-            "'supply'",
-            id='a-variable-another-file-declares',
-        ),
-        pytest.param(
-            {
-                'dimensions': {'f': {'dtype': 'str'}},
-                'given': {'conditions': {'on': {'dims': ['f']}}},
-                'variables': {'x': {'dims': ['f'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 1}}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            },
-            "'on'",
-            id='a-condition-another-file-declares',
-        ),
-    ],
-)
-def test_a_fragment_on_its_own_is_refused_naming_what_it_reads(fragment, reads):
-    """A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from."""
-    with pytest.raises(LanguageError, match=f'reads {reads} under given:'):
-        sps.check(fragment)
+    @pytest.mark.parametrize(
+        ('fragment', 'reads'),
+        [
+            pytest.param(NETWORK, "'Bus_injection', 'total_cost'", id='a-network-that-reads-its-sums'),
+            pytest.param(LOAD, "'Bus_injection'", id='a-component-that-adds-a-term'),
+            pytest.param(
+                {
+                    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
+                    'parameters': {'load': {'dims': ['snapshot']}},
+                    'given': {'variables': {'supply': {'dims': ['snapshot']}}},
+                    'constraints': {'meet': {'dims': ['snapshot'], 'expression': 'supply >= load'}},
+                },
+                "'supply'",
+                id='a-variable-another-file-declares',
+            ),
+            pytest.param(
+                {
+                    'dimensions': {'f': {'dtype': 'str'}},
+                    'given': {'conditions': {'on': {'dims': ['f']}}},
+                    'variables': {'x': {'dims': ['f'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 1}}},
+                    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+                },
+                "'on'",
+                id='a-condition-another-file-declares',
+            ),
+        ],
+    )
+    def test_a_fragment_on_its_own_is_refused_naming_what_it_reads(self, fragment, reads):
+        """A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from."""
+        with pytest.raises(LanguageError, match=f'reads {reads} under given:'):
+            sps.check(fragment)

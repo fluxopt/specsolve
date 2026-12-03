@@ -117,21 +117,6 @@ def _answer(agreed: Read, expression: str | Mapping[str, Any]) -> pl.DataFrame |
         return None
 
 
-def test_every_expression_reads_the_same_on_both_lanes(agreed: Read, node: Node) -> None:
-    if _answer(agreed, str(node)) is None:
-        pytest.skip('specsolve cannot build it (#1137)')
-
-
-def test_a_rewrite_that_must_not_change_the_meaning_does_not_change_the_value(agreed: Read, rewrite: Rewrite) -> None:
-    before, after = _answer(agreed, str(rewrite.before)), _answer(agreed, str(rewrite.after))
-    if before is None or after is None:
-        pytest.skip('specsolve cannot build it (#1137)')
-    assert by_coordinate(before) == pytest.approx(by_coordinate(after)), (
-        f'`{rewrite.before}` and `{rewrite.after}` are one value under {rewrite.rule}, and read '
-        f'{by_coordinate(before)} and {by_coordinate(after)}'
-    )
-
-
 OPERATORS = [
     pytest.param('sum(x)', id='sum-over-every-dimension'),
     pytest.param('2 * z', id='a-variable-with-no-dimensions'),
@@ -190,23 +175,40 @@ OPERATORS = [
 ]
 
 
-@pytest.mark.parametrize('expression', OPERATORS)
-def test_every_operator_reads_the_same_on_both_lanes(agreed: Read, expression: str | Mapping[str, Any]) -> None:
-    assert _answer(agreed, expression) is not None, 'a construct in this table is one both lanes build'
+class TestEveryExpressionAtAPoint:
+    def test_every_expression_reads_the_same_on_both_lanes(self, agreed: Read, node: Node) -> None:
+        if _answer(agreed, str(node)) is None:
+            pytest.skip('specsolve cannot build it (#1137)')
 
+    def test_a_rewrite_that_must_not_change_the_meaning_does_not_change_the_value(
+        self, agreed: Read, rewrite: Rewrite
+    ) -> None:
+        before, after = _answer(agreed, str(rewrite.before)), _answer(agreed, str(rewrite.after))
+        if before is None or after is None:
+            pytest.skip('specsolve cannot build it (#1137)')
+        assert by_coordinate(before) == pytest.approx(by_coordinate(after)), (
+            f'`{rewrite.before}` and `{rewrite.after}` are one value under {rewrite.rule}, and read '
+            f'{by_coordinate(before)} and {by_coordinate(after)}'
+        )
 
-def test_enough_of_the_sweep_reaches_an_answer(agreed: Read) -> None:
-    """The floor under the skips, because a skip reads exactly like a pass.
+    @pytest.mark.parametrize('expression', OPERATORS)
+    def test_every_operator_reads_the_same_on_both_lanes(
+        self, agreed: Read, expression: str | Mapping[str, Any]
+    ) -> None:
+        assert _answer(agreed, expression) is not None, 'a construct in this table is one both lanes build'
 
-    Both tables above skip what the relational lane refuses (#1137), which is
-    right, and a change that made every case skip would leave them green. One
-    test, so xdist cannot split the count, and always the depth-two slice, so
-    the number does not move with ``--sweep-depth``.
-    """
-    cases = [str(node) for node in space(2)]
-    cases += [str(pair.before) for pair in rewrites()[::CENSUS_STEP]]
-    answered = sum(_answer(agreed, case) is not None for case in cases)
-    assert answered >= ANSWERS, (
-        f'{answered} of {len(cases)} sampled cases reached an answer, below the {ANSWERS} measured '
-        f'when this floor was set — a lane has lost ground, and a skip would have hidden it'
-    )
+    def test_enough_of_the_sweep_reaches_an_answer(self, agreed: Read) -> None:
+        """The floor under the skips, because a skip reads exactly like a pass.
+
+        Both tables above skip what the relational lane refuses (#1137), which is
+        right, and a change that made every case skip would leave them green. One
+        test, so xdist cannot split the count, and always the depth-two slice, so
+        the number does not move with ``--sweep-depth``.
+        """
+        cases = [str(node) for node in space(2)]
+        cases += [str(pair.before) for pair in rewrites()[::CENSUS_STEP]]
+        answered = sum(_answer(agreed, case) is not None for case in cases)
+        assert answered >= ANSWERS, (
+            f'{answered} of {len(cases)} sampled cases reached an answer, below the {ANSWERS} measured '
+            f'when this floor was set — a lane has lost ground, and a skip would have hidden it'
+        )

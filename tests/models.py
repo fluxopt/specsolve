@@ -1,12 +1,15 @@
-"""The models the solver tests share, each with its data and what an answer to it has to be.
+"""The models tests share, each with its data and what an answer to it has to be.
 
-A test takes a model from here, never from another test's module:
+A test takes a model from here, never from another test's module, and
+``test_suite_layout.py`` holds the suite to that:
 
     with sps.solve(*MIP.inputs, 'gurobi') as result: ...
 
-``MODELS`` is every one of them, which ``test_solver_conformance.py`` runs on
-each installed solver. A model is small enough to read here and to solve under
-a size-limited licence.
+A ``Model`` declared here is in ``MODELS`` by being declared, and
+``test_solver_conformance.py`` runs each of them on every installed solver. A
+model a sweep cuts is a spec beside the function that makes its data, since the
+length of that data is what its tests vary. A model is small enough to read
+here and to solve under a size-limited licence.
 """
 
 from __future__ import annotations
@@ -15,9 +18,11 @@ import itertools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import polars as pl
 
-from tests.fixtures import expanded
+import specsolve as sps
+from tests.fixtures import expanded, override
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -91,6 +96,13 @@ ROOT_ONLY = {
     'xpress': {'maxnode': 0, 'presolve': 0, 'heuremphasis': 0, 'cutstrategy': 0},
 }
 
+#: Each member's own iteration counter — the noise-free observable of warmth.
+SIMPLEX_ITERATIONS = {
+    'highs': lambda solver: int(solver._handle.getInfo().simplex_iteration_count),
+    'gurobi': lambda solver: int(solver._m.IterCount),
+    'xpress': lambda solver: int(solver._p.attributes.simplexiter),
+}
+
 
 # ---------------------------------------------------------------------------
 # continuous
@@ -160,6 +172,128 @@ NO_ROWS = Model(
     },
     {'t': [0, 1]},
     unique_duals=True,
+)
+
+#: A vertex worked out by hand, on which every basis status but ``superbasic``
+#: appears: a column strictly inside its bounds, one at a bound, one whose
+#: bounds are equal, and a row binding from each side next to one that is loose.
+VERTEX = Model(
+    'every_basis_status',
+    {
+        'variables': {
+            'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
+            'y': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
+            'z': {'dims': [], 'bounds': {'lower': 3, 'upper': 3}},
+            'w': {'dims': [], 'bounds': {'lower': -10, 'upper': 10}},
+            'u': {'dims': [], 'bounds': {'lower': 0, 'upper': 2}},
+        },
+        'constraints': {
+            'cap': {'dims': [], 'expression': 'x + y <= 4'},
+            'floor': {'dims': [], 'expression': 'x - y >= 1'},
+            'fixed': {'dims': [], 'expression': 'w + z == 5'},
+            'loose': {'dims': [], 'expression': 'x <= 100'},
+        },
+        'objective': {'sense': 'maximize', 'expression': 'x + 2*y + w + u'},
+    },
+    {},
+)
+
+#: Two generators, two variables over them, one row tying them together. Small
+#: enough that the optimum is arithmetic: the quadratic cost spreads output
+#: evenly where a linear one would fill the cheapest first.
+QUADRATIC_COST = Model(
+    'quadratic_cost',
+    {
+        'dimensions': {'g': {'dtype': 'str'}},
+        'parameters': {'need': {'dims': []}, 'weight': {'dims': ['g']}},
+        'variables': {
+            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+        },
+        'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(p * p, over=g)'},
+    },
+    {
+        'g': ['a', 'b'],
+        'need': pl.DataFrame({'value': [4.0]}),
+        'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 3.0]}),
+    },
+    determined=False,
+)
+
+#: ``p·q >= floor`` per generator, with a linear cap over the pair. Four
+#: columns, so it runs under the bundled licence — and the optimum is
+#: arithmetic: at the bound ``p = q = 2`` on each generator.
+QUADRATIC_ROW = Model(
+    'quadratic_row',
+    {
+        'dimensions': {'g': {'dtype': 'str'}},
+        'parameters': {'floor': {'dims': []}},
+        'variables': {
+            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+        },
+        'constraints': {
+            'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
+            'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
+        },
+        'objective': {'sense': 'minimize', 'expression': 'sum(p + q, over=g)'},
+    },
+    {'g': ['a', 'b'], 'floor': pl.DataFrame({'value': [4.0]})},
+)
+
+
+BUSY_SNAPSHOTS = list(range(40))
+BUSY_GENERATORS = [f'g{i}' for i in range(6)]
+_BUSY_SPEC = {
+    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
+    'parameters': {
+        'p_max': {'dims': ['generator']},
+        'cost': {'dims': ['snapshot', 'generator']},
+        'load': {'dims': ['snapshot']},
+    },
+    'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
+    'constraints': {'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) == load'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
+}
+
+
+def busy_sources(
+    snapshots: list[int] = BUSY_SNAPSHOTS, generators: list[str] = BUSY_GENERATORS
+) -> dict[str, pl.DataFrame]:
+    """Deterministic data whose per-snapshot costs keep the simplex busy."""
+    rng = np.random.default_rng(7)
+    return {
+        'snapshot': snapshots,
+        'generator': generators,
+        'p_max': pl.DataFrame({'generator': generators, 'value': rng.uniform(50.0, 150.0, len(generators))}),
+        'cost': pl.DataFrame(
+            {
+                'snapshot': [s for s in snapshots for _ in generators],
+                'generator': generators * len(snapshots),
+                'value': rng.uniform(1.0, 50.0, len(snapshots) * len(generators)),
+            }
+        ),
+        'load': pl.DataFrame({'snapshot': snapshots, 'value': rng.uniform(60.0, 250.0, len(snapshots))}),
+    }
+
+
+#: An LP big enough to make the simplex work: forty snapshots of six generators.
+BUSY_DISPATCH = Model('busy_dispatch', _BUSY_SPEC, busy_sources())
+
+#: The same columns under more rows — what makes the row-span refusal its own
+#: case rather than the column refusal arriving first.
+BUSY_DISPATCH_CAPPED = Model(
+    'busy_dispatch_capped',
+    {
+        **_BUSY_SPEC,
+        'parameters': {**_BUSY_SPEC['parameters'], 'cap': {'dims': ['generator']}},
+        'constraints': {
+            **_BUSY_SPEC['constraints'],
+            'capped': {'dims': ['generator'], 'expression': 'sum(p, over=snapshot) <= cap'},
+        },
+    },
+    busy_sources() | {'cap': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [4000.0] * len(BUSY_GENERATORS)})},
 )
 
 
@@ -245,6 +379,40 @@ LIMIT_BEFORE_A_SOLUTION = Model(
     has_primal=False,
     determined=False,
 )
+
+#: Unit commitment: binary ``u`` with ``p <= p_max * u`` and a fixed cost of committing.
+#: Its data is ``conftest.commitment_inputs``, which is pandas and so a fixture.
+COMMITMENT_YAML = """
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  generator: {dtype: str}
+
+parameters:
+  p_max: {dims: [generator]}
+  cost: {dims: [generator]}
+  fix_cost: {dims: [generator]}
+  load: {dims: [snapshot]}
+
+variables:
+  u:
+    dims: [snapshot, generator]
+    domain: binary
+  p:
+    dims: [snapshot, generator]
+    bounds: {lower: 0, upper: p_max}
+
+constraints:
+  commitment:
+    dims: [snapshot, generator]
+    expression: p <= p_max * u
+  balance:
+    dims: [snapshot]
+    expression: sum(p, over=generator) == load
+
+objective:
+  sense: minimize
+  expression: sum(p * cost) + sum(u * fix_cost)
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -406,20 +574,95 @@ UNBOUNDED = Model(
 )
 
 
-MODELS = (
-    LP,
-    MAX,
-    QP,
-    NO_ROWS,
-    MIP,
-    INTEGER_NO_ROWS,
-    KNAPSACK,
-    SOS2,
-    SOS2_NO_ROWS,
-    INFEASIBLE,
-    SHORT,
-    INFEASIBLE_MIP,
-    UNBOUNDED,
-    LIMIT_AFTER_A_SOLUTION,
-    LIMIT_BEFORE_A_SOLUTION,
+# ---------------------------------------------------------------------------
+# swept: what a sweep cuts along a scenario or a window
+# ---------------------------------------------------------------------------
+
+SWEEP_GENERATORS = ['wind', 'gas']
+
+#: What no slice of a sweep changes.
+STATIC = {
+    'generator': pl.DataFrame({'generator': SWEEP_GENERATORS}),
+    'p_max': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [10.0, 100.0]}),
+    'cost': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [1.0, 50.0]}),
+}
+
+
+def scenario_sources() -> dict[str, object]:
+    """Three scenarios differing only in load — `load` carries the slice key."""
+    rows = []
+    for scenario, scale in (('low', 1.0), ('mid', 2.0), ('high', 3.0)):
+        rows += [{'scenario': scenario, 'snapshot': t, 'value': 5.0 * scale + t} for t in range(4)]
+    return {**STATIC, 'snapshot': pl.DataFrame({'snapshot': range(4)}), 'load': pl.DataFrame(rows)}
+
+
+def span_sources(periods: int = 12) -> dict[str, object]:
+    """A load profile of any length — the pattern repeats past twelve."""
+    load = [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
+    return {
+        **STATIC,
+        'snapshot': range(periods),
+        'load': pl.DataFrame({'snapshot': range(periods), 'value': [load[t % len(load)] for t in range(periods)]}),
+        'soc_initial': pl.DataFrame({'value': [0.0]}),
+    }
+
+
+def charging_at_each_horizon_end() -> dict[str, object]:
+    """`span_sources` with a low load at rows 2, 5 and 8, so under a horizon of three the store is charging, not empty, where a window hands its state on."""
+    load = [5.0, 9.0, 8.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
+    return span_sources(12) | {'load': pl.DataFrame({'snapshot': range(12), 'value': load})}
+
+
+#: Storage over a window's *own* labels, with the initial condition split out by a `where` on a dimension
+#: literal. `soc_step` carries no `edge=`, so its vacated row drops and the
+#: narrowed `soc_open` supplies it from a carried parameter.
+WINDOW = {
+    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
+    'parameters': {
+        'p_max': {'dims': ['generator']},
+        'cost': {'dims': ['generator']},
+        'load': {'dims': ['snapshot']},
+        'soc_initial': {'dims': []},
+    },
+    'variables': {
+        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
+        'charge': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 30}},
+        'discharge': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 30}},
+        'soc': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 100}},
+    },
+    'constraints': {
+        'balance': {
+            'dims': ['snapshot'],
+            'expression': 'sum(p, over=generator) + discharge - charge == load',
+        },
+        'soc_open': {
+            'dims': ['snapshot'],
+            'where': 'position(snapshot) == 0',
+            'expression': 'soc == soc_initial + charge * 0.9 - discharge',
+        },
+        'soc_step': {
+            'dims': ['snapshot'],
+            'where': 'position(snapshot) > 0',
+            'expression': 'soc == shift(soc, along=snapshot, offset=1) + charge * 0.9 - discharge',
+        },
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
+}
+
+#: The one contiguous geometry most window tests share — frozen, so sharing is safe.
+WINDOW_AXIS = sps.EachWindow('snapshot', horizon=4, lookahead=0)
+
+#: The window model with its cost named twice: `spend` keeps the window's labels
+#: (pointwise in `t`, so it can be stitched) and `window_spend` reduces over them
+#: (one number per window, so it cannot).
+SPENDING = override(
+    WINDOW,
+    **{
+        'expressions.spend': 'sum(p * cost, over=generator)',
+        'expressions.window_spend': 'sum(sum(p * cost, over=generator), over=snapshot)',
+    },
 )
+
+
+#: Every model above, so a model a test shares is one every solver has answered.
+MODELS = tuple(model for model in list(globals().values()) if isinstance(model, Model))

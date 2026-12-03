@@ -16,31 +16,12 @@ import specsolve as sps
 from specsolve._names import COEFF, COL_L, COL_R
 from specsolve.errors import SpecsolveError
 from tests.differential import differential
-
-#: Two generators, two variables over them, one row tying them together. Small
-#: enough that the optimum is arithmetic: the quadratic cost spreads output
-#: evenly where a linear one would fill the cheapest first.
-SPEC = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'need': {'dims': []}, 'weight': {'dims': ['g']}},
-    'variables': {
-        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-        'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * p, over=g)'},
-}
-
-SOURCES = {
-    'g': ['a', 'b'],
-    'need': pl.DataFrame({'value': [4.0]}),
-    'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 3.0]}),
-}
+from tests.models import QUADRATIC_COST
 
 
 def spec(expression: str, **patch) -> dict:
-    """SPEC with another objective — the axis every test here varies."""
-    return {**SPEC, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
+    """QUADRATIC_COST.spec with another objective — the axis every test here varies."""
+    return {**QUADRATIC_COST.spec, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
 
 
 def quad_of(expression: str, sources=None) -> pl.DataFrame:
@@ -50,253 +31,248 @@ def quad_of(expression: str, sources=None) -> pl.DataFrame:
     ``(col_l, col_r)`` order as a contract, and a helper that tidied it would
     be the one place no test could tell whether the contract held.
     """
-    with sps.build(spec(expression), dict(sources or SOURCES)) as model:
+    with sps.build(spec(expression), dict(sources or QUADRATIC_COST.sources)) as model:
         return model._built.tables.quad
-
-
-# ---------------------------------------------------------------------------
-# the four spellings agree
-# ---------------------------------------------------------------------------
-
-
-#: Every form here is **convex**, and deliberately: HiGHS solves only convex
-#: QPs, so a pure cross term is refused by the linopy lane before it can
-#: disagree with anything.
-@pytest.mark.parametrize(
-    'expression',
-    [
-        pytest.param('sum(p * p, over=g)', id='a-square'),
-        pytest.param('sum(p * p + p * q + q * q, over=g)', id='a-cross-term'),
-        pytest.param('sum(p * p * weight, over=g)', id='a-square-with-a-parameter-coefficient'),
-        pytest.param('sum(p * p + q * q - p * q, over=g)', id='a-form-with-both'),
-        pytest.param('sum(p * p, over=g) + sum(q * weight, over=g)', id='quadratic-plus-affine'),
-        pytest.param('sum(p * (p + weight), over=g)', id='a-factor-carrying-a-constant-part'),
-        pytest.param('sum((p + weight) * p, over=g)', id='the-same-factors-the-other-way-round'),
-    ],
-)
-def test_both_lanes_and_the_lp_file_reach_one_optimum(expression):
-    """An off-diagonal Hessian coefficient that doubled, an LP coefficient that did
-    not, a pair counted twice — each still solves, and each moves the optimum."""
-    with differential(spec(expression), SOURCES, lp=True):
-        pass
 
 
 #: The agreement models above leave ``p`` free at zero, where a *missing* term
 #: costs nothing. A floor puts every variable in the objective's way, so a
 #: dropped product moves the optimum instead of being multiplied by nothing.
-FLOORED = {name: bounds | {'bounds': {'lower': 1, 'upper': 10}} for name, bounds in SPEC['variables'].items()}
+FLOORED = {
+    name: bounds | {'bounds': {'lower': 1, 'upper': 10}} for name, bounds in QUADRATIC_COST.spec['variables'].items()
+}
 
 
-@pytest.mark.parametrize(
-    ('expression', 'optimum'),
-    [
-        pytest.param('sum(p * (p + weight), over=g)', 6.0, id='a-constant-part-on-the-right'),
-        pytest.param('sum((p + weight) * p, over=g)', 6.0, id='a-constant-part-on-the-left'),
-        pytest.param('sum((p + weight) * (q + weight), over=g)', 20.0, id='a-constant-part-on-both-sides'),
-    ],
-)
-def test_a_product_keeps_both_of_its_linear_cross_terms(expression, optimum):
-    """``(a + c)(b + d)`` has two mixed products and the model owns both.
+class TestTheFourSpellingsAgree:
+    """The engine, a Hessian, the LP section and linopy state one quadratic form and reach one optimum."""
 
-    A walk that normalises the variable-carrying side to the left forms one of
-    them and drops the other, and *which* one it drops follows the spelling —
-    so the oracle here is arithmetic rather than another spelling, which would
-    lose the same term and agree. At the floor ``p = q = 1`` with
-    ``weight = (1, 3)``: ``Σ p² + p·weight`` is ``2 + 4``, and
-    ``Σ (p + weight)(q + weight)`` is ``4 + 16``. Every model still builds and
-    still solves with the term missing.
-    """
-    solved = sps.solve(spec(expression, variables=FLOORED), SOURCES).objective
-    assert solved == pytest.approx(optimum), f'{expression} lost one of its two mixed products'
-
-
-def test_a_square_spreads_where_a_linear_cost_would_fill_the_cheapest_first():
-    """The answer, not just the agreement — two lanes agreeing on a wrong
-    number being what a differential test cannot see. A square puts the
-    requirement on the *free* variables until they run out, then splits the
-    rest evenly, which a linear objective would never do."""
-    with sps.build(spec('sum(p * p, over=g)'), SOURCES) as model:
-        result = model.solve()
-        assert result.objective == pytest.approx(0.0), 'the free variables carry it all'
-
-    tight = {**SOURCES, 'need': pl.DataFrame({'value': [24.0]})}
-    with sps.build(spec('sum(p * p, over=g)'), tight) as model:
-        result = model.solve()
-        assert result.primal('p')['value'].to_list() == pytest.approx([2.0, 2.0]), (
-            'a square spreads the remaining 4 evenly across the two columns; a linear cost would '
-            'have filled one of them'
-        )
-        assert result.objective == pytest.approx(8.0)
-
-
-# ---------------------------------------------------------------------------
-# the form the engine hands over
-# ---------------------------------------------------------------------------
-
-
-def test_a_pair_is_stored_once_whichever_order_it_was_written():
-    """``x·y`` and ``y·x`` are one coefficient of one matrix — two rows survive a
-    symmetric Hessian and not the LP section, which would carry the term twice
-    at half weight."""
-    written = quad_of('sum(p * q, over=g)')
-    reversed_ = quad_of('sum(q * p, over=g)')
-    assert written.equals(reversed_), 'the order the factors were written in is not part of the model'
-    assert (written[COL_L] <= written[COL_R]).all(), 'a pair is ordered by column index'
-
-
-def test_the_same_pair_twice_is_summed_rather_than_repeated():
-    """``p·p + p·p`` is ``2p²`` — one row, not two. The aggregate runs behind a
-    probe, and a sink scatters by pair and would keep the last write."""
-    once = quad_of('sum(p * p, over=g)')
-    twice = quad_of('sum(p * p + p * p, over=g)')
-    assert twice.height == once.height, 'a repeated pair collapses to one row'
-    assert twice[COEFF].to_list() == pytest.approx([2 * c for c in once[COEFF].to_list()])
-
-
-def test_the_stream_leaves_sorted_whatever_order_the_terms_were_written_in():
-    """A contract, not tidiness. The stack is terms in written order, so
-    naming the higher-numbered variable first is enough to arrive unsorted —
-    and two builds disagreeing makes `structure` read a moved *coefficient* as
-    a moved pattern, reloading on every update that touches a quadratic
-    cost."""
-    backwards = quad_of('sum(q * q, over=g) + sum(p * p, over=g)')
-    assert backwards[COL_L].to_list() == [0, 1, 2, 3], (
-        'the quadratic stream leaves in (col_l, col_r) order however the expression was written'
+    #: Every form here is **convex**, and deliberately: HiGHS solves only convex
+    #: QPs, so a pure cross term is refused by the linopy lane before it can
+    #: disagree with anything.
+    @pytest.mark.parametrize(
+        'expression',
+        [
+            pytest.param('sum(p * p, over=g)', id='a-square'),
+            pytest.param('sum(p * p + p * q + q * q, over=g)', id='a-cross-term'),
+            pytest.param('sum(p * p * weight, over=g)', id='a-square-with-a-parameter-coefficient'),
+            pytest.param('sum(p * p + q * q - p * q, over=g)', id='a-form-with-both'),
+            pytest.param('sum(p * p, over=g) + sum(q * weight, over=g)', id='quadratic-plus-affine'),
+            pytest.param('sum(p * (p + weight), over=g)', id='a-factor-carrying-a-constant-part'),
+            pytest.param('sum((p + weight) * p, over=g)', id='the-same-factors-the-other-way-round'),
+        ],
     )
+    def test_both_lanes_and_the_lp_file_reach_one_optimum(self, expression):
+        """An off-diagonal Hessian coefficient that doubled, an LP coefficient that did
+        not, a pair counted twice — each still solves, and each moves the optimum."""
+        with differential(spec(expression), QUADRATIC_COST.sources, lp=True):
+            pass
+
+    @pytest.mark.parametrize(
+        ('expression', 'optimum'),
+        [
+            pytest.param('sum(p * (p + weight), over=g)', 6.0, id='a-constant-part-on-the-right'),
+            pytest.param('sum((p + weight) * p, over=g)', 6.0, id='a-constant-part-on-the-left'),
+            pytest.param('sum((p + weight) * (q + weight), over=g)', 20.0, id='a-constant-part-on-both-sides'),
+        ],
+    )
+    def test_a_product_keeps_both_of_its_linear_cross_terms(self, expression, optimum):
+        """``(a + c)(b + d)`` has two mixed products and the model owns both.
+
+        A walk that normalises the variable-carrying side to the left forms one of
+        them and drops the other, and *which* one it drops follows the spelling —
+        so the oracle here is arithmetic rather than another spelling, which would
+        lose the same term and agree. At the floor ``p = q = 1`` with
+        ``weight = (1, 3)``: ``Σ p² + p·weight`` is ``2 + 4``, and
+        ``Σ (p + weight)(q + weight)`` is ``4 + 16``. Every model still builds and
+        still solves with the term missing.
+        """
+        solved = sps.solve(spec(expression, variables=FLOORED), QUADRATIC_COST.sources).objective
+        assert solved == pytest.approx(optimum), f'{expression} lost one of its two mixed products'
+
+    def test_a_square_spreads_where_a_linear_cost_would_fill_the_cheapest_first(self):
+        """The answer, not just the agreement — two lanes agreeing on a wrong
+        number being what a differential test cannot see. A square puts the
+        requirement on the *free* variables until they run out, then splits the
+        rest evenly, which a linear objective would never do."""
+        with sps.build(spec('sum(p * p, over=g)'), QUADRATIC_COST.sources) as model:
+            result = model.solve()
+            assert result.objective == pytest.approx(0.0), 'the free variables carry it all'
+
+        tight = {**QUADRATIC_COST.sources, 'need': pl.DataFrame({'value': [24.0]})}
+        with sps.build(spec('sum(p * p, over=g)'), tight) as model:
+            result = model.solve()
+            assert result.primal('p')['value'].to_list() == pytest.approx([2.0, 2.0]), (
+                'a square spreads the remaining 4 evenly across the two columns; a linear cost would '
+                'have filled one of them'
+            )
+            assert result.objective == pytest.approx(8.0)
 
 
-def test_a_zero_quadratic_coefficient_states_nothing_and_is_dropped():
-    """Same rule as the matrix: absence already says it, and a nonzero costs
-    the solver a Hessian coefficient to presolve away."""
-    zeroed = {**SOURCES, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 3.0]})}
-    assert quad_of('sum(p * p * weight, over=g)', zeroed).height == 1
+class TestTheFormTheEngineHandsOver:
+    """One coefficient per unordered pair, summed, sorted, and never a zero."""
 
+    def test_a_pair_is_stored_once_whichever_order_it_was_written(self):
+        """``x·y`` and ``y·x`` are one coefficient of one matrix — two rows survive a
+        symmetric Hessian and not the LP section, which would carry the term twice
+        at half weight."""
+        written = quad_of('sum(p * q, over=g)')
+        reversed_ = quad_of('sum(q * p, over=g)')
+        assert written.equals(reversed_), 'the order the factors were written in is not part of the model'
+        assert (written[COL_L] <= written[COL_R]).all(), 'a pair is ordered by column index'
 
-def test_the_lp_section_doubles_every_coefficient(tmp_path):
-    """The format divides the section by two, so the text is not the model —
-    byte-asserted, since a *consistent* doubling error survives a round trip."""
-    path = tmp_path / 'model.lp'
-    sps.write(spec('sum(p * p + p * q * weight, over=g)'), SOURCES, path)
-    section = path.read_text().split('+ [')[1].split('] / 2')[0]
-    assert '+2.0 x0 ^ 2' in section, 'a squared column doubles, and is spelled ^ 2 rather than x0 * x0'
-    assert '+2.0 x0 * x2' in section, 'so does a cross term — uniformly, unlike the Hessian it is written from'
+    def test_the_same_pair_twice_is_summed_rather_than_repeated(self):
+        """``p·p + p·p`` is ``2p²`` — one row, not two. The aggregate runs behind a
+        probe, and a sink scatters by pair and would keep the last write."""
+        once = quad_of('sum(p * p, over=g)')
+        twice = quad_of('sum(p * p + p * p, over=g)')
+        assert twice.height == once.height, 'a repeated pair collapses to one row'
+        assert twice[COEFF].to_list() == pytest.approx([2 * c for c in once[COEFF].to_list()])
 
-
-# ---------------------------------------------------------------------------
-# absence, shape operators, and the degree ceiling
-# ---------------------------------------------------------------------------
-
-
-def test_a_quadratic_term_is_absent_where_either_factor_is():
-    """A `where:` on one factor only, which is what makes the presence a
-    conjunction rather than a copy: the term vanishes where ``q`` does."""
-    masked = spec('sum(p * p + p * q + q * q, over=g)')
-    masked['variables'] = {**SPEC['variables'], 'q': {**SPEC['variables']['q'], 'where': 'weight > 2'}}
-    with differential(masked, SOURCES, lp=True):
-        pass
-
-    with sps.build(masked, SOURCES) as model:
-        pairs = model._built.tables.quad
-        assert pairs.filter(pl.col(COL_L) != pl.col(COL_R)).height == 1, (
-            "the cross term exists only where 'q' does — one coordinate of two"
+    def test_the_stream_leaves_sorted_whatever_order_the_terms_were_written_in(self):
+        """A contract, not tidiness. The stack is terms in written order, so
+        naming the higher-numbered variable first is enough to arrive unsorted —
+        and two builds disagreeing makes `structure` read a moved *coefficient* as
+        a moved pattern, reloading on every update that touches a quadratic
+        cost."""
+        backwards = quad_of('sum(q * q, over=g) + sum(p * p, over=g)')
+        assert backwards[COL_L].to_list() == [0, 1, 2, 3], (
+            'the quadratic stream leaves in (col_l, col_r) order however the expression was written'
         )
 
+    def test_a_zero_quadratic_coefficient_states_nothing_and_is_dropped(self):
+        """Same rule as the matrix: absence already says it, and a nonzero costs
+        the solver a Hessian coefficient to presolve away."""
+        zeroed = {**QUADRATIC_COST.sources, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 3.0]})}
+        assert quad_of('sum(p * p * weight, over=g)', zeroed).height == 1
 
-def test_absence_under_a_quadratic_term_reaches_its_siblings():
-    """The conjunction where it is observable: a reduction sums where the whole
-    term exists, so a coordinate at which ``q`` is absent contributes
-    neither the product nor the lone ``p`` beside it. Carrying only the left
-    factor's presence keeps that ``p`` — one term heavier, and it still
-    solves."""
-    masked = spec('sum(p * q + p, over=g)')
-    masked['variables'] = {**SPEC['variables'], 'q': {**SPEC['variables']['q'], 'where': 'weight > 2'}}
-    with sps.build(masked, SOURCES) as model:
-        objective = model._built.tables.obj
-        assert objective.height == 1, (
-            "the lone 'p' survives only where 'q' does — a quadratic term is absent wherever "
-            'either of its factors is, and that absence reaches the terms summed beside it'
-        )
-
-
-def test_a_pattern_that_moves_reloads_the_solver_rather_than_pushing():
-    """The other half of the digest rule: a coefficient that moved is pushed, a
-    *pair* that vanished is a different Hessian. Zeroing a weight drops its
-    pair — a pattern change wearing a data change."""
-    tight = {**SOURCES, 'need': pl.DataFrame({'value': [24.0]})}
-    zeroed = {**tight, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 3.0]})}
-    with sps.build(spec('sum(p * p * weight, over=g)'), tight) as model:
-        model.solve()
-        model.update(zeroed)
-        model.solve()
-        assert model.metrics().solver_instances == 2, 'a pair that vanished is a model to load again'
+    def test_the_lp_section_doubles_every_coefficient(self, tmp_path):
+        """The format divides the section by two, so the text is not the model —
+        byte-asserted, since a *consistent* doubling error survives a round trip."""
+        path = tmp_path / 'model.lp'
+        sps.write(spec('sum(p * p + p * q * weight, over=g)'), QUADRATIC_COST.sources, path)
+        section = path.read_text().split('+ [')[1].split('] / 2')[0]
+        assert '+2.0 x0 ^ 2' in section, 'a squared column doubles, and is spelled ^ 2 rather than x0 * x0'
+        assert '+2.0 x0 * x2' in section, 'so does a cross term — uniformly, unlike the Hessian it is written from'
 
 
-def test_a_shape_operator_moves_a_quadratic_term_like_any_other():
-    """A rewrite moves rows between coordinates and never reads what they
-    carry: ``shift`` over a product puts two labels through the remap a linear
-    term goes through, and both lanes still agree."""
-    cyclic = {
-        'parameters': {'need': {'dims': []}},
-        'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-        'variables': {
-            'p': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
-            'q': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
-        },
-        'constraints': {'meet': {'dims': [], 'expression': 'sum(sum(p, over=g), over=t) >= need'}},
-        'objective': {
-            'sense': 'minimize',
-            'expression': "sum(sum(p * shift(p, along=t, offset=1, edge='wrap'), over=g), over=t) + "
-            'sum(sum(p * p, over=g), over=t)',
-        },
-    }
-    with differential(cyclic, {'g': ['a', 'b'], 't': [0, 1, 2], 'need': SOURCES['need']}, lp=True):
-        pass
+class TestAbsenceShapeOperatorsAndTheDegreeCeiling:
+    """A quadratic term is absent, moved and reloaded by the rules every other term follows."""
+
+    def test_a_quadratic_term_is_absent_where_either_factor_is(self):
+        """A `where:` on one factor only, which is what makes the presence a
+        conjunction rather than a copy: the term vanishes where ``q`` does."""
+        masked = spec('sum(p * p + p * q + q * q, over=g)')
+        masked['variables'] = {
+            **QUADRATIC_COST.spec['variables'],
+            'q': {**QUADRATIC_COST.spec['variables']['q'], 'where': 'weight > 2'},
+        }
+        with differential(masked, QUADRATIC_COST.sources, lp=True):
+            pass
+
+        with sps.build(masked, QUADRATIC_COST.sources) as model:
+            pairs = model._built.tables.quad
+            assert pairs.filter(pl.col(COL_L) != pl.col(COL_R)).height == 1, (
+                "the cross term exists only where 'q' does — one coordinate of two"
+            )
+
+    def test_absence_under_a_quadratic_term_reaches_its_siblings(self):
+        """The conjunction where it is observable: a reduction sums where the whole
+        term exists, so a coordinate at which ``q`` is absent contributes
+        neither the product nor the lone ``p`` beside it. Carrying only the left
+        factor's presence keeps that ``p`` — one term heavier, and it still
+        solves."""
+        masked = spec('sum(p * q + p, over=g)')
+        masked['variables'] = {
+            **QUADRATIC_COST.spec['variables'],
+            'q': {**QUADRATIC_COST.spec['variables']['q'], 'where': 'weight > 2'},
+        }
+        with sps.build(masked, QUADRATIC_COST.sources) as model:
+            objective = model._built.tables.obj
+            assert objective.height == 1, (
+                "the lone 'p' survives only where 'q' does — a quadratic term is absent wherever "
+                'either of its factors is, and that absence reaches the terms summed beside it'
+            )
+
+    def test_a_pattern_that_moves_reloads_the_solver_rather_than_pushing(self):
+        """The other half of the digest rule: a coefficient that moved is pushed, a
+        *pair* that vanished is a different Hessian. Zeroing a weight drops its
+        pair — a pattern change wearing a data change."""
+        tight = {**QUADRATIC_COST.sources, 'need': pl.DataFrame({'value': [24.0]})}
+        zeroed = {**tight, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 3.0]})}
+        with sps.build(spec('sum(p * p * weight, over=g)'), tight) as model:
+            model.solve()
+            model.update(zeroed)
+            model.solve()
+            assert model.metrics().solver_instances == 2, 'a pair that vanished is a model to load again'
+
+    def test_a_shape_operator_moves_a_quadratic_term_like_any_other(self):
+        """A rewrite moves rows between coordinates and never reads what they
+        carry: ``shift`` over a product puts two labels through the remap a linear
+        term goes through, and both lanes still agree."""
+        cyclic = {
+            'parameters': {'need': {'dims': []}},
+            'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
+            'variables': {
+                'p': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
+                'q': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
+            },
+            'constraints': {'meet': {'dims': [], 'expression': 'sum(sum(p, over=g), over=t) >= need'}},
+            'objective': {
+                'sense': 'minimize',
+                'expression': "sum(sum(p * shift(p, along=t, offset=1, edge='wrap'), over=g), over=t) + "
+                'sum(sum(p * p, over=g), over=t)',
+            },
+        }
+        with differential(cyclic, {'g': ['a', 'b'], 't': [0, 1, 2], 'need': QUADRATIC_COST.sources['need']}, lp=True):
+            pass
 
 
-# ---------------------------------------------------------------------------
-# what the sinks do with it
-# ---------------------------------------------------------------------------
+class TestWhatTheSinksDoWithIt:
+    """What a solver refuses, and what it is pushed."""
 
+    def test_a_quadratic_objective_beside_integrality_is_refused_before_the_load(self):
+        """The exclusion, cashed: both halves are read off the built model, so this
+        is a refusal before the load rather than a surprise at `run()`."""
+        integral = spec('sum(p * p, over=g)')
+        integral['variables'] = {
+            **QUADRATIC_COST.spec['variables'],
+            'p': {**QUADRATIC_COST.spec['variables']['p'], 'domain': 'integer'},
+        }
 
-def test_a_quadratic_objective_beside_integrality_is_refused_before_the_load():
-    """The exclusion, cashed: both halves are read off the built model, so this
-    is a refusal before the load rather than a surprise at `run()`."""
-    integral = spec('sum(p * p, over=g)')
-    integral['variables'] = {**SPEC['variables'], 'p': {**SPEC['variables']['p'], 'domain': 'integer'}}
+        with pytest.raises(SpecsolveError, match='separately and refuses them together'):
+            sps.solve(integral, QUADRATIC_COST.sources)
 
-    with pytest.raises(SpecsolveError, match='separately and refuses them together'):
-        sps.solve(integral, SOURCES)
+    def test_a_nonconvex_objective_is_refused_at_the_solve_and_still_writes(self, tmp_path):
+        """The one capability verdict no table can reach: it is in the coefficients'
+        signs, and HiGHS discovers it at `run()`. The error code must not reach the
+        caller, and the file must still write."""
+        concave = spec('-sum(p * p, over=g)')
 
+        with (
+            pytest.raises(SpecsolveError, match='not positive semidefinite'),
+            sps.build(concave, QUADRATIC_COST.sources) as model,
+        ):
+            model.solve()
 
-def test_a_nonconvex_objective_is_refused_at_the_solve_and_still_writes(tmp_path):
-    """The one capability verdict no table can reach: it is in the coefficients'
-    signs, and HiGHS discovers it at `run()`. The error code must not reach the
-    caller, and the file must still write."""
-    concave = spec('-sum(p * p, over=g)')
+        path = tmp_path / 'nonconvex.lp'
+        sps.write(concave, QUADRATIC_COST.sources, path)
+        assert '-2.0 x0 ^ 2' in path.read_text(), 'the writer has no opinion about curvature'
 
-    with pytest.raises(SpecsolveError, match='not positive semidefinite'), sps.build(concave, SOURCES) as model:
-        model.solve()
+    def test_a_moved_quadratic_coefficient_is_pushed_rather_than_reloaded(self):
+        """A second `passHessian` replaces `Q` and leaves the LP standing, so the
+        *pattern* is structure and the values are not. Both halves: the answer
+        moves, and the solver was not loaded twice."""
+        heavier = {**QUADRATIC_COST.sources, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [4.0, 12.0]})}
+        tight = {**QUADRATIC_COST.sources, 'need': pl.DataFrame({'value': [24.0]})}
+        tighter = {**heavier, 'need': pl.DataFrame({'value': [24.0]})}
 
-    path = tmp_path / 'nonconvex.lp'
-    sps.write(concave, SOURCES, path)
-    assert '-2.0 x0 ^ 2' in path.read_text(), 'the writer has no opinion about curvature'
-
-
-def test_a_moved_quadratic_coefficient_is_pushed_rather_than_reloaded():
-    """A second `passHessian` replaces `Q` and leaves the LP standing, so the
-    *pattern* is structure and the values are not. Both halves: the answer
-    moves, and the solver was not loaded twice."""
-    heavier = {**SOURCES, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [4.0, 12.0]})}
-    tight = {**SOURCES, 'need': pl.DataFrame({'value': [24.0]})}
-    tighter = {**heavier, 'need': pl.DataFrame({'value': [24.0]})}
-
-    with sps.build(spec('sum(p * p * weight, over=g)'), tight) as model:
-        first = model.solve().objective
-        model.update(tighter)
-        second = model.solve().objective
-        assert second == pytest.approx(4 * first), 'four times the curvature at the same optimum'
-        assert model.metrics().solver_instances == 1, (
-            'a coefficient that moved must not reload the solver — only the Hessian pattern is '
-            'structure, and this one did not move'
-        )
-        assert model.metrics().solves == 2
+        with sps.build(spec('sum(p * p * weight, over=g)'), tight) as model:
+            first = model.solve().objective
+            model.update(tighter)
+            second = model.solve().objective
+            assert second == pytest.approx(4 * first), 'four times the curvature at the same optimum'
+            assert model.metrics().solver_instances == 1, (
+                'a coefficient that moved must not reload the solver — only the Hessian pattern is '
+                'structure, and this one did not move'
+            )
+            assert model.metrics().solves == 2

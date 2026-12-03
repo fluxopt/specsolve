@@ -51,20 +51,13 @@ def polars_without_parquet(monkeypatch):
     parquet._polars_has_parquet.cache_clear()
 
 
-def test_the_probe_sees_no_parquet(polars_without_parquet):
-    assert not parquet._polars_has_parquet(), 'the probe reads the missing parquet as no parquet'
+class TestTheProbe:
+    def test_the_probe_sees_no_parquet(self, polars_without_parquet):
+        assert not parquet._polars_has_parquet(), 'the probe reads the missing parquet as no parquet'
 
-
-def test_polars_has_parquet_where_it_was_built_with_it(polars_parquet):
-    parquet._polars_has_parquet.cache_clear()
-    assert parquet.require('a test') == 'polars', 'the polars this suite runs on reads and writes parquet'
-
-
-def test_a_solve_from_tables_needs_no_parquet(polars_without_parquet, dispatch_yaml, dispatch_table_inputs):
-    result = sps.solve(dispatch_yaml, dispatch_table_inputs)
-    assert result.termination_condition == 'optimal'
-    sweep = sps.solve_over(dispatch_yaml, _by_scenario(dispatch_table_inputs), sps.EachLabel('scenario'))
-    assert sweep.records['termination_condition'].unique().to_list() == ['optimal'], 'every scenario solved'
+    def test_polars_has_parquet_where_it_was_built_with_it(self, polars_parquet):
+        parquet._polars_has_parquet.cache_clear()
+        assert parquet.require('a test') == 'polars', 'the polars this suite runs on reads and writes parquet'
 
 
 def _saved(dispatch_yaml: Path, inputs: dict[str, object], tmp_path: Path) -> dict[str, Path]:
@@ -115,37 +108,6 @@ CALLS: list[tuple[str, Callable[..., object], str]] = [
 ]
 
 
-@pytest.mark.parametrize(('call', 'names'), [pytest.param(call, names, id=label) for label, call, names in CALLS])
-def test_every_call_that_needs_parquet_says_so_by_name(
-    monkeypatch, call, names, dispatch_yaml, dispatch_table_inputs, tmp_path
-):
-    """The refusal names the call, where polars would raise an ``AttributeError`` from inside itself."""
-    saved = _saved(dispatch_yaml, dispatch_table_inputs, tmp_path)
-    _take_parquet_away(monkeypatch)
-    try:
-        with pytest.raises(sps.errors.SpecsolveError, match='this polars was built without it') as raised:
-            call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
-    finally:
-        parquet._polars_has_parquet.cache_clear()
-    assert names in str(raised.value), 'the refusal names the call'
-    assert 'Load pyarrow first' in str(raised.value), 'and names what lifts it'
-    assert not list(tmp_path.glob('new*')), 'nothing was written before the refusal'
-
-
-@pytest.mark.parametrize('call', [pytest.param(call, id=label) for label, call, _ in CALLS])
-def test_every_call_that_needs_parquet_goes_through_pyarrow_where_it_can_be_imported(
-    monkeypatch, call, dispatch_yaml, dispatch_table_inputs, tmp_path
-):
-    """The same calls succeed where pyarrow is importable, reading what polars wrote and writing what it reads."""
-    pytest.importorskip('pyarrow')
-    saved = _saved(dispatch_yaml, dispatch_table_inputs, tmp_path)
-    _take_parquet_away(monkeypatch, pyarrow=True)
-    try:
-        call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
-    finally:
-        parquet._polars_has_parquet.cache_clear()
-
-
 @pytest.fixture
 def no_time_zone_database(monkeypatch):
     """A Python that can name no time zone, as the browser's is until ``tzdata`` is loaded."""
@@ -157,26 +119,62 @@ def no_time_zone_database(monkeypatch):
     zoneinfo.ZoneInfo.clear_cache()
 
 
-def test_a_sweep_is_archived_and_read_back_with_no_time_zone_database(
-    monkeypatch, no_time_zone_database, dispatch_yaml, dispatch_table_inputs, tmp_path
-):
-    """Archiving a sweep read each slice's record out as Python values, and its UTC timestamp needs the database.
+class TestEveryFileGoesThroughPyarrowOrIsRefused:
+    def test_a_solve_from_tables_needs_no_parquet(self, polars_without_parquet, dispatch_yaml, dispatch_table_inputs):
+        result = sps.solve(dispatch_yaml, dispatch_table_inputs)
+        assert result.termination_condition == 'optimal'
+        sweep = sps.solve_over(dispatch_yaml, _by_scenario(dispatch_table_inputs), sps.EachLabel('scenario'))
+        assert sweep.records['termination_condition'].unique().to_list() == ['optimal'], 'every scenario solved'
 
-    The browser has none, so polars failed on the first slice. The record now
-    stays a table from the fold to the file. These are the steps of
-    ``tools/pyodide/probe.py``, which is where it was seen.
-    """
-    pytest.importorskip('pyarrow')
-    _take_parquet_away(monkeypatch, pyarrow=True)
-    try:
-        sources = _by_scenario(dispatch_table_inputs)
-        runs = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study.zip')
-        study = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
-        again = sps.solve_over(study.spec, study.sources, study.axis)
-    finally:
-        parquet._polars_has_parquet.cache_clear()
-    assert study.records.drop(RUN).equals(runs.records.drop(RUN)), 'every record, its timestamp included'
-    assert study.primal('p').equals(runs.primal('p')), 'and every value'
-    assert again.records['objective'].to_list() == pytest.approx(runs.records['objective'].to_list()), (
-        'and it solves again from what the archive holds'
-    )
+    @pytest.mark.parametrize(('call', 'names'), [pytest.param(call, names, id=label) for label, call, names in CALLS])
+    def test_every_call_that_needs_parquet_says_so_by_name(
+        self, monkeypatch, call, names, dispatch_yaml, dispatch_table_inputs, tmp_path
+    ):
+        """The refusal names the call, where polars would raise an ``AttributeError`` from inside itself."""
+        saved = _saved(dispatch_yaml, dispatch_table_inputs, tmp_path)
+        _take_parquet_away(monkeypatch)
+        try:
+            with pytest.raises(sps.errors.SpecsolveError, match='this polars was built without it') as raised:
+                call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
+        finally:
+            parquet._polars_has_parquet.cache_clear()
+        assert names in str(raised.value), 'the refusal names the call'
+        assert 'Load pyarrow first' in str(raised.value), 'and names what lifts it'
+        assert not list(tmp_path.glob('new*')), 'nothing was written before the refusal'
+
+    @pytest.mark.parametrize('call', [pytest.param(call, id=label) for label, call, _ in CALLS])
+    def test_every_call_that_needs_parquet_goes_through_pyarrow_where_it_can_be_imported(
+        self, monkeypatch, call, dispatch_yaml, dispatch_table_inputs, tmp_path
+    ):
+        """The same calls succeed where pyarrow is importable, reading what polars wrote and writing what it reads."""
+        pytest.importorskip('pyarrow')
+        saved = _saved(dispatch_yaml, dispatch_table_inputs, tmp_path)
+        _take_parquet_away(monkeypatch, pyarrow=True)
+        try:
+            call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
+        finally:
+            parquet._polars_has_parquet.cache_clear()
+
+    def test_a_sweep_is_archived_and_read_back_with_no_time_zone_database(
+        self, monkeypatch, no_time_zone_database, dispatch_yaml, dispatch_table_inputs, tmp_path
+    ):
+        """Archiving a sweep read each slice's record out as Python values, and its UTC timestamp needs the database.
+
+        The browser has none, so polars failed on the first slice. The record now
+        stays a table from the fold to the file. These are the steps of
+        ``tools/pyodide/probe.py``, which is where it was seen.
+        """
+        pytest.importorskip('pyarrow')
+        _take_parquet_away(monkeypatch, pyarrow=True)
+        try:
+            sources = _by_scenario(dispatch_table_inputs)
+            runs = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study.zip')
+            study = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
+            again = sps.solve_over(study.spec, study.sources, study.axis)
+        finally:
+            parquet._polars_has_parquet.cache_clear()
+        assert study.records.drop(RUN).equals(runs.records.drop(RUN)), 'every record, its timestamp included'
+        assert study.primal('p').equals(runs.primal('p')), 'and every value'
+        assert again.records['objective'].to_list() == pytest.approx(runs.records['objective'].to_list()), (
+            'and it solves again from what the archive holds'
+        )
