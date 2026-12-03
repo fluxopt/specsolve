@@ -247,7 +247,7 @@ variables -> Actions -> Variables.
 runner reachable from a `pull_request` runs a contributor's code on your
 machine — GitHub says not to do it, and the published benchmark is
 `workflow_dispatch` only so that it cannot happen here.
-`tests/test_architecture.py::test_no_fork_can_reach_a_runner_we_own` fails the
+`test_no_fork_can_reach_a_runner_we_own` in `tests/test_architecture.py` fails the
 moment a fork-reachable trigger is added to a workflow that names an owned
 runner. On top of that, keep *Fork pull request workflows* set to require
 approval for all outside collaborators, and prefer a throwaway cloud box to a
@@ -852,6 +852,10 @@ formulations, as a check on a grid this harness chose.
 nonzeros, #2130's count. It is the spec and data PyPSA hands specsolve,
 captured once into `ab/carbon_management/`, whose `README.md` names the source,
 its CC-BY-4.0 license and what is changed; `capture.py` there writes them again.
+`pypsa-carbon_management_unified` builds the same LP from a spec written by
+hand, in `ab/carbon_management_unified/`: every component under one dimension,
+`name`, and only what that network builds. It shows what the same model costs
+in another shape; `derive.py` there writes its tables from the capture.
 
 **A cell's verdict** is a two-sided sign test at 5% over its paired rounds.
 Six rounds is the least that can pass, and `compare` refuses fewer. Every

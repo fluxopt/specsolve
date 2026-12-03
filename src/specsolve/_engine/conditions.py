@@ -8,6 +8,7 @@ an entry is instantiated over, cut by its condition.
 from __future__ import annotations
 
 import itertools
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, assert_never
 
 import polars as pl
@@ -119,27 +120,48 @@ def query_condition(
     semi-joined rather than left-joined. No join maintains order: the code
     that reads the table verifies it ([`indices.in_position_order`][]).
     """
-    certain = {name for name in _certain_names(mask) if _false_without_a_row(mask, name, scope)}
-    carrier = Carrier(table, tuple(_parameter_alias(name) for name in carried))
-    serial = itertools.count()
+    certain = frozenset(name for name in _certain_names(mask) if _false_without_a_row(mask, name, scope))
+    walker = _ConditionWalk(scope, Carrier(table, tuple(_parameter_alias(name) for name in carried)), dims, certain)
+    condition = walker.walk(mask.root)
+    return walker.carrier.table, condition
 
-    def join_parameter(parameter: str) -> str:
-        how: JoinStrategy = 'inner' if parameter in certain else 'left'
-        return carrier.once(
+
+@dataclass(frozen=True)
+class _ConditionWalk:
+    """One call of [`query_condition`][]: the table its leaves join onto, and what every join reads.
+
+    Each leaf joins what it compares onto *carrier* and returns the column
+    to compare, so a table two leaves read is joined once. *certain* are
+    the names the condition is false without, inner- or semi-joined;
+    *serial* numbers the aliases of leaves that reduce a table, since two
+    can reduce the same one to different answers.
+    """
+
+    scope: Scope
+    carrier: Carrier
+    dims: tuple[str, ...]
+    certain: frozenset[str]
+    serial: itertools.count[int] = field(default_factory=itertools.count)
+
+    def _join_parameter(self, parameter: str) -> str:
+        how: JoinStrategy = 'inner' if parameter in self.certain else 'left'
+        return self.carrier.once(
             _parameter_alias(parameter),
-            lambda f, alias: scope.parameter_join(f, parameter, dims, alias, f"where-parameter '{parameter}'", how),
+            lambda f, alias: self.scope.parameter_join(
+                f, parameter, self.dims, alias, f"where-parameter '{parameter}'", how
+            ),
         )
 
-    def refuse_outside_table(reading: str, dimension: str) -> None:
+    def _refuse_outside_table(self, reading: str, dimension: str) -> None:
         """A condition reading a dimension outside *dims* — refused at load, asserted here."""
-        assert dimension in dims, f'where-comparison on {reading} is outside the dimensions {list(dims)}'
+        assert dimension in self.dims, f'where-comparison on {reading} is outside the dimensions {list(self.dims)}'
 
-    def join_position(dimension: str) -> str:
-        refuse_outside_table(f"dimension '{dimension}'", dimension)
-        return carrier.once(
+    def _join_position(self, dimension: str) -> str:
+        self._refuse_outside_table(f"dimension '{dimension}'", dimension)
+        return self.carrier.once(
             f'__where position {dimension}__',
             lambda f, alias: f.join(
-                scope.data.dimensions[dimension].table.select(
+                self.scope.data.dimensions[dimension].table.select(
                     pl.col(LABEL).alias(dimension), pl.col(POSITION).alias(alias)
                 ),
                 on=dimension,
@@ -147,16 +169,16 @@ def query_condition(
             ),
         )
 
-    def join_group_offset(p: program.DimensionPosition) -> str:
+    def _join_group_offset(self, p: program.DimensionPosition) -> str:
         """One column: the row's position minus its own group's target position."""
         assert p.partition is not None, 'an ungrouped position counts along the whole dimension and asks for no table'
-        grouping = Grouping.of(scope.data, p.partition)
+        grouping = Grouping.of(self.scope.data, p.partition)
         for dim in grouping.keys:
-            refuse_outside_table(f"dimension '{dim}'", dim)
+            self._refuse_outside_table(f"dimension '{dim}'", dim)
         _refuse_short_groups(p, grouping)
         target = pl.lit(p.position) if p.position >= 0 else pl.col(GROUP_SIZE) + p.position
         offset = pl.col(GROUP_RANK) - target
-        return carrier.once(
+        return self.carrier.once(
             f'__where position {p.name} by {p.partition.name}__',
             lambda f, alias: f.join(
                 grouping.table.select(pl.col(LABEL).alias(p.name), *grouping.joined, offset.alias(alias)),
@@ -165,18 +187,18 @@ def query_condition(
             ),
         )
 
-    def join_relation(relation: str, dims: tuple[str, ...], column: str | None) -> str:
+    def _join_relation(self, relation: str, dims: tuple[str, ...], column: str | None) -> str:
         """*relation* read at *dims* — one value column, or with ``None`` whether a row is there at all."""
         for dim in dims:
-            refuse_outside_table(f"relation '{relation}' reading dimension '{dim}'", dim)
-        shape = scope.program.relations[relation]
+            self._refuse_outside_table(f"relation '{relation}' reading dimension '{dim}'", dim)
+        shape = self.scope.program.relations[relation]
         roles = shape.key or shape.roles
         assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
         read = pl.col(column) if column is not None else pl.lit(value=True)
-        return carrier.once(
+        return self.carrier.once(
             f'__where relation {relation}.{column or ""}__',
             lambda f, alias: f.join(
-                scope.data.relations[relation].select(
+                self.scope.data.relations[relation].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), read.alias(alias)
                 ),
                 on=list(dims),
@@ -184,80 +206,82 @@ def query_condition(
             ),
         )
 
-    def join_reduction(label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]) -> str:
+    def _join_reduction(self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]) -> str:
         """A table a leaf reduces its own product to, joined onto the walk's by *on*.
 
         The alias is numbered: two leaves of one condition can reduce the same table to different answers.
         """
         for dimension in on:
-            refuse_outside_table(f'where {label}', dimension)
-        alias = f'__where {label} {next(serial)}__'
-        return carrier.once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
+            self._refuse_outside_table(f'where {label}', dimension)
+        alias = f'__where {label} {next(self.serial)}__'
+        return self.carrier.once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
-    def walk(p: program.Condition) -> pl.Expr:
+    def walk(self, p: program.Condition) -> pl.Expr:
+        """*p* as a boolean column of the carrier's table, its leaves joined on as they are reached."""
         if isinstance(p, program.ParameterComparison):
-            column = pl.col(join_parameter(p.name))
-            if (fill := missing_value(scope.program, p.name)) is not None:
+            column = pl.col(self._join_parameter(p.name))
+            if (fill := missing_value(self.scope.program, p.name)) is not None:
                 column = column.fill_null(fill)
             return _compare(column, p.op, p.value)
         if isinstance(p, program.ExpressionComparison):
-            left, right = (_values(scope, side) for side in (p.left, p.right))
+            left, right = (_values(self.scope, side) for side in (p.left, p.right))
             columns = tuple(
-                join_reduction('value', lambda a, v=values: v.rename({CONSTANT: a}), on) for values, on in (left, right)
+                self._join_reduction('value', lambda a, v=values: v.rename({CONSTANT: a}), on)
+                for values, on in (left, right)
             )
             return _COLUMN_COMPARISONS[p.op](pl.col(columns[0]), pl.col(columns[1]))
         if isinstance(p, program.CountComparison):
-            if not scope.data.dimensions[p.over].size:
+            if not self.scope.data.dimensions[p.over].size:
                 return _COLUMN_COMPARISONS[p.op](pl.lit(0), pl.lit(p.value))
-            keys = scope.in_dimension_order(p.dims)
-            alias = join_reduction('count', lambda a: _counted(scope, p, a), keys)
+            keys = self.scope.in_dimension_order(p.dims)
+            alias = self._join_reduction('count', lambda a: _counted(self.scope, p, a), keys)
             return _COLUMN_COMPARISONS[p.op](pl.col(alias).fill_null(0), pl.lit(p.value))
         if isinstance(p, program.TranslatedCondition):
-            on = scope.in_dimension_order(p.dims)
-            alias = join_reduction(f'shift {p.along}', lambda a: _translated(scope, p, on, a), on)
+            on = self.scope.in_dimension_order(p.dims)
+            alias = self._join_reduction(f'shift {p.along}', lambda a: _translated(self.scope, p, on, a), on)
             return falsy_if_null(pl.col(alias))
         if isinstance(p, program.JoinedCondition):
-            on = scope.in_dimension_order(p.dims)
-            alias = join_reduction(f'at {p.columns.name}', lambda a: _joined(scope, p, a), on)
+            on = self.scope.in_dimension_order(p.dims)
+            alias = self._join_reduction(f'at {p.columns.name}', lambda a: _joined(self.scope, p, a), on)
             return falsy_if_null(pl.col(alias))
         if isinstance(p, program.DimensionComparison):
-            refuse_outside_table(f"dimension '{p.name}'", p.name)
+            self._refuse_outside_table(f"dimension '{p.name}'", p.name)
             return _compare(_dimension_column(p.name, p.value), p.op, p.value)
         if isinstance(p, program.DimensionPosition):
             if p.partition is not None:
-                return falsy_if_null(_COLUMN_COMPARISONS[p.op](pl.col(join_group_offset(p)), pl.lit(0)))
-            at = _resolved_position(p, scope.data.dimensions[p.name].size)
-            return _COLUMN_COMPARISONS[p.op](pl.col(join_position(p.name)), pl.lit(at))
+                return falsy_if_null(_COLUMN_COMPARISONS[p.op](pl.col(self._join_group_offset(p)), pl.lit(0)))
+            at = _resolved_position(p, self.scope.data.dimensions[p.name].size)
+            return _COLUMN_COMPARISONS[p.op](pl.col(self._join_position(p.name)), pl.lit(at))
         if isinstance(p, program.RelationComparison):
-            column = pl.col(join_relation(p.name, p.dims, p.column))
+            column = pl.col(self._join_relation(p.name, p.dims, p.column))
             if isinstance(p.value, str):
                 column = column.cast(pl.String)
             return _compare(column, p.op, p.value)
         if isinstance(p, program.RelationPairComparison):
-            left = pl.col(join_relation(p.name, p.dims, p.column))
-            right = pl.col(join_relation(p.other, p.dims, p.other_column))
+            left = pl.col(self._join_relation(p.name, p.dims, p.column))
+            right = pl.col(self._join_relation(p.other, p.dims, p.other_column))
             return _COLUMN_COMPARISONS[p.op](left, right)
         if isinstance(p, program.RelationDefined):
-            return pl.col(join_relation(p.name, p.dims, None)).is_not_null()
+            return pl.col(self._join_relation(p.name, p.dims, None)).is_not_null()
         if isinstance(p, program.ParameterDefined):
-            dtype = scope.program.parameters[p.name].dtype
-            defined = _defined(pl.col(join_parameter(p.name)), dtype)
-            if dtype == 'bool' or p.name not in scope.data.given:
+            dtype = self.scope.program.parameters[p.name].dtype
+            defined = _defined(pl.col(self._join_parameter(p.name)), dtype)
+            if dtype == 'bool' or p.name not in self.scope.data.given:
                 return defined
-            given = carrier.once(
+            given = self.carrier.once(
                 f'__where given {p.name}__',
                 lambda f, alias: join_on(
-                    f, scope.data.given[p.name].with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'
+                    f, self.scope.data.given[p.name].with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'
                 ),
             )
             return falsy_if_null(pl.col(given)) & defined
         if isinstance(p, program.VariableDefined):
-            on = list(scope.program.variables[p.name].dims)
-            coordinates = scope.variables[p.name].table.select(*on)
-            if p.name in certain:
-                carrier.once(f'__where defined {p.name}__', lambda f, _: f.join(coordinates, on=on, how='semi'))
+            on = list(self.scope.program.variables[p.name].dims)
+            coordinates = self.scope.variables[p.name].table.select(*on)
+            if p.name in self.certain:
+                self.carrier.once(f'__where defined {p.name}__', lambda f, _: f.join(coordinates, on=on, how='semi'))
                 return pl.lit(value=True)
-            flag = carrier.once(
+            flag = self.carrier.once(
                 f'__where defined {p.name}__',
                 lambda f, alias: f.join(
                     coordinates.unique().with_columns(pl.lit(value=True).alias(alias)), on=on, how='left'
@@ -267,17 +291,14 @@ def query_condition(
         if isinstance(p, program.BooleanLiteral):
             return pl.lit(value=p.value)
         if isinstance(p, program.ConditionReference):
-            return walk(p.body)
+            return self.walk(p.body)
         if isinstance(p, program.And):
-            return walk(p.left) & walk(p.right)
+            return self.walk(p.left) & self.walk(p.right)
         if isinstance(p, program.Or):
-            return walk(p.left) | walk(p.right)
+            return self.walk(p.left) | self.walk(p.right)
         if isinstance(p, program.Not):
-            return ~falsy_if_null(walk(p.operand))
+            return ~falsy_if_null(self.walk(p.operand))
         assert_never(p)
-
-    condition = walk(mask.root)
-    return carrier.table, condition
 
 
 def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple[str, ...]]:

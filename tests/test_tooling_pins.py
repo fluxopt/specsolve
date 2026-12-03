@@ -38,15 +38,6 @@ def _pinned_in_pre_commit() -> str:
     return match[1].removeprefix('v')
 
 
-def test_ruff_is_the_same_version_in_ci_and_in_the_hook():
-    pyproject, pre_commit = _pinned_in_pyproject(), _pinned_in_pre_commit()
-    assert pyproject == pre_commit, (
-        f'ruff is {pyproject} in pyproject.toml but {pre_commit} in .pre-commit-config.yaml — '
-        f'the hook and CI would disagree about formatting. Dependabot bumps these in two '
-        f'separate PRs; land the other one, or match them by hand.'
-    )
-
-
 #: `polars>=2.0` -> ('polars', '2.0', None), `mathspec>=0.2.1,<0.3` ->
 #: ('mathspec', '0.2.1', '0.3'), `highspy>=1.13,!=1.16.0` -> ('highspy', '1.13', None).
 #: A lower bound is a claim the `floors` environment has to pin to prove; an
@@ -83,45 +74,47 @@ def _pinned_to_a_commit() -> dict[str, dict[str, str]]:
     return {name: spec for name, spec in pinned.items() if isinstance(spec, dict) and 'git' in spec}
 
 
-def test_a_dependency_ahead_of_its_release_is_pinned_to_one_commit_everywhere():
-    """Until the release, the floor is a commit, and the default and `floors` environments install the same one."""
-    pixi = tomllib.loads((REPO / 'pyproject.toml').read_text())['tool']['pixi']
-    default = {
-        name: spec for name, spec in pixi['pypi-dependencies'].items() if isinstance(spec, dict) and 'git' in spec
-    }
-    assert default == _pinned_to_a_commit(), (
-        f'the default environment installs {default} and `floors` installs {_pinned_to_a_commit()}: '
-        f'a dependency followed ahead of its release has one commit, or the suite tests one and the floor another'
-    )
-
-
-def test_the_floors_environment_pins_every_declared_lower_bound():
-    declared = {name: floor for name, floor in _declared_floors().items() if name not in _pinned_to_a_commit()}
-    pinned = _pinned_in_the_floors_environment()
-    assert pinned == {name: f'=={floor}' for name, floor in declared.items()}, (
-        f'the `floors` pixi environment pins {pinned}, but `[project.dependencies]` declares '
-        f'{declared}. That environment exists to prove each declared lower bound is real, which it '
-        f'only does while it installs exactly those versions and nothing the project does not '
-        f'declare — both directions, so a dependency added without a pin fails here too.'
-    )
-
-
 def _declared_ceilings() -> dict[str, str]:
     declared = tomllib.loads((REPO / 'pyproject.toml').read_text())['project']['dependencies']
     return {match[1]: match[3] for spec in declared if (match := _FLOOR.match(spec)) and match[3]}
 
 
-def test_mathspec_is_capped_below_the_next_minor_of_its_floor():
-    """A specsolve release keeps installing with the mathspec it was released against.
+class TestToolingPins:
+    def test_ruff_is_the_same_version_in_ci_and_in_the_hook(self):
+        pyproject, pre_commit = _pinned_in_pyproject(), _pinned_in_pre_commit()
+        assert pyproject == pre_commit, (
+            f'ruff is {pyproject} in pyproject.toml but {pre_commit} in .pre-commit-config.yaml — '
+            f'the hook and CI would disagree about formatting. Dependabot bumps these in two '
+            f'separate PRs; land the other one, or match them by hand.'
+        )
 
-    `format.json` names the specsolve that wrote an archive, and reading one in an old
-    layout means installing that release. With a bare floor, that install takes the
-    newest mathspec, whose next minor may load no spec the release can build.
-    """
-    floor = _declared_floors()['mathspec']
-    major, minor = floor.split('.')[:2]
-    assert _declared_ceilings().get('mathspec') == f'{major}.{int(minor) + 1}', (
-        f'mathspec is declared from {floor}, so its ceiling is `<{major}.{int(minor) + 1}`: mathspec '
-        f'raises its minor version on a break, and an old specsolve has to install with the language '
-        f'it was released against.'
-    )
+    def test_a_dependency_ahead_of_its_release_is_pinned_to_one_commit_everywhere(self):
+        """Until the release, the floor is a commit, and the default and `floors` environments install the same one."""
+        pixi = tomllib.loads((REPO / 'pyproject.toml').read_text())['tool']['pixi']
+        default = {
+            name: spec for name, spec in pixi['pypi-dependencies'].items() if isinstance(spec, dict) and 'git' in spec
+        }
+        assert default == _pinned_to_a_commit(), (
+            f'the default environment installs {default} and `floors` installs {_pinned_to_a_commit()}: '
+            f'a dependency followed ahead of its release has one commit, or the suite tests one and the floor another'
+        )
+
+    def test_the_floors_environment_pins_every_declared_lower_bound(self):
+        declared = {name: floor for name, floor in _declared_floors().items() if name not in _pinned_to_a_commit()}
+        pinned = _pinned_in_the_floors_environment()
+        assert pinned == {name: f'=={floor}' for name, floor in declared.items()}, (
+            f'the `floors` pixi environment pins {pinned}, but `[project.dependencies]` declares '
+            f'{declared}. That environment exists to prove each declared lower bound is real, which it '
+            f'only does while it installs exactly those versions and nothing the project does not '
+            f'declare — both directions, so a dependency added without a pin fails here too.'
+        )
+
+    def test_mathspec_is_capped_below_the_next_minor_of_its_floor(self):
+        """A specsolve release keeps installing with the mathspec it was released against."""
+        floor = _declared_floors()['mathspec']
+        major, minor = floor.split('.')[:2]
+        assert _declared_ceilings().get('mathspec') == f'{major}.{int(minor) + 1}', (
+            f'mathspec is declared from {floor}, so its ceiling is `<{major}.{int(minor) + 1}`: mathspec '
+            f'raises its minor version on a break, and an old specsolve has to install with the language '
+            f'it was released against.'
+        )

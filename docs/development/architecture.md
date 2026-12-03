@@ -42,7 +42,7 @@ flowchart TB
         subgraph ENG["_engine/ — what the contract around it is written against"]
             direction TB
             QUERIES["queries.py<br/>program → lazy queries · reads nothing"] --> ENGINE
-            ATTACH["attaching.py<br/>fill · settle · assume<br/>→ AttachedSources, frozen"] --> SPECIALIZE["specialize.py<br/>what the data already settles"]
+            ATTACH["attaching.py<br/>fill · specialize · assumptions<br/>→ AttachedSources, frozen"] --> SPECIALIZE["specialize.py<br/>what the data already settles"]
             SPECIALIZE --> ENGINE["assembly.py + indices.py<br/>assemble the model tables"]
         end
         ENG --> TABLES["_sinks/tables.py<br/>cols · obj · rows · A · sos"]
@@ -90,8 +90,9 @@ flowchart TB
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
   refuses to lack one. `attaching.attach` fills the missing rows a divisor
-  reads, settles the conditions the data decides, and checks the spec's
-  assumptions (`_engine/assumptions.py`). The first two need only what the
+  reads, specializes the program to what the data decides
+  (`_engine/specialize.py`), and checks the spec's assumptions
+  (`_engine/assumptions.py`). The first two need only what the
   spec declares and sit outside the engine. The last needs the program's
   expressions and conditions. The linopy lane calls `attach_sources` too.
 - **One function decides what either lane builds.** `_inputs.as_program`, which
@@ -110,7 +111,7 @@ is one mark (`Clock`, `_clock.py`): each public call starts it with
 phase and moves the mark, so the laps tile the call and a step between two
 named ones is in the phase of the one after it. `lap` refuses a name that has
 no `Metrics` column.
-`tests/test_phases.py` holds the phases' sum to the wall time of a call, within
+`tests/internals/answer/test_phases.py` holds the phases' sum to the wall time of a call, within
 the return from one call and the entry into the next (50–110 µs, #2180), and
 slows each step to find it in its own phase.
 
@@ -155,24 +156,23 @@ flowchart TB
         subgraph ATT["attach, _engine/attaching.py"]
             direction TB
             FILL["<b>fill</b><br/>the missing rows a divisor reads"]
-            SETTLE["<b>settle</b><br/>each condition the data decides, read once<br/><i>specialize.py</i>"]
+            SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>specialize.py</i>"]
             ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>assumptions.py</i>"]
-            FILL --> SETTLE --> ASSUMPTIONS
+            FILL --> SPECIALIZE --> ASSUMPTIONS
         end
         CONTENT --> FILL
     end
     TABLES --> ENCODE
-    ASSUMPTIONS --> ATTACHED(["AttachedSources, frozen<br/>a Dimension per dimension, every table a lazy query"])
+    ASSUMPTIONS --> ATTACHED(["AttachedSources, frozen<br/>a Dimension per dimension, every table a lazy query,<br/>and the program specialized to them"])
 
     subgraph BUILD["build · build, _engine/assembly.py"]
         direction TB
-        SPECIALIZE["<b>specialize</b><br/>the program rewritten with what the data settled<br/><i>specialize.py, coverage.py</i>"]
         ENTRIES["<b>variable</b> · <b>sos</b> · <b>constraint</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
-        SPECIALIZE --> ENTRIES --> MATRIX --> SINKTABLES
+        ENTRIES --> MATRIX --> SINKTABLES
     end
-    ATTACHED --> SPECIALIZE
+    ATTACHED --> ENTRIES
     SINKTABLES --> BUILT(["BuiltModel, frozen<br/>the program, its data, the index tables and the sink tables"])
 
     subgraph HANDOFF["handoff · Model._handoff"]
@@ -252,7 +252,7 @@ flowchart TB
         TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
         AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
         KEPT["taken as the standing build read it<br/>no lap"]
-        EVERY["every time: each dimension and relation,<br/>then <b>fill</b>, <b>settle</b> and <b>assumptions</b>"]
+        EVERY["every time: each dimension and relation,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
         TOUCHED -->|yes| AGAIN
         TOUCHED -->|no| KEPT
         AGAIN --> EVERY
@@ -420,9 +420,9 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/conditions.py` | a `where:` condition as a boolean query |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant |
 | `_engine/indices.py` | which coordinate gets which solver index |
-| `_engine/attaching.py` | what a model makes of its data: missing rows filled, conditions settled, assumptions checked |
+| `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assumptions.py` | a spec's `assumptions:` and a curve's conditions, checked against the attached data |
-| `_engine/specialize.py` | what the data settles before an entry is built |
+| `_engine/specialize.py` | what the data decides about a program before an entry is built: the conditions it settles, and the program rewritten with them |
 | `_engine/assembly.py` | one build: every entry into the model tables |
 | `_engine/coverage.py` | is the data there where an entry reads it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
@@ -431,7 +431,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_sinks/` | how a built model leaves: a solver by name, a writer by suffix ([README](https://github.com/fluxopt/specsolve/blob/main/src/specsolve/_sinks/README.md)) |
 | `_answer/` | one solve's answer as plain data, `Answer`: its record, its metrics, its tables and why a table is not there |
 | `_answer/outputs.py` | what an answer carries: the kinds of table, and the outputs a solve is asked for |
-| `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance` |
+| `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one |
 | `_answer/status.py` | solve outcome on two axes |
 | `_answer/layout.py` | an answer on disk, written and read back, and the `ANSWER_LAYOUT` stamp |
 | `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |
@@ -474,7 +474,8 @@ The names the code uses for its own parts. The names a caller meets are in
 **Specialize**
 : Rewrite the program with what the data [settled](../reference/glossary.md#how-it-runs):
   a settled atom becomes its literal, and an entry it empties holds no row
-  (`specialize.py`).
+  (`specialize.py`). It is a step of the attach, and the attached sources
+  hold the program it makes.
 
 **Push**
 : After an update that changed numbers only, a loaded solver takes the new
