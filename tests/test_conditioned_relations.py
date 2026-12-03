@@ -8,8 +8,7 @@ from __future__ import annotations
 import pytest
 
 import specsolve as sps
-from tests.linopy_lane.loader import OracleCannotBuildError
-from tests.oracle import specsolve_linopy
+from tests.oracle import loader, specsolve_linopy
 
 
 def _shaped(relations: dict, expression: str, dims: list[str]) -> dict:
@@ -47,6 +46,6 @@ class TestWhatTheLinopyLaneRefuses:
         """An `OracleCannotBuildError` as the linopy lane starts, before any data is read, names the relational lane."""
         spec = _shaped(relations, expression, dims)
         sps.check(spec)
-        with pytest.raises(OracleCannotBuildError, match=match) as caught:
+        with pytest.raises(loader.OracleCannotBuildError, match=match) as caught:
             specsolve_linopy.build(spec, {})
         assert 'sps.build()/sps.solve()' in str(caught.value), 'the refusal names the route around it'
