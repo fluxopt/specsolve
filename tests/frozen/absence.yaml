@@ -217,3 +217,14 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 100.0}
+  - id: a-sum-whose-every-term-is-absent-keeps-its-row
+    why: size is absent at every t of b, so the sum leaves every term out and the row at b is 0 >= 1, which makes the model infeasible rather than a row short (#2314).
+    spec:
+      dimensions: {f: {dtype: str}, t: {dtype: int}}
+      parameters: {gate: {dims: [f, t], dtype: bool, missing: false}}
+      variables: {size: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 5}}}
+      constraints: {each: {dims: [f], expression: 'sum(size, over=t) >= 1'}}
+      objective: {sense: minimize, expression: sum(size)}
+    sources: {f: [a, b], t: [0, 1], gate: {f: [a, a], t: [0, 1], value: [true, true]}}
+    call: solve
+    expect: {rows: 2, termination: infeasible}

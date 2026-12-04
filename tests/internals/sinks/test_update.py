@@ -11,12 +11,16 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve import _api, _encoding, _sources
 from specsolve._sources import attachable
 from tests.conftest import (
+    UPDATE_COORDINATES,
+    UPDATE_GENERATORS,
     UPDATE_SNAPSHOTS,
     expanded,
     override,
     port_sources,
+    update_sources,
 )
 from tests.models import UPDATE_PLANTS, UPDATE_REACH, update_reach_sources
 
@@ -256,3 +260,64 @@ class TestWhenTheSolverIsLoadedAgain:
             assert updated.objective == fresh.solve().objective, (
                 'the pushed cost vector disagrees with the one a cold build hands over'
             )
+
+
+class TestWhatAnUpdateReadsAgain:
+    @pytest.mark.parametrize(
+        ('change', 'checked'),
+        [
+            pytest.param(
+                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})},
+                {'load'},
+                id='a parameter alone',
+            ),
+            pytest.param({'snapshot': UPDATE_SNAPSHOTS}, {'load'}, id='a dimension and the parameter over it'),
+            pytest.param(
+                {'generator': UPDATE_GENERATORS}, {'p_max', 'cost'}, id='a dimension and the parameters over it'
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ('held', 'check'),
+        [
+            pytest.param(_sources, 'checked_parameter', id='shape'),
+            pytest.param(_encoding, '_refuse_unknown_or_repeated_coordinates', id='content'),
+        ],
+    )
+    def test_an_update_checks_again_only_the_parameters_it_can_change(
+        self, update_model, monkeypatch, change, checked, held, check
+    ):
+        """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again."""
+        real = getattr(held, check)
+        seen: list[str] = []
+
+        def spy(name, *args, **kwargs):
+            seen.append(name)
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(held, check, spy)
+        update_model.update(change)
+        assert set(seen) == checked, f'the update checked {sorted(seen)} again'
+
+    def test_an_update_interrupted_while_choosing_what_to_keep_reads_every_source_again(
+        self, update_model, dispatch_yaml, monkeypatch
+    ):
+        """An update stopped after its `load` joined the sources leaves no build to keep from, so the next reads that `load`."""
+        load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})
+        cost = pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 60.0]})
+        choose = _api._unchanged
+
+        def interrupted(*args):
+            monkeypatch.setattr(_api, '_unchanged', choose)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(_api, '_unchanged', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            update_model.update({'load': load})
+        update_model.update({'cost': cost})
+        given = update_sources() | UPDATE_COORDINATES | {'load': load, 'cost': cost}
+        with sps.build(dispatch_yaml, given) as fresh:
+            expected = fresh.solve().objective
+        assert update_model.solve().objective == pytest.approx(expected), (
+            'the load given last, not the one built before it'
+        )

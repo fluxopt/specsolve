@@ -843,9 +843,6 @@ class TestCollapsingAShare:
         summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(COEFF).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
-        share, dropped = _collapsed(stacked, keys, ordered=True)
+        share = _collapsed(stacked, keys, ordered=True)
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
-        assert dropped == (stacked.filter(~nonzero).height > 0 or expected.height < summed.height), (
-            'the flag is raised exactly where a zero went, as given or as a sum'
-        )
