@@ -46,10 +46,5 @@
  ],
  "856": [
   "wording: the lanes refuse the data in different words"
- ],
- "889": [
-  "solve: the lanes build a different number of columns or rows",
-  "solve: the lanes reach different objectives",
-  "solve: the written LP file re-solves to a different objective"
  ]
 }
