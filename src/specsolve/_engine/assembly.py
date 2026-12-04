@@ -200,18 +200,7 @@ class Assembly:
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
-            names = list(self.program.variables)
-            tally = steps.Tally.of(len(names))
-            try:
-                held = steps.together(
-                    [self._build_variable(name, v) for name, v in self.program.variables.items()], tally
-                )
-                cols = [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
-            finally:
-                self.split(
-                    'build',
-                    [('variable', name, s) for name, s in zip(names, tally.seconds[: tally.reached], strict=False)],
-                )
+            cols = [col for wave in _waves(self.program.variables) for col in self._build_variables(wave)]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
@@ -316,6 +305,18 @@ class Assembly:
     # ------------------------------------------------------------------
     # entries
     # ------------------------------------------------------------------
+
+    def _build_variables(self, names: list[str]) -> list[pl.DataFrame]:
+        """The variables *names*, built at once and placed in their order; each one's share of ``cols``."""
+        tally = steps.Tally.of(len(names))
+        try:
+            held = steps.together([self._build_variable(name, self.program.variables[name]) for name in names], tally)
+            return [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
+        finally:
+            self.split(
+                'build',
+                [('variable', name, s) for name, s in zip(names, tally.seconds[: tally.reached], strict=False)],
+            )
 
     def _build_variable(self, name: str, v: program.Variable) -> Steps[tuple[pl.DataFrame, pl.DataFrame]]:
         """One variable's indexed table, columns from zero, and its share of ``cols``.
@@ -746,6 +747,20 @@ def _magnitude_sides(columns: tuple[str, ...]) -> list[pl.Expr]:
             value.filter(finite & down).min().alias(f'#high-{i}'),
         ]
     return sides
+
+
+def _waves(variables: Mapping[str, program.Variable]) -> list[list[str]]:
+    """*variables* in their order, cut before each one whose ``where`` names a variable of the run it would join.
+
+    A ``where`` that names a variable reads where that variable is placed,
+    so the variables of one run build at once and the next run reads them.
+    """
+    waves: list[list[str]] = [[]]
+    for name, v in variables.items():
+        if v.where is not None and v.where.names_read & set(waves[-1]):
+            waves.append([])
+        waves[-1].append(name)
+    return [wave for wave in waves if wave]
 
 
 def _to_end[V](measured: dict[str, V], name: str) -> None:
