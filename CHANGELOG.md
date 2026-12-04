@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(data): a product of parameters reads a missing `missing: 0` row as 0 ([#2312](https://github.com/fluxopt/specsolve/pull/2312))
 - perf(engine): a constraint that adds several terms builds faster ([#2271](https://github.com/fluxopt/specsolve/pull/2271))
 - perf(engine): a large model's matrix is laid out by row faster ([#2303](https://github.com/fluxopt/specsolve/pull/2303))
 - perf(engine): a constraint with a constant term no longer leaves the whole model's rows to be sorted at the end of a build ([#2299](https://github.com/fluxopt/specsolve/pull/2299))

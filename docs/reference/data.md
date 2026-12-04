@@ -132,7 +132,7 @@ An infinite bound never binds either. A reported quotient by zero is absent
 | a column that is not the declared `dtype` | names both, and the entry the data would satisfy |
 | a parameter or a relation with no row at a coordinate, under the default `missing: refused` | names the first such coordinate and how many more have no row ([a missing row](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter)) |
 | a `missing: 0` divisor parameter with no row where the spec divides by it | names the parameter and how many rows ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)) |
-| a comparison's whole constant side with no value where the row is built, from a `missing: 0` parameter | names the constraint |
+| a constant term with no value where its comparison's row is built, from parameters none of which declares a `missing:` value | names the constraint and the parameters |
 
 ### Accepted
 
