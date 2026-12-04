@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): a model with many entries builds faster ([#2308](https://github.com/fluxopt/specsolve/pull/2308))
 - perf(data): a model with many parameters reads its sources faster ([#2307](https://github.com/fluxopt/specsolve/pull/2307))
 - fix(data): a failed assumption names the first coordinate it fails at on every run ([#2296](https://github.com/fluxopt/specsolve/pull/2296))
 - fix(sinks): a nonconvex model records Gurobi's bound on gurobipy 14 too ([#2287](https://github.com/fluxopt/specsolve/pull/2287))
