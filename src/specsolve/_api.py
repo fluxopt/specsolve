@@ -49,7 +49,7 @@ from specsolve._start import read_start, refuse_unknown_start_word
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from mathspec.program import Expression, Program
 
@@ -130,7 +130,11 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
 
 
 def attach_sources(
-    program: Program, sources: Mapping[str, Source], lap: Lap = untimed
+    program: Program,
+    sources: Mapping[str, Source],
+    lap: Lap = untimed,
+    last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
+    changed: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
     """*sources* read, held to what *program* declares and attached to it: the one way a caller's data reaches a build.
 
@@ -139,6 +143,14 @@ def attach_sources(
         sources: The caller's sources, as [`build`][] takes them.
         lap: Ends a lap at each step of the ``tidy`` and ``attach`` phases, as
             [`timings`][specsolve._api.Model.timings] names them.
+        last: What an earlier call returned, before the sources named
+            *changed* were replaced. A parameter that replacement leaves alone
+            ([`_unchanged`][]) is taken from it as it is: neither read nor
+            checked again, and with no lap. Dimensions, relations and the
+            assumptions are read and checked every time, and a dimension
+            whose labels were read otherwise than in *last* counts as
+            changed.
+        changed: The names whose sources were replaced since *last*.
 
     Returns:
         The tables as they were read, which [`tidy`][] returns and an archive
@@ -147,8 +159,35 @@ def attach_sources(
     Raises:
         DataError: As [`build`][] refuses the sources.
     """
-    tables = tidy_sources(program, sources, lap)
-    return tables, attach(program, encoded(program, tables, lap), lap)
+    read, held = last if last is not None else (None, None)
+    kept = () if last is None else _unchanged(program, changed)
+    tables = tidy_sources(program, sources, lap, read, kept)
+    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
+        return attach_sources(program, sources, lap, last, {*changed, *relabelled})
+    return tables, attach(program, encoded(program, tables, lap, held, kept), lap)
+
+
+def _relabelled(
+    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
+) -> set[str]:
+    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
+
+    A dimension is read again on every update, so a file rewritten in place
+    at its path brings new labels though its name is not in *changed*, and a
+    parameter kept over it would hold the old labels' type.
+    """
+    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
+
+
+def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
+    """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
+
+    A parameter's checks read its own source and the labels of each of its
+    dimensions, so it is unchanged only where none of them is in *changed*.
+    """
+    return frozenset(
+        name for name, p in program.parameters.items() if name not in changed and not set(p.dims) & set(changed)
+    )
 
 
 def _refuse_a_decision(program: Program) -> None:
@@ -257,20 +296,24 @@ class Model:
             )
         return self._built
 
-    def _fill(self) -> None:
+    def _fill(self, changed: Collection[str] = ()) -> None:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive: a one-shot iterator is
         spent by then, and a path may have been rewritten. The kept table
         also stands in for a spent iterator among the sources, so the next
-        update reads what this build read. The held solver
+        update reads what this build read. A parameter that the sources named
+        *changed* leave alone is taken as the standing build read it
+        ([`attach_sources`][]); with no standing build, as after a failure,
+        every source is read again. The held solver
         reads its [`structure`][specsolve._sinks.solver.Solver.structure]
         before the previous build is released, since that read lets go of its
         tables.
         """
         lap = self._clock.lap
+        last = None if self._built is None else (self._tidied, self._built.attached)
         try:
-            self._tidied, attached = attach_sources(self._program, self._sources, lap)
+            self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
             self._sources |= {
                 name: self._tidied[name] for name, given in self._sources.items() if isinstance(given, Iterator)
             }
@@ -304,6 +347,10 @@ class Model:
         rolling horizon or a myopic pathway is
         [`solve_over`][specsolve._sweep.solve_over.solve_over], which runs this loop.
 
+        A parameter whose own source and whose dimensions' labels *sources*
+        leaves alone is not read or checked again: a file rewritten in place at
+        a path it was built from is read once its name is passed again.
+
         Args:
             sources: Only what changed; the rest keeps what [`build`][]
                 attached. A dimension's labels count too, which is how a
@@ -320,7 +367,7 @@ class Model:
         self._clock.start()
         refuse_unknown_sources(self._program, sources)
         self._sources.update(sources)
-        self._fill()
+        self._fill(sources.keys())
         return self
 
     def solve(
@@ -721,7 +768,8 @@ class Model:
         one; ``fill``, the missing rows a divisor reads written in;
         ``specialize``, each condition the data decides read once and the
         program rewritten with them; and ``assumptions``, the spec's
-        assumptions checked. The
+        assumptions checked. An update logs a ``shape``, ``encode`` and
+        ``content`` row only for a parameter it reads again. The
         handoff's steps are ``digest``, the held solver's fingerprint of its
         model, read before a rebuild;
         ``match``, the ``start=`` matched to this build; ``capability``, the

@@ -89,8 +89,8 @@ flowchart TB
   source and holds it to its shape. `_encoding.encoded` turns each label into
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
-  refuses to lack one. `attaching.attach` fills the missing rows a divisor
-  reads, specializes the program to what the data decides
+  refuses to lack one. `attaching.attach` fills the missing rows a divisor or
+  a power reads, specializes the program to what the data decides
   (`_engine/specialize.py`), and checks the spec's assumptions
   (`_engine/assumptions.py`). The first two need only what the
   spec declares and sit outside the engine. The last needs the program's
@@ -155,7 +155,7 @@ flowchart TB
         end
         subgraph ATT["attach, _engine/attaching.py"]
             direction TB
-            FILL["<b>fill</b><br/>the missing rows a divisor reads"]
+            FILL["<b>fill</b><br/>the missing rows a divisor or a power reads"]
             SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>specialize.py</i>"]
             ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>assumptions.py</i>"]
             FILL --> SPECIALIZE --> ASSUMPTIONS
@@ -222,11 +222,8 @@ flowchart TB
     class SPECFILE,DATA,LPFILE,DISK data
 ```
 
-**An update runs the same road again.** `Model.update` reads the sources
-whole, attaches and builds; nothing of the previous build is reused. What an
-update can keep is the solver: `push` in place of `solver_instance`, where the new
-model differs from the loaded one in numbers only. A linear row's changed
-coefficients are numbers too, and are pushed in place.
+**An update takes the same road again, with a fork at three phases.**
+[An update](#an-update) draws them.
 
 **A result's metrics row is its share of the model's clocks**: `Clock.metrics`
 builds the one `Metrics`, and `Model.solve` takes the laps since the previous
@@ -236,6 +233,56 @@ result was handed back. A sweep slice's row is its result's.
 carries that row. Writing the row and landing the archive are in
 `metrics()` alone (3.3–3.5 ms median, #2180). Closing the model comes
 after the archive, and no phase holds it.
+
+## An update
+
+**`Model.update` runs the phases again and decides, at three of them, what it
+can keep.** A six-sided box is a fork. A bold word is the step the
+branch laps, as in [the diagram of a build](#the-phases).
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+flowchart TB
+    accTitle: An update, fork by fork
+    accDescr: An update passes through tidy and attach, build, and handoff. At each it asks one question, and one branch keeps what the standing build or the loaded solver already holds.
+    UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
+
+    subgraph READS["tidy and attach"]
+        direction TB
+        TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
+        AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
+        KEPT["taken as the standing build read it<br/>no lap"]
+        EVERY["every time: each dimension and relation,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
+        TOUCHED -->|yes| AGAIN
+        TOUCHED -->|no| KEPT
+        AGAIN --> EVERY
+        KEPT --> EVERY
+    end
+    UPDATE --> TOUCHED
+
+    subgraph BUILDS["build"]
+        WHOLE["built whole<br/>every step, as a first build takes them"]
+    end
+    EVERY --> WHOLE
+
+    subgraph HANDS["handoff, at the next solve"]
+        direction TB
+        SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
+        PUSHED["<b>push</b><br/>the new bounds, costs, right-hand sides<br/>and linear coefficients onto the loaded solver"]
+        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
+        SAME -->|yes| PUSHED
+        SAME -->|no| LOADED
+    end
+    WHOLE --> SAME
+
+    classDef fork stroke:#b7791f,stroke-width:2px
+    class TOUCHED,SAME fork
+```
+
+**What an update is passed decides the first fork** (`_api._unchanged`): a
+parameter's checks read its own source and the labels of each of its
+dimensions, so a parameter is kept only where none of them was passed.
+**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
 
 ## The public API
 

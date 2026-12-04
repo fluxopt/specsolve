@@ -56,8 +56,8 @@ class TestWhereTheRowsLandAndWhatThatBuys:
             )
             assert tables.linear_row_count == 1
 
-    def test_a_quadratic_row_keeps_its_own_pair_when_a_row_before_it_is_not_built(self):
-        """A row with no term closes up the rows of its entry, and every quadratic coefficient moves with its row."""
+    def test_a_quadratic_row_keeps_its_own_pair_beside_a_row_with_no_term(self):
+        """A row the data leaves with no term is built, and every quadratic coefficient stays on its own row."""
         sparse = {
             'dimensions': {'g': {'dtype': 'str'}},
             'parameters': {'k': {'dims': ['g'], 'missing': 0}},
@@ -67,8 +67,8 @@ class TestWhereTheRowsLandAndWhatThatBuys:
         }
         sources = {'g': ['a', 'b', 'c'], 'k': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 4.0]})}
         with sps.build(sparse, sources) as model:
-            assert model._built.tables.qmatrix.rows() == [(0, 1, 1, 1.0), (1, 2, 2, 4.0)], (
-                'row b holds p_b² at 1 and row c holds p_c² at 4, each on its new row'
+            assert model._built.tables.qmatrix.rows() == [(1, 1, 1, 1.0), (2, 2, 2, 4.0)], (
+                'row a holds no pair, row b holds p_b² at 1 and row c holds p_c² at 4'
             )
             assert model.solve(solver_name='gurobi').objective == pytest.approx(10 + 10**0.5 + 2.5**0.5, rel=1e-3), (
                 'p_a is free to its bound, and p_b and p_c stop where their own rows bind'
