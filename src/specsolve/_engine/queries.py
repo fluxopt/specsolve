@@ -191,18 +191,28 @@ class QueryBuilder:
     # ------------------------------------------------------------------
 
     def expression(
-        self, expr: program.Expression, context: str, *, admits_quadratic: bool = False, reported: bool = False
+        self,
+        expr: program.Expression,
+        context: str,
+        *,
+        admits_quadratic: bool = False,
+        reported: bool = False,
+        drops_zeros: bool = False,
     ) -> ExpressionTerms:
         """Turn an expression into its linear, quadratic and constant terms.
 
         *admits_quadratic* is the position's ceiling: whether it may hold a
         product of two variables, as the objective and a quadratic constraint
         may. *reported* is set by a read, where a quotient is absent wherever
-        its divisor is zero ([`_read_divisor`][]). The asserts are the
+        its divisor is zero ([`_read_divisor`][]). *drops_zeros* drops the
+        zero rows of a constant factor before it multiplies a variable
+        ([`_nonzero_factors`][]), so every join after it skips them; a caller
+        sets it only where a missing row and a zero read alike, which a
+        divisor above the product would tell apart. The asserts are the
         program-boundary backstop to ``mathspec.degree``. No join in the walk
         maintains order; the code that reads a table verifies order there.
         """
-        return _ExpressionWalk(self, context, admits_quadratic, reported).terms(expr)
+        return _ExpressionWalk(self, context, admits_quadratic, reported, drops_zeros).terms(expr)
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, keyed by its declared dimensions, present only at its rows under ``missing: absent``."""
@@ -460,19 +470,32 @@ class QueryBuilder:
         return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
 
 
+def _nonzero_factors(factors: tuple[Term, ...]) -> tuple[Term, ...]:
+    """Constant *factors* without their rows that are exactly zero, each collected once; one zero everywhere is gone.
+
+    A null stays, for the refusal that reads it. A variable's term multiplied
+    by what is left is the product less its zero coefficients, and one
+    multiplied by nothing is never queried.
+    """
+    kept = (replace(c, table=c.table.filter(pl.col(CONSTANT).ne_missing(0)).pipe(collected).lazy()) for c in factors)
+    return tuple(c for c in kept if c.table.select(pl.len()).pipe(collected).item())
+
+
 @dataclass(frozen=True)
 class _ExpressionWalk:
     """One call of [`QueryBuilder.expression`][]: the builder, and the position the expression stands in.
 
-    Every operator reads the same four values: the builder, the context its
-    assertions name, whether a product of two variables is admitted, and
-    whether a quotient is read. One walk holds them, one method per operator.
+    Every operator reads the same five values: the builder, the context its
+    assertions name, whether a product of two variables is admitted, whether
+    a quotient is read, and whether a product drops its zero coefficients.
+    One walk holds them, one method per operator.
     """
 
     builder: QueryBuilder
     context: str
     admits_quadratic: bool
     reported: bool
+    drops_zeros: bool
 
     @property
     def scope(self) -> Scope:
@@ -563,6 +586,9 @@ class _ExpressionWalk:
             f'in {self.context}: a quadratic product in an affine position'
         )
         a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
+        if self.drops_zeros:
+            a_one = _nonzero_factors(a_one) if b.linear or b.quadratic else a_one
+            b_one = _nonzero_factors(b_one) if a.linear or a.quadratic else b_one
         quadratic = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
         quadratic += tuple(times_constant(q, c, 'quadratic') for q in a.quadratic for c in b_one)
         quadratic += tuple(times_constant(q, c, 'quadratic') for q in b.quadratic for c in a_one)

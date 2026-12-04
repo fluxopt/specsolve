@@ -16,13 +16,13 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
-from specsolve._collect import collected, in_memory
+from specsolve._collect import collected, collected_all, in_memory
 from specsolve._engine import coverage, indices
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty
 from specsolve._engine.terms import Term, presences_of
-from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
+from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW, VALUE
 from specsolve._sinks.tables import SENSE
 
 if TYPE_CHECKING:
@@ -524,11 +524,16 @@ class Assembly:
 
         With no objective declared the sense stays ``min`` and the constant
         ``0``. Rows landing on one column are summed here, because the sink tables'
-        scatter keeps only the last write.
+        scatter keeps only the last write. Where [`_zeros_read_as_absent`][]
+        holds, a constant factor's zero rows leave before it multiplies a
+        variable, so a cost that is zero at most coordinates is not carried
+        through the products after it.
         """
         if o is None:
             return None
-        terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
+        terms = self.builder.expression(
+            o.expression, 'objective', admits_quadratic=True, drops_zeros=self._zeros_read_as_absent(o.expression)
+        )
         coverage.refuse_null_constants(
             [p.table for p in terms.constant], program.parameters_of(*coverage.divisors_of(o.expression)), 'objective'
         )
@@ -548,6 +553,22 @@ class Assembly:
         objective, _ = _collapsed(stacked, (COL,), ordered=False, space=self.n_cols)
         self.measured.objective_range = _magnitude_range(objective, COEFF)
         return objective
+
+    def _zeros_read_as_absent(self, expression: program.Expression) -> bool:
+        """Whether *expression* builds the same objective with its zero coefficients' rows left out.
+
+        Not where it divides or raises to a power, which can make a value
+        undefined at a coordinate the zero would have kept, and not where a
+        parameter it reads holds a value that is not finite, since zero
+        times that is refused as not finite rather than read as zero.
+        """
+        if any(isinstance(node, program.Divide | program.Power) for node in program.walk(expression)):
+            return False
+        finite = [
+            self.attached.parameters[name].select(pl.col(VALUE).cast(pl.Float64).is_finite().all())
+            for name in sorted(program.parameters_of(expression))
+        ]
+        return all(table.item() for table in collected_all(finite))
 
     def _objective_quadratic(self, quadratic: tuple[Term, ...], expression: program.Expression) -> pl.DataFrame | None:
         """The objective's quadratic part as ``(col_l, col_r, coeff)``, or ``None``.
