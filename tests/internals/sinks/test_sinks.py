@@ -20,7 +20,7 @@ from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.lp_file import _signed
 from specsolve._sinks.text import number
-from specsolve.errors import SpecsolveError
+from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.conftest import (
     scaled_dispatch,
 )
@@ -77,6 +77,23 @@ class TestTheCoefficientsHighsKeeps:
         sources = {'a': pl.DataFrame({'value': [5e-10]})}
         with sps.build(spec, sources) as model, Highs(model._built.tables) as solver:
             assert len(held(solver.handle.getModel())) == 1, 'the 5e-10 coefficient is in the loaded model'
+
+
+class TestTheCoefficientsHighsDrops:
+    def test_a_coefficient_of_exactly_zero_is_not_counted(self):
+        """The engine leaves a zero out before any sink, so only a direct call reaches the zero the check passes over."""
+        import highspy
+
+        from specsolve._sinks.highs import _SMALLEST_MATRIX_VALUE, _warn_dropped
+
+        h = highspy.Highs()
+        h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
+        coefficients = pl.Series([0.0, 5e-13, 1.0])
+        with pytest.warns(
+            SpecsolveWarning,
+            match=re.escape('drops 1 constraint coefficient(s) with an absolute value in [5e-13, 5e-13]'),
+        ):
+            _warn_dropped(h, coefficients, coefficients, 'constraint')
 
 
 # --- infeasible subsystem ---
