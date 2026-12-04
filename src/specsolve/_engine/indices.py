@@ -104,7 +104,7 @@ def table_steps(
         numbering = pl.lit(start, dtype=pl.Int64) + numbering
     position = '#position' if dropped else index
     materialised = in_position_order(
-        (yield from steps.collect(surviving.select(*(dims or (UNIT,)), numbering.alias(position)), small=small)),
+        (yield from steps.ask(surviving.select(*(dims or (UNIT,)), numbering.alias(position)), small=small)),
         position,
     )
     if not dropped and dims:
@@ -150,7 +150,7 @@ def narrowed_by(
     surviving = indexed.lazy()
     for presence in presences:
         surviving = presence.narrow(surviving, presence.joined_on or ())
-    kept = in_position_order((yield from steps.collect(surviving, small=small)), index).drop(index)
+    kept = in_position_order((yield from steps.ask(surviving, small=small)), index).drop(index)
     return kept.with_row_index(index, offset=start).select(
         *(dims or (UNIT,)), pl.col(index).cast(pl.Int64).set_sorted()
     )
@@ -185,7 +185,7 @@ def _factored(
     """
     head, kept = dims[:free], dims[free:]
     rank = '#rank'
-    survivors = yield from steps.collect(
+    survivors = yield from steps.ask(
         narrowed(scope, kept, where).sort([position_column(d) for d in kept]).select(*kept).with_row_index(rank),
         small=small,
     )
@@ -194,7 +194,7 @@ def _factored(
         return None
 
     position = '#position'
-    indexed = yield from steps.collect(
+    indexed = yield from steps.ask(
         survivors.lazy()
         .join(narrowed(scope, head, None).select(*head, _row_major(scope, head).alias(position)), how='cross')
         .select(

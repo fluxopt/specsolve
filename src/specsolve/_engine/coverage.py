@@ -33,7 +33,6 @@ from specsolve.errors import DataError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
-    from typing import Any
 
     from specsolve._engine.scope import Scope
     from specsolve._engine.terms import Term
@@ -53,7 +52,7 @@ def coefficient_counts() -> list[pl.Expr]:
     return [coeff.null_count().alias('#null'), coeff.is_finite().not_().sum().alias('#non_finite')]
 
 
-def refuse_null_coefficients(counts: Mapping[str, Any], subject: str, *expressions: program.Expression) -> None:
+def refuse_null_coefficients(counts: Mapping[str, float], subject: str, *expressions: program.Expression) -> None:
     """A null coefficient in a share means a divisor had no value where the model divided.
 
     One that is not finite has no number to build either. *counts* are

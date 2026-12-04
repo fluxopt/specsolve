@@ -714,7 +714,7 @@ def _drawn_steps(diagram: str) -> dict[str, set[str]]:
 
 
 def _lapped_steps() -> dict[str, set[str]]:
-    """Each phase's steps, read off every ``lap(phase, step, …)`` in the package and every entry a build times."""
+    """Each phase's steps, read off every ``lap(phase, step, …)`` and ``split(phase, [(step, …), …])`` in the package and every entry a build times."""
     from specsolve._answer.records import PHASES
 
     steps: dict[str, set[str]] = {phase: set() for phase in PHASES}
@@ -729,7 +729,7 @@ def _lapped_steps() -> dict[str, set[str]]:
                 for leaf in ast.walk(arg)
                 if isinstance(leaf, ast.Constant) and isinstance(leaf.value, str)
             ]
-            if called == 'lap' and words and words[0] in steps:
+            if called in {'lap', 'split'} and words and words[0] in steps:
                 steps[words[0]].update(words[1:])
             elif called == '_timed' and words:
                 steps['build'].add(words[0])

@@ -16,7 +16,7 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._engine import readback
-from specsolve._engine.assembly import _sorted
+from specsolve._engine.assembly import _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
@@ -785,6 +785,6 @@ class TestAttachingAnIndexToADimension:
         share = pl.DataFrame(
             {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
         )
-        assert _sorted(share, (ROW, COL_L, COL_R)).equals(share.sort(ROW, COL_L, COL_R)), (
-            'the share comes back in (row, col_l, col_r) order'
-        )
+        keys = (ROW, COL_L, COL_R)
+        ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
+        assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'

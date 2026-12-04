@@ -167,7 +167,7 @@ flowchart TB
 
     subgraph BUILD["build · build, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variable</b> · <b>sos</b> · <b>constraint</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
+        ENTRIES["<b>variable</b> · <b>sos</b> · <b>constraint</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py, steps.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
@@ -376,6 +376,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/assumptions.py` | a spec's `assumptions:` and a curve's conditions, checked against the attached data |
 | `_engine/specialize.py` | what the data decides about a program before an entry is built: the conditions it settles, and the program rewritten with them |
 | `_engine/assembly.py` | one build: every entry into the model tables |
+| `_engine/steps.py` | a build step that asks for its tables, so the steps of many entries share one collect |
 | `_engine/coverage.py` | is the data there where an entry reads it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |

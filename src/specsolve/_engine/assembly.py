@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, get_args
+from typing import TYPE_CHECKING, ParamSpec, TypeVar, cast, get_args
 
 import numpy as np
 import polars as pl
@@ -16,6 +16,7 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
+from specsolve._clock import unsplit
 from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices, steps
 from specsolve._engine.queries import QueryBuilder
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
     from polars._typing import MaintainOrderJoin, PolarsDataType
 
     from specsolve._attached import AttachedSources
-    from specsolve._clock import Lap, Step
+    from specsolve._clock import Lap, Split, Step
     from specsolve._engine.steps import Steps
 
 
@@ -139,7 +140,7 @@ class BuiltModel:
     tables: sinks.SinkTables
 
 
-def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
+def build(attached: AttachedSources, measured: Measured, lap: Lap, split: Split = unsplit) -> BuiltModel:
     """Build every entry of the program *attached* holds into the model tables.
 
     That program is the one [`attach`][specsolve._engine.attaching.attach]
@@ -150,10 +151,13 @@ def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel
         attached: The data and its program, as [`attach`][specsolve._engine.attaching.attach] returns them.
         measured: Where the build writes what it measures about itself, as it
             measures it, so a build that raises still reports what it got to.
-        lap: Ends a lap of ``build`` at each step, one per entry.
+        lap: Ends a lap of ``build`` at each step that runs on its own.
+        split: Ends a lap per entry of the variables, and of the constraints
+            and the objective, each built at once, in proportion to the
+            seconds each took of the pass.
     """
     measured.sparse = short_parameters(attached.program, attached)
-    return Assembly(attached.program, attached, measured, lap).run()
+    return Assembly(attached.program, attached, measured, lap, split).run()
 
 
 class Assembly:
@@ -165,10 +169,12 @@ class Assembly:
         attached: AttachedSources,
         measured: Measured,
         lap: Lap,
+        split: Split = unsplit,
     ) -> None:
         """Start a build of *program*, the one *attached* holds."""
         self.program = program
         self.lap = lap
+        self.split = split
         self.attached = attached
         self.measured = measured
         self.variables: dict[str, indices.Indexed] = {}
@@ -194,26 +200,45 @@ class Assembly:
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
-            held = steps.together([self._build_variable(name, v) for name, v in self.program.variables.items()])
-            cols = [
-                self._timed('variable', name, self._placed_variable, name, share)
-                for name, share in zip(self.program.variables, held, strict=True)
-            ]
+            names = list(self.program.variables)
+            tally = steps.Tally.of(len(names))
+            try:
+                held = steps.together(
+                    [self._build_variable(name, v) for name, v in self.program.variables.items()], tally
+                )
+                cols = [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
+            finally:
+                self.split(
+                    'build',
+                    [('variable', name, s) for name, s in zip(names, tally.seconds[: tally.reached], strict=False)],
+                )
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
             o = self.program.objective
-            *unplaced, objective = steps.together(
-                [*(self._build_constraint(name, c) for name, c in ordered), self._build_objective(o)]
-            )
-            built = [
-                self._timed('constraint', name, self._placed, name, share)
-                for (name, _), share in zip(ordered, unplaced, strict=True)
-            ]
-            if o is not None:
-                self.lap('build', 'objective', None)
+            tally = steps.Tally.of(len(ordered) + 1)
+            try:
+                entries: list[Steps[_Unplaced | pl.DataFrame | None]] = [
+                    *(self._build_constraint(name, c) for name, c in ordered),
+                    self._build_objective(o),
+                ]
+                *unplaced, built_objective = steps.together(entries, tally)
+                objective = cast('pl.DataFrame | None', built_objective)
+                built = [
+                    self._placed(name, cast('_Unplaced', share))
+                    for (name, _), share in zip(ordered, unplaced, strict=True)
+                ]
+            finally:
+                reached = tally.seconds[: tally.reached]
+                self.split(
+                    'build',
+                    [
+                        *(('constraint', name, s) for (name, _), s in zip(ordered, reached, strict=False)),
+                        *(('objective', None, s) for s in reached[len(ordered) :] if o is not None),
+                    ],
+                )
 
         stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
         matrix_starts = _row_starts(stacked, self.n_rows)
@@ -275,9 +300,9 @@ class Assembly:
         rows, matrix, qmatrix, height = share
         offset, held = self.n_rows, self.constraints[name]
         self.n_rows = offset + height
-        for measured in (self.measured.omitted, self.measured.coefficients, self.measured.rhs):
-            if name in measured:
-                measured[name] = measured.pop(name)
+        _to_end(self.measured.omitted, name)
+        _to_end(self.measured.coefficients, name)
+        _to_end(self.measured.rhs, name)
         if not offset:
             return rows, matrix, qmatrix
         moved = pl.col(ROW) + offset
@@ -312,7 +337,7 @@ class Assembly:
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
         bounds = self.builder.bounds(indexed.lazy(), name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
-        bounded = indices.in_position_order((yield from steps.collect(bounds, small=True)), COL)
+        bounded = indices.in_position_order((yield from steps.ask(bounds, small=True)), COL)
         cols = bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
         (spread,) = yield from _magnitude_ranges((bounded, ('lb', 'ub')), small=True)
@@ -332,8 +357,7 @@ class Assembly:
         if offset:
             indexed = indexed.with_columns((pl.col(COL) + offset).set_sorted())
         self.variables[name] = indices.Indexed(indexed.lazy(), offset, indexed.height)
-        if name in self.measured.bounds:
-            self.measured.bounds[name] = self.measured.bounds.pop(name)
+        _to_end(self.measured.bounds, name)
         return cols
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
@@ -430,11 +454,11 @@ class Assembly:
             if query is not None
         ]
         small = self._small(c.dims, *(p.dims for p, _ in (*linear, *quadratic)))
-        answered = yield from steps.collect_all([*counted, rows_query, *(query for query, _ in shares)], small=small)
+        answered = yield from steps.ask_all([*counted, rows_query, *(query for query, _ in shares)], small=small)
         constants, built, stacked = answered[: len(counted)], answered[len(counted)], answered[len(counted) + 1 :]
         coverage.refuse_null_constants(constants, divisors, subject)
         rows = coverage.refuse_uncovered(built, gaps, subject)
-        rhs_sides, *read = yield from steps.collect_all(
+        rhs_sides, *read = yield from steps.ask_all(
             [
                 rows.lazy().select(_magnitude_sides(('rhs',))),
                 *(_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)),
@@ -544,8 +568,8 @@ class Assembly:
     def _quadratic_query(self, table: pl.LazyFrame, quadratic: list[tuple[Term, float]]) -> pl.LazyFrame | None:
         """One constraint's quadratic terms as ``(row, col_l, col_r, coeff)``, stacked; ``None`` without one.
 
-        Pairs are ordered by column index for [`_objective_quadratic`][]'s
-        reason.
+        Pairs are ordered by column index, for [`_build_objective`][]'s
+        reason: one row per unordered pair.
         """
         if not quadratic:
             return None
@@ -596,52 +620,65 @@ class Assembly:
         """The objective as ``(col, coeff)``, or ``None`` if it has no terms.
 
         With no objective declared the sense stays ``min`` and the constant
-        ``0``. Rows landing on one column are summed here, because the sink tables'
-        scatter keeps only the last write.
+        ``0``. Columns landing on one cell are summed here, because the sink
+        tables' scatter keeps only the last write; the linear part needs no
+        order, the quadratic part leaves sorted, because
+        [`structure`][specsolve._sinks.tables.SinkTables.structure] hashes it.
+        Its quadratic part is one row per unordered pair, at the coefficient
+        the file wrote, not halved; each sink converts.
         """
         if o is None:
             return None
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
-        divisors = program.parameters_of(*coverage.divisors_of(o.expression))
-        counted = coverage.null_constant_counts([p.table for p in terms.constant], divisors)
-        coverage.refuse_null_constants((yield from steps.collect_all(counted)), divisors, 'objective')
         for p in terms.constant:
             assert not p.dims, (
                 f'objective constant term has dimensions {list(p.dims)} — the language refuses a '
                 f'variable-free term of an objective that carries any'
             )
-            self.obj_const += (yield from steps.collect(p.table.select(pl.col(CONSTANT).sum()))).item() or 0.0
+        divisors = program.parameters_of(*coverage.divisors_of(o.expression))
+        counted = coverage.null_constant_counts([p.table for p in terms.constant], divisors)
+        sums = [p.table.select(pl.col(CONSTANT).sum()) for p in terms.constant]
+        shares = [
+            (query, keys)
+            for query, keys in (
+                (
+                    pl.concat([p.table.select(*_ordered_pair(), pl.col(COEFF)) for p in terms.quadratic])
+                    if terms.quadratic
+                    else None,
+                    (COL_L, COL_R),
+                ),
+                (
+                    pl.concat(
+                        [p.table.select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF)) for p in terms.linear]
+                    )
+                    if terms.linear
+                    else None,
+                    (COL,),
+                ),
+            )
+            if query is not None
+        ]
+        small = self._small(*(p.dims for p in (*terms.linear, *terms.quadratic)))
+        answered = yield from steps.ask_all([*counted, *sums, *(query for query, _ in shares)], small=small)
+        coverage.refuse_null_constants(answered[: len(counted)], divisors, 'objective')
+        self.obj_const += sum(total.item() or 0.0 for total in answered[len(counted) : len(counted) + len(sums)])
         self.obj_sense = o.sense
-        self.quad = yield from self._objective_quadratic(terms.quadratic, o.expression)
-        if not terms.linear:
-            return None
-        tables = [p.table.select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF)) for p in terms.linear]
-        stacked = yield from steps.collect(pl.concat(tables))
-        coverage.refuse_null_coefficients(
-            stacked.select(coverage.coefficient_counts()).row(0, named=True), 'objective', o.expression
+        stacked = answered[len(counted) + len(sums) :]
+        facts = yield from steps.ask_all(
+            [_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)], small=True
         )
-        objective, _ = yield from _collapsed(stacked, (COL,), ordered=False, space=self.n_cols)
-        self.measured.objective_range = yield from _magnitude_range(objective, COEFF)
+        objective = None
+        for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
+            fact = fact.row(0, named=True)
+            coverage.refuse_null_coefficients(fact, 'objective', o.expression)
+            space = self.n_cols if keys == (COL,) else None
+            collapsed, _, spread = yield from _collapsed_share(share, fact, keys, small=small, space=space)
+            if keys == (COL,):
+                objective = collapsed
+                self.measured.objective_range = spread
+            else:
+                self.quad = collapsed
         return objective
-
-    def _objective_quadratic(
-        self, quadratic: tuple[Term, ...], expression: program.Expression
-    ) -> Steps[pl.DataFrame | None]:
-        """The objective's quadratic part as ``(col_l, col_r, coeff)``, or ``None``.
-
-        One row per unordered pair, at the coefficient the file wrote, not
-        halved; each sink converts. It leaves sorted, because
-        [`structure`][specsolve._sinks.tables.SinkTables.structure] hashes it.
-        """
-        if not quadratic:
-            return None
-        tables = [p.table.select(*_ordered_pair(), pl.col(COEFF)) for p in quadratic]
-        stacked = yield from steps.collect(pl.concat(tables))
-        coverage.refuse_null_coefficients(
-            stacked.select(coverage.coefficient_counts()).row(0, named=True), 'objective', expression
-        )
-        quad, _ = yield from _collapsed(stacked, (COL_L, COL_R), ordered=True)
-        return quad
 
 
 def short_parameters(program: program.Program, attached: AttachedSources) -> dict[str, tuple[int, int]]:
@@ -686,20 +723,11 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
 
 
-def _magnitude_range(table: pl.DataFrame, *columns: str) -> Steps[tuple[float, float] | None]:
-    """The smallest and largest magnitude across *columns*, or ``None`` where none has one.
-
-    Zero and infinity are dropped, as in the ``Bound`` and ``RHS`` lines a solver prints.
-    """
-    (spread,) = yield from _magnitude_ranges((table, columns))
-    return spread
-
-
 def _magnitude_ranges(
     *asked: tuple[pl.DataFrame, tuple[str, ...]], small: bool | None = None
 ) -> Steps[list[tuple[float, float] | None]]:
-    """[`_magnitude_range`][] of each ``(table, columns)`` in *asked*, read in one round."""
-    answered = yield from steps.collect_all(
+    """The smallest and largest magnitude in *columns* of each ``(table, columns)`` in *asked*, read in one round."""
+    answered = yield from steps.ask_all(
         [table.lazy().select(_magnitude_sides(columns)) for table, columns in asked], small=small
     )
     return [_spread(answer.row(0, named=True)) for answer in answered]
@@ -720,7 +748,17 @@ def _magnitude_sides(columns: tuple[str, ...]) -> list[pl.Expr]:
     return sides
 
 
-def _spread(answered: dict[str, float | None]) -> tuple[float, float] | None:
+def _to_end[V](measured: dict[str, V], name: str) -> None:
+    """*name*'s entry of *measured* moved behind the others, where it is held.
+
+    A dictionary keeps insertion order, and the diagnostics list what a
+    build measured in that order.
+    """
+    if name in measured:
+        measured[name] = measured.pop(name)
+
+
+def _spread(answered: Mapping[str, float | None]) -> tuple[float, float] | None:
     """The smallest and largest magnitude among [`_magnitude_sides`][]'s answers, or ``None``."""
     lows = [abs(bound) for name, bound in answered.items() if name.startswith('#low') and bound is not None]
     highs = [abs(bound) for name, bound in answered.items() if name.startswith('#high') and bound is not None]
@@ -751,33 +789,46 @@ def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
 
 
 def _collapsed_share(
-    share: pl.DataFrame, facts: dict[str, Any], keys: tuple[str, ...], *, small: bool | None
+    share: pl.DataFrame,
+    facts: Mapping[str, float],
+    keys: tuple[str, ...],
+    *,
+    small: bool | None,
+    space: int | None = None,
 ) -> Steps[tuple[pl.DataFrame, int, tuple[float, float] | None]]:
     """*share* in key order, repeated cells summed and zeros dropped, with polars asked only for what *facts* say changes.
 
     *facts* are [`_share_facts`][] of *share*. An unordered share is sorted
     and read again; a repeat, once in order, is summed; a zero alone is
     filtered out. A repeat that a zero causes is summed too, which leaves the
-    same cells.
+    same cells. Given *space*, the count of contiguous indices its one key
+    ranges over, the share needs no order: a repeat is probed over that space
+    rather than found by sorting.
 
     Returns:
         The collapsed share; how many distinct rows *share* holds, zeros
         included, since a row whose every coefficient is zero still has terms;
-        and the collapsed share's [`_magnitude_range`][].
+        and the collapsed share's [`_magnitude_ranges`][].
     """
     coeff = pl.col(COEFF)
-    if not facts['#ordered']:
-        ordered = _sorted_query(share.lazy(), keys, [facts[f'#max {k}'] for k in keys])
-        share = yield from steps.collect(ordered, small=small)
-        facts = (yield from steps.collect(_share_facts(share.lazy(), keys), small=True)).row(0, named=True)
+    if space is not None:
+        repeated = _repeats_an_index(share.get_column(keys[0]), space)
+    else:
+        if not facts['#ordered']:
+            ordered = _sorted_query(share.lazy(), keys, [int(facts[f'#max {k}']) for k in keys])
+            share = yield from steps.ask(ordered, small=small)
+            facts = (yield from steps.ask(_share_facts(share.lazy(), keys), small=True)).row(0, named=True)
+        repeated = facts['#repeated']
     rows_with_terms = int(facts['#row runs'])
-    if facts['#repeated']:
-        summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum()).sort(*keys).filter(coeff != 0)
-        share = yield from steps.collect(summed, small=small)
+    if repeated:
+        summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
+        if space is None:
+            summed = summed.sort(*keys)
+        share = yield from steps.ask(summed.filter(coeff != 0), small=small)
         (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
         return share, rows_with_terms, spread
     if facts['#zero']:
-        share = yield from steps.collect(share.lazy().filter(coeff != 0), small=small)
+        share = yield from steps.ask(share.lazy().filter(coeff != 0), small=small)
     return share, rows_with_terms, _spread(facts)
 
 
@@ -795,57 +846,6 @@ def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], largest: list[int]
     return share.sort(position)
 
 
-def _collapsed(
-    stacked: pl.DataFrame, keys: tuple[str, ...], *, ordered: bool, space: int | None = None
-) -> Steps[tuple[pl.DataFrame, bool]]:
-    """*stacked* with repeated *keys* summed and zeros dropped, in key order where *ordered* — and whether a zero went.
-
-    The sort and the aggregate run only when a linear probe says they would
-    change something. The stack is rechunked first, because ``shift(1)``
-    crosses chunk boundaries that ``is_sorted`` does not. A cancelling pair
-    becomes a zero only at the aggregate, so the prune runs again there.
-    Unordered, a repeat is probed over *space*, the contiguous index count.
-    """
-    pruned = yield from _pruned(stacked.rechunk())
-    dropped = pruned.height != stacked.height
-    stacked = pruned
-    if ordered:
-        tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
-        probes = yield from steps.collect(
-            stacked.lazy().select(_in_key_order(keys).all().alias('#ordered'), tied.any().alias('#repeated'))
-        )
-        in_order, repeated = probes.row(0)
-        if not in_order:
-            stacked = yield from _sorted(stacked, keys)
-            repeated = (yield from steps.collect(stacked.lazy().select(tied.any()))).item()
-    else:
-        assert space is not None and len(keys) == 1, 'an unordered probe counts one contiguous integer key'
-        repeated = _repeats_an_index(stacked.get_column(keys[0]), space)
-    if not repeated:
-        return stacked, dropped
-    aggregated = stacked.lazy().group_by(*keys).agg(pl.col(COEFF).sum())
-    if ordered:
-        aggregated = aggregated.sort(*keys)
-    summed = yield from steps.collect(aggregated)
-    share = yield from _pruned(summed)
-    return share, dropped or share.height != summed.height
-
-
-def _sorted(stacked: pl.DataFrame, keys: tuple[str, ...]) -> Steps[pl.DataFrame]:
-    """*stacked* sorted by *keys*, on one integer that orders as they do where one can hold them all.
-
-    The keys are solver indices, never negative, so each is a digit in a base one past
-    its largest value.
-    """
-    largest = (yield from steps.collect(stacked.lazy().select(pl.col(k).max() for k in keys))).row(0)
-    if math.prod(value + 1 for value in largest) >= 2**63:
-        return (yield from steps.collect(stacked.lazy().sort(*keys)))
-    position: pl.Expr = pl.lit(0, dtype=pl.Int64)
-    for key, value in zip(keys, largest, strict=True):
-        position = position * (value + 1) + pl.col(key).cast(pl.Int64)
-    return (yield from steps.collect(stacked.lazy().sort(position)))
-
-
 def _in_key_order(keys: tuple[str, ...]) -> pl.Expr:
     """Whether each row is at or after the one before it, lexicographically over *keys*."""
     head, *rest = keys
@@ -853,15 +853,6 @@ def _in_key_order(keys: tuple[str, ...]) -> pl.Expr:
     if not rest:
         return now >= before
     return (now > before) | ((now == before) & _in_key_order(tuple(rest)))
-
-
-def _ordered_rows(matrix: pl.DataFrame) -> pl.Series:
-    """The distinct ``ROW`` indices of a matrix already ordered by ``ROW``.
-
-    ``set_sorted`` is an assertion, not a check: an unordered column silently
-    loses rows, so call it only on what [`_collapsed`][] returned ordered.
-    """
-    return matrix.get_column(ROW).set_sorted().unique()
 
 
 def _repeats_an_index(keys: pl.Series, count: int) -> bool:
@@ -873,17 +864,6 @@ def _repeats_an_index(keys: pl.Series, count: int) -> bool:
     seen = np.zeros(count, dtype=bool)
     seen[keys.to_numpy()] = True
     return int(np.count_nonzero(seen)) != keys.len()
-
-
-def _pruned(matrix: pl.DataFrame) -> Steps[pl.DataFrame]:
-    """*matrix* without its exactly-zero coefficients — unchanged, and not rechunked, when it has none.
-
-    A pruned share no longer says which rows had terms, so
-    [`Assembly._matrix_share`][] reads that set before pruning.
-    """
-    if not (yield from steps.collect(matrix.lazy().select(pl.col(COEFF).eq(0).any()))).item():
-        return matrix
-    return (yield from steps.collect(matrix.lazy().filter(pl.col(COEFF) != 0))).rechunk()
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:

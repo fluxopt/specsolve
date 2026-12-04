@@ -72,23 +72,21 @@ class TestTheLapsOfABuildAndItsRuns:
         )
 
     def test_a_slow_entry_shows_in_its_own_row(self, monkeypatch):
-        """Ten seconds added to one constraint's build land in that constraint's row and in no other."""
-        added = [0.0]
-        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+        """Half a second spent in one constraint's own work lands in that constraint's row and in no other."""
         real = assembly.Assembly._build_constraint
 
         def slow(self, name, c):
             if name == 'cap':
-                added[0] += 10.0
-            return real(self, name, c)
+                time.sleep(0.5)
+            return (yield from real(self, name, c))
 
         monkeypatch.setattr(assembly.Assembly, '_build_constraint', slow)
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             took = dict(
                 model.timings().filter(phase='build').select(pl.coalesce('entry', 'step'), 'seconds').iter_rows()
             )
-        assert took['cap'] >= 10.0, 'the slowed constraint carries its delay'
-        assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
+        assert took['cap'] >= 0.5, 'the slowed constraint carries its delay'
+        assert max(s for entry, s in took.items() if entry != 'cap') < 0.25, 'and no other entry does'
 
     @pytest.mark.parametrize(
         ('module', 'slowed', 'row'),
@@ -125,7 +123,7 @@ class TestTheLapsOfABuildAndItsRuns:
         def fails(self, name, c):
             if name == 'cap':
                 raise RuntimeError('the build fails here')
-            return real(self, name, c)
+            return (yield from real(self, name, c))
 
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)

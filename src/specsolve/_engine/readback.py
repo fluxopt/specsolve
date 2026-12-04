@@ -360,7 +360,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     counted = coverage.null_constant_counts(
         [_holed(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)], divisors
     )
-    coverage.refuse_null_constants(steps.run(steps.collect_all(counted)), divisors, context, reported_divisor_message)
+    coverage.refuse_null_constants(steps.run(steps.ask_all(counted)), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
     out = added.select(_EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
