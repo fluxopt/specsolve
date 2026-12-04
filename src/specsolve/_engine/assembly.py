@@ -373,7 +373,12 @@ class Assembly:
         """
         if is_empty(c, self.attached):
             return self._without_a_row(name, self._empty_table(c.dims, ROW))
-        admitted = None if c.where is None else (yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0))
+        small = self._small(c.dims)
+        admitted = (
+            None
+            if c.where is None
+            else (yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0, small=small))
+        )
         if admitted is not None and not admitted.height:
             return self._without_a_row(name, admitted)
         admits = declares_quadratic(c)
@@ -384,9 +389,9 @@ class Assembly:
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
         if admitted is None:
-            indexed = yield from indices.table_steps(self.scope, c.dims, None, ROW, 0, presences)
+            indexed = yield from indices.table_steps(self.scope, c.dims, None, ROW, 0, presences, small=small)
         elif presences:
-            indexed = yield from indices.narrowed_by(admitted, c.dims, ROW, 0, presences)
+            indexed = yield from indices.narrowed_by(admitted, c.dims, ROW, 0, presences, small=small)
         else:
             indexed = admitted
         if presences:
@@ -410,22 +415,19 @@ class Assembly:
             )
             if query is not None
         ]
-        answered = yield from steps.collect_all(
-            [
-                *counted,
-                rows_query,
-                rows_query.select(_magnitude_sides(('rhs',))),
-                *(asked for query, keys in shares for asked in (query, _share_facts(query, keys))),
-            ]
-        )
-        constants, (built, rhs_sides), read = (
-            answered[: len(counted)],
-            answered[len(counted) : len(counted) + 2],
-            answered[len(counted) + 2 :],
-        )
+        small = self._small(c.dims, *(p.dims for p, _ in (*linear, *quadratic)))
+        answered = yield from steps.collect_all([*counted, rows_query, *(query for query, _ in shares)], small=small)
+        constants, built, stacked = answered[: len(counted)], answered[len(counted)], answered[len(counted) + 1 :]
         coverage.refuse_null_constants(constants, divisors, subject)
         rows = coverage.refuse_uncovered(built, gaps, subject)
-        stacked, facts = read[0::2], [answer.row(0, named=True) for answer in read[1::2]]
+        rhs_sides, *read = yield from steps.collect_all(
+            [
+                rows.lazy().select(_magnitude_sides(('rhs',))),
+                *(_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)),
+            ],
+            small=True,
+        )
+        facts = [answer.row(0, named=True) for answer in read]
         for fact in facts:
             coverage.refuse_null_coefficients(fact, subject, c.lhs, c.rhs)
 
@@ -436,7 +438,7 @@ class Assembly:
 
         collapsed = []
         for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
-            collapsed.append((yield from _collapsed_share(share, fact, keys)))
+            collapsed.append((yield from _collapsed_share(share, fact, keys, small=small)))
         by_keys = {keys: answer for (_, keys), answer in zip(shares, collapsed, strict=True)}
         matrix, rows_with_terms, spread = by_keys.get((ROW, COL), (_stack([], _MATRIX), 0, None))
         qmatrix = by_keys[ROW, COL_L, COL_R][0] if (ROW, COL_L, COL_R) in by_keys else None
@@ -446,12 +448,21 @@ class Assembly:
         else:
             kept = pl.concat([share.get_column(ROW) for share in stacked]).unique()
             rows, matrix, qmatrix, height = self._drop_termless_rows(name, rows, matrix, qmatrix, kept)
-            (sides,) = yield from _magnitude_ranges((rows, ('rhs',)))
+            (sides,) = yield from _magnitude_ranges((rows, ('rhs',)), small=True)
         if spread is not None:
             self.measured.coefficients[name] = spread
         if sides is not None:
             self.measured.rhs[name] = sides
         return rows, matrix, qmatrix, height
+
+    def _small(self, *dims: tuple[str, ...]) -> bool | None:
+        """``True`` where no product of *dims* passes [`IN_MEMORY_REACH`][], so its queries suit the in-memory engine.
+
+        ``None`` otherwise, for the engine the build chose. Many small queries
+        collected at once pay the streaming engine's fixed cost per query most.
+        """
+        sizes = self.attached.dimensions
+        return all(math.prod(sizes[d].size for d in each) <= IN_MEMORY_REACH for each in dims) or None
 
     def _linear_query(
         self,
@@ -670,10 +681,12 @@ def _magnitude_range(table: pl.DataFrame, *columns: str) -> Steps[tuple[float, f
     return spread
 
 
-def _magnitude_ranges(*asked: tuple[pl.DataFrame, tuple[str, ...]]) -> Steps[list[tuple[float, float] | None]]:
+def _magnitude_ranges(
+    *asked: tuple[pl.DataFrame, tuple[str, ...]], small: bool | None = None
+) -> Steps[list[tuple[float, float] | None]]:
     """[`_magnitude_range`][] of each ``(table, columns)`` in *asked*, read in one round."""
     answered = yield from steps.collect_all(
-        [table.lazy().select(_magnitude_sides(columns)) for table, columns in asked]
+        [table.lazy().select(_magnitude_sides(columns)) for table, columns in asked], small=small
     )
     return [_spread(answer.row(0, named=True)) for answer in answered]
 
@@ -724,7 +737,7 @@ def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
 
 
 def _collapsed_share(
-    share: pl.DataFrame, facts: dict[str, Any], keys: tuple[str, ...]
+    share: pl.DataFrame, facts: dict[str, Any], keys: tuple[str, ...], *, small: bool | None
 ) -> Steps[tuple[pl.DataFrame, int, tuple[float, float] | None]]:
     """*share* in key order, repeated cells summed and zeros dropped, with polars asked only for what *facts* say changes.
 
@@ -741,15 +754,16 @@ def _collapsed_share(
     coeff = pl.col(COEFF)
     if not facts['#ordered']:
         ordered = _sorted_query(share.lazy(), keys, [facts[f'#max {k}'] for k in keys])
-        share, again = yield from steps.collect_all([ordered, _share_facts(ordered, keys)])
-        facts = again.row(0, named=True)
+        share = yield from steps.collect(ordered, small=small)
+        facts = (yield from steps.collect(_share_facts(share.lazy(), keys), small=True)).row(0, named=True)
     rows_with_terms = int(facts['#row runs'])
     if facts['#repeated']:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum()).sort(*keys).filter(coeff != 0)
-        share, sides = yield from steps.collect_all([summed, summed.select(_magnitude_sides((COEFF,)))])
-        return share, rows_with_terms, _spread(sides.row(0, named=True))
+        share = yield from steps.collect(summed, small=small)
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
+        return share, rows_with_terms, spread
     if facts['#zero']:
-        share = yield from steps.collect(share.lazy().filter(coeff != 0))
+        share = yield from steps.collect(share.lazy().filter(coeff != 0), small=small)
     return share, rows_with_terms, _spread(facts)
 
 

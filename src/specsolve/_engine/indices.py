@@ -68,6 +68,8 @@ def table_steps(
     index: str,
     start: int,
     presences: Sequence[Presence] = (),
+    *,
+    small: bool | None = None,
 ) -> Steps[pl.DataFrame]:
     """The coordinate product of *dims* narrowed by *where*, with a contiguous *index* from *start*.
 
@@ -88,7 +90,7 @@ def table_steps(
     if where is not None and not presences:
         free = _free_prefix(dims, where.dims)
         if free:
-            factored = yield from _factored(scope, dims, free, where, index, start)
+            factored = yield from _factored(scope, dims, free, where, index, start, small=small)
             if factored is not None:
                 return factored
 
@@ -102,7 +104,7 @@ def table_steps(
         numbering = pl.lit(start, dtype=pl.Int64) + numbering
     position = '#position' if dropped else index
     materialised = in_position_order(
-        (yield from steps.collect(surviving.select(*(dims or (UNIT,)), numbering.alias(position)))),
+        (yield from steps.collect(surviving.select(*(dims or (UNIT,)), numbering.alias(position)), small=small)),
         position,
     )
     if not dropped and dims:
@@ -131,7 +133,13 @@ def _survivors(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) 
 
 
 def narrowed_by(
-    indexed: pl.DataFrame, dims: tuple[str, ...], index: str, start: int, presences: Sequence[Presence]
+    indexed: pl.DataFrame,
+    dims: tuple[str, ...],
+    index: str,
+    start: int,
+    presences: Sequence[Presence],
+    *,
+    small: bool | None = None,
 ) -> Steps[pl.DataFrame]:
     """*indexed*, as [`table`][] indexed a ``where`` without *presences*, narrowed by them and numbered again from *start*.
 
@@ -142,7 +150,7 @@ def narrowed_by(
     surviving = indexed.lazy()
     for presence in presences:
         surviving = presence.narrow(surviving, presence.joined_on or ())
-    kept = in_position_order((yield from steps.collect(surviving)), index).drop(index)
+    kept = in_position_order((yield from steps.collect(surviving, small=small)), index).drop(index)
     return kept.with_row_index(index, offset=start).select(
         *(dims or (UNIT,)), pl.col(index).cast(pl.Int64).set_sorted()
     )
@@ -164,6 +172,8 @@ def _factored(
     where: program.Mask,
     index: str,
     start: int,
+    *,
+    small: bool | None = None,
 ) -> Steps[pl.DataFrame | None]:
     """Solver indices for a condition that reads none of the first *free* dimensions.
 
@@ -176,7 +186,8 @@ def _factored(
     head, kept = dims[:free], dims[free:]
     rank = '#rank'
     survivors = yield from steps.collect(
-        narrowed(scope, kept, where).sort([position_column(d) for d in kept]).select(*kept).with_row_index(rank)
+        narrowed(scope, kept, where).sort([position_column(d) for d in kept]).select(*kept).with_row_index(rank),
+        small=small,
     )
     width = survivors.height
     if width == 0:
@@ -189,7 +200,8 @@ def _factored(
         .select(
             *dims,
             (pl.lit(start, dtype=pl.Int64) + pl.col(position) * width + pl.col(rank)).alias(index),
-        )
+        ),
+        small=small,
     )
     return in_position_order(indexed, index).with_columns(pl.col(index).set_sorted()).rechunk()
 

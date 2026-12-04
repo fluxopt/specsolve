@@ -1,102 +1,123 @@
 """A build step that asks for its tables rather than collecting them, so several steps share one collect.
 
-A step is a generator: it yields the plans it needs materialised and is sent
-them back, in order. [`run`][] answers one step on its own; [`together`][]
-answers many in lockstep, every plan they ask for at once handed to polars in
-one [`collected_all`][specsolve._collect.collected_all], which runs them at
-once on its own thread pool.
+A step is a generator: it yields an [`Ask`][], the plans it needs
+materialised, and is sent them back, in order. [`run`][] answers one step on
+its own; [`together`][] answers many in lockstep, every plan they ask for in a
+round handed to polars in one [`collected_all`][specsolve._collect.collected_all]
+per engine, which runs them at once on its own thread pool.
 """
 
 from __future__ import annotations
 
+import os as _os
 from collections.abc import Generator
-from typing import TYPE_CHECKING, TypeVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from specsolve._collect import collected, collected_all
+from specsolve._collect import collected_all, in_memory
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     import polars as pl
 
-_R = TypeVar('_R')
 
-#: A step that yields the plans it needs and returns an ``_R``.
-Steps = Generator[list['pl.LazyFrame'], list['pl.DataFrame'], _R]
+@dataclass(frozen=True)
+class Ask:
+    """The plans a step needs materialised in one round, and the engine they suit."""
+
+    tables: list[pl.LazyFrame]
+    #: ``True`` for the in-memory engine; ``None`` for the engine the build chose.
+    in_memory: bool | None = None
 
 
-def collect(table: pl.LazyFrame) -> Steps[pl.DataFrame]:
-    """*table*, materialised by whoever drives the step."""
-    (got,) = yield [table]
+#: A step that yields [`Ask`][]s and returns an ``R``.
+type Steps[R] = Generator[Ask, list[pl.DataFrame], R]
+
+
+def collect(table: pl.LazyFrame, *, small: bool | None = None) -> Steps[pl.DataFrame]:
+    """*table*, materialised by whoever drives the step; in memory where *small*."""
+    (got,) = yield Ask([table], small)
     return got
 
 
-def collect_all(tables: list[pl.LazyFrame]) -> Steps[list[pl.DataFrame]]:
-    """Every one of *tables*, materialised by whoever drives the step."""
+def collect_all(tables: list[pl.LazyFrame], *, small: bool | None = None) -> Steps[list[pl.DataFrame]]:
+    """Every one of *tables*, materialised by whoever drives the step; in memory where *small*."""
     if not tables:
         return []
-    return (yield tables)
+    return (yield Ask(tables, small))
+
+
+def _answered(tables: list[pl.LazyFrame], small: bool | None) -> list[pl.DataFrame]:
+    """*tables* collected in one pass, on the in-memory engine where *small*."""
+    if small:
+        with in_memory():
+            return collected_all(tables)
+    return collected_all(tables)
 
 
 def run[R](step: Steps[R]) -> R:
-    """*step* on its own: each table it asks for collected as it asks."""
+    """*step* on its own: each round it asks for collected as it asks."""
     try:
         asked = next(step)
         while True:
-            asked = step.send([collected(table) for table in asked] if len(asked) == 1 else collected_all(asked))
+            asked = step.send(_answered(asked.tables, asked.in_memory))
     except StopIteration as done:
         return done.value
 
 
 def together[R](steps: Sequence[Steps[R]]) -> list[R]:
-    """Every one of *steps*, each round's tables collected in one pass.
+    """Every one of *steps*, each round's tables collected in one pass per engine.
 
     A step that raises stops every step after it, and the one raised is the
     first in *steps*' order, as running them one after another would raise.
-    A round that raises in polars is collected again one table at a time, in
+    A round that raises in polars is collected again one step at a time, in
     order, so the error reaches the step that asked for it.
     """
     results: dict[int, R] = {}
     failed: dict[int, BaseException] = {}
-    asked: dict[int, list[pl.LazyFrame]] = {}
+    asked: dict[int, Ask] = {}
 
-    def advance(i: int, sent: list[pl.DataFrame] | None) -> None:
+    def advance(i: int, sent: list[pl.DataFrame] | None = None, error: BaseException | None = None) -> None:
         if failed and i > min(failed):
             steps[i].close()
             return
         try:
-            asked[i] = steps[i].send(sent)  # type: ignore[arg-type]
+            asked[i] = steps[i].throw(error) if error is not None else steps[i].send(sent)  # type: ignore[arg-type]
         except StopIteration as done:
             results[i] = done.value
-        except Exception as error:
-            failed[i] = error
+        except Exception as raised:
+            failed[i] = raised
 
     for i in range(len(steps)):
-        advance(i, None)
+        advance(i)
     while asked:
         round_ = sorted(asked.items())
         asked = {}
-        plans = [table for _, tables in round_ for table in tables]
+        answers: dict[int, list[pl.DataFrame]] = {}
         try:
-            answers = collected_all(plans)
-        except Exception:
-            for i, tables in round_:
-                try:
-                    got = [collected(table) for table in tables]
-                except Exception as error:
-                    try:
-                        asked[i] = steps[i].throw(error)
-                    except StopIteration as done:
-                        results[i] = done.value
-                    except Exception as raised:
-                        failed[i] = raised
+            for small in {ask.in_memory for _, ask in round_}:
+                group = [(i, ask) for i, ask in round_ if ask.in_memory == small]
+                if not small and _os.environ.get('SPS_BIG_ALONE'):
+                    for i, ask in group:
+                        answers[i] = [_answered([table], small)[0] for table in ask.tables]
                     continue
-                advance(i, got)
+                got = _answered([table for _, ask in group for table in ask.tables], small)
+                at = 0
+                for i, ask in group:
+                    answers[i] = got[at : at + len(ask.tables)]
+                    at += len(ask.tables)
+        except Exception:
+            for i, ask in round_:
+                try:
+                    one = _answered(ask.tables, ask.in_memory)
+                except Exception as error:
+                    advance(i, error=error)
+                    continue
+                advance(i, one)
             continue
-        at = 0
-        for i, tables in round_:
-            advance(i, answers[at : at + len(tables)])
-            at += len(tables)
+        for i, _ in round_:
+            advance(i, answers[i])
     if failed:
         raise failed[min(failed)]
     return [results[i] for i in range(len(steps))]
