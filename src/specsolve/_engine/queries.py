@@ -437,7 +437,8 @@ class QueryBuilder:
         width zero or over no row, and a label a ``cases:`` region leaves out
         all land nowhere. Asked of the term rather than the relation for that
         last reason. A `missing: 0` parameter short of a label leaves the sum one
-        term fewer. Only for a constant term: a row with no terms is not built.
+        term fewer. Only for a constant term: a sum of no variable has no column
+        to put a zero on, and its row stands on its constants alone.
         """
         if p.kind != 'constant':
             return p

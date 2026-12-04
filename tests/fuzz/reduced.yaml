@@ -335,7 +335,6 @@
     objective: {sense: maximize, expression: v}
   sources: {h: [2], p: {empty: {h: Int64, value: Float64}}}
 - id: 'a missing: 0 factor with no row on a side with a variable'
-  xfail: the relational lane drops a row its zeros leave with no variable, where mathspec main keeps it
   spec:
     dimensions: {k: {dtype: int}, g: {dtype: str}}
     parameters: {p: {dims: [g], missing: 0}}
