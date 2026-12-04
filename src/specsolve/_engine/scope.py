@@ -84,6 +84,13 @@ class Scope:
             return False
         return self.data.parameter_rows[parameter] < math.prod(self.data.dimensions[d].size for d in entry.dims)
 
+    def sparse_zero(self, parameter: str) -> bool:
+        """Whether *parameter* reads a missing row as 0 and the data is short of a row, so its table is short of that zero."""
+        entry = self.program.parameters[parameter]
+        if not reads_as_zero(entry.missing):
+            return False
+        return self.data.parameter_rows[parameter] < math.prod(self.data.dimensions[d].size for d in entry.dims)
+
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
         """Cross join of the dimension tables: labels and positions, nothing else.
 

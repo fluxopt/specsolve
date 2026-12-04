@@ -581,14 +581,18 @@ class _ExpressionWalk:
         return ExpressionTerms(linear, constant, quadratic)
 
     def _times(self, t: Term, c: Term, kind: Kind) -> Term:
-        """*t*, a term with a variable, times the constant *c*, which reads 0 where it has no row.
+        """*t*, a term with a variable, times the constant *c*, which reads 0 where a sparse zero has no row.
 
         A ``missing: 0`` parameter is held sparse, so a coordinate it has no
         row at is its declared 0: the term stays there with a zero coefficient
         and keeps its row, which ``0 == 3`` needs to bind. *t* is spread over
         the dimensions of *c* it lacks first, as a product with a dense *c*
-        would be.
+        would be. Only a *c* reading a short ``missing: 0`` parameter pays for
+        that spread and the left join; any other *c* has a row wherever the
+        term does not leave on absence.
         """
+        if not any(self.scope.sparse_zero(p) for p in c.parameters):
+            return times_constant(t, c, kind)
         return times_constant(spread_term(self.scope, t, c.dims), c, kind, missing_is_zero=True)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
