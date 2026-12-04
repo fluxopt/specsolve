@@ -288,12 +288,15 @@ class Assembly:
     def _placed(self, name: str, share: _Unplaced) -> _ConstraintShare:
         """Constraint *name*'s *share*, its rows moved from zero to follow the rows placed before it.
 
-        Called in build order.
+        Called in build order, and *name* moves to the end of ``constraints``:
+        entries built at once register in the order they finish, and the
+        read-back lists them in the registry's order.
         """
         rows, matrix, qmatrix, height = share
-        offset, held = self.n_rows, self.constraints[name]
+        offset, held = self.n_rows, self.constraints.pop(name)
         self.n_rows = offset + height
         if not offset:
+            self.constraints[name] = held
             return rows, matrix, qmatrix
         moved = pl.col(ROW) + offset
         self.constraints[name] = indices.Indexed(held.table.with_columns(moved), offset, held.height)
