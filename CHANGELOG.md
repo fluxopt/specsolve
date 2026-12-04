@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): an objective whose costs are zero at most coordinates builds faster ([#2305](https://github.com/fluxopt/specsolve/pull/2305))
 - fix(data): a failed assumption names the first coordinate it fails at on every run ([#2296](https://github.com/fluxopt/specsolve/pull/2296))
 - fix(sinks): a nonconvex model records Gurobi's bound on gurobipy 14 too ([#2287](https://github.com/fluxopt/specsolve/pull/2287))
 - fix(sinks): a model with a set answers as mixed-integer on every solver ([#2283](https://github.com/fluxopt/specsolve/pull/2283))
