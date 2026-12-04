@@ -68,7 +68,7 @@ def encoded(
     dimensions = {d: Dimension.of(d, tidy[d][d]) for d in program.dimensions}
     relations: dict[str, pl.DataFrame] = {}
     for name, relation in program.relations.items():
-        relations[name] = _in_dimension_types(tidy[name], relation.columns, dimensions, plain=False)
+        relations[name] = _in_dimension_types(tidy[name], relation.columns, dimensions)
         lap('attach', 'encode', name)
         _refuse_a_relation_that_does_not_fit(name, relation, tidy[name], relations[name], dimensions)
         lap('attach', 'content', name)
@@ -135,21 +135,9 @@ def read_values(
 
 
 def _in_dimension_types(
-    table: pl.DataFrame,
-    columns: Sequence[tuple[str, str]],
-    dimensions: Mapping[str, Dimension],
-    *,
-    plain: bool = True,
+    table: pl.DataFrame, columns: Sequence[tuple[str, str]], dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
-    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its.
-
-    Where *plain*, a column that arrived with a dictionary of its own is read
-    as plain strings first, so that dictionary cannot block the cast into an
-    ``Enum``.
-    """
-    own = [c for c, _ in columns if plain and table.schema[c] in (pl.Categorical, pl.Enum)]
-    if own:
-        table = table.with_columns(pl.col(c).cast(pl.String) for c in own)
+    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its."""
     casts = [cast for column, dim in columns if (cast := dimensions[dim].encoded(column)) is not None]
     return table.with_columns(casts) if casts else table
 
