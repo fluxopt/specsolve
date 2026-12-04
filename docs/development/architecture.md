@@ -89,8 +89,8 @@ flowchart TB
   source and holds it to its shape. `_encoding.encoded` turns each label into
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
-  refuses to lack one. `attaching.attach` fills the missing rows a divisor
-  reads, specializes the program to what the data decides
+  refuses to lack one. `attaching.attach` fills the missing rows a divisor or
+  a power reads, specializes the program to what the data decides
   (`_engine/specialize.py`), and checks the spec's assumptions
   (`_engine/assumptions.py`). The first two need only what the
   spec declares and sit outside the engine. The last needs the program's
@@ -155,7 +155,7 @@ flowchart TB
         end
         subgraph ATT["attach, _engine/attaching.py"]
             direction TB
-            FILL["<b>fill</b><br/>the missing rows a divisor reads"]
+            FILL["<b>fill</b><br/>the missing rows a divisor or a power reads"]
             SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>specialize.py</i>"]
             ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>assumptions.py</i>"]
             FILL --> SPECIALIZE --> ASSUMPTIONS
