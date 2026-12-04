@@ -3,13 +3,13 @@
 A step is a generator: it yields an [`Ask`][], the plans it needs
 materialised, and is sent them back, in order. [`run`][] answers one step on
 its own; [`together`][] answers many in lockstep, every plan they ask for in a
-round handed to polars in one [`collected_all`][specsolve._collect.collected_all]
-per engine, which runs them at once on its own thread pool.
+round handed to polars in one [`collected_all`][specsolve._collect.collected_all],
+which runs them at once on its own thread pool, and a large table collected
+on its own.
 """
 
 from __future__ import annotations
 
-import os as _os
 from collections.abc import Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -67,7 +67,12 @@ def run[R](step: Steps[R]) -> R:
 
 
 def together[R](steps: Sequence[Steps[R]]) -> list[R]:
-    """Every one of *steps*, each round's tables collected in one pass per engine.
+    """Every one of *steps*, each round's small tables collected in one pass, and each large one alone.
+
+    A small table is one its step asked for in memory: there polars' fixed
+    cost per query is most of the work, and many queries share one pass. A
+    large one already keeps polars' pool busy, so collecting it beside others
+    only holds more of them in memory at once.
 
     A step that raises stops every step after it, and the one raised is the
     first in *steps*' order, as running them one after another would raise.
@@ -98,7 +103,7 @@ def together[R](steps: Sequence[Steps[R]]) -> list[R]:
         try:
             for small in {ask.in_memory for _, ask in round_}:
                 group = [(i, ask) for i, ask in round_ if ask.in_memory == small]
-                if not small and _os.environ.get('SPS_BIG_ALONE'):
+                if not small:
                     for i, ask in group:
                         answers[i] = [_answered([table], small)[0] for table in ask.tables]
                     continue
