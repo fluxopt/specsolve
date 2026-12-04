@@ -406,11 +406,11 @@ class TestEveryReferencedModelOnBothLanes:
 # --- diagnostics ---
 
 
-class TestOmissions:
-    """A declared row that is not built is reported."""
+class TestARowWithNoTerm:
+    """A declared row the data leaves with no variable is built."""
 
     @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
-    def test_a_row_with_no_terms_is_not_built_and_is_reported(self, solver_name):
+    def test_a_row_with_no_terms_reaches_every_solver(self, solver_name):
         spec = {
             'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
             'parameters': {'load': {'dims': ['t']}},
@@ -418,16 +418,16 @@ class TestOmissions:
             'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) == load'}},
             'objective': {'sense': 'minimize', 'expression': 'sum(sum(p, over=g), over=t)'},
         }
-        data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0, 6.0]})}
+        data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [0.0, 4.0, 6.0]})}
         with sps.build(spec, data) as model:
             tables = model._built.tables
             occupied = sorted(set(tables.matrix_chunk(0, tables.row_count)[ROW].to_list()))
-            assert occupied == [0, 1], "the constraint's rows close up around the gap"
-            assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'balance', 'rows_not_built': 1}]
+            assert (tables.row_count, occupied) == (3, [1, 2]), 'row 0 is built as 0 == 0 and holds no coefficient'
+            assert model.diagnostics().omissions.is_empty(), 'a row with no term is not an omission'
             with solver(solver_name)(tables) as sink:
                 answer = sink.run(tables)
             assert answer.status.termination_condition == 'optimal'
-            assert answer.objective == pytest.approx(4.0 + 6.0, rel=RTOL), 'the two built rows still bind'
+            assert answer.objective == pytest.approx(4.0 + 6.0, rel=RTOL), 'the two rows with a term still bind'
 
 
 # --- evaluate ---
@@ -814,10 +814,16 @@ def _both_lanes_agree(path, data, where):
 
 
 class TestBothLanesResolveAConditionAlike:
-    @pytest.mark.parametrize('where', RESOLUTION_PARITY_ACCEPTED)
+    @pytest.mark.parametrize('where', [w for w in RESOLUTION_PARITY_ACCEPTED if w != 'False'])
     def test_both_lanes_build_the_same_model(self, tmp_path, dispatch_spec_inputs, where):
         """Both lanes agree on *which* model they built, feasible or not."""
         _both_lanes_agree(dispatch_spec_path(tmp_path, **{'variables.p.where': where}), dispatch_spec_inputs, where)
+
+    def test_a_condition_that_leaves_no_column_leaves_every_row_on_its_constants(self, tmp_path, dispatch_spec_inputs):
+        """``where: False`` leaves ``0 == demand`` at every balance row; the linopy lane holds no row without a column."""
+        with sps.build(dispatch_spec_path(tmp_path, **{'variables.p.where': 'False'}), dispatch_spec_inputs) as model:
+            assert (model.metrics().columns, model.metrics().rows > 0) == (0, True), 'rows with no column at all'
+            assert model.diagnostics().omissions.is_empty(), 'no row was left out'
 
     def test_a_named_condition_builds_the_model_its_condition_builds(self, tmp_path, dispatch_spec_inputs):
         """A `conditions:` entry read by name leaves absent what its condition leaves absent, on both lanes."""
