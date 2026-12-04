@@ -505,7 +505,8 @@ class Model:
         *start* is matched, the sink checked, the solver loaded or the new
         numbers pushed onto the one held, as [`loaded`][specsolve._sinks.loaded]
         decides, and the start given. A solver kept forgets its last run unless
-        *start* is ``'previous'``. Counts no solve, so a benchmark that times
+        *start* is ``'previous'``. A load or push that raises leaves no solver
+        held, so the next handoff loads one. Counts no solve, so a benchmark that times
         this alone leaves the counters true.
 
         Returns:
@@ -522,7 +523,7 @@ class Model:
         self.check_sink(solver_name)
         self._solved = None
         lap('handoff', 'capability')
-        held = self._solver
+        held, self._solver = self._solver, None
         self._solver = sinks.loaded(held, solver_name, model.tables, solver_options)
         reloaded = self._solver is not held
         lap('handoff', 'solver_instance' if reloaded else 'push')

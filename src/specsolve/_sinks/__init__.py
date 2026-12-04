@@ -96,12 +96,16 @@ def loaded(
     differs from this one in nothing but numbers — same
     [`structure`][specsolve._sinks.tables.SinkTables.structure], same options — and
     then the new numbers are pushed onto it. Otherwise it is closed, after
-    *name* is resolved.
+    *name* is resolved, and it is closed too when the push raises.
     """
     wanted = solver(name)
     if held is not None:
         if type(held) is wanted and held.keeps(tables, solver_options):
-            held.push(tables)
+            try:
+                held.push(tables)
+            except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
+                held.close()
+                raise
             return held
         held.close()
     return wanted(tables, solver_options)

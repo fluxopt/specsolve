@@ -12,6 +12,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _api, _encoding, _sources
+from specsolve._sinks import SOLVERS
 from specsolve._sources import attachable
 from tests.conftest import (
     UPDATE_COORDINATES,
@@ -22,7 +23,7 @@ from tests.conftest import (
     port_sources,
     update_sources,
 )
-from tests.models import UPDATE_PLANTS, UPDATE_REACH, update_reach_sources
+from tests.models import UPDATE_PER_ROW, UPDATE_PLANTS, UPDATE_REACH, UPDATE_ROLE_DATA, update_reach_sources
 
 # ---------------------------------------------------------------------------
 # the same oracle, over models nobody here wrote
@@ -260,6 +261,70 @@ class TestWhenTheSolverIsLoadedAgain:
             assert updated.objective == fresh.solve().objective, (
                 'the pushed cost vector disagrees with the one a cold build hands over'
             )
+
+    def test_a_coefficient_changed_by_one_part_in_a_billion_reaches_the_loaded_solver(self) -> None:
+        """Only a last-bit difference stays as loaded; a change the data made, however small, reaches the solver."""
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'parameters': {'cost': {'dims': ['i']}},
+            'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}}},
+            'constraints': {'budget': {'dims': [], 'expression': 'sum(cost * x) <= 10'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        cost = pl.DataFrame({'i': [0, 1, 2], 'value': [3.0, 4.0, 5.0]})
+        with sps.build(spec, {'i': [0, 1, 2], 'cost': cost}) as model:
+            model.solve()
+            changed = cost.with_columns(pl.col('value') * (1 + 1e-9))
+            model.update({'cost': changed}).solve()
+            held = sorted(model._solver.handle.getLp().a_matrix_.value_)
+            assert held == changed['value'].to_list(), 'a coefficient changed by 1e-9 relative did not reach the solver'
+            assert model.metrics().solver_instances == 1, 'the coefficient was taken in place, not loaded again'
+
+
+class TestAPushThatRaises:
+    def test_a_push_that_stops_part_way_drops_the_solver(self, monkeypatch, solver_name):
+        """A push that raised after one coefficient left the solver held with a stale copy, so the change undone pushed nothing."""
+        member = SOLVERS[solver_name]
+        change = member._change_coefficients
+
+        def stop_after_one(self, rows, cols, values):
+            change(self, rows[:1], cols[:1], values[:1])
+            raise KeyboardInterrupt
+
+        with (
+            sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model,
+            sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as reference,
+        ):
+            model.solve(solver_name)
+            doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
+            with monkeypatch.context() as patched:
+                patched.setattr(member, '_change_coefficients', stop_after_one)
+                with pytest.raises(KeyboardInterrupt):
+                    model.update({'eff': doubled}).solve(solver_name)
+            got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name).objective
+            assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
+
+    def test_a_push_that_raises_closes_the_solver_it_drops(self, monkeypatch, solver_name):
+        """A solver whose push raised is closed, not left for the finalizer with its licence and its memory."""
+        member = SOLVERS[solver_name]
+        close, closed = member.close, []
+
+        def interrupted(self, rows, cols, values):
+            raise KeyboardInterrupt
+
+        def counted(self):
+            closed.append(self)
+            close(self)
+
+        with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+            model.solve(solver_name)
+            doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
+            with monkeypatch.context() as patched:
+                patched.setattr(member, '_change_coefficients', interrupted)
+                patched.setattr(member, 'close', counted)
+                with pytest.raises(KeyboardInterrupt):
+                    model.update({'eff': doubled}).solve(solver_name)
+            assert len(closed) == 1, 'the solver the push stopped on was closed once'
 
 
 class TestWhatAnUpdateReadsAgain:
