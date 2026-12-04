@@ -39,11 +39,11 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions held.
 
     A parameter that declares a value for a missing row has it written in
-    where a divisor reads it. Every atom of a ``where`` is then read once
-    ([`settle`][]), for the assumptions and the build both, and the program is
-    rewritten with what that settled ([`specialized`][]): the result holds
-    that program, which is the one a build reads. The assumptions are checked
-    last, against *program* as it is written.
+    where a divisor or a power reads it. Every atom of a ``where`` is then
+    read once ([`settle`][]), for the assumptions and the build both, and the
+    program is rewritten with what that settled ([`specialized`][]): the
+    result holds that program, which is the one a build reads. The
+    assumptions are checked last, against *program* as it is written.
 
     Args:
         program: The compiled spec.
@@ -77,14 +77,17 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
 
 
 def filled_parameters(declared: program.Program) -> frozenset[str]:
-    """The parameters read under a divisor anywhere in *declared*.
+    """The parameters read under a divisor or a power anywhere in *declared*.
 
     A ``missing: 0`` row of one is filled rather than left sparse: a sparse
     zero is no contribution to a term, but under a divisor it is the number
-    divided by, as in ``x / (1 + d)``. A bound fills its own read instead.
+    divided by, as in ``x / (1 + d)``, and under a power it is a base or an
+    exponent, as in ``g ** d``, which reads 1 there. A bound fills its own
+    read instead.
     """
-    named = (e.expression for e in declared.expressions.values())
-    return program_module.parameters_of(*divisors_of(*declared.roots, *named))
+    named = tuple(e.expression for e in declared.expressions.values())
+    powers = (node for node in program_module.walk(*declared.roots, *named) if isinstance(node, program_module.Power))
+    return program_module.parameters_of(*divisors_of(*declared.roots, *named), *powers)
 
 
 def refuse_a_negative_window(data: AttachedSources, name: str) -> None:
