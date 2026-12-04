@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from specsolve._engine.indices import Indexed
+    from specsolve._engine.terms import Kind
 
 
 def _totalled(p: Term) -> pl.LazyFrame:
@@ -564,10 +565,10 @@ class _ExpressionWalk:
         )
         a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
         quadratic = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in a.quadratic for c in b_one)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in b.quadratic for c in a_one)
-        linear = tuple(times_constant(t, c, t.kind) for t in a.linear for c in b_one)
-        linear += tuple(times_constant(t, c, t.kind) for t in b.linear for c in a_one)
+        quadratic += tuple(self._times(q, c, 'quadratic') for q in a.quadratic for c in b_one)
+        quadratic += tuple(self._times(q, c, 'quadratic') for q in b.quadratic for c in a_one)
+        linear = tuple(self._times(t, c, t.kind) for t in a.linear for c in b_one)
+        linear += tuple(self._times(t, c, t.kind) for t in b.linear for c in a_one)
         a_carries, b_carries = bool(a.linear or a.quadratic), bool(b.linear or b.quadratic)
         constant = tuple(
             replace(
@@ -578,6 +579,17 @@ class _ExpressionWalk:
             for c in b.constant
         )
         return ExpressionTerms(linear, constant, quadratic)
+
+    def _times(self, t: Term, c: Term, kind: Kind) -> Term:
+        """*t*, a term with a variable, times the constant *c*, which reads 0 where it has no row.
+
+        A ``missing: 0`` parameter is held sparse, so a coordinate it has no
+        row at is its declared 0: the term stays there with a zero coefficient
+        and keeps its row, which ``0 == 3`` needs to bind. *t* is spread over
+        the dimensions of *c* it lacks first, as a product with a dense *c*
+        would be.
+        """
+        return times_constant(spread_term(self.scope, t, c.dims), c, kind, missing_is_zero=True)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.

@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 #: unrepresentable as a declared name.
 _RHS = '__rhs value__'
 
+#: Set on every row of the right-hand table of a product that reads a missing row as 0.
+_HIT = '__rhs row__'
+
 #: The one column of a scalar presence table: polars holds no table with rows and no columns.
 PRESENT = '__present__'
 
@@ -314,22 +317,30 @@ def _keyed(p: Term) -> tuple[Presence, ...]:
     return tuple(Presence(x.table, x.join_columns(p.dims)) for x in p.presences)
 
 
-def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
+def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False, *, missing_is_zero: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
     The right-hand value is renamed first: a suffix collision on ``CONSTANT`` would
     multiply a column by itself. A divide joins left, so a coordinate the
     divisor has no value for yields a null coefficient rather than dropping the
     term; a coordinate where the divisor is absent leaves the table, the
-    quotient being absent too. The presences of both sides travel out: at a
-    read *c* may be a variable at its primal.
+    quotient being absent too. With *missing_is_zero*, which needs *c*'s
+    dimensions among *a*'s, a coordinate *c* has no row at multiplies by 0
+    rather than dropping the term, and a null *c* holds stays null for the
+    refusals that read it. The presences of both sides travel out: at a read
+    *c* may be a variable at its primal.
     """
-    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RHS}), 'left' if divide else 'inner')
+    right = c.table.rename({CONSTANT: _RHS})
+    if missing_is_zero:
+        right = right.with_columns(pl.lit(value=True).alias(_HIT))
+    joined, out_dims = _paired(a, c, right, 'left' if divide or missing_is_zero else 'inner')
     if divide:
         for presence in c.presences:
             joined = presence.narrow(joined, presence.join_columns(c.dims))
 
     value, rhs = pl.col(a.value_column), pl.col(_RHS)
+    if missing_is_zero:
+        rhs = pl.when(pl.col(_HIT).is_null()).then(0.0).otherwise(rhs)
     combined = value / rhs if divide else value * rhs
     out = value_column(kind)
     table = joined.with_columns(combined.alias(out)).select(*out_dims, *carried_columns(kind))

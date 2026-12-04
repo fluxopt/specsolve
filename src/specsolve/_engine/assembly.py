@@ -7,7 +7,7 @@ during a build, because an entry built later reads what earlier ones produced.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ParamSpec, TypeVar, get_args
 
 import numpy as np
@@ -18,9 +18,8 @@ from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices
-from specsolve._engine.attaching import filled_out
 from specsolve._engine.queries import QueryBuilder
-from specsolve._engine.scope import Scope, join_on, reads_as_zero
+from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty
 from specsolve._engine.terms import Term, presences_of
 from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
@@ -425,8 +424,6 @@ class Assembly:
         qmatrix, quadratic_rows = self._quadratic_share(table, quadratic, name, c)
         if qmatrix is not None:
             term_rows = pl.concat([term_rows, quadratic_rows]).unique()
-        if term_rows.len() < rows.height:
-            term_rows = self._rows_a_written_zero_keeps(name, c, table, term_rows)
         rows, matrix, qmatrix, self.n_rows = self._drop_termless_rows(name, rows, matrix, qmatrix, term_rows, start)
         spread = _magnitude_range(matrix, COEFF)
         if spread is not None:
@@ -495,41 +492,6 @@ class Assembly:
         coverage.refuse_null_coefficients(stacked, f"constraint '{name}'", c.lhs, c.rhs)
         share, dropped = _collapsed(stacked, (ROW, COL_L, COL_R), ordered=True)
         return share, (stacked if dropped else share).get_column(ROW).unique()
-
-    def _rows_a_written_zero_keeps(
-        self, name: str, c: program.Constraint, table: pl.LazyFrame, kept: pl.Series
-    ) -> pl.Series:
-        """*kept* and every row a variable term reaches once each short ``missing: 0`` parameter is written out.
-
-        Such a parameter is left sparse ([`attach`][specsolve._engine.attaching.attach]),
-        so a term it multiplies has no row where it reads zero, and the row looks
-        as if no variable were in it. A zero the data writes keeps its row,
-        ``0 == 3`` included, so a missing one has to as well. The constraint is
-        walked again with those parameters filled, for the rows its terms reach
-        and nothing else. Only a constraint with a row left out walks twice.
-        """
-        short = [
-            p
-            for p in sorted(program.parameters_of(c.lhs, c.rhs))
-            if reads_as_zero(self.program.parameters[p].missing)
-            and self.attached.parameter_rows[p]
-            < math.prod(self.attached.dimensions[d].size for d in self.program.parameters[p].dims)
-        ]
-        if not short:
-            return kept
-        parameters = dict(self.attached.parameters)
-        for p in short:
-            dims = self.program.parameters[p].dims
-            parameters[p] = filled_out(parameters[p].pipe(collected), dims, 0, self.attached.dimensions).lazy()
-        written = QueryBuilder(replace(self.scope, data=replace(self.attached, parameters=parameters)), builds=True)
-        admits = declares_quadratic(c)
-        reached = [
-            join_on(table, p.table, p.dims, 'inner').select(ROW)
-            for side, expression in (('lhs', c.lhs), ('rhs', c.rhs))
-            for terms in (written.expression(expression, f"constraint '{name}' {side}", admits_quadratic=admits),)
-            for p in (*terms.linear, *terms.quadratic)
-        ]
-        return pl.concat([kept.to_frame(), *(r.pipe(collected) for r in reached)]).get_column(ROW).unique()
 
     def _drop_termless_rows(
         self,

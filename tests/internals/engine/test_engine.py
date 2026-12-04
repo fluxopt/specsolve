@@ -596,7 +596,7 @@ class TestTheObjectivesOwnKey:
 
 # --- order ---
 
-#: Ports whose model moves when the rows of a table are shuffled, and why.
+#: Ports whose model moves from one streamed build to the next, and why.
 MOVES = {
     'osemosys_utopia': (
         'a cost or a right-hand side summed over rows in no fixed order differs in its last bit (#1898)'
@@ -605,14 +605,6 @@ MOVES = {
 
 #: polars 1.x runs ``auto`` in memory, so only polars 2 streams a build above the limit.
 AUTO_STREAMS = int(pl.__version__.split('.')[0]) >= 2
-
-
-@pytest.fixture
-def port_that_holds(port: dict[str, Any], request: pytest.FixtureRequest) -> dict[str, Any]:
-    """*port*, expected to fail where ``MOVES`` says its model moves."""
-    if reason := MOVES.get(port['name']):
-        request.applymarker(pytest.mark.xfail(reason=reason))
-    return port
 
 
 def _built(port: dict[str, Any], given: Mapping[str, Any]) -> tuple[bytes, ...]:
@@ -668,11 +660,9 @@ class TestRowOrderCarriesNoMeaning:
         assert _built(port, given) == _built(port, given)
 
     @pytest.mark.parametrize('seed', [0, 1])
-    def test_shuffled_tables_build_the_same_model(self, port_that_holds: dict[str, Any], seed: int) -> None:
-        plain = _built(port_that_holds, sources(port_that_holds['name']))
-        assert _built(port_that_holds, _shuffled(port_that_holds, seed)) == plain, (
-            'shuffling the rows of a table built another model'
-        )
+    def test_shuffled_tables_build_the_same_model(self, port: dict[str, Any], seed: int) -> None:
+        plain = _built(port, sources(port['name']))
+        assert _built(port, _shuffled(port, seed)) == plain, 'shuffling the rows of a table built another model'
 
     def test_a_parameter_filled_with_its_declared_value_builds_the_same_model(self) -> None:
         """The rows that fill a missing value come back from two joins in no fixed order, and the build still holds."""
