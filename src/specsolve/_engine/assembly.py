@@ -220,6 +220,12 @@ class Assembly:
                     for (name, _), share in zip(ordered, unplaced, strict=True)
                 ]
             finally:
+                names = [name for name, _ in ordered]
+                _in_build_order(self.measured.omitted, names, tally.reached)
+                _in_build_order(self.measured.coefficients, names, tally.reached)
+                _in_build_order(self.measured.rhs, names, tally.reached)
+                if tally.reached <= len(ordered):
+                    self.measured.objective_range = None
                 reached = tally.seconds[: tally.reached]
                 self.split(
                     'build',
@@ -282,16 +288,11 @@ class Assembly:
     def _placed(self, name: str, share: _Unplaced) -> _ConstraintShare:
         """Constraint *name*'s *share*, its rows moved from zero to follow the rows placed before it.
 
-        Called in build order, so it also moves what the build measured of
-        *name* behind the constraints before it, and the diagnostics list them
-        in build order.
+        Called in build order.
         """
         rows, matrix, qmatrix, height = share
         offset, held = self.n_rows, self.constraints[name]
         self.n_rows = offset + height
-        _to_end(self.measured.omitted, name)
-        _to_end(self.measured.coefficients, name)
-        _to_end(self.measured.rhs, name)
         if not offset:
             return rows, matrix, qmatrix
         moved = pl.col(ROW) + offset
@@ -313,6 +314,7 @@ class Assembly:
             held = steps.together([self._build_variable(name, self.program.variables[name]) for name in names], tally)
             return [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
         finally:
+            _in_build_order(self.measured.bounds, names, tally.reached)
             self.split(
                 'build',
                 [('variable', name, s) for name, s in zip(names, tally.seconds[: tally.reached], strict=False)],
@@ -349,8 +351,7 @@ class Assembly:
     def _placed_variable(self, name: str, share: tuple[pl.DataFrame, pl.DataFrame]) -> pl.DataFrame:
         """Variable *name*'s columns moved from zero to follow the columns placed before it, and its ``cols``.
 
-        Called in the program's order, so it also moves the variable's measured
-        bounds behind the variables before it.
+        Called in the program's order.
         """
         indexed, cols = share
         offset = self.n_cols
@@ -358,7 +359,6 @@ class Assembly:
         if offset:
             indexed = indexed.with_columns((pl.col(COL) + offset).set_sorted())
         self.variables[name] = indices.Indexed(indexed.lazy(), offset, indexed.height)
-        _to_end(self.measured.bounds, name)
         return cols
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
@@ -763,14 +763,16 @@ def _waves(variables: Mapping[str, program.Variable]) -> list[list[str]]:
     return [wave for wave in waves if wave]
 
 
-def _to_end[V](measured: dict[str, V], name: str) -> None:
-    """*name*'s entry of *measured* moved behind the others, where it is held.
+def _in_build_order[V](measured: dict[str, V], names: list[str], reached: int) -> None:
+    """*measured*'s entries of *names* moved behind the rest, in *names*' order, and those from *reached* on dropped.
 
-    A dictionary keeps insertion order, and the diagnostics list what a
-    build measured in that order.
+    Entries built at once measure in the order they finish, and the
+    diagnostics list them in build order. One after the entry that raised
+    would not have been built one after another, so it leaves nothing.
     """
-    if name in measured:
-        measured[name] = measured.pop(name)
+    held = [(name, measured.pop(name)) for name in names if name in measured]
+    kept = set(names[:reached])
+    measured.update((name, value) for name, value in held if name in kept)
 
 
 def _spread(answered: Mapping[str, float | None]) -> tuple[float, float] | None:

@@ -10,7 +10,7 @@ import pytest
 import specsolve as sps
 from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
-from specsolve._engine import assembly, attaching, readback
+from specsolve._engine import assembly, attaching, readback, steps
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
@@ -133,6 +133,47 @@ class TestTheLapsOfABuildAndItsRuns:
         assert rebuilt == TIMINGS_BUILD[:4], (
             'the second build logs up to the entry that raised, it included, and nothing after'
         )
+
+    def test_an_entry_after_the_one_that_raised_is_not_built(self, monkeypatch):
+        """Entries build at once, yet one after a raise is not built and leaves no diagnostics (#2308)."""
+        real, finished = assembly.Assembly._build_constraint, []
+
+        def fails(self, name, c):
+            if name == 'balance':
+                raise RuntimeError('the build fails here')
+            share = yield from real(self, name, c)
+            finished.append(name)
+            return share
+
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)
+            with pytest.raises(RuntimeError, match='the build fails here'):
+                model.update(TIMINGS_DATA)
+            measured = model.diagnostics()
+        assert not finished, f'{finished} built after `balance` raised'
+        assert measured.coefficient_range.is_empty(), 'nothing is measured after `balance` raised'
+
+    def test_a_polars_error_in_a_shared_pass_stops_the_build_at_the_entry_that_asked(self, monkeypatch):
+        """`cap` finishes first, yet a raise in `balance`'s last pass keeps neither its lap nor its ranges (#2308)."""
+        real = assembly.Assembly._build_constraint
+
+        def fails(self, name, c):
+            share = yield from real(self, name, c)
+            if name == 'balance':
+                yield from steps.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')), small=True)
+            return share
+
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)
+            with pytest.raises(pl.exceptions.ColumnNotFoundError):
+                model.update(TIMINGS_DATA)
+            rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
+            measured = model.diagnostics()
+        assert rebuilt == TIMINGS_BUILD[:3], 'the build logs up to `balance`, which asked for the failing table'
+        assert measured.coefficient_range.get_column('constraint').to_list() == ['balance'], (
+            'the entry that raised keeps its ranges, and `cap`, after it, keeps none'
+        )
+        assert measured.objective_range is None, 'the objective builds after `balance` raised, so it has no range'
 
     @pytest.mark.parametrize(
         'laps',
