@@ -955,3 +955,42 @@ class TestWhatASetDoesToTheRestOfTheModel:
             assert model._built.tables.sos['set'].to_list() == [0, 0, 0, 0], (
                 'the emptied set left a hole, so a set number is a position rather than an index'
             )
+
+
+class TestTheObjectivesZeroFactors:
+    @pytest.mark.parametrize(
+        ('expression', 'a', 'linear', 'quadratic'),
+        [
+            pytest.param('sum(x * a * b)', [0.0, 1.0], 1, 0, id='a-cost-zero-at-one-coordinate'),
+            pytest.param('sum(x * a / b)', [0.0, 1.0], 2, 0, id='kept-under-a-divisor'),
+            pytest.param('sum(x * a * b) + sum((x * x) * a)', [0.0, 0.0], 0, 0, id='a-cost-zero-everywhere'),
+            pytest.param('sum((x * x) * a)', [0.0, 1.0], 0, 1, id='a-quadratic-cost'),
+        ],
+    )
+    def test_a_zero_factor_leaves_before_it_multiplies_a_variable(self, monkeypatch, expression, a, linear, quadratic):
+        """The rows reaching the objective's stack are those a zero factor did not empty, unless the objective divides."""
+        seen: dict[str, int] = {}
+        walk = QueryBuilder.expression
+
+        def counted(self, expr, context, **flags):
+            terms = walk(self, expr, context, **flags)
+            if context == 'objective':
+                seen['linear'] = sum(t.table.select(pl.len()).collect().item() for t in terms.linear)
+                seen['quadratic'] = len(terms.quadratic)
+            return terms
+
+        monkeypatch.setattr(QueryBuilder, 'expression', counted)
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'parameters': {'a': {'dims': ['i']}, 'b': {'dims': ['i']}},
+            'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 1, 'upper': 1}}},
+            'objective': {'sense': 'minimize', 'expression': expression},
+        }
+        data = {
+            'i': [0, 1],
+            'a': pl.DataFrame({'i': [0, 1], 'value': a}),
+            'b': pl.DataFrame({'i': [0, 1], 'value': [3.0, 2.0]}),
+        }
+        sps.build(spec, data).close()
+        assert seen['linear'] == linear, f'{linear} linear coefficient row(s) reach the stack'
+        assert seen['quadratic'] == quadratic, f'{quadratic} quadratic term(s) reach the stack'

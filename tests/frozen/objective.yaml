@@ -12,6 +12,13 @@ models:
     parameters: {c: {dims: [i]}}
     variables: {x: {dims: [i], bounds: {lower: 1, upper: 1}}, y: {dims: [j], bounds: {lower: 1, upper: 1}}}
     constraints: {floor: {dims: [i], expression: x >= 0}}
+  # x pinned to 1 under a product of two factors, the first zero at i = 0, so the product there is zero whatever the second holds.
+  - &zero_cost
+    dimensions: {i: {dtype: int}}
+    parameters: {a: {dims: [i]}, b: {dims: [i]}}
+    variables: {x: {dims: [i], bounds: {lower: 1, upper: 1}}}
+    constraints: {floor: {dims: [i], expression: x >= 0}}
+    objective: {sense: minimize, expression: sum(x * a * b)}
 data:
   # sum(x * a) is 2, sum(y * b) is 30 and sum(c) is 200, so a broadcast is a different number and not a coincidence.
   - &distinct
@@ -85,3 +92,28 @@ cases:
     sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 10.0]}, need: 90.0}
     call: solve
     expect: {status: warning, termination: infeasible}
+  - &zero_factor
+    id: a-factor-that-is-zero-at-a-coordinate/leaves-the-objective-what-it-sums
+    why: a is zero at 0, so the objective is 1 * 2 at 1 alone.
+    spec: *zero_cost
+    sources: {i: [0, 1], a: {i: [0, 1], value: [0.0, 1.0]}, b: {i: [0, 1], value: [3.0, 2.0]}}
+    call: both
+    lp: true
+    expect: {objective: 2.0}
+  - &zero_refused
+    id: a-factor-that-is-zero-at-a-coordinate/times-an-infinite-value-is-still-refused
+    why: Zero times an infinite value has no number, and a zero factor is not read as an absent term over it.
+    spec: *zero_cost
+    sources: {i: [0, 1], a: {i: [0, 1], value: [0.0, 1.0]}, b: {i: [0, 1], value: [.inf, 2.0]}}
+    call: build
+    expect: {raises: DataError, says: are not finite}
+  - <<: *zero_refused
+    id: a-factor-that-is-zero-at-a-coordinate/over-a-zero-divisor-is-still-refused
+    why: Zero over zero has no number, and a zero numerator is not read as an absent term over the divisor.
+    patch: {objective.expression: sum(x * a / b)}
+    sources: {i: [0, 1], a: {i: [0, 1], value: [0.0, 1.0]}, b: {i: [0, 1], value: [0.0, 2.0]}}
+  - <<: *zero_refused
+    id: a-factor-that-is-zero-at-a-coordinate/times-a-power-past-the-largest-number-is-still-refused
+    why: 1e200 squared is infinite, so zero times it has no number, though every value the data holds is finite.
+    patch: {objective.expression: sum(x * a * b ** 2)}
+    sources: {i: [0, 1], a: {i: [0, 1], value: [0.0, 1.0]}, b: {i: [0, 1], value: [1.0e+200, 2.0]}}
