@@ -17,7 +17,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._collect import collected, in_memory
-from specsolve._engine import coverage, indices
+from specsolve._engine import coverage, indices, steps
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
+    from specsolve._engine.steps import Steps
 
 
 #: The most columns or rows a model may reach for its build to collect in memory.
@@ -43,6 +44,8 @@ _Args = ParamSpec('_Args')
 
 #: One constraint's ``rows``, its share of the matrix, and its quadratic share.
 _ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]
+#: A constraint's share with its rows numbered from zero, and how many rows it holds.
+_Unplaced = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None, int]
 
 #: The tables a sink reads, as schemas.
 _COLS = ('lb', 'ub', 'vtype')
@@ -200,9 +203,16 @@ class Assembly:
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [self._timed('constraint', name, self._build_constraint, name, c) for name, c in ordered]
             o = self.program.objective
-            objective = None if o is None else self._timed('objective', None, self._build_objective, o)
+            *unplaced, objective = steps.together(
+                [*(self._build_constraint(name, c) for name, c in ordered), self._build_objective(o)]
+            )
+            built = [
+                self._timed('constraint', name, self._placed, name, share)
+                for (name, _), share in zip(ordered, unplaced, strict=True)
+            ]
+            if o is not None:
+                self.lap('build', 'objective', None)
 
         stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
         matrix_starts = _row_starts(stacked, self.n_rows)
@@ -254,18 +264,41 @@ class Assembly:
             for entries in (self.program.variables, self.program.constraints)
         )
 
+    def _placed(self, name: str, share: _Unplaced) -> _ConstraintShare:
+        """Constraint *name*'s *share*, its rows moved from zero to follow the rows placed before it.
+
+        Called in build order, so it also moves what the build measured of
+        *name* behind the constraints before it, and the diagnostics list them
+        in build order.
+        """
+        rows, matrix, qmatrix, height = share
+        offset, held = self.n_rows, self.constraints[name]
+        self.n_rows = offset + height
+        for measured in (self.measured.omitted, self.measured.coefficients, self.measured.rhs):
+            if name in measured:
+                measured[name] = measured.pop(name)
+        if not offset:
+            return rows, matrix, qmatrix
+        moved = pl.col(ROW) + offset
+        self.constraints[name] = indices.Indexed(held.table.with_columns(moved), offset, held.height)
+        return (
+            rows.with_columns(moved),
+            None if matrix is None else matrix.with_columns(moved),
+            None if qmatrix is None else qmatrix.with_columns(moved),
+        )
+
     def _matrix_share(
         self, tables: list[pl.LazyFrame], name: str, *expressions: program.Expression
-    ) -> tuple[pl.DataFrame, pl.Series]:
+    ) -> Steps[tuple[pl.DataFrame, pl.Series]]:
         """One constraint's share: in ``(row, col)`` order, repeated cells summed.
 
         Returns:
             The share, and the rows that had any term, read before the prune: a
             row whose every coefficient is zero is not a row with no terms.
         """
-        stacked = pl.concat(tables).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, name, *expressions)
-        share, dropped = _collapsed(stacked, (ROW, COL), ordered=True)
+        stacked = yield from steps.collect(pl.concat(tables))
+        yield from coverage.refuse_null_coefficients(stacked, name, *expressions)
+        share, dropped = yield from _collapsed(stacked, (ROW, COL), ordered=True)
         return share, stacked.get_column(ROW).unique() if dropped else _ordered_rows(share)
 
     # ------------------------------------------------------------------
@@ -299,7 +332,7 @@ class Assembly:
             bounded = indices.in_position_order(bounds.pipe(collected), COL)
         cols = bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
-        if (spread := _magnitude_range(bounded, 'lb', 'ub')) is not None:
+        if (spread := steps.run(_magnitude_range(bounded, 'lb', 'ub'))) is not None:
             self.measured.bounds[name] = spread
         return cols
 
@@ -342,8 +375,8 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
-    def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """One constraint as its ``rows``, its share of the matrix, and its quadratic share.
+    def _build_constraint(self, name: str, c: program.Constraint) -> Steps[_Unplaced]:
+        """One constraint as its ``rows``, its share of the matrix, its quadratic share, and its height, rows from zero.
 
         The [`coverage`][] checks run in its table's order, before an aggregate
         can hide a hole. A row is built where either matrix has a term, and the
@@ -352,12 +385,11 @@ class Assembly:
         indexed only once the presences that narrow it are known, so a sparse
         absence never meets the full product of its dimensions.
         """
-        start = self.n_rows
         if is_empty(c, self.attached):
-            return self._without_a_row(name, self._empty_table(c.dims, ROW), start)
-        admitted = None if c.where is None else indices.table(self.scope, c.dims, c.where, ROW, start)
+            return self._without_a_row(name, self._empty_table(c.dims, ROW))
+        admitted = None if c.where is None else (yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0))
         if admitted is not None and not admitted.height:
-            return self._without_a_row(name, admitted, start)
+            return self._without_a_row(name, admitted)
         admits = declares_quadratic(c)
         lhs = self.builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
         rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
@@ -366,9 +398,9 @@ class Assembly:
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
         if admitted is None:
-            indexed = indices.table(self.scope, c.dims, None, ROW, start, presences)
+            indexed = yield from indices.table_steps(self.scope, c.dims, None, ROW, 0, presences)
         elif presences:
-            indexed = indices.narrowed_by(admitted, c.dims, ROW, start, presences)
+            indexed = yield from indices.narrowed_by(admitted, c.dims, ROW, 0, presences)
         else:
             indexed = admitted
         if presences:
@@ -377,29 +409,28 @@ class Assembly:
             )
             if declared > indexed.height:
                 self.measured.omitted[name] = self.measured.omitted.get(name, 0) + declared - indexed.height
-        self.n_rows = start + indexed.height
         table = indexed.lazy()
-        self.constraints[name] = indices.Indexed(table, start, indexed.height)
+        self.constraints[name] = indices.Indexed(table, 0, indexed.height)
 
         subject = f"constraint '{name}'"
-        coverage.refuse_null_constants(
+        yield from coverage.refuse_null_constants(
             coverage.narrowed_to_rows(table, [p for p, _ in constant]),
             program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs)),
             subject,
         )
-        rows = coverage.constant_side(self.scope, table, constant, c, subject)
+        rows = yield from coverage.constant_side(self.scope, table, constant, c, subject)
 
         if not linear and not quadratic:
             none = pl.Series(ROW, [], dtype=_DTYPES[ROW])
-            rows, _, _, self.n_rows = self._drop_termless_rows(name, rows, _stack([], _MATRIX), None, none, start)
-            return rows, None, None
+            rows, _, _, height = self._drop_termless_rows(name, rows, _stack([], _MATRIX), None, none)
+            return rows, None, None, height
 
         tables = []
         carried_order: MaintainOrderJoin | None = 'left_right' if len(linear) == 1 else None
         dense = c.where is None and not presences
         for p, sign in linear:
             if dense and set(p.dims) == set(c.dims):
-                placed = p.table.with_columns(self._dense_row(c.dims, start).alias(ROW))
+                placed = p.table.with_columns(self._dense_row(c.dims).alias(ROW))
             else:
                 placed = join_on(table, p.table, p.dims, 'inner', maintain_order=carried_order)
             tables.append(
@@ -410,20 +441,20 @@ class Assembly:
                 )
             )
         matrix, term_rows = (
-            self._matrix_share(tables, subject, c.lhs, c.rhs)
+            (yield from self._matrix_share(tables, subject, c.lhs, c.rhs))
             if tables
             else (_stack([], _MATRIX), pl.Series(ROW, [], dtype=_DTYPES[ROW]))
         )
-        qmatrix, quadratic_rows = self._quadratic_share(table, quadratic, name, c)
+        qmatrix, quadratic_rows = yield from self._quadratic_share(table, quadratic, name, c)
         if qmatrix is not None:
             term_rows = pl.concat([term_rows, quadratic_rows]).unique()
-        rows, matrix, qmatrix, self.n_rows = self._drop_termless_rows(name, rows, matrix, qmatrix, term_rows, start)
-        spread = _magnitude_range(matrix, COEFF)
+        rows, matrix, qmatrix, height = self._drop_termless_rows(name, rows, matrix, qmatrix, term_rows)
+        spread, sides = yield from _magnitude_ranges((matrix, (COEFF,)), (rows, ('rhs',)))
         if spread is not None:
             self.measured.coefficients[name] = spread
-        if (sides := _magnitude_range(rows, 'rhs')) is not None:
+        if sides is not None:
             self.measured.rhs[name] = sides
-        return rows, matrix, qmatrix
+        return rows, matrix, qmatrix, height
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """What an empty entry gets in place of its indexed table: its columns, no rows.
@@ -435,20 +466,18 @@ class Assembly:
             self._empty_tables[dims, index] = indices.nothing(self.scope, dims, index)
         return self._empty_tables[dims, index]
 
-    def _without_a_row(
-        self, name: str, indexed: pl.DataFrame, start: int
-    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+    def _without_a_row(self, name: str, indexed: pl.DataFrame) -> _Unplaced:
         """A constraint that holds no row, with no query built for its terms.
 
         Its terms could only narrow its rows further, so querying them would
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self.constraints[name] = indices.Indexed(indexed.lazy(), start, 0)
-        return _stack([], _ROWS), None, None
+        self.constraints[name] = indices.Indexed(indexed.lazy(), 0, 0)
+        return _stack([], _ROWS), None, None, 0
 
-    def _dense_row(self, dims: tuple[str, ...], start: int) -> pl.Expr:
-        """The row a coordinate lands on in an entry indexed over the whole product of *dims* from *start*.
+    def _dense_row(self, dims: tuple[str, ...]) -> pl.Expr:
+        """The row a coordinate lands on in an entry indexed over the whole product of *dims* from zero.
 
         Such an entry numbers its rows row-major over the positions
         ([`indices.table`][specsolve._engine.indices.table]), so a term
@@ -456,11 +485,11 @@ class Assembly:
         [`tidy_sources`][specsolve._sources.tidy_sources] admits no label outside its dimension, so every coordinate a
         term carries is a row of the entry, as the join would find.
         """
-        return pl.lit(start, dtype=pl.Int64) + self.scope.row_major(dims, self.scope.position_of)
+        return self.scope.row_major(dims, self.scope.position_of)
 
     def _quadratic_share(
         self, table: pl.LazyFrame, quadratic: list[tuple[Term, float]], name: str, c: program.Constraint
-    ) -> tuple[pl.DataFrame | None, pl.Series]:
+    ) -> Steps[tuple[pl.DataFrame | None, pl.Series]]:
         """One constraint's quadratic coefficients as ``(row, col_l, col_r, coeff)``, in that order.
 
         Pairs are ordered by column index for [`_objective_quadratic`][]'s
@@ -481,9 +510,9 @@ class Assembly:
             )
             for p, sign in quadratic
         ]
-        stacked = pl.concat(tables).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, f"constraint '{name}'", c.lhs, c.rhs)
-        share, dropped = _collapsed(stacked, (ROW, COL_L, COL_R), ordered=True)
+        stacked = yield from steps.collect(pl.concat(tables))
+        yield from coverage.refuse_null_coefficients(stacked, f"constraint '{name}'", c.lhs, c.rhs)
+        share, dropped = yield from _collapsed(stacked, (ROW, COL_L, COL_R), ordered=True)
         return share, (stacked if dropped else share).get_column(ROW).unique()
 
     def _drop_termless_rows(
@@ -493,20 +522,19 @@ class Assembly:
         matrix: pl.DataFrame,
         qmatrix: pl.DataFrame | None,
         kept: pl.Series,
-        start: int,
     ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None, int]:
         """Rows that kept no variable term are not built, and the entry's rows close up.
 
         *kept* is read before zeros are pruned, so a row whose every term is
-        zero stays: ``0 >= 10`` is infeasible. Survivors renumber from *start*,
+        zero stays: ``0 >= 10`` is infeasible. Survivors renumber from zero,
         because the dual read-back reads an entry's rows by position. Every row either
         share holds is in *kept*, so each of its coefficients moves with its row.
         """
         if kept.len() == rows.height:
-            return rows, matrix, qmatrix, start + rows.height
+            return rows, matrix, qmatrix, rows.height
 
         surviving = rows.filter(pl.col(ROW).is_in(kept)).sort(ROW)
-        renumber = surviving.select(ROW).with_row_index('__new__', offset=start)
+        renumber = surviving.select(ROW).with_row_index('__new__')
         self.measured.omitted[name] = self.measured.omitted.get(name, 0) + rows.height - surviving.height
         remap = dict(zip(renumber.get_column(ROW), renumber.get_column('__new__'), strict=True))
         rows = surviving.with_columns(pl.col(ROW).replace_strict(remap))
@@ -516,10 +544,10 @@ class Assembly:
         kept_table = (
             self.constraints[name].table.filter(pl.col(ROW).is_in(kept)).with_columns(pl.col(ROW).replace_strict(remap))
         )
-        self.constraints[name] = indices.Indexed(kept_table, start, surviving.height)
-        return rows, matrix, qmatrix, start + surviving.height
+        self.constraints[name] = indices.Indexed(kept_table, 0, surviving.height)
+        return rows, matrix, qmatrix, surviving.height
 
-    def _build_objective(self, o: program.Objective | None) -> pl.DataFrame | None:
+    def _build_objective(self, o: program.Objective | None) -> Steps[pl.DataFrame | None]:
         """The objective as ``(col, coeff)``, or ``None`` if it has no terms.
 
         With no objective declared the sense stays ``min`` and the constant
@@ -529,7 +557,7 @@ class Assembly:
         if o is None:
             return None
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
-        coverage.refuse_null_constants(
+        yield from coverage.refuse_null_constants(
             [p.table for p in terms.constant], program.parameters_of(*coverage.divisors_of(o.expression)), 'objective'
         )
         for p in terms.constant:
@@ -537,19 +565,21 @@ class Assembly:
                 f'objective constant term has dimensions {list(p.dims)} — the language refuses a '
                 f'variable-free term of an objective that carries any'
             )
-            self.obj_const += p.table.select(pl.col(CONSTANT).sum()).pipe(collected).item() or 0.0
+            self.obj_const += (yield from steps.collect(p.table.select(pl.col(CONSTANT).sum()))).item() or 0.0
         self.obj_sense = o.sense
-        self.quad = self._objective_quadratic(terms.quadratic, o.expression)
+        self.quad = yield from self._objective_quadratic(terms.quadratic, o.expression)
         if not terms.linear:
             return None
         tables = [p.table.select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF)) for p in terms.linear]
-        stacked = pl.concat(tables).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, 'objective', o.expression)
-        objective, _ = _collapsed(stacked, (COL,), ordered=False, space=self.n_cols)
-        self.measured.objective_range = _magnitude_range(objective, COEFF)
+        stacked = yield from steps.collect(pl.concat(tables))
+        yield from coverage.refuse_null_coefficients(stacked, 'objective', o.expression)
+        objective, _ = yield from _collapsed(stacked, (COL,), ordered=False, space=self.n_cols)
+        self.measured.objective_range = yield from _magnitude_range(objective, COEFF)
         return objective
 
-    def _objective_quadratic(self, quadratic: tuple[Term, ...], expression: program.Expression) -> pl.DataFrame | None:
+    def _objective_quadratic(
+        self, quadratic: tuple[Term, ...], expression: program.Expression
+    ) -> Steps[pl.DataFrame | None]:
         """The objective's quadratic part as ``(col_l, col_r, coeff)``, or ``None``.
 
         One row per unordered pair, at the coefficient the file wrote, not
@@ -559,9 +589,9 @@ class Assembly:
         if not quadratic:
             return None
         tables = [p.table.select(*_ordered_pair(), pl.col(COEFF)) for p in quadratic]
-        stacked = pl.concat(tables).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, 'objective', expression)
-        quad, _ = _collapsed(stacked, (COL_L, COL_R), ordered=True)
+        stacked = yield from steps.collect(pl.concat(tables))
+        yield from coverage.refuse_null_coefficients(stacked, 'objective', expression)
+        quad, _ = yield from _collapsed(stacked, (COL_L, COL_R), ordered=True)
         return quad
 
 
@@ -607,11 +637,25 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
 
 
-def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] | None:
+def _magnitude_range(table: pl.DataFrame, *columns: str) -> Steps[tuple[float, float] | None]:
     """The smallest and largest magnitude across *columns*, or ``None`` where none has one.
 
     Zero and infinity are dropped, as in the ``Bound`` and ``RHS`` lines a solver prints.
     """
+    (spread,) = yield from _magnitude_ranges((table, columns))
+    return spread
+
+
+def _magnitude_ranges(*asked: tuple[pl.DataFrame, tuple[str, ...]]) -> Steps[list[tuple[float, float] | None]]:
+    """[`_magnitude_range`][] of each ``(table, columns)`` in *asked*, read in one round."""
+    answered = yield from steps.collect_all(
+        [table.lazy().select(_magnitude_sides(columns)) for table, columns in asked]
+    )
+    return [_spread(answer.row(0, named=True)) for answer in answered]
+
+
+def _magnitude_sides(columns: tuple[str, ...]) -> list[pl.Expr]:
+    """The four extremes [`_spread`][] reads, per column."""
     sides: list[pl.Expr] = []
     for i, column in enumerate(columns):
         value = pl.col(column)
@@ -622,7 +666,11 @@ def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] 
             value.filter(finite & down).max().alias(f'#low-{i}'),
             value.filter(finite & down).min().alias(f'#high-{i}'),
         ]
-    answered = table.select(sides).row(0, named=True)
+    return sides
+
+
+def _spread(answered: dict[str, float | None]) -> tuple[float, float] | None:
+    """The smallest and largest magnitude among [`_magnitude_sides`][]'s answers, or ``None``."""
     lows = [abs(bound) for name, bound in answered.items() if name.startswith('#low') and bound is not None]
     highs = [abs(bound) for name, bound in answered.items() if name.startswith('#high') and bound is not None]
     return (min(lows), max(highs)) if lows else None
@@ -630,7 +678,7 @@ def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] 
 
 def _collapsed(
     stacked: pl.DataFrame, keys: tuple[str, ...], *, ordered: bool, space: int | None = None
-) -> tuple[pl.DataFrame, bool]:
+) -> Steps[tuple[pl.DataFrame, bool]]:
     """*stacked* with repeated *keys* summed and zeros dropped, in key order where *ordered* — and whether a zero went.
 
     The sort and the aggregate run only when a linear probe says they would
@@ -639,16 +687,18 @@ def _collapsed(
     becomes a zero only at the aggregate, so the prune runs again there.
     Unordered, a repeat is probed over *space*, the contiguous index count.
     """
-    pruned = _pruned(stacked.rechunk())
+    pruned = yield from _pruned(stacked.rechunk())
     dropped = pruned.height != stacked.height
     stacked = pruned
     if ordered:
         tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
-        probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), tied.any().alias('#repeated'))
+        probes = yield from steps.collect(
+            stacked.lazy().select(_in_key_order(keys).all().alias('#ordered'), tied.any().alias('#repeated'))
+        )
         in_order, repeated = probes.row(0)
         if not in_order:
-            stacked = _sorted(stacked, keys)
-            repeated = stacked.select(tied.any()).item()
+            stacked = yield from _sorted(stacked, keys)
+            repeated = (yield from steps.collect(stacked.lazy().select(tied.any()))).item()
     else:
         assert space is not None and len(keys) == 1, 'an unordered probe counts one contiguous integer key'
         repeated = _repeats_an_index(stacked.get_column(keys[0]), space)
@@ -657,24 +707,24 @@ def _collapsed(
     aggregated = stacked.lazy().group_by(*keys).agg(pl.col(COEFF).sum())
     if ordered:
         aggregated = aggregated.sort(*keys)
-    summed = aggregated.pipe(collected)
-    share = _pruned(summed)
+    summed = yield from steps.collect(aggregated)
+    share = yield from _pruned(summed)
     return share, dropped or share.height != summed.height
 
 
-def _sorted(stacked: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
+def _sorted(stacked: pl.DataFrame, keys: tuple[str, ...]) -> Steps[pl.DataFrame]:
     """*stacked* sorted by *keys*, on one integer that orders as they do where one can hold them all.
 
     The keys are solver indices, never negative, so each is a digit in a base one past
     its largest value.
     """
-    largest = stacked.select(pl.col(k).max() for k in keys).row(0)
+    largest = (yield from steps.collect(stacked.lazy().select(pl.col(k).max() for k in keys))).row(0)
     if math.prod(value + 1 for value in largest) >= 2**63:
-        return stacked.sort(*keys)
+        return (yield from steps.collect(stacked.lazy().sort(*keys)))
     position: pl.Expr = pl.lit(0, dtype=pl.Int64)
     for key, value in zip(keys, largest, strict=True):
         position = position * (value + 1) + pl.col(key).cast(pl.Int64)
-    return stacked.sort(position)
+    return (yield from steps.collect(stacked.lazy().sort(position)))
 
 
 def _in_key_order(keys: tuple[str, ...]) -> pl.Expr:
@@ -706,15 +756,15 @@ def _repeats_an_index(keys: pl.Series, count: int) -> bool:
     return int(np.count_nonzero(seen)) != keys.len()
 
 
-def _pruned(matrix: pl.DataFrame) -> pl.DataFrame:
+def _pruned(matrix: pl.DataFrame) -> Steps[pl.DataFrame]:
     """*matrix* without its exactly-zero coefficients — unchanged, and not rechunked, when it has none.
 
     A pruned share no longer says which rows had terms, so
     [`Assembly._matrix_share`][] reads that set before pruning.
     """
-    if not matrix.select(pl.col(COEFF).eq(0).any()).item():
+    if not (yield from steps.collect(matrix.lazy().select(pl.col(COEFF).eq(0).any()))).item():
         return matrix
-    return matrix.filter(pl.col(COEFF) != 0).rechunk()
+    return (yield from steps.collect(matrix.lazy().filter(pl.col(COEFF) != 0))).rechunk()
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:

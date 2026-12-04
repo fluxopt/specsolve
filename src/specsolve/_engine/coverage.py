@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 from mathspec import program
 
-from specsolve._collect import collected, collected_all
+from specsolve._engine import steps
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.terms import constant_scalar
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
 
     from specsolve._engine.scope import Scope
+    from specsolve._engine.steps import Steps
     from specsolve._engine.terms import Term
 
 
@@ -44,7 +45,7 @@ def divisors_of(*expressions: program.Expression) -> tuple[program.Expression, .
     return tuple(node.divisor for node in program.walk(*expressions) if isinstance(node, program.Divide))
 
 
-def refuse_null_coefficients(stacked: pl.DataFrame, subject: str, *expressions: program.Expression) -> None:
+def refuse_null_coefficients(stacked: pl.DataFrame, subject: str, *expressions: program.Expression) -> Steps[None]:
     """A null coefficient in *stacked* means a divisor had no value where the model divided.
 
     One that is not finite has no number to build either.
@@ -55,9 +56,12 @@ def refuse_null_coefficients(stacked: pl.DataFrame, subject: str, *expressions: 
         DataError: Naming the divisor parameters of *expressions* and the
             count of undefined coefficients.
     """
-    coeff = stacked.get_column(COEFF)
+    coeff = pl.col(COEFF)
     divisors = program.parameters_of(*divisors_of(*expressions))
-    _refuse_undefined(int(coeff.null_count()), int(coeff.is_finite().not_().sum()), divisors, subject)
+    counts = yield from steps.collect(
+        stacked.lazy().select(coeff.null_count().alias('null'), coeff.is_finite().not_().sum().alias('non_finite'))
+    )
+    _refuse_undefined(int(counts.item(0, 'null')), int(counts.item(0, 'non_finite')), divisors, subject)
 
 
 def refuse_null_constants(
@@ -65,7 +69,7 @@ def refuse_null_constants(
     divisors: Collection[str],
     subject: str,
     message: Callable[[str, int], str] = sparse_divisor_message,
-) -> None:
+) -> Steps[None]:
     """A null value in a constant term means a divisor had no value where the model divided.
 
     One that is not finite has no number to build either.
@@ -80,7 +84,7 @@ def refuse_null_constants(
     if not divisors:
         return
     cval = pl.col(CONSTANT)
-    counts = collected_all(
+    counts = yield from steps.collect_all(
         [
             table.select(
                 cval.null_count().alias('null'), cval.cast(pl.Float64).is_finite().not_().sum().alias('non_finite')
@@ -128,7 +132,7 @@ def constant_side(
     terms: Sequence[tuple[Term, float]],
     c: program.Constraint,
     subject: str,
-) -> pl.DataFrame:
+) -> Steps[pl.DataFrame]:
     """One constraint's rows as ``(row, sense, rhs)``, every constant term covering the rows it is given.
 
     A coordinate a term has no row for contributes zero, and the coverage
@@ -161,12 +165,14 @@ def constant_side(
         carrier = carrier.with_columns(gap.alias(f'__gap {i}__'))
         gaps[f'__gap {i}__'] = owed
 
-    built = carrier.select(
-        ROW,
-        pl.lit(c.sense, dtype=SENSE).alias('sense'),
-        accumulated.cast(pl.Float64).alias('rhs'),
-        *gaps,
-    ).pipe(collected)
+    built = yield from steps.collect(
+        carrier.select(
+            ROW,
+            pl.lit(c.sense, dtype=SENSE).alias('sense'),
+            accumulated.cast(pl.Float64).alias('rhs'),
+            *gaps,
+        )
+    )
     if not gaps:
         return built
     owed = [parameters for column, parameters in gaps.items() if built.get_column(column).any()]

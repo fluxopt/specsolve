@@ -16,7 +16,7 @@ from specsolve._answer.outputs import kinds_of
 from specsolve._answer.records import Record
 from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
 from specsolve._collect import collected
-from specsolve._engine import coverage, indices
+from specsolve._engine import coverage, indices, steps
 from specsolve._engine.assembly import declares_quadratic
 from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
@@ -356,11 +356,13 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     dims = builder.scope.spanned(terms)
     carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
-    coverage.refuse_null_constants(
-        [_holed(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)],
-        program.parameters_of(*coverage.divisors_of(expr)),
-        context,
-        reported_divisor_message,
+    steps.run(
+        coverage.refuse_null_constants(
+            [_holed(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)],
+            program.parameters_of(*coverage.divisors_of(expr)),
+            context,
+            reported_divisor_message,
+        )
     )
 
     added = builder.summed_onto(terms, carrier, absent='zero')
