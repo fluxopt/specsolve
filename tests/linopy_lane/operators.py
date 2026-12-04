@@ -241,8 +241,8 @@ def operator_sum_back(array: Any, *, over: str, within: Any, wrap: bool, by: Any
     contributes a **zero**, never an absence: a window is a sum, so an absent
     term is one term fewer and a window at the first position is short,
     not empty. A window that reaches nothing, a width of zero or only absent
-    slots, is an empty sum and reads zero; a row it leaves with no variable is
-    not built.
+    slots, is an empty sum and reads zero; a row it leaves with no variable
+    stays, with its constants alone.
 
     ``by=`` stops the window at each group's edge. A coordinate with no
     window is absent: one the relation places in no group, or one a

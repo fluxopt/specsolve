@@ -104,8 +104,8 @@ its dimensions' own type, and `content` checks what that shows: every label
 one of its dimension's, no coordinate given twice, and a row wherever the spec
 refuses to lack one. Each relation and parameter has one row of each. `fill`,
 `specialize` and `assumptions` follow, once each: the missing rows a divisor
-reads written in, the program rewritten with the conditions the data decides,
-and the spec's assumptions checked.
+or a power reads written in, the program rewritten with the conditions the
+data decides, and the spec's assumptions checked.
 
 ## The entry a build spends
 

@@ -15,6 +15,7 @@ construct becomes is the table in ``docs/about/linopy.md``.
 from __future__ import annotations
 
 import functools
+import graphlib
 import math
 import operator
 from dataclasses import replace
@@ -79,7 +80,8 @@ def build_model(
 
 
 def _build_variables(ctx: EvaluationContext) -> None:
-    for name, vdef in ctx.program.variables.items():
+    for name in _in_build_order(ctx.program.variables):
+        vdef = ctx.program.variables[name]
         with note(f"while building variable '{name}'"):
             coords = {d: ctx.master_coords[d] for d in vdef.dims}
             mask = evaluate_where(vdef.where, ctx)
@@ -95,6 +97,14 @@ def _build_variables(ctx: EvaluationContext) -> None:
                 binary=vdef.domain == 'binary',
                 integer=vdef.domain == 'integer',
             )
+
+
+def _in_build_order(variables: Mapping[str, program.Variable]) -> tuple[str, ...]:
+    """Each variable's name after the names of the variables its ``where:`` reads, which it masks itself by."""
+    reads = {
+        name: [n for n in variables if v.where is not None and n in v.where.names_read] for name, v in variables.items()
+    }
+    return tuple(graphlib.TopologicalSorter(reads).static_order())
 
 
 def _bound(bound: program.Expression | None, ctx: EvaluationContext, open_side: float) -> Any:
@@ -196,10 +206,8 @@ def _build_constraints(ctx: EvaluationContext) -> None:
                 continue
             lhs = _linear_where_squares_vanish(_eval(row.lhs, ctx), context)
             rhs = _linear_where_squares_vanish(_eval(row.rhs, ctx), context)
-            if _term_free(lhs) and _term_free(rhs):
-                continue
-
             term, other, sense = _sides(lhs, rhs, row.sense)
+            term = _holding_every_row(context, term, ctx.model)
             if (gap := absence.holes(other)) is not None:
                 mask, other = mask & ~gap, other.fillna(0.0)
                 if not bool(np.asarray(mask).any()):
@@ -296,22 +304,66 @@ def _sides(lhs: Any, rhs: Any, sense: program.ConstraintSense) -> tuple[Any, Any
     answering anything else with a ``TypeError`` naming a linopy type. Reading
     the row from the other side reverses the comparison.
 
-    Reached only once a side is known to carry a term, so the ``rhs`` returned
-    where the ``lhs`` is term-free is the one that does.
+    Where neither side carries a term, the ``rhs`` comes back on the left, for
+    [`_holding_every_row`][] to make an expression of.
     """
     if not _term_free(lhs):
         return lhs, rhs, sense
     return rhs, lhs, _FLIPPED[sense]
 
 
+def _holding_every_row(context: str, side: Any, model: linopy.Model) -> Any:
+    """*side* as an expression with a variable slot at every row it does not leave absent.
+
+    The language keeps a row that a sum or the data leaves with no variable,
+    such as ``0 >= 10``, and drops only a row absence reaches. linopy builds
+    no row without a variable slot, so such a row takes one existing column at
+    coefficient zero, which the solve keeps under ``sanitize_zeros=False``. A
+    row arithmetic made absent is null under v1, and stays out.
+
+    Raises:
+        OracleCannotBuildError: A row with no variable in a model with no column.
+    """
+    from linopy import LinearExpression
+
+    held = _a_column(model)
+    if not hasattr(side, 'to_linexpr') and not hasattr(side, 'nterm'):
+        if held is None:
+            raise OracleCannotBuildError(f'{context}: the linopy lane cannot build a row in a model with no column')
+        gap = absence.holes(side)
+        expression = 0 * held + (side if gap is None else side.fillna(0.0))
+        return expression if gap is None else expression.where(~gap)
+    expression = side.to_linexpr() if hasattr(side, 'to_linexpr') else side
+    vacant = (expression.vars == -1).all('_term') & ~expression.isnull()
+    if not bool(vacant.any()):
+        return expression
+    if held is None:
+        raise OracleCannotBuildError(f'{context}: the linopy lane cannot build a row in a model with no column')
+    if expression.nterm == 0:
+        return expression + 0 * held
+    first = vacant & (xr.DataArray(np.arange(expression.nterm), dims='_term') == 0)
+    data = expression.data.assign(
+        vars=expression.vars.where(~first, int(held.labels)), coeffs=expression.coeffs.where(~first, 0.0)
+    )
+    return LinearExpression(data, model)
+
+
+def _a_column(model: linopy.Model) -> Any:
+    """The first column the model built, as a scalar variable, or ``None`` before it has one."""
+    for name in model.variables:
+        variable = model.variables[name]
+        built = np.argwhere(variable.labels.values != -1)
+        if len(built):
+            return variable.isel(dict(zip(variable.labels.dims, built[0], strict=True)))
+    return None
+
+
 def _term_free(side: Any) -> bool:
     """Whether *side* has nowhere for a variable term to sit.
 
     A bare ``Variable`` is a term; a ``LinearExpression`` over an empty axis has
-    a term dimension of length zero; anything else is data. Both sides
-    term-free is a constraint the *data* emptied — a dimension with no labels
-    reduces away to a number — which the absence rules say is not a row. An
-    expression naming no variable to begin with is refused at load.
+    a term dimension of length zero; anything else is data, such as a sum over
+    a dimension with no labels.
     """
     if hasattr(side, 'to_linexpr'):
         return False
