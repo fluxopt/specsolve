@@ -146,7 +146,9 @@ def constant_side(
     check rides on the same pass: [`refuse_uncovered`][] reads the gap
     columns. Only a term with a parameter under it is owed: one whose
     parameters all stand beside a variable is a coefficient, and its zero is
-    not a bound. A term built under a ``cases:`` region is owed only inside
+    not a bound. A term with a parameter that declares a ``missing:`` value is
+    not owed either: a missing row of it is that value, and where the value is
+    0 the term is 0. A term built under a ``cases:`` region is owed only inside
     it. A gap a reduction summed away leaves the sum one term fewer, as it is
     for a ``missing: 0`` row anywhere inside a sum.
 
@@ -161,8 +163,7 @@ def constant_side(
         aggregated = constant_scalar(p).rename({CONSTANT: column})
         carrier = join_on(carrier, aggregated, p.dims, 'left')
         accumulated = accumulated + sign * pl.col(column).fill_null(0.0)
-        owed = frozenset(name for name in p.parameters if missing_value(scope.program, name) is None)
-        if not owed:
+        if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):
             continue
         gap = pl.col(column).is_null()
         if p.region is not None:
@@ -171,7 +172,7 @@ def constant_side(
             carrier = join_on(carrier, claimed, c.dims, 'left')
             gap = gap & pl.col(inside).fill_null(False)
         carrier = carrier.with_columns(gap.alias(f'__gap {i}__'))
-        gaps[f'__gap {i}__'] = owed
+        gaps[f'__gap {i}__'] = p.parameters
 
     built = carrier.select(
         ROW,

@@ -404,8 +404,8 @@ class Assembly:
         """One constraint as its ``rows``, its share of the matrix, its quadratic share, and its height, rows from zero.
 
         The [`coverage`][] checks run in its table's order, before an aggregate
-        can hide a hole. A row is built where either matrix has a term, and the
-        entry's index narrows to the rows that survived. A constraint whose
+        can hide a hole. Every row absence leaves is built, a row with no
+        variable term too: ``0 >= 10`` is infeasible. A constraint whose
         ``where`` admits no row has no query built. One without a ``where`` is
         indexed only once the presences that narrow it are known, so a sparse
         absence never meets the full product of its dimensions. Its rows leave
@@ -473,28 +473,19 @@ class Assembly:
             coverage.refuse_null_coefficients(fact, subject, c.lhs, c.rhs)
 
         if not shares:
-            none = pl.Series(ROW, [], dtype=_DTYPES[ROW])
-            rows, _, _, height = self._drop_termless_rows(name, rows, _stack([], _MATRIX), None, none)
-            return rows, None, None, height
+            return rows, None, None, rows.height
 
         collapsed = []
         for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
             collapsed.append((yield from _collapsed_share(share, fact, keys, small=small)))
         by_keys = {keys: answer for (_, keys), answer in zip(shares, collapsed, strict=True)}
-        matrix, rows_with_terms, spread = by_keys.get((ROW, COL), (_stack([], _MATRIX), 0, None))
+        matrix, spread = by_keys.get((ROW, COL), (_stack([], _MATRIX), None))
         qmatrix = by_keys[ROW, COL_L, COL_R][0] if (ROW, COL_L, COL_R) in by_keys else None
-
-        if len(shares) == 1 and rows_with_terms == rows.height:
-            height, sides = rows.height, _spread(rhs_sides.row(0, named=True))
-        else:
-            kept = pl.concat([share.get_column(ROW) for share in stacked]).unique()
-            rows, matrix, qmatrix, height = self._drop_termless_rows(name, rows, matrix, qmatrix, kept)
-            (sides,) = yield from _magnitude_ranges((rows, ('rhs',)), small=True)
         if spread is not None:
             self.measured.coefficients[name] = spread
-        if sides is not None:
+        if (sides := _spread(rhs_sides.row(0, named=True))) is not None:
             self.measured.rhs[name] = sides
-        return rows, matrix, qmatrix, height
+        return rows, matrix, qmatrix, rows.height
 
     def _small(self, *dims: tuple[str, ...]) -> bool | None:
         """``True`` where no product of *dims* passes [`IN_MEMORY_REACH`][], so its queries suit the in-memory engine.
@@ -589,38 +580,6 @@ class Assembly:
             ]
         )
 
-    def _drop_termless_rows(
-        self,
-        name: str,
-        rows: pl.DataFrame,
-        matrix: pl.DataFrame,
-        qmatrix: pl.DataFrame | None,
-        kept: pl.Series,
-    ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame | None, int]:
-        """Rows that kept no variable term are not built, and the entry's rows close up.
-
-        *kept* is read before zeros are pruned, so a row whose every term is
-        zero stays: ``0 >= 10`` is infeasible. Survivors renumber from zero,
-        because the dual read-back reads an entry's rows by position. Every row either
-        share holds is in *kept*, so each of its coefficients moves with its row.
-        """
-        if kept.len() == rows.height:
-            return rows, matrix, qmatrix, rows.height
-
-        surviving = rows.filter(pl.col(ROW).is_in(kept)).sort(ROW)
-        renumber = surviving.select(ROW).with_row_index('__new__')
-        self.measured.omitted[name] = self.measured.omitted.get(name, 0) + rows.height - surviving.height
-        remap = dict(zip(renumber.get_column(ROW), renumber.get_column('__new__'), strict=True))
-        rows = surviving.with_columns(pl.col(ROW).replace_strict(remap))
-        matrix = matrix.with_columns(pl.col(ROW).replace_strict(remap))
-        if qmatrix is not None:
-            qmatrix = qmatrix.with_columns(pl.col(ROW).replace_strict(remap))
-        kept_table = (
-            self.constraints[name].table.filter(pl.col(ROW).is_in(kept)).with_columns(pl.col(ROW).replace_strict(remap))
-        )
-        self.constraints[name] = indices.Indexed(kept_table, 0, surviving.height)
-        return rows, matrix, qmatrix, surviving.height
-
     def _build_objective(self, o: program.Objective | None) -> Steps[pl.DataFrame | None]:
         """The objective as ``(col, coeff)``, or ``None`` if it has no terms.
 
@@ -677,7 +636,7 @@ class Assembly:
             fact = fact.row(0, named=True)
             coverage.refuse_null_coefficients(fact, 'objective', o.expression)
             space = self.n_cols if keys == (COL,) else None
-            collapsed, _, spread = yield from _collapsed_share(share, fact, keys, small=small, space=space)
+            collapsed, spread = yield from _collapsed_share(share, fact, keys, small=small, space=space)
             if keys == (COL,):
                 objective = collapsed
                 self.measured.objective_range = spread
@@ -753,15 +712,41 @@ def _magnitude_sides(columns: tuple[str, ...]) -> list[pl.Expr]:
     return sides
 
 
+def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
+    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
+
+    A ``where:`` that names a variable reads the coordinates that variable was
+    built at, so it cannot build first. A name is placed once, so a cycle of
+    ``where:`` ends the walk, and the variable it reaches first builds before
+    the one it reads.
+    """
+    seen: set[str] = set()
+    order: list[str] = []
+
+    def place(name: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        where = variables[name].where
+        for read in [n for n in variables if where is not None and n in where.names_read]:
+            place(read)
+        order.append(name)
+
+    for name in variables:
+        place(name)
+    return order
+
+
 def _waves(variables: Mapping[str, program.Variable]) -> list[list[str]]:
-    """*variables* in their order, cut before each one whose ``where`` names a variable of the run it would join.
+    """*variables* in [`_variable_order`][], cut before each one whose ``where`` names a variable of the run it would join.
 
     A ``where`` that names a variable reads where that variable is placed,
     so the variables of one run build at once and the next run reads them.
     """
     waves: list[list[str]] = [[]]
-    for name, v in variables.items():
-        if v.where is not None and v.where.names_read & set(waves[-1]):
+    for name in _variable_order(variables):
+        where = variables[name].where
+        if where is not None and where.names_read & set(waves[-1]):
             waves.append([])
         waves[-1].append(name)
     return [wave for wave in waves if wave]
@@ -792,18 +777,15 @@ def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
     [`coverage.coefficient_counts`][specsolve._engine.coverage.coefficient_counts];
     ``#zero``, whether a coefficient is exactly zero; ``#ordered``, whether the
     rows run in key order; ``#repeated``, whether two neighbours share every
-    key; ``#row runs``, how many times the first key changes, which counts
-    its distinct values where ``#ordered`` holds; ``#max <key>``, each key's
-    largest value; and [`_magnitude_sides`][] of its coefficients.
+    key; ``#max <key>``, each key's largest value; and [`_magnitude_sides`][]
+    of its coefficients.
     """
     coeff = pl.col(COEFF)
-    head = pl.col(keys[0])
     return share.select(
         *coverage.coefficient_counts(),
         coeff.eq(0).any().alias('#zero'),
         _in_key_order(keys).all().alias('#ordered'),
         _tied(keys).any().alias('#repeated'),
-        (head != head.shift(1)).fill_null(True).sum().alias('#row runs'),
         *(pl.col(k).max().alias(f'#max {k}') for k in keys),
         *_magnitude_sides((COEFF,)),
     )
@@ -816,7 +798,7 @@ def _collapsed_share(
     *,
     small: bool | None,
     space: int | None = None,
-) -> Steps[tuple[pl.DataFrame, int, tuple[float, float] | None]]:
+) -> Steps[tuple[pl.DataFrame, tuple[float, float] | None]]:
     """*share* in key order, repeated cells summed and zeros dropped, with polars asked only for what *facts* say changes.
 
     *facts* are [`_share_facts`][] of *share*. An unordered share is sorted
@@ -828,9 +810,7 @@ def _collapsed_share(
     rather than found by sorting.
 
     Returns:
-        The collapsed share; how many distinct rows *share* holds, zeros
-        included, since a row whose every coefficient is zero still has terms;
-        and the collapsed share's [`_magnitude_ranges`][].
+        The collapsed share and its [`_magnitude_ranges`][].
     """
     coeff = pl.col(COEFF)
     if space is not None:
@@ -841,19 +821,18 @@ def _collapsed_share(
             share = yield from steps.ask(ordered, small=small)
             facts = (yield from steps.ask(_share_facts(share.lazy(), keys), small=True)).row(0, named=True)
         repeated = facts['#repeated']
-    rows_with_terms = int(facts['#row runs'])
     if repeated and space is None:
         share = _summed_in_order(share, keys).filter(coeff != 0)
         (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
-        return share, rows_with_terms, spread
+        return share, spread
     if repeated:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
         share = yield from steps.ask(summed.filter(coeff != 0), small=small)
         (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
-        return share, rows_with_terms, spread
+        return share, spread
     if facts['#zero']:
         share = yield from steps.ask(share.lazy().filter(coeff != 0), small=small)
-    return share, rows_with_terms, _spread(facts)
+    return share, _spread(facts)
 
 
 def _summed_in_order(ordered: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:

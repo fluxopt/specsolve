@@ -89,3 +89,11 @@ cases:
     sources: {unit: [a, b, c], active: {unit: [a, b, c], value: [true, false, true]}}
     call: both
     expect: {columns: 4, objective: 2.0}
+  - <<: *admits
+    id: a-where-reading-a-variable-that-sorts-after-its-own-builds-that-variable-first
+    why: '`follow` exists only where `pick` does, so it builds after `pick` although its name sorts first (#2311).'
+    patch:
+      variables.pick.where: p_min <= 0.5 * p_max
+      variables.follow: {dims: [unit], bounds: {lower: 0, upper: 1}, where: pick}
+      objective.expression: 'sum(follow, over=unit)'
+    expect: {columns: 4, objective: 2.0}
