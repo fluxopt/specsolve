@@ -384,9 +384,19 @@ def in_microseconds(table: pl.DataFrame, owner: str, midnight: Collection[str] =
                     f"{owner} holds '{column}' label(s) finer than a microsecond, such as {finer.cast(pl.String)[0]}. "
                     f"Round them before attaching: polars .dt.round('1us'), pandas .dt.round('us')."
                 )
+    if not any(_needs_microseconds(column, dtype, midnight) for column, dtype in table.schema.items()):
+        return table
     return table.with_columns(
         cs.datetime().dt.cast_time_unit('us'), (cs.by_name(midnight) & cs.date()).cast(pl.Datetime('us'))
     )
+
+
+def _needs_microseconds(column: str, dtype: pl.DataType, midnight: Collection[str]) -> bool:
+    """Whether [`in_microseconds`][] casts *column*: a datetime in another unit, or a date among *midnight*.
+
+    A table with no such column is returned as it came, with no query run.
+    """
+    return (isinstance(dtype, pl.Datetime) and dtype.time_unit != 'us') or (column in midnight and dtype == pl.Date)
 
 
 def _over_datetimes(columns: Iterable[tuple[str, str]], labels_by_dimension: Mapping[str, pl.Series]) -> list[str]:
@@ -699,11 +709,12 @@ def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame,
 
 def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
     """Every row carries a value: a null or a NaN is refused rather than read."""
-    value = pl.col(VALUE)
-    holed = value.is_null() | value.is_nan() if table.schema[VALUE].is_float() else value.is_null()
-    holes = int(table.select(holed.sum()).item())
+    values = table.get_column(VALUE)
+    holes = values.null_count() + (int(values.is_nan().sum()) if values.dtype.is_float() else 0)
     if not holes:
         return
+    value = pl.col(VALUE)
+    holed = value.is_null() | value.is_nan() if values.dtype.is_float() else value.is_null()
     shown = coordinates_text(p.dims, table.filter(holed).select(p.dims).head(3).rows()) if p.dims else ''
     at = f': {shown}' if shown else ''
     raise DataError(

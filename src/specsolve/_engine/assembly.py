@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from mathspec.program import ObjectiveSense
-    from polars._typing import MaintainOrderJoin, PolarsDataType
+    from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
@@ -287,18 +287,23 @@ class Assembly:
         *,
         narrowed: bool,
     ) -> pl.DataFrame:
-        """Every coefficient of *linear* as ``(ROW, COL, COEFF)``, each term joined onto the rows *indexed* holds."""
+        """Every coefficient of *linear* as ``(ROW, COL, COEFF)``, each term joined onto the rows *indexed* holds.
+
+        The stack is sorted in the query that joins its terms, not once it is
+        collected, on one integer ordered as ``(row, col)`` is while the row and
+        column counts multiply under 2^63; [`_collapsed`][] probes the order
+        either way and sorts what arrives out of it.
+        """
         if not linear:
             return _stack([], _MATRIX)
         table = indexed.lazy()
-        carried_order: MaintainOrderJoin | None = 'left_right' if len(linear) == 1 else None
         row = self._row_numbers(c.dims, None if c.where is None and not narrowed else indexed, start)
         tables = []
         for p, sign in linear:
             if row is not None and set(p.dims) == set(c.dims):
                 placed = p.table.with_columns(row.alias(ROW)).filter(pl.col(ROW) >= 0)
             else:
-                placed = join_on(table, p.table, p.dims, 'inner', maintain_order=carried_order)
+                placed = join_on(table, p.table, p.dims, 'inner')
             tables.append(
                 placed.select(
                     ROW,
@@ -306,7 +311,8 @@ class Assembly:
                     (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
                 )
             )
-        return pl.concat(tables).pipe(collected)
+        cell = pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64)
+        return pl.concat(tables).sort(cell).pipe(collected)
 
     def _row_positions(self, dims: tuple[str, ...], indexed: pl.DataFrame | None) -> pl.Series:
         """The position of each coordinate *indexed* holds, in its order; ``None`` stands for every coordinate of *dims*."""
@@ -447,7 +453,9 @@ class Assembly:
         entry's index narrows to the rows that survived. A constraint whose
         ``where`` admits no row has no query built. One without a ``where`` is
         indexed only once the presences that narrow it are known, so a sparse
-        absence never meets the full product of its dimensions.
+        absence never meets the full product of its dimensions. Its rows leave
+        in row order, which the joins of the constant side do not keep: sorted
+        here, one entry at a time, the stack of every entry's rows needs no sort.
         """
         start = self.n_rows
         if is_empty(c, self.attached):
@@ -498,7 +506,7 @@ class Assembly:
         if len(sides) == len(constant):
             rows = self._sides_by_position(sides, c, indexed, positions)
         else:
-            rows = coverage.constant_side(self.scope, table, constant, c, subject)
+            rows = indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
         if not linear and not quadratic:
             none = pl.Series(ROW, [], dtype=_DTYPES[ROW])
@@ -745,7 +753,8 @@ def _collapsed(
 
     The sort and the aggregate run only when a linear probe says they would
     change something. The stack is rechunked first, because ``shift(1)``
-    crosses chunk boundaries that ``is_sorted`` does not. A cancelling pair
+    crosses chunk boundaries that ``is_sorted`` does not. Ordered, the aggregate
+    is [`_summed_in_order`][], so the share is sorted once. A cancelling pair
     becomes a zero only at the aggregate, so the prune runs again there.
     Unordered, a repeat is probed over *space*, the contiguous index count.
     A caller that placed the stack in key order says so with *in_order*, and
@@ -755,27 +764,42 @@ def _collapsed(
     pruned = _pruned(stacked.rechunk())
     dropped = pruned.height != stacked.height
     stacked = pruned
-    if ordered and in_order:
-        tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
-        repeated = may_repeat and stacked.select(tied.any()).item()
-    elif ordered:
-        tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
-        probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), tied.any().alias('#repeated'))
-        in_order, repeated = probes.row(0)
-        if not in_order:
-            stacked = _sorted(stacked, keys)
-            repeated = stacked.select(tied.any()).item()
+    if ordered:
+        if in_order:
+            repeated = may_repeat and stacked.select(_tied(keys).any()).item()
+        else:
+            probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), _tied(keys).any().alias('#repeated'))
+            in_order, repeated = probes.row(0)
+            if not in_order:
+                stacked = _sorted(stacked, keys)
+                repeated = stacked.select(_tied(keys).any()).item()
+        if not repeated:
+            return stacked, dropped
+        summed = _summed_in_order(stacked, keys)
     else:
         assert space is not None and len(keys) == 1, 'an unordered probe counts one contiguous integer key'
-        repeated = _repeats_an_index(stacked.get_column(keys[0]), space)
-    if not repeated:
-        return stacked, dropped
-    aggregated = stacked.lazy().group_by(*keys).agg(pl.col(COEFF).sum())
-    if ordered:
-        aggregated = aggregated.sort(*keys)
-    summed = aggregated.pipe(collected)
+        if not _repeats_an_index(stacked.get_column(keys[0]), space):
+            return stacked, dropped
+        summed = stacked.lazy().group_by(*keys).agg(pl.col(COEFF).sum()).pipe(collected)
     share = _pruned(summed)
     return share, dropped or share.height != summed.height
+
+
+def _summed_in_order(ordered: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
+    """*ordered*, already in key order, with each run of tied *keys* summed into one row, still in key order.
+
+    The order already holds every repeat beside its first, so the run starts
+    are read off neighbouring rows: a group-by would hash them apart again and
+    hand them back in no order, for a second sort to undo.
+    """
+    starts = ordered.select(_tied(keys).not_().fill_null(value=True)).to_series()
+    sums = np.add.reduceat(ordered.get_column(COEFF).to_numpy(), starts.arg_true().to_numpy())
+    return ordered.select(*keys).filter(starts).with_columns(pl.Series(COEFF, sums, dtype=pl.Float64))
+
+
+def _tied(keys: tuple[str, ...]) -> pl.Expr:
+    """Whether each row carries the same *keys* as the one before it; null on the first row."""
+    return pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
 
 
 def _sorted(stacked: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
@@ -836,12 +860,13 @@ def _pruned(matrix: pl.DataFrame) -> pl.DataFrame:
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:
     """Each row's first coefficient in the row-ordered *ordered* — CSR's own index.
 
-    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong spans.
+    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong
+    spans. The search runs on one chunk, since polars searches a column of
+    several chunks one chunk at a time.
     """
-    runs = ordered[ROW].rle()
-    starts = np.zeros(row_count + 1, dtype=np.int64)
-    starts[runs.struct.field('value').to_numpy() + 1] = runs.struct.field('len').to_numpy()
-    return np.cumsum(starts, out=starts)
+    rows = ordered.get_column(ROW).cast(pl.Int64).rechunk()
+    wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
+    return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
 
 
 def _stack(tables: list[pl.DataFrame], columns: tuple[str, ...]) -> pl.DataFrame:
