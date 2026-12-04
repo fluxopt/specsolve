@@ -11,14 +11,19 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve import _api, _encoding, _sources
+from specsolve._sinks import SOLVERS
 from specsolve._sources import attachable
 from tests.conftest import (
+    UPDATE_COORDINATES,
+    UPDATE_GENERATORS,
     UPDATE_SNAPSHOTS,
     expanded,
     override,
     port_sources,
+    update_sources,
 )
-from tests.models import UPDATE_PLANTS, UPDATE_REACH, update_reach_sources
+from tests.models import UPDATE_PER_ROW, UPDATE_PLANTS, UPDATE_REACH, UPDATE_ROLE_DATA, update_reach_sources
 
 # ---------------------------------------------------------------------------
 # the same oracle, over models nobody here wrote
@@ -256,3 +261,128 @@ class TestWhenTheSolverIsLoadedAgain:
             assert updated.objective == fresh.solve().objective, (
                 'the pushed cost vector disagrees with the one a cold build hands over'
             )
+
+    def test_a_coefficient_changed_by_one_part_in_a_billion_reaches_the_loaded_solver(self) -> None:
+        """Only a last-bit difference stays as loaded; a change the data made, however small, reaches the solver."""
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'parameters': {'cost': {'dims': ['i']}},
+            'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}}},
+            'constraints': {'budget': {'dims': [], 'expression': 'sum(cost * x) <= 10'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        cost = pl.DataFrame({'i': [0, 1, 2], 'value': [3.0, 4.0, 5.0]})
+        with sps.build(spec, {'i': [0, 1, 2], 'cost': cost}) as model:
+            model.solve()
+            changed = cost.with_columns(pl.col('value') * (1 + 1e-9))
+            model.update({'cost': changed}).solve()
+            held = sorted(model._solver.handle.getLp().a_matrix_.value_)
+            assert held == changed['value'].to_list(), 'a coefficient changed by 1e-9 relative did not reach the solver'
+            assert model.metrics().solver_instances == 1, 'the coefficient was taken in place, not loaded again'
+
+
+class TestAPushThatRaises:
+    def test_a_push_that_stops_part_way_drops_the_solver(self, monkeypatch, solver_name):
+        """A push that raised after one coefficient left the solver held with a stale copy, so the change undone pushed nothing."""
+        member = SOLVERS[solver_name]
+        change = member._change_coefficients
+
+        def stop_after_one(self, rows, cols, values):
+            change(self, rows[:1], cols[:1], values[:1])
+            raise KeyboardInterrupt
+
+        with (
+            sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model,
+            sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as reference,
+        ):
+            model.solve(solver_name)
+            doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
+            with monkeypatch.context() as patched:
+                patched.setattr(member, '_change_coefficients', stop_after_one)
+                with pytest.raises(KeyboardInterrupt):
+                    model.update({'eff': doubled}).solve(solver_name)
+            got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name).objective
+            assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
+
+    def test_a_push_that_raises_closes_the_solver_it_drops(self, monkeypatch, solver_name):
+        """A solver whose push raised is closed, not left for the finalizer with its licence and its memory."""
+        member = SOLVERS[solver_name]
+        close, closed = member.close, []
+
+        def interrupted(self, rows, cols, values):
+            raise KeyboardInterrupt
+
+        def counted(self):
+            closed.append(self)
+            close(self)
+
+        with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+            model.solve(solver_name)
+            doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
+            with monkeypatch.context() as patched:
+                patched.setattr(member, '_change_coefficients', interrupted)
+                patched.setattr(member, 'close', counted)
+                with pytest.raises(KeyboardInterrupt):
+                    model.update({'eff': doubled}).solve(solver_name)
+            assert len(closed) == 1, 'the solver the push stopped on was closed once'
+
+
+class TestWhatAnUpdateReadsAgain:
+    @pytest.mark.parametrize(
+        ('change', 'checked'),
+        [
+            pytest.param(
+                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})},
+                {'load'},
+                id='a parameter alone',
+            ),
+            pytest.param({'snapshot': UPDATE_SNAPSHOTS}, {'load'}, id='a dimension and the parameter over it'),
+            pytest.param(
+                {'generator': UPDATE_GENERATORS}, {'p_max', 'cost'}, id='a dimension and the parameters over it'
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ('held', 'check'),
+        [
+            pytest.param(_sources, 'checked_parameter', id='shape'),
+            pytest.param(_encoding, '_refuse_unknown_or_repeated_coordinates', id='content'),
+        ],
+    )
+    def test_an_update_checks_again_only_the_parameters_it_can_change(
+        self, update_model, monkeypatch, change, checked, held, check
+    ):
+        """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again."""
+        real = getattr(held, check)
+        seen: list[str] = []
+
+        def spy(name, *args, **kwargs):
+            seen.append(name)
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(held, check, spy)
+        update_model.update(change)
+        assert set(seen) == checked, f'the update checked {sorted(seen)} again'
+
+    def test_an_update_interrupted_while_choosing_what_to_keep_reads_every_source_again(
+        self, update_model, dispatch_yaml, monkeypatch
+    ):
+        """An update stopped after its `load` joined the sources leaves no build to keep from, so the next reads that `load`."""
+        load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})
+        cost = pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 60.0]})
+        choose = _api._unchanged
+
+        def interrupted(*args):
+            monkeypatch.setattr(_api, '_unchanged', choose)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(_api, '_unchanged', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            update_model.update({'load': load})
+        update_model.update({'cost': cost})
+        given = update_sources() | UPDATE_COORDINATES | {'load': load, 'cost': cost}
+        with sps.build(dispatch_yaml, given) as fresh:
+            expected = fresh.solve().objective
+        assert update_model.solve().objective == pytest.approx(expected), (
+            'the load given last, not the one built before it'
+        )
