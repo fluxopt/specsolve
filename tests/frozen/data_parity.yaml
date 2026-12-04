@@ -38,7 +38,7 @@ data:
   - &one_unit
     t: [0, 1, 2]
     g: [a]
-    demand: {g: [a, a, a], t: [0, 1, 2], value: [1.0, 2.0, 3.0]}
+    demand: {g: [a, a, a], t: [0, 1, 2], value: [0.0, 2.0, 3.0]}
   - &entity_tables
     g: {g: [w, s], cap: [10.0, 20.0], note: [a, b]}
     b: {b: [n, e]}

@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 
 import polars as pl
 import pytest
+import yaml
 from mathspec import to_spec
 
 import specsolve as sps
@@ -16,9 +17,18 @@ from tests.conftest import (
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
     UPDATE_SNAPSHOTS,
+    override,
     update_sources,
 )
-from tests.models import KNAPSACK, UPDATE_REACH, update_reach_sources, update_reaching
+from tests.models import (
+    KNAPSACK,
+    UPDATE_PER_ROW,
+    UPDATE_REACH,
+    UPDATE_ROLE_DATA,
+    UPDATE_ROLES,
+    update_reach_sources,
+    update_reaching,
+)
 
 
 class Rung(NamedTuple):
@@ -43,8 +53,10 @@ def _case(rung: Rung, dispatch_yaml: Any) -> tuple[Any, dict[str, Any]]:
 #: gates ``where: p_max > 0`` *and* bounds the variable, so whether it is
 #: structural depends on its values.
 #:
-#: The four `reach` rungs move **one field of the digest each**, and each
-#: changes the answer.
+#: The `reach` rungs move the objective constant, a coefficient, a coefficient's
+#: column and a coefficient's row, and each changes the answer. A coefficient at
+#: 0.8 leaves `a` alone cheapest in the north: at 0.5 it would tie `b`, and a
+#: warm solve and a cold one may stop at either optimum.
 RUNGS = [
     pytest.param(
         Rung(
@@ -70,10 +82,10 @@ RUNGS = [
             'reach',
             {
                 'reach': update_reaching(
-                    ('north', 'a', 0.5), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)
+                    ('north', 'a', 0.8), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)
                 )
             },
-            False,
+            True,
         ),
         id='a coefficient moved',
     ),
@@ -211,6 +223,46 @@ class TestWhenTheSolverIsLoadedAgain:
             'the same options ask for the model the solver already holds'
         )
 
+    def test_a_changed_coefficient_is_taken_in_place_and_taken_back(self, solver_name):
+        """`eff` of `a` doubles and comes back, and each answer is a fresh build's with the solver loaded once."""
+        doubled = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 1.0]))}
+        with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+            model.solve(solver_name)
+            for data in (UPDATE_ROLE_DATA | doubled, UPDATE_ROLE_DATA):
+                with sps.build(UPDATE_PER_ROW, data) as reference:
+                    got = model.update({'eff': data['eff']}).solve(solver_name).objective
+                    assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
+            assert model.metrics().solver_instances == 1, (
+                'the coefficients changed in place, so the solver stayed loaded'
+            )
+
+    def test_a_quadratic_constraint_whose_linear_part_changed_loads_again(self):
+        """A quadratic row goes to the solver whole, so a coefficient of its linear part loads the model again."""
+        pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
+        spec = override(
+            UPDATE_ROLES, **{'constraints.meet.expression': 'sum(eff * p + p * p, over=generator) >= demand'}
+        )
+        changed = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 4.0]))}
+        with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | changed) as reference:
+            model.solve('gurobi')
+            got = model.update(changed).solve('gurobi').objective
+            assert got == pytest.approx(reference.solve('gurobi').objective, rel=1e-6), 'a fresh build answers alike'
+            assert model.metrics().solver_instances == 2, 'a quadratic row whose linear part changed was kept'
+
+    def test_a_coefficient_an_update_moves_below_the_highs_cut_warns(self):
+        """HiGHS drops a coefficient of 5e-13 taken in place as it does on a load, and the update says so as a load does."""
+        spec = {
+            'parameters': {'a': {'dims': []}},
+            'variables': {'x': {'dims': [], 'bounds': {'lower': 0}}},
+            'constraints': {'c': {'dims': [], 'expression': 'a * x >= 0.001'}},
+            'objective': {'sense': 'minimize', 'expression': 'x'},
+        }
+        with sps.build(spec, {'a': pl.DataFrame({'value': [1.0]})}) as model:
+            model.solve().close()
+            with pytest.warns(sps.errors.SpecsolveWarning, match=r'drops 1 constraint coefficient.*5e-13.*1e-12'):
+                model.update({'a': pl.DataFrame({'value': [5e-13]})}).solve().close()
+            assert model.metrics().solver_instances == 1, 'the coefficient went in place, not by a load'
+
 
 class TestWhatAnUpdateTakesAndLeaves:
     def test_a_update_takes_a_change_at_a_time_and_keeps_the_rest(self, dispatch_yaml, update_model):
@@ -274,6 +326,55 @@ class TestWhatAnUpdateTakesAndLeaves:
         assert update_model.update(change).solve().primal('p').height > 0, (
             "a dimension's labels are a source, and update as one"
         )
+
+    def test_an_update_that_drops_a_label_refuses_the_unchanged_parameter_still_over_it(self, update_model):
+        """`load` is not in the update, but its row at snapshot 3 names a label the dimension no longer has."""
+        with pytest.raises(sps.errors.DataError, match="parameter 'load' has label"):
+            update_model.update({'snapshot': [0, 1, 2]})
+
+    @pytest.mark.parametrize(
+        ('labels', 'refusal'),
+        [
+            pytest.param(['gas', 'wind', 'solar'], None, id='reordered'),
+            pytest.param(['wind', 'gas'], "parameter 'cost' has label", id='short-of-a-label'),
+        ],
+    )
+    def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(
+        self, dispatch_yaml, tmp_path, labels, refusal
+    ):
+        """A dimension file rewritten in place counts as changed, where `cost` and `p_max` kept the old labels' type."""
+        path = tmp_path / 'generator.parquet'
+        pl.DataFrame({'generator': UPDATE_GENERATORS}).write_parquet(path)
+        data = update_sources() | {'snapshot': UPDATE_SNAPSHOTS, 'generator': path}
+        load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})
+        with sps.build(dispatch_yaml, data) as model:
+            pl.DataFrame({'generator': labels}).write_parquet(path)
+            if refusal is not None:
+                with pytest.raises(sps.errors.DataError, match=refusal):
+                    model.update({'load': load})
+                return
+            with sps.build(dispatch_yaml, data | {'load': load}) as fresh:
+                expected = fresh.solve().objective
+            assert model.update({'load': load}).solve().objective == pytest.approx(expected), 'as a fresh build answers'
+
+    def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self, dispatch_yaml):
+        """`derate` is `missing: 1` with a row for `gas` alone, so `where: derate` caps only `gas`, after the update too."""
+        spec = yaml.safe_load(dispatch_yaml.read_text())
+        spec['parameters']['derate'] = {'dims': ['generator'], 'missing': 1}
+        spec['constraints']['derated'] = {
+            'dims': ['snapshot', 'generator'],
+            'where': 'derate',
+            'expression': 'p <= derate * p_max',
+        }
+        derate = pl.DataFrame({'generator': ['gas'], 'value': [0.5]})
+        data = update_sources() | UPDATE_COORDINATES | {'derate': derate}
+        load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})
+        with sps.build(spec, data) as model:
+            rows = model.metrics().rows
+            model.update({'load': load})
+            assert model.metrics().rows == rows, 'the same rows, derated for gas alone'
+            with sps.build(spec, data | {'load': load}) as fresh:
+                assert model.solve().objective == pytest.approx(fresh.solve().objective), 'as a fresh build answers'
 
     def test_a_update_can_grow_a_dimension(self):
         """Appending rows is an update — the Benders master, in three lines."""
@@ -341,6 +442,13 @@ class TestWhatAnUpdateTakesAndLeaves:
 
         with pytest.raises(sps.errors.SpecsolveError, match='no built model to hand over'):
             update_model.solve()
+
+    def test_an_update_after_a_refused_one_reads_the_refused_source_again(self, update_model):
+        """The refused `load` is still the model's source, so an update of `cost` alone is refused for it, as a fresh build is."""
+        with pytest.raises(sps.errors.DataError):
+            update_model.update({'load': pl.DataFrame({'snapshot': [0, 0, 1], 'value': [1.0, 2.0, 3.0]})})
+        with pytest.raises(sps.errors.DataError, match='load'):
+            update_model.update({'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [9.0, 2.0, 1.0]})})
 
     @pytest.mark.parametrize(
         'one_shot',
