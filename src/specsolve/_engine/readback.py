@@ -356,14 +356,11 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     dims = builder.scope.spanned(terms)
     carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
-    steps.run(
-        coverage.refuse_null_constants(
-            [_holed(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)],
-            program.parameters_of(*coverage.divisors_of(expr)),
-            context,
-            reported_divisor_message,
-        )
+    divisors = program.parameters_of(*coverage.divisors_of(expr))
+    counted = coverage.null_constant_counts(
+        [_holed(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)], divisors
     )
+    coverage.refuse_null_constants(steps.run(steps.collect_all(counted)), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
     out = added.select(_EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)

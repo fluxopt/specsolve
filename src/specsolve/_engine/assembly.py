@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ParamSpec, TypeVar, get_args
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar, get_args
 
 import numpy as np
 import polars as pl
@@ -21,7 +21,7 @@ from specsolve._engine import coverage, indices, steps
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty
-from specsolve._engine.terms import Term, presences_of
+from specsolve._engine.terms import Presence, Term, presences_of
 from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
 from specsolve._sinks.tables import SENSE
 
@@ -287,20 +287,6 @@ class Assembly:
             None if qmatrix is None else qmatrix.with_columns(moved),
         )
 
-    def _matrix_share(
-        self, tables: list[pl.LazyFrame], name: str, *expressions: program.Expression
-    ) -> Steps[tuple[pl.DataFrame, pl.Series]]:
-        """One constraint's share: in ``(row, col)`` order, repeated cells summed.
-
-        Returns:
-            The share, and the rows that had any term, read before the prune: a
-            row whose every coefficient is zero is not a row with no terms.
-        """
-        stacked = yield from steps.collect(pl.concat(tables))
-        yield from coverage.refuse_null_coefficients(stacked, name, *expressions)
-        share, dropped = yield from _collapsed(stacked, (ROW, COL), ordered=True)
-        return share, stacked.get_column(ROW).unique() if dropped else _ordered_rows(share)
-
     # ------------------------------------------------------------------
     # entries
     # ------------------------------------------------------------------
@@ -413,18 +399,75 @@ class Assembly:
         self.constraints[name] = indices.Indexed(table, 0, indexed.height)
 
         subject = f"constraint '{name}'"
-        yield from coverage.refuse_null_constants(
-            coverage.narrowed_to_rows(table, [p for p, _ in constant]),
-            program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs)),
-            subject,
+        divisors = program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs))
+        counted = coverage.null_constant_counts(coverage.narrowed_to_rows(table, [p for p, _ in constant]), divisors)
+        rows_query, gaps = coverage.constant_side(self.scope, table, constant, c)
+        shares = [
+            (query, keys)
+            for query, keys in (
+                (self._linear_query(table, linear, c, presences), (ROW, COL)),
+                (self._quadratic_query(table, quadratic), (ROW, COL_L, COL_R)),
+            )
+            if query is not None
+        ]
+        answered = yield from steps.collect_all(
+            [
+                *counted,
+                rows_query,
+                rows_query.select(_magnitude_sides(('rhs',))),
+                *(asked for query, keys in shares for asked in (query, _share_facts(query, keys))),
+            ]
         )
-        rows = yield from coverage.constant_side(self.scope, table, constant, c, subject)
+        constants, (built, rhs_sides), read = (
+            answered[: len(counted)],
+            answered[len(counted) : len(counted) + 2],
+            answered[len(counted) + 2 :],
+        )
+        coverage.refuse_null_constants(constants, divisors, subject)
+        rows = coverage.refuse_uncovered(built, gaps, subject)
+        stacked, facts = read[0::2], [answer.row(0, named=True) for answer in read[1::2]]
+        for fact in facts:
+            coverage.refuse_null_coefficients(fact, subject, c.lhs, c.rhs)
 
-        if not linear and not quadratic:
+        if not shares:
             none = pl.Series(ROW, [], dtype=_DTYPES[ROW])
             rows, _, _, height = self._drop_termless_rows(name, rows, _stack([], _MATRIX), None, none)
             return rows, None, None, height
 
+        collapsed = []
+        for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
+            collapsed.append((yield from _collapsed_share(share, fact, keys)))
+        by_keys = {keys: answer for (_, keys), answer in zip(shares, collapsed, strict=True)}
+        matrix, rows_with_terms, spread = by_keys.get((ROW, COL), (_stack([], _MATRIX), 0, None))
+        qmatrix = by_keys[ROW, COL_L, COL_R][0] if (ROW, COL_L, COL_R) in by_keys else None
+
+        if len(shares) == 1 and rows_with_terms == rows.height:
+            height, sides = rows.height, _spread(rhs_sides.row(0, named=True))
+        else:
+            kept = pl.concat([share.get_column(ROW) for share in stacked]).unique()
+            rows, matrix, qmatrix, height = self._drop_termless_rows(name, rows, matrix, qmatrix, kept)
+            (sides,) = yield from _magnitude_ranges((rows, ('rhs',)))
+        if spread is not None:
+            self.measured.coefficients[name] = spread
+        if sides is not None:
+            self.measured.rhs[name] = sides
+        return rows, matrix, qmatrix, height
+
+    def _linear_query(
+        self,
+        table: pl.LazyFrame,
+        linear: list[tuple[Term, float]],
+        c: program.Constraint,
+        presences: list[Presence],
+    ) -> pl.LazyFrame | None:
+        """One constraint's linear terms placed on its rows as ``(row, col, coeff)``, stacked; ``None`` without one.
+
+        Over the whole product of its dimensions a term computes its row
+        ([`_dense_row`][]); otherwise it joins *table*, and a single term keeps
+        the order of the rows it joins, so its share needs no sort.
+        """
+        if not linear:
+            return None
         tables = []
         carried_order: MaintainOrderJoin | None = 'left_right' if len(linear) == 1 else None
         dense = c.where is None and not presences
@@ -440,21 +483,7 @@ class Assembly:
                     (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
                 )
             )
-        matrix, term_rows = (
-            (yield from self._matrix_share(tables, subject, c.lhs, c.rhs))
-            if tables
-            else (_stack([], _MATRIX), pl.Series(ROW, [], dtype=_DTYPES[ROW]))
-        )
-        qmatrix, quadratic_rows = yield from self._quadratic_share(table, quadratic, name, c)
-        if qmatrix is not None:
-            term_rows = pl.concat([term_rows, quadratic_rows]).unique()
-        rows, matrix, qmatrix, height = self._drop_termless_rows(name, rows, matrix, qmatrix, term_rows)
-        spread, sides = yield from _magnitude_ranges((matrix, (COEFF,)), (rows, ('rhs',)))
-        if spread is not None:
-            self.measured.coefficients[name] = spread
-        if sides is not None:
-            self.measured.rhs[name] = sides
-        return rows, matrix, qmatrix, height
+        return pl.concat(tables)
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """What an empty entry gets in place of its indexed table: its columns, no rows.
@@ -487,33 +516,24 @@ class Assembly:
         """
         return self.scope.row_major(dims, self.scope.position_of)
 
-    def _quadratic_share(
-        self, table: pl.LazyFrame, quadratic: list[tuple[Term, float]], name: str, c: program.Constraint
-    ) -> Steps[tuple[pl.DataFrame | None, pl.Series]]:
-        """One constraint's quadratic coefficients as ``(row, col_l, col_r, coeff)``, in that order.
+    def _quadratic_query(self, table: pl.LazyFrame, quadratic: list[tuple[Term, float]]) -> pl.LazyFrame | None:
+        """One constraint's quadratic terms as ``(row, col_l, col_r, coeff)``, stacked; ``None`` without one.
 
         Pairs are ordered by column index for [`_objective_quadratic`][]'s
         reason.
-
-        Returns:
-            The share, ``None`` without a quadratic term, and the rows that had
-            any quadratic term, read before the prune as
-            [`_matrix_share`][] reads its own.
         """
         if not quadratic:
-            return None, pl.Series(ROW, [], dtype=_DTYPES[ROW])
-        tables = [
-            join_on(table, p.table, p.dims, 'inner').select(
-                ROW,
-                *_ordered_pair(),
-                (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
-            )
-            for p, sign in quadratic
-        ]
-        stacked = yield from steps.collect(pl.concat(tables))
-        yield from coverage.refuse_null_coefficients(stacked, f"constraint '{name}'", c.lhs, c.rhs)
-        share, dropped = yield from _collapsed(stacked, (ROW, COL_L, COL_R), ordered=True)
-        return share, (stacked if dropped else share).get_column(ROW).unique()
+            return None
+        return pl.concat(
+            [
+                join_on(table, p.table, p.dims, 'inner').select(
+                    ROW,
+                    *_ordered_pair(),
+                    (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
+                )
+                for p, sign in quadratic
+            ]
+        )
 
     def _drop_termless_rows(
         self,
@@ -557,9 +577,9 @@ class Assembly:
         if o is None:
             return None
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
-        yield from coverage.refuse_null_constants(
-            [p.table for p in terms.constant], program.parameters_of(*coverage.divisors_of(o.expression)), 'objective'
-        )
+        divisors = program.parameters_of(*coverage.divisors_of(o.expression))
+        counted = coverage.null_constant_counts([p.table for p in terms.constant], divisors)
+        coverage.refuse_null_constants((yield from steps.collect_all(counted)), divisors, 'objective')
         for p in terms.constant:
             assert not p.dims, (
                 f'objective constant term has dimensions {list(p.dims)} — the language refuses a '
@@ -572,7 +592,9 @@ class Assembly:
             return None
         tables = [p.table.select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF)) for p in terms.linear]
         stacked = yield from steps.collect(pl.concat(tables))
-        yield from coverage.refuse_null_coefficients(stacked, 'objective', o.expression)
+        coverage.refuse_null_coefficients(
+            stacked.select(coverage.coefficient_counts()).row(0, named=True), 'objective', o.expression
+        )
         objective, _ = yield from _collapsed(stacked, (COL,), ordered=False, space=self.n_cols)
         self.measured.objective_range = yield from _magnitude_range(objective, COEFF)
         return objective
@@ -590,7 +612,9 @@ class Assembly:
             return None
         tables = [p.table.select(*_ordered_pair(), pl.col(COEFF)) for p in quadratic]
         stacked = yield from steps.collect(pl.concat(tables))
-        yield from coverage.refuse_null_coefficients(stacked, 'objective', expression)
+        coverage.refuse_null_coefficients(
+            stacked.select(coverage.coefficient_counts()).row(0, named=True), 'objective', expression
+        )
         quad, _ = yield from _collapsed(stacked, (COL_L, COL_R), ordered=True)
         return quad
 
@@ -674,6 +698,73 @@ def _spread(answered: dict[str, float | None]) -> tuple[float, float] | None:
     lows = [abs(bound) for name, bound in answered.items() if name.startswith('#low') and bound is not None]
     highs = [abs(bound) for name, bound in answered.items() if name.startswith('#high') and bound is not None]
     return (min(lows), max(highs)) if lows else None
+
+
+def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
+    """One row read off *share* in the pass that collects it: what [`_collapsed_share`][] and the checks decide on.
+
+    [`coverage.coefficient_counts`][specsolve._engine.coverage.coefficient_counts];
+    ``#zero``, whether a coefficient is exactly zero; ``#ordered``, whether the
+    rows run in key order; ``#repeated``, whether two neighbours share every
+    key; ``#row runs``, how many times the first key changes, which counts
+    its distinct values where ``#ordered`` holds; ``#max <key>``, each key's
+    largest value; and [`_magnitude_sides`][] of its coefficients.
+    """
+    coeff = pl.col(COEFF)
+    head = pl.col(keys[0])
+    return share.select(
+        *coverage.coefficient_counts(),
+        coeff.eq(0).any().alias('#zero'),
+        _in_key_order(keys).all().alias('#ordered'),
+        pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys]).any().alias('#repeated'),
+        (head != head.shift(1)).fill_null(True).sum().alias('#row runs'),
+        *(pl.col(k).max().alias(f'#max {k}') for k in keys),
+        *_magnitude_sides((COEFF,)),
+    )
+
+
+def _collapsed_share(
+    share: pl.DataFrame, facts: dict[str, Any], keys: tuple[str, ...]
+) -> Steps[tuple[pl.DataFrame, int, tuple[float, float] | None]]:
+    """*share* in key order, repeated cells summed and zeros dropped, with polars asked only for what *facts* say changes.
+
+    *facts* are [`_share_facts`][] of *share*. An unordered share is sorted
+    and read again; a repeat, once in order, is summed; a zero alone is
+    filtered out. A repeat that a zero causes is summed too, which leaves the
+    same cells.
+
+    Returns:
+        The collapsed share; how many distinct rows *share* holds, zeros
+        included, since a row whose every coefficient is zero still has terms;
+        and the collapsed share's [`_magnitude_range`][].
+    """
+    coeff = pl.col(COEFF)
+    if not facts['#ordered']:
+        ordered = _sorted_query(share.lazy(), keys, [facts[f'#max {k}'] for k in keys])
+        share, again = yield from steps.collect_all([ordered, _share_facts(ordered, keys)])
+        facts = again.row(0, named=True)
+    rows_with_terms = int(facts['#row runs'])
+    if facts['#repeated']:
+        summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum()).sort(*keys).filter(coeff != 0)
+        share, sides = yield from steps.collect_all([summed, summed.select(_magnitude_sides((COEFF,)))])
+        return share, rows_with_terms, _spread(sides.row(0, named=True))
+    if facts['#zero']:
+        share = yield from steps.collect(share.lazy().filter(coeff != 0))
+    return share, rows_with_terms, _spread(facts)
+
+
+def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], largest: list[int]) -> pl.LazyFrame:
+    """*share* sorted by *keys*, on one integer that orders as they do where one can hold them all.
+
+    The keys are solver indices, never negative, so each is a digit in a base
+    one past *largest*, its largest value.
+    """
+    if math.prod(value + 1 for value in largest) >= 2**63:
+        return share.sort(*keys)
+    position: pl.Expr = pl.lit(0, dtype=pl.Int64)
+    for key, value in zip(keys, largest, strict=True):
+        position = position * (value + 1) + pl.col(key).cast(pl.Int64)
+    return share.sort(position)
 
 
 def _collapsed(
