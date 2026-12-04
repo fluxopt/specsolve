@@ -91,3 +91,10 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 7.0}
+  - id: a-missing-zero-that-leaves-a-row-no-variable-still-binds-its-constant-side
+    why: At b the term x * cap reads 0 * x, so the row is 0 == 3 and the model is infeasible rather than a row short (#2314).
+    spec: *capped
+    patch: {parameters.cap.missing: 0, constraints.c.expression: x * cap == 3}
+    sources: {f: [a, b], cap: {f: [a], value: [1.0]}}
+    call: solve
+    expect: {rows: 2, termination: infeasible}

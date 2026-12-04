@@ -46,7 +46,7 @@ class TestOmissions:
                 'and it is worth 5: only one of the two declared rows is enforced'
             )
 
-    def test_rows_a_presence_removed_and_rows_with_no_terms_are_counted_together(self):
+    def test_a_row_a_presence_removed_is_counted_and_a_row_with_no_term_is_built(self):
         spec = {
             'dimensions': {'g': {'dtype': 'str'}},
             'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
@@ -60,9 +60,9 @@ class TestOmissions:
             'k': pl.DataFrame({'g': ['a', 'c'], 'value': [1.0, 1.0]}),
         }
         with sps.build(spec, data) as model:
-            assert model.metrics().rows == 1, 'only the row at c has a term'
-            assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'cap', 'rows_not_built': 2}], (
-                'the row the presence removed and the row with no term are both counted'
+            assert model.metrics().rows == 2, 'b is built as 0 <= 5 beside c; only a, where p is absent, is not'
+            assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'cap', 'rows_not_built': 1}], (
+                'only the row the presence removed is counted'
             )
 
 

@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(engine): a constraint row the data leaves with no variable is still built ([#2314](https://github.com/fluxopt/specsolve/pull/2314))
 - perf(api): an update reads and checks again only the parameters its new sources can change ([#2069](https://github.com/fluxopt/specsolve/pull/2069))
 - perf(engine): a constraint that adds several terms builds faster ([#2271](https://github.com/fluxopt/specsolve/pull/2271))
 - perf(engine): a large model's matrix is laid out by row faster ([#2303](https://github.com/fluxopt/specsolve/pull/2303))
