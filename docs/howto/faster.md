@@ -33,8 +33,8 @@ An `update` that changes which coordinates a `where:` keeps, or adds a label,
 builds and loads again. An `update` that gives a parameter new numbers at the
 coordinates it already has, where the parameter is only a bound, a right-hand
 side, a cost or a coefficient of a linear constraint, also skips most of the
-build: only the entries it feeds are read again. A new coefficient still
-loads the solver again.
+build: only the entries it feeds are read again. A new coefficient keeps the
+solver loaded: it takes the new numbers in place.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 

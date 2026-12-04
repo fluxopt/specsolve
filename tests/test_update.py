@@ -22,6 +22,7 @@ from tests.conftest import (
 )
 from tests.models import (
     KNAPSACK,
+    UPDATE_PER_ROW,
     UPDATE_REACH,
     UPDATE_ROLE_DATA,
     UPDATE_ROLES,
@@ -52,8 +53,10 @@ def _case(rung: Rung, dispatch_yaml: Any) -> tuple[Any, dict[str, Any]]:
 #: gates ``where: p_max > 0`` *and* bounds the variable, so whether it is
 #: structural depends on its values.
 #:
-#: The four `reach` rungs move **one field of the digest each**, and each
-#: changes the answer.
+#: The `reach` rungs move the objective constant, a coefficient, a coefficient's
+#: column and a coefficient's row, and each changes the answer. A coefficient at
+#: 0.8 leaves `a` alone cheapest in the north: at 0.5 it would tie `b`, and a
+#: warm solve and a cold one may stop at either optimum.
 RUNGS = [
     pytest.param(
         Rung(
@@ -79,10 +82,10 @@ RUNGS = [
             'reach',
             {
                 'reach': update_reaching(
-                    ('north', 'a', 0.5), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)
+                    ('north', 'a', 0.8), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)
                 )
             },
-            False,
+            True,
         ),
         id='a coefficient moved',
     ),
@@ -219,6 +222,46 @@ class TestWhenTheSolverIsLoadedAgain:
         assert update_model.metrics().solver_instances == 2, (
             'the same options ask for the model the solver already holds'
         )
+
+    def test_a_changed_coefficient_is_taken_in_place_and_taken_back(self, solver_name):
+        """`eff` of `a` doubles and comes back, and each answer is a fresh build's with the solver loaded once."""
+        doubled = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 1.0]))}
+        with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+            model.solve(solver_name)
+            for data in (UPDATE_ROLE_DATA | doubled, UPDATE_ROLE_DATA):
+                with sps.build(UPDATE_PER_ROW, data) as reference:
+                    got = model.update({'eff': data['eff']}).solve(solver_name).objective
+                    assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
+            assert model.metrics().solver_instances == 1, (
+                'the coefficients changed in place, so the solver stayed loaded'
+            )
+
+    def test_a_quadratic_constraint_whose_linear_part_changed_loads_again(self):
+        """A quadratic row goes to the solver whole, so a coefficient of its linear part loads the model again."""
+        pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
+        spec = override(
+            UPDATE_ROLES, **{'constraints.meet.expression': 'sum(eff * p + p * p, over=generator) >= demand'}
+        )
+        changed = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 4.0]))}
+        with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | changed) as reference:
+            model.solve('gurobi')
+            got = model.update(changed).solve('gurobi').objective
+            assert got == pytest.approx(reference.solve('gurobi').objective, rel=1e-6), 'a fresh build answers alike'
+            assert model.metrics().solver_instances == 2, 'a quadratic row whose linear part changed was kept'
+
+    def test_a_coefficient_an_update_moves_below_the_highs_cut_warns(self):
+        """HiGHS drops a coefficient of 5e-13 taken in place as it does on a load, and the update says so as a load does."""
+        spec = {
+            'parameters': {'a': {'dims': []}},
+            'variables': {'x': {'dims': [], 'bounds': {'lower': 0}}},
+            'constraints': {'c': {'dims': [], 'expression': 'a * x >= 0.001'}},
+            'objective': {'sense': 'minimize', 'expression': 'x'},
+        }
+        with sps.build(spec, {'a': pl.DataFrame({'value': [1.0]})}) as model:
+            model.solve().close()
+            with pytest.warns(sps.errors.SpecsolveWarning, match=r'drops 1 constraint coefficient.*5e-13.*1e-12'):
+                model.update({'a': pl.DataFrame({'value': [5e-13]})}).solve().close()
+            assert model.metrics().solver_instances == 1, 'the coefficient went in place, not by a load'
 
 
 class TestWhatAnUpdateTakesAndLeaves:

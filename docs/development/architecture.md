@@ -89,8 +89,8 @@ flowchart TB
   source and holds it to its shape. `_encoding.encoded` turns each label into
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
-  refuses to lack one. `attaching.attach` fills the missing rows a divisor
-  reads, specializes the program to what the data decides
+  refuses to lack one. `attaching.attach` fills the missing rows a divisor or
+  a power reads, specializes the program to what the data decides
   (`_engine/specialize.py`), and checks the spec's assumptions
   (`_engine/assumptions.py`). The first two need only what the
   spec declares and sit outside the engine. The last needs the program's
@@ -155,7 +155,7 @@ flowchart TB
         end
         subgraph ATT["attach, _engine/attaching.py"]
             direction TB
-            FILL["<b>fill</b><br/>the missing rows a divisor reads"]
+            FILL["<b>fill</b><br/>the missing rows a divisor or a power reads"]
             SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>specialize.py</i>"]
             ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>assumptions.py</i>"]
             FILL --> SPECIALIZE --> ASSUMPTIONS
@@ -274,8 +274,8 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every coefficient as it was loaded?"}}
-        PUSHED["<b>push</b><br/>the new bounds, costs and right-hand sides<br/>onto the loaded solver"]
+        SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
+        PUSHED["<b>push</b><br/>the new bounds, costs, right-hand sides<br/>and linear coefficients onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
@@ -394,10 +394,11 @@ constant term. An absent coordinate is a missing row, and broadcasting is a join
 **Solver indices are contiguous `0..n-1`, row-major over the coordinate product, absent coordinates skipped.**
 So `COL` is the solver column, `ROW` is the solver row, and a build is
 the same from run to run. `update` puts new bounds, costs and right-hand sides
-onto a loaded solver by position. Where an update changes only such numbers,
-or a linear constraint's coefficients, at the coordinates they had, the engine
-keeps the indices and reads again only the entries they feed
-(`assembly.spliced_model`). A changed coefficient still loads the solver again.
+onto a loaded solver by position. A loaded solver takes a linear row's changed
+coefficients in place. Where an update changes only bounds, costs, right-hand
+sides or a linear constraint's coefficients, at the coordinates they had, the
+engine keeps the indices and reads again only the entries they feed
+(`assembly.spliced_model`).
 
 **The program is affine.** No node adds variables or constraints. Binary and
 integer are a column type, `sos:` is a fourth stream, and `Spec.expand` writes
@@ -495,9 +496,11 @@ The names the code uses for its own parts. The names a caller meets are in
   hold the program it makes.
 
 **Splice** and **push**
-: An update that changes numbers only splices them into the built model's
-  tables, in place of a build; a loaded solver then takes them pushed, in place
-  of a reload.
+: An update that changes only bounds, costs, right-hand sides and linear
+  coefficients splices them into the built model's tables, in place of a
+  build. A loaded solver takes the
+  new bounds, costs, right-hand sides and a linear row's coefficients pushed,
+  in place of a reload.
 
 **Attached sources**
 : The tidy tables as every query reads them: a `Dimension` per dimension, a
@@ -538,8 +541,9 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Structure digest**
 : A digest of everything a re-solve may not change. A loaded solver keeps its
-  model while the digest holds and every coefficient is within 1e-12 relative
-  of the one it holds (`tables.py`).
+  model while the digest holds and a quadratic constraint's linear part is
+  within 1e-12 relative of the one it holds, and takes a linear row's changed
+  coefficients in place (`tables.py`, `solver.py`).
 
 **Answer**
 : What one solve answered, as plain data: its record, its metrics, its tables

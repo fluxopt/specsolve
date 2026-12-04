@@ -1646,3 +1646,9 @@ UPDATE_ROLE_DATA = {
     'price': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 2.0]}),
     'demand': pl.DataFrame({'value': [8.0]}),
 }
+
+#: `eff` scales `p` on each generator's own row, after `meet`'s, so a changed
+#: coefficient sits in a row the matrix does not start with.
+UPDATE_PER_ROW = override(
+    UPDATE_ROLES, **{'constraints.limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}
+)

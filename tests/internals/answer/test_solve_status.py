@@ -155,7 +155,10 @@ class _Answering(Solver):
     def _load(self, tables: SinkTables) -> None:
         pass
 
-    def push(self, tables: SinkTables) -> None:
+    def _push(self, tables: SinkTables) -> None:
+        pass
+
+    def _change_coefficients(self, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
         pass
 
     def _basis(self) -> tuple[np.ndarray, np.ndarray]:
