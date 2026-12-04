@@ -264,14 +264,13 @@ class TestAVariableTimesASumOfParameters:
     def test_a_variable_times_a_difference_stacks_one_term_per_cell(self, monkeypatch) -> None:
         """Distributed, the row stacked one table per parameter and summed the copies at assembly."""
         stacked = []
-        share = assembly.Assembly._matrix_share
+        query = assembly.Assembly._linear_query
 
-        def spied(self, tables, name, *expressions):
-            if name == "constraint 'row'":
-                stacked.append(len(tables))
-            return share(self, tables, name, *expressions)
+        def spied(self, table, linear, c, presences):
+            stacked.append(len(linear))
+            return query(self, table, linear, c, presences)
 
-        monkeypatch.setattr(assembly.Assembly, '_matrix_share', spied)
+        monkeypatch.setattr(assembly.Assembly, '_linear_query', spied)
         spec = {**COEFFICIENT_FOLD_SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'x * (a - b) <= 10'}}}
         sps.build(spec, COEFFICIENT_FOLD_SOURCES).close()
         assert stacked == [1], f'x * (a - b) stacked {stacked} tables, not one'

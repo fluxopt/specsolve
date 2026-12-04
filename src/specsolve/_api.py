@@ -323,7 +323,7 @@ class Model:
             self._built = None
             self._solved = None
             self._measured = Measured()
-            self._built = build_model(attached, self._measured, lap)
+            self._built = build_model(attached, self._measured, lap, self._clock.split)
         except BaseException:
             self.close()
             raise
@@ -755,8 +755,11 @@ class Model:
         ``variable``, ``sos`` and ``constraint``, one row per entry; the
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
-        what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. The tidy's steps are ``read``, every
+        what a solver is handed. The variables build at once, and so do the
+        constraints with the objective; the time a group took is divided among
+        its entries by weight, which is an entry's own work and its large
+        queries, measured, and an even part of each pass of small queries it
+        shared. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, relation and
         parameter, each held to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row

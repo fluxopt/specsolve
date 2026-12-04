@@ -109,13 +109,20 @@ class TestTheEngineACollectRunsOn:
         """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
         monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
         engines = {}
-        original = pl.LazyFrame.collect
+        original, original_all = pl.LazyFrame.collect, pl.collect_all
 
         def recording(self, *args, **kwargs):
             engines.setdefault(tuple(self.collect_schema().names()), set()).add(kwargs.get('engine'))
             return original(self, *args, **kwargs)
 
+        def recording_all(tables, *args, **kwargs):
+            tables = list(tables)
+            for table in tables:
+                engines.setdefault(tuple(table.collect_schema().names()), set()).add(kwargs.get('engine'))
+            return original_all(tables, *args, **kwargs)
+
         monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
+        monkeypatch.setattr(pl, 'collect_all', recording_all)
         sps.solve(dispatch_yaml, dispatch_table_inputs)
         assert engines[(COL, 'lb', 'ub')] == {'in-memory'}, (
             f'every bounds collect names the in-memory engine: {engines}'

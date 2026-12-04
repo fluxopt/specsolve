@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._collect import collected
+from specsolve._engine import steps
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import UNIT, position_column
 
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from mathspec import program
 
     from specsolve._engine.scope import Scope
+    from specsolve._engine.steps import Steps
     from specsolve._engine.terms import Presence
 
 
@@ -56,6 +57,20 @@ def table(
     start: int,
     presences: Sequence[Presence] = (),
 ) -> pl.DataFrame:
+    """[`table_steps`][], collected as it asks."""
+    return steps.run(table_steps(scope, dims, where, index, start, presences))
+
+
+def table_steps(
+    scope: Scope,
+    dims: tuple[str, ...],
+    where: program.Mask | None,
+    index: str,
+    start: int,
+    presences: Sequence[Presence] = (),
+    *,
+    small: bool | None = None,
+) -> Steps[pl.DataFrame]:
     """The coordinate product of *dims* narrowed by *where*, with a contiguous *index* from *start*.
 
     The index is row-major over the dimensions' positions, so it is the
@@ -75,7 +90,7 @@ def table(
     if where is not None and not presences:
         free = _free_prefix(dims, where.dims)
         if free:
-            factored = _factored(scope, dims, free, where, index, start)
+            factored = yield from _factored(scope, dims, free, where, index, start, small=small)
             if factored is not None:
                 return factored
 
@@ -89,7 +104,7 @@ def table(
         numbering = pl.lit(start, dtype=pl.Int64) + numbering
     position = '#position' if dropped else index
     materialised = in_position_order(
-        surviving.select(*(dims or (UNIT,)), numbering.alias(position)).pipe(collected),
+        (yield from steps.ask(surviving.select(*(dims or (UNIT,)), numbering.alias(position)), small=small)),
         position,
     )
     if not dropped and dims:
@@ -118,8 +133,14 @@ def _survivors(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) 
 
 
 def narrowed_by(
-    indexed: pl.DataFrame, dims: tuple[str, ...], index: str, start: int, presences: Sequence[Presence]
-) -> pl.DataFrame:
+    indexed: pl.DataFrame,
+    dims: tuple[str, ...],
+    index: str,
+    start: int,
+    presences: Sequence[Presence],
+    *,
+    small: bool | None = None,
+) -> Steps[pl.DataFrame]:
     """*indexed*, as [`table`][] indexed a ``where`` without *presences*, narrowed by them and numbered again from *start*.
 
     The table [`table`][] gives with the presences, without reading the
@@ -129,7 +150,7 @@ def narrowed_by(
     surviving = indexed.lazy()
     for presence in presences:
         surviving = presence.narrow(surviving, presence.joined_on or ())
-    kept = in_position_order(surviving.pipe(collected), index).drop(index)
+    kept = in_position_order((yield from steps.ask(surviving, small=small)), index).drop(index)
     return kept.with_row_index(index, offset=start).select(
         *(dims or (UNIT,)), pl.col(index).cast(pl.Int64).set_sorted()
     )
@@ -151,7 +172,9 @@ def _factored(
     where: program.Mask,
     index: str,
     start: int,
-) -> pl.DataFrame | None:
+    *,
+    small: bool | None = None,
+) -> Steps[pl.DataFrame | None]:
     """Solver indices for a condition that reads none of the first *free* dimensions.
 
     The survivors are the full head product against one surviving suffix set,
@@ -162,26 +185,23 @@ def _factored(
     """
     head, kept = dims[:free], dims[free:]
     rank = '#rank'
-    survivors = (
-        narrowed(scope, kept, where)
-        .sort([position_column(d) for d in kept])
-        .select(*kept)
-        .with_row_index(rank)
-        .pipe(collected)
+    survivors = yield from steps.ask(
+        narrowed(scope, kept, where).sort([position_column(d) for d in kept]).select(*kept).with_row_index(rank),
+        small=small,
     )
     width = survivors.height
     if width == 0:
         return None
 
     position = '#position'
-    indexed = (
+    indexed = yield from steps.ask(
         survivors.lazy()
         .join(narrowed(scope, head, None).select(*head, _row_major(scope, head).alias(position)), how='cross')
         .select(
             *dims,
             (pl.lit(start, dtype=pl.Int64) + pl.col(position) * width + pl.col(rank)).alias(index),
-        )
-        .pipe(collected)
+        ),
+        small=small,
     )
     return in_position_order(indexed, index).with_columns(pl.col(index).set_sorted()).rechunk()
 
