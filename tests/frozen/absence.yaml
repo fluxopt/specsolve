@@ -60,6 +60,12 @@ cases:
     patch: {constraints.cap.expression: w * x + c <= 8}
     expect: {objective: 15.0}
   - <<: *constant_side
+    id: a-missing-row-on-the-constant-side-reads-as-its-declared-zero/times-a-given-scalar
+    why: A missing row of c is 0 in a product with a scalar s that has its row, so x stops at 0, 8 and 10 (#2312).
+    patch: {parameters.s: {dims: []}, constraints.cap.expression: w * x <= s * c}
+    sources: {<<: *short_constant, s: 2.0}
+    expect: {objective: 18.0}
+  - <<: *constant_side
     id: a-constant-side-short-of-a-row-is-refused-where-missing-is-undeclared
     why: Without a missing value, the same data is refused at attach rather than read as anything.
     patch: {parameters.c: {dims: [t]}}
@@ -211,3 +217,14 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 100.0}
+  - id: a-sum-whose-every-term-is-absent-keeps-its-row
+    why: size is absent at every t of b, so the sum leaves every term out and the row at b is 0 >= 1, which makes the model infeasible rather than a row short (#2314).
+    spec:
+      dimensions: {f: {dtype: str}, t: {dtype: int}}
+      parameters: {gate: {dims: [f, t], dtype: bool, missing: false}}
+      variables: {size: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 5}}}
+      constraints: {each: {dims: [f], expression: 'sum(size, over=t) >= 1'}}
+      objective: {sense: minimize, expression: sum(size)}
+    sources: {f: [a, b], t: [0, 1], gate: {f: [a, a], t: [0, 1], value: [true, true]}}
+    call: solve
+    expect: {rows: 2, termination: infeasible}
