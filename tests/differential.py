@@ -92,7 +92,7 @@ def differential(
         work = Path(tmp)
 
         m = specsolve_linopy.build(model, dict(sources))
-        m.solve(solver_name='highs', output_flag=False)
+        m.solve(solver_name='highs', output_flag=False, io_api='direct', sanitize_zeros=False)
         oracle = float(m.objective.value)
         if not np.isfinite(oracle):
             raise NoFiniteAnswerError(

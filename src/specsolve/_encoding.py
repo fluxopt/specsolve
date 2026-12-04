@@ -26,7 +26,7 @@ from specsolve._sources import checked_parameter, parameter_table
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from mathspec.program import Program
 
@@ -39,7 +39,13 @@ POSITIONS_FROM = 50_000
 _WORKERS = 8
 
 
-def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untimed) -> AttachedSources:
+def encoded(
+    program: Program,
+    tidy: Mapping[str, pl.DataFrame],
+    lap: Lap = untimed,
+    last: AttachedSources | None = None,
+    kept: Collection[str] = (),
+) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
     A dimension's labels become its [`Dimension`][specsolve._attached.Dimension],
@@ -55,6 +61,11 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
             ``content``, one of each per relation and per parameter. The
             steps run at once, so a lap is how long the attach waited for
             that step after the one before it.
+        last: What an earlier [`attach`][specsolve._engine.attaching.attach] returned.
+        kept: Parameters taken from *last* as it left them, filled and with
+            the coordinates the data gave: a kept parameter is neither encoded
+            nor checked again, and has no lap. Every one of its dimensions is
+            to hold the labels it held in *last*.
 
     Raises:
         DataError: A relation or a parameter holding a label its dimension
@@ -62,7 +73,11 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
             ``missing: refused``.
     """
     dimensions = {d: Dimension.of(d, tidy[d][d]) for d in program.dimensions}
-    entries: dict[str, Relation | Parameter] = {**program.relations, **program.parameters}
+    held = frozenset(kept) if last is not None else frozenset()
+    entries: dict[str, Relation | Parameter] = {
+        **program.relations,
+        **{name: p for name, p in program.parameters.items() if name not in held},
+    }
     pool = ThreadPoolExecutor(max_workers=_WORKERS)
     try:
         encodings = {
@@ -80,14 +95,23 @@ def encoded(program: Program, tidy: Mapping[str, pl.DataFrame], lap: Lap = untim
             lap('attach', 'content', name)
     finally:
         pool.shutdown(cancel_futures=True)
-    relations = {name: tables[name] for name in program.relations}
-    parameters = {name: tables[name] for name in program.parameters}
+    parameters: dict[str, pl.LazyFrame] = {}
+    rows: dict[str, int] = {}
+    given: dict[str, pl.LazyFrame] = {}
+    for name in program.parameters:
+        if last is not None and name in held:
+            parameters[name], rows[name] = last.parameters[name], last.parameter_rows[name]
+            if name in last.given:
+                given[name] = last.given[name]
+        else:
+            parameters[name], rows[name] = tables[name].lazy(), tables[name].height
     return AttachedSources(
-        parameters={name: table.lazy() for name, table in parameters.items()},
+        parameters=parameters,
         dimensions=dimensions,
-        relations={name: table.lazy() for name, table in relations.items()},
-        parameter_rows={name: table.height for name, table in parameters.items()},
+        relations={name: tables[name].lazy() for name in program.relations},
+        parameter_rows=rows,
         program=program,
+        given=given,
     )
 
 

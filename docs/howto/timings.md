@@ -107,8 +107,8 @@ relations and parameters are encoded and checked several at a time, so each of
 these rows is how long the attach waited for that step after the one before
 it: a slow table still shows in its own row. `fill`,
 `specialize` and `assumptions` follow, once each: the missing rows a divisor
-reads written in, the program rewritten with the conditions the data decides,
-and the spec's assumptions checked.
+or a power reads written in, the program rewritten with the conditions the
+data decides, and the spec's assumptions checked.
 
 ## The entry a build spends
 
