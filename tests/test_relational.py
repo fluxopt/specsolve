@@ -31,7 +31,7 @@ from mathspec.program import (
 
 import specsolve as sps
 from specsolve._sinks import WRITERS
-from specsolve.errors import LanguageError, SpecsolveError
+from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.conftest import (
     build_program,
     primal_by_coordinate,
@@ -219,12 +219,18 @@ class TestWhatBindRefusesAndWhatItTakes:
         assert result.objective == pytest.approx(3.0)
         assert (odd / 'solution' / 'answer' / 'primal' / 'p.parquet').exists()
 
-    def test_a_dictionary_encoded_source_column_binds_like_a_plain_one(self):
-        """A `Categorical` dimension column is a source encoding, re-encoded at attach into the dimension's own."""
-        encoded = pl.DataFrame({'node': ['a', 'b'], 'value': [3.0, 4.0]}).with_columns(
-            pl.col('node').cast(pl.Categorical)
-        )
+    @pytest.mark.parametrize(
+        'dtype',
+        [
+            pytest.param(pl.Categorical, id='categorical'),
+            pytest.param(pl.Enum(['b', 'a']), id='enum-in-another-order'),
+            pytest.param(pl.Enum(['z', 'a', 'b']), id='enum-with-a-label-the-dimension-lacks'),
+        ],
+    )
+    def test_a_dictionary_encoded_source_column_binds_like_a_plain_one(self, dtype):
+        """A dimension column with a dictionary of its own is a source encoding, re-encoded at attach into the dimension's own."""
         plain = pl.DataFrame({'node': ['a', 'b'], 'value': [3.0, 4.0]})
+        encoded = plain.with_columns(pl.col('node').cast(dtype))
 
         with sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['a', 'b'], 'cap': encoded}) as model:
             from_encoded = model.solve().objective
@@ -233,6 +239,20 @@ class TestWhatBindRefusesAndWhatItTakes:
 
         assert from_encoded == pytest.approx(7.0)
         assert from_encoded == pytest.approx(from_plain), 'the encoding changed the model'
+
+    @pytest.mark.parametrize(
+        'dtype',
+        [
+            pytest.param(pl.Categorical, id='categorical'),
+            pytest.param(pl.Enum(['c', 'b', 'a']), id='enum'),
+        ],
+    )
+    def test_a_dictionary_encoded_label_the_dimension_lacks_is_refused(self, dtype):
+        """A stray label is refused whatever dictionary its column arrived with."""
+        cap = pl.DataFrame({'node': ['a', 'c'], 'value': [3.0, 4.0]}).with_columns(pl.col('node').cast(dtype))
+
+        with pytest.raises(DataError, match="not labels of it: 'c'"):
+            sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['a', 'b'], 'cap': cap})
 
 
 class TestTheIndexSpace:

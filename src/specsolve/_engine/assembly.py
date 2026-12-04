@@ -408,7 +408,9 @@ class Assembly:
         entry's index narrows to the rows that survived. A constraint whose
         ``where`` admits no row has no query built. One without a ``where`` is
         indexed only once the presences that narrow it are known, so a sparse
-        absence never meets the full product of its dimensions.
+        absence never meets the full product of its dimensions. Its rows leave
+        in row order, which the joins of the constant side do not keep: sorted
+        here, one entry at a time, the stack of every entry's rows needs no sort.
         """
         if is_empty(c, self.attached):
             return self._without_a_row(name, self._empty_table(c.dims, ROW))
@@ -458,7 +460,7 @@ class Assembly:
         answered = yield from steps.ask_all([*counted, rows_query, *(query for query, _ in shares)], small=small)
         constants, built, stacked = answered[: len(counted)], answered[len(counted)], answered[len(counted) + 1 :]
         coverage.refuse_null_constants(constants, divisors, subject)
-        rows = coverage.refuse_uncovered(built, gaps, subject)
+        rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
         rhs_sides, *read = yield from steps.ask_all(
             [
                 rows.lazy().select(_magnitude_sides(('rhs',))),
