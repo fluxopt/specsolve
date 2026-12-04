@@ -160,8 +160,8 @@ cases:
     why: Summing back along an axis the operand does not carry says nothing.
     patch: {constraints.stays_up_its_own_time.expression: 'sum_back(sum(started, over=t), along=t, window=min_up) <= on'}
     expect: {raises: DimensionError, says: sum_back(along=t)}
-  - id: a-window-whose-every-width-is-zero-builds-no-row
-    why: A per-entity width can be zero everywhere, a fleet with no committable unit, and then no window row is built (#1306).
+  - id: a-window-whose-every-width-is-zero-builds-its-rows-on-constants
+    why: A per-entity width can be zero everywhere, a fleet with no committable unit, and then every window row is the empty sum 0 >= 0, which holds (#1306).
     spec: *zero_width
     sources:
       t: [0, 1, 2]
@@ -170,7 +170,7 @@ cases:
       need: {t: [0, 1, 2], value: [1.0, 2.0, 3.0]}
     call: both
     lp: true
-    expect: {rows: 3, objective: 6.0}
+    expect: {rows: 9, objective: 6.0}
   - id: a-width-read-through-a-relation-that-maps-nothing-there-builds-no-row
     why: A coordinate in no group has no width, which is a window of nothing, so it holds no row and reaches its own bound (#1535).
     spec: *unmapped_width
