@@ -7,6 +7,12 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): a model with many constraints builds faster on a machine with several cores ([#2302](https://github.com/fluxopt/specsolve/pull/2302))
+- perf(engine): a constraint that adds several terms builds faster ([#2271](https://github.com/fluxopt/specsolve/pull/2271))
+- perf(engine): a large model's matrix is laid out by row faster ([#2303](https://github.com/fluxopt/specsolve/pull/2303))
+- perf(engine): a constraint with a constant term no longer leaves the whole model's rows to be sorted at the end of a build ([#2299](https://github.com/fluxopt/specsolve/pull/2299))
+- perf(data): a source whose label columns are Categorical or Enum attaches faster ([#2298](https://github.com/fluxopt/specsolve/pull/2298))
+- perf(data): a model with many parameters reads its sources faster ([#2307](https://github.com/fluxopt/specsolve/pull/2307))
 - fix(data): a failed assumption names the first coordinate it fails at on every run ([#2296](https://github.com/fluxopt/specsolve/pull/2296))
 - fix(sinks): a nonconvex model records Gurobi's bound on gurobipy 14 too ([#2287](https://github.com/fluxopt/specsolve/pull/2287))
 - fix(sinks): a model with a set answers as mixed-integer on every solver ([#2283](https://github.com/fluxopt/specsolve/pull/2283))
@@ -34,7 +40,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - perf(engine): a cases region whose condition the data settles is built without reading it ([#2158](https://github.com/fluxopt/specsolve/pull/2158))
 - perf(data): a model as large as PyPSA's checks and attaches its data faster ([#2249](https://github.com/fluxopt/specsolve/pull/2249))
 - perf(engine): a constraint with a where reads it once when a parameter of its expression is absent at some rows ([#2161](https://github.com/fluxopt/specsolve/pull/2161))
-- perf(engine): a model with many constraints builds faster on a machine with several cores ([#2302](https://github.com/fluxopt/specsolve/pull/2302))
+- perf(sinks): a large model loads into HiGHS faster ([#2301](https://github.com/fluxopt/specsolve/pull/2301))
 
 ## 0.13.0 (2026-11-25)
 
