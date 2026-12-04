@@ -16,7 +16,7 @@ from mathspec import program
 
 from specsolve._collect import collected
 from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping
-from specsolve._engine.scope import join_on
+from specsolve._engine.scope import UNIT, join_on
 from specsolve._engine.terms import Presence, Term, refuse_a_term_without_the_dims
 from specsolve._names import CONSTANT, LABEL, VALUE
 
@@ -297,17 +297,18 @@ class _Edge:
         Back in a presence set they are present with no term, so the row
         survives. *beside*, a presence over *keys*, keeps only the combinations
         of the other keys it has rows for, so a line along the dimension that
-        the operand's variable lacks whole stays absent; ``None`` keeps every
-        one, as an operand with no variable reads. The columns come in the
-        order [`_Order.remap`][] writes them, for the concat with the moved
-        presence.
+        the operand's variable lacks whole stays absent. With no other keys the
+        one line is the whole operand, so an operand with no row has no edge.
+        ``None`` keeps every one, as an operand with no variable reads. The
+        columns come in the order [`_Order.remap`][] writes them, for the
+        concat with the moved presence.
         """
         along = self.shift.along
         others = [d for d in keys if d != along]
         edge = self.coordinates(vacated=True)
-        if beside is not None and others:
-            rows = beside.select(*others).unique()
-            edge = join_on(rows, edge, [d for d in self.keys if d in others], 'inner')
+        if beside is not None:
+            lines = beside.select(*others).unique() if others else beside.select(pl.col(along).alias(UNIT)).head(1)
+            edge = join_on(lines, edge, [d for d in self.keys if d in others], 'inner')
         else:
             edge = scope.spread(edge, [d for d in others if d not in self.keys])
         return edge.select(*others, along)

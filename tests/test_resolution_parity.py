@@ -168,27 +168,24 @@ DATETIME_SPEC = {
 
 
 class TestARowLeftWithNothing:
-    """A row with no variable, or over no member, is built on neither lane."""
+    """A row the data leaves with no variable is built on both lanes, and binds on its constants alone."""
 
     def test_a_constraint_row_left_with_no_variables(self, tmp_path, dispatch_spec_inputs):
-        """A variable left absent orphans a row no `where` touches; neither lane builds it, and the build says so."""
-        data = dispatch_spec_inputs
+        """A variable left absent at the first snapshot leaves ``0 == demand`` in a sum there, which neither lane drops."""
         path = dispatch_spec_path(tmp_path, **{'variables.p.where': 'snapshot > 0'})
+        linopy_status, relational_status, rows = _both_lanes(path, dispatch_spec_inputs)
+        assert rows[0] == rows[1], f'the lanes build {rows} rows'
+        assert (linopy_status, relational_status) == ('infeasible', 'infeasible'), (
+            'demand at the first snapshot has no generator to meet it'
+        )
 
-        m = specsolve_linopy.build(path, data)
-        linopy_status = m.solve(solver_name='highs')[1]
-
-        with sps.build(path, data) as model:
-            relational_status = model.solve().termination_condition
-            assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'balance', 'rows_not_built': 1}], (
-                'a dropped row has to be reported, or a declared constraint goes quietly unenforced'
-            )
-
-        assert linopy_status == relational_status
-
-    @pytest.mark.parametrize('sense', ['==', '<=', '>='], ids=['equality', 'upper-bound', 'lower-bound'])
-    def test_a_row_over_a_dimension_with_no_members_is_not_built_on_either_lane(self, sense: str):
-        """A sum over a dimension with no labels is 0, so the row is about constants alone in any sense (#1108)."""
+    @pytest.mark.parametrize(
+        ('sense', 'status'),
+        [('==', 'infeasible'), ('<=', 'optimal'), ('>=', 'infeasible')],
+        ids=['equality', 'upper-bound', 'lower-bound'],
+    )
+    def test_a_row_over_a_dimension_with_no_members_compares_its_constants(self, sense: str, status: str):
+        """A sum over a dimension with no labels is 0, so each row is ``0 {sense} 1``, built on both lanes (#1108)."""
         spec = override(EMPTY_AXIS_SPEC, **{'constraints.convex.expression': f'sum(w, over=k) {sense} 1'})
         data = {
             'g': pd.Index(['a', 'b'], name='g'),
@@ -201,14 +198,9 @@ class TestARowLeftWithNothing:
                 }
             ),
         }
-
-        with differential(spec, data) as run:
-            assert 'convex' not in run.model.constraints, 'a row asserting something about constants only was built'
-            assert run.relational.metrics().rows == 0, 'the relational lane built one anyway'
-            assert run.relational.diagnostics().omissions.to_dicts() == [
-                {'constraint': 'convex', 'rows_not_built': 2}
-            ], 'a declared row dropped for want of a term is only defensible because the build says it happened'
-            assert run.oracle == 20.0, 'both `p` reach their bound — an absent row pins nothing'
+        linopy_status, relational_status, rows = _both_lanes(spec, data)
+        assert rows == (2, 2), 'one row per g on each lane'
+        assert (linopy_status, relational_status) == (status, status), '0 == 1 and 0 >= 1 cannot hold, 0 <= 1 does'
 
     def test_a_constraint_ranging_over_a_dimension_with_no_members_is_not_built_on_either_lane(self):
         """The sum reduces a full dimension while its term carries the empty one, so every row it leaves is empty."""
@@ -227,6 +219,19 @@ class TestARowLeftWithNothing:
         }
 
         with differential(EMPTY_FOREACH_SPEC, data) as run:
-            assert 'kvl' not in run.model.constraints, 'a constraint with no rows was built anyway'
+            assert run.model.ncons == 0, 'the linopy lane built a row over an empty dimension'
             assert run.relational.metrics().rows == 0, 'the relational lane built a row over an empty dimension'
             assert run.oracle == 0.0, 'nothing pins `s` above its lower bound — an absent constraint constrains nothing'
+
+
+def _both_lanes(spec, data) -> tuple[str, str, tuple[int, int]]:
+    """Each lane's termination condition, and the rows each built as ``(linopy, relational)``.
+
+    The linopy lane solves with its zeros kept, so a row held on a zero coefficient stays a row.
+    """
+    m = specsolve_linopy.build(spec, data)
+    linopy_status = m.solve(solver_name='highs', io_api='direct', sanitize_zeros=False)[1]
+    with sps.build(spec, data) as model:
+        relational_status = model.solve().termination_condition
+        relational_rows = model.metrics().rows
+    return linopy_status, relational_status, (m.ncons, relational_rows)
