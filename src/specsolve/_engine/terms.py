@@ -40,22 +40,6 @@ PRESENT = '__present__'
 
 
 @dataclass(frozen=True)
-class Unclaimed:
-    """The coordinates over *on* a ``cases:`` region claims: a presence it relaxed holds everywhere else.
-
-    The region's complement written out is the product of *on* less a few
-    rows, widened to the presence's columns; this keeps the few rows instead.
-    A condition reads a missing row as false under a negation too
-    ([`falsy_if_null`][specsolve._engine.conditions.falsy_if_null]), so the
-    coordinates outside *table* are exactly the complement. One row per
-    coordinate, as the left join that reads it requires.
-    """
-
-    table: pl.LazyFrame
-    on: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class Presence:
     """Where the *variable* under a term exists, and the columns it is joined on.
 
@@ -65,69 +49,24 @@ class Presence:
 
     ``joined_on`` is ``None`` where the table is joined on the term's own
     dimensions, implied columns that stay right as downstream operators rewrite
-    them. A shift or window edge states narrower ones. A coordinate is also
-    present outside each region in ``unclaimed``; a presence with one always
-    spells out ``joined_on``.
+    them. A shift or window edge states narrower ones.
     """
 
     table: pl.LazyFrame
     joined_on: tuple[str, ...] | None = None
-    unclaimed: tuple[Unclaimed, ...] = ()
-
-    def keys(self, term_dims: tuple[str, ...]) -> tuple[str, ...]:
-        """The columns *table* is keyed by, for a term over *term_dims*."""
-        return self.joined_on if self.joined_on is not None else term_dims
 
     def join_columns(self, term_dims: tuple[str, ...]) -> tuple[str, ...]:
-        """The columns this presence narrows by, for a term over *term_dims*: its keys, then each region's."""
-        keys = self.keys(term_dims)
-        return tuple(dict.fromkeys((*keys, *(d for u in self.unclaimed for d in u.on))))
-
-    def keyed(self, term_dims: tuple[str, ...]) -> Presence:
-        """This presence with its keys spelled out, for a term that leaves *term_dims* behind."""
-        return replace(self, joined_on=self.keys(term_dims))
+        """The columns this presence narrows by, for a term over *term_dims*."""
+        return self.joined_on if self.joined_on is not None else term_dims
 
     def narrow(self, table: pl.LazyFrame, on: Sequence[str]) -> pl.LazyFrame:
         """Keep only the rows of *table* this presence admits.
 
         With no key, every row survives a present scalar and none an absent one.
-        A row outside *table* survives where some region in ``unclaimed`` does
-        not claim it. Each part is a flag a left join attaches, read by one
-        filter: a split into the rows inside and the rest would read *table*
-        twice, and narrowed by several presences, twice per presence.
         """
-        if not self.unclaimed:
-            if on:
-                return table.join(self.table.select(list(on)), on=list(on), how='semi')
-            return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
-        assert self.joined_on, 'a presence a region relaxed spells out its keys'
-        keys = list(self.joined_on)
-        held = '__held__'
-        flags = [f'__claimed {i}__' for i in range(len(self.unclaimed))]
-        marked = table.join(
-            self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(held)), on=keys, how='left'
-        )
-        for flag, u in zip(flags, self.unclaimed, strict=True):
-            marked = marked.join(
-                u.table.select(*u.on).with_columns(pl.lit(value=True).alias(flag)), on=list(u.on), how='left'
-            )
-        admitted = pl.col(held).is_not_null() | pl.any_horizontal(pl.col(f).is_null() for f in flags)
-        return marked.filter(admitted).drop(held, *flags)
-
-    def written_out(self, scope: Scope, term_dims: tuple[str, ...]) -> Presence:
-        """This presence as one table over its join columns, each region's complement written out.
-
-        For an operator that moves coordinates rather than filtering them: a
-        complement does not survive a map that sends several coordinates to one.
-        """
-        if not self.unclaimed:
-            return self
-        keys, columns = self.keys(term_dims), self.join_columns(term_dims)
-        parts = [scope.widen(self.table.select(*keys), keys, columns)]
-        for u in self.unclaimed:
-            complement = scope.product(u.on).select(*u.on).join(u.table.select(*u.on), on=list(u.on), how='anti')
-            parts.append(scope.widen(complement, u.on, columns))
-        return Presence(pl.concat(parts, how='vertical_relaxed').unique(), columns)
+        if on:
+            return table.join(self.table.select(list(on)), on=list(on), how='semi')
+        return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
 
 
 #: What a term carries: one variable, a product of two, or none.
@@ -247,7 +186,7 @@ def presences_of(terms: Sequence[Term]) -> list[Presence]:
 
     Each leaves with its join columns spelled out, since indexing cannot know the term it came from.
     """
-    return [x.keyed(p.dims) for p in terms for x in p.presences]
+    return [Presence(x.table, x.join_columns(p.dims)) for p in terms for x in p.presences]
 
 
 #: How a node's output rows relate to its input slots.
@@ -372,7 +311,7 @@ def _keyed(p: Term) -> tuple[Presence, ...]:
     The implied join columns are the term's own dimensions, and the product's are a superset,
     so carried over unspelled it would name columns the table does not hold.
     """
-    return tuple(x.keyed(p.dims) for x in p.presences)
+    return tuple(Presence(x.table, x.join_columns(p.dims)) for x in p.presences)
 
 
 def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:

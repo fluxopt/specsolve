@@ -28,7 +28,7 @@ from specsolve._sinks.tables import SENSE
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from mathspec.program import Mask, ObjectiveSense
+    from mathspec.program import ObjectiveSense
     from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
@@ -180,7 +180,6 @@ class Assembly:
         self.obj_const = 0.0
         self.obj_sense: ObjectiveSense | None = None
         self._empty_tables = {}
-        self._where_coordinates: dict[tuple[tuple[str, ...], Mask], pl.DataFrame] = {}
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
@@ -349,14 +348,6 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
-    def _where_rows(self, dims: tuple[str, ...], where: program.Mask, start: int) -> pl.DataFrame:
-        """The coordinates over *dims* that *where* keeps, numbered from *start*, read once per build however many constraints share it."""
-        key = (dims, where)
-        if key not in self._where_coordinates:
-            self._where_coordinates[key] = indices.table(self.scope, dims, where, ROW, 0)
-        rows = self._where_coordinates[key]
-        return rows.with_columns((pl.col(ROW) + start).set_sorted()) if start else rows
-
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
         """One constraint as its ``rows``, its share of the matrix, and its quadratic share.
 
@@ -365,12 +356,14 @@ class Assembly:
         entry's index narrows to the rows that survived. A constraint whose
         ``where`` admits no row has no query built. One without a ``where`` is
         indexed only once the presences that narrow it are known, so a sparse
-        absence never meets the full product of its dimensions.
+        absence never meets the full product of its dimensions. Its rows leave
+        in row order, which the joins of the constant side do not keep: sorted
+        here, one entry at a time, the stack of every entry's rows needs no sort.
         """
         start = self.n_rows
         if is_empty(c, self.attached):
             return self._without_a_row(name, self._empty_table(c.dims, ROW), start)
-        admitted = None if c.where is None else self._where_rows(c.dims, c.where, start)
+        admitted = None if c.where is None else indices.table(self.scope, c.dims, c.where, ROW, start)
         if admitted is not None and not admitted.height:
             return self._without_a_row(name, admitted, start)
         admits = declares_quadratic(c)
@@ -380,10 +373,10 @@ class Assembly:
         quadratic = [(p, 1.0) for p in lhs.quadratic] + [(p, -1.0) for p in rhs.quadratic]
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
-        if admitted is not None and presences and c.dims:
-            indexed = indices.narrowed_rows(admitted, presences, ROW, start)
-        elif admitted is None or presences:
-            indexed = indices.table(self.scope, c.dims, c.where, ROW, start, presences)
+        if admitted is None:
+            indexed = indices.table(self.scope, c.dims, None, ROW, start, presences)
+        elif presences:
+            indexed = indices.narrowed_by(admitted, c.dims, ROW, start, presences)
         else:
             indexed = admitted
         if presences:
@@ -402,7 +395,7 @@ class Assembly:
             program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs)),
             subject,
         )
-        rows = coverage.constant_side(self.scope, table, constant, c, subject)
+        rows = indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
         if not linear and not quadratic:
             none = pl.Series(ROW, [], dtype=_DTYPES[ROW])
@@ -750,12 +743,13 @@ def _pruned(matrix: pl.DataFrame) -> pl.DataFrame:
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:
     """Each row's first coefficient in the row-ordered *ordered* — CSR's own index.
 
-    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong spans.
+    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong
+    spans. The search runs on one chunk, since polars searches a column of
+    several chunks one chunk at a time.
     """
-    runs = ordered[ROW].rle()
-    starts = np.zeros(row_count + 1, dtype=np.int64)
-    starts[runs.struct.field('value').to_numpy() + 1] = runs.struct.field('len').to_numpy()
-    return np.cumsum(starts, out=starts)
+    rows = ordered.get_column(ROW).cast(pl.Int64).rechunk()
+    wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
+    return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
 
 
 def _stack(tables: list[pl.DataFrame], columns: tuple[str, ...]) -> pl.DataFrame:
