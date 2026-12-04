@@ -994,3 +994,18 @@ class TestTheObjectivesZeroFactors:
         sps.build(spec, data).close()
         assert seen['linear'] == linear, f'{linear} linear coefficient row(s) reach the stack'
         assert seen['quadratic'] == quadratic, f'{quadratic} quadratic term(s) reach the stack'
+
+
+class TestTheRowStarts:
+    @pytest.mark.parametrize(
+        ('chunks', 'row_count', 'starts'),
+        [
+            pytest.param([[0, 0, 2, 2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='rows-without-a-coefficient'),
+            pytest.param([[0, 0, 2], [2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='a-row-across-two-chunks'),
+            pytest.param([[]], 3, [0, 0, 0, 0], id='no-coefficient'),
+        ],
+    )
+    def test_each_row_starts_at_its_first_coefficient(self, chunks, row_count, starts):
+        """A row with no coefficient starts where the next one does, whatever chunks the matrix arrived in."""
+        matrix = pl.concat([pl.DataFrame({ROW: rows}, schema={ROW: pl.Int64}) for rows in chunks], rechunk=False)
+        assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'
