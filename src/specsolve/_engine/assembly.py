@@ -722,12 +722,13 @@ def _pruned(matrix: pl.DataFrame) -> pl.DataFrame:
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:
     """Each row's first coefficient in the row-ordered *ordered* — CSR's own index.
 
-    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong spans.
+    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong
+    spans. The search runs on one chunk, since polars searches a column of
+    several chunks one chunk at a time.
     """
-    runs = ordered[ROW].rle()
-    starts = np.zeros(row_count + 1, dtype=np.int64)
-    starts[runs.struct.field('value').to_numpy() + 1] = runs.struct.field('len').to_numpy()
-    return np.cumsum(starts, out=starts)
+    rows = ordered.get_column(ROW).cast(pl.Int64).rechunk()
+    wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
+    return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
 
 
 def _stack(tables: list[pl.DataFrame], columns: tuple[str, ...]) -> pl.DataFrame:
