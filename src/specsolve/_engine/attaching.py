@@ -64,7 +64,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
         if rows[name] < math.prod(data.dimensions[d].size for d in p.dims):
             table = parameters[name].pipe(collected)
             given[name] = table.select(*p.dims).lazy()
-            whole = _filled(table, p.dims, p.missing, data.dimensions)
+            whole = filled_out(table, p.dims, p.missing, data.dimensions)
             parameters[name], rows[name] = whole.lazy(), whole.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
@@ -98,7 +98,7 @@ def refuse_a_negative_window(data: AttachedSources, name: str) -> None:
         raise DataError(negative_window_message(name, negative[VALUE].to_list()))
 
 
-def _filled(
+def filled_out(
     table: pl.DataFrame, dims: tuple[str, ...], value: bool | float, dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
     """*table* with a row at every coordinate of *dims*, *value* where the data has none.

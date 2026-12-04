@@ -48,16 +48,17 @@ class TestOmissions:
 
     def test_rows_a_presence_removed_and_rows_with_no_terms_are_counted_together(self):
         spec = {
-            'dimensions': {'g': {'dtype': 'str'}},
-            'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
-            'variables': {'p': {'dims': ['g'], 'where': 'on > 0', 'bounds': {'lower': 0, 'upper': 9}}},
-            'constraints': {'cap': {'dims': ['g'], 'expression': 'k * p <= 5'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
+            'dimensions': {'g': {'dtype': 'str'}, 'h': {'dtype': 'str'}},
+            'parameters': {'on': {'dims': ['g']}, 'limit': {'dims': ['g'], 'missing': 'absent'}},
+            'variables': {'p': {'dims': ['g', 'h'], 'where': 'on > 0', 'bounds': {'lower': 0, 'upper': 9}}},
+            'constraints': {'cap': {'dims': ['g'], 'expression': 'sum(p, over=h) <= limit'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(p, over=[g, h])'},
         }
         data = {
             'g': ['a', 'b', 'c'],
-            'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [0.0, 1.0, 1.0]}),
-            'k': pl.DataFrame({'g': ['a', 'c'], 'value': [1.0, 1.0]}),
+            'h': ['u'],
+            'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [1.0, 0.0, 1.0]}),
+            'limit': pl.DataFrame({'g': ['b', 'c'], 'value': [5.0, 5.0]}),
         }
         with sps.build(spec, data) as model:
             assert model.metrics().rows == 1, 'only the row at c has a term'

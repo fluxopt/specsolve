@@ -57,21 +57,21 @@ class TestWhereTheRowsLandAndWhatThatBuys:
             assert tables.linear_row_count == 1
 
     def test_a_quadratic_row_keeps_its_own_pair_when_a_row_before_it_is_not_built(self):
-        """A row with no term closes up the rows of its entry, and every quadratic coefficient moves with its row."""
+        """A row whose sum has no term closes up the rows of its entry, and every quadratic coefficient moves with its row."""
         sparse = {
-            'dimensions': {'g': {'dtype': 'str'}},
+            'dimensions': {'g': {'dtype': 'str'}, 'h': {'dtype': 'str'}},
             'parameters': {'k': {'dims': ['g'], 'missing': 0}},
-            'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}}},
-            'constraints': {'quad': {'dims': ['g'], 'expression': 'k * p * p <= 10'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
+            'variables': {'p': {'dims': ['g', 'h'], 'bounds': {'lower': 0, 'upper': 10}, 'where': 'k > 0'}},
+            'constraints': {'quad': {'dims': ['g'], 'expression': 'sum(k * p * p, over=h) <= 10'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(p, over=[g, h])'},
         }
-        sources = {'g': ['a', 'b', 'c'], 'k': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 4.0]})}
+        sources = {'g': ['a', 'b', 'c'], 'h': ['u'], 'k': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 4.0]})}
         with sps.build(sparse, sources) as model:
-            assert model._built.tables.qmatrix.rows() == [(0, 1, 1, 1.0), (1, 2, 2, 4.0)], (
+            assert model._built.tables.qmatrix.rows() == [(0, 0, 0, 1.0), (1, 1, 1, 4.0)], (
                 'row b holds p_b² at 1 and row c holds p_c² at 4, each on its new row'
             )
-            assert model.solve(solver_name='gurobi').objective == pytest.approx(10 + 10**0.5 + 2.5**0.5, rel=1e-3), (
-                'p_a is free to its bound, and p_b and p_c stop where their own rows bind'
+            assert model.solve(solver_name='gurobi').objective == pytest.approx(10**0.5 + 2.5**0.5, rel=1e-3), (
+                'p_b and p_c stop where their own rows bind'
             )
 
     def test_a_pair_in_a_row_is_stored_once_whichever_order_it_was_written(self):

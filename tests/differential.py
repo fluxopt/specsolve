@@ -92,7 +92,7 @@ def differential(
         work = Path(tmp)
 
         m = specsolve_linopy.build(model, dict(sources))
-        m.solve(solver_name='highs', output_flag=False)
+        m.solve(solver_name='highs', output_flag=False, sanitize_zeros=False)
         oracle = float(m.objective.value)
         if not np.isfinite(oracle):
             raise NoFiniteAnswerError(
@@ -217,7 +217,9 @@ def _same_shape(metrics: Any, linopy_lane: Any) -> None:
 
     An objective and a re-solved LP file are invariant to a column pinned to
     ``[0, 0]`` or a row that always holds, so the counts are compared. Counts
-    rather than sets: the two lanes name their columns differently.
+    rather than sets: the two lanes name their columns differently. A row whose
+    every coefficient is zero counts, as the language keeps it, so the linopy
+    lane is solved without ``sanitize_zeros``, which would drop it.
     """
     assert metrics.columns == linopy_lane.nvars, (
         f'the lanes disagree on how many columns this model has — relational {metrics.columns}, linopy {linopy_lane.nvars}'
