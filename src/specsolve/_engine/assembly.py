@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from mathspec.program import ObjectiveSense
-    from polars._typing import MaintainOrderJoin, PolarsDataType
+    from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Split, Step
@@ -515,19 +515,20 @@ class Assembly:
         """One constraint's linear terms placed on its rows as ``(row, col, coeff)``, stacked; ``None`` without one.
 
         Over the whole product of its dimensions a term computes its row
-        ([`_dense_row`][]); otherwise it joins *table*, and a single term keeps
-        the order of the rows it joins, so its share needs no sort.
+        ([`_dense_row`][]); otherwise it joins *table*. The stack is sorted in
+        its query, on one integer ordered as ``(row, col)`` is while the row and
+        column counts multiply under 2^63, so its facts find it in order and it
+        is not asked for again.
         """
         if not linear:
             return None
         tables = []
-        carried_order: MaintainOrderJoin | None = 'left_right' if len(linear) == 1 else None
         dense = c.where is None and not presences
         for p, sign in linear:
             if dense and set(p.dims) == set(c.dims):
                 placed = p.table.with_columns(self._dense_row(c.dims).alias(ROW))
             else:
-                placed = join_on(table, p.table, p.dims, 'inner', maintain_order=carried_order)
+                placed = join_on(table, p.table, p.dims, 'inner')
             tables.append(
                 placed.select(
                     ROW,
@@ -535,7 +536,8 @@ class Assembly:
                     (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
                 )
             )
-        return pl.concat(tables)
+        cell = pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64)
+        return pl.concat(tables).sort(cell)
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """What an empty entry gets in place of its indexed table: its columns, no rows.
@@ -800,7 +802,7 @@ def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
         *coverage.coefficient_counts(),
         coeff.eq(0).any().alias('#zero'),
         _in_key_order(keys).all().alias('#ordered'),
-        pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys]).any().alias('#repeated'),
+        _tied(keys).any().alias('#repeated'),
         (head != head.shift(1)).fill_null(True).sum().alias('#row runs'),
         *(pl.col(k).max().alias(f'#max {k}') for k in keys),
         *_magnitude_sides((COEFF,)),
@@ -819,8 +821,9 @@ def _collapsed_share(
 
     *facts* are [`_share_facts`][] of *share*. An unordered share is sorted
     and read again; a repeat, once in order, is summed; a zero alone is
-    filtered out. A repeat that a zero causes is summed too, which leaves the
-    same cells. Given *space*, the count of contiguous indices its one key
+    filtered out; in order, a repeat is summed by [`_summed_in_order`][] without
+    asking polars again. A repeat that a zero causes is summed too, which
+    leaves the same cells. Given *space*, the count of contiguous indices its one key
     ranges over, the share needs no order: a repeat is probed over that space
     rather than found by sorting.
 
@@ -839,16 +842,35 @@ def _collapsed_share(
             facts = (yield from steps.ask(_share_facts(share.lazy(), keys), small=True)).row(0, named=True)
         repeated = facts['#repeated']
     rows_with_terms = int(facts['#row runs'])
+    if repeated and space is None:
+        share = _summed_in_order(share, keys).filter(coeff != 0)
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
+        return share, rows_with_terms, spread
     if repeated:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
-        if space is None:
-            summed = summed.sort(*keys)
         share = yield from steps.ask(summed.filter(coeff != 0), small=small)
         (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
         return share, rows_with_terms, spread
     if facts['#zero']:
         share = yield from steps.ask(share.lazy().filter(coeff != 0), small=small)
     return share, rows_with_terms, _spread(facts)
+
+
+def _summed_in_order(ordered: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
+    """*ordered*, already in key order, with each run of tied *keys* summed into one row, still in key order.
+
+    The order already holds every repeat beside its first, so the run starts
+    are read off neighbouring rows: a group-by would hash them apart again and
+    hand them back in no order, for a second sort to undo.
+    """
+    starts = ordered.select(_tied(keys).not_().fill_null(value=True)).to_series()
+    sums = np.add.reduceat(ordered.get_column(COEFF).to_numpy(), starts.arg_true().to_numpy())
+    return ordered.select(*keys).filter(starts).with_columns(pl.Series(COEFF, sums, dtype=pl.Float64))
+
+
+def _tied(keys: tuple[str, ...]) -> pl.Expr:
+    """Whether each row carries the same *keys* as the one before it; null on the first row."""
+    return pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
 
 
 def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], largest: list[int]) -> pl.LazyFrame:
@@ -888,12 +910,13 @@ def _repeats_an_index(keys: pl.Series, count: int) -> bool:
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:
     """Each row's first coefficient in the row-ordered *ordered* — CSR's own index.
 
-    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong spans.
+    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong
+    spans. The search runs on one chunk, since polars searches a column of
+    several chunks one chunk at a time.
     """
-    runs = ordered[ROW].rle()
-    starts = np.zeros(row_count + 1, dtype=np.int64)
-    starts[runs.struct.field('value').to_numpy() + 1] = runs.struct.field('len').to_numpy()
-    return np.cumsum(starts, out=starts)
+    rows = ordered.get_column(ROW).cast(pl.Int64).rechunk()
+    wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
+    return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
 
 
 def _stack(tables: list[pl.DataFrame], columns: tuple[str, ...]) -> pl.DataFrame:

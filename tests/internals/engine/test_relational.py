@@ -15,8 +15,8 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import readback
-from specsolve._engine.assembly import _sorted_query
+from specsolve._engine import readback, steps
+from specsolve._engine.assembly import _collapsed_share, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
@@ -788,3 +788,66 @@ class TestAttachingAnIndexToADimension:
         keys = (ROW, COL_L, COL_R)
         ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
         assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
+
+
+def _share(keys: tuple[str, ...], cells: list[tuple[int, ...]], coefficients: list[float]) -> pl.DataFrame:
+    """A stacked share: one row per cell, its *keys* as solver indices, beside its coefficient."""
+    columns = {key: pl.Series([cell[i] for cell in cells], dtype=pl.Int64) for i, key in enumerate(keys)}
+    return pl.DataFrame(columns | {COEFF: pl.Series(coefficients, dtype=pl.Float64)})
+
+
+def _random_share(keys: tuple[str, ...], height: int, width: int, seed: int) -> pl.DataFrame:
+    """A shuffled share over few enough cells that most repeat, some to a sum of zero.
+
+    The coefficients are whole, so no order of summing moves a bit.
+    """
+    rng = np.random.default_rng(seed)
+    cells = [tuple(int(v) for v in rng.integers(0, width, len(keys))) for _ in range(height)]
+    return _share(keys, cells, [float(v) for v in rng.integers(-3, 4, height)])
+
+
+class TestCollapsingAShare:
+    @pytest.mark.parametrize(
+        ('stacked', 'keys'),
+        [
+            pytest.param(_share((ROW, COL), [(0, 1), (0, 2), (1, 0)], [1.0, 2.0, 3.0]), (ROW, COL), id='in order'),
+            pytest.param(_share((ROW, COL), [(1, 0), (0, 2), (0, 1)], [3.0, 2.0, 1.0]), (ROW, COL), id='out of order'),
+            pytest.param(
+                _share((ROW, COL), [(0, 1), (0, 1), (1, 0)], [1.0, 2.0, 3.0]), (ROW, COL), id='a repeat in order'
+            ),
+            pytest.param(
+                _share((ROW, COL), [(1, 0), (0, 1), (1, 0), (0, 1), (1, 0)], [1.0, 2.0, 4.0, 8.0, 16.0]),
+                (ROW, COL),
+                id='repeats out of order, one three times',
+            ),
+            pytest.param(
+                _share((ROW, COL), [(0, 1), (2, 0), (0, 1)], [1.5, 2.0, -1.5]), (ROW, COL), id='a pair that cancels'
+            ),
+            pytest.param(
+                _share((ROW, COL), [(2, 0), (0, 1), (1, 1)], [1.0, 0.0, 2.0]), (ROW, COL), id='a zero before any sum'
+            ),
+            pytest.param(_share((ROW, COL), [(0, 0), (0, 0)], [1.0, -1.0]), (ROW, COL), id='every cell cancels'),
+            pytest.param(_random_share((ROW, COL), 2_000, 30, seed=0), (ROW, COL), id='a shuffled stack of repeats'),
+            pytest.param(
+                _random_share((ROW, COL_L, COL_R), 2_000, 10, seed=1),
+                (ROW, COL_L, COL_R),
+                id='a shuffled quadratic stack of repeats',
+            ),
+        ],
+    )
+    def test_a_share_collapses_to_what_a_sort_and_a_group_by_give(
+        self, stacked: pl.DataFrame, keys: tuple[str, ...]
+    ) -> None:
+        """The collapse sums the runs its key order lays side by side, so it must match a group-by over them."""
+        nonzero = pl.col(COEFF) != 0
+        summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(COEFF).sum()).sort(*keys)
+        expected = summed.filter(nonzero)
+
+        facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
+
+        share, rows_with_terms, _ = steps.run(_collapsed_share(stacked, facts, keys, small=True))
+
+        assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
+        assert rows_with_terms == stacked.get_column(keys[0]).n_unique(), (
+            'every row with a term is counted, one whose coefficients are all zero too'
+        )
