@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(engine): a shift of a variable absent everywhere builds no edge row ([#2310](https://github.com/fluxopt/specsolve/pull/2310))
 - fix(engine): a power reads a missing row of its operand as zero ([#2309](https://github.com/fluxopt/specsolve/pull/2309))
 - fix(engine): a constraint row the data leaves with no variable is still built ([#2314](https://github.com/fluxopt/specsolve/pull/2314))
 - perf(api): an update reads and checks again only the parameters its new sources can change ([#2069](https://github.com/fluxopt/specsolve/pull/2069))
