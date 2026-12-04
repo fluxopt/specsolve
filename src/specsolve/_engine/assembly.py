@@ -304,15 +304,14 @@ class Assembly:
     def _laid_out(self, name: str, c: program.Constraint) -> _LaidOut:
         """Constraint *name* built, its matrix share laid out by row where it was built.
 
-        A share's row starts need its rows in order and nothing from another
-        share, so each worker finds its own, and the matrix ``ROW`` column
-        never leaves it.
+        A share's row starts need nothing from another share, so each worker
+        finds its own, and the matrix ``ROW`` column never leaves it. The
+        share is in row order as [`_matrix_share`][] leaves it.
         """
         rows, matrix, qmatrix, height = self._build_constraint(name, c)
         if matrix is None:
             return rows, _stack([], _BY_ROW), np.zeros(height + 1, dtype=np.int64), qmatrix, height
-        ordered = indices.in_position_order(matrix, ROW)
-        return rows, ordered.select(COL, COEFF), _row_starts(ordered, height), qmatrix, height
+        return rows, matrix.select(COL, COEFF), _row_starts(matrix, height), qmatrix, height
 
     def _reach(self) -> int:
         """The columns or the rows the model would have with no ``where``, whichever is more: known before the build.
