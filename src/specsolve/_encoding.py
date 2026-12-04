@@ -96,7 +96,7 @@ def _encoded_entry(
 ) -> pl.DataFrame:
     """*tidy*, the source of the relation or parameter *name*, in its dimensions' types."""
     if isinstance(entry, Relation):
-        return _in_dimension_types(tidy, entry.columns, dimensions, plain=False)
+        return _in_dimension_types(tidy, entry.columns, dimensions)
     table = _in_dimension_types(tidy, [(d, d) for d in entry.dims], dimensions)
     return table.with_columns(pl.col(VALUE).cast(pl.Float64)) if entry.dtype == 'float' else table
 
@@ -158,21 +158,9 @@ def read_values(
 
 
 def _in_dimension_types(
-    table: pl.DataFrame,
-    columns: Sequence[tuple[str, str]],
-    dimensions: Mapping[str, Dimension],
-    *,
-    plain: bool = True,
+    table: pl.DataFrame, columns: Sequence[tuple[str, str]], dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
-    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its.
-
-    Where *plain*, a column that arrived with a dictionary of its own is read
-    as plain strings first, so that dictionary cannot block the cast into an
-    ``Enum``.
-    """
-    own = [c for c, _ in columns if plain and table.schema[c] in (pl.Categorical, pl.Enum)]
-    if own:
-        table = table.with_columns(pl.col(c).cast(pl.String) for c in own)
+    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its."""
     casts = [cast for column, dim in columns if (cast := dimensions[dim].encoded(column)) is not None]
     return table.with_columns(casts) if casts else table
 

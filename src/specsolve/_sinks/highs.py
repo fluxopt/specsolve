@@ -12,7 +12,10 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import polars as pl
+
 from specsolve._answer.status import SolveStatus
+from specsolve._collect import collected
 from specsolve._names import COEFF, COL, COL_L, COL_R
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
@@ -35,7 +38,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     import numpy as np
-    import polars as pl
 
     from specsolve._sinks.tables import ColumnVectors, RowVectors, SinkTables
 
@@ -105,8 +107,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
     for option, value in (solver_options or {}).items():
         h.setOptionValue(option, value)
-    coefficients = tables.matrix[COEFF].to_numpy()
-    _warn_dropped(h, coefficients, coefficients, 'constraint')
+    _warn_dropped(h, tables.matrix[COEFF], tables.matrix[COEFF], 'constraint')
 
     cols = tables.dense_columns(inf)
     rows = tables.dense_rows(inf)
@@ -169,7 +170,7 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     upper = tables.quad[COL_L].to_numpy().astype(np.int32, copy=False)
     diagonal = lower == upper
     values = np.where(diagonal, tables.quad[COEFF].to_numpy() * 2.0, tables.quad[COEFF].to_numpy())
-    _warn_dropped(h, values, tables.quad[COEFF].to_numpy(), 'quadratic objective')
+    _warn_dropped(h, pl.Series(values), tables.quad[COEFF], 'quadratic objective')
 
     order = np.lexsort((lower, upper))
     starts = np.zeros(tables.column_count + 1, dtype=np.int32)
@@ -188,23 +189,28 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     )
 
 
-def _warn_dropped(h: Any, values: Any, coefficients: Any, what: str) -> None:
-    """Warn of the nonzero *values* at or below the ``small_matrix_value`` *h* holds, which HiGHS drops on loading.
+def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: str) -> None:
+    """Warn of the nonzero *compared* values at or below the ``small_matrix_value`` *h* holds, which HiGHS drops on loading.
 
-    *values* are what HiGHS compares, and *coefficients* the model's own,
-    which the message shows: a Hessian holds a diagonal twice.
+    *compared* are what HiGHS compares, and *coefficients* the model's own,
+    which the message shows: a Hessian holds a diagonal twice. The scan is one
+    lazy query, so a matrix of tens of millions of entries is read in parallel
+    and without a copy.
     """
-    import numpy as np
-
     _, cut = h.getOptionValue('small_matrix_value')
-    magnitude = np.abs(values)
-    dropped = (magnitude > 0) & (magnitude <= cut)
-    if not dropped.any():
+    shown = pl.col('shown').abs()
+    count, low, high = (
+        pl.LazyFrame({'compared': compared, 'shown': coefficients})
+        .filter(pl.col('compared').abs().is_between(0.0, cut, closed='right'))
+        .select(pl.len(), shown.min().alias('low'), shown.max().alias('high'))
+        .pipe(collected)
+        .row(0)
+    )
+    if not count:
         return
-    shown = np.abs(coefficients)[dropped]
     warnings.warn(
-        f'HiGHS drops {int(dropped.sum())} {what} coefficient(s) with an absolute value in '
-        f'[{shown.min():.3g}, {shown.max():.3g}], at or below its small_matrix_value of {cut:g}, '
+        f'HiGHS drops {count} {what} coefficient(s) with an absolute value in '
+        f'[{low:.3g}, {high:.3g}], at or below its small_matrix_value of {cut:g}, '
         'and solves the model without them; sps.write keeps them. Rescale the model so its '
         f'coefficients sit above {_SMALLEST_MATRIX_VALUE:g}, the lowest value HiGHS accepts, or solve with another solver.',
         SpecsolveWarning,
