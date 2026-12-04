@@ -114,6 +114,14 @@ cases:
     call: both
     lp: true
     expect: {rows: 2, objective: 10.0}
+  - id: an-operand-absent-at-every-coordinate-has-no-edge-to-fill
+    why: With no coordinate the operand lacks its one line whole, as a wider operand lacks a line of its own, so no row reads the edge (#2310).
+    spec: tests/frozen/models/narrowed_operand.yaml
+    patch: {constraints.link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0)'}}
+    sources: {t: [0, 1, 2], usable: {t: [0, 1, 2], value: [0.0, 0.0, 0.0]}}
+    call: both
+    lp: true
+    expect: {rows: 0, objective: 30.0}
   - id: a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it
     why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
     spec: *by_parameter

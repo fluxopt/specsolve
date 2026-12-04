@@ -1620,3 +1620,32 @@ def update_reach_sources() -> dict[str, pl.DataFrame]:
         'demand': pl.DataFrame({'zone': UPDATE_ZONES, 'value': [60.0, 30.0]}),
         'levy': pl.DataFrame({'value': [5.0]}),
     }
+
+
+#: One price per generator, a shared demand, and `eff` free to scale `p`.
+UPDATE_ROLES = {
+    'dimensions': {'generator': {'dtype': 'str'}},
+    'parameters': {
+        'cap': {'dims': ['generator']},
+        'eff': {'dims': ['generator']},
+        'price': {'dims': ['generator']},
+        'demand': {'dims': []},
+    },
+    'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+    'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=generator) >= demand'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p * price)'},
+}
+UPDATE_ROLE_GENERATORS = ['a', 'b']
+UPDATE_ROLE_DATA = {
+    'generator': UPDATE_ROLE_GENERATORS,
+    'cap': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [10.0, 10.0]}),
+    'eff': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 1.0]}),
+    'price': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 2.0]}),
+    'demand': pl.DataFrame({'value': [8.0]}),
+}
+
+#: `eff` scales `p` on each generator's own row, after `meet`'s, so a changed
+#: coefficient sits in a row the matrix does not start with.
+UPDATE_PER_ROW = override(
+    UPDATE_ROLES, **{'constraints.limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}
+)

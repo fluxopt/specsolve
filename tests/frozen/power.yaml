@@ -68,3 +68,21 @@ cases:
     sources: {<<: *three_periods, period: {g: [a, b], value: [0.0, 1.0]}}
     call: both
     expect: {objective: 60.0}
+  - &power_of_a_missing_row
+    id: a-power-reads-a-missing-row-as-zero/the-base
+    why: period ** 0 is 1 where period has no row, as 0 ** 0 is, so a is priced at 5 like b and c, and twelve units cost 60 (#2309).
+    spec: *discounted
+    patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * period ** 0)}
+    sources: {<<: *three_periods, period: {g: [b, c], value: [1.0, 2.0]}}
+    call: both
+    expect: {objective: 60.0}
+  - <<: *power_of_a_missing_row
+    id: a-power-reads-a-missing-row-as-zero/the-exponent
+    why: growth ** period is 1 where period has no row, so a is priced at 5, under b at 5.5, and twelve units cost 61 (#2309).
+    patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * growth ** period)}
+    expect: {objective: 61.0}
+  - <<: *power_of_a_missing_row
+    id: a-power-reads-a-missing-row-as-zero/a-read
+    why: An expression read at the solution takes 0 ** 0 as 1 where period has no row, as the build does (#2309).
+    call: solve
+    expect: {expression: {'2 ** period': [1.0, 2.0, 4.0]}}
