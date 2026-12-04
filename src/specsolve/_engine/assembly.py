@@ -194,9 +194,10 @@ class Assembly:
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
+            held = steps.together([self._build_variable(name, v) for name, v in self.program.variables.items()])
             cols = [
-                self._timed('variable', name, self._build_variable, name, v)
-                for name, v in self.program.variables.items()
+                self._timed('variable', name, self._placed_variable, name, share)
+                for name, share in zip(self.program.variables, held, strict=True)
             ]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
@@ -291,8 +292,8 @@ class Assembly:
     # entries
     # ------------------------------------------------------------------
 
-    def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """One variable's indexed table, and its share of ``cols``.
+    def _build_variable(self, name: str, v: program.Variable) -> Steps[tuple[pl.DataFrame, pl.DataFrame]]:
+        """One variable's indexed table, columns from zero, and its share of ``cols``.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
         position is its solver column index. The bounds are collected in memory:
@@ -300,26 +301,39 @@ class Assembly:
         2.0's streaming engine runs that ordered join 4.6 to 5.5 times slower
         than its in-memory one on the nodal benchmark at sizes m and l (#1857).
         """
-        start = self.n_cols
         if is_empty(v, self.attached):
             indexed = self._empty_table(v.dims, COL)
         else:
-            indexed = indices.table(self.scope, v.dims, v.where, COL, start)
-        self.n_cols = start + indexed.height
-        self.variables[name] = indices.Indexed(indexed.lazy(), start, indexed.height)
+            indexed = yield from indices.table_steps(self.scope, v.dims, v.where, COL, 0, small=self._small(v.dims))
         if not indexed.height:
-            return _stack([], _COLS)
+            return indexed, _stack([], _COLS)
 
         lb, ub = pl.col('lb').cast(pl.Float64), pl.col('ub').cast(pl.Float64)
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
-        with in_memory():
-            bounds = self.builder.bounds(indexed.lazy(), name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
-            bounded = indices.in_position_order(bounds.pipe(collected), COL)
+        bounds = self.builder.bounds(indexed.lazy(), name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
+        bounded = indices.in_position_order((yield from steps.collect(bounds, small=True)), COL)
         cols = bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
-        if (spread := steps.run(_magnitude_range(bounded, 'lb', 'ub'))) is not None:
+        (spread,) = yield from _magnitude_ranges((bounded, ('lb', 'ub')), small=True)
+        if spread is not None:
             self.measured.bounds[name] = spread
+        return indexed, cols
+
+    def _placed_variable(self, name: str, share: tuple[pl.DataFrame, pl.DataFrame]) -> pl.DataFrame:
+        """Variable *name*'s columns moved from zero to follow the columns placed before it, and its ``cols``.
+
+        Called in the program's order, so it also moves the variable's measured
+        bounds behind the variables before it.
+        """
+        indexed, cols = share
+        offset = self.n_cols
+        self.n_cols = offset + indexed.height
+        if offset:
+            indexed = indexed.with_columns((pl.col(COL) + offset).set_sorted())
+        self.variables[name] = indices.Indexed(indexed.lazy(), offset, indexed.height)
+        if name in self.measured.bounds:
+            self.measured.bounds[name] = self.measured.bounds.pop(name)
         return cols
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
