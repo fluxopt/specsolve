@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(engine): a variable whose where reads a later variable builds ([#2311](https://github.com/fluxopt/specsolve/pull/2311))
 - fix(data): a product of parameters reads a missing `missing: 0` row as 0 ([#2312](https://github.com/fluxopt/specsolve/pull/2312))
 - fix(engine): a shift of a variable absent everywhere builds no edge row ([#2310](https://github.com/fluxopt/specsolve/pull/2310))
 - fix(engine): a power reads a missing row of its operand as zero ([#2309](https://github.com/fluxopt/specsolve/pull/2309))
