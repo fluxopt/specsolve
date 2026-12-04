@@ -60,6 +60,12 @@ cases:
     patch: {constraints.cap.expression: w * x + c <= 8}
     expect: {objective: 15.0}
   - <<: *constant_side
+    id: a-missing-row-on-the-constant-side-reads-as-its-declared-zero/times-a-given-scalar
+    why: A missing row of c is 0 in a product with a scalar s that has its row, so x stops at 0, 8 and 10 (#2312).
+    patch: {parameters.s: {dims: []}, constraints.cap.expression: w * x <= s * c}
+    sources: {<<: *short_constant, s: 2.0}
+    expect: {objective: 18.0}
+  - <<: *constant_side
     id: a-constant-side-short-of-a-row-is-refused-where-missing-is-undeclared
     why: Without a missing value, the same data is refused at attach rather than read as anything.
     patch: {parameters.c: {dims: [t]}}

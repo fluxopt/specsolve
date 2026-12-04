@@ -20,9 +20,6 @@
  "555": [
   "wording: the lanes refuse the data in different words"
  ],
- "628": [
-  "build: only the relational lane refuses: constraint _: parameter _ covers _ fewer coordinates than the rows built here. A missing row of a _ parameter is read as _, and on the constant side that zero is a bound rather than a"
- ],
  "73": [
   "wording: the lanes refuse the data in different words"
  ],
