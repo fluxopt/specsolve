@@ -89,26 +89,25 @@ class TestTheLapsOfABuildAndItsRuns:
         assert max(s for entry, s in took.items() if entry != 'cap') < 0.5, 'and no other entry does'
 
     @pytest.mark.parametrize(
-        ('module', 'slowed', 'row'),
+        ('slowed', 'schema', 'row'),
         [
-            pytest.param('assembly', '_row_starts', 'matrix', id='matrix'),
-            pytest.param('assembly', '_stack', 'sink_tables', id='sink-tables-stacking-the-columns'),
-            pytest.param('assembly', 'BuiltModel', 'sink_tables', id='sink-tables-making-the-built-model'),
+            pytest.param('_stack', '_BY_ROW', 'matrix', id='matrix-stacking-the-coefficients'),
+            pytest.param('_stack', '_COLS', 'sink_tables', id='sink-tables-stacking-the-columns'),
+            pytest.param('BuiltModel', None, 'sink_tables', id='sink-tables-making-the-built-model'),
         ],
     )
-    def test_a_slow_step_outside_any_entry_shows_in_its_model_row(self, monkeypatch, module, slowed, row):
+    def test_a_slow_step_outside_any_entry_shows_in_its_model_row(self, monkeypatch, slowed, schema, row):
         """What the build does around its entries is timed too: ten seconds added to a step land in its row."""
-        owner = {'assembly': assembly}[module]
         added = [0.0]
         monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-        real = getattr(owner, slowed)
+        real = getattr(assembly, slowed)
 
         def slow(*args, **kwargs):
-            if slowed != '_stack' or args[1] is assembly._COLS:
+            if schema is None or args[1] is getattr(assembly, schema):
                 added[0] += 10.0
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(owner, slowed, slow)
+        monkeypatch.setattr(assembly, slowed, slow)
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             took = dict(
                 model.timings().filter(phase='build').select(pl.coalesce('entry', 'step'), 'seconds').iter_rows()

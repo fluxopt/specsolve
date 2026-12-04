@@ -53,9 +53,15 @@ _WORKERS = 8
 #: many rows it holds, all numbered from zero.
 _ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None, int]
 
+#: A constraint's share laid out by row, as [`Assembly._laid_out`][] leaves it:
+#: its ``rows``, its matrix's columns and coefficients in row order, each row's
+#: first coefficient and one past the last, its quadratic share, and its height.
+_LaidOut = tuple[pl.DataFrame, pl.DataFrame, np.ndarray[tuple[int, ...], np.dtype[np.int64]], pl.DataFrame | None, int]
+
 #: The tables a sink reads, as schemas.
 _COLS = ('lb', 'ub', 'vtype')
 _OBJ = (COL, COEFF)
+_BY_ROW = (COL, COEFF)
 _QUAD = (COL_L, COL_R, COEFF)
 _ROWS = (ROW, 'sense', 'rhs')
 _MATRIX = (ROW, COL, COEFF)
@@ -183,6 +189,7 @@ class Assembly:
         self.builder = QueryBuilder(self.scope, builds=True)
         self.n_cols = 0
         self.n_rows = 0
+        self.n_nonzeros = 0
         #: How many special-ordered sets have been numbered, contiguous ``0..n-1`` across the model.
         self.n_sets = 0
         self.quad: pl.DataFrame | None = None
@@ -202,8 +209,9 @@ class Assembly:
 
         The constraints and the objective build at once, [`_WORKERS`][] at a
         time, once every variable holds its columns: each constraint numbers
-        its rows from zero, and [`_numbered`][] moves them, in order, to follow
-        the rows before them. A build that raises raises the first error in
+        its rows from zero and lays its matrix out by row ([`_laid_out`][]),
+        and [`_numbered`][] moves them, in order, to follow the rows before
+        them. A build that raises raises the first error in
         that order, as one entry after another would.
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
@@ -219,7 +227,7 @@ class Assembly:
             o = self.program.objective
             pool = ThreadPoolExecutor(max_workers=_WORKERS)
             try:
-                shares = [pool.submit(copy_context().run, self._build_constraint, name, c) for name, c in ordered]
+                shares = [pool.submit(copy_context().run, self._laid_out, name, c) for name, c in ordered]
                 pending = None if o is None else pool.submit(copy_context().run, self._build_objective, o)
                 built = [
                     self._timed('constraint', name, self._numbered, name, share)
@@ -229,9 +237,8 @@ class Assembly:
             finally:
                 pool.shutdown(cancel_futures=True)
 
-        stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
-        matrix_starts = _row_starts(stacked, self.n_rows)
-        matrix = stacked.select(COL, COEFF).rechunk()
+        matrix = _stack([m for _, m, _, _ in built], _BY_ROW).rechunk()
+        matrix_starts = np.concatenate([*(s for _, _, s, _ in built), np.array([matrix.height], dtype=np.int64)])
         self.lap('build', 'matrix', None)
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
@@ -240,8 +247,8 @@ class Assembly:
             cols=_stack(cols, _COLS),
             obj=_stack([objective] if objective is not None else [], _OBJ),
             quad=_stack([] if self.quad is None else [self.quad], _QUAD),
-            qmatrix=indices.in_position_order(_stack([q for _, _, q in built if q is not None], _QMATRIX), ROW),
-            rows=indices.in_position_order(_stack([r for r, _, _ in built], _ROWS), ROW),
+            qmatrix=indices.in_position_order(_stack([q for _, _, _, q in built if q is not None], _QMATRIX), ROW),
+            rows=indices.in_position_order(_stack([r for r, _, _, _ in built], _ROWS), ROW),
             matrix=matrix,
             sos=_stack(sets, _SOS),
             row_starts=matrix_starts,
@@ -270,29 +277,42 @@ class Assembly:
             self.lap('build', step, entry)
 
     def _numbered(
-        self, name: str, share: Future[_ConstraintShare]
-    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+        self, name: str, share: Future[_LaidOut]
+    ) -> tuple[pl.DataFrame, pl.DataFrame, np.ndarray[tuple[int, ...], np.dtype[np.int64]], pl.DataFrame | None]:
         """Constraint *name*'s *share*, its rows moved from zero to follow the rows numbered before it.
 
-        Called in [`run`][]'s order, so it also moves what the build measured
-        of *name* behind the constraints before it: a measurement is written as
-        its constraint finishes, and the diagnostics list them in build order.
+        Its row starts move past the coefficients before it, and lose the
+        one past its last, which is the next share's first. Called in
+        [`run`][]'s order, so it also moves what the build measured of *name*
+        behind the constraints before it: a measurement is written as its
+        constraint finishes, and the diagnostics list them in build order.
         """
-        rows, matrix, qmatrix, height = share.result()
+        rows, matrix, starts, qmatrix, height = share.result()
         offset, held = self.n_rows, self.constraints[name]
         self.n_rows = offset + height
+        starts = starts[:-1] + self.n_nonzeros
+        self.n_nonzeros += matrix.height
         _to_the_end(self.measured.omitted, name)
         _to_the_end(self.measured.coefficients, name)
         _to_the_end(self.measured.rhs, name)
         if not offset:
-            return rows, matrix, qmatrix
+            return rows, matrix, starts, qmatrix
         moved = pl.col(ROW) + offset
         self.constraints[name] = indices.Indexed(held.table.with_columns(moved), offset, held.height)
-        return (
-            rows.with_columns(moved),
-            None if matrix is None else matrix.with_columns(moved),
-            None if qmatrix is None else qmatrix.with_columns(moved),
-        )
+        return rows.with_columns(moved), matrix, starts, None if qmatrix is None else qmatrix.with_columns(moved)
+
+    def _laid_out(self, name: str, c: program.Constraint) -> _LaidOut:
+        """Constraint *name* built, its matrix share laid out by row where it was built.
+
+        A share's row starts need its rows in order and nothing from another
+        share, so each worker finds its own, and the matrix ``ROW`` column
+        never leaves it.
+        """
+        rows, matrix, qmatrix, height = self._build_constraint(name, c)
+        if matrix is None:
+            return rows, _stack([], _BY_ROW), np.zeros(height + 1, dtype=np.int64), qmatrix, height
+        ordered = indices.in_position_order(matrix, ROW)
+        return rows, ordered.select(COL, COEFF), _row_starts(ordered, height), qmatrix, height
 
     def _reach(self) -> int:
         """The columns or the rows the model would have with no ``where``, whichever is more: known before the build.
@@ -769,12 +789,13 @@ def _pruned(matrix: pl.DataFrame) -> pl.DataFrame:
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:
     """Each row's first coefficient in the row-ordered *ordered* — CSR's own index.
 
-    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong spans.
+    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong
+    spans. The search runs on one chunk, since polars searches a column of
+    several chunks one chunk at a time.
     """
-    runs = ordered[ROW].rle()
-    starts = np.zeros(row_count + 1, dtype=np.int64)
-    starts[runs.struct.field('value').to_numpy() + 1] = runs.struct.field('len').to_numpy()
-    return np.cumsum(starts, out=starts)
+    rows = ordered.get_column(ROW).cast(pl.Int64).rechunk()
+    wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
+    return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
 
 
 def _to_the_end[V](measured: dict[str, V], name: str) -> None:
