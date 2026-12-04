@@ -15,6 +15,7 @@ construct becomes is the table in ``docs/about/linopy.md``.
 from __future__ import annotations
 
 import functools
+import graphlib
 import math
 import operator
 from dataclasses import replace
@@ -79,7 +80,8 @@ def build_model(
 
 
 def _build_variables(ctx: EvaluationContext) -> None:
-    for name, vdef in ctx.program.variables.items():
+    for name in _in_build_order(ctx.program.variables):
+        vdef = ctx.program.variables[name]
         with note(f"while building variable '{name}'"):
             coords = {d: ctx.master_coords[d] for d in vdef.dims}
             mask = evaluate_where(vdef.where, ctx)
@@ -95,6 +97,14 @@ def _build_variables(ctx: EvaluationContext) -> None:
                 binary=vdef.domain == 'binary',
                 integer=vdef.domain == 'integer',
             )
+
+
+def _in_build_order(variables: Mapping[str, program.Variable]) -> tuple[str, ...]:
+    """Each variable's name after the names of the variables its ``where:`` reads, which it masks itself by."""
+    reads = {
+        name: [n for n in variables if v.where is not None and n in v.where.names_read] for name, v in variables.items()
+    }
+    return tuple(graphlib.TopologicalSorter(reads).static_order())
 
 
 def _bound(bound: program.Expression | None, ctx: EvaluationContext, open_side: float) -> Any:

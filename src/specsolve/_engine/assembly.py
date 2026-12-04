@@ -184,16 +184,17 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
 
-        Quadratic constraints build last, so their rows are a contiguous tail
-        a sink takes as a slice; the sort is stable, so file order survives in
-        each half. The matrix and ``rows`` leave in ``(row, col)`` order, as
-        ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
+        A variable builds after the variables its ``where:`` reads, and in the
+        program's order otherwise. Quadratic constraints build last, so their
+        rows are a contiguous tail a sink takes as a slice; the sort is stable,
+        so file order survives in each half. The matrix and ``rows`` leave in
+        ``(row, col)`` order, as ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
             cols = [
-                self._timed('variable', name, self._build_variable, name, v)
-                for name, v in self.program.variables.items()
+                self._timed('variable', name, self._build_variable, name, self.program.variables[name])
+                for name in _variable_order(self.program.variables)
             ]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
@@ -587,6 +588,31 @@ def short_parameters(program: program.Program, attached: AttachedSources) -> dic
         if rows < reach:
             short[name] = (reach, rows)
     return short
+
+
+def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
+    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
+
+    A ``where:`` that names a variable reads the coordinates that variable was
+    built at, so it cannot build first. A name is placed once, so a cycle of
+    ``where:`` ends the walk, and the variable it reaches first builds before
+    the one it reads.
+    """
+    seen: set[str] = set()
+    order: list[str] = []
+
+    def place(name: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        where = variables[name].where
+        for read in [n for n in variables if where is not None and n in where.names_read]:
+            place(read)
+        order.append(name)
+
+    for name in variables:
+        place(name)
+    return order
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
