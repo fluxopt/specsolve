@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): a constraint with a constant term no longer leaves the whole model's rows to be sorted at the end of a build ([#2299](https://github.com/fluxopt/specsolve/pull/2299))
 - perf(data): a source whose label columns are Categorical or Enum attaches faster ([#2298](https://github.com/fluxopt/specsolve/pull/2298))
 - perf(data): a model with many parameters reads its sources faster ([#2307](https://github.com/fluxopt/specsolve/pull/2307))
 - fix(data): a failed assumption names the first coordinate it fails at on every run ([#2296](https://github.com/fluxopt/specsolve/pull/2296))
