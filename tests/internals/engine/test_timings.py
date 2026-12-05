@@ -71,8 +71,8 @@ class TestTheLapsOfABuildAndItsRuns:
             'every other phase is the result'
         )
 
-    def test_a_slow_entry_shows_in_its_own_row(self, monkeypatch):
-        """Half a second spent in one constraint's own work lands in that constraint's row and in no other."""
+    def test_a_slow_constraint_shows_in_the_constraints_row(self, monkeypatch):
+        """Half a second spent in one constraint's own work lands in the row of the constraints built at once, and in no other."""
         real = assembly.Assembly._build_constraint
 
         def slow(self, name, c):
@@ -85,8 +85,8 @@ class TestTheLapsOfABuildAndItsRuns:
             took = dict(
                 model.timings().filter(phase='build').select(pl.coalesce('entry', 'step'), 'seconds').iter_rows()
             )
-        assert took['cap'] >= 0.5, 'the slowed constraint carries its delay'
-        assert max(s for entry, s in took.items() if entry != 'cap') < 0.25, 'and no other entry does'
+        assert took['constraints'] >= 0.5, 'the constraints carry the delay'
+        assert max(s for step, s in took.items() if step != 'constraints') < 0.25, 'and no other row does'
 
     @pytest.mark.parametrize(
         ('module', 'slowed', 'row'),
@@ -117,7 +117,7 @@ class TestTheLapsOfABuildAndItsRuns:
         assert max(s for entry, s in took.items() if entry != row) < 10.0, 'and in no other row'
 
     def test_a_build_that_raises_keeps_the_laps_it_reached(self, monkeypatch):
-        """The entry that raised has its row; nothing after it does."""
+        """The step that raised has its row; nothing after it does."""
         real = assembly.Assembly._build_constraint
 
         def fails(self, name, c):
@@ -130,8 +130,8 @@ class TestTheLapsOfABuildAndItsRuns:
             with pytest.raises(RuntimeError, match='the build fails here'):
                 model.update(TIMINGS_DATA)
             rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
-        assert rebuilt == TIMINGS_BUILD[:4], (
-            'the second build logs up to the entry that raised, it included, and nothing after'
+        assert rebuilt == TIMINGS_BUILD[:2], (
+            'the second build logs up to the constraints, which raised, and nothing after'
         )
 
     def test_an_entry_after_the_one_that_raised_is_not_built(self, monkeypatch):
@@ -153,14 +153,18 @@ class TestTheLapsOfABuildAndItsRuns:
         assert not finished, f'{finished} built after `balance` raised'
         assert measured.coefficient_range.is_empty(), 'nothing is measured after `balance` raised'
 
-    def test_a_polars_error_in_a_shared_pass_stops_the_build_at_the_entry_that_asked(self, monkeypatch):
-        """`cap` finishes first, yet a raise in `balance`'s last pass keeps neither its lap nor its ranges (#2308)."""
-        real = assembly.Assembly._build_constraint
+    def test_a_polars_error_in_a_shared_pass_reaches_the_entry_that_asked(self, monkeypatch):
+        """`cap` finishes first, yet a table `balance` asks for and polars cannot collect raises from `balance` (#2308)."""
+        real, raised = assembly.Assembly._build_constraint, []
 
         def fails(self, name, c):
             share = yield from real(self, name, c)
             if name == 'balance':
-                yield from steps.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')))
+                try:
+                    yield from steps.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')))
+                except pl.exceptions.ColumnNotFoundError:
+                    raised.append(name)
+                    raise
             return share
 
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
@@ -168,12 +172,8 @@ class TestTheLapsOfABuildAndItsRuns:
             with pytest.raises(pl.exceptions.ColumnNotFoundError):
                 model.update(TIMINGS_DATA)
             rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
-            measured = model.diagnostics()
-        assert rebuilt == TIMINGS_BUILD[:3], 'the build logs up to `balance`, which asked for the failing table'
-        assert measured.coefficient_range.get_column('constraint').to_list() == ['balance'], (
-            'the entry that raised keeps its ranges, and `cap`, after it, keeps none'
-        )
-        assert measured.objective_range is None, 'the objective builds after `balance` raised, so it has no range'
+        assert raised == ['balance'], 'the error is thrown into the entry that asked for the table'
+        assert rebuilt == TIMINGS_BUILD[:2], 'the build logs up to the constraints, which raised, and nothing after'
 
     @pytest.mark.parametrize(
         'laps',

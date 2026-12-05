@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from array import array
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from time import perf_counter
 from typing import Literal
 
@@ -34,10 +34,9 @@ Step = Literal[
     'fill',
     'specialize',
     'assumptions',
-    'variable',
+    'variables',
     'sos',
-    'constraint',
-    'objective',
+    'constraints',
     'matrix',
     'sink_tables',
     'digest',
@@ -51,9 +50,6 @@ Step = Literal[
 #: How a step ends a lap: ``(phase, step, entry)``, as [`Clock.lap`][] takes them.
 Lap = Callable[[Phase, Step | None, str | None], None]
 
-#: How work done at once ends a lap per entry: ``(phase, [(step, entry, weight), ...])``, as [`Clock.split`][] takes them.
-Split = Callable[[Phase, Sequence[tuple[Step, str | None, float]]], None]
-
 #: The columns of [`Model.timings`][specsolve._api.Model.timings]: one row per lap.
 TIMINGS_SCHEMA = {
     'run': pl.UInt32,
@@ -66,10 +62,6 @@ TIMINGS_SCHEMA = {
 
 def untimed(phase: Phase, step: Step | None, entry: str | None) -> None:
     """A lap no clock takes: a step run outside a model."""
-
-
-def unsplit(phase: Phase, weights: Sequence[tuple[Step, str | None, float]]) -> None:
-    """Laps no clock takes: work done at once outside a model."""
 
 
 class Clock:
@@ -107,40 +99,14 @@ class Clock:
         build names each entry. A call that raises keeps the laps it finished.
         """
         now = perf_counter()
-        self._record(phase, step, entry, now - self._mark)
-        self._mark = now
-
-    def split(self, phase: Phase, weights: Sequence[tuple[Step, str | None, float]]) -> None:
-        """Log the wall time since the last lap as one lap per ``(step, entry)`` of *weights*, in proportion to its weight.
-
-        For entries built at once, whose own seconds cannot be told apart: the
-        laps still begin where the one before ended and add up to the whole,
-        and each entry's is its weight's share. With no weight at all the
-        entries share it evenly.
-        """
-        if not weights:
-            return
-        now = perf_counter()
-        elapsed = now - self._mark
-        total = sum(weight for _, _, weight in weights)
-        left = elapsed
-        for step, entry, weight in weights[:-1]:
-            seconds = elapsed * (weight / total if total else 1 / len(weights))
-            self._record(phase, step, entry, seconds)
-            left -= seconds
-        step, entry, _ = weights[-1]
-        self._record(phase, step, entry, left)
-        self._mark = now
-
-    def _record(self, phase: Phase, step: Step | None, entry: str | None, seconds: float) -> None:
-        """One lap of *seconds*, added to its run's clock."""
         run = self.run
         self._runs.append(run)
         self._codes.append(self._steps.setdefault((phase, step, entry), len(self._steps)))
-        self._seconds.append(seconds)
+        self._seconds.append(now - self._mark)
         while len(self._totals) <= run:
             self._totals.append(dict.fromkeys(PHASES, 0.0))
-        self._totals[run][phase] += seconds
+        self._totals[run][phase] += now - self._mark
+        self._mark = now
 
     def count_a_solve(self, *, reloaded: bool) -> None:
         """Count one solve toward this run, and one solver instance where it was *reloaded*."""

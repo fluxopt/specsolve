@@ -1550,11 +1550,8 @@ TIMINGS_DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [
 TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
 
 TIMINGS_BUILD = [
-    ('variable', 'p'),
-    ('variable', 'q'),
-    ('constraint', 'balance'),
-    ('constraint', 'cap'),
-    ('objective', None),
+    ('variables', None),
+    ('constraints', None),
     ('matrix', None),
     ('sink_tables', None),
 ]

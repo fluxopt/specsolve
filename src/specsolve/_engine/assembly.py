@@ -16,7 +16,6 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
-from specsolve._clock import unsplit
 from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices, steps
 from specsolve._engine.queries import QueryBuilder
@@ -33,7 +32,7 @@ if TYPE_CHECKING:
     from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
-    from specsolve._clock import Lap, Split, Step
+    from specsolve._clock import Lap, Step
     from specsolve._engine.steps import Steps
 
 
@@ -140,7 +139,7 @@ class BuiltModel:
     tables: sinks.SinkTables
 
 
-def build(attached: AttachedSources, measured: Measured, lap: Lap, split: Split = unsplit) -> BuiltModel:
+def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
     """Build every entry of the program *attached* holds into the model tables.
 
     That program is the one [`attach`][specsolve._engine.attaching.attach]
@@ -151,13 +150,10 @@ def build(attached: AttachedSources, measured: Measured, lap: Lap, split: Split 
         attached: The data and its program, as [`attach`][specsolve._engine.attaching.attach] returns them.
         measured: Where the build writes what it measures about itself, as it
             measures it, so a build that raises still reports what it got to.
-        lap: Ends a lap of ``build`` at each step that runs on its own.
-        split: Ends a lap per entry of the variables, and of the constraints
-            and the objective, each built at once, in proportion to the
-            seconds each took of the pass.
+        lap: Ends a lap of ``build`` at each step.
     """
     measured.sparse = short_parameters(attached.program, attached)
-    return Assembly(attached.program, attached, measured, lap, split).run()
+    return Assembly(attached.program, attached, measured, lap).run()
 
 
 class Assembly:
@@ -169,12 +165,10 @@ class Assembly:
         attached: AttachedSources,
         measured: Measured,
         lap: Lap,
-        split: Split = unsplit,
     ) -> None:
         """Start a build of *program*, the one *attached* holds."""
         self.program = program
         self.lap = lap
-        self.split = split
         self.attached = attached
         self.measured = measured
         self.variables: dict[str, indices.Indexed] = {}
@@ -193,47 +187,22 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
 
-        Quadratic constraints build last, so their rows are a contiguous tail
-        a sink takes as a slice; the sort is stable, so file order survives in
-        each half. The matrix and ``rows`` leave in ``(row, col)`` order, as
-        ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
+        The variables build in waves, and the constraints with the objective
+        at once, a lap each; a set is a lap of its own. The matrix and ``rows``
+        leave in ``(row, col)`` order, as ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
-            cols = [col for wave in _waves(self.program.variables) for col in self._build_variables(wave)]
+            cols = [
+                col
+                for wave in _waves(self.program.variables)
+                for col in self._timed('variables', None, self._build_variables, wave)
+            ]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
-            ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            o = self.program.objective
-            tally = steps.Tally.of(len(ordered) + 1)
-            try:
-                entries: list[Steps[_Unplaced | pl.DataFrame | None]] = [
-                    *(self._build_constraint(name, c) for name, c in ordered),
-                    self._build_objective(o),
-                ]
-                *unplaced, built_objective = steps.together(entries, tally)
-                objective = cast('pl.DataFrame | None', built_objective)
-                built = [
-                    self._placed(name, cast('_Unplaced', share))
-                    for (name, _), share in zip(ordered, unplaced, strict=True)
-                ]
-            finally:
-                names = [name for name, _ in ordered]
-                _in_build_order(self.measured.omitted, names, tally.reached)
-                _in_build_order(self.measured.coefficients, names, tally.reached)
-                _in_build_order(self.measured.rhs, names, tally.reached)
-                if tally.reached <= len(ordered):
-                    self.measured.objective_range = None
-                reached = tally.seconds[: tally.reached]
-                self.split(
-                    'build',
-                    [
-                        *(('constraint', name, s) for (name, _), s in zip(ordered, reached, strict=False)),
-                        *(('objective', None, s) for s in reached[len(ordered) :] if o is not None),
-                    ],
-                )
+            built, objective = self._timed('constraints', None, self._build_constraints_and_objective)
 
         stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
         matrix_starts = _row_starts(stacked, self.n_rows)
@@ -263,11 +232,7 @@ class Assembly:
     def _timed(
         self, step: Step, entry: str | None, build: Callable[_Args, _Built], *args: _Args.args, **kwargs: _Args.kwargs
     ) -> _Built:
-        """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises.
-
-        Each entry collects its own share before it returns, so the seconds are
-        its own and do not move with the order entries build in.
-        """
+        """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises."""
         try:
             return build(*args, **kwargs)
         finally:
@@ -312,16 +277,26 @@ class Assembly:
 
     def _build_variables(self, names: list[str]) -> list[pl.DataFrame]:
         """The variables *names*, built at once and placed in their order; each one's share of ``cols``."""
-        tally = steps.Tally.of(len(names))
-        try:
-            held = steps.together([self._build_variable(name, self.program.variables[name]) for name in names], tally)
-            return [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
-        finally:
-            _in_build_order(self.measured.bounds, names, tally.reached)
-            self.split(
-                'build',
-                [('variable', name, s) for name, s in zip(names, tally.seconds[: tally.reached], strict=False)],
-            )
+        held = steps.together([self._build_variable(name, self.program.variables[name]) for name in names])
+        return [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
+
+    def _build_constraints_and_objective(self) -> tuple[list[_ConstraintShare], pl.DataFrame | None]:
+        """Every constraint and the objective, built at once; the constraints placed in build order.
+
+        Quadratic constraints build last, so their rows are a contiguous tail
+        a sink takes as a slice; the sort is stable, so file order survives in
+        each half.
+        """
+        ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
+        entries: list[Steps[_Unplaced | pl.DataFrame | None]] = [
+            *(self._build_constraint(name, c) for name, c in ordered),
+            self._build_objective(self.program.objective),
+        ]
+        *unplaced, objective = steps.together(entries)
+        built = [
+            self._placed(name, cast('_Unplaced', share)) for (name, _), share in zip(ordered, unplaced, strict=True)
+        ]
+        return built, cast('pl.DataFrame | None', objective)
 
     def _build_variable(self, name: str, v: program.Variable) -> Steps[tuple[pl.DataFrame, pl.DataFrame]]:
         """One variable's indexed table, columns from zero, and its share of ``cols``.
@@ -731,18 +706,6 @@ def _waves(variables: Mapping[str, program.Variable]) -> list[list[str]]:
             waves.append([])
         waves[-1].append(name)
     return [wave for wave in waves if wave]
-
-
-def _in_build_order[V](measured: dict[str, V], names: list[str], reached: int) -> None:
-    """*measured*'s entries of *names* moved behind the rest, in *names*' order, and those from *reached* on dropped.
-
-    Entries built at once measure in the order they finish, and the
-    diagnostics list them in build order. One after the entry that raised
-    would not have been built one after another, so it leaves nothing.
-    """
-    held = [(name, measured.pop(name)) for name in names if name in measured]
-    kept = set(names[:reached])
-    measured.update((name, value) for name, value in held if name in kept)
 
 
 def _spread(answered: Mapping[str, float | None]) -> tuple[float, float] | None:

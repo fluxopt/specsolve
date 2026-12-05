@@ -323,7 +323,7 @@ class Model:
             self._built = None
             self._solved = None
             self._measured = Measured()
-            self._built = build_model(attached, self._measured, lap, self._clock.split)
+            self._built = build_model(attached, self._measured, lap)
         except BaseException:
             self.close()
             raise
@@ -752,13 +752,12 @@ class Model:
         the results handed back before the lap: ``0`` up to the first.
         ``step`` says what a lap did inside a phase that has steps, and
         ``entry`` names the entry it built. The build's steps are
-        ``variable``, ``sos`` and ``constraint``, one row per entry; the
-        ``objective``, which has no name; ``matrix``, every constraint's share
-        stacked into one matrix in row order; and ``sink_tables``, the rest of
-        what a solver is handed. The variables build at once, and so do the
-        constraints with the objective; the time a group took is divided among
-        its entries by weight, which is an entry's own work, measured, and an
-        even part of each pass of queries it shared. The tidy's steps are ``read``, every
+        ``variables``, one row per wave of variables built at once, a variable
+        whose ``where:`` reads another building in a later wave; ``sos``, one
+        row per set; ``constraints``, every constraint and the objective,
+        built at once; ``matrix``, every constraint's share stacked into one
+        matrix in row order; and ``sink_tables``, the rest of what a solver is
+        handed. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, relation and
         parameter, each held to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
