@@ -50,6 +50,10 @@ class Presence:
     ``joined_on`` is ``None`` where the table is joined on the term's own
     dimensions, implied columns that stay right as downstream operators rewrite
     them. A shift or window edge states narrower ones.
+
+    A keyed table may hold a coordinate twice: it is only read by a semi join,
+    which a repeat does not change, and making it unique costs a pass over
+    every coordinate it holds.
     """
 
     table: pl.LazyFrame

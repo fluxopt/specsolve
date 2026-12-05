@@ -224,7 +224,7 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
         if s.wrap or s.fill is None:
             return Presence(moved_presence, joined_on)
         vacated = edge.vacated(scope, join_columns, beside=source if over_a_variable else None)
-        return Presence(pl.concat([moved_presence, vacated], how='vertical_relaxed').unique(), joined_on)
+        return Presence(pl.concat([moved_presence, vacated], how='vertical_relaxed'), joined_on)
 
     table = remap(p.table, p.carried, p.dims)
     if not s.wrap and s.fill is not None and p.kind == 'constant':
