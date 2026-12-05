@@ -343,7 +343,8 @@ class Assembly:
         bounded = indices.in_position_order((yield from steps.ask(bounds)), COL)
         cols = bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
-        if (spread := _magnitude_range(bounded, 'lb', 'ub')) is not None:
+        (spread,) = yield from _magnitude_ranges((bounded, ('lb', 'ub')))
+        if spread is not None:
             self.measured.bounds[name] = spread
         return indexed, cols
 
@@ -454,19 +455,29 @@ class Assembly:
         constants, built, stacked = answered[: len(counted)], answered[len(counted)], answered[len(counted) + 1 :]
         coverage.refuse_null_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
-        if (sides := _magnitude_range(rows, 'rhs')) is not None:
-            self.measured.rhs[name] = sides
+        rhs_sides, *read = yield from steps.ask_all(
+            [
+                rows.lazy().select(_magnitude_sides(('rhs',))),
+                *(_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)),
+            ],
+        )
+        facts = [answer.row(0, named=True) for answer in read]
+        for fact in facts:
+            coverage.refuse_null_coefficients(fact, subject, c.lhs, c.rhs)
+
         if not shares:
             return rows, None, None, rows.height
 
-        collapsed = {}
-        for share, (_, keys) in zip(stacked, shares, strict=True):
-            coverage.refuse_null_coefficients(share, subject, c.lhs, c.rhs)
-            collapsed[keys] = _collapsed(share, keys, ordered=True)
-        matrix = collapsed.get((ROW, COL), _stack([], _MATRIX))
-        qmatrix = collapsed.get((ROW, COL_L, COL_R))
-        if (spread := _magnitude_range(matrix, COEFF)) is not None:
+        collapsed = []
+        for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
+            collapsed.append((yield from _collapsed_share(share, fact, keys)))
+        by_keys = {keys: answer for (_, keys), answer in zip(shares, collapsed, strict=True)}
+        matrix, spread = by_keys.get((ROW, COL), (_stack([], _MATRIX), None))
+        qmatrix = by_keys[ROW, COL_L, COL_R][0] if (ROW, COL_L, COL_R) in by_keys else None
+        if spread is not None:
             self.measured.coefficients[name] = spread
+        if (sides := _spread(rhs_sides.row(0, named=True))) is not None:
+            self.measured.rhs[name] = sides
         return rows, matrix, qmatrix, rows.height
 
     def _linear_query(
@@ -600,14 +611,20 @@ class Assembly:
         self.obj_const += sum(total.item() or 0.0 for total in answered[len(counted) : len(counted) + len(sums)])
         self.obj_sense = o.sense
         stacked = answered[len(counted) + len(sums) :]
+        facts = yield from steps.ask_all(
+            [_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)]
+        )
         objective = None
-        for share, (_, keys) in zip(stacked, shares, strict=True):
-            coverage.refuse_null_coefficients(share, 'objective', o.expression)
+        for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
+            fact = fact.row(0, named=True)
+            coverage.refuse_null_coefficients(fact, 'objective', o.expression)
+            space = self.n_cols if keys == (COL,) else None
+            collapsed, spread = yield from _collapsed_share(share, fact, keys, space=space)
             if keys == (COL,):
-                objective = _collapsed(share, keys, ordered=False, space=self.n_cols)
-                self.measured.objective_range = _magnitude_range(objective, COEFF)
+                objective = collapsed
+                self.measured.objective_range = spread
             else:
-                self.quad = _collapsed(share, keys, ordered=True)
+                self.quad = collapsed
         return objective
 
 
@@ -653,11 +670,16 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
 
 
-def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] | None:
-    """The smallest and largest magnitude across *columns*, or ``None`` where none has one.
+def _magnitude_ranges(
+    *asked: tuple[pl.DataFrame, tuple[str, ...]],
+) -> Steps[list[tuple[float, float] | None]]:
+    """The smallest and largest magnitude in *columns* of each ``(table, columns)`` in *asked*, read in one round."""
+    answered = yield from steps.ask_all([table.lazy().select(_magnitude_sides(columns)) for table, columns in asked])
+    return [_spread(answer.row(0, named=True)) for answer in answered]
 
-    Zero and infinity are dropped, as in the ``Bound`` and ``RHS`` lines a solver prints.
-    """
+
+def _magnitude_sides(columns: tuple[str, ...]) -> list[pl.Expr]:
+    """The four extremes [`_spread`][] reads, per column."""
     sides: list[pl.Expr] = []
     for i, column in enumerate(columns):
         value = pl.col(column)
@@ -668,10 +690,7 @@ def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] 
             value.filter(finite & down).max().alias(f'#low-{i}'),
             value.filter(finite & down).min().alias(f'#high-{i}'),
         ]
-    answered = table.select(sides).row(0, named=True)
-    lows = [abs(bound) for name, bound in answered.items() if name.startswith('#low') and bound is not None]
-    highs = [abs(bound) for name, bound in answered.items() if name.startswith('#high') and bound is not None]
-    return (min(lows), max(highs)) if lows else None
+    return sides
 
 
 def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
@@ -726,34 +745,74 @@ def _in_build_order[V](measured: dict[str, V], names: list[str], reached: int) -
     measured.update((name, value) for name, value in held if name in kept)
 
 
-def _collapsed(
-    stacked: pl.DataFrame, keys: tuple[str, ...], *, ordered: bool, space: int | None = None
-) -> pl.DataFrame:
-    """*stacked* with repeated *keys* summed and zeros dropped, in key order where *ordered*.
+def _spread(answered: Mapping[str, float | None]) -> tuple[float, float] | None:
+    """The smallest and largest magnitude among [`_magnitude_sides`][]'s answers, or ``None``."""
+    lows = [abs(bound) for name, bound in answered.items() if name.startswith('#low') and bound is not None]
+    highs = [abs(bound) for name, bound in answered.items() if name.startswith('#high') and bound is not None]
+    return (min(lows), max(highs)) if lows else None
 
-    The sort and the aggregate run only when a linear probe says they would
-    change something. The stack is rechunked first, because ``shift(1)``
-    crosses chunk boundaries that ``is_sorted`` does not. Ordered, the aggregate
-    is [`_summed_in_order`][], so the share is sorted once. A cancelling pair
-    becomes a zero only at the aggregate, so the prune runs again there.
-    Unordered, a repeat is probed over *space*, the contiguous index count.
+
+def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
+    """One row read off *share* in the pass that collects it: what [`_collapsed_share`][] and the checks decide on.
+
+    [`coverage.coefficient_counts`][specsolve._engine.coverage.coefficient_counts];
+    ``#zero``, whether a coefficient is exactly zero; ``#ordered``, whether the
+    rows run in key order; ``#repeated``, whether two neighbours share every
+    key; ``#max <key>``, each key's largest value; and [`_magnitude_sides`][]
+    of its coefficients.
     """
-    stacked = _pruned(stacked.rechunk())
-    if ordered:
-        probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), _tied(keys).any().alias('#repeated'))
-        in_order, repeated = probes.row(0)
-        if not in_order:
-            stacked = _sorted(stacked, keys)
-            repeated = stacked.select(_tied(keys).any()).item()
-        if not repeated:
-            return stacked
-        summed = _summed_in_order(stacked, keys)
+    coeff = pl.col(COEFF)
+    return share.select(
+        *coverage.coefficient_counts(),
+        coeff.eq(0).any().alias('#zero'),
+        _in_key_order(keys).all().alias('#ordered'),
+        _tied(keys).any().alias('#repeated'),
+        *(pl.col(k).max().alias(f'#max {k}') for k in keys),
+        *_magnitude_sides((COEFF,)),
+    )
+
+
+def _collapsed_share(
+    share: pl.DataFrame,
+    facts: Mapping[str, float],
+    keys: tuple[str, ...],
+    *,
+    space: int | None = None,
+) -> Steps[tuple[pl.DataFrame, tuple[float, float] | None]]:
+    """*share* in key order, repeated cells summed and zeros dropped, with polars asked only for what *facts* say changes.
+
+    *facts* are [`_share_facts`][] of *share*. An unordered share is sorted
+    and read again; a repeat, once in order, is summed; a zero alone is
+    filtered out; in order, a repeat is summed by [`_summed_in_order`][] without
+    asking polars again. A repeat that a zero causes is summed too, which
+    leaves the same cells. Given *space*, the count of contiguous indices its one key
+    ranges over, the share needs no order: a repeat is probed over that space
+    rather than found by sorting.
+
+    Returns:
+        The collapsed share and its [`_magnitude_ranges`][].
+    """
+    coeff = pl.col(COEFF)
+    if space is not None:
+        repeated = _repeats_an_index(share.get_column(keys[0]), space)
     else:
-        assert space is not None and len(keys) == 1, 'an unordered probe counts one contiguous integer key'
-        if not _repeats_an_index(stacked.get_column(keys[0]), space):
-            return stacked
-        summed = stacked.lazy().group_by(*keys).agg(pl.col(COEFF).sum()).pipe(collected)
-    return _pruned(summed)
+        if not facts['#ordered']:
+            ordered = _sorted_query(share.lazy(), keys, [int(facts[f'#max {k}']) for k in keys])
+            share = yield from steps.ask(ordered)
+            facts = (yield from steps.ask(_share_facts(share.lazy(), keys))).row(0, named=True)
+        repeated = facts['#repeated']
+    if repeated and space is None:
+        share = _summed_in_order(share, keys).filter(coeff != 0)
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)))
+        return share, spread
+    if repeated:
+        summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
+        share = yield from steps.ask(summed.filter(coeff != 0))
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)))
+        return share, spread
+    if facts['#zero']:
+        share = yield from steps.ask(share.lazy().filter(coeff != 0))
+    return share, _spread(facts)
 
 
 def _summed_in_order(ordered: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
@@ -773,19 +832,18 @@ def _tied(keys: tuple[str, ...]) -> pl.Expr:
     return pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
 
 
-def _sorted(stacked: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:
-    """*stacked* sorted by *keys*, on one integer that orders as they do where one can hold them all.
+def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], largest: list[int]) -> pl.LazyFrame:
+    """*share* sorted by *keys*, on one integer that orders as they do where one can hold them all.
 
-    The keys are solver indices, never negative, so each is a digit in a base one past
-    its largest value.
+    The keys are solver indices, never negative, so each is a digit in a base
+    one past *largest*, its largest value.
     """
-    largest = stacked.select(pl.col(k).max() for k in keys).row(0)
     if math.prod(value + 1 for value in largest) >= 2**63:
-        return stacked.sort(*keys)
+        return share.sort(*keys)
     position: pl.Expr = pl.lit(0, dtype=pl.Int64)
     for key, value in zip(keys, largest, strict=True):
         position = position * (value + 1) + pl.col(key).cast(pl.Int64)
-    return stacked.sort(position)
+    return share.sort(position)
 
 
 def _in_key_order(keys: tuple[str, ...]) -> pl.Expr:
@@ -806,13 +864,6 @@ def _repeats_an_index(keys: pl.Series, count: int) -> bool:
     seen = np.zeros(count, dtype=bool)
     seen[keys.to_numpy()] = True
     return int(np.count_nonzero(seen)) != keys.len()
-
-
-def _pruned(matrix: pl.DataFrame) -> pl.DataFrame:
-    """*matrix* without its exactly-zero coefficients — unchanged, and not rechunked, when it has none."""
-    if not matrix.select(pl.col(COEFF).eq(0).any()).item():
-        return matrix
-    return matrix.filter(pl.col(COEFF) != 0).rechunk()
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> np.ndarray[tuple[int, ...], np.dtype[np.int64]]:
