@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): a constraint, a where or a bound over data with a value at every coordinate reads it by position rather than by a join ([#2300](https://github.com/fluxopt/specsolve/pull/2300))
 - perf(engine): a term whose coefficient is exactly zero is left out before it is placed on its row ([#2270](https://github.com/fluxopt/specsolve/pull/2270))
 - perf(engine): a named expression several entries read is built once ([#2269](https://github.com/fluxopt/specsolve/pull/2269))
 - perf(engine): a case whose when: reads every dimension of its expression builds faster ([#2268](https://github.com/fluxopt/specsolve/pull/2268))

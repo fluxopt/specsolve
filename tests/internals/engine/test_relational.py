@@ -667,6 +667,7 @@ class TestThePositionalHandoff:
             expected = indexed.join(raw, on=['i', 'j'], how='left')['value'].to_list()
             assert tables.cols['ub'].to_list() == expected, 'a bound is attached to the wrong column'
 
+    @pytest.mark.usefixtures('read_by_position')
     def test_a_bound_dense_over_the_product_is_attached_by_position_not_joined(self, monkeypatch):
         """`avail` spans `p`'s dimensions with a row a coordinate, so it is attached in index order; linopy agrees."""
         data = FLAT_LABELS | {
@@ -680,6 +681,7 @@ class TestThePositionalHandoff:
                 'every p at its own upper bound; the cap of 100 never binds'
             )
 
+    @pytest.mark.usefixtures('read_by_position')
     def test_the_positional_attach_sorts_rather_than_trusting_the_source_order(self, monkeypatch):
         """The same numbers arriving shuffled give the same model, because the attach sorts by label position."""
         shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND, 'cost': FLAT_COST}

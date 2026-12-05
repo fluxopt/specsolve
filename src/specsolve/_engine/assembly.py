@@ -17,12 +17,13 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._collect import collected, in_memory
-from specsolve._engine import coverage, indices
+from specsolve._engine import coverage, indices, positional
+from specsolve._engine.positional import PositionalTerm, PositionMap
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty
 from specsolve._engine.terms import Term, presences_of
-from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
+from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, POSITION, ROW
 from specsolve._sinks.tables import SENSE
 
 if TYPE_CHECKING:
@@ -37,6 +38,8 @@ if TYPE_CHECKING:
 
 #: The most columns or rows a model may reach for its build to collect in memory.
 IN_MEMORY_REACH = 250_000
+
+#: The most coordinates the dimensions of a constraint narrowed by its ``where:`` may span per row it has, for a term to find its row by position: an integer per coordinate.
 
 _Built = TypeVar('_Built')
 _Args = ParamSpec('_Args')
@@ -256,18 +259,119 @@ class Assembly:
             for entries in (self.program.variables, self.program.constraints)
         )
 
-    def _matrix_share(self, tables: list[pl.LazyFrame], name: str, *expressions: program.Expression) -> pl.DataFrame:
-        """One constraint's share: in ``(row, col)`` order, repeated cells summed.
+    def _matrix_share(
+        self,
+        stacked: pl.DataFrame,
+        name: str,
+        *expressions: program.Expression,
+        in_order: bool = False,
+        may_repeat: bool = True,
+    ) -> pl.DataFrame:
+        """One constraint's share from its terms' coefficients: in ``(row, col)`` order, repeated cells summed.
+
+        *in_order* and *may_repeat* are what the placing guarantees, passed on
+        to [`_collapsed`][].
+        """
+        coverage.refuse_null_coefficients(stacked, name, *expressions)
+        return _collapsed(stacked, (ROW, COL), ordered=True, in_order=in_order, may_repeat=may_repeat)
+
+    def _placed_by_join(
+        self,
+        linear: list[tuple[Term, float]],
+        c: program.Constraint,
+        indexed: pl.DataFrame,
+        start: int,
+        *,
+        narrowed: bool,
+        held: bool,
+    ) -> pl.DataFrame:
+        """Every coefficient of *linear* as ``(ROW, COL, COEFF)``, each term joined onto the rows *indexed* holds.
+
+        Where the constraint [`holds_every_row`][], a term's zero coefficients
+        leave before the join ([`_without_zeros`][]).
 
         The stack is sorted in the query that joins its terms, not once it is
         collected, on one integer ordered as ``(row, col)`` is while the row and
         column counts multiply under 2^63; [`_collapsed`][] probes the order
         either way and sorts what arrives out of it.
         """
+        if not linear:
+            return _stack([], _MATRIX)
+        table = indexed.lazy()
+        row = self._row_numbers(c.dims, None if c.where is None and not narrowed else indexed, start)
+        tables = []
+        for p, sign in linear:
+            terms = _without_zeros(p.table) if held else p.table
+            if row is not None and set(p.dims) == set(c.dims):
+                placed = terms.with_columns(row.alias(ROW)).filter(pl.col(ROW) >= 0)
+            else:
+                placed = join_on(table, terms, p.dims, 'inner')
+            tables.append(
+                placed.select(
+                    ROW,
+                    pl.col(COL).cast(_DTYPES[COL]).alias(COL),
+                    (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
+                )
+            )
         cell = pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64)
-        stacked = pl.concat(tables).sort(cell).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, name, *expressions)
-        return _collapsed(stacked, (ROW, COL), ordered=True)
+        return pl.concat(tables).sort(cell).pipe(collected)
+
+    def _row_positions(self, dims: tuple[str, ...], indexed: pl.DataFrame | None) -> pl.Series:
+        """The position of each coordinate *indexed* holds, in its order; ``None`` stands for every coordinate of *dims*."""
+        if indexed is None:
+            cells = self.attached.size(dims)
+            return pl.int_range(cells, dtype=pl.Int64, eager=True)
+        position = self.scope.row_major(dims, self.scope.position_of) if dims else pl.lit(0, dtype=pl.Int64)
+        return indexed.select(position.alias(POSITION), ROW).get_column(POSITION)
+
+    def _placed_by_position(
+        self,
+        linear: list[tuple[PositionalTerm, float]],
+        dims: tuple[str, ...],
+        indexed: pl.DataFrame | None,
+        start: int,
+    ) -> tuple[pl.DataFrame, pl.DataFrame, pl.Series]:
+        """[`_placed_by_join`][]'s coefficients for terms held by position, the indexed rows they keep, and their positions.
+
+        The terms' own absences are read off their columns here, where the
+        join path hands them to [`indices.table`][specsolve._engine.indices.table]
+        as presences. *indexed* numbers its rows in position order, so
+        the coefficients leave in row order; ``None`` stands for every coordinate
+        of *dims*. Where the terms then drop some, the rows are indexed from
+        the coordinates kept and the whole product is never a table.
+        """
+        positions, kept, coefficients = positional.coefficients(
+            linear, self._row_positions(dims, indexed), positional.Positions(dims, self.attached.dimensions)
+        )
+        if indexed is None and kept is None:
+            indexed = indices.table(self.scope, dims, None, ROW, start)
+        elif indexed is None:
+            indexed = indices.from_positions(self.scope, dims, positions, ROW, start)
+        elif kept is not None:
+            indexed = indices.renumbered(indexed.filter(kept), dims, ROW, start)
+        return coefficients.select((pl.col('index') + start).alias(ROW), COL, COEFF), indexed, positions
+
+    def _sides_by_position(
+        self,
+        constant: list[tuple[PositionalTerm, float]],
+        c: program.Constraint,
+        indexed: pl.DataFrame,
+        positions: pl.Series | None,
+    ) -> pl.DataFrame:
+        """[`coverage.constant_side`][specsolve._engine.coverage.constant_side]'s rows for constant terms held by position.
+
+        *positions* are those of *indexed*'s rows where its placing read
+        them, ``None`` to read them here. A term held by position has a value
+        at each, so no row is owed one and there is no coverage to check.
+        """
+        positions = self._row_positions(c.dims, indexed) if positions is None else positions
+        total = positional.constant_sum(constant, positional.Positions(c.dims, self.attached.dimensions))
+        sides = {
+            ROW: indexed.get_column(ROW),
+            'sense': pl.repeat(c.sense, indexed.height, dtype=_DTYPES['sense'], eager=True),
+            'rhs': pl.DataFrame({POSITION: positions}).with_columns(total.alias('rhs')).get_column('rhs'),
+        }
+        return pl.DataFrame(sides, schema={column: _DTYPES[column] for column in _ROWS})
 
     # ------------------------------------------------------------------
     # entries
@@ -375,19 +479,29 @@ class Assembly:
         linear = [(p, 1.0) for p in lhs.linear] + [(p, -1.0) for p in rhs.linear]
         quadratic = [(p, 1.0) for p in lhs.quadratic] + [(p, -1.0) for p in rhs.quadratic]
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
-        presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
-        if admitted is None:
+        by_position = [
+            (p.body, sign) for p, sign in linear if isinstance(p.body, PositionalTerm) and p.body.matches(p.presences)
+        ]
+        all_positional = bool(linear) and len(by_position) == len(linear)
+        presences = presences_of(
+            [p for p, _ in ((*quadratic, *constant) if all_positional else (*linear, *quadratic, *constant))]
+        )
+        indexed: pl.DataFrame | None
+        if all_positional and admitted is None and c.dims and not presences:
+            indexed = None
+        elif admitted is None:
             indexed = indices.table(self.scope, c.dims, None, ROW, start, presences)
         elif presences:
             indexed = indices.narrowed_by(admitted, c.dims, ROW, start, presences)
         else:
             indexed = admitted
-        if presences:
-            declared = (
-                math.prod(self.attached.dimensions[d].size for d in c.dims) if admitted is None else admitted.height
-            )
-            if declared > indexed.height:
-                self.measured.omitted[name] = self.measured.omitted.get(name, 0) + declared - indexed.height
+        declared = self.attached.size(c.dims) if admitted is None else admitted.height
+        stacked, positions = None, None
+        if all_positional:
+            stacked, indexed, positions = self._placed_by_position(by_position, c.dims, indexed, start)
+        assert indexed is not None, 'only a constraint placed by position is left for its placing to index'
+        if declared > indexed.height:
+            self.measured.omitted[name] = self.measured.omitted.get(name, 0) + declared - indexed.height
         self.n_rows = start + indexed.height
         table = indexed.lazy()
         self.constraints[name] = indices.Indexed(table, start, indexed.height)
@@ -398,28 +512,26 @@ class Assembly:
             program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs)),
             subject,
         )
-        rows = indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
+        sides = [(p.body, sign) for p, sign in constant if isinstance(p.body, PositionalTerm)]
+        if len(sides) == len(constant):
+            rows = self._sides_by_position(sides, c, indexed, positions)
+        else:
+            rows = indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
         if not linear and not quadratic:
             return rows, None, None
 
-        tables = []
-        dense = c.where is None and not presences
         held = holds_every_row(c, self.program)
-        for p, sign in linear:
-            terms = _without_zeros(p.table) if held else p.table
-            if dense and set(p.dims) == set(c.dims):
-                placed = terms.with_columns(self._dense_row(c.dims, start).alias(ROW))
-            else:
-                placed = join_on(table, terms, p.dims, 'inner')
-            tables.append(
-                placed.select(
-                    ROW,
-                    pl.col(COL).cast(_DTYPES[COL]).alias(COL),
-                    (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
-                )
-            )
-        matrix = self._matrix_share(tables, subject, c.lhs, c.rhs) if tables else _stack([], _MATRIX)
+        if stacked is None:
+            stacked = self._placed_by_join(linear, c, indexed, start, narrowed=bool(presences), held=held)
+        matrix = self._matrix_share(
+            stacked,
+            subject,
+            c.lhs,
+            c.rhs,
+            in_order=all_positional,
+            may_repeat=not all_positional or len({b.last_column for b, _ in by_position}) < len(by_position),
+        )
         qmatrix = self._quadratic_share(table, quadratic, name, c, held=held)
         spread = _magnitude_range(matrix, COEFF)
         if spread is not None:
@@ -450,16 +562,27 @@ class Assembly:
         self.constraints[name] = indices.Indexed(indexed.lazy(), start, 0)
         return _stack([], _ROWS), None, None
 
-    def _dense_row(self, dims: tuple[str, ...], start: int) -> pl.Expr:
-        """The row a coordinate lands on in an entry indexed over the whole product of *dims* from *start*.
+    def _row_numbers(self, dims: tuple[str, ...], indexed: pl.DataFrame | None, start: int) -> pl.Expr | None:
+        """The row a coordinate of *dims* lands on, read off its own dimension columns; ``-1`` where it has none.
 
-        Such an entry numbers its rows row-major over the positions
-        ([`indices.table`][specsolve._engine.indices.table]), so a term
-        computes its row from its own coordinate rather than joining the entry's rows.
-        [`tidy_sources`][specsolve._sources.tidy_sources] admits no label outside its dimension, so every coordinate a
-        term carries is a row of the entry, as the join would find.
+        *indexed* holds the entry's rows, ``None`` where they are the whole
+        product of *dims* numbered from *start*, as
+        [`indices.table`][specsolve._engine.indices.table] numbers them.
+        Otherwise each coordinate's row is held once, which is refused past
+        [`POSITIONS_PER_ENTRY`][specsolve._engine.positional.POSITIONS_PER_ENTRY]
+        positions per row, and wherever a dimension has no position to read.
+        A term placed this way finds the rows the join on *dims* would.
         """
-        return pl.lit(start, dtype=pl.Int64) + self.scope.row_major(dims, self.scope.position_of)
+        if indexed is None:
+            return PositionMap.numbering(dims, start).at(self.scope.row_major(dims, self.scope.position_of))
+        position = self.scope.position(dims)
+        if position is None or not dims:
+            return None
+        size = self.attached.size(dims)
+        if size > positional.POSITIONS_PER_ENTRY * indexed.height:
+            return None
+        rows = PositionMap.scattered(dims, size, self._row_positions(dims, indexed), indexed.get_column(ROW), fill=-1)
+        return rows.at(position)
 
     def _quadratic_share(
         self,
@@ -539,20 +662,12 @@ class Assembly:
 
 
 def short_parameters(program: program.Program, attached: AttachedSources) -> dict[str, tuple[int, int]]:
-    """Which parameters arrived short, and by how much: ``name -> (reach, rows)``.
-
-    [`tidy_sources`][specsolve._sources.tidy_sources] refuses duplicates and strangers, so a parameter's height is the
-    number of coordinates it covers.
-    """
-    short: dict[str, tuple[int, int]] = {}
-    for name, p in program.parameters.items():
-        if not p.dims:
-            continue
-        reach = math.prod(attached.dimensions[d].size for d in p.dims)
-        rows = attached.parameter_rows[name]
-        if rows < reach:
-            short[name] = (reach, rows)
-    return short
+    """Which parameters arrived short of their coordinates, and by how much: ``name -> (reach, rows)``."""
+    return {
+        name: (attached.size(p.dims), attached.parameter_rows[name])
+        for name, p in program.parameters.items()
+        if p.dims and not attached.covers(name, p.dims)
+    }
 
 
 def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
@@ -661,7 +776,13 @@ def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] 
 
 
 def _collapsed(
-    stacked: pl.DataFrame, keys: tuple[str, ...], *, ordered: bool, space: int | None = None
+    stacked: pl.DataFrame,
+    keys: tuple[str, ...],
+    *,
+    ordered: bool,
+    space: int | None = None,
+    in_order: bool = False,
+    may_repeat: bool = True,
 ) -> pl.DataFrame:
     """*stacked* with repeated *keys* summed and zeros dropped, in key order where *ordered*.
 
@@ -671,14 +792,20 @@ def _collapsed(
     is [`_summed_in_order`][], so the share is sorted once. A cancelling pair
     becomes a zero only at the aggregate, so the prune runs again there.
     Unordered, a repeat is probed over *space*, the contiguous index count.
+    A caller that placed the stack in key order says so with *in_order*, and
+    one whose keys cannot repeat with *may_repeat*, and the probe that would
+    find it is not run.
     """
     stacked = _pruned(stacked.rechunk())
     if ordered:
-        probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), _tied(keys).any().alias('#repeated'))
-        in_order, repeated = probes.row(0)
-        if not in_order:
-            stacked = _sorted(stacked, keys)
-            repeated = stacked.select(_tied(keys).any()).item()
+        if in_order:
+            repeated = may_repeat and stacked.select(_tied(keys).any()).item()
+        else:
+            probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), _tied(keys).any().alias('#repeated'))
+            in_order, repeated = probes.row(0)
+            if not in_order:
+                stacked = _sorted(stacked, keys)
+                repeated = stacked.select(_tied(keys).any()).item()
         if not repeated:
             return stacked
         summed = _summed_in_order(stacked, keys)
