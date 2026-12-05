@@ -706,7 +706,7 @@ class _ExpressionWalk:
             return Presence(pl.concat(marks).unique(), join_columns)
         elsewhere = complement.select(*on) if on else complement.select(UNIT)
         widened = [self.scope.widen(x.table, have, join_columns), self.scope.widen(elsewhere, on, join_columns)]
-        return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns)
+        return Presence(pl.concat(widened, how='vertical_relaxed'), join_columns)
 
 
 def _dimensions(over: tuple[program.Axis, ...]) -> tuple[str, ...]:
