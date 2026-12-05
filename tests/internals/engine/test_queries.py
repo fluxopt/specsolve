@@ -15,6 +15,7 @@ from specsolve._engine.conditions import narrowed
 from specsolve._engine.indices import Indexed
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
+from specsolve._engine.terms import ExpressionTerms
 from specsolve._names import COEFF, COL, CONSTANT
 from specsolve.errors import SpecsolveError
 
@@ -175,6 +176,17 @@ _EVERY_SNAPSHOT = pl.DataFrame(
 )
 
 
+#: A named expression, `cost * p`, for the cases that read it from one entry or two.
+COST_P = program.ExpressionReference('cost_p', program.Multiply(P, COST, dims=P.dims), dims=P.dims)
+
+
+def _reading_cost_p(entries: int) -> QueryBuilder:
+    """A builder for a build whose *entries* constraints each read `cost_p` once."""
+    zero = program.Constant(0.0, dims=())
+    rows = {f'c{i}': program.Constraint(P.dims, COST_P, '>=', zero) for i in range(entries)}
+    return QueryBuilder(Scope(replace(PROGRAM, constraints=rows), attached(), VARIABLES), builds=True)
+
+
 class TestShapeOperators:
     """Each rewrites exactly one dimension column."""
 
@@ -277,6 +289,33 @@ class TestShapeOperators:
             'the claimed form keeps the rows the written-out complement keeps, no more, none twice'
         )
         assert kept.height > 0, 'the case admits some row, so the comparison is not of two empty tables'
+
+    @pytest.mark.parametrize(
+        ('entries', 'built'),
+        [
+            pytest.param(2, 1, id='read by two entries, built once'),
+            pytest.param(1, 2, id='read by one entry, built at each ask'),
+        ],
+    )
+    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(self, entries: int, built: int) -> None:
+        """Each entry runs its own query, so an expression two of them read is held in memory once; one entry's stays a query its joins push into."""
+        builder, calls = _reading_cost_p(entries), []
+
+        def build() -> ExpressionTerms:
+            calls.append(1)
+            return ExpressionTerms((), ())
+
+        first, second = builder._named_terms('cost_p', build), builder._named_terms('cost_p', build)
+        assert len(calls) == built, 'the expression is built once where the program reads it twice'
+        assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
+
+    def test_a_region_condition_is_read_once_per_build(self) -> None:
+        """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
+        builder = _reading_cost_p(1)
+        when = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+        assert builder._claimed(when, ('generator',)) is builder._claimed(when, ('generator',)), (
+            'a second region testing the same condition reuses the first read'
+        )
 
     def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality(self):
         """Linopy parity: summing a snapshot-only term over `generator` repeats it."""
