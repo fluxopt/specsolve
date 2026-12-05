@@ -34,6 +34,7 @@ from specsolve._engine.terms import (
     PRESENT,
     ExpressionTerms,
     Presence,
+    RegionKey,
     Term,
     acted_along,
     both_regions,
@@ -657,14 +658,14 @@ class _ExpressionWalk:
         term: a term would carry its region's claim, which a pullback
         cannot follow, and be owed at every row it lands on.
         """
-        built = [self._region(r) for r in e.regions if not _zero(r.value)]
+        built = [self._region(r, (id(e), i)) for i, r in enumerate(e.regions) if not _zero(r.value)]
         return ExpressionTerms(
             tuple(f for c in built for f in c.linear),
             tuple(f for c in built for f in c.constant),
             tuple(f for c in built for f in c.quadratic),
         )
 
-    def _region(self, r: program.Region) -> ExpressionTerms:
+    def _region(self, r: program.Region, key: RegionKey) -> ExpressionTerms:
         """One region's value, kept only where that region applies.
 
         The coordinates it claims are read once, over the dimensions its
@@ -679,27 +680,31 @@ class _ExpressionWalk:
         if truth is not None and not truth.height and self.builder.builds:
             return ExpressionTerms((), ())
         claimed = truth.lazy() if truth is not None else None
-        return map_terms(self.terms(r.value), lambda p: self._kept(p, r.when, on, claimed))
+        return map_terms(self.terms(r.value), lambda p: self._kept(p, r.when, key, on, claimed))
 
-    def _kept(self, p: Term, when: program.Mask, on: tuple[str, ...], claimed: pl.LazyFrame | None) -> Term:
-        """One term cut down to the coordinates *claimed* over *on*, where the region's condition *when* holds.
+    def _kept(
+        self, p: Term, when: program.Mask, key: RegionKey, on: tuple[str, ...], claimed: pl.LazyFrame | None
+    ) -> Term:
+        """One term cut down to the coordinates *claimed* over *on*, where the region *key*'s condition *when* holds.
 
         An inner join, so a value narrower than the condition gains
         the condition's dimensions. A condition reading no dimension
         filters by its own constant instead, and *claimed* is ``None``.
         """
-        presences = tuple(self._relaxed(x, p.dims, when, on) for x in p.presences)
-        region = both_regions(p.region, when)
+        presences = tuple(self._relaxed(x, p.dims, when, key, on) for x in p.presences)
+        region, within = both_regions(p.region, when), p.within | {key}
         if claimed is None:
             carrier, condition = query_condition(self.scope, p.table, when, p.dims)
             table = carrier.filter(falsy_if_null(condition)).select(*p.dims, *p.carried)
-            return replace(p, table=table, presences=presences, region=region)
+            return replace(p, table=table, presences=presences, region=region, within=within)
         shared = tuple(d for d in p.dims if d in on)
         out_dims = p.dims + tuple(d for d in on if d not in p.dims)
         table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
-        return replace(p, dims=out_dims, table=table, presences=presences, region=region)
+        return replace(p, dims=out_dims, table=table, presences=presences, region=region, within=within)
 
-    def _relaxed(self, x: Presence, dims: tuple[str, ...], when: program.Mask, on: tuple[str, ...]) -> Presence:
+    def _relaxed(
+        self, x: Presence, dims: tuple[str, ...], when: program.Mask, key: RegionKey, on: tuple[str, ...]
+    ) -> Presence:
         """A region's presence, silent about the coordinates the region does not claim.
 
         Unwidened, it would unmake rows another region covers. The
@@ -713,10 +718,10 @@ class _ExpressionWalk:
         complement = narrowed(self.scope, on, ~when)
         if not join_columns:
             marks = [f.with_columns(pl.lit(True).alias(PRESENT)).select(PRESENT) for f in (x.table, complement)]
-            return Presence(pl.concat(marks).unique(), join_columns)
+            return Presence(pl.concat(marks).unique(), join_columns, x.admits_outside | {key})
         elsewhere = complement.select(*on) if on else complement.select(UNIT)
         widened = [self.scope.widen(x.table, have, join_columns), self.scope.widen(elsewhere, on, join_columns)]
-        return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns)
+        return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns, x.admits_outside | {key})
 
 
 def _dimensions(over: tuple[program.Axis, ...]) -> tuple[str, ...]:

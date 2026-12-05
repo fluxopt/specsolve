@@ -19,6 +19,16 @@ models:
       outage_s: {dims: [outage], expression: 'at(monitored, by=outage_line[line])'}
     constraints: {after: {dims: [line, outage], expression: monitored + share * outage_s <= cap}}
     objective: {sense: maximize, expression: 'sum(s, over=line)'}
+  # Each step's region read next to the next step's, so a step's rows sit in the other region of the shifted copy.
+  - &shifted_regions
+    dimensions: {t: {dtype: int, ordered: true}}
+    parameters: {has_q: {dims: [t], dtype: bool, missing: false}, w: {dims: [t]}}
+    variables:
+      p: {dims: [t], bounds: {lower: 0, upper: 10}}
+      q: {dims: [t], where: has_q, bounds: {lower: 0, upper: 10}}
+    expressions: {e: {dims: [t], cases: {late: {when: t >= 2, expression: p}}, otherwise: q}}
+    constraints: {cap: {dims: [], expression: 'sum(e + shift(e, along=t, offset=-1), over=t) <= 10'}}
+    objective: {sense: maximize, expression: 'sum(w * p, over=t)'}
 data:
   # `flag` holds at 0 and 2, so `hi` carries those and the otherwise's 5 the rest.
   - &capped
@@ -149,3 +159,24 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 15.0}
+  - id: a-shifted-region-is-held-to-the-other-region-where-it-lands
+    why: e at t=1 is q, absent there, so the p of t=2 shifted onto t=1 leaves with it and caps p at t=2 once.
+    spec: *shifted_regions
+    sources:
+      t: [0, 1, 2, 3]
+      has_q: {t: [0, 1, 2, 3], value: [true, false, false, false]}
+      w: {t: [0, 1, 2, 3], value: [0.0, 0.0, 1.0, 0.0]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 10.0}
+  - id: a-window-of-regions-is-held-to-the-other-region-where-it-lands
+    why: The window wraps p at t=3 onto t=0, where e is q and absent, so it leaves with it and p at t=3 is read twice, not three times.
+    spec: *shifted_regions
+    patch: {constraints.cap.expression: "sum(e + sum_back(e, along=t, window=2, edge='wrap'), over=t) <= 10"}
+    sources:
+      t: [0, 1, 2, 3]
+      has_q: {t: [0, 1, 2, 3], value: [false, true, false, false]}
+      w: {t: [0, 1, 2, 3], value: [0.0, 0.0, 0.0, 1.0]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 5.0}
