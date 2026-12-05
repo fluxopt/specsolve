@@ -180,3 +180,23 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 5.0}
+  - id: a-window-of-regions-is-held-to-the-other-region-where-it-lands/a-width-short-of-an-entity
+    why: As above with a width per k; wd has no row at b, so p at b is uncapped at 10, and at a the window reads p at t=3 twice, capping it at 5.
+    spec: *shifted_regions
+    patch:
+      dimensions.k: {dtype: str}
+      parameters.wd: {dims: [k], dtype: int, missing: absent}
+      variables.p.dims: [k, t]
+      variables.q.dims: [k, t]
+      expressions.e.dims: [k, t]
+      constraints.cap.expression: "sum(sum(e + sum_back(e, along=t, window=wd, edge='wrap'), over=t), over=k) <= 10"
+      objective.expression: sum(sum(w * p, over=t), over=k)
+    sources:
+      t: [0, 1, 2, 3]
+      k: [a, b]
+      has_q: {t: [0, 1, 2, 3], value: [false, true, false, false]}
+      w: {t: [0, 1, 2, 3], value: [0.0, 0.0, 0.0, 1.0]}
+      wd: {k: [a], value: [2]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 15.0}
