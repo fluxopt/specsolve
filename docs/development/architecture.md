@@ -170,6 +170,7 @@ flowchart TB
         ENTRIES["<b>variable</b> · <b>sos</b> · <b>constraint</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
+        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -261,9 +262,15 @@ flowchart TB
     UPDATE --> TOUCHED
 
     subgraph BUILDS["build"]
+        direction TB
+        NUMBERS{{"do the changed sources change numbers alone,<br/>at the coordinates they had?"}}
+        SPLICED["spliced into the standing build<br/>its indices kept, and only the bounds, right-hand sides, costs<br/>and linear coefficients those numbers feed read again<br/><b>splice</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
         WHOLE["built whole<br/>every step, as a first build takes them"]
+        NUMBERS -->|yes| SPLICED
+        NUMBERS -->|no| WHOLE
     end
-    EVERY --> WHOLE
+    EVERY --> NUMBERS
+    SPLICED --> SAME
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
@@ -276,12 +283,19 @@ flowchart TB
     WHOLE --> SAME
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,SAME fork
+    class TOUCHED,NUMBERS,SAME fork
 ```
 
 **What an update is passed decides the first fork** (`_api._unchanged`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
+**What the changed parameters feed decides the second**
+(`assembly.numbers_only`): each must be read for a bound, a right-hand side, a
+cost or a linear constraint's coefficient only, by no condition the data
+settled, and attached at exactly the coordinates it had.
+`assembly.spliced_model` then builds from the standing model, a coefficient
+spliced into the matrix within its constraint's row. A changed coefficient
+takes the `instance` branch at the handoff.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
 
 ## The public API
@@ -381,7 +395,10 @@ constant term. An absent coordinate is a missing row, and broadcasting is a join
 So `COL` is the solver column, `ROW` is the solver row, and a build is
 the same from run to run. `update` puts new bounds, costs and right-hand sides
 onto a loaded solver by position. A loaded solver takes a linear row's changed
-coefficients in place.
+coefficients in place. Where an update changes only bounds, costs, right-hand
+sides or a linear constraint's coefficients, at the coordinates they had, the
+engine keeps the indices and reads again only the entries they feed
+(`assembly.spliced_model`).
 
 **The program is affine.** No node adds variables or constraints. Binary and
 integer are a column type, `sos:` is a fourth stream, and `Spec.expand` writes
@@ -478,10 +495,12 @@ The names the code uses for its own parts. The names a caller meets are in
   (`specialize.py`). It is a step of the attach, and the attached sources
   hold the program it makes.
 
-**Push**
-: After an update that changed numbers only, a loaded solver takes the new
-  bounds, costs, right-hand sides and a linear row's coefficients pushed, in
-  place of a reload. The model itself is built again.
+**Splice** and **push**
+: An update that changes only bounds, costs, right-hand sides and linear
+  coefficients splices them into the built model's tables, in place of a
+  build. A loaded solver takes the
+  new bounds, costs, right-hand sides and a linear row's coefficients pushed,
+  in place of a reload.
 
 **Attached sources**
 : The tidy tables as every query reads them: a `Dimension` per dimension, a

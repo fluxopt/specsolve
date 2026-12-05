@@ -1650,11 +1650,13 @@ def update_reach_sources() -> dict[str, pl.DataFrame]:
     }
 
 
-#: One price per generator, a shared demand, and `eff` free to scale `p`.
+#: One parameter in each role: `cap` a bound, `demand` a constant side, `price`
+#: a cost, and `on` and `eff` unused until a case writes them in.
 UPDATE_ROLES = {
     'dimensions': {'generator': {'dtype': 'str'}},
     'parameters': {
         'cap': {'dims': ['generator']},
+        'on': {'dims': ['generator']},
         'eff': {'dims': ['generator']},
         'price': {'dims': ['generator']},
         'demand': {'dims': []},
@@ -1667,6 +1669,7 @@ UPDATE_ROLE_GENERATORS = ['a', 'b']
 UPDATE_ROLE_DATA = {
     'generator': UPDATE_ROLE_GENERATORS,
     'cap': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [10.0, 10.0]}),
+    'on': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 1.0]}),
     'eff': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 1.0]}),
     'price': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 2.0]}),
     'demand': pl.DataFrame({'value': [8.0]}),

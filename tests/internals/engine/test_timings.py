@@ -26,6 +26,9 @@ def _clocks(metrics: sps.types.Metrics) -> dict[str, float]:
     return {phase: getattr(metrics, f'{phase}_seconds') for phase in PHASES}
 
 
+NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
+
+
 class TestTheLapsOfABuildAndItsRuns:
     def test_the_laps_add_up_to_the_metrics_exactly(self):
         """The whole log, summed by phase, is the model's whole-life metrics, to the last bits."""
@@ -35,6 +38,16 @@ class TestTheLapsOfABuildAndItsRuns:
             model.solve()
             assert _by_phase(model.timings()) == pytest.approx(_clocks(model.metrics()), rel=1e-12), (
                 'the metrics are the log summed'
+            )
+
+    def test_the_laps_of_an_update_of_numbers_alone_add_up_to_the_metrics(self):
+        """An update that reads again only the entries its numbers feed tiles its build as a full one does."""
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            model.solve()
+            model.update(NUMBERS)
+            model.solve()
+            assert _by_phase(model.timings()) == pytest.approx(_clocks(model.metrics()), rel=1e-12), (
+                'the metrics are the log summed, the splice included'
             )
 
     def test_each_run_adds_up_to_the_result_it_handed_back(self):
@@ -89,6 +102,59 @@ class TestTheLapsOfABuildAndItsRuns:
             )
         assert took['cap'] >= 10.0, 'the slowed constraint carries its delay'
         assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
+
+    def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
+        """Ten seconds added to `balance`'s constant side, read again on the old indices, land in its row alone."""
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            added = [0.0]
+            monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+            real = assembly.Assembly._constant_side
+
+            def slow(self, name, *args):
+                if name == 'balance':
+                    added[0] += 10.0
+                return real(self, name, *args)
+
+            monkeypatch.setattr(assembly.Assembly, '_constant_side', slow)
+            model.update(NUMBERS)
+            took = model.timings().filter(phase='build', run=0).tail(3)
+        rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
+        assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
+        assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, (
+            'and neither the splice nor the sink tables do'
+        )
+
+    def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
+        """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
+        spec = {
+            **TIMINGS_SPEC,
+            'parameters': {**TIMINGS_SPEC['parameters'], 'eff': {'dims': ['t']}},
+            'constraints': {
+                **TIMINGS_SPEC['constraints'],
+                'balance': {'dims': ['t'], 'expression': 'eff * p + q == load'},
+            },
+        }
+        eff = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.9, 0.8]})
+        with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:
+            added = [0.0]
+            monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+            real = assembly.Assembly._linear_share
+
+            def slow(self, name, *args, **kwargs):
+                if name == 'balance':
+                    added[0] += 10.0
+                return real(self, name, *args, **kwargs)
+
+            monkeypatch.setattr(assembly.Assembly, '_linear_share', slow)
+            model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
+            took = model.timings().filter(phase='build', run=0).tail(3)
+        assert took.select('step', 'entry').rows() == [
+            ('splice', None),
+            ('constraint', 'balance'),
+            ('sink_tables', None),
+        ], 'the coefficients are read again within the one constraint they scale'
+        rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
+        assert rows['balance'] >= 10.0, 'the slowed coefficients carry their delay in their constraint row'
 
     @pytest.mark.parametrize(
         ('module', 'slowed', 'row'),
