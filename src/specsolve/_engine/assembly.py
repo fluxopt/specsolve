@@ -405,11 +405,13 @@ class Assembly:
 
         tables = []
         dense = c.where is None and not presences
+        held = holds_every_row(c, self.program)
         for p, sign in linear:
+            terms = _without_zeros(p.table) if held else p.table
             if dense and set(p.dims) == set(c.dims):
-                placed = p.table.with_columns(self._dense_row(c.dims, start).alias(ROW))
+                placed = terms.with_columns(self._dense_row(c.dims, start).alias(ROW))
             else:
-                placed = join_on(table, p.table, p.dims, 'inner')
+                placed = join_on(table, terms, p.dims, 'inner')
             tables.append(
                 placed.select(
                     ROW,
@@ -418,7 +420,7 @@ class Assembly:
                 )
             )
         matrix = self._matrix_share(tables, subject, c.lhs, c.rhs) if tables else _stack([], _MATRIX)
-        qmatrix = self._quadratic_share(table, quadratic, name, c)
+        qmatrix = self._quadratic_share(table, quadratic, name, c, held=held)
         spread = _magnitude_range(matrix, COEFF)
         if spread is not None:
             self.measured.coefficients[name] = spread
@@ -460,7 +462,13 @@ class Assembly:
         return pl.lit(start, dtype=pl.Int64) + self.scope.row_major(dims, self.scope.position_of)
 
     def _quadratic_share(
-        self, table: pl.LazyFrame, quadratic: list[tuple[Term, float]], name: str, c: program.Constraint
+        self,
+        table: pl.LazyFrame,
+        quadratic: list[tuple[Term, float]],
+        name: str,
+        c: program.Constraint,
+        *,
+        held: bool,
     ) -> pl.DataFrame | None:
         """One constraint's quadratic coefficients as ``(row, col_l, col_r, coeff)``, in that order, or ``None`` without a quadratic term.
 
@@ -470,7 +478,7 @@ class Assembly:
         if not quadratic:
             return None
         tables = [
-            join_on(table, p.table, p.dims, 'inner').select(
+            join_on(table, _without_zeros(p.table) if held else p.table, p.dims, 'inner').select(
                 ROW,
                 *_ordered_pair(),
                 (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
@@ -504,7 +512,10 @@ class Assembly:
         self.quad = self._objective_quadratic(terms.quadratic, o.expression)
         if not terms.linear:
             return None
-        tables = [p.table.select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF)) for p in terms.linear]
+        tables = [
+            _without_zeros(p.table).select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF))
+            for p in terms.linear
+        ]
         stacked = pl.concat(tables).pipe(collected)
         coverage.refuse_null_coefficients(stacked, 'objective', o.expression)
         objective = _collapsed(stacked, (COL,), ordered=False, space=self.n_cols)
@@ -520,7 +531,7 @@ class Assembly:
         """
         if not quadratic:
             return None
-        tables = [p.table.select(*_ordered_pair(), pl.col(COEFF)) for p in quadratic]
+        tables = [_without_zeros(p.table).select(*_ordered_pair(), pl.col(COEFF)) for p in quadratic]
         stacked = pl.concat(tables).pipe(collected)
         coverage.refuse_null_coefficients(stacked, 'objective', expression)
         quad = _collapsed(stacked, (COL_L, COL_R), ordered=True)
@@ -592,6 +603,40 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     """
     nearest = bound.round()
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
+
+
+def holds_every_row(c: program.Constraint, declared: program.Program) -> bool:
+    """Whether a variable stands bare on a side of *c*, so each row keeps a term when a zero term is left out.
+
+    That term is a variable added to either side as it stands, which is
+    present wherever the row is: one without a ``where`` is everywhere, and
+    one ``missing: absent`` narrows the rows to where it is. A constraint
+    without such a term keeps its zeros until assembly prunes them.
+    """
+
+    def added(e: program.Expression) -> bool:
+        if isinstance(e, program.VariableReference):
+            v = declared.variables[e.name]
+            return v.where is None or v.missing == 'absent'
+        if isinstance(e, program.Add):
+            return added(e.left) or added(e.right)
+        if isinstance(e, program.Negate | program.ExpressionReference):
+            return added(program.children(e)[0])
+        return False
+
+    return added(c.lhs) or added(c.rhs)
+
+
+def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
+    """*terms* without the rows whose coefficient is exactly zero, before they are placed on their rows.
+
+    Those are the coefficients [`_pruned`][] drops after the collect. A null and
+    a NaN are not zero, so the refusals that read them still see them, and an
+    infinite coefficient times a zero is a NaN already. Only a position whose
+    rows do not depend on their terms takes it: the objective, and a
+    constraint [`holds_every_row`][].
+    """
+    return terms.filter(pl.col(COEFF).ne_missing(0.0))
 
 
 def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] | None:
