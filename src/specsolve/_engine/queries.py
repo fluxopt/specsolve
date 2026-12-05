@@ -17,7 +17,7 @@ A term's columns are in ``terms.py``.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, assert_never
 
 import numpy as np
@@ -129,6 +129,7 @@ class QueryBuilder:
     scope: Scope
     solution: Solution | None = None
     builds: bool = False
+    _presences: dict[tuple[str, tuple[str, ...]], Presence] = field(default_factory=dict, init=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -219,10 +220,19 @@ class QueryBuilder:
         return Term(dims, table, 'linear', presences=self._variable_presences(name, dims))
 
     def _variable_presences(self, name: str, dims: tuple[str, ...]) -> tuple[Presence, ...]:
-        """Presence only for a variable with a condition under ``missing: absent``, keyed explicitly as [`Presence`][] requires."""
+        """Presence only for a variable with a condition under ``missing: absent``, keyed explicitly as [`Presence`][] requires.
+
+        Built on the variable's first reference and handed back on every later
+        one, so [`presences_of`][specsolve._engine.terms.presences_of], which
+        drops a repeat by identity, sees the same table each time.
+        """
         entry = self.scope.program.variables[name]
-        propagates = entry.where is not None and entry.missing == 'absent'
-        return (Presence(_presence(self.scope.variables[name], dims, COL), dims),) if propagates else ()
+        if entry.where is None or entry.missing != 'absent':
+            return ()
+        key = (name, dims)
+        if key not in self._presences:
+            self._presences[key] = Presence(_presence(self.scope.variables[name], dims, COL), dims)
+        return (self._presences[key],)
 
     def _solved_term(self, name: str) -> Term:
         """A variable at its primal — the constant term a read turns it into, carrying the presence its linear term would.
