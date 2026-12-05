@@ -30,9 +30,12 @@ for numbers in steps:
 ```
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds and loads again. One that gives a linear constraint's coefficients new
-numbers at the coordinates they had keeps the solver loaded: it takes the new
-numbers in place.
+builds and loads again. An `update` that gives a parameter new numbers at the
+coordinates it already has, where the parameter is only a bound, a right-hand
+side or a cost, also skips most of the build: only the bounds, right-hand
+sides and costs it feeds are read again. One that gives a linear constraint's
+coefficients new numbers at the coordinates they had keeps the solver loaded:
+it takes the new numbers in place.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 

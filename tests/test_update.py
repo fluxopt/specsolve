@@ -455,6 +455,29 @@ class TestWhatAnUpdateTakesAndLeaves:
         with pytest.raises(sps.errors.DataError, match='load'):
             update_model.update({'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [9.0, 2.0, 1.0]})})
 
+    def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
+        """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+            'parameters': {'a': {'dims': ['t'], 'missing': 0}, 'cap': {'dims': ['t']}, 'eff': {'dims': ['t']}},
+            'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0}}},
+            'constraints': {'limit': {'dims': ['t'], 'expression': 'a * x <= cap / eff'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        t = [0, 1, 2]
+        data = {
+            't': t,
+            'a': pl.DataFrame({'t': [0, 1], 'value': [1.0, 1.0]}),
+            'cap': pl.DataFrame({'t': t, 'value': [5.0, 5.0, 5.0]}),
+            'eff': pl.DataFrame({'t': t, 'value': [1.0, 1.0, 1.0]}),
+        }
+        change = {'eff': pl.DataFrame({'t': t, 'value': [1.0, 1.0, 0.0]})}
+        with pytest.raises(sps.errors.DataError, match='eff') as fresh:
+            sps.build(spec, data | change)
+        with sps.build(spec, data) as model, pytest.raises(sps.errors.DataError) as updated:
+            model.update(change)
+        assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
+
     @pytest.mark.parametrize(
         'one_shot',
         [
