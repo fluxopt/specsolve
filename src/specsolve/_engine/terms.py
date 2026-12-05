@@ -248,7 +248,10 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     A term lacking a dimension a presence is joined on is first repeated
     along it, never along a dimension in *along*, which the operator refuses itself
     ([`refuse_a_term_without_the_dims`][]). A term is never narrowed
-    by its own presence: its rows are inside it by construction.
+    by a presence it carries itself, the same table on the same columns,
+    whichever term it came from: its rows are inside it by construction.
+    Nor twice by one presence that several other terms carry: a second semi
+    join removes no row and still costs a pass over every row the first left.
     """
     absent = [(p, x) for p in (*terms.linear, *terms.quadratic, *terms.constant) for x in p.presences]
     if not absent:
@@ -256,10 +259,13 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
 
     def narrow(p: Term) -> Term:
         table, dims = p.table, p.dims
+        held = {(id(x.table), x.join_columns(p.dims)) for x in p.presences}
         for source, presence in absent:
-            if source is p:
+            key = (id(presence.table), presence.join_columns(source.dims))
+            if source is p or key in held:
                 continue
-            on = list(presence.join_columns(source.dims))
+            held.add(key)
+            on = list(key[1])
             missing = [d for d in on if d not in dims]
             if any(d in along for d in missing):
                 continue
