@@ -218,7 +218,7 @@ class TestShapeOperators:
         assert [joins(t.table) for t in terms.linear] == [1, 1, 1], 'p by q, q by p once, the second p by q'
 
     def test_a_reduction_skips_a_presence_relaxed_by_another_region(self):
-        """Each region's term is joined only to the coordinates it claims: the other region's presence admits all of them."""
+        """Each region's term is joined only to the coordinates it claims: the other region's presence admits all of them (#2322)."""
         late = program.Mask(program.DimensionComparison('snapshot', '>', 5))
         cases = program.Cases((program.Region(late, P), program.Region(~late, Q)), dims=P.dims)
         terms = narrowed_builder().expression(

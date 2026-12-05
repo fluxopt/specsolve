@@ -665,7 +665,7 @@ class _ExpressionWalk:
             tuple(f for c in built for f in c.quadratic),
         )
 
-    def _region(self, r: program.Region, key: RegionKey) -> ExpressionTerms:
+    def _region(self, r: program.Region, region_key: RegionKey) -> ExpressionTerms:
         """One region's value, kept only where that region applies.
 
         The coordinates it claims are read once, over the dimensions its
@@ -680,30 +680,30 @@ class _ExpressionWalk:
         if truth is not None and not truth.height and self.builder.builds:
             return ExpressionTerms((), ())
         claimed = truth.lazy() if truth is not None else None
-        return map_terms(self.terms(r.value), lambda p: self._kept(p, r.when, key, on, claimed))
+        return map_terms(self.terms(r.value), lambda p: self._kept(p, r.when, region_key, on, claimed))
 
     def _kept(
-        self, p: Term, when: program.Mask, key: RegionKey, on: tuple[str, ...], claimed: pl.LazyFrame | None
+        self, p: Term, when: program.Mask, region_key: RegionKey, on: tuple[str, ...], claimed: pl.LazyFrame | None
     ) -> Term:
-        """One term cut down to the coordinates *claimed* over *on*, where the region *key*'s condition *when* holds.
+        """One term cut down to the coordinates *claimed* over *on*, where the condition *when* of region *region_key* holds.
 
         An inner join, so a value narrower than the condition gains
         the condition's dimensions. A condition reading no dimension
         filters by its own constant instead, and *claimed* is ``None``.
         """
-        presences = tuple(self._relaxed(x, p.dims, when, key, on) for x in p.presences)
-        region, within = both_regions(p.region, when), p.within | {key}
+        presences = tuple(self._relaxed(x, p.dims, when, region_key, on) for x in p.presences)
+        region, claimed_by = both_regions(p.region, when), p.claimed_by | {region_key}
         if claimed is None:
             carrier, condition = query_condition(self.scope, p.table, when, p.dims)
             table = carrier.filter(falsy_if_null(condition)).select(*p.dims, *p.carried)
-            return replace(p, table=table, presences=presences, region=region, within=within)
+            return replace(p, table=table, presences=presences, region=region, claimed_by=claimed_by)
         shared = tuple(d for d in p.dims if d in on)
         out_dims = p.dims + tuple(d for d in on if d not in p.dims)
         table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
-        return replace(p, dims=out_dims, table=table, presences=presences, region=region, within=within)
+        return replace(p, dims=out_dims, table=table, presences=presences, region=region, claimed_by=claimed_by)
 
     def _relaxed(
-        self, x: Presence, dims: tuple[str, ...], when: program.Mask, key: RegionKey, on: tuple[str, ...]
+        self, x: Presence, dims: tuple[str, ...], when: program.Mask, region_key: RegionKey, on: tuple[str, ...]
     ) -> Presence:
         """A region's presence, silent about the coordinates the region does not claim.
 
@@ -718,10 +718,10 @@ class _ExpressionWalk:
         complement = narrowed(self.scope, on, ~when)
         if not join_columns:
             marks = [f.with_columns(pl.lit(True).alias(PRESENT)).select(PRESENT) for f in (x.table, complement)]
-            return Presence(pl.concat(marks).unique(), join_columns, x.admits_outside | {key})
+            return Presence(pl.concat(marks).unique(), join_columns, x.relaxed_by | {region_key})
         elsewhere = complement.select(*on) if on else complement.select(UNIT)
         widened = [self.scope.widen(x.table, have, join_columns), self.scope.widen(elsewhere, on, join_columns)]
-        return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns, x.admits_outside | {key})
+        return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns, x.relaxed_by | {region_key})
 
 
 def _dimensions(over: tuple[program.Axis, ...]) -> tuple[str, ...]:
