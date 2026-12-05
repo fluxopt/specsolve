@@ -15,8 +15,8 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import readback, steps
-from specsolve._engine.assembly import _collapsed_share, _share_facts, _sorted_query
+from specsolve._engine import readback
+from specsolve._engine.assembly import _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
@@ -785,9 +785,9 @@ class TestAttachingAnIndexToADimension:
         share = pl.DataFrame(
             {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
         )
-        keys = (ROW, COL_L, COL_R)
-        ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
-        assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
+        assert _sorted(share, (ROW, COL_L, COL_R)).equals(share.sort(ROW, COL_L, COL_R)), (
+            'the share comes back in (row, col_l, col_r) order'
+        )
 
 
 def _share(keys: tuple[str, ...], cells: list[tuple[int, ...]], coefficients: list[float]) -> pl.DataFrame:
@@ -843,8 +843,6 @@ class TestCollapsingAShare:
         summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(COEFF).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
-        facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
-
-        share, _ = steps.run(_collapsed_share(stacked, facts, keys))
+        share = _collapsed(stacked, keys, ordered=True)
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'

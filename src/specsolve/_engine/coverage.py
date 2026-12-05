@@ -43,28 +43,20 @@ def divisors_of(*expressions: program.Expression) -> tuple[program.Expression, .
     return tuple(node.divisor for node in program.walk(*expressions) if isinstance(node, program.Divide))
 
 
-def coefficient_counts() -> list[pl.Expr]:
-    """What [`refuse_null_coefficients`][] reads off a share: ``#null`` and ``#non_finite`` coefficients.
+def refuse_null_coefficients(stacked: pl.DataFrame, subject: str, *expressions: program.Expression) -> None:
+    """A null coefficient in *stacked* means a divisor had no value where the model divided.
 
-    Expressions rather than a query, so they ride on whichever pass reads the share.
-    """
-    coeff = pl.col(COEFF)
-    return [coeff.null_count().alias('#null'), coeff.is_finite().not_().sum().alias('#non_finite')]
+    One that is not finite has no number to build either.
 
-
-def refuse_null_coefficients(counts: Mapping[str, float], subject: str, *expressions: program.Expression) -> None:
-    """A null coefficient in a share means a divisor had no value where the model divided.
-
-    One that is not finite has no number to build either. *counts* are
-    [`coefficient_counts`][] of the share, read before any cell collapses,
-    since ``sum`` reads a null as zero.
+    Asked before any cell collapses, since ``sum`` reads a null as zero.
 
     Raises:
         DataError: Naming the divisor parameters of *expressions* and the
             count of undefined coefficients.
     """
+    coeff = stacked.get_column(COEFF)
     divisors = program.parameters_of(*divisors_of(*expressions))
-    _refuse_undefined(int(counts['#null']), int(counts['#non_finite']), divisors, subject)
+    _refuse_undefined(int(coeff.null_count()), int(coeff.is_finite().not_().sum()), divisors, subject)
 
 
 def null_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[str]) -> list[pl.LazyFrame]:
