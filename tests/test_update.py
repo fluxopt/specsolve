@@ -478,6 +478,16 @@ class TestWhatAnUpdateTakesAndLeaves:
             model.update(change)
         assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
 
+    def test_a_divisor_falling_to_zero_is_refused_as_a_fresh_build_refuses_it(self):
+        """`p / eff` read again on the old indices still refuses a divisor of zero, in a fresh build's words."""
+        spec = override(UPDATE_ROLES, **{'constraints.meet.expression': 'sum(p / eff, over=generator) >= demand'})
+        change = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.0, 2.0]))}
+        with pytest.raises(sps.errors.DataError, match='eff') as fresh:
+            sps.build(spec, UPDATE_ROLE_DATA | change)
+        with sps.build(spec, UPDATE_ROLE_DATA) as model, pytest.raises(sps.errors.DataError) as updated:
+            model.update(change)
+        assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
+
     @pytest.mark.parametrize(
         'one_shot',
         [

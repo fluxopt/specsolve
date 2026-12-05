@@ -26,7 +26,15 @@ from tests.conftest import (
     port_sources,
     update_sources,
 )
-from tests.models import UPDATE_PER_ROW, UPDATE_PLANTS, UPDATE_REACH, UPDATE_ROLE_DATA, update_reach_sources
+from tests.models import (
+    UPDATE_PER_ROW,
+    UPDATE_PLANTS,
+    UPDATE_REACH,
+    UPDATE_ROLE_DATA,
+    UPDATE_ROLE_GENERATORS,
+    UPDATE_ROLES,
+    update_reach_sources,
+)
 
 # ---------------------------------------------------------------------------
 # the same oracle, over models nobody here wrote
@@ -173,30 +181,9 @@ def spliced(monkeypatch) -> list[bool]:
     return took
 
 
-#: One parameter in each role: `cap` a bound, `demand` a constant side, `price`
-#: a cost, and `on` and `eff` unused until a case writes them in.
-ROLES = {
-    'dimensions': {'generator': {'dtype': 'str'}},
-    'parameters': {
-        'cap': {'dims': ['generator']},
-        'on': {'dims': ['generator']},
-        'eff': {'dims': ['generator']},
-        'price': {'dims': ['generator']},
-        'demand': {'dims': []},
-    },
-    'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=generator) >= demand'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * price)'},
-}
-ROLE_GENERATORS = ['a', 'b']
-ROLE_DATA = {
-    'generator': ROLE_GENERATORS,
-    'cap': pl.DataFrame({'generator': ROLE_GENERATORS, 'value': [10.0, 10.0]}),
-    'on': pl.DataFrame({'generator': ROLE_GENERATORS, 'value': [1.0, 1.0]}),
-    'eff': pl.DataFrame({'generator': ROLE_GENERATORS, 'value': [1.0, 1.0]}),
-    'price': pl.DataFrame({'generator': ROLE_GENERATORS, 'value': [1.0, 2.0]}),
-    'demand': pl.DataFrame({'value': [8.0]}),
-}
+#: Where a coefficient changes, the loaded solver still loads again: it takes
+#: bounds, costs and right-hand sides by value, and its matrix whole.
+COEFFICIENT = 'sum(eff * p, over=generator) >= demand'
 
 #: A variable whose coefficient a `cases:` condition picks: 2 where `flag`
 #: holds, 1 elsewhere.
@@ -292,53 +279,74 @@ class TestAChangeOfNumbersAlone:
                 model.update({name: value})
 
     @pytest.mark.parametrize(
-        ('entries', 'change', 'skips'),
+        ('entries', 'change', 'skips', 'loads'),
         [
-            pytest.param({}, {'cap': [8.0, 9.0]}, True, id='a bound'),
-            pytest.param({}, {'demand': [5.0]}, True, id='a constant side'),
-            pytest.param({}, {'price': [3.0, 1.0]}, True, id='a cost'),
-            pytest.param({'variables.p.where': 'on > 0'}, {'on': [0.0, 1.0]}, False, id='a variable where'),
-            pytest.param({'constraints.meet.where': 'demand > 10'}, {'demand': [15.0]}, False, id='a constraint where'),
+            pytest.param({}, {'cap': [8.0, 9.0]}, True, 1, id='a bound'),
+            pytest.param({}, {'demand': [5.0]}, True, 1, id='a constant side'),
+            pytest.param({}, {'price': [3.0, 1.0]}, True, 1, id='a cost'),
             pytest.param(
-                {'constraints.meet.expression': 'sum(eff * p, over=generator) >= demand'},
-                {'eff': [0.5, 2.0]},
-                False,
-                id='a coefficient',
+                {'constraints.meet.expression': COEFFICIENT}, {'eff': [0.5, 2.0]}, True, 1, id='a coefficient'
+            ),
+            pytest.param(
+                {
+                    'constraints.meet.expression': COEFFICIENT,
+                    'constraints.each': {'dims': ['generator'], 'expression': 'p <= cap'},
+                },
+                {'eff': [0.0, 2.0]},
+                True,
+                2,
+                id='a coefficient to zero before another constraint',
             ),
             pytest.param(
                 {'constraints.meet.expression': 'sum(p / eff, over=generator) >= demand'},
                 {'eff': [0.5, 2.0]},
-                False,
+                True,
+                1,
                 id='a divisor',
+            ),
+            pytest.param({'variables.p.where': 'on > 0'}, {'on': [0.0, 1.0]}, False, 2, id='a variable where'),
+            pytest.param(
+                {'constraints.meet.where': 'demand > 10'}, {'demand': [15.0]}, False, 2, id='a constraint where'
             ),
             pytest.param(
                 {'parameters.cap.missing': 'absent'},
                 {'cap': pl.DataFrame({'generator': ['a'], 'value': [8.0]})},
                 False,
+                1,
                 id='fewer coordinates',
             ),
-            pytest.param({}, {'generator': ROLE_GENERATORS}, False, id='a dimension'),
+            pytest.param({}, {'generator': UPDATE_ROLE_GENERATORS}, False, 1, id='a dimension'),
         ],
     )
     def test_new_numbers_are_read_again_on_the_old_indices_only_where_nothing_else_can_change(
-        self, spliced, entries, change, skips
+        self, spliced, entries, change, skips, loads
     ):
-        """Numbers that feed only bounds, constant sides and costs, at the coordinates they had, skip the build; a change that can move a column, a row or a coefficient builds in full."""
-        spec = override(ROLES, **entries)
+        """Numbers that feed bounds, constant sides, linear coefficients and costs, at the coordinates they had, skip the build; a change that can move a column or a row builds in full."""
+        spec = override(UPDATE_ROLES, **entries)
         new = {
-            name: ROLE_DATA[name].with_columns(pl.Series('value', value))
-            if name in ROLES['parameters'] and isinstance(value, list)
+            name: UPDATE_ROLE_DATA[name].with_columns(pl.Series('value', value))
+            if name in UPDATE_ROLES['parameters'] and isinstance(value, list)
             else value
             for name, value in change.items()
         }
-        with sps.build(spec, ROLE_DATA) as model, sps.build(spec, ROLE_DATA | new) as reference:
+        with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | new) as reference:
             model.solve()
             model.update(new)
             _same_tables(model._built.tables, reference._built.tables, str(change))
             assert model.solve().objective == pytest.approx(reference.solve().objective), 'a fresh build answers alike'
             assert bool(spliced) is skips, f'the update {"skipped" if spliced else "ran"} the build'
-            if skips:
-                assert model.metrics().solver_instances == 1, 'new numbers on the old indices are pushed, not loaded'
+            assert model.metrics().solver_instances == loads, (
+                f'the solver was loaded {model.metrics().solver_instances} times'
+            )
+
+    def test_a_coefficient_of_a_quadratic_constraint_builds_in_full(self, spliced):
+        """A quadratic row goes to a sink whole, coefficients and all, so its coefficients are not read again."""
+        spec = override(UPDATE_ROLES, **{'constraints.meet.expression': 'sum(eff * p * p, over=generator) <= demand'})
+        change = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 2.0]))}
+        with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | change) as reference:
+            model.update(change)
+            _same_tables(model._built.tables, reference._built.tables, 'eff on a quadratic row')
+        assert not spliced, 'a quadratic row was read again on the old indices'
 
     @pytest.mark.parametrize(
         ('spec', 'data', 'change'),
@@ -372,8 +380,8 @@ class TestAChangeOfNumbersAlone:
 
     def test_as_many_coordinates_but_other_ones_build_in_full(self, spliced):
         """A `missing: absent` bound moved from generator `a` to `b` keeps its height and still moves which side is open."""
-        spec = override(ROLES, **{'parameters.cap.missing': 'absent'})
-        before = ROLE_DATA | {'cap': pl.DataFrame({'generator': ['a'], 'value': [8.0]})}
+        spec = override(UPDATE_ROLES, **{'parameters.cap.missing': 'absent'})
+        before = UPDATE_ROLE_DATA | {'cap': pl.DataFrame({'generator': ['a'], 'value': [8.0]})}
         change = {'cap': pl.DataFrame({'generator': ['b'], 'value': [8.0]})}
         with sps.build(spec, before) as model, sps.build(spec, before | change) as reference:
             model.update(change)
@@ -403,9 +411,9 @@ class TestAChangeOfNumbersAlone:
     @pytest.mark.parametrize('overrides', [pytest.param(v, id=k) for k, v in FLAGGED.items()])
     def test_a_flag_the_build_settled_builds_again_when_it_changes(self, overrides):
         """`on` drops from 1 to 0 at every generator, so the flag the build settled true and wrote out of its program now settles false."""
-        spec = override(ROLES, **overrides)
-        off = {'on': ROLE_DATA['on'].with_columns(pl.Series('value', [0.0, 0.0]))}
-        with sps.build(spec, ROLE_DATA) as model, sps.build(spec, ROLE_DATA | off) as reference:
+        spec = override(UPDATE_ROLES, **overrides)
+        off = {'on': UPDATE_ROLE_DATA['on'].with_columns(pl.Series('value', [0.0, 0.0]))}
+        with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | off) as reference:
             model.update(off)
             _same_tables(model._built.tables, reference._built.tables, 'on switched off')
 
