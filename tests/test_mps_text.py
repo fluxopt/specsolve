@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import polars as pl
 import pytest
 
 import specsolve as sps
@@ -24,6 +23,9 @@ from tests.models import (
     MPS_TEXT_COMMITMENT,
     MPS_TEXT_COMMITMENT_DATA,
     MPS_TEXT_DISPATCH_DATA,
+    MPS_TEXT_FREE_DATA,
+    MPS_TEXT_FREE_SPEC,
+    MPS_TEXT_QUADRATIC_ROW_SPEC,
     QUADRATIC_COST,
     SOS_DATA,
     sos_best,
@@ -33,39 +35,10 @@ from tests.models import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-#: The quadratic-objective fixture with its objective moved into a row — the
-#: other position degree 2 reaches, and the one whose rows would arrive empty.
-QUADRATIC_ROW_SPEC = {
-    **QUADRATIC_COST.spec,
-    'constraints': {
-        **QUADRATIC_COST.spec['constraints'],
-        'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
-}
-
-#: A free column beside bounded ones, so the bounds section takes all four of its spellings; ``spill``, which the
-#: objective never names; and ``idle``, which nothing names, the column MPS could drop without the file looking wrong.
-FREE_SPEC: dict[str, Any] = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {
-        'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}},
-        'slack': {'dims': ['t']},
-        'spill': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 5}},
-        'idle': {'dims': ['t'], 'bounds': {'lower': 1, 'upper': 7}},
-    },
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'p + slack + spill == load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=t) + sum(slack * 2, over=t)'},
-}
-
-FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [30.0, 70.0]})}
-
-
 CASES = [
     pytest.param(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA, id='lp'),
     pytest.param(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, id='milp'),
-    pytest.param(FREE_SPEC, FREE_DATA, id='free-and-bounded-columns'),
+    pytest.param(MPS_TEXT_FREE_SPEC, MPS_TEXT_FREE_DATA, id='free-and-bounded-columns'),
 ]
 
 
@@ -147,7 +120,12 @@ class TestTheFormatsOwnSpelling:
 
     def test_an_unbounded_column_takes_the_format_s_own_spelling(self, tmp_path: Path) -> None:
         """``MI``/``PL`` rather than a number MPS has no way to write."""
-        section = _written(FREE_SPEC, FREE_DATA, tmp_path).read_text().split('BOUNDS\n')[1].split('ENDATA')[0]
+        section = (
+            _written(MPS_TEXT_FREE_SPEC, MPS_TEXT_FREE_DATA, tmp_path)
+            .read_text()
+            .split('BOUNDS\n')[1]
+            .split('ENDATA')[0]
+        )
         spellings = {line.split()[0] for line in section.strip().splitlines()}
         assert spellings == {'LO', 'UP', 'MI', 'PL'}, 'every column is written with both its bounds, infinite or not'
         assert section.index(' UP ') > section.rindex(' MI '), (
@@ -156,7 +134,7 @@ class TestTheFormatsOwnSpelling:
 
     def test_a_column_in_no_row_and_no_objective_term_still_reaches_the_file(self, tmp_path: Path) -> None:
         """MPS defines a column by naming one, and such a column has nothing to be named in; LP bounds every one."""
-        text = _written(FREE_SPEC, FREE_DATA, tmp_path).read_text()
+        text = _written(MPS_TEXT_FREE_SPEC, MPS_TEXT_FREE_DATA, tmp_path).read_text()
         named = {line.split()[0] for line in text.split('COLUMNS\n')[1].split('RHS\n')[0].splitlines()}
         bounded = {line.split()[2] for line in text.split('BOUNDS\n')[1].split('ENDATA')[0].strip().splitlines()}
         assert named == bounded, 'a column the file bounds but never names is a column the reader does not have'
@@ -165,7 +143,7 @@ class TestTheFormatsOwnSpelling:
 #: The two constructs this writer has no section for; ``.lp`` writes both, so the refusal is the format's.
 QUADRATIC = {
     'a-quadratic-objective': QUADRATIC_COST.spec,
-    'a-quadratic-constraint': QUADRATIC_ROW_SPEC,
+    'a-quadratic-constraint': MPS_TEXT_QUADRATIC_ROW_SPEC,
 }
 
 
