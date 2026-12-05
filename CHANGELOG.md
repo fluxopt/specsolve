@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- perf(engine): a constraint that names a conditioned variable more than once builds faster ([#PRNUM](https://github.com/fluxopt/specsolve/pull/PRNUM))
+- perf(engine): a constraint that names a conditioned variable more than once builds faster ([#2318](https://github.com/fluxopt/specsolve/pull/2318))
 - perf(sinks): a loaded solver takes a linear constraint's new coefficients in place rather than loading the model again ([#2072](https://github.com/fluxopt/specsolve/pull/2072))
 - fix(engine): a variable whose where reads a later variable builds ([#2311](https://github.com/fluxopt/specsolve/pull/2311))
 - fix(data): a product of parameters reads a missing `missing: 0` row as 0 ([#2312](https://github.com/fluxopt/specsolve/pull/2312))
