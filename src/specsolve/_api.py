@@ -44,6 +44,7 @@ from specsolve._engine.assembly import build as build_model
 from specsolve._engine.attaching import attach
 from specsolve._inputs import Label, Source, SpecLike, as_program, as_spec, expression_node
 from specsolve._sinks.solver import Basis
+from specsolve._sinks.text import NUMBERED
 from specsolve._sources import refuse_unknown_sources, tidy_sources
 from specsolve._start import read_start, refuse_unknown_start_word
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -603,23 +604,33 @@ class Model:
         self._clock.lap('archive')
         return landed
 
-    def write(self, path: str | Path) -> None:
+    def write(self, path: str | Path, *, names: bool = False) -> None:
         """Stream the built model to *path*, in the format its suffix names.
+
+        Args:
+            path: Where to write; the suffix picks the format.
+            names: Name each column and row by its entry and coordinate,
+                ``p(2030,wind)`` and ``balance(2030)``, rather than ``x7`` and
+                ``c3``. A label keeps letters, digits and
+                ``!"#$%&'.;?@`{|}~`` and writes any other character as ``_``;
+                an entry with no dimensions is ``total()``. LP and MPS name a
+                model the same way either way.
 
         Raises:
             ValueError: A suffix nothing writes.
-            SpecsolveError: A construct the format has no section for, as
-                [`check_sink`][] refuses it.
+            SpecsolveError: What [`check_sink`][] refuses for this suffix and
+                *names*.
         """
         self._clock.start()
         path = Path(path)
         suffix = path.suffix.lower()
         chosen = sinks.writer(suffix)
         self.check_sink(suffix)
-        chosen.write(self._standing('to hand over').tables, path)
+        built = self._standing('to hand over')
+        chosen.write(built.tables, path, readback.file_names(built) if names else NUMBERED)
         self._clock.lap('write')
 
-    def check_sink(self, sink: str) -> None:
+    def check_sink(self, sink: str, *, names: bool = False) -> None:
         """Refuse the built model where *sink* cannot take it; no solve, no file.
 
         ::
@@ -634,13 +645,23 @@ class Model:
         Args:
             sink: A solver name (``highs``, ``gurobi``, ``xpress``) or an
                 output suffix (``.lp``, ``.mps``).
+            names: Also refuse what [`write`][]'s *names* refuses: two
+                coordinates of one entry that write as one name. Read
+                by an output suffix only.
 
         Raises:
             SpecsolveError: A construct the sink cannot take, naming it and the
-                sinks that do; or a name belonging to no sink.
+                sinks that do; a name belonging to no sink; *names* for a sink
+                that writes no file; or, with *names*, two coordinates of one
+                entry that write as one name.
         """
-        if (refused := sinks.refusal(self._standing('to hand over').tables, sink)) is not None:
+        built = self._standing('to hand over')
+        if (refused := sinks.refusal(built.tables, sink)) is not None:
             raise SpecsolveError(refused)
+        if names and sink.lower() not in sinks.WRITERS:
+            raise SpecsolveError(f'names= is read by a written file ({", ".join(sinks.WRITERS)}), not by {sink!r}.')
+        if names:
+            readback.file_names(built)
 
     def row(self, name: str, /, **coordinate: Label) -> ConstraintRow:
         """One built constraint row at one coordinate — its terms, sense and right-hand side.
@@ -889,6 +910,8 @@ def write(
     spec: SpecLike,
     sources: Mapping[str, Source],
     out: str | Path,
+    *,
+    names: bool = False,
 ) -> Path:
     """Build *spec* and stream it to *out*, in the format its suffix names.
 
@@ -897,6 +920,8 @@ def write(
         sources: As [`build`][] takes them.
         out: Where to write; ``.lp`` and ``.mps`` ship, and name a model's
             columns and rows the same way.
+        names: Name each column and row by its entry and coordinate, as
+            [`Model.write`][specsolve._api.Model.write] does.
 
     Returns:
         The path written.
@@ -904,12 +929,13 @@ def write(
     Raises:
         ValueError: A suffix nothing writes — checked before the build.
         SpecsolveError: A construct the format has no section for, read off the
-            built model, naming the sinks that take it.
+            built model, naming the sinks that take it; or, with *names*, two
+            coordinates of one entry that write as one name.
     """
     out = Path(out)
     sinks.writer(out.suffix.lower())
     with build(spec, sources) as model:
-        model.write(out)
+        model.write(out, names=names)
     return out
 
 

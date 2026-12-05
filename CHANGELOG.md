@@ -9,6 +9,9 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 - perf(engine): an update that gives a linear constraint's coefficients new numbers at the coordinates they had skips most of the build ([#2071](https://github.com/fluxopt/specsolve/pull/2071))
 - perf(engine): an update that gives a bound, a right-hand side or a cost new numbers at the coordinates it had skips most of the build ([#2070](https://github.com/fluxopt/specsolve/pull/2070))
+- feat(api): a written LP or MPS file can name each variable and constraint by its declaration and coordinate ([#1795](https://github.com/fluxopt/specsolve/pull/1795))
+- perf(engine): a case whose when: reads every dimension of its expression builds faster ([#2268](https://github.com/fluxopt/specsolve/pull/2268))
+- perf(engine): a case whose when: reads fewer dimensions than its expression builds faster ([#2267](https://github.com/fluxopt/specsolve/pull/2267))
 - perf(sinks): a loaded solver takes a linear constraint's new coefficients in place rather than loading the model again ([#2072](https://github.com/fluxopt/specsolve/pull/2072))
 - fix(engine): a variable whose where reads a later variable builds ([#2311](https://github.com/fluxopt/specsolve/pull/2311))
 - fix(data): a product of parameters reads a missing `missing: 0` row as 0 ([#2312](https://github.com/fluxopt/specsolve/pull/2312))

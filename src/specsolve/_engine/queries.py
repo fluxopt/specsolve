@@ -17,7 +17,7 @@ A term's columns are in ``terms.py``.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, assert_never
 
 import numpy as np
@@ -35,6 +35,7 @@ from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,
     Term,
+    Unclaimed,
     acted_along,
     both_regions,
     constant_scalar,
@@ -129,6 +130,8 @@ class QueryBuilder:
     scope: Scope
     solution: Solution | None = None
     builds: bool = False
+    _presence_keys: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
+    _variable_keys: dict[str, pl.DataFrame] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -209,8 +212,33 @@ class QueryBuilder:
         dims = self.scope.program.parameters[name].dims
         table = self.scope.data.parameters[name].select(*dims, pl.col(VALUE).cast(pl.Float64).alias(CONSTANT))
         present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(PRESENT))
-        presences = (Presence(present, dims),) if self.scope.absent(name) else ()
+        presences = ()
+        if self.scope.absent(name):
+            keys = self._sparse_along(name, dims, present) if dims else dims
+            presences = (Presence(present if keys == dims else present.select(*keys).unique(), keys),)
         return Term(dims, table, 'constant', presences=presences, parameters=frozenset({name}))
+
+    def _sparse_along(self, name: str, dims: tuple[str, ...], present: pl.LazyFrame) -> tuple[str, ...]:
+        """The dimensions of parameter *name* its rows leave a hole along, so its presence is keyed by those alone.
+
+        A presence keyed by a dimension the rows are complete along is that
+        many times larger than it needs to be, and a ``cases:`` region over
+        the others widens it to their full product. A coordinate is never
+        held twice, so rows that number the distinct keys of the other
+        dimensions times the size of one cover that one completely.
+        """
+        if name in self._presence_keys:
+            return self._presence_keys[name]
+        keys, rows = list(dims), self.scope.data.parameter_rows[name]
+        for d in reversed(dims):
+            rest = [k for k in keys if k != d]
+            if not rest:
+                continue
+            distinct = present.select(rest).unique().select(pl.len()).pipe(collected).item()
+            if distinct * self.scope.data.dimensions[d].size == rows:
+                keys, rows = rest, distinct
+        self._presence_keys[name] = tuple(keys)
+        return tuple(keys)
 
     def _variable_term(self, name: str) -> Term:
         """A variable as a linear term with unit coefficients."""
@@ -219,10 +247,22 @@ class QueryBuilder:
         return Term(dims, table, 'linear', presences=self._variable_presences(name, dims))
 
     def _variable_presences(self, name: str, dims: tuple[str, ...]) -> tuple[Presence, ...]:
-        """Presence only for a variable with a condition under ``missing: absent``, keyed explicitly as [`Presence`][] requires."""
+        """Presence only for a variable with a condition under ``missing: absent``, keyed explicitly as [`Presence`][] requires.
+
+        A variable is its condition crossed with every dimension the condition
+        does not read, so its presence is keyed by the dimensions it reads.
+        Keyed by all of them, a ``cases:`` region over fewer widens it to
+        their full product.
+        """
         entry = self.scope.program.variables[name]
-        propagates = entry.where is not None and entry.missing == 'absent'
-        return (Presence(_presence(self.scope.variables[name], dims, COL), dims),) if propagates else ()
+        if entry.where is None or entry.missing != 'absent':
+            return ()
+        read = tuple(d for d in dims if d in entry.where.dims)
+        if read and len(read) < len(dims):
+            if name not in self._variable_keys:
+                self._variable_keys[name] = narrowed(self.scope, read, entry.where).select(*read).pipe(collected)
+            return (Presence(self._variable_keys[name].lazy(), read),)
+        return (Presence(_presence(self.scope.variables[name], dims, COL), dims),)
 
     def _solved_term(self, name: str) -> Term:
         """A variable at its primal — the constant term a read turns it into, carrying the presence its linear term would.
@@ -442,6 +482,7 @@ class QueryBuilder:
             return () if reached == total else (Presence(reachable, fine),)
 
         def pulled(presence: Presence) -> Presence:
+            presence = presence.written_out(self.scope, p.dims)
             join_columns = presence.join_columns(p.dims)
             if not join_columns:
                 return Presence(presence.narrow(reachable, join_columns), fine)
@@ -678,7 +719,7 @@ class _ExpressionWalk:
         the condition's dimensions. A condition reading no dimension
         filters by its own constant instead, and *claimed* is ``None``.
         """
-        presences = tuple(self._relaxed(x, p.dims, when, on) for x in p.presences)
+        presences = tuple(self._relaxed(x, p.dims, when, on, claimed) for x in p.presences)
         region = both_regions(p.region, when)
         if claimed is None:
             carrier, condition = query_condition(self.scope, p.table, when, p.dims)
@@ -689,15 +730,24 @@ class _ExpressionWalk:
         table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
         return replace(p, dims=out_dims, table=table, presences=presences, region=region)
 
-    def _relaxed(self, x: Presence, dims: tuple[str, ...], when: program.Mask, on: tuple[str, ...]) -> Presence:
+    def _relaxed(
+        self, x: Presence, dims: tuple[str, ...], when: program.Mask, on: tuple[str, ...], claimed: pl.LazyFrame | None
+    ) -> Presence:
         """A region's presence, silent about the coordinates the region does not claim.
 
         Unwidened, it would unmake rows another region covers. The
         regions are disjoint, so each coordinate is still held to the
-        one region that claims it. Keyed by no dimension, both halves are
-        the scalar marker [`PRESENT`][], since a table with no columns
+        one region that claims it. The region's few *claimed* rows are kept
+        beside the presence ([`Unclaimed`][specsolve._engine.terms.Unclaimed])
+        rather than its complement written out, which is the product of *on*
+        widened to the presence's columns. Keyed by no dimension, both halves
+        are the scalar marker [`PRESENT`][], since a table with no columns
         holds no rows.
         """
+        keys = x.keys(dims)
+        if claimed is not None and on and keys:
+            return Presence(x.table, keys, (*x.unclaimed, Unclaimed(claimed, on)))
+        x = x.written_out(self.scope, dims)
         have = x.join_columns(dims)
         join_columns = tuple(dict.fromkeys((*have, *on)))
         complement = narrowed(self.scope, on, ~when)
