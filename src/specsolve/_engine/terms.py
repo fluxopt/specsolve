@@ -266,7 +266,7 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     Nor twice by one presence that several other terms carry: a second semi
     join removes no row and still costs a pass over every row the first left.
     Nor by a presence relaxed by another region of a `Cases` that claims the term
-    ([`_silent_about`][]).
+    ([`_admits_all_of`][]).
     """
     absent = [(p, x) for p in (*terms.linear, *terms.quadratic, *terms.constant) for x in p.presences]
     if not absent:
@@ -277,7 +277,7 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
         held = {(id(x.table), x.join_columns(p.dims)) for x in p.presences}
         for source, presence in absent:
             key = (id(presence.table), presence.join_columns(source.dims))
-            if source is p or key in held or _silent_about(presence, p):
+            if source is p or key in held or _admits_all_of(presence, p):
                 continue
             held.add(key)
             on = list(key[1])
@@ -293,7 +293,7 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     return map_terms(terms, narrow)
 
 
-def _silent_about(presence: Presence, p: Term) -> bool:
+def _admits_all_of(presence: Presence, p: Term) -> bool:
     """Whether *presence* was relaxed by one region of a `Cases` and another region claims *p*.
 
     The regions of one `Cases` are disjoint, proved at load, so every row of *p*
