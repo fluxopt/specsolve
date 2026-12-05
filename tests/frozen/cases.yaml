@@ -200,3 +200,16 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 15.0}
+  - id: a-region-term-is-held-to-the-presence-of-its-own-region
+    why: Inside the late region p + q is absent where q is, so p at t=3 leaves the cap and reaches its bound of 10.
+    spec: *shifted_regions
+    patch:
+      expressions.e: {dims: [t], cases: {late: {when: t >= 2, expression: p + q}}, otherwise: 0}
+      constraints.cap.expression: 'sum(e, over=t) <= 4'
+    sources:
+      t: [0, 1, 2, 3]
+      has_q: {t: [0, 1, 2, 3], value: [true, true, true, false]}
+      w: {t: [0, 1, 2, 3], value: [0.0, 0.0, 0.0, 1.0]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 10.0}
