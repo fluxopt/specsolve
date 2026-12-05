@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 #: unrepresentable as a declared name.
 _RHS = '__rhs value__'
 
+#: A region of a `Cases`, by the node's identity and the region's position in it.
+RegionKey = tuple[int, int]
+
 #: The one column of a scalar presence table: polars holds no table with rows and no columns.
 PRESENT = '__present__'
 
@@ -54,6 +57,9 @@ class Presence:
 
     table: pl.LazyFrame
     joined_on: tuple[str, ...] | None = None
+
+    relaxed_by: frozenset[RegionKey] = frozenset()
+    """The regions of a `Cases` this presence was relaxed by: it admits every coordinate outside each of them."""
 
     def join_columns(self, term_dims: tuple[str, ...]) -> tuple[str, ...]:
         """The columns this presence narrows by, for a term over *term_dims*."""
@@ -93,6 +99,13 @@ class Term:
     The coverage check asks its question only there. A product carries the
     conjunction, and a reduction that drops a dimension the region reads drops the
     region ([`region_over`][]).
+    """
+
+    claimed_by: frozenset[RegionKey] = frozenset()
+    """The regions of a `Cases` that claim every row of this term.
+
+    Emptied by a shift, a window, a lookup and a reduction: each moves rows to
+    coordinates the regions say nothing about.
     """
 
     parameters: frozenset[str] = frozenset()
@@ -252,6 +265,8 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     whichever term it came from: its rows are inside it by construction.
     Nor twice by one presence that several other terms carry: a second semi
     join removes no row and still costs a pass over every row the first left.
+    Nor by a presence relaxed by another region of a `Cases` that claims the term
+    ([`_silent_about`][]).
     """
     absent = [(p, x) for p in (*terms.linear, *terms.quadratic, *terms.constant) for x in p.presences]
     if not absent:
@@ -262,7 +277,7 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
         held = {(id(x.table), x.join_columns(p.dims)) for x in p.presences}
         for source, presence in absent:
             key = (id(presence.table), presence.join_columns(source.dims))
-            if source is p or key in held:
+            if source is p or key in held or _silent_about(presence, p):
                 continue
             held.add(key)
             on = list(key[1])
@@ -276,6 +291,17 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
         return p if table is p.table else replace(p, dims=dims, table=table)
 
     return map_terms(terms, narrow)
+
+
+def _silent_about(presence: Presence, p: Term) -> bool:
+    """Whether *presence* was relaxed by one region of a `Cases` and another region claims *p*.
+
+    The regions of one `Cases` are disjoint, proved at load, so every row of *p*
+    lies outside the region the presence was relaxed by, where it admits every
+    coordinate. A term's claims are emptied wherever its rows move, so both
+    sides name the same coordinates.
+    """
+    return any(c == d and i != j for c, j in presence.relaxed_by for d, i in p.claimed_by)
 
 
 def map_terms(
@@ -324,7 +350,7 @@ def _keyed(p: Term) -> tuple[Presence, ...]:
     The implied join columns are the term's own dimensions, and the product's are a superset,
     so carried over unspelled it would name columns the table does not hold.
     """
-    return tuple(Presence(x.table, x.join_columns(p.dims)) for x in p.presences)
+    return tuple(Presence(x.table, x.join_columns(p.dims), x.relaxed_by) for x in p.presences)
 
 
 def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
@@ -335,7 +361,8 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
     divisor has no value for yields a null coefficient rather than dropping the
     term; a coordinate where the divisor is absent leaves the table, the
     quotient being absent too. The presences of both sides travel out: at a
-    read *c* may be a variable at its primal.
+    read *c* may be a variable at its primal. A quotient is claimed by *a*'s regions
+    alone, since the left join keeps rows the divisor has none at.
     """
     joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RHS}), 'left' if divide else 'inner')
     if divide:
@@ -359,6 +386,7 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
         kind=kind,
         presences=_keyed(a) + _keyed(c),
         region=both_regions(a.region, c.region),
+        claimed_by=a.claimed_by if divide else a.claimed_by | c.claimed_by,
         parameters=parameters,
     )
 
@@ -379,6 +407,7 @@ def to_the_power(a: Term, b: Term) -> Term:
         'constant',
         presences=_keyed(a) + _keyed(b),
         region=both_regions(a.region, b.region),
+        claimed_by=a.claimed_by | b.claimed_by,
         parameters=a.parameters | b.parameters,
     )
 
@@ -395,4 +424,11 @@ def times_variable(a: Term, b: Term) -> Term:
     table = joined.with_columns((pl.col(COEFF) * pl.col(_RHS)).alias(COEFF)).select(
         *out_dims, *carried_columns('quadratic')
     )
-    return Term(out_dims, table, 'quadratic', presences=_keyed(a) + _keyed(b), region=both_regions(a.region, b.region))
+    return Term(
+        out_dims,
+        table,
+        'quadratic',
+        presences=_keyed(a) + _keyed(b),
+        region=both_regions(a.region, b.region),
+        claimed_by=a.claimed_by | b.claimed_by,
+    )

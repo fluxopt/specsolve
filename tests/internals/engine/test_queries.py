@@ -217,6 +217,15 @@ class TestShapeOperators:
         )
         assert [joins(t.table) for t in terms.linear] == [1, 1, 1], 'p by q, q by p once, the second p by q'
 
+    def test_a_reduction_skips_a_presence_relaxed_by_another_region(self):
+        """Each region's term is joined only to the coordinates it claims: the other region's presence admits all of them (#2322)."""
+        late = program.Mask(program.DimensionComparison('snapshot', '>', 5))
+        cases = program.Cases((program.Region(late, P), program.Region(~late, Q)), dims=P.dims)
+        terms = narrowed_builder().expression(
+            program.Sum(cases, (program.Axis('generator'),), dims=('snapshot',)), 'test'
+        )
+        assert [joins(t.table) for t in terms.linear] == [1, 1], 'one claim join per region, no narrowing'
+
     def test_a_reduction_narrows_by_existence_and_does_not_deduplicate(self):
         """A semi-join asks whether a key occurs, so a distinct on its right changes no row."""
         terms = narrowed_builder().expression(
