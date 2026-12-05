@@ -185,8 +185,15 @@ def presences_of(terms: Sequence[Term]) -> list[Presence]:
     """The presence tables a constraint's rows — or a read's — have to be contained in.
 
     Each leaves with its join columns spelled out, since indexing cannot know the term it came from.
+    One that two terms share, the same table on the same columns, leaves once: a second semi join by
+    it removes no row and still costs a pass over every row the first left.
     """
-    return [Presence(x.table, x.join_columns(p.dims)) for p in terms for x in p.presences]
+    unique: dict[tuple[int, tuple[str, ...]], Presence] = {}
+    for p in terms:
+        for x in p.presences:
+            on = x.join_columns(p.dims)
+            unique.setdefault((id(x.table), on), Presence(x.table, on))
+    return list(unique.values())
 
 
 #: How a node's output rows relate to its input slots.
