@@ -133,7 +133,7 @@ class TestExpressions:
         assert 'JOIN' in query(term.table)
 
     def test_a_variable_referenced_twice_narrows_the_rows_once(self):
-        """`p + q + p` narrows by the presences of `p` and `q`, once each: a second semi join by one removes no row."""
+        """`p + q + p` narrows by the presences of `p` and `q`, once each: a second semi join by one removes no row (#2323)."""
         terms = narrowed_builder().expression(program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims), 'test')
         assert len(presences_of(terms.linear)) == 2, 'one presence for p and one for q'
 
@@ -226,7 +226,7 @@ class TestShapeOperators:
         assert joins(alone.linear[0].table) == 0
 
     def test_a_reduction_narrows_a_term_by_each_presence_once(self):
-        """In `sum(p + q + p)` each term is narrowed by the one presence it does not carry: a repeat removes no row."""
+        """In `sum(p + q + p)` each term is narrowed by the one presence it does not carry: a repeat removes no row (#2323)."""
         terms = narrowed_builder().expression(
             program.Sum(
                 program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims),
