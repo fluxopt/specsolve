@@ -1552,6 +1552,7 @@ TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'va
 TIMINGS_BUILD = [
     ('variables', None),
     ('constraints', None),
+    ('objective', None),
     ('matrix', None),
     ('sink_tables', None),
 ]

@@ -37,6 +37,7 @@ Step = Literal[
     'variables',
     'sos',
     'constraints',
+    'objective',
     'matrix',
     'sink_tables',
     'digest',

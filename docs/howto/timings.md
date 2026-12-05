@@ -118,9 +118,9 @@ print(model.timings().filter(phase='build').sort('seconds', descending=True))
 
 The build's steps follow it. `variables` is one row per wave of variables
 built at once: a variable whose `where:` reads another variable builds in a
-later wave. `sos` is one row per set. `constraints` is every constraint and
-the objective, built at once: polars runs their queries side by side, so the
-time is the group's and names no entry. Then `matrix` stacks every constraint
+later wave. `sos` is one row per set. `constraints` is every constraint, built
+at once: polars runs their queries side by side, so the time is the group's
+and names no entry. `objective` is the objective. Then `matrix` stacks every constraint
 into one matrix, and `sink_tables` builds the rest of what the solver is
 handed.
 

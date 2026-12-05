@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ParamSpec, TypeVar, cast, get_args
+from typing import TYPE_CHECKING, ParamSpec, TypeVar, get_args
 
 import numpy as np
 import polars as pl
@@ -187,8 +187,9 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
 
-        The variables build in waves, and the constraints with the objective
-        at once, a lap each; a set is a lap of its own. The matrix and ``rows``
+        The variables build in waves, and the constraints at once, a lap
+        each; a set and the objective are a lap of their own. With no
+        objective declared the sense stays ``min`` and the constant ``0``. The matrix and ``rows``
         leave in ``(row, col)`` order, as ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
@@ -202,7 +203,9 @@ class Assembly:
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
-            built, objective = self._timed('constraints', None, self._build_constraints_and_objective)
+            built = self._timed('constraints', None, self._build_constraints)
+            o = self.program.objective
+            objective = None if o is None else self._timed('objective', None, steps.run, self._build_objective(o))
 
         stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
         matrix_starts = _row_starts(stacked, self.n_rows)
@@ -280,23 +283,16 @@ class Assembly:
         held = steps.together([self._build_variable(name, self.program.variables[name]) for name in names])
         return [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
 
-    def _build_constraints_and_objective(self) -> tuple[list[_ConstraintShare], pl.DataFrame | None]:
-        """Every constraint and the objective, built at once; the constraints placed in build order.
+    def _build_constraints(self) -> list[_ConstraintShare]:
+        """Every constraint, built at once and placed in build order.
 
         Quadratic constraints build last, so their rows are a contiguous tail
         a sink takes as a slice; the sort is stable, so file order survives in
         each half.
         """
         ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-        entries: list[Steps[_Unplaced | pl.DataFrame | None]] = [
-            *(self._build_constraint(name, c) for name, c in ordered),
-            self._build_objective(self.program.objective),
-        ]
-        *unplaced, objective = steps.together(entries)
-        built = [
-            self._placed(name, cast('_Unplaced', share)) for (name, _), share in zip(ordered, unplaced, strict=True)
-        ]
-        return built, cast('pl.DataFrame | None', objective)
+        unplaced = steps.together([self._build_constraint(name, c) for name, c in ordered])
+        return [self._placed(name, share) for (name, _), share in zip(ordered, unplaced, strict=True)]
 
     def _build_variable(self, name: str, v: program.Variable) -> Steps[tuple[pl.DataFrame, pl.DataFrame]]:
         """One variable's indexed table, columns from zero, and its share of ``cols``.
@@ -539,19 +535,16 @@ class Assembly:
             ]
         )
 
-    def _build_objective(self, o: program.Objective | None) -> Steps[pl.DataFrame | None]:
+    def _build_objective(self, o: program.Objective) -> Steps[pl.DataFrame | None]:
         """The objective as ``(col, coeff)``, or ``None`` if it has no terms.
 
-        With no objective declared the sense stays ``min`` and the constant
-        ``0``. Columns landing on one cell are summed here, because the sink
+        Columns landing on one cell are summed here, because the sink
         tables' scatter keeps only the last write; the linear part needs no
         order, the quadratic part leaves sorted, because
         [`structure`][specsolve._sinks.tables.SinkTables.structure] hashes it.
         Its quadratic part is one row per unordered pair, at the coefficient
         the file wrote, not halved; each sink converts.
         """
-        if o is None:
-            return None
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
         for p in terms.constant:
             assert not p.dims, (

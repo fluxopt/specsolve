@@ -754,8 +754,8 @@ class Model:
         ``entry`` names the entry it built. The build's steps are
         ``variables``, one row per wave of variables built at once, a variable
         whose ``where:`` reads another building in a later wave; ``sos``, one
-        row per set; ``constraints``, every constraint and the objective,
-        built at once; ``matrix``, every constraint's share stacked into one
+        row per set; ``constraints``, every constraint, built at once;
+        the ``objective``; ``matrix``, every constraint's share stacked into one
         matrix in row order; and ``sink_tables``, the rest of what a solver is
         handed. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, relation and
