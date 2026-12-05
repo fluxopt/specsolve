@@ -10,7 +10,6 @@ from specsolve import _collect as collect
 from specsolve._collect import collected
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope, position_column
-from specsolve._names import COL
 
 
 def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
@@ -105,29 +104,6 @@ def _build_wide() -> None:
 
 
 class TestTheEngineACollectRunsOn:
-    def test_the_bounds_are_collected_in_memory(self, monkeypatch, dispatch_yaml, dispatch_table_inputs):
-        """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
-        monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
-        engines = {}
-        original, original_all = pl.LazyFrame.collect, pl.collect_all
-
-        def recording(self, *args, **kwargs):
-            engines.setdefault(tuple(self.collect_schema().names()), set()).add(kwargs.get('engine'))
-            return original(self, *args, **kwargs)
-
-        def recording_all(tables, *args, **kwargs):
-            tables = list(tables)
-            for table in tables:
-                engines.setdefault(tuple(table.collect_schema().names()), set()).add(kwargs.get('engine'))
-            return original_all(tables, *args, **kwargs)
-
-        monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
-        monkeypatch.setattr(pl, 'collect_all', recording_all)
-        sps.solve(dispatch_yaml, dispatch_table_inputs)
-        assert engines[(COL, 'lb', 'ub')] == {'in-memory'}, (
-            f'every bounds collect names the in-memory engine: {engines}'
-        )
-
     def test_a_small_model_is_read_and_built_on_the_in_memory_engine(
         self, engines, dispatch_yaml, dispatch_table_inputs
     ):

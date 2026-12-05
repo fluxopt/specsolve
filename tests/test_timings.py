@@ -20,8 +20,8 @@ def _handoff_steps(model: sps.types.Model, run: int) -> list[str]:
 
 
 class TestTheLapsOfABuildAndItsRuns:
-    def test_a_build_logs_each_entry_and_its_stacking_in_build_order(self):
-        """The build phase's rows name the step: each entry, then the two stacking steps."""
+    def test_a_build_logs_each_step_in_build_order(self):
+        """The build phase's rows name the step: the variables, the constraints, then the two stacking steps."""
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             build = model.timings().filter(phase='build')
         assert build.select('step', 'entry').rows() == TIMINGS_BUILD, (

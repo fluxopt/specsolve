@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ParamSpec, TypeVar, cast, get_args
+from typing import TYPE_CHECKING, ParamSpec, TypeVar, get_args
 
 import numpy as np
 import polars as pl
@@ -16,7 +16,6 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
-from specsolve._clock import unsplit
 from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices, steps
 from specsolve._engine.queries import QueryBuilder
@@ -33,7 +32,7 @@ if TYPE_CHECKING:
     from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
-    from specsolve._clock import Lap, Split, Step
+    from specsolve._clock import Lap, Step
     from specsolve._engine.steps import Steps
 
 
@@ -140,7 +139,7 @@ class BuiltModel:
     tables: sinks.SinkTables
 
 
-def build(attached: AttachedSources, measured: Measured, lap: Lap, split: Split = unsplit) -> BuiltModel:
+def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
     """Build every entry of the program *attached* holds into the model tables.
 
     That program is the one [`attach`][specsolve._engine.attaching.attach]
@@ -151,13 +150,10 @@ def build(attached: AttachedSources, measured: Measured, lap: Lap, split: Split 
         attached: The data and its program, as [`attach`][specsolve._engine.attaching.attach] returns them.
         measured: Where the build writes what it measures about itself, as it
             measures it, so a build that raises still reports what it got to.
-        lap: Ends a lap of ``build`` at each step that runs on its own.
-        split: Ends a lap per entry of the variables, and of the constraints
-            and the objective, each built at once, in proportion to the
-            seconds each took of the pass.
+        lap: Ends a lap of ``build`` at each step.
     """
     measured.sparse = short_parameters(attached.program, attached)
-    return Assembly(attached.program, attached, measured, lap, split).run()
+    return Assembly(attached.program, attached, measured, lap).run()
 
 
 class Assembly:
@@ -169,12 +165,10 @@ class Assembly:
         attached: AttachedSources,
         measured: Measured,
         lap: Lap,
-        split: Split = unsplit,
     ) -> None:
         """Start a build of *program*, the one *attached* holds."""
         self.program = program
         self.lap = lap
-        self.split = split
         self.attached = attached
         self.measured = measured
         self.variables: dict[str, indices.Indexed] = {}
@@ -193,47 +187,25 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
 
-        Quadratic constraints build last, so their rows are a contiguous tail
-        a sink takes as a slice; the sort is stable, so file order survives in
-        each half. The matrix and ``rows`` leave in ``(row, col)`` order, as
-        ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
+        The variables build in waves, and the constraints at once, a lap
+        each; a set and the objective are a lap of their own. With no
+        objective declared the sense stays ``min`` and the constant ``0``. The matrix and ``rows``
+        leave in ``(row, col)`` order, as ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
-            cols = [col for wave in _waves(self.program.variables) for col in self._build_variables(wave)]
+            cols = [
+                col
+                for wave in _waves(self.program.variables)
+                for col in self._timed('variables', None, self._build_variables, wave)
+            ]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
-            ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
+            built = self._timed('constraints', None, self._build_constraints)
             o = self.program.objective
-            tally = steps.Tally.of(len(ordered) + 1)
-            try:
-                entries: list[Steps[_Unplaced | pl.DataFrame | None]] = [
-                    *(self._build_constraint(name, c) for name, c in ordered),
-                    self._build_objective(o),
-                ]
-                *unplaced, built_objective = steps.together(entries, tally)
-                objective = cast('pl.DataFrame | None', built_objective)
-                built = [
-                    self._placed(name, cast('_Unplaced', share))
-                    for (name, _), share in zip(ordered, unplaced, strict=True)
-                ]
-            finally:
-                names = [name for name, _ in ordered]
-                _in_build_order(self.measured.omitted, names, tally.reached)
-                _in_build_order(self.measured.coefficients, names, tally.reached)
-                _in_build_order(self.measured.rhs, names, tally.reached)
-                if tally.reached <= len(ordered):
-                    self.measured.objective_range = None
-                reached = tally.seconds[: tally.reached]
-                self.split(
-                    'build',
-                    [
-                        *(('constraint', name, s) for (name, _), s in zip(ordered, reached, strict=False)),
-                        *(('objective', None, s) for s in reached[len(ordered) :] if o is not None),
-                    ],
-                )
+            objective = None if o is None else self._timed('objective', None, steps.run, self._build_objective(o))
 
         stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
         matrix_starts = _row_starts(stacked, self.n_rows)
@@ -263,11 +235,7 @@ class Assembly:
     def _timed(
         self, step: Step, entry: str | None, build: Callable[_Args, _Built], *args: _Args.args, **kwargs: _Args.kwargs
     ) -> _Built:
-        """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises.
-
-        Each entry collects its own share before it returns, so the seconds are
-        its own and do not move with the order entries build in.
-        """
+        """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises."""
         try:
             return build(*args, **kwargs)
         finally:
@@ -312,30 +280,30 @@ class Assembly:
 
     def _build_variables(self, names: list[str]) -> list[pl.DataFrame]:
         """The variables *names*, built at once and placed in their order; each one's share of ``cols``."""
-        tally = steps.Tally.of(len(names))
-        try:
-            held = steps.together([self._build_variable(name, self.program.variables[name]) for name in names], tally)
-            return [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
-        finally:
-            _in_build_order(self.measured.bounds, names, tally.reached)
-            self.split(
-                'build',
-                [('variable', name, s) for name, s in zip(names, tally.seconds[: tally.reached], strict=False)],
-            )
+        held = steps.together([self._build_variable(name, self.program.variables[name]) for name in names])
+        return [self._placed_variable(name, share) for name, share in zip(names, held, strict=True)]
+
+    def _build_constraints(self) -> list[_ConstraintShare]:
+        """Every constraint, built at once and placed in build order.
+
+        Quadratic constraints build last, so their rows are a contiguous tail
+        a sink takes as a slice; the sort is stable, so file order survives in
+        each half.
+        """
+        ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
+        unplaced = steps.together([self._build_constraint(name, c) for name, c in ordered])
+        return [self._placed(name, share) for (name, _), share in zip(ordered, unplaced, strict=True)]
 
     def _build_variable(self, name: str, v: program.Variable) -> Steps[tuple[pl.DataFrame, pl.DataFrame]]:
         """One variable's indexed table, columns from zero, and its share of ``cols``.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
-        position is its solver column index. The bounds are collected in memory:
-        they are parameters looked up onto column indices already in memory, and polars
-        2.0's streaming engine runs that ordered join 4.6 to 5.5 times slower
-        than its in-memory one on the nodal benchmark at sizes m and l (#1857).
+        position is its solver column index.
         """
         if is_empty(v, self.attached):
             indexed = self._empty_table(v.dims, COL)
         else:
-            indexed = yield from indices.table_steps(self.scope, v.dims, v.where, COL, 0, small=self._small(v.dims))
+            indexed = yield from indices.table_steps(self.scope, v.dims, v.where, COL, 0)
         if not indexed.height:
             return indexed, _stack([], _COLS)
 
@@ -343,10 +311,10 @@ class Assembly:
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
         bounds = self.builder.bounds(indexed.lazy(), name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
-        bounded = indices.in_position_order((yield from steps.ask(bounds, small=True)), COL)
+        bounded = indices.in_position_order((yield from steps.ask(bounds)), COL)
         cols = bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
-        (spread,) = yield from _magnitude_ranges((bounded, ('lb', 'ub')), small=True)
+        (spread,) = yield from _magnitude_ranges((bounded, ('lb', 'ub')))
         if spread is not None:
             self.measured.bounds[name] = spread
         return indexed, cols
@@ -417,12 +385,7 @@ class Assembly:
         """
         if is_empty(c, self.attached):
             return self._without_a_row(name, self._empty_table(c.dims, ROW))
-        small = self._small(c.dims)
-        admitted = (
-            None
-            if c.where is None
-            else (yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0, small=small))
-        )
+        admitted = None if c.where is None else (yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0))
         if admitted is not None and not admitted.height:
             return self._without_a_row(name, admitted)
         admits = declares_quadratic(c)
@@ -433,9 +396,9 @@ class Assembly:
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
         if admitted is None:
-            indexed = yield from indices.table_steps(self.scope, c.dims, None, ROW, 0, presences, small=small)
+            indexed = yield from indices.table_steps(self.scope, c.dims, None, ROW, 0, presences)
         elif presences:
-            indexed = yield from indices.narrowed_by(admitted, c.dims, ROW, 0, presences, small=small)
+            indexed = yield from indices.narrowed_by(admitted, c.dims, ROW, 0, presences)
         else:
             indexed = admitted
         if presences:
@@ -459,8 +422,7 @@ class Assembly:
             )
             if query is not None
         ]
-        small = self._small(c.dims, *(p.dims for p, _ in (*linear, *quadratic)))
-        answered = yield from steps.ask_all([*counted, rows_query, *(query for query, _ in shares)], small=small)
+        answered = yield from steps.ask_all([*counted, rows_query, *(query for query, _ in shares)])
         constants, built, stacked = answered[: len(counted)], answered[len(counted)], answered[len(counted) + 1 :]
         coverage.refuse_null_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
@@ -469,7 +431,6 @@ class Assembly:
                 rows.lazy().select(_magnitude_sides(('rhs',))),
                 *(_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)),
             ],
-            small=True,
         )
         facts = [answer.row(0, named=True) for answer in read]
         for fact in facts:
@@ -480,7 +441,7 @@ class Assembly:
 
         collapsed = []
         for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
-            collapsed.append((yield from _collapsed_share(share, fact, keys, small=small)))
+            collapsed.append((yield from _collapsed_share(share, fact, keys)))
         by_keys = {keys: answer for (_, keys), answer in zip(shares, collapsed, strict=True)}
         matrix, spread = by_keys.get((ROW, COL), (_stack([], _MATRIX), None))
         qmatrix = by_keys[ROW, COL_L, COL_R][0] if (ROW, COL_L, COL_R) in by_keys else None
@@ -489,15 +450,6 @@ class Assembly:
         if (sides := _spread(rhs_sides.row(0, named=True))) is not None:
             self.measured.rhs[name] = sides
         return rows, matrix, qmatrix, rows.height
-
-    def _small(self, *dims: tuple[str, ...]) -> bool | None:
-        """``True`` where no product of *dims* passes [`IN_MEMORY_REACH`][], so its queries suit the in-memory engine.
-
-        ``None`` otherwise, for the engine the build chose. Many small queries
-        collected at once pay the streaming engine's fixed cost per query most.
-        """
-        sizes = self.attached.dimensions
-        return all(math.prod(sizes[d].size for d in each) <= IN_MEMORY_REACH for each in dims) or None
 
     def _linear_query(
         self,
@@ -583,19 +535,16 @@ class Assembly:
             ]
         )
 
-    def _build_objective(self, o: program.Objective | None) -> Steps[pl.DataFrame | None]:
+    def _build_objective(self, o: program.Objective) -> Steps[pl.DataFrame | None]:
         """The objective as ``(col, coeff)``, or ``None`` if it has no terms.
 
-        With no objective declared the sense stays ``min`` and the constant
-        ``0``. Columns landing on one cell are summed here, because the sink
+        Columns landing on one cell are summed here, because the sink
         tables' scatter keeps only the last write; the linear part needs no
         order, the quadratic part leaves sorted, because
         [`structure`][specsolve._sinks.tables.SinkTables.structure] hashes it.
         Its quadratic part is one row per unordered pair, at the coefficient
         the file wrote, not halved; each sink converts.
         """
-        if o is None:
-            return None
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
         for p in terms.constant:
             assert not p.dims, (
@@ -625,21 +574,20 @@ class Assembly:
             )
             if query is not None
         ]
-        small = self._small(*(p.dims for p in (*terms.linear, *terms.quadratic)))
-        answered = yield from steps.ask_all([*counted, *sums, *(query for query, _ in shares)], small=small)
+        answered = yield from steps.ask_all([*counted, *sums, *(query for query, _ in shares)])
         coverage.refuse_null_constants(answered[: len(counted)], divisors, 'objective')
         self.obj_const += sum(total.item() or 0.0 for total in answered[len(counted) : len(counted) + len(sums)])
         self.obj_sense = o.sense
         stacked = answered[len(counted) + len(sums) :]
         facts = yield from steps.ask_all(
-            [_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)], small=True
+            [_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)]
         )
         objective = None
         for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
             fact = fact.row(0, named=True)
             coverage.refuse_null_coefficients(fact, 'objective', o.expression)
             space = self.n_cols if keys == (COL,) else None
-            collapsed, spread = yield from _collapsed_share(share, fact, keys, small=small, space=space)
+            collapsed, spread = yield from _collapsed_share(share, fact, keys, space=space)
             if keys == (COL,):
                 objective = collapsed
                 self.measured.objective_range = spread
@@ -691,12 +639,10 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
 
 
 def _magnitude_ranges(
-    *asked: tuple[pl.DataFrame, tuple[str, ...]], small: bool | None = None
+    *asked: tuple[pl.DataFrame, tuple[str, ...]],
 ) -> Steps[list[tuple[float, float] | None]]:
     """The smallest and largest magnitude in *columns* of each ``(table, columns)`` in *asked*, read in one round."""
-    answered = yield from steps.ask_all(
-        [table.lazy().select(_magnitude_sides(columns)) for table, columns in asked], small=small
-    )
+    answered = yield from steps.ask_all([table.lazy().select(_magnitude_sides(columns)) for table, columns in asked])
     return [_spread(answer.row(0, named=True)) for answer in answered]
 
 
@@ -755,18 +701,6 @@ def _waves(variables: Mapping[str, program.Variable]) -> list[list[str]]:
     return [wave for wave in waves if wave]
 
 
-def _in_build_order[V](measured: dict[str, V], names: list[str], reached: int) -> None:
-    """*measured*'s entries of *names* moved behind the rest, in *names*' order, and those from *reached* on dropped.
-
-    Entries built at once measure in the order they finish, and the
-    diagnostics list them in build order. One after the entry that raised
-    would not have been built one after another, so it leaves nothing.
-    """
-    held = [(name, measured.pop(name)) for name in names if name in measured]
-    kept = set(names[:reached])
-    measured.update((name, value) for name, value in held if name in kept)
-
-
 def _spread(answered: Mapping[str, float | None]) -> tuple[float, float] | None:
     """The smallest and largest magnitude among [`_magnitude_sides`][]'s answers, or ``None``."""
     lows = [abs(bound) for name, bound in answered.items() if name.startswith('#low') and bound is not None]
@@ -799,7 +733,6 @@ def _collapsed_share(
     facts: Mapping[str, float],
     keys: tuple[str, ...],
     *,
-    small: bool | None,
     space: int | None = None,
 ) -> Steps[tuple[pl.DataFrame, tuple[float, float] | None]]:
     """*share* in key order, repeated cells summed and zeros dropped, with polars asked only for what *facts* say changes.
@@ -821,20 +754,20 @@ def _collapsed_share(
     else:
         if not facts['#ordered']:
             ordered = _sorted_query(share.lazy(), keys, [int(facts[f'#max {k}']) for k in keys])
-            share = yield from steps.ask(ordered, small=small)
-            facts = (yield from steps.ask(_share_facts(share.lazy(), keys), small=True)).row(0, named=True)
+            share = yield from steps.ask(ordered)
+            facts = (yield from steps.ask(_share_facts(share.lazy(), keys))).row(0, named=True)
         repeated = facts['#repeated']
     if repeated and space is None:
         share = _summed_in_order(share, keys).filter(coeff != 0)
-        (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)))
         return share, spread
     if repeated:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
-        share = yield from steps.ask(summed.filter(coeff != 0), small=small)
-        (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
+        share = yield from steps.ask(summed.filter(coeff != 0))
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)))
         return share, spread
     if facts['#zero']:
-        share = yield from steps.ask(share.lazy().filter(coeff != 0), small=small)
+        share = yield from steps.ask(share.lazy().filter(coeff != 0))
     return share, _spread(facts)
 
 

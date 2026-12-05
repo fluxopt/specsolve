@@ -167,7 +167,7 @@ flowchart TB
 
     subgraph BUILD["build · build, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variable</b> · <b>sos</b> · <b>constraint</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py, steps.py</i>"]
+        ENTRIES["<b>variables</b> · one lap per wave · <b>sos</b> · one lap per set · <b>constraints</b> · one lap · <b>objective</b><br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py, steps.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
