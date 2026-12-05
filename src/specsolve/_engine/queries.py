@@ -132,6 +132,9 @@ class QueryBuilder:
     builds: bool = False
     _presence_keys: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _variable_keys: dict[str, pl.DataFrame] = field(default_factory=dict, compare=False, repr=False)
+    _variable_presence: dict[tuple[str, tuple[str, ...]], Presence] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     # ------------------------------------------------------------------
     # bounds
@@ -252,17 +255,24 @@ class QueryBuilder:
         A variable is its condition crossed with every dimension the condition
         does not read, so its presence is keyed by the dimensions it reads.
         Keyed by all of them, a ``cases:`` region over fewer widens it to
-        their full product.
+        their full product. Built on the first reference over *dims* and
+        handed back on every later one, so that a presence two terms share
+        is the same object, which [`Presence.identity`][specsolve._engine.terms.Presence.identity] compares.
         """
         entry = self.scope.program.variables[name]
         if entry.where is None or entry.missing != 'absent':
             return ()
-        read = tuple(d for d in dims if d in entry.where.dims)
+        if (name, dims) not in self._variable_presence:
+            self._variable_presence[name, dims] = self._built_presence(name, dims, entry.where)
+        return (self._variable_presence[name, dims],)
+
+    def _built_presence(self, name: str, dims: tuple[str, ...], where: program.Mask) -> Presence:
+        read = tuple(d for d in dims if d in where.dims)
         if read and len(read) < len(dims):
             if name not in self._variable_keys:
-                self._variable_keys[name] = narrowed(self.scope, read, entry.where).select(*read).pipe(collected)
-            return (Presence(self._variable_keys[name].lazy(), read),)
-        return (Presence(_presence(self.scope.variables[name], dims, COL), dims),)
+                self._variable_keys[name] = narrowed(self.scope, read, where).select(*read).pipe(collected)
+            return Presence(self._variable_keys[name].lazy(), read)
+        return Presence(_presence(self.scope.variables[name], dims, COL), dims)
 
     def _solved_term(self, name: str) -> Term:
         """A variable at its primal — the constant term a read turns it into, carrying the presence its linear term would.
