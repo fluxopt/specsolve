@@ -1119,6 +1119,34 @@ MPS_TEXT_COMMITMENT_DATA = MPS_TEXT_DISPATCH_DATA | {
     'fix_cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [10.0, 300.0]})
 }
 
+#: The quadratic-objective fixture with its objective moved into a row — the
+#: other position degree 2 reaches, and the one whose rows would arrive empty.
+MPS_TEXT_QUADRATIC_ROW_SPEC = {
+    **QUADRATIC_COST.spec,
+    'constraints': {
+        **QUADRATIC_COST.spec['constraints'],
+        'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
+}
+
+#: A free column beside bounded ones, so the bounds section takes all four of its spellings; ``spill``, which the
+#: objective never names; and ``idle``, which nothing names, the column MPS could drop without the file looking wrong.
+MPS_TEXT_FREE_SPEC: dict[str, Any] = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'load': {'dims': ['t']}},
+    'variables': {
+        'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}},
+        'slack': {'dims': ['t']},
+        'spill': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 5}},
+        'idle': {'dims': ['t'], 'bounds': {'lower': 1, 'upper': 7}},
+    },
+    'constraints': {'meet': {'dims': ['t'], 'expression': 'p + slack + spill == load'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=t) + sum(slack * 2, over=t)'},
+}
+
+MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [30.0, 70.0]})}
+
 
 # ---------------------------------------------------------------------------
 # outputs: what tests/test_outputs.py shares with its tests of the inside

@@ -16,7 +16,7 @@ from specsolve._collect import collected
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.tables import SENSE_CODES
-from specsolve._sinks.text import append_lines, chunk_key, digits, number
+from specsolve._sinks.text import NUMBERED, Names, append_lines, chunk_key, digits, number
 
 if TYPE_CHECKING:
     from specsolve._sinks.tables import SinkTables
@@ -45,18 +45,18 @@ _LP_DOMAIN_SECTION = {
 EMIT_BUDGET = 2_000_000
 
 
-def write_lp_file(tables: SinkTables, path: str | Path) -> None:
-    """Write the model as LP text."""
+def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
+    """Write the model as LP text, its columns and rows called what *names* calls them."""
     path = Path(path)
-    objective = tables.obj.lazy().sort(COL).select(_term(pl.col(COEFF), pl.col(COL)))
+    objective = tables.obj.lazy().sort(COL).select(_term(pl.col(COEFF), pl.col(COL), names))
     bounds = (
         tables.cols.lazy()
         .with_row_index(COL)
         .select(
             pl.concat_str(
                 _bound(pl.col('lb'), '-infinity').alias('lb'),
-                pl.lit(' <= x').alias('open'),
-                digits(pl.col(COL)),
+                pl.lit(' <= ').alias('open'),
+                names.column(pl.col(COL)),
                 pl.lit(' <= ').alias('close'),
                 _bound(pl.col('ub'), '+infinity').alias('ub'),
             )
@@ -70,14 +70,16 @@ def write_lp_file(tables: SinkTables, path: str | Path) -> None:
         append_lines(objective, f)
         if tables.quad.height:
             f.write(b'+ [\n')
-            append_lines(_quadratic_terms(tables), f)
+            append_lines(_quadratic_terms(tables, names), f)
             f.write(b'] / 2\n')
 
         f.write(b'\ns.t.\n\n')
         for chunk in tables.row_chunks(EMIT_BUDGET):
-            append_lines(_constraint_lines(tables, chunk.lo, chunk.hi, tables.matrix_chunk(chunk.lo, chunk.hi)), f)
+            append_lines(
+                _constraint_lines(tables, chunk.lo, chunk.hi, tables.matrix_chunk(chunk.lo, chunk.hi), names), f
+            )
         if tables.qmatrix.height:
-            append_lines(_quadratic_row_lines(tables), f)
+            append_lines(_quadratic_row_lines(tables, names), f)
 
         f.write(b'\nbounds\n')
         append_lines(bounds, f)
@@ -87,16 +89,16 @@ def write_lp_file(tables: SinkTables, path: str | Path) -> None:
             if chosen.select(pl.len()).pipe(collected).item() == 0:
                 continue
             f.write(f'\n{keyword}\n'.encode())
-            append_lines(chosen.select(pl.concat_str(pl.lit('x'), digits(pl.col(COL)))), f)
+            append_lines(chosen.select(names.column(pl.col(COL))), f)
 
         if tables.sos.height:
             f.write(b'\nsos\n')
-            append_lines(_set_lines(tables), f)
+            append_lines(_set_lines(tables, names), f)
 
         f.write(b'\nend\n')
 
 
-def _quadratic_row_lines(tables: SinkTables) -> pl.LazyFrame:
+def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Every quadratic constraint, ``c7: +1 x0 + [ 2 x0 * x1 ] >= 4``, one sorted stream.
 
     A line's key is ``(row, part, at)``: ``part`` orders header, linear terms,
@@ -122,10 +124,10 @@ def _quadratic_row_lines(tables: SinkTables) -> pl.LazyFrame:
     return (
         pl.concat(
             [
-                _keyed(rows, 0, zero, pl.concat_str(pl.lit('c'), digits(pl.col(ROW)), pl.lit(':'))),
-                _keyed(coefficients, 1, pl.col(COL), _term(pl.col(COEFF), pl.col(COL))),
+                _keyed(rows, 0, zero, pl.concat_str(names.row(pl.col(ROW)), pl.lit(':'))),
+                _keyed(coefficients, 1, pl.col(COL), _term(pl.col(COEFF), pl.col(COL), names)),
                 _keyed(rows, 2, zero, pl.lit('+ [')),
-                _keyed(pairs, 3, pl.col('at'), _pair(pl.col(COEFF))),
+                _keyed(pairs, 3, pl.col('at'), _pair(pl.col(COEFF), names)),
                 _keyed(rows, 4, zero, pl.concat_str(pl.lit('] '), _footer())),
             ]
         )
@@ -134,29 +136,29 @@ def _quadratic_row_lines(tables: SinkTables) -> pl.LazyFrame:
     )
 
 
-def _quadratic_terms(tables: SinkTables) -> pl.LazyFrame:
+def _quadratic_terms(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """The objective's quadratic part, one ``+2 x3 * x7`` line per pair.
 
     The format divides the section by two, so every coefficient is doubled, on
     the diagonal and off it alike. A pair arrives ordered, summed and
     deduplicated, so nothing here sorts.
     """
-    return tables.quad.lazy().select(_pair(pl.col(COEFF) * 2))
+    return tables.quad.lazy().select(_pair(pl.col(COEFF) * 2, names))
 
 
-def _pair(coeff: pl.Expr) -> pl.Expr:
+def _pair(coeff: pl.Expr, names: Names) -> pl.Expr:
     """One quadratic pair as ``+2 x3 * x7``, or ``x3 ^ 2`` for a squared column: no parser accepts ``x3 * x3``."""
     return pl.concat_str(
         *_signed(coeff),
-        pl.lit(' x'),
-        digits(pl.col(COL_L)),
+        pl.lit(' '),
+        names.column(pl.col(COL_L)),
         pl.when(pl.col(COL_L) == pl.col(COL_R))
         .then(pl.lit(' ^ 2'))
-        .otherwise(pl.concat_str(pl.lit(' * x'), digits(pl.col(COL_R)))),
+        .otherwise(pl.concat_str(pl.lit(' * '), names.column(pl.col(COL_R)))),
     )
 
 
-def _set_lines(tables: SinkTables) -> pl.LazyFrame:
+def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Each special-ordered set as one ``s0: S2 :: x3:1 x4:2`` line, in linopy's spelling.
 
     ``maintain_order`` keeps a set's line the same bytes twice.
@@ -166,7 +168,7 @@ def _set_lines(tables: SinkTables) -> pl.LazyFrame:
         .group_by('set', maintain_order=True)
         .agg(
             pl.col('type').first(),
-            pl.concat_str(pl.lit('x'), digits(pl.col(COL)), pl.lit(':'), digits(pl.col('weight')))
+            pl.concat_str(names.column(pl.col(COL)), pl.lit(':'), digits(pl.col('weight')))
             .str.join(' ')
             .alias('members'),
         )
@@ -183,7 +185,7 @@ def _set_lines(tables: SinkTables) -> pl.LazyFrame:
     )
 
 
-def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame) -> pl.LazyFrame:
+def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
     """Every constraint line for rows ``[lo, hi)``, one sorted stream.
 
     A row's lines occupy ``slots`` consecutive keys — header, placeholder, each
@@ -201,15 +203,15 @@ def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.Dat
     matrix = coefficients.lazy()
     header = rows.select(
         _key(pl.lit(0, dtype=pl.Int64)),
-        pl.concat_str(pl.lit('c').alias('c'), digits(pl.col(ROW)), pl.lit(':').alias('colon')).alias('line'),
+        pl.concat_str(names.row(pl.col(ROW)), pl.lit(':').alias('colon')).alias('line'),
     )
     placeholder = rows.join(matrix.select(ROW), on=ROW, how='anti').select(
         _key(pl.lit(1, dtype=pl.Int64)),
-        pl.lit('+0 x0').alias('line'),
+        pl.concat_str(pl.lit('+0 '), names.column(pl.lit(0))).alias('line'),
     )
     terms = matrix.sort(ROW, COL).select(
         _key(pl.col(COL).cast(pl.Int64) + 2),
-        _term(pl.col(COEFF), pl.col(COL)).alias('line'),
+        _term(pl.col(COEFF), pl.col(COL), names).alias('line'),
     )
     footer = rows.select(_key(pl.lit(slots - 1, dtype=pl.Int64)), _footer().alias('line'))
     return pl.concat([header, placeholder, terms, footer]).sort('key').select('line')
@@ -224,9 +226,9 @@ def _footer() -> pl.Expr:
     )
 
 
-def _term(coeff: pl.Expr, col: pl.Expr) -> pl.Expr:
+def _term(coeff: pl.Expr, col: pl.Expr, names: Names) -> pl.Expr:
     """One ``+1.5 x7`` term."""
-    return pl.concat_str(*_signed(coeff), pl.lit(' x'), digits(col))
+    return pl.concat_str(*_signed(coeff), pl.lit(' '), names.column(col))
 
 
 def _signed(value: pl.Expr) -> tuple[pl.Expr, pl.Expr]:
