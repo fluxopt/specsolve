@@ -205,6 +205,18 @@ class TestShapeOperators:
         alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         assert joins(alone.linear[0].table) == 0
 
+    def test_a_reduction_narrows_a_term_by_each_presence_once(self):
+        """In `sum(p + q + p)` each term is narrowed by the one presence it does not carry: a repeat removes no row."""
+        terms = narrowed_builder().expression(
+            program.Sum(
+                program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims),
+                (program.Axis('generator'),),
+                dims=('snapshot',),
+            ),
+            'test',
+        )
+        assert [joins(t.table) for t in terms.linear] == [1, 1, 1], 'p by q, q by p once, the second p by q'
+
     def test_a_reduction_narrows_by_existence_and_does_not_deduplicate(self):
         """A semi-join asks whether a key occurs, so a distinct on its right changes no row."""
         terms = narrowed_builder().expression(
