@@ -120,9 +120,9 @@ The build's steps follow it: one `variable`, `sos` or `constraint` row per entry
 the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. The variables
 build at once, and so do the constraints with the objective: polars runs
-their small queries in one pass. The time such a group took is divided
-among its entries by weight: an entry's own work and its large queries,
-measured, and an even part of each pass it shared. The rows still add up to
+their queries in one pass. The time such a group took is divided
+among its entries by weight: an entry's own work, measured, and an even part
+of each pass it shared. The rows still add up to
 the phase, and the entry with the most weight in a group has its largest row.
 
 ## The steps of a handoff

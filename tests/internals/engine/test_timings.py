@@ -160,7 +160,7 @@ class TestTheLapsOfABuildAndItsRuns:
         def fails(self, name, c):
             share = yield from real(self, name, c)
             if name == 'balance':
-                yield from steps.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')), small=True)
+                yield from steps.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')))
             return share
 
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:

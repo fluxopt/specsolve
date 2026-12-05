@@ -327,15 +327,12 @@ class Assembly:
         """One variable's indexed table, columns from zero, and its share of ``cols``.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
-        position is its solver column index. The bounds are collected in memory:
-        they are parameters looked up onto column indices already in memory, and polars
-        2.0's streaming engine runs that ordered join 4.6 to 5.5 times slower
-        than its in-memory one on the nodal benchmark at sizes m and l (#1857).
+        position is its solver column index.
         """
         if is_empty(v, self.attached):
             indexed = self._empty_table(v.dims, COL)
         else:
-            indexed = yield from indices.table_steps(self.scope, v.dims, v.where, COL, 0, small=self._small(v.dims))
+            indexed = yield from indices.table_steps(self.scope, v.dims, v.where, COL, 0)
         if not indexed.height:
             return indexed, _stack([], _COLS)
 
@@ -343,10 +340,10 @@ class Assembly:
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
         bounds = self.builder.bounds(indexed.lazy(), name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
-        bounded = indices.in_position_order((yield from steps.ask(bounds, small=True)), COL)
+        bounded = indices.in_position_order((yield from steps.ask(bounds)), COL)
         cols = bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
-        (spread,) = yield from _magnitude_ranges((bounded, ('lb', 'ub')), small=True)
+        (spread,) = yield from _magnitude_ranges((bounded, ('lb', 'ub')))
         if spread is not None:
             self.measured.bounds[name] = spread
         return indexed, cols
@@ -417,12 +414,7 @@ class Assembly:
         """
         if is_empty(c, self.attached):
             return self._without_a_row(name, self._empty_table(c.dims, ROW))
-        small = self._small(c.dims)
-        admitted = (
-            None
-            if c.where is None
-            else (yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0, small=small))
-        )
+        admitted = None if c.where is None else (yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0))
         if admitted is not None and not admitted.height:
             return self._without_a_row(name, admitted)
         admits = declares_quadratic(c)
@@ -433,9 +425,9 @@ class Assembly:
         constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
         if admitted is None:
-            indexed = yield from indices.table_steps(self.scope, c.dims, None, ROW, 0, presences, small=small)
+            indexed = yield from indices.table_steps(self.scope, c.dims, None, ROW, 0, presences)
         elif presences:
-            indexed = yield from indices.narrowed_by(admitted, c.dims, ROW, 0, presences, small=small)
+            indexed = yield from indices.narrowed_by(admitted, c.dims, ROW, 0, presences)
         else:
             indexed = admitted
         if presences:
@@ -459,8 +451,7 @@ class Assembly:
             )
             if query is not None
         ]
-        small = self._small(c.dims, *(p.dims for p, _ in (*linear, *quadratic)))
-        answered = yield from steps.ask_all([*counted, rows_query, *(query for query, _ in shares)], small=small)
+        answered = yield from steps.ask_all([*counted, rows_query, *(query for query, _ in shares)])
         constants, built, stacked = answered[: len(counted)], answered[len(counted)], answered[len(counted) + 1 :]
         coverage.refuse_null_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
@@ -469,7 +460,6 @@ class Assembly:
                 rows.lazy().select(_magnitude_sides(('rhs',))),
                 *(_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)),
             ],
-            small=True,
         )
         facts = [answer.row(0, named=True) for answer in read]
         for fact in facts:
@@ -480,7 +470,7 @@ class Assembly:
 
         collapsed = []
         for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
-            collapsed.append((yield from _collapsed_share(share, fact, keys, small=small)))
+            collapsed.append((yield from _collapsed_share(share, fact, keys)))
         by_keys = {keys: answer for (_, keys), answer in zip(shares, collapsed, strict=True)}
         matrix, spread = by_keys.get((ROW, COL), (_stack([], _MATRIX), None))
         qmatrix = by_keys[ROW, COL_L, COL_R][0] if (ROW, COL_L, COL_R) in by_keys else None
@@ -489,15 +479,6 @@ class Assembly:
         if (sides := _spread(rhs_sides.row(0, named=True))) is not None:
             self.measured.rhs[name] = sides
         return rows, matrix, qmatrix, rows.height
-
-    def _small(self, *dims: tuple[str, ...]) -> bool | None:
-        """``True`` where no product of *dims* passes [`IN_MEMORY_REACH`][], so its queries suit the in-memory engine.
-
-        ``None`` otherwise, for the engine the build chose. Many small queries
-        collected at once pay the streaming engine's fixed cost per query most.
-        """
-        sizes = self.attached.dimensions
-        return all(math.prod(sizes[d].size for d in each) <= IN_MEMORY_REACH for each in dims) or None
 
     def _linear_query(
         self,
@@ -625,21 +606,20 @@ class Assembly:
             )
             if query is not None
         ]
-        small = self._small(*(p.dims for p in (*terms.linear, *terms.quadratic)))
-        answered = yield from steps.ask_all([*counted, *sums, *(query for query, _ in shares)], small=small)
+        answered = yield from steps.ask_all([*counted, *sums, *(query for query, _ in shares)])
         coverage.refuse_null_constants(answered[: len(counted)], divisors, 'objective')
         self.obj_const += sum(total.item() or 0.0 for total in answered[len(counted) : len(counted) + len(sums)])
         self.obj_sense = o.sense
         stacked = answered[len(counted) + len(sums) :]
         facts = yield from steps.ask_all(
-            [_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)], small=True
+            [_share_facts(share.lazy(), keys) for share, (_, keys) in zip(stacked, shares, strict=True)]
         )
         objective = None
         for share, fact, (_, keys) in zip(stacked, facts, shares, strict=True):
             fact = fact.row(0, named=True)
             coverage.refuse_null_coefficients(fact, 'objective', o.expression)
             space = self.n_cols if keys == (COL,) else None
-            collapsed, spread = yield from _collapsed_share(share, fact, keys, small=small, space=space)
+            collapsed, spread = yield from _collapsed_share(share, fact, keys, space=space)
             if keys == (COL,):
                 objective = collapsed
                 self.measured.objective_range = spread
@@ -691,12 +671,10 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
 
 
 def _magnitude_ranges(
-    *asked: tuple[pl.DataFrame, tuple[str, ...]], small: bool | None = None
+    *asked: tuple[pl.DataFrame, tuple[str, ...]],
 ) -> Steps[list[tuple[float, float] | None]]:
     """The smallest and largest magnitude in *columns* of each ``(table, columns)`` in *asked*, read in one round."""
-    answered = yield from steps.ask_all(
-        [table.lazy().select(_magnitude_sides(columns)) for table, columns in asked], small=small
-    )
+    answered = yield from steps.ask_all([table.lazy().select(_magnitude_sides(columns)) for table, columns in asked])
     return [_spread(answer.row(0, named=True)) for answer in answered]
 
 
@@ -799,7 +777,6 @@ def _collapsed_share(
     facts: Mapping[str, float],
     keys: tuple[str, ...],
     *,
-    small: bool | None,
     space: int | None = None,
 ) -> Steps[tuple[pl.DataFrame, tuple[float, float] | None]]:
     """*share* in key order, repeated cells summed and zeros dropped, with polars asked only for what *facts* say changes.
@@ -821,20 +798,20 @@ def _collapsed_share(
     else:
         if not facts['#ordered']:
             ordered = _sorted_query(share.lazy(), keys, [int(facts[f'#max {k}']) for k in keys])
-            share = yield from steps.ask(ordered, small=small)
-            facts = (yield from steps.ask(_share_facts(share.lazy(), keys), small=True)).row(0, named=True)
+            share = yield from steps.ask(ordered)
+            facts = (yield from steps.ask(_share_facts(share.lazy(), keys))).row(0, named=True)
         repeated = facts['#repeated']
     if repeated and space is None:
         share = _summed_in_order(share, keys).filter(coeff != 0)
-        (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)))
         return share, spread
     if repeated:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
-        share = yield from steps.ask(summed.filter(coeff != 0), small=small)
-        (spread,) = yield from _magnitude_ranges((share, (COEFF,)), small=True)
+        share = yield from steps.ask(summed.filter(coeff != 0))
+        (spread,) = yield from _magnitude_ranges((share, (COEFF,)))
         return share, spread
     if facts['#zero']:
-        share = yield from steps.ask(share.lazy().filter(coeff != 0), small=small)
+        share = yield from steps.ask(share.lazy().filter(coeff != 0))
     return share, _spread(facts)
 
 

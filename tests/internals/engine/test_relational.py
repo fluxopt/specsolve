@@ -845,6 +845,6 @@ class TestCollapsingAShare:
 
         facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
 
-        share, _ = steps.run(_collapsed_share(stacked, facts, keys, small=True))
+        share, _ = steps.run(_collapsed_share(stacked, facts, keys))
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
