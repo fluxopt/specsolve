@@ -449,7 +449,11 @@ class QueryBuilder:
         all land nowhere. Asked of the term rather than the relation for that
         last reason. A `missing: 0` parameter short of a label leaves the sum one
         term fewer. Only for a constant term: a sum of no variable has no column
-        to put a zero on, and its row stands on its constants alone.
+        to put a zero on, and its row stands on its constants alone. A zero
+        stays inside the presences *p* carries, as every term's rows do
+        ([`propagate_absence`][specsolve._engine.terms.propagate_absence]):
+        a window whose width is absent is no window, and a power of its zero
+        would be a coefficient.
         """
         if p.kind != 'constant':
             return p
@@ -459,6 +463,8 @@ class QueryBuilder:
         first = self.scope.data.dimensions[p.dims[0]].table.select(pl.col(LABEL).alias(p.dims[0]))
         universe = self.scope.spread(first, p.dims[1:])
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
+        for x in p.presences:
+            empty = x.narrow(empty, x.join_columns(p.dims))
         zeros = empty.with_columns(pl.lit(0.0, dtype=pl.Float64).alias(CONSTANT)).select(*p.dims, *p.carried)
         return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros]))
 

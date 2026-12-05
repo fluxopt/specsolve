@@ -63,6 +63,12 @@ models:
       y: {dims: [t, u], bounds: {lower: 0, upper: 10}}
     constraints: {c: {dims: [t, u], expression: 'y <= sum_back(x, along=t, window=w)'}}
     objective: {sense: maximize, expression: sum(y) - 1000 * sum(x)}
+  - &power_of_absent_window
+    dimensions: {s: {dtype: int, ordered: true}, t: {dtype: str}}
+    parameters: {a: {dims: [s, t]}, w: {dims: [t], dtype: int, missing: absent}}
+    variables: {p: {dims: [s, t], bounds: {lower: 0, upper: 1}}, q: {dims: [s, t], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [s], expression: 'sum((p + q) * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}}
+    objective: {sense: maximize, expression: sum(p + q)}
 data:
   - &start_last
     g: [slow, fast]
@@ -270,3 +276,15 @@ cases:
     call: both
     lp: true
     expect: {rows: 3, objective: 10.0}
+  - &power_of_absent_window_case
+    id: a-power-of-a-window-whose-width-is-absent-has-no-term-there/two-terms-share-the-window
+    why: w has no row at x, so the window is absent there, and 2 ** its empty sum must not put p or q in the row at x (#2323).
+    spec: *power_of_absent_window
+    sources: {s: [0], t: [x, y], a: {s: [0, 0], t: [x, y], value: [0.0, 0.0]}, w: {t: [y], value: [1]}}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 3.0}
+  - <<: *power_of_absent_window_case
+    id: a-power-of-a-window-whose-width-is-absent-has-no-term-there/one-term
+    patch: {constraints.c.expression: 'sum(p * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}
+    expect: {objective: 4.0}
