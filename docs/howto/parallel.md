@@ -1,7 +1,7 @@
 # Running a sweep in parallel
 
 One slice of a [sweep](../reference/sweeps.md) per worker, on a pool you
-start. The reference for `executor=` is
+start. The reference is
 [running slices in parallel](../reference/sweeps.md#running-slices-in-parallel).
 
 ## Start the pool with `spawn`
@@ -19,40 +19,47 @@ import specsolve as sps
 def main():
     ctx = multiprocessing.get_context('spawn')  # or 'forkserver'
     with ProcessPoolExecutor(4, mp_context=ctx) as pool:
-        sweep = sps.solve_over('spec.yaml', sources, sps.EachCoordinate('scenario'), executor=pool)
-    print(sweep.record)
+        sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=pool)
+    print(sweep.records)
 
 
 if __name__ == '__main__':  # spawn re-imports your module; without this it recurses
     main()
 ```
 
-Four workers hold four slices at once, so the pool wants four times the
-memory of one slice.
+Four workers need four times the memory of one slice.
 
-## Hand the workers paths
+## Run on a cluster
 
-A parquet path the workers can reach stays a path. A path they cannot reach,
-and every in-memory table, crosses as parquet bytes. So for a cluster, write
-the sources to a filesystem the workers mount and pass the paths:
+A cluster's client is an executor too. **A path crosses to the workers as the
+path**, so each worker reads the file itself. Where the workers mount the same
+storage, pass the paths:
 
 ```python
 sources = {'load': '/shared/load.parquet', 'cost': '/shared/cost.parquet', 'p_max': '/shared/p_max.parquet'}
-sweep = sps.solve_over('spec.yaml', sources, sps.EachCoordinate('scenario'), executor=client, workers_share_fs=True)
+sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=client)
 ```
 
-`workers_share_fs=True` says the mount is there; without it the paths are
-read here and shipped.
+Where they do not, pass the tables. Each crosses as parquet bytes, once per
+slice:
+
+```python
+import polars as pl
+
+sources = {name: pl.read_parquet(f'{name}.parquet') for name in ('load', 'cost', 'p_max')}
+sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=client)
+```
+
+A worker that cannot read a path refuses the slice and names the source.
 
 ## Read the sweep back
 
-`sweep` reads as it does for a serial sweep, one column wider:
+`sweep` reads as it does for a serial sweep:
 
 ```python
-sweep.record  # one Record per slice, the scenario column first
+sweep.records  # one Record per slice, the scenario column first
 sweep.primal('p')  # (scenario, snapshot, generator, value)
 sweep.metrics  # one row per slice; every slice loaded its own solver
 ```
 
-A sweep with a `carry` cannot run in parallel, because each slice reads the
-one before it.
+A sweep with a `carry` cannot run in parallel.

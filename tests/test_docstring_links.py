@@ -1,7 +1,7 @@
 """Every link a docstring in `src/` writes lands on a specsolve object.
 
 The strict site build checks the links of the docstrings it renders, which is
-the public surface. Most links sit in modules the site never renders, where a
+the public API. Most links sit in modules the site never renders, where a
 target that was renamed or removed leaves a link to nothing and no build
 notices. This walks every docstring the package holds, resolves each link the
 way the site does — in the docstring's own scope, walking outward — and
@@ -66,14 +66,15 @@ def _broken(package: griffe.Module) -> tuple[list[str], int]:
     return sorted(broken), read
 
 
-def test_every_docstring_link_lands_on_a_specsolve_object():
-    package = griffe.load(
-        'specsolve', search_paths=[SRC], extensions=griffe.load_extensions('griffe_sphinx'), resolve_aliases=False
-    )
-    broken, read = _broken(package)
-    assert read > 260, f'the walk read {read} links, so it no longer reaches the docstrings it is for'
-    assert not broken, (
-        f'docstring links that land nowhere, or outside specsolve: {broken} — link a name as [`name`][] '
-        f'where the module imports it, [`name`][dotted.path] where it does not, and write a name from '
-        f'another package as plain code'
-    )
+class TestDocstringLinks:
+    def test_every_docstring_link_lands_on_a_specsolve_object(self):
+        package = griffe.load(
+            'specsolve', search_paths=[SRC], extensions=griffe.load_extensions('griffe_sphinx'), resolve_aliases=False
+        )
+        broken, read = _broken(package)
+        assert read > 260, f'the walk read {read} links, so it no longer reaches the docstrings it is for'
+        assert not broken, (
+            f'docstring links that land nowhere, or outside specsolve: {broken} — link a name as [`name`][] '
+            f'where the module imports it, [`name`][dotted.path] where it does not, and write a name from '
+            f'another package as plain code'
+        )

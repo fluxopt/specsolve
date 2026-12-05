@@ -1,9 +1,12 @@
 """Shared fixtures and schema helpers for specsolve tests.
 
 Everything here is linopy-free and pandas-free at import, so it loads on a bare
-install. A module that needs the oracle imports ``tests.oracle`` or
+install. A module that needs the linopy lane imports ``tests.oracle`` or
 ``tests.differential``, whose ``importorskip`` skips it. A fixture that hands
-out pandas objects imports pandas in its own body.
+out pandas objects imports pandas in its own body. A helper that drives the
+build below ``specsolve.build`` imports what it drives in its own body too:
+`bench.ab` loads this module against an older checkout's ``src`` for a port's
+spec and sources, and that checkout may not have those names.
 """
 
 from __future__ import annotations
@@ -13,7 +16,11 @@ import difflib
 import importlib.util
 import io
 import json
+import multiprocessing
+import re
 import sys
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,8 +29,11 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 
-from specsolve.relational.sinks import SOLVERS
-from specsolve.sources import attachable
+import specsolve as sps
+from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._sinks import SOLVERS
+from specsolve._sinks.highs import Highs
+from specsolve._sources import attachable
 from tests.fixtures import (  # noqa: F401
     DISPATCH_SPEC,
     expanded,
@@ -34,7 +44,10 @@ from tests.fixtures import (  # noqa: F401
 from tools import constructs
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
+
+    from specsolve._engine.assembly import BuiltModel
+    from specsolve.types import Result, Sweep
 
 EXAMPLES_DIR = Path(__file__).parent.parent / 'examples'
 
@@ -53,13 +66,24 @@ def port_sources(name: str) -> dict[str, Any]:
     """One JSON per port, filtered to what its model declares.
 
     The file keeps the upstream dump whole as provenance, and attaching refuses a
-    name the model does not declare.
+    name the model does not declare. JSON holds no datetime, so a column over a
+    `dtype: datetime` dimension is read from its ISO strings.
     """
     data = json.loads((PORTS_DIR / 'data' / f'{name}.json').read_text())
-    tables = {k: pl.DataFrame(v) if isinstance(v, dict) else v for k, v in data.items()}
     spec = PORTS_DIR / f'{name}.yaml'
     program = expanded(spec if spec.exists() else EXAMPLES_DIR / f'{name}.yaml', 'piecewise').program
-    return {k: v for k, v in tables.items() if k in attachable(program)}
+    timed = {d for d, dim in program.dimensions.items() if dim.dtype == 'datetime'}
+    timed_roles = {name: {r for r, d in rel.columns if d in timed} for name, rel in program.relations.items()}
+    tables = {}
+    for key, value in data.items():
+        if key not in attachable(program):
+            continue
+        if isinstance(value, dict):
+            value = pl.DataFrame(value)
+            columns = (timed & set(value.columns)) | timed_roles.get(key, set())
+            value = value.with_columns(pl.col(c).str.to_datetime() for c in columns if value.schema[c] == pl.String)
+        tables[key] = value
+    return tables
 
 
 def port_spec(name: str) -> Path:
@@ -92,10 +116,31 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help='how deep tests/test_expression_sweep.py enumerates; 3 is minutes and has its own CI job',
     )
     parser.addoption(
+        '--parquet-via-pyarrow',
+        action='store_true',
+        default=False,
+        help='read and write every file through pyarrow, as specsolve does where polars has no parquet',
+    )
+    parser.addoption(
         '--sweep-shard',
         default='0/1',
         help='run the i-th of n equal strides of the sweep, as `i/n`; the CI job takes one per matrix leg',
     )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Under ``--parquet-via-pyarrow``, specsolve takes this polars for one built without parquet."""
+    if config.getoption('--parquet-via-pyarrow'):
+        from specsolve import _parquet as parquet
+
+        parquet._polars_has_parquet = cache(lambda: False)
+
+
+@pytest.fixture
+def polars_parquet(request: pytest.FixtureRequest) -> None:
+    """Skip where ``--parquet-via-pyarrow`` takes away the polars parquet this test needs."""
+    if request.config.getoption('--parquet-via-pyarrow'):
+        pytest.skip('--parquet-via-pyarrow takes away the polars parquet this test needs')
 
 
 # ---------------------------------------------------------------------------
@@ -119,15 +164,15 @@ def solve_written_file(path: Path | str) -> float:
     return h.getInfo().objective_function_value
 
 
-def by_coord(result: Any, name: str, *dims: str) -> dict[Any, float]:
-    """A variable's primal as ``{coordinate: value}`` — tuple keys past one dim.
+def primal_by_coordinate(result: Any, name: str, *dims: str) -> dict[Any, float]:
+    """A variable's primal as ``{coordinate: value}`` — tuple keys past one dimension.
 
     One ``primal`` call: two separate calls are not promised to line up.
     """
-    frame = result.primal(name)
-    columns = [frame[dim] for dim in dims]
+    table = result.primal(name)
+    columns = [table[dim] for dim in dims]
     keys = columns[0] if len(dims) == 1 else zip(*columns, strict=True)
-    return dict(zip(keys, frame['value'], strict=True))
+    return dict(zip(keys, table['value'], strict=True))
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +194,20 @@ def run_example(path: Path, name: str) -> str:
     finally:
         del sys.modules[name]
     return buffer.getvalue()
+
+
+def fenced(markdown: str, lang: str) -> list[str]:
+    """Every ``lang`` fence, dedented.
+
+    A fence inside a content tab is indented by the tab's four spaces, so that
+    indent is stripped from every line that carries it, and a blank line passes
+    through.
+    """
+    bodies = []
+    for match in re.finditer(rf'^([ \t]*)```{lang}\n(.*?)^\1```', markdown, re.MULTILINE | re.DOTALL):
+        prefix, body = match.group(1), match.group(2)
+        bodies.append(''.join(line.removeprefix(prefix) for line in body.splitlines(keepends=True)))
+    return bodies
 
 
 def assert_golden(output: str, golden: Path, pytestconfig: pytest.Config, drifted: str) -> None:
@@ -182,7 +241,7 @@ def dispatch_yaml() -> Path:
 
 @pytest.fixture
 def dispatch_spec_inputs():
-    """``DISPATCH_SPEC``'s data as pandas, index included — one mapping, both lanes."""
+    """``DISPATCH_SPEC``'s data as pandas, labels included — one mapping, both lanes."""
     import pandas as pd
 
     return {
@@ -218,7 +277,7 @@ def _dispatch_load() -> np.ndarray:
 
 @pytest.fixture
 def dispatch_inputs():
-    """Dispatch data as pandas — the shape the linopy oracle takes."""
+    """Dispatch data as pandas — the shape the linopy lane takes."""
     import pandas as pd
 
     return {
@@ -231,8 +290,8 @@ def dispatch_inputs():
 
 
 @pytest.fixture
-def dispatch_frame_inputs():
-    """The same data as tidy frames — the shape the engine documents."""
+def dispatch_table_inputs():
+    """The same data as tidy tables — the shape the engine documents."""
     generators = list(DISPATCH_GENERATORS)
     return {
         'p_max': pl.DataFrame({'generator': generators, 'value': list(DISPATCH_P_MAX)}),
@@ -241,6 +300,40 @@ def dispatch_frame_inputs():
         'snapshot': pl.DataFrame({'snapshot': range(DISPATCH_SNAPSHOTS)}),
         'generator': pl.DataFrame({'generator': generators}),
     }
+
+
+def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[dict, dict]:
+    """``DISPATCH_SPEC`` widened to the given size, with data to match."""
+    generators = [f'g{i}' for i in range(n_generators)]
+    data = {
+        'generator': generators,
+        'p_max': pl.DataFrame({'generator': generators, 'value': [100.0 + i for i in range(n_generators)]}),
+        'cost': pl.DataFrame({'generator': generators, 'value': [1.0 + i / 8 for i in range(n_generators)]}),
+        'snapshot': pl.DataFrame({'snapshot': list(range(n_snapshots))}),
+        'load': pl.DataFrame(
+            {'snapshot': list(range(n_snapshots)), 'value': [50.0 + t % 7 for t in range(n_snapshots)]}
+        ),
+    }
+    return DISPATCH_SPEC, data
+
+
+@pytest.fixture
+def dispatch_result(dispatch_yaml, dispatch_table_inputs):
+    """The dispatch model solved on the native lane, closed after the test."""
+    with sps.solve(dispatch_yaml, dispatch_table_inputs) as result:
+        yield result
+
+
+def load_by_scenario(names: list[str]) -> pl.DataFrame:
+    """The dispatch load once per name, keyed by a ``scenario`` column: what a sweep of ``dispatch.yaml`` cuts."""
+    return pl.concat(
+        [
+            pl.DataFrame({'snapshot': range(DISPATCH_SNAPSHOTS), 'value': _dispatch_load()}).with_columns(
+                pl.lit(name).alias('scenario')
+            )
+            for name in names
+        ]
+    )
 
 
 @pytest.fixture
@@ -267,15 +360,15 @@ def commitment_inputs():
 
 
 # ---------------------------------------------------------------------------
-# the law fixture: one model, one masked dimension
+# the law fixture: one model, one partly absent variable
 # ---------------------------------------------------------------------------
 
 #: The two dimensions every expression in the law and sweep tests is written over.
-LAW_DIMS = {'f': {'dtype': 'str'}, 't': {'dtype': 'int'}}
+LAW_DIMS = {'f': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}}
 
 
 def law_data() -> dict[str, Any]:
-    """``gate`` masks ``y`` at ``f=b``; ``w`` is a dense coefficient."""
+    """``gate`` leaves ``y`` absent at ``f=b``; ``w`` is a dense coefficient."""
     import pandas as pd
 
     return {
@@ -303,7 +396,7 @@ def law_spec(
     """
     return {
         'dimensions': dict(LAW_DIMS),
-        'parameters': {'gate': {'dims': ['f'], 'dtype': 'bool'}, 'w': {'dims': ['f']}},
+        'parameters': {'gate': {'dims': ['f'], 'dtype': 'bool', 'missing': False}, 'w': {'dims': ['f']}},
         'variables': {
             'x': {'dims': ['f', 't'], 'bounds': {'lower': 0, 'upper': 100}},
             'y': {'dims': ['f', 't'], 'where': 'gate', 'bounds': {'lower': 0, 'upper': 50}},
@@ -311,33 +404,6 @@ def law_spec(
         'constraints': {'c': {'dims': dims, 'expression': expression}, **(also or {})},
         'objective': {'sense': 'maximize', 'expression': objective},
     }
-
-
-def masked_operand_spec(constraint: str, expression: str, *, grouped: bool = False, masked: bool = True) -> dict:
-    """The probe behind the shift and window edge cases, over one masked operand.
-
-    ``level`` is masked where ``usable`` says so (unmasked under
-    ``masked=False``), and ``take`` is capped only by *expression*'s row. The
-    1000x penalty on ``level`` makes "row dropped" and "row built and binding"
-    separable from the objective alone. ``grouped`` adds ``season_of``.
-    """
-    spec: dict[str, Any] = {
-        'dimensions': {'t': {'dtype': 'int'}},
-        'parameters': {'usable': {'dims': ['t']}},
-        'variables': {
-            'level': {'dims': ['t'], 'where': 'usable > 0', 'bounds': {'lower': 0, 'upper': 10}},
-            'take': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}},
-        },
-        'constraints': {constraint: {'dims': ['t'], 'expression': expression}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(take, over=t) - 1000 * sum(level, over=t)'},
-    }
-    if grouped:
-        spec['dimensions']['season'] = {'dtype': 'str'}
-        spec['relations'] = {'season_of': {'key': 't', 'values': 'season'}}
-    if not masked:
-        del spec['parameters']
-        del spec['variables']['level']['where']
-    return spec
 
 
 @pytest.fixture
@@ -377,34 +443,34 @@ def transport_data():
     return gens, lines, load
 
 
-def recomputed_row_values(engine, result) -> Any:
+def recomputed_row_values(built, result) -> Any:
     """Every row's left-hand side at the solution, recomputed from the model.
 
     ``Ax`` for a linear row and ``xᵀQx + Ax`` for a quadratic one, from the
-    built frames and the primal alone. Scattered rather than ``reduceat``-ed: a
-    purely quadratic row owns no linear entries, and ``reduceat`` repeats the
+    built tables and the primal alone. Scattered rather than ``reduceat``-ed: a
+    purely quadratic row owns no linear coefficients, and ``reduceat`` repeats the
     previous row on an empty span.
     """
-    tables = engine._model.handoff
+    tables = built.tables
     x = np.zeros(tables.column_count)
-    for name, block in engine._model.variables.items():
-        x[block.start : block.start + block.height] = result.primal(name)['value'].to_numpy()
+    for name, indexed in built.variables.items():
+        x[indexed.start : indexed.start + indexed.height] = result.primal(name)['value'].to_numpy()
 
     values = np.zeros(tables.row_count)
     spans = np.diff(tables.row_starts)
     rows = np.repeat(np.arange(tables.row_count), spans)
-    np.add.at(values, rows, tables.matrix['coeff'].to_numpy() * x[tables.matrix['col'].to_numpy()])
+    np.add.at(values, rows, tables.matrix[COEFF].to_numpy() * x[tables.matrix[COL].to_numpy()])
 
     quadratic = tables.qmatrix
     if quadratic.height:
-        pairs = quadratic['coeff'].to_numpy() * x[quadratic['col_l'].to_numpy()] * x[quadratic['col_r'].to_numpy()]
-        np.add.at(values, quadratic['row'].to_numpy(), pairs)
+        pairs = quadratic[COEFF].to_numpy() * x[quadratic[COL_L].to_numpy()] * x[quadratic[COL_R].to_numpy()]
+        np.add.at(values, quadratic[ROW].to_numpy(), pairs)
     return values
 
 
 #: Three columns and three rows, every declared row built.
 SOLVER_VECTOR_SPEC = {
-    'dimensions': {'t': {'dtype': 'int'}},
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
     'parameters': {'load': {'dims': ['t']}},
     'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
     'constraints': {'meet': {'dims': ['t'], 'expression': 'x >= load'}},
@@ -415,148 +481,11 @@ SOLVER_VECTOR_SPEC = {
 SOLVER_VECTOR_LOAD = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
 
 
-# ---------------------------------------------------------------------------
-# the sink cases: what a second solver has to earn
-# ---------------------------------------------------------------------------
+def sources_annotations(functions: dict[str, Any]) -> set[str]:
+    """What each function annotates ``sources`` with, which is one type wherever either lane takes it."""
+    import inspect
 
-LP = {
-    'dimensions': {'t': {'dtype': 'int'}},
-    'parameters': {'load': {'dims': ['t']}, 'price': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * price, over=t)'},
-}
-
-#: A convex quadratic objective.
-QP = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}},
-    'variables': {
-        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-        'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'}},
-    #: A linear term beside the quadratic one: a hand-off that passed only ``Q`` drops it.
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * p + p * q + q * q + q * toll, over=g)'},
-}
-
-QP_SOURCES = {
-    'g': ['a', 'b'],
-    'need': pl.DataFrame({'value': [24.0]}),
-    'toll': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 7.0]}),
-}
-
-#: Maximisation and an objective constant, the two things a sink states outside the frames.
-MAX = {
-    'dimensions': {'t': {'dtype': 'int'}},
-    'parameters': {'cap': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {'lim': {'dims': ['t'], 'expression': 'p <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t) + 5'},
-}
-
-MIP = {
-    'dimensions': {'i': {'dtype': 'int'}, 'one': {'dtype': 'int'}},
-    'parameters': {'w': {'dims': ['i']}, 'cap': {'dims': ['one']}},
-    'variables': {'x': {'dims': ['i'], 'domain': 'binary'}},
-    'constraints': {'budget': {'dims': ['one'], 'expression': 'sum(x * w, over=i) <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * w, over=i)'},
-}
-
-INFEASIBLE = {
-    'dimensions': {'t': {'dtype': 'int'}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'p == load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
-
-#: Each case is the ``(model, data)`` pair a call site unpacks:
-#: ``sps.solve(*CASES['MIP'])``.
-CASES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
-    'LP': (
-        LP,
-        {
-            't': [0, 1, 2],
-            'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
-            'price': pl.DataFrame({'t': [0, 1, 2], 'value': [10.0, 20.0, 30.0]}),
-        },
-    ),
-    'MAX': (MAX, {'t': [0, 1], 'cap': pl.DataFrame({'t': [0, 1], 'value': [3.0, 4.0]})}),
-    'MIP': (
-        MIP,
-        {
-            'i': [0, 1, 2],
-            'one': [0],
-            'w': pl.DataFrame({'i': [0, 1, 2], 'value': [2.0, 3.0, 4.0]}),
-            'cap': pl.DataFrame({'one': [0], 'value': [5.0]}),
-        },
-    ),
-    'INFEASIBLE': (INFEASIBLE, {'t': [0], 'load': pl.DataFrame({'t': [0], 'value': [99.0]})}),
-    'QP': (QP, QP_SOURCES),
-}
-
-
-def assert_agrees_with_highs(solver_name: str, case: str, variable: str, constraint: str, *, has_duals: bool) -> None:
-    """A second solver agrees with HiGHS on objective, primal, activity and duals.
-
-    Coordinates as well as values, since columns loaded in a different order
-    still reach the same objective; and duals under ``maximize``, where a sign
-    convention could differ.
-    """
-    import specsolve as sps
-
-    with (
-        sps.solve(*CASES[case], outputs={'activity'}) as highs,
-        sps.solve(*CASES[case], solver_name=solver_name, outputs={'activity'}) as other,
-    ):
-        assert other.termination_condition == highs.termination_condition
-        assert other.objective == pytest.approx(highs.objective)
-
-        expected, got = highs.primal(variable), other.primal(variable)
-        assert got.columns == expected.columns
-        assert got.drop('value').equals(expected.drop('value'))
-        assert got['value'].to_list() == pytest.approx(expected['value'].to_list())
-
-        assert other.activity(constraint)['value'].to_list() == pytest.approx(
-            highs.activity(constraint)['value'].to_list()
-        )
-        if has_duals:
-            assert other.dual(constraint)['value'].to_list() == pytest.approx(highs.dual(constraint)['value'].to_list())
-
-
-def assert_infeasible_reports_both_axes(solver_name: str) -> None:
-    """The status pair, and the solver's own word for it where a user reads it."""
-    import specsolve as sps
-    from specsolve.errors import NoSolutionError
-
-    with sps.solve(*CASES['INFEASIBLE'], solver_name=solver_name) as solution:
-        assert solution.status == 'warning'
-        assert solution.termination_condition == 'infeasible'
-        assert not solution.has_primal
-        assert solution.objective != solution.objective, 'nan, not 0.0'
-        with pytest.raises(NoSolutionError, match='INFEASIBLE'):
-            solution.primal('p')
-
-
-#: A knapsack: the discrete model the update and warm-start tests share.
-ITEMS = [f'item{i}' for i in range(12)]
-KNAPSACK = {
-    'dimensions': {'item': {'dtype': 'str'}},
-    'parameters': {'worth': {'dims': ['item']}, 'weight': {'dims': ['item']}, 'capacity': {'dims': []}},
-    'variables': {'take': {'dims': ['item'], 'domain': 'binary'}},
-    'constraints': {'fits': {'dims': [], 'expression': 'sum(weight * take, over=item) <= capacity'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(take * worth)'},
-}
-
-
-def knapsack_sources(items: list[str] = ITEMS) -> dict[str, pl.DataFrame]:
-    return {
-        'item': pl.DataFrame({'item': items}),
-        'worth': pl.DataFrame({'item': items, 'value': [float(7 * i % 13 + 1) for i in range(len(items))]}),
-        'weight': pl.DataFrame({'item': items, 'value': [float(5 * i % 11 + 1) for i in range(len(items))]}),
-        'capacity': pl.DataFrame({'value': [20.0]}),
-    }
+    return {str(inspect.signature(function).parameters['sources'].annotation) for function in functions.values()}
 
 
 @pytest.fixture(params=sorted(SOLVERS))
@@ -565,3 +494,273 @@ def solver_name(request: pytest.FixtureRequest) -> str:
     if not SOLVERS[request.param].is_available():
         pytest.skip(f'{request.param} is not installed here')
     return str(request.param)
+
+
+def build_program(program, sources) -> BuiltModel:
+    """*program* built over *sources* with no spec behind it, which is what the engine takes below ``specsolve.build``."""
+    from specsolve._api import attach_sources
+    from specsolve._clock import untimed
+    from specsolve._engine import assembly
+
+    return assembly.build(attach_sources(program, sources)[1], assembly.Measured(), untimed)
+
+
+def solve_built(built: BuiltModel) -> Result:
+    """*built* solved by HiGHS and read back, with no model around it."""
+    from specsolve._engine import readback
+
+    with Highs(built.tables) as solver:
+        return readback.result(built, solver.run(built.tables), 'highs', None)
+
+
+# ---------------------------------------------------------------------------
+# sweeps: what test_solve_over.py and test_solve_over_archive.py share
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope='module')
+def sweep() -> Sweep:
+    """The scenario sweep, solved once for every test that only reads it."""
+    from tests.models import scenario_sources
+
+    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'))
+
+
+@pytest.fixture(scope='module')
+def priced() -> Sweep:
+    """The overlapping-window sweep of the expression-bearing model, solved once."""
+    from tests.models import SPENDING, span_sources
+
+    return sps.solve_over(
+        SPENDING,
+        span_sources(12),
+        sps.EachWindow('snapshot', horizon=3, lookahead=3, carry={'soc_initial': 'soc'}),
+    )
+
+
+@pytest.fixture
+def builds(monkeypatch):
+    """`spy(module)` — the models `module.build` produces from here on, live."""
+
+    def spy(module) -> list:
+        built: list = []
+        original = module.build
+        monkeypatch.setattr(module, 'build', lambda *a, **k: built.append(original(*a, **k)) or built[-1])
+        return built
+
+    return spy
+
+
+def answer_of(runs: Sweep) -> pl.DataFrame:
+    """A sweep's record without `solved_at` and `specsolve_run`, which belong to a *run* rather than an answer."""
+    return runs.records.drop('solved_at', 'specsolve_run')
+
+
+def objective_alone(spec, sources, axis, key, **given) -> float:
+    """The objective of one slice, built by `build_slice` and solved alone."""
+    with sps.build_slice(spec, sources, axis, key, **given) as model:
+        return model.solve().objective
+
+
+class CrashError(Exception):
+    """The process dying while an archive is being written."""
+
+
+class Inline:
+    """The whole protocol `solve_over` needs, in nine lines.
+
+    ``executor=`` takes any :class:`concurrent.futures.Executor`, not only a
+    `ProcessPoolExecutor`, so a dask ``Client`` or any other pool plugs in.
+    """
+
+    def submit(self, fn, /, *args, **kwargs):
+        future: Future = Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # a pool reports through the future, never raises
+            future.set_exception(exc)
+        return future
+
+
+def process_pool(method: str) -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(2, mp_context=multiprocessing.get_context(method))
+
+
+@contextlib.contextmanager
+def entered(pool):
+    """The live executor: entered where it is a real pool, taken as-is for `Inline`, which has no ``__enter__``."""
+    if hasattr(pool, '__enter__'):
+        with pool as live:
+            yield live
+    else:
+        yield pool
+
+
+#: Every executor shape the docs name. `fork` is absent: polars' thread pool
+#: does not survive it, and a forked worker *hangs* rather than failing.
+EXECUTORS = [
+    pytest.param(Inline, id='inline-protocol'),
+    pytest.param(lambda: ThreadPoolExecutor(2), id='threads'),
+    pytest.param(lambda: process_pool('spawn'), id='processes-spawn'),
+    pytest.param(
+        lambda: process_pool('forkserver'),
+        id='processes-forkserver',
+        marks=pytest.mark.skipif(
+            'forkserver' not in multiprocessing.get_all_start_methods(),
+            reason='forkserver is not available on this platform',
+        ),
+    ),
+]
+
+
+def rolling_archive(tmp_path: Path, spec: Mapping[str, Any] | None = None, **archive: object) -> Sweep:
+    """The carried rolling horizon of *spec*, ``WINDOW`` by default, archived to ``roll.zip`` with *archive*'s keywords."""
+    from tests.models import CARRIED_AXIS, WINDOW, span_sources
+
+    return sps.solve_over(spec or WINDOW, span_sources(12), CARRIED_AXIS, archive=tmp_path / 'roll.zip', **archive)
+
+
+def _pooled(pool):
+    def shape(tmp_path, *model, **asked):
+        with pool() as live:
+            return sps.solve_over(*model, executor=live, **asked)
+
+    return shape
+
+
+def _archived_as(name: str, reader: str):
+    def shape(tmp_path, *model, **asked):
+        sps.solve_over(*model, archive=tmp_path / name, **asked)
+        return getattr(sps, reader)(tmp_path / name)
+
+    return shape
+
+
+#: Every shape the answer of a sweep takes, under the name a test id carries.
+#: Each solves the sweep it is given, as ``shape(tmp_path, spec, sources, axis, **asked)``,
+#: and hands it back in that shape: held in memory, solved in a pool, archived
+#: as it went, and read or scanned off its directory or its zip.
+SWEEP_SHAPES = {
+    'held': lambda tmp_path, *model, **asked: sps.solve_over(*model, **asked),
+    'threaded': _pooled(lambda: ThreadPoolExecutor(2)),
+    'in-processes': _pooled(lambda: process_pool('spawn')),
+    'archiving': lambda tmp_path, *model, **asked: sps.solve_over(*model, archive=tmp_path / 'run', **asked),
+    'read': _archived_as('run', 'read_archive'),
+    'scanned': _archived_as('run', 'scan_archive'),
+    'archived': _archived_as('run.zip', 'read_archive'),
+}
+
+
+def sweep_shapes(*names: str) -> list:
+    """The named `SWEEP_SHAPES` as parameters, or every one of them."""
+    return [pytest.param(SWEEP_SHAPES[name], id=name) for name in names or SWEEP_SHAPES]
+
+
+# ---------------------------------------------------------------------------
+# expression_reader: what tests/test_expression_reader.py shares with its tests of the inside
+# ---------------------------------------------------------------------------
+
+EXPRESSION_READER_SPEC = {
+    'dimensions': {
+        'snapshot': {'dtype': 'int', 'ordered': True},
+        'generator': {'dtype': 'str'},
+    },
+    'parameters': {
+        'p_max': {'dims': ['generator']},
+        'cost': {'dims': ['generator']},
+        'load': {'dims': ['snapshot']},
+    },
+    'variables': {
+        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
+    },
+    'expressions': {
+        'total_gen': 'sum(p, over=generator)',
+        'spend': 'sum(p * cost, over=generator)',
+        'answer': '21 * 2',
+        'total_cost': 'sum(sum(p * cost, over=generator), over=snapshot)',
+        'squared': 'sum(p * p, over=generator)',
+        'price': 'dual(balance)',
+        'weighted': 'dual(balance) * total_gen',
+        'rational': '1 / (1 + total_gen)',
+    },
+    'constraints': {
+        'balance': {'dims': ['snapshot'], 'expression': 'total_gen == load'},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(sum(p * cost, over=generator), over=snapshot)'},
+}
+
+
+def expression_reader_sources() -> dict[str, pl.DataFrame]:
+    return {
+        'snapshot': [0, 1, 2],
+        'generator': ['g1', 'g2'],
+        'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [100.0, 100.0]}),
+        'cost': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 20.0]}),
+        'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [50.0, 120.0, 80.0]}),
+    }
+
+
+@pytest.fixture
+def expression_reader_archived(tmp_path):
+    """A solve written to an archive, which carries the spec and sources back."""
+    with sps.build(EXPRESSION_READER_SPEC, expression_reader_sources()) as model:
+        model.solve(archive=tmp_path / 'run.zip')
+    return tmp_path / 'run.zip'
+
+
+# ---------------------------------------------------------------------------
+# relational: what tests/test_relational.py shares with its tests of the inside
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# model 1: dispatch (the spec example)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def relational_dispatch_data():
+    """The spec's dispatch instance, with one generator retired to `p_max = 0`, which the `where` leaves absent."""
+    from tests.oracle import pd
+
+    rng = np.random.default_rng(7)
+    n_s, n_g = 40, 6
+    gens = pd.DataFrame(
+        {
+            'generator': [f'g{i}' for i in range(n_g)],
+            'p_max': rng.uniform(50, 200, n_g).round(3),
+            'cost': rng.uniform(5, 100, n_g).round(3),
+        }
+    )
+    gens.loc[1, 'p_max'] = 0.0
+    load = pd.DataFrame(
+        {
+            'snapshot': np.arange(n_s),
+            'value': (rng.uniform(0.2, 0.7, n_s) * gens['p_max'].sum()).round(3),
+        }
+    )
+    return gens, load
+
+
+# ---------------------------------------------------------------------------
+# update: what tests/test_update.py shares with its tests of the inside
+# ---------------------------------------------------------------------------
+
+UPDATE_GENERATORS = ['wind', 'solar', 'gas']
+UPDATE_SNAPSHOTS = [0, 1, 2, 3]
+UPDATE_COORDINATES = {'snapshot': UPDATE_SNAPSHOTS, 'generator': UPDATE_GENERATORS}
+
+
+def update_sources() -> dict[str, pl.DataFrame]:
+    """`examples/dispatch.yaml`'s data, small enough to read in a failure."""
+    return {
+        'p_max': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [100.0, 60.0, 200.0]}),
+        'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 50.0]}),
+        'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [40.0, 80.0, 55.0, 95.0]}),
+    }
+
+
+@pytest.fixture
+def update_model(dispatch_yaml):
+    """The example dispatch on its own data, built and open for the test's duration."""
+    with sps.build(dispatch_yaml, update_sources() | UPDATE_COORDINATES) as model:
+        yield model

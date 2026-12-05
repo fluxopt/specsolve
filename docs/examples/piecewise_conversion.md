@@ -1,6 +1,7 @@
 # piecewise_conversion
 
-Converters whose flows share one curve, where **how many flows** is data.
+Heat and power from converters whose flows share one curve each, where how many
+flows a converter has is data.
 
 > **✔ Agrees with hand-written linopy 0.10.0** — objective **5990**, matched to `rtol=1e-06`.
 
@@ -14,17 +15,6 @@ three there, and a unit with a fourth is a row in a table.
 
 $$\mathit{rate}_{f,t} = \sum_{k \in \mathcal{K}_{c(f)}} \lambda_{c(f),t,k}\, v_{f,k} \qquad \forall\thinspace f, t$$
 
-[`piecewise:`](https://mathspec.readthedocs.io/en/latest/reference/language/piecewise/) cannot say that: its `links:`
-are a list, so the arity would have to be written out. **The formulation it
-would have emitted is four ordinary declarations:**
-
-| what | how |
-|---|---|
-| the weights | a variable over `[converter, time, bp]`, masked by `where: bp_present` |
-| on one segment | [`sos:`](https://mathspec.readthedocs.io/en/latest/reference/language/piecewise/#sos) `type: 2` over that variable |
-| one operating point | `sum(weight, over=bp) == 1` |
-| the tie | one row per **flow**, reading its converter's weights through `at(…, by=converter_of, over=converter, into=flow)` |
-
 <!-- math:begin -->
 <details markdown="1">
 <summary>The same model, as math</summary>
@@ -35,64 +25,30 @@ Least-cost heat and power from two converters whose flows are tied to one piecew
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{T}`$ | index $`t`$ — `time` — dispatch periods |
+| $`\mathcal{B}`$ | index $`b`$ — `bp` — breakpoints, as many as the longest curve needs |
 | $`\mathcal{C}`$ | index $`c`$ — `converter` with $`\mathrm{converter\_of}: \mathcal{F} \to \mathcal{C}`$ — units converting one carrier into others |
 | $`\mathcal{F}`$ | index $`f`$ — `flow` with $`\mathrm{converter\_of}: \mathcal{F} \to \mathcal{C}`$ — a converter's inputs and outputs, one row each |
-| $`\mathcal{B}`$ | index $`b`$ — `bp` — breakpoints, as many as the longest curve needs |
+| $`\mathcal{T}`$ | index $`t`$ — `time` — dispatch periods |
 
 #### Parameters
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathrm{bp\_rate}`$ | `bp_rate` over $`\mathcal{F} \times \mathcal{B}`$ — what each flow runs at, at each breakpoint of its converter's curve |
-| $`\mathrm{bp\_present}`$ | `bp_present` over $`\mathcal{C} \times \mathcal{B}`$ — how far each converter's curve runs |
-| $`\mathrm{rate}^{\mathrm{max}}`$ | `rate_max` over $`\mathcal{F}`$ — what each flow runs at when its converter is at its last breakpoint |
-| $`\mathrm{is\_heat}`$ | `is_heat` over $`\mathcal{F}`$ — which flows deliver heat |
-| $`\mathrm{is\_power}`$ | `is_power` over $`\mathcal{F}`$ — which flows deliver power |
-| $`\mathrm{fuel\_price}`$ | `fuel_price` over $`\mathcal{F}`$ — what a unit of each input flow costs |
+| $`\mathrm{bp\_present}`$ | `bp_present` over $`\mathcal{B} \times \mathcal{C}`$, `false` where the data has no row — how far each converter's curve runs |
+| $`\mathrm{bp\_rate}`$ | `bp_rate` over $`\mathcal{B} \times \mathcal{F}`$, `absent` where the data has no row — what each flow runs at, at each breakpoint of its converter's curve |
+| $`\mathrm{fuel\_price}`$ | `fuel_price` over $`\mathcal{F}`$, $`0`$ where the data has no row — what a unit of each input flow costs |
 | $`\mathrm{heat\_demand}`$ | `heat_demand` over $`\mathcal{T}`$ — heat to be delivered |
+| $`\mathrm{is\_heat}`$ | `is_heat` over $`\mathcal{F}`$, $`0`$ where the data has no row — which flows deliver heat |
+| $`\mathrm{is\_power}`$ | `is_power` over $`\mathcal{F}`$, $`0`$ where the data has no row — which flows deliver power |
 | $`\mathrm{power\_demand}`$ | `power_demand` over $`\mathcal{T}`$ — power to be delivered |
+| $`\mathrm{rate}^{\mathrm{max}}`$ | `rate_max` over $`\mathcal{F}`$ — what each flow runs at when its converter is at its last breakpoint |
 
 #### Variables
 
 | Symbol | Meaning |
 |---|---|
 | $`\mathit{rate}`$ | `rate` over $`\mathcal{F} \times \mathcal{T}`$ — what each flow runs at |
-| $`\mathit{weight}`$ | `weight` over $`\mathcal{C} \times \mathcal{T} \times \mathcal{B}`$ — how much of each breakpoint the converter's operating point is made of — one convex combination per converter and period, over the breakpoints its own curve runs to |
-
-Upright is what the data supplies — a parameter such as $`\mathrm{bp\_rate}`$, a coordinate map, a label — and italic is what the solver chooses, such as $`\mathit{rate}`$. An index is italic too, being what a quantifier chooses, and a set is script.
-
-#### Objective
-
-```math
-\min \sum_{t \in \mathcal{T}} \sum_{f \in \mathcal{F}} \mathit{rate}_{f,t} \cdot \mathrm{fuel\_price}_{f}
-```
-
-#### Subject to
-
-**`one_operating_point`**
-
-```math
-\sum_{b \in \mathcal{B}} \mathit{weight}_{c,t,b} = 1 \qquad \forall\, c \in \mathcal{C},\ t \in \mathcal{T}
-```
-
-**`on_the_curve`**
-
-```math
-\mathit{rate}_{f,t} = \sum_{b \in \mathcal{B}} \mathit{weight}_{\mathrm{converter\_of}(f),t,b} \cdot \mathrm{bp\_rate}_{f,b} \qquad \forall\, f \in \mathcal{F},\ t \in \mathcal{T}
-```
-
-**`heat_balance`**
-
-```math
-\sum_{f \in \mathcal{F}} \mathit{rate}_{f,t} \cdot \mathrm{is\_heat}_{f} = \mathrm{heat\_demand}_{t} \qquad \forall\, t \in \mathcal{T}
-```
-
-**`power_balance`**
-
-```math
-\sum_{f \in \mathcal{F}} \mathit{rate}_{f,t} \cdot \mathrm{is\_power}_{f} = \mathrm{power\_demand}_{t} \qquad \forall\, t \in \mathcal{T}
-```
+| $`\mathit{weight}`$ | `weight` over $`\mathcal{B} \times \mathcal{C} \times \mathcal{T}`$ — how much of each breakpoint the converter's operating point is made of — one convex combination per converter and period, over the breakpoints its own curve runs to |
 
 #### Variable domains
 
@@ -105,19 +61,51 @@ Upright is what the data supplies — a parameter such as $`\mathrm{bp\_rate}`$,
 **`weight`**
 
 ```math
-0 \le \mathit{weight}_{c,t,b} \le 1 \qquad \forall\, c \in \mathcal{C},\ t \in \mathcal{T},\ b \in \mathcal{B} \,:\, \mathrm{bp\_present}_{c,b}
+0 \le \mathit{weight}_{b,c,t} \le 1 \qquad \forall\, b \in \mathcal{B},\ c \in \mathcal{C},\ t \in \mathcal{T} \,:\, \mathrm{bp\_present}_{b,c}
+```
+
+#### Objective
+
+```math
+\min \sum_{t \in \mathcal{T}} \sum_{f \in \mathcal{F}} \mathit{rate}_{f,t} \cdot \mathrm{fuel\_price}_{f}
+```
+
+#### Subject to
+
+**`heat_balance`**
+
+```math
+\sum_{f \in \mathcal{F}} \mathit{rate}_{f,t} \cdot \mathrm{is\_heat}_{f} = \mathrm{heat\_demand}_{t} \qquad \forall\, t \in \mathcal{T}
+```
+
+**`on_the_curve`**
+
+```math
+\mathit{rate}_{f,t} = \sum_{b \in \mathcal{B}} \mathit{weight}_{b,\mathrm{converter\_of}(f),t} \cdot \mathrm{bp\_rate}_{b,f} \qquad \forall\, f \in \mathcal{F},\ t \in \mathcal{T}
+```
+
+**`one_operating_point`**
+
+```math
+\sum_{b \in \mathcal{B}} \mathit{weight}_{b,c,t} = 1 \qquad \forall\, c \in \mathcal{C},\ t \in \mathcal{T}
+```
+
+**`power_balance`**
+
+```math
+\sum_{f \in \mathcal{F}} \mathit{rate}_{f,t} \cdot \mathrm{is\_power}_{f} = \mathrm{power\_demand}_{t} \qquad \forall\, t \in \mathcal{T}
 ```
 
 **`on_one_segment`**
 
 ```math
-\left( \mathit{weight}_{c,t,b} \right)_{b \in \mathcal{B}} \in \mathrm{SOS}2 \qquad \forall\, c \in \mathcal{C},\ t \in \mathcal{T}
+\left( \mathit{weight}_{b,c,t} \right)_{b \in \mathcal{B}} \in \mathrm{SOS}2 \qquad \forall\, c \in \mathcal{C},\ t \in \mathcal{T}
 ```
 
 </details>
 <!-- math:end -->
 
-The tabs start from [the instance's tables](../howto/data.md) — one frame per parameter.
+The tabs start from [the instance's tables](../howto/data.md) — one table per parameter.
 
 === "specsolve"
 
@@ -131,6 +119,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one frame per 
       time:
         description: dispatch periods
         dtype: int
+        ordered: true
       converter:
         description: units converting one carrier into others
         dtype: str
@@ -140,6 +129,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one frame per 
       bp:
         description: breakpoints, as many as the longest curve needs
         dtype: int
+        ordered: true
 
     relations:
       converter_of:
@@ -151,22 +141,27 @@ The tabs start from [the instance's tables](../howto/data.md) — one frame per 
       bp_rate:
         description: what each flow runs at, at each breakpoint of its converter's curve
         dims: [flow, bp]
+        missing: absent
       bp_present:
         description: how far each converter's curve runs
         dims: [converter, bp]
         dtype: bool
+        missing: false
       rate_max:
         description: what each flow runs at when its converter is at its last breakpoint
         dims: [flow]
       is_heat:
         description: which flows deliver heat
         dims: [flow]
+        missing: 0
       is_power:
         description: which flows deliver power
         dims: [flow]
+        missing: 0
       fuel_price:
         description: what a unit of each input flow costs
         dims: [flow]
+        missing: 0
       heat_demand:
         description: heat to be delivered
         dims: [time]
@@ -209,7 +204,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one frame per 
       on_the_curve:
         description: every flow reads its own value off its converter's weights
         dims: [flow, time]
-        expression: rate == sum(at(weight, by=converter_of, over=converter, into=flow) * bp_rate, over=bp)
+        expression: rate == sum(at(weight, by=converter_of[converter]) * bp_rate, over=bp)
       heat_balance:
         description: heat delivered meets the demand
         dims: [time]
@@ -226,9 +221,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one frame per 
     ```
 
     ```python
-    # sources: parameter name -> frame or parquet path
-    with sps.solve(to_spec('examples/piecewise_conversion.yaml').expand(), sources) as solution:
-        solution.objective  # 5990.0
+    # sources: parameter name -> table or parquet path
+    with sps.solve(to_spec('examples/piecewise_conversion.yaml').expand(), sources) as result:
+        result.objective  # 5990.0
     ```
 
 === "linopy"
@@ -265,24 +260,6 @@ The tabs start from [the instance's tables](../howto/data.md) — one frame per 
         m.add_objective((rate * price).sum())
         return m
     ```
-
-## What it exercises
-
-**The arity is a row count.** `on_the_curve` builds one row per flow, so a
-converter tying three expressions and one tying two are the same declaration.
-Nothing in the file says how many flows a converter has; the `converter_of`
-relation does, and it is data.
-
-**The mask is the variable's own.** `where: bp_present` decides which weights
-exist, and an [`sos:`](https://mathspec.readthedocs.io/en/latest/reference/language/piecewise/#sos) set is over the
-members present, so the boiler's three-breakpoint curve and the CHP's four sit
-on one axis with nothing padded. A solver without SOS gets binaries and linking
-rows for the same set, which multiply by the member's own upper bound — 1 here,
-because a weight is at most one.
-
-linopy's `add_piecewise_formulation` ties N expressions to one basis too, but
-its pairs are an argument list, so the linopy tab writes the arity out per
-converter in a Python loop. That loop is what moves into the data here.
 
 ---
 

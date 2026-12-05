@@ -1,0 +1,105 @@
+The whole architecture, one model, one stage at a time — run it and read.
+
+spec: examples/walkthrough/walkthrough.yaml
+
+[1] YAML text -> validated Spec  (mathspec.to_spec)
+    dimensions   generator, snapshot
+    parameters   cost, load, p_max
+    variables    p
+    constraints  power_balance
+    expressions  total_supply    <- tier 2, still present
+    macros       weighted_sum   <- tier 2, still present
+
+[2] expand macros -> core AST  (Spec.program)
+    written      'sum(weighted_sum(p, cost, over=generator))'
+    core AST     Sum(operand=Sum(operand=Multiply(left=VariableReference(name='p', dims=('generator', 'snapshot')), right=ParameterReference(name='cost', dims=('generator',)), dims=('generator', 'snapshot')), over=(Axis(dimension='generator', column=None),), dims=('snapshot',)), over=(Axis(dimension='snapshot', column=None),), dims=())
+                 ^ the macro is gone: sum(p * cost, over=generator)
+
+[3] a spec -> the program both lanes build from  (Spec.program)
+    Program(
+      p: Variable(dims=('generator', 'snapshot'), where=Mask(root=ParameterComparison(name='p_max', op='>', value=0.0, dims=('generator',))), lower=Constant(value=0.0, dims=()), upper=ParameterReference(name='p_max', dims=('generator',)), domain='continuous', missing='absent', description='output of a generator in a snapshot — the `where` drops the retired unit entirely, so the built model is smaller than the coordinate product')
+      power_balance: Constraint(dims=('snapshot',), lhs=ExpressionReference(name='total_supply', body=Sum(operand=VariableReference(name='p', dims=('generator', 'snapshot')), over=(Axis(dimension='generator', column=None),), dims=('snapshot',)), dims=('snapshot',)), sense='==', rhs=ParameterReference(name='load', dims=('snapshot',)), where=None, description='the fleet meets the load exactly in every snapshot')
+      Objective(sense='minimize', expression=Sum(operand=Sum(operand=Multiply(left=VariableReference(name='p', dims=('generator', 'snapshot')), right=ParameterReference(name='cost', dims=('generator',)), dims=('generator', 'snapshot')), over=(Axis(dimension='generator', column=None),), dims=('snapshot',)), over=(Axis(dimension='snapshot', column=None),), dims=()), description='total cost of generation over every snapshot')
+    )
+    ^ frozen dataclasses, no macro, no YAML, no linopy, no engine
+
+[4] plan + data -> the model tables  (_engine/assembly.py)
+    cols                   18 rows
+    obj                     6 rows
+    rows                    6 rows
+    A                      18 rows
+
+    cols/rows/A/obj = the LP itself, in COO form:
+    a column is a bound and a cost, a row a sense and a rhs,
+    and A is every nonzero coefficient as (row, col, coeff).
+
+    where "p_max > 0" is not a mask array — it is row absence:
+    p has 18 rows, not 24: retired oil never becomes a column.
+    shape: (4, 3)
+    ┌───────────┬──────────┬───────────────┐
+    │ generator ┆ snapshot ┆ specsolve_col │
+    │ ---       ┆ ---      ┆ ---           │
+    │ enum      ┆ i64      ┆ i64           │
+    ╞═══════════╪══════════╪═══════════════╡
+    │ wind      ┆ 0        ┆ 0             │
+    │ wind      ┆ 1        ┆ 1             │
+    │ wind      ┆ 2        ┆ 2             │
+    │ wind      ┆ 3        ┆ 3             │
+    └───────────┴──────────┴───────────────┘
+
+[5] sink: stream the tables to an LP file  (_sinks/lp_file.py)
+    min
+    
+    obj:
+    +50.0 x12
+    +50.0 x13
+    +50.0 x14
+    +50.0 x15
+    +50.0 x16
+    +50.0 x17
+    
+    s.t.
+    ... (64 lines total)
+
+[6] sink: batches -> highspy -> solution tables  (_sinks/highs.py)
+    status     ok (optimal)
+    objective  1,000.0
+    shape: (6, 3)
+    ┌───────────┬──────────┬───────┐
+    │ generator ┆ snapshot ┆ value │
+    │ ---       ┆ ---      ┆ ---   │
+    │ str       ┆ i64      ┆ f64   │
+    ╞═══════════╪══════════╪═══════╡
+    │ wind      ┆ 0        ┆ 80.0  │
+    │ wind      ┆ 1        ┆ 60.0  │
+    │ wind      ┆ 2        ┆ 90.0  │
+    │ wind      ┆ 3        ┆ 100.0 │
+    │ wind      ┆ 4        ┆ 80.0  │
+    │ wind      ┆ 5        ┆ 100.0 │
+    └───────────┴──────────┴───────┘
+    shape: (3, 2)
+    ┌──────────┬───────┐
+    │ snapshot ┆ value │
+    │ ---      ┆ ---   │
+    │ i64      ┆ f64   │
+    ╞══════════╪═══════╡
+    │ 0        ┆ 80.0  │
+    │ 1        ┆ 120.0 │
+    │ 2        ┆ 150.0 │
+    └──────────┴───────┘
+                 ^ the named expression, read back at the solution
+
+[7] and what the language refuses  (mathspec)
+
+    an operator that is not in the closed built-in set:
+    caught by check() as SchemaError
+      Constraint 'cumulative': Unknown operator 'cumsum'.
+      Available: ['at', 'dual', 'shift', 'sum', 'sum_back']
+      Define 'cumsum' as a macro under 'macros:' if it composes built-ins. A file cannot add an operator: see docs/about/limits.md.
+
+    variable x variable x variable — the ceiling is degree 2, not "nonlinear is fine":
+    caught by check() as SchemaError
+      The objective: this product is degree 3, and the limit is degree 2.
+      Multiply by a parameter instead, or declare a variable constrained to equal the inner product.
+
+docs/development/architecture.md has the rules these stages enforce.

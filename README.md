@@ -10,35 +10,51 @@
 
 <!-- --8<-- [end:badges] -->
 
-**Solve an optimisation problem written in YAML. Attach your data as tables, and
-keep the solver loaded for quick updates and warm starts.**
+<!-- --8<-- [start:tagline] -->
+
+**Optimisation as a data pipeline.** Tables in, polars builds the model, tables
+out. Every solve can be kept as parquet, to query, share or solve again.
+
+<!-- --8<-- [end:tagline] -->
 
 <!-- --8<-- [start:intro] -->
 
-specsolve solves [mathspec](https://github.com/energy-models/mathspec) specs.
-A spec states the math, and mathspec checks it before any data exists.
-specsolve attaches your tables to the spec, builds the resulting model on
-polars, and hands it to HiGHS, Gurobi or Xpress.
+specsolve solves linear and mixed-integer models from tables. You pass a model
+file and your data as Arrow tables or parquet paths. specsolve builds the model
+on polars, hands it to HiGHS, Gurobi or Xpress, and returns tidy tables. The
+model file is written in [mathspec](https://github.com/energy-models/mathspec),
+which states the math and checks it before any data exists.
 
 <!-- --8<-- [end:intro] -->
 
 <!-- --8<-- [start:benefits] -->
 
 - **Tables in, tables out.** Pass any Arrow table, such as polars, pandas or
-  DuckDB, or a parquet path. Results come back as tables, and an archive keeps
-  the spec, its data and its results as parquet, ready for queries, plots or
-  BI. [Tables in, tables out →](https://specsolve.readthedocs.io/en/latest/tables/)
-- **Sweeps and rolling horizons built in.** One call runs scenario sweeps,
-  rolling horizons and myopic pathways over the same spec. Each window is
-  checked against how the model couples before it runs. [Sweep a model →](https://specsolve.readthedocs.io/en/latest/sweep/)
-- **Fast, and hard to get wrong.** Tables hold only the rows that exist, so a
-  model's topology does not change its cost. The solver stays loaded:
-  `update()` puts new numbers on it, and the next solve carries on from where
-  the last one ended. The API is a handful of verbs, with nothing to tune.
+  DuckDB, or a parquet path. Each variable, dual and expression comes back as a
+  tidy table with one row per coordinate.
+  [Your data →](https://specsolve.readthedocs.io/en/latest/tables/)
+- **Every solve is an archive.** `archive=` writes the model, its data and its
+  answer as parquet, with the solver and versions that made it. `scan_archive`
+  reads it where it lies and solves the same question again, and a directory
+  of runs reads as one set of tables.
+  [Archiving a solve →](https://specsolve.readthedocs.io/en/latest/howto/archiving/)
+- **Fast from the first call.** A script that builds one small model and hands
+  it to the solver finishes in about half a second, about half of linopy's time
+  ([#2031](https://github.com/fluxopt/specsolve/pull/2031)). The solver stays
+  loaded: `update()` puts new numbers on it, and the next solve carries on from
+  where the last one ended.
   [Benchmarks →](https://specsolve.readthedocs.io/en/latest/about/benchmarks/)
+- **No slow way to write a model.** In linopy or Pyomo, the model is Python
+  code, and slow code builds slowly. A specsolve model is a YAML file with data
+  attached, and specsolve makes sure it builds fast.
+  [Coming from linopy →](https://specsolve.readthedocs.io/en/latest/about/linopy/)
+- **Sweeps and rolling horizons built in.** One call runs scenario sweeps,
+  rolling horizons and myopic pathways over the same model. specsolve checks
+  each window against how the model couples before it runs.
+  [A model too large for one solve →](https://specsolve.readthedocs.io/en/latest/sweep/)
 - **Validated against PyPSA.** PyPSA's model is one file here, grown rung by
   rung through storage, unit commitment, multi-period and stochastic runs. All
-  16 rungs match PyPSA's objective, and 12 match its duals row for row.
+  58 rungs match PyPSA's objective, and 36 match its duals row for row.
   [The PyPSA ladder →](https://specsolve.readthedocs.io/en/latest/examples/pypsa_ladder/)
 
 <!-- --8<-- [end:benefits] -->
@@ -49,7 +65,7 @@ polars, and hands it to HiGHS, Gurobi or Xpress.
 ```yaml
 # dispatch.yaml
 dimensions:
-  snapshot: {dtype: int}
+  snapshot: {dtype: int, ordered: true}
   generator: {dtype: str}
 parameters:
   p_max: {dims: [generator]}
@@ -90,7 +106,7 @@ print(result.primal('p'))  # (3)!
 print(result.dual('power_balance'))
 
 base = sps.scan_archive('runs/base/')  # (4)!
-print(base.result.primal('p').group_by('generator').agg(pl.col('value').sum()))
+print(base.primal('p').group_by('generator').agg(pl.col('value').sum()))
 ```
 
 1. A source is any table: polars, pandas, pyarrow or DuckDB. It can also be a
@@ -123,9 +139,9 @@ specsolve, see
 
 ## Prior art
 
-The YAML surface comes from [Calliope](https://github.com/calliope-project/calliope),
+The YAML format comes from [Calliope](https://github.com/calliope-project/calliope),
 and [linopy](https://github.com/PyPSA/linopy) supplies the vocabulary, the
-oracle and every benchmark denominator.
+linopy lane every build is checked against, and every benchmark denominator.
 [Prior art and credit](https://specsolve.readthedocs.io/en/latest/about/prior-art/)
 says what came from each.
 
@@ -139,7 +155,7 @@ Alpha, pre-1.0.
 you depend on this, and read the
 [changelog](https://github.com/fluxopt/specsolve/blob/main/CHANGELOG.md) before
 upgrading. A retired spelling fails at load and names its rewrite. Real models
-round-trip through solve and are tested against linopy. The accepted surface
+round-trip through solve and are tested against linopy. The accepted format
 is not yet frozen.
 
 <!-- --8<-- [end:status] -->

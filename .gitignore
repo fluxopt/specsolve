@@ -17,7 +17,7 @@ htmlcov/
 venv/
 .idea/
 .pixi/
-pixi.lock
+uv.lock
 
 bench/.cache/
 .benchmarks/
@@ -36,3 +36,7 @@ docs/*.pdf
 !docs/benchmarks-scaling.html
 
 bench/results/.inflight
+node_modules/
+
+# The reproductions `pixi run fuzz-fresh` writes.
+fuzz-findings/

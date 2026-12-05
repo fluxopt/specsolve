@@ -6,86 +6,19 @@ Watch it for drift.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import polars as pl
 
 from tests.fixtures import override, raw_of
 
-NONCONVEX_YAML = """
-dimensions:
-  snapshot: {dtype: int}
-  bp: {dtype: int}
-
-parameters:
-  load: {dims: [snapshot]}
-  bp_x: {dims: [bp]}
-  bp_y: {dims: [bp]}
-
-variables:
-  p:
-    dims: [snapshot]
-    bounds: {lower: 0, upper: 100}
-  op_cost:
-    dims: [snapshot]
-    bounds: {lower: 0}
-
-piecewise:
-  cost_curve:
-    over: bp
-    links:
-      - [p, bp_x]
-      - [op_cost, bp_y]
-
-constraints:
-  balance:
-    dims: [snapshot]
-    expression: p == load
-
-objective:
-  sense: minimize
-  expression: sum(op_cost, over=snapshot)
-"""
+NONCONVEX_YAML = (Path(__file__).parent / 'frozen' / 'models' / 'piecewise_nonconvex.yaml').read_text()
 #: The same restriction said as a set; it reaches the default's optimum on every sink.
 SOS2_SPEC = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
-#: two dims in the frame, so the emitted ``dims`` has an order to get wrong.
-TWO_DIM_YAML = """
-dimensions:
-  snapshot: {dtype: int}
-  generator: {dtype: str}
-  bp: {dtype: int}
-
-parameters:
-  load: {dims: [snapshot]}
-  bp_x: {dims: [generator, bp]}
-  bp_y: {dims: [generator, bp]}
-
-variables:
-  p:
-    dims: [snapshot, generator]
-    bounds: {lower: 0, upper: 100}
-  op_cost:
-    dims: [snapshot, generator]
-    bounds: {lower: 0}
-
-piecewise:
-  cost_curve:
-    over: bp
-    links:
-      - [p, bp_x]
-      - [op_cost, bp_y]
-
-constraints:
-  balance:
-    dims: [snapshot]
-    expression: sum(p, over=generator) == load
-
-objective:
-  sense: minimize
-  expression: sum(sum(op_cost, over=generator), over=snapshot)
-"""
 CHP_YAML = """
 dimensions:
-  snapshot: {dtype: int}
-  bp: {dtype: int}
+  snapshot: {dtype: int, ordered: true}
+  bp: {dtype: int, ordered: true}
 
 parameters:
   load: {dims: [snapshot]}
@@ -106,11 +39,12 @@ variables:
 
 piecewise:
   chp:
-    over: bp
+    along: bp
+    dims: [snapshot]
     links:
-      - [power, power_bp]
-      - [fuel, fuel_bp]
-      - [heat, heat_bp]
+      power: [power, power_bp]
+      fuel: [fuel, fuel_bp]
+      heat: [heat, heat_bp]
 
 constraints:
   balance:
@@ -123,8 +57,8 @@ objective:
 """
 GATED_YAML = """
 dimensions:
-  snapshot: {dtype: int}
-  bp: {dtype: int}
+  snapshot: {dtype: int, ordered: true}
+  bp: {dtype: int, ordered: true}
 
 parameters:
   load: {dims: [snapshot]}
@@ -145,10 +79,11 @@ variables:
 
 piecewise:
   cost_curve:
-    over: bp
+    along: bp
+    dims: [snapshot]
     links:
-      - [p, bp_x]
-      - [op_cost, bp_y]
+      p: [p, bp_x]
+      op_cost: [op_cost, bp_y]
     activity: u
 
 constraints:
@@ -165,56 +100,8 @@ objective:
 """
 
 
-LP_SPEC = """
-description: dispatch whose cost is read off a convex curve, stated as its segment lines
-
-dimensions:
-  snapshot: {dtype: int, description: dispatch periods}
-  bp: {dtype: int, description: breakpoints of the cost curve}
-
-parameters:
-  load: {dims: [snapshot], description: demand to be met}
-  bp_x: {dims: [bp], description: breakpoint output levels}
-  bp_y: {dims: [bp], description: cost at each breakpoint}
-
-variables:
-  p:
-    dims: [snapshot]
-    bounds: {lower: 0, upper: 100}
-    description: dispatched power
-  op_cost:
-    dims: [snapshot]
-    bounds: {lower: 0}
-    description: operating cost, read off the curve
-  running:
-    dims: [snapshot]
-    domain: binary
-    description: unused here; a gate for the case lp cannot take one
-
-piecewise:
-  cost_curve:
-    description: cost bounded below by the curve, which is exact where the curve is convex
-    over: bp
-    links:
-      - [p, bp_x]
-      - [op_cost, bp_y, '>=']
-    method: lp
-
-constraints:
-  balance:
-    dims: [snapshot]
-    expression: p == load
-    description: output meets demand
-
-objective:
-  sense: minimize
-  expression: sum(op_cost, over=snapshot)
-  description: total operating cost
-"""
-
-
-def curve_frame(points: dict) -> pl.DataFrame:
-    """A per-generator curve ``{(generator, bp): value}`` as the tidy frame it is supplied as."""
+def curve_table(points: dict) -> pl.DataFrame:
+    """A per-generator curve ``{(generator, bp): value}`` as the tidy table it is supplied as."""
     return pl.DataFrame(
         {
             'generator': [g for g, _ in points],

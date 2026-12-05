@@ -14,11 +14,13 @@ Example::
         return result.objective
 """
 
-from specsolve.api import Model
-from specsolve.archive import ArchivedInputs, ResultArchive, SweepArchive
-from specsolve.relational.answer_layout import Metrics, Output, Provenance, Record
-from specsolve.relational.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result, Start
-from specsolve.sweep import Sweep
+from specsolve._answer.outputs import Output
+from specsolve._answer.records import Metrics, Provenance, Record, SolverSettings
+from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result
+from specsolve._api import Model
+from specsolve._archive import ArchivedInputs
+from specsolve._start import Start
+from specsolve._sweep.sweep import Sweep
 
 __all__ = [
     'ArchivedInputs',
@@ -31,8 +33,7 @@ __all__ = [
     'Provenance',
     'Record',
     'Result',
-    'ResultArchive',
+    'SolverSettings',
     'Start',
     'Sweep',
-    'SweepArchive',
 ]

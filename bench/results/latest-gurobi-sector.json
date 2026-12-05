@@ -1,0 +1,4786 @@
+{
+    "machine_info": {
+        "node": "bench-box",
+        "processor": "",
+        "machine": "x86_64",
+        "python_compiler": "GCC 15.3.0",
+        "python_implementation": "CPython",
+        "python_implementation_version": "3.12.16",
+        "python_version": "3.12.16",
+        "python_build": [
+            "main",
+            "Oct 26 2026 11:37:43"
+        ],
+        "release": "7.0.0-29-generic",
+        "system": "Linux",
+        "cpu": {
+            "python_version": "3.12.16.final.0 (64 bit)",
+            "cpuinfo_version": [
+                10,
+                1,
+                1
+            ],
+            "cpuinfo_version_string": "10.1.1",
+            "arch": "X86_64",
+            "bits": 64,
+            "count": 8,
+            "arch_string_raw": "x86_64",
+            "vendor_id_raw": "AuthenticAMD",
+            "brand_raw": "AMD EPYC-Milan Processor",
+            "hz_advertised_friendly": "2.1969 GHz",
+            "hz_actual_friendly": "2.1969 GHz",
+            "hz_advertised": [
+                2196898000,
+                0
+            ],
+            "hz_actual": [
+                2196898000,
+                0
+            ],
+            "stepping": 1,
+            "model": 1,
+            "family": 25,
+            "flags": [
+                "3dnowprefetch",
+                "abm",
+                "adx",
+                "aes",
+                "apic",
+                "arat",
+                "avx",
+                "avx2",
+                "bmi1",
+                "bmi2",
+                "clflush",
+                "clflushopt",
+                "clwb",
+                "clzero",
+                "cmov",
+                "cmp_legacy",
+                "cpuid",
+                "cr8_legacy",
+                "cx16",
+                "cx8",
+                "de",
+                "extd_apicid",
+                "f16c",
+                "fma",
+                "fpu",
+                "fsgsbase",
+                "fxsr",
+                "fxsr_opt",
+                "ht",
+                "hypervisor",
+                "ibpb",
+                "ibrs",
+                "invpcid",
+                "lahf_lm",
+                "lm",
+                "mca",
+                "mce",
+                "misalignsse",
+                "mmx",
+                "mmxext",
+                "movbe",
+                "msr",
+                "mtrr",
+                "nopl",
+                "nx",
+                "ospke",
+                "osvw",
+                "osxsave",
+                "pae",
+                "pat",
+                "pcid",
+                "pclmulqdq",
+                "pdpe1gb",
+                "perfctr_core",
+                "pge",
+                "pku",
+                "pni",
+                "popcnt",
+                "pse",
+                "pse36",
+                "rdpid",
+                "rdrand",
+                "rdrnd",
+                "rdseed",
+                "rdtscp",
+                "rep_good",
+                "sep",
+                "sha",
+                "sha_ni",
+                "smap",
+                "smep",
+                "ssbd",
+                "sse",
+                "sse2",
+                "sse4_1",
+                "sse4_2",
+                "sse4a",
+                "ssse3",
+                "stibp",
+                "syscall",
+                "topoext",
+                "tsc",
+                "tsc_known_freq",
+                "umip",
+                "vme",
+                "vmmcall",
+                "wbnoinvd",
+                "x2apic",
+                "xgetbv1",
+                "xsave",
+                "xsavec",
+                "xsaveerptr",
+                "xsaveopt",
+                "xsaves",
+                "xtopology"
+            ],
+            "l3_cache_size": 524288,
+            "l2_cache_size": 2097152,
+            "l1_data_cache_size": 131072,
+            "l1_instruction_cache_size": 131072,
+            "l2_cache_line_size": 512,
+            "l2_cache_associativity": 6
+        },
+        "versions": {
+            "specsolve": "0.13.0",
+            "highspy": "1.15.1",
+            "gurobipy": "13.0.3",
+            "scipy": "1.18.1",
+            "polars": "2.2.0",
+            "pandas": "3.1.1",
+            "numpy": "2.5.5",
+            "pyarrow": "26.0.1",
+            "pytest-benchmem": "0.5.5",
+            "mathspec": "0.4.0",
+            "polars-runtime-32": "2.2.0"
+        },
+        "load_avg": [
+            1.07177734375,
+            1.1845703125,
+            1.3056640625
+        ],
+        "host": {
+            "cpu family": "25",
+            "model": "1",
+            "model name": "AMD EPYC-Milan Processor",
+            "stepping": "1",
+            "microcode": "0x1000065",
+            "cpu MHz": "2196.898",
+            "siblings": "8",
+            "cpu cores": "4",
+            "memory_kb": 32082076,
+            "polars_threads": 8
+        }
+    },
+    "commit_info": {
+        "id": "3ab2b149c69f995105625070c6468a202c8d3b36",
+        "time": "2026-11-25T15:14:27Z",
+        "author_time": "2026-11-25T16:14:27+01:00",
+        "dirty": true,
+        "project": "specsolve",
+        "branch": "(detached head)"
+    },
+    "benchmarks": [
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        170385670
+                    ],
+                    "allocations": [
+                        64410
+                    ],
+                    "total_bytes": [
+                        324608032
+                    ],
+                    "rss_bytes": [
+                        290631680
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": 300,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700,
+                "phase_seconds": {
+                    "load": 0.0009494389996689279,
+                    "tidy": 0.005898598000385391,
+                    "attach": 0.0011414250002417248,
+                    "build": 0.009535184000014851
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.017526449999422766,
+                "max": 0.09836184800042247,
+                "mean": 0.027519890332971246,
+                "stddev": 0.02659069050060461,
+                "rounds": 9,
+                "median": 0.01815728899964597,
+                "iqr": 0.0021139797495379753,
+                "q1": 0.01795518524977524,
+                "q3": 0.020069164999313216,
+                "iqr_outliers": 1,
+                "stddev_outliers": 1,
+                "outliers": "1;1",
+                "ld15iqr": 0.017526449999422766,
+                "hd15iqr": 0.021212113999354187,
+                "ops": 36.337354106455585,
+                "total": 0.24767901299674122,
+                "data": [
+                    0.09836184800042247,
+                    0.021212113999354187,
+                    0.01797451699985686,
+                    0.017897189999530383,
+                    0.018013640999924974,
+                    0.018847781999284052,
+                    0.017526449999422766,
+                    0.01815728899964597,
+                    0.01968818199929956
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        178776717
+                    ],
+                    "allocations": [
+                        65569
+                    ],
+                    "total_bytes": [
+                        351397315
+                    ],
+                    "rss_bytes": [
+                        291065856
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": 300,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700,
+                "phase_seconds": {
+                    "load": 0.000980173000243667,
+                    "tidy": 0.005495260999850871,
+                    "attach": 0.0009663029995863326,
+                    "build": 0.008038288000534521
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.0176714590006668,
+                "max": 0.01957700900038617,
+                "mean": 0.018221198555693263,
+                "stddev": 0.0005419132740453321,
+                "rounds": 9,
+                "median": 0.018122911999853386,
+                "iqr": 0.00025791875032155076,
+                "q1": 0.017953592999901957,
+                "q3": 0.018211511750223508,
+                "iqr_outliers": 1,
+                "stddev_outliers": 2,
+                "outliers": "2;1",
+                "ld15iqr": 0.0176714590006668,
+                "hd15iqr": 0.018342965000556433,
+                "ops": 54.88113182804582,
+                "total": 0.16399078700123937,
+                "data": [
+                    0.017955029999939143,
+                    0.01957700900038617,
+                    0.018342965000556433,
+                    0.01816732299994328,
+                    0.018167694000112533,
+                    0.0179492819997904,
+                    0.018122911999853386,
+                    0.018037112999991223,
+                    0.0176714590006668
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1112808346
+                    ],
+                    "allocations": [
+                        234619
+                    ],
+                    "total_bytes": [
+                        1364450045
+                    ],
+                    "rss_bytes": [
+                        301469696
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.05323920899991208,
+                "max": 0.4095900319998691,
+                "mean": 0.09510957577781988,
+                "stddev": 0.11794448882132516,
+                "rounds": 9,
+                "median": 0.05627792999985104,
+                "iqr": 0.003383503749546435,
+                "q1": 0.05432270675055406,
+                "q3": 0.0577062105001005,
+                "iqr_outliers": 1,
+                "stddev_outliers": 1,
+                "outliers": "1;1",
+                "ld15iqr": 0.05323920899991208,
+                "hd15iqr": 0.05942701499952818,
+                "ops": 10.514188417116312,
+                "total": 0.8559861820003789,
+                "data": [
+                    0.4095900319998691,
+                    0.05942701499952818,
+                    0.054321700999935274,
+                    0.05627792999985104,
+                    0.05713260900029127,
+                    0.05515511100020376,
+                    0.05651953300002788,
+                    0.054323042000760324,
+                    0.05323920899991208
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1098841317
+                    ],
+                    "allocations": [
+                        84559
+                    ],
+                    "total_bytes": [
+                        1181971913
+                    ],
+                    "rss_bytes": [
+                        250314752
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.020215528999870003,
+                "max": 0.713047885999913,
+                "mean": 0.09975101344439787,
+                "stddev": 0.23003458622313097,
+                "rounds": 9,
+                "median": 0.021616361999804212,
+                "iqr": 0.005220192250362743,
+                "q1": 0.020693274999757705,
+                "q3": 0.025913467250120448,
+                "iqr_outliers": 2,
+                "stddev_outliers": 1,
+                "outliers": "1;2",
+                "ld15iqr": 0.020215528999870003,
+                "hd15iqr": 0.022773747999963234,
+                "ops": 10.024960804607858,
+                "total": 0.8977591209995808,
+                "data": [
+                    0.713047885999913,
+                    0.020483308000621037,
+                    0.020215528999870003,
+                    0.022773747999963234,
+                    0.02261638199979643,
+                    0.03533262500059209,
+                    0.020763263999469928,
+                    0.020910016999550862,
+                    0.021616361999804212
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        93058030
+                    ],
+                    "allocations": [
+                        2135
+                    ],
+                    "total_bytes": [
+                        94382503
+                    ],
+                    "rss_bytes": [
+                        231813120
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": 300,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.007783727999594703,
+                "max": 0.00992759600012505,
+                "mean": 0.00845770455533865,
+                "stddev": 0.000733805396438061,
+                "rounds": 9,
+                "median": 0.00824193100015691,
+                "iqr": 0.0007486162494387827,
+                "q1": 0.007959965500276667,
+                "q3": 0.00870858174971545,
+                "iqr_outliers": 1,
+                "stddev_outliers": 2,
+                "outliers": "2;1",
+                "ld15iqr": 0.007783727999594703,
+                "hd15iqr": 0.00942443199983245,
+                "ops": 118.23539040138056,
+                "total": 0.07611934099804785,
+                "data": [
+                    0.007783727999594703,
+                    0.008016098999178212,
+                    0.00796398600050452,
+                    0.00942443199983245,
+                    0.00846996499967645,
+                    0.008343699999386445,
+                    0.00992759600012505,
+                    0.00824193100015691,
+                    0.007947903999593109
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1834384
+                    ],
+                    "allocations": [
+                        865
+                    ],
+                    "total_bytes": [
+                        2500533
+                    ],
+                    "rss_bytes": [
+                        200527872
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": 300,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.0009008830002130708,
+                "max": 0.0012401110006976523,
+                "mean": 0.0010253209999670314,
+                "stddev": 0.0001115054086569302,
+                "rounds": 9,
+                "median": 0.000990718000139168,
+                "iqr": 0.00010799150049933814,
+                "q1": 0.000960872249379463,
+                "q3": 0.0010688637498788012,
+                "iqr_outliers": 1,
+                "stddev_outliers": 3,
+                "outliers": "3;1",
+                "ld15iqr": 0.0009008830002130708,
+                "hd15iqr": 0.0011789360005423077,
+                "ops": 975.3043193615994,
+                "total": 0.009227888999703282,
+                "data": [
+                    0.000963187999332149,
+                    0.0010017219992732862,
+                    0.000990718000139168,
+                    0.0009662330003266106,
+                    0.0011789360005423077,
+                    0.0012401110006976523,
+                    0.000953924999521405,
+                    0.0009008830002130708,
+                    0.0010321729996576323
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs5-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs5-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs5",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs5-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        170525265
+                    ],
+                    "allocations": [
+                        64417
+                    ],
+                    "total_bytes": [
+                        324915960
+                    ],
+                    "rss_bytes": [
+                        292966400
+                    ]
+                },
+                "columns": 1500,
+                "rows": 1270,
+                "nonzeros": 1500,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500,
+                "phase_seconds": {
+                    "load": 0.001154413000222121,
+                    "tidy": 0.005853765000210842,
+                    "attach": 0.00103480799953104,
+                    "build": 0.00976112600073975
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.018497889999707695,
+                "max": 0.02208721099941613,
+                "mean": 0.019876542777941115,
+                "stddev": 0.0012161887593549654,
+                "rounds": 9,
+                "median": 0.019509306000145443,
+                "iqr": 0.0018582380000680132,
+                "q1": 0.018874582000535156,
+                "q3": 0.02073282000060317,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.018497889999707695,
+                "hd15iqr": 0.02208721099941613,
+                "ops": 50.31056009950557,
+                "total": 0.17888888500147004,
+                "data": [
+                    0.02208721099941613,
+                    0.018974277000779693,
+                    0.018497889999707695,
+                    0.018575496999801544,
+                    0.02059979900059261,
+                    0.019509306000145443,
+                    0.021131883000634843,
+                    0.019385214000067208,
+                    0.020127808000324876
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs5-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs5-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs5",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs5-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        170527352
+                    ],
+                    "allocations": [
+                        65565
+                    ],
+                    "total_bytes": [
+                        343316315
+                    ],
+                    "rss_bytes": [
+                        293261312
+                    ]
+                },
+                "columns": 1500,
+                "rows": 1270,
+                "nonzeros": 1500,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500,
+                "phase_seconds": {
+                    "load": 0.0009476179993725964,
+                    "tidy": 0.005128815000716713,
+                    "attach": 0.0011380789992472273,
+                    "build": 0.009037198000442004
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.018728487000771565,
+                "max": 0.02077366899993649,
+                "mean": 0.01964099733342866,
+                "stddev": 0.0008001183679778229,
+                "rounds": 9,
+                "median": 0.019800016000772303,
+                "iqr": 0.001368461249739994,
+                "q1": 0.01890544375009995,
+                "q3": 0.020273904999839942,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.018728487000771565,
+                "hd15iqr": 0.02077366899993649,
+                "ops": 50.91391149969844,
+                "total": 0.17676897600085795,
+                "data": [
+                    0.020581363000019337,
+                    0.01899965099983092,
+                    0.02077366899993649,
+                    0.02001012599976093,
+                    0.020171418999780144,
+                    0.019800016000772303,
+                    0.018958765000206768,
+                    0.01874547999977949,
+                    0.018728487000771565
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs5-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs5-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs5",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs5-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1114594521
+                    ],
+                    "allocations": [
+                        236098
+                    ],
+                    "total_bytes": [
+                        1369771223
+                    ],
+                    "rss_bytes": [
+                        304046080
+                    ]
+                },
+                "columns": 1500,
+                "rows": 1270,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.05723231699994358,
+                "max": 0.06443555300029402,
+                "mean": 0.06134454066664653,
+                "stddev": 0.0025568334247606807,
+                "rounds": 9,
+                "median": 0.06169882900030643,
+                "iqr": 0.0036597412504306703,
+                "q1": 0.05965183699981935,
+                "q3": 0.06331157825025002,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.05723231699994358,
+                "hd15iqr": 0.06443555300029402,
+                "ops": 16.30136910526591,
+                "total": 0.5521008659998188,
+                "data": [
+                    0.060790595000071335,
+                    0.06443555300029402,
+                    0.05723231699994358,
+                    0.0626778789992386,
+                    0.06169882900030643,
+                    0.057885137000084796,
+                    0.06305324700042547,
+                    0.06024073699973087,
+                    0.06408657199972367
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs5-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs5-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs5",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs5-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1103262200
+                    ],
+                    "allocations": [
+                        97033
+                    ],
+                    "total_bytes": [
+                        1189590990
+                    ],
+                    "rss_bytes": [
+                        254988288
+                    ]
+                },
+                "columns": 1500,
+                "rows": 1270,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.048945183999421715,
+                "max": 0.055047371999535244,
+                "mean": 0.0521693909999562,
+                "stddev": 0.0021990327966013756,
+                "rounds": 9,
+                "median": 0.052426868000111426,
+                "iqr": 0.0037600789996758976,
+                "q1": 0.050470977000259154,
+                "q3": 0.05423105599993505,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.048945183999421715,
+                "hd15iqr": 0.055047371999535244,
+                "ops": 19.16832803359425,
+                "total": 0.4695245189996058,
+                "data": [
+                    0.050081091000720335,
+                    0.05070181799965212,
+                    0.05060093900010543,
+                    0.052426868000111426,
+                    0.05287178100024903,
+                    0.05481208699984563,
+                    0.048945183999421715,
+                    0.05403737899996486,
+                    0.055047371999535244
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs5-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs5-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs5",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs5-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        93383746
+                    ],
+                    "allocations": [
+                        5454
+                    ],
+                    "total_bytes": [
+                        95421193
+                    ],
+                    "rss_bytes": [
+                        232833024
+                    ]
+                },
+                "columns": 1500,
+                "rows": 1270,
+                "nonzeros": 1500,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.016229379999458615,
+                "max": 0.018505650000406604,
+                "mean": 0.017165137444458703,
+                "stddev": 0.0007781959792167701,
+                "rounds": 9,
+                "median": 0.016873859000043012,
+                "iqr": 0.0012463387502066325,
+                "q1": 0.016593286750094194,
+                "q3": 0.017839625500300826,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.016229379999458615,
+                "hd15iqr": 0.018505650000406604,
+                "ops": 58.25761682571454,
+                "total": 0.1544862370001283,
+                "data": [
+                    0.017183507000481768,
+                    0.016229379999458615,
+                    0.01778126000044722,
+                    0.016672601000209397,
+                    0.018505650000406604,
+                    0.01801472199986165,
+                    0.016873859000043012,
+                    0.016869913999471464,
+                    0.016355343999748584
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-2xs5-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-2xs5-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs5",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs5-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1914509
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        2675502
+                    ],
+                    "rss_bytes": [
+                        200638464
+                    ]
+                },
+                "columns": 1500,
+                "rows": 1270,
+                "nonzeros": 1500,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.0011892700003954815,
+                "max": 0.0013398090004557162,
+                "mean": 0.001245026444545753,
+                "stddev": 4.190188307220364e-05,
+                "rounds": 9,
+                "median": 0.0012368460002107895,
+                "iqr": 3.759975061257137e-05,
+                "q1": 0.00122365774973332,
+                "q3": 0.0012612575003458915,
+                "iqr_outliers": 1,
+                "stddev_outliers": 2,
+                "outliers": "2;1",
+                "ld15iqr": 0.0011892700003954815,
+                "hd15iqr": 0.0012629630000446923,
+                "ops": 803.1957910459076,
+                "total": 0.011205238000911777,
+                "data": [
+                    0.001241011999809416,
+                    0.0012368460002107895,
+                    0.0011892700003954815,
+                    0.0013398090004557162,
+                    0.0012255399997229688,
+                    0.0012629630000446923,
+                    0.0012606890004462912,
+                    0.0012310980000620475,
+                    0.001218010999764374
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        170794767
+                    ],
+                    "allocations": [
+                        64409
+                    ],
+                    "total_bytes": [
+                        325308924
+                    ],
+                    "rss_bytes": [
+                        293814272
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": 3000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000,
+                "phase_seconds": {
+                    "load": 0.001120836000154668,
+                    "tidy": 0.006336151000141399,
+                    "attach": 0.0010033939997811103,
+                    "build": 0.013949776000117708
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.01966767300018546,
+                "max": 0.024940298000728944,
+                "mean": 0.021223212444662447,
+                "stddev": 0.0015838599998166728,
+                "rounds": 9,
+                "median": 0.020957132000148704,
+                "iqr": 0.0014655242500793975,
+                "q1": 0.020145795250073206,
+                "q3": 0.021611319500152604,
+                "iqr_outliers": 1,
+                "stddev_outliers": 1,
+                "outliers": "1;1",
+                "ld15iqr": 0.01966767300018546,
+                "hd15iqr": 0.021869780000088213,
+                "ops": 47.11822032632463,
+                "total": 0.19100891200196202,
+                "data": [
+                    0.02042083200012712,
+                    0.02143677399999433,
+                    0.01966767300018546,
+                    0.021525166000174067,
+                    0.020195961999888823,
+                    0.020957132000148704,
+                    0.021869780000088213,
+                    0.019995295000626356,
+                    0.024940298000728944
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        179185222
+                    ],
+                    "allocations": [
+                        65572
+                    ],
+                    "total_bytes": [
+                        352097607
+                    ],
+                    "rss_bytes": [
+                        294334464
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": 3000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000,
+                "phase_seconds": {
+                    "load": 0.0011547419999260455,
+                    "tidy": 0.006269359999350854,
+                    "attach": 0.0010402850002719788,
+                    "build": 0.0103183250002985
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.01970674699987285,
+                "max": 0.02287159400020755,
+                "mean": 0.020712990999830556,
+                "stddev": 0.0010873835248674728,
+                "rounds": 9,
+                "median": 0.020305080999605707,
+                "iqr": 0.0015229984999223234,
+                "q1": 0.019766156749710717,
+                "q3": 0.02128915524963304,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.01970674699987285,
+                "hd15iqr": 0.02287159400020755,
+                "ops": 48.27887966581845,
+                "total": 0.186416918998475,
+                "data": [
+                    0.02287159400020755,
+                    0.020305080999605707,
+                    0.01970674699987285,
+                    0.01978286199937429,
+                    0.020104295999772148,
+                    0.019716041000719997,
+                    0.021128978999513492,
+                    0.021031634999417292,
+                    0.021769683999991685
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1115256151
+                    ],
+                    "allocations": [
+                        237900
+                    ],
+                    "total_bytes": [
+                        1374685957
+                    ],
+                    "rss_bytes": [
+                        308723712
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.06008937800015701,
+                "max": 0.06746395199934341,
+                "mean": 0.06369494666675261,
+                "stddev": 0.002477227252752279,
+                "rounds": 9,
+                "median": 0.06363189500007138,
+                "iqr": 0.0034924975002468273,
+                "q1": 0.06193372750021808,
+                "q3": 0.06542622500046491,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.06008937800015701,
+                "hd15iqr": 0.06746395199934341,
+                "ops": 15.699832597897103,
+                "total": 0.5732545200007735,
+                "data": [
+                    0.06403732599937939,
+                    0.06008937800015701,
+                    0.06505237400051556,
+                    0.06746395199934341,
+                    0.063507553000818,
+                    0.060518940999827464,
+                    0.06363189500007138,
+                    0.06654777800031297,
+                    0.06240532300034829
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1106945922
+                    ],
+                    "allocations": [
+                        113108
+                    ],
+                    "total_bytes": [
+                        1197114787
+                    ],
+                    "rss_bytes": [
+                        262488064
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.0874085470004502,
+                "max": 0.10397565200037207,
+                "mean": 0.09438813255565037,
+                "stddev": 0.004832471431432755,
+                "rounds": 9,
+                "median": 0.09225656499984325,
+                "iqr": 0.005486822249622492,
+                "q1": 0.09185361675031345,
+                "q3": 0.09734043899993594,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.0874085470004502,
+                "hd15iqr": 0.10397565200037207,
+                "ops": 10.594552227319564,
+                "total": 0.8494931930008534,
+                "data": [
+                    0.09709120499974233,
+                    0.09225656499984325,
+                    0.09202180100055557,
+                    0.09518814900002326,
+                    0.09134906399958709,
+                    0.09211406899976282,
+                    0.10397565200037207,
+                    0.0874085470004502,
+                    0.09808814100051677
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        94784490
+                    ],
+                    "allocations": [
+                        9647
+                    ],
+                    "total_bytes": [
+                        97690791
+                    ],
+                    "rss_bytes": [
+                        234377216
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": 3000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.027179335000255378,
+                "max": 0.031151887000305578,
+                "mean": 0.028757798999928735,
+                "stddev": 0.0014976847289988797,
+                "rounds": 9,
+                "median": 0.0285833919997458,
+                "iqr": 0.002167887749919828,
+                "q1": 0.027602117249898583,
+                "q3": 0.02977000499981841,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.027179335000255378,
+                "hd15iqr": 0.031151887000305578,
+                "ops": 34.7731757914602,
+                "total": 0.2588201909993586,
+                "data": [
+                    0.027179335000255378,
+                    0.0310203150002053,
+                    0.027351744000043254,
+                    0.0285833919997458,
+                    0.028781004999473225,
+                    0.029353234999689448,
+                    0.027713702999790257,
+                    0.02768557499985036,
+                    0.031151887000305578
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        2126929
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        2899922
+                    ],
+                    "rss_bytes": [
+                        200507392
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": 3000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.0015279979998013005,
+                "max": 0.0016867960002855398,
+                "mean": 0.0015965724446181816,
+                "stddev": 5.2204635598239334e-05,
+                "rounds": 9,
+                "median": 0.0015808110001671594,
+                "iqr": 7.975524977155146e-05,
+                "q1": 0.0015618642503341107,
+                "q3": 0.0016416195001056622,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.0015279979998013005,
+                "hd15iqr": 0.0016867960002855398,
+                "ops": 626.3417631757692,
+                "total": 0.014369152001563634,
+                "data": [
+                    0.001653741000154696,
+                    0.0015512899999521323,
+                    0.0015653890004614368,
+                    0.00156939600037731,
+                    0.0015808110001671594,
+                    0.0015279979998013005,
+                    0.0016867960002855398,
+                    0.001596152000274742,
+                    0.0016375790000893176
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs5-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs5-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs5",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs5-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        183786711
+                    ],
+                    "allocations": [
+                        64418
+                    ],
+                    "total_bytes": [
+                        338876537
+                    ],
+                    "rss_bytes": [
+                        300945408
+                    ]
+                },
+                "columns": 15000,
+                "rows": 11200,
+                "nonzeros": 15000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 85000,
+                "phase_seconds": {
+                    "load": 0.00111935299992183,
+                    "tidy": 0.006978338000408257,
+                    "attach": 0.00115163800001028,
+                    "build": 0.013000054999793065
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.025851093999335717,
+                "max": 0.030723474999831524,
+                "mean": 0.02713671944436808,
+                "stddev": 0.0014945657750889338,
+                "rounds": 9,
+                "median": 0.026860736000344332,
+                "iqr": 0.0015103795003597043,
+                "q1": 0.026124545499669694,
+                "q3": 0.027634925000029398,
+                "iqr_outliers": 1,
+                "stddev_outliers": 1,
+                "outliers": "1;1",
+                "ld15iqr": 0.025851093999335717,
+                "hd15iqr": 0.027650095999888435,
+                "ops": 36.850438095513375,
+                "total": 0.24423047499931272,
+                "data": [
+                    0.030723474999831524,
+                    0.026355289000093762,
+                    0.025851093999335717,
+                    0.02614184399953956,
+                    0.027650095999888435,
+                    0.026072650000060094,
+                    0.02694542300014291,
+                    0.026860736000344332,
+                    0.027629868000076385
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs5-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs5-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs5",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs5-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        183787470
+                    ],
+                    "allocations": [
+                        65571
+                    ],
+                    "total_bytes": [
+                        357276316
+                    ],
+                    "rss_bytes": [
+                        300998656
+                    ]
+                },
+                "columns": 15000,
+                "rows": 11200,
+                "nonzeros": 15000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 85000,
+                "phase_seconds": {
+                    "load": 0.0010104550001415191,
+                    "tidy": 0.006547932000103174,
+                    "attach": 0.0012579369995364686,
+                    "build": 0.01244899399989663
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.026641983999979857,
+                "max": 0.030099575000349432,
+                "mean": 0.02776239688895051,
+                "stddev": 0.001222935758749133,
+                "rounds": 9,
+                "median": 0.027356739999959245,
+                "iqr": 0.0018563287503639003,
+                "q1": 0.02682162749943018,
+                "q3": 0.02867795624979408,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.026641983999979857,
+                "hd15iqr": 0.030099575000349432,
+                "ops": 36.01994467552627,
+                "total": 0.2498615720005546,
+                "data": [
+                    0.028507588999673317,
+                    0.030099575000349432,
+                    0.026641983999979857,
+                    0.029189058000156365,
+                    0.027410604000579042,
+                    0.02707312000075035,
+                    0.027356739999959245,
+                    0.026731097999800113,
+                    0.026851803999306867
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs5-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs5-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs5",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs5-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1125746817
+                    ],
+                    "allocations": [
+                        250124
+                    ],
+                    "total_bytes": [
+                        1416826861
+                    ],
+                    "rss_bytes": [
+                        327954432
+                    ]
+                },
+                "columns": 15000,
+                "rows": 11200,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 85000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.09219023500008916,
+                "max": 0.09987398499924893,
+                "mean": 0.09624933266665418,
+                "stddev": 0.0027934305561588394,
+                "rounds": 9,
+                "median": 0.09598283600007562,
+                "iqr": 0.004055454500075939,
+                "q1": 0.09479690224998194,
+                "q3": 0.09885235675005788,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.09219023500008916,
+                "hd15iqr": 0.09987398499924893,
+                "ops": 10.389682424743215,
+                "total": 0.8662439939998876,
+                "data": [
+                    0.09598283600007562,
+                    0.09965053599989915,
+                    0.09604951799974515,
+                    0.0923542999998972,
+                    0.09561110300001019,
+                    0.09219023500008916,
+                    0.09858629700011079,
+                    0.09987398499924893,
+                    0.09594518400081142
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs5-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs5-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs5",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs5-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1142918762
+                    ],
+                    "allocations": [
+                        216589
+                    ],
+                    "total_bytes": [
+                        1261884437
+                    ],
+                    "rss_bytes": [
+                        308305920
+                    ]
+                },
+                "columns": 15000,
+                "rows": 11200,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 85000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.6651315519993659,
+                "max": 0.7149460649998218,
+                "mean": 0.685828466110959,
+                "stddev": 0.016109322496816385,
+                "rounds": 9,
+                "median": 0.6867114039996522,
+                "iqr": 0.021346446999359614,
+                "q1": 0.6745060294999803,
+                "q3": 0.6958524764993399,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.6651315519993659,
+                "hd15iqr": 0.7149460649998218,
+                "ops": 1.4580905421884482,
+                "total": 6.172456194998631,
+                "data": [
+                    0.7011278219997621,
+                    0.6867114039996522,
+                    0.6767765969998436,
+                    0.6770801259999644,
+                    0.7149460649998218,
+                    0.6940940279991992,
+                    0.6888942740006314,
+                    0.6676943270003903,
+                    0.6651315519993659
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs5-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs5-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs5",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs5-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        105771725
+                    ],
+                    "allocations": [
+                        38943
+                    ],
+                    "total_bytes": [
+                        115642100
+                    ],
+                    "rss_bytes": [
+                        243326976
+                    ]
+                },
+                "columns": 15000,
+                "rows": 11200,
+                "nonzeros": 15000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 85000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.10958938699968712,
+                "max": 0.11790551000012783,
+                "mean": 0.11335643544427715,
+                "stddev": 0.002920834234434691,
+                "rounds": 9,
+                "median": 0.11321945500003494,
+                "iqr": 0.004392078999671867,
+                "q1": 0.11113327524981287,
+                "q3": 0.11552535424948474,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.10958938699968712,
+                "hd15iqr": 0.11790551000012783,
+                "ops": 8.821731171068555,
+                "total": 1.0202079189984943,
+                "data": [
+                    0.11124045499946078,
+                    0.11490861599941127,
+                    0.10958938699968712,
+                    0.11375898000005691,
+                    0.11790551000012783,
+                    0.11737556899970514,
+                    0.1110483700003897,
+                    0.11116157699962059,
+                    0.11321945500003494
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-xs5-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-xs5-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs5",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs5-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        3681529
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        4496058
+                    ],
+                    "rss_bytes": [
+                        201392128
+                    ]
+                },
+                "columns": 15000,
+                "rows": 11200,
+                "nonzeros": 15000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 85000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.0040259950001200195,
+                "max": 0.004145188999245875,
+                "mean": 0.004068012110918871,
+                "stddev": 3.592914984645343e-05,
+                "rounds": 9,
+                "median": 0.004062684000018635,
+                "iqr": 3.961975039601384e-05,
+                "q1": 0.004045585749736347,
+                "q3": 0.004085205500132361,
+                "iqr_outliers": 1,
+                "stddev_outliers": 3,
+                "outliers": "3;1",
+                "ld15iqr": 0.0040259950001200195,
+                "hd15iqr": 0.004088839999894844,
+                "ops": 245.8203104449763,
+                "total": 0.03661210899826983,
+                "data": [
+                    0.004088839999894844,
+                    0.004083994000211533,
+                    0.004058079999595066,
+                    0.004029288999845448,
+                    0.004145188999245875,
+                    0.0040259950001200195,
+                    0.0040510179996999796,
+                    0.004067019999638433,
+                    0.004062684000018635
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-s-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        186519579
+                    ],
+                    "allocations": [
+                        64417
+                    ],
+                    "total_bytes": [
+                        342046145
+                    ],
+                    "rss_bytes": [
+                        309886976
+                    ]
+                },
+                "columns": 30000,
+                "rows": 24600,
+                "nonzeros": 30000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 170000,
+                "phase_seconds": {
+                    "load": 0.0011513190002006013,
+                    "tidy": 0.007226489000458969,
+                    "attach": 0.0013198509996072971,
+                    "build": 0.016760061999775644
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.03444660099921748,
+                "max": 0.04184147399973881,
+                "mean": 0.03763107399986944,
+                "stddev": 0.002614385488228497,
+                "rounds": 9,
+                "median": 0.037370455999734986,
+                "iqr": 0.004512583000177983,
+                "q1": 0.03549493824993988,
+                "q3": 0.04000752125011786,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.03444660099921748,
+                "hd15iqr": 0.04184147399973881,
+                "ops": 26.573783145372612,
+                "total": 0.33867966599882493,
+                "data": [
+                    0.04042677200050093,
+                    0.03821644299932814,
+                    0.035480638000080944,
+                    0.04184147399973881,
+                    0.03444660099921748,
+                    0.037370455999734986,
+                    0.035499704999892856,
+                    0.03986777099999017,
+                    0.035529806000340614
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-s-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        183376530
+                    ],
+                    "allocations": [
+                        65581
+                    ],
+                    "total_bytes": [
+                        357301308
+                    ],
+                    "rss_bytes": [
+                        309014528
+                    ]
+                },
+                "columns": 30000,
+                "rows": 24600,
+                "nonzeros": 30000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 170000,
+                "phase_seconds": {
+                    "load": 0.001123590000133845,
+                    "tidy": 0.008180865999747766,
+                    "attach": 0.0015226909999910276,
+                    "build": 0.019473033999929612
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.034794412000337616,
+                "max": 0.03996092899978976,
+                "mean": 0.0375358525554677,
+                "stddev": 0.0016810693600138142,
+                "rounds": 9,
+                "median": 0.03694511799949396,
+                "iqr": 0.002632964999975229,
+                "q1": 0.03637362025006041,
+                "q3": 0.03900658525003564,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.034794412000337616,
+                "hd15iqr": 0.03996092899978976,
+                "ops": 26.641195867931177,
+                "total": 0.3378226729992093,
+                "data": [
+                    0.039036663999468146,
+                    0.03859038900009182,
+                    0.034794412000337616,
+                    0.036297495999860985,
+                    0.03694511799949396,
+                    0.038996559000224806,
+                    0.03680211099981534,
+                    0.03639899500012689,
+                    0.03996092899978976
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-s-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1138185674
+                    ],
+                    "allocations": [
+                        268103
+                    ],
+                    "total_bytes": [
+                        1469266636
+                    ],
+                    "rss_bytes": [
+                        346333184
+                    ]
+                },
+                "columns": 30000,
+                "rows": 24600,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 170000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.1199025249998158,
+                "max": 0.1311152240004958,
+                "mean": 0.12551119633341537,
+                "stddev": 0.0037052231382762846,
+                "rounds": 9,
+                "median": 0.12597025600007328,
+                "iqr": 0.004569909500560243,
+                "q1": 0.12318403524977839,
+                "q3": 0.12775394475033863,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.1199025249998158,
+                "hd15iqr": 0.1311152240004958,
+                "ops": 7.967416686424857,
+                "total": 1.1296007670007384,
+                "data": [
+                    0.12751654900057474,
+                    0.1277283420004096,
+                    0.1278307530001257,
+                    0.12531954899986886,
+                    0.1311152240004958,
+                    0.12425928599986946,
+                    0.11995828299950517,
+                    0.12597025600007328,
+                    0.1199025249998158
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-s-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1192424715
+                    ],
+                    "allocations": [
+                        377585
+                    ],
+                    "total_bytes": [
+                        1351016671
+                    ],
+                    "rss_bytes": [
+                        367943680
+                    ]
+                },
+                "columns": 30000,
+                "rows": 24600,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 170000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.2794034609996743,
+                "max": 1.327617394000299,
+                "mean": 1.3018168487998991,
+                "stddev": 0.01896325777026093,
+                "rounds": 5,
+                "median": 1.3049030880001737,
+                "iqr": 0.028482256499955838,
+                "q1": 1.2855715914997745,
+                "q3": 1.3140538479997304,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 1.2794034609996743,
+                "hd15iqr": 1.327617394000299,
+                "ops": 0.768157211148301,
+                "total": 6.509084243999496,
+                "data": [
+                    1.287627634999808,
+                    1.2794034609996743,
+                    1.3049030880001737,
+                    1.327617394000299,
+                    1.3095326659995408
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-s-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        123677315
+                    ],
+                    "allocations": [
+                        80803
+                    ],
+                    "total_bytes": [
+                        144295454
+                    ],
+                    "rss_bytes": [
+                        259231744
+                    ]
+                },
+                "columns": 30000,
+                "rows": 24600,
+                "nonzeros": 30000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 170000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.23115763100031472,
+                "max": 0.24823386799926084,
+                "mean": 0.2396238737777215,
+                "stddev": 0.006917887997511004,
+                "rounds": 9,
+                "median": 0.2371345769997788,
+                "iqr": 0.014278733999617543,
+                "q1": 0.2337783960001616,
+                "q3": 0.24805712999977914,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.23115763100031472,
+                "hd15iqr": 0.24823386799926084,
+                "ops": 4.173206885586092,
+                "total": 2.1566148639994935,
+                "data": [
+                    0.23403712300023471,
+                    0.2371345769997788,
+                    0.24055462400065153,
+                    0.23300221499994223,
+                    0.24819452399970032,
+                    0.2480113319998054,
+                    0.23628896999980498,
+                    0.24823386799926084,
+                    0.23115763100031472
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-s-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        5841529
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        6656058
+                    ],
+                    "rss_bytes": [
+                        203497472
+                    ]
+                },
+                "columns": 30000,
+                "rows": 24600,
+                "nonzeros": 30000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 170000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.007427207000546332,
+                "max": 0.007612942999912775,
+                "mean": 0.00749458166693431,
+                "stddev": 5.230243931916969e-05,
+                "rounds": 9,
+                "median": 0.007491234000553959,
+                "iqr": 4.097625014765072e-05,
+                "q1": 0.0074668362501597585,
+                "q3": 0.007507812500307409,
+                "iqr_outliers": 1,
+                "stddev_outliers": 2,
+                "outliers": "2;1",
+                "ld15iqr": 0.007427207000546332,
+                "hd15iqr": 0.007521497000197996,
+                "ops": 133.42972889493566,
+                "total": 0.0674512350024088,
+                "data": [
+                    0.00750325100034388,
+                    0.007612942999912775,
+                    0.007491234000553959,
+                    0.007470216000001528,
+                    0.007472348999726819,
+                    0.007427207000546332,
+                    0.007521497000197996,
+                    0.007456697000634449,
+                    0.007495841000491055
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s5-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s5-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s5",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-s5-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        303853411
+                    ],
+                    "allocations": [
+                        64490
+                    ],
+                    "total_bytes": [
+                        463022141
+                    ],
+                    "rss_bytes": [
+                        381161472
+                    ]
+                },
+                "columns": 150000,
+                "rows": 137000,
+                "nonzeros": 150000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 850000,
+                "phase_seconds": {
+                    "load": 0.0009974960003091837,
+                    "tidy": 0.026415360999635595,
+                    "attach": 0.002841991999957827,
+                    "build": 0.04308464800033107
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.09981964899998275,
+                "max": 0.12186584400024003,
+                "mean": 0.10911012266680903,
+                "stddev": 0.0067068303784898545,
+                "rounds": 9,
+                "median": 0.10772291200009931,
+                "iqr": 0.007172931500235791,
+                "q1": 0.10558152750013505,
+                "q3": 0.11275445900037084,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.09981964899998275,
+                "hd15iqr": 0.12186584400024003,
+                "ops": 9.165052476878913,
+                "total": 0.9819911040012812,
+                "data": [
+                    0.12186584400024003,
+                    0.09981964899998275,
+                    0.10772291200009931,
+                    0.10701533500014193,
+                    0.10151758200026961,
+                    0.1069361760000902,
+                    0.11476379600026121,
+                    0.11026512999978877,
+                    0.11208468000040739
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s5-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s5-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s5",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-s5-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        302805370
+                    ],
+                    "allocations": [
+                        65592
+                    ],
+                    "total_bytes": [
+                        480370736
+                    ],
+                    "rss_bytes": [
+                        372383744
+                    ]
+                },
+                "columns": 150000,
+                "rows": 137000,
+                "nonzeros": 150000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 850000,
+                "phase_seconds": {
+                    "load": 0.001054214000760112,
+                    "tidy": 0.023781998999766074,
+                    "attach": 0.002904527000282542,
+                    "build": 0.04208398899936583
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.10127884200028348,
+                "max": 0.11950016999981017,
+                "mean": 0.10702576922216799,
+                "stddev": 0.006081571531775671,
+                "rounds": 9,
+                "median": 0.10576227799992921,
+                "iqr": 0.008077005250470393,
+                "q1": 0.10200087549969794,
+                "q3": 0.11007788075016833,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.10127884200028348,
+                "hd15iqr": 0.11950016999981017,
+                "ops": 9.343544150793848,
+                "total": 0.9632319229995119,
+                "data": [
+                    0.11950016999981017,
+                    0.10191633100021136,
+                    0.10262469799999963,
+                    0.1020290569995268,
+                    0.11228896100055863,
+                    0.10576227799992921,
+                    0.10849073199915438,
+                    0.10127884200028348,
+                    0.10934085400003823
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s5-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s5-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s5",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-s5-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1244635441
+                    ],
+                    "allocations": [
+                        416247
+                    ],
+                    "total_bytes": [
+                        1892072386
+                    ],
+                    "rss_bytes": [
+                        441696256
+                    ]
+                },
+                "columns": 150000,
+                "rows": 137000,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 850000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.4477075380000315,
+                "max": 0.48695673600013833,
+                "mean": 0.47050182822234393,
+                "stddev": 0.01178854606133333,
+                "rounds": 9,
+                "median": 0.4741212179997092,
+                "iqr": 0.012358692500583857,
+                "q1": 0.4646597777500574,
+                "q3": 0.47701847025064126,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.4477075380000315,
+                "hd15iqr": 0.48695673600013833,
+                "ops": 2.125390253589902,
+                "total": 4.2345164540010956,
+                "data": [
+                    0.46036947699940356,
+                    0.4741212179997092,
+                    0.46608987800027535,
+                    0.48158565600078873,
+                    0.4754960750005921,
+                    0.4477075380000315,
+                    0.4667539840002064,
+                    0.4754358919999504,
+                    0.48695673600013833
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s5-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s5-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s5",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-s5-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1555549798
+                    ],
+                    "allocations": [
+                        1727622
+                    ],
+                    "total_bytes": [
+                        2017436562
+                    ],
+                    "rss_bytes": [
+                        742547456
+                    ]
+                },
+                "columns": 150000,
+                "rows": 137000,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 850000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 6.740752418999364,
+                "max": 6.844893702000263,
+                "mean": 6.784110341599989,
+                "stddev": 0.042085820339549856,
+                "rounds": 5,
+                "median": 6.788719053999557,
+                "iqr": 0.06348048000018025,
+                "q1": 6.74628547500015,
+                "q3": 6.80976595500033,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 6.740752418999364,
+                "hd15iqr": 6.844893702000263,
+                "ops": 0.14740326286676467,
+                "total": 33.92055170799995,
+                "data": [
+                    6.798056706000352,
+                    6.748129827000412,
+                    6.844893702000263,
+                    6.788719053999557,
+                    6.740752418999364
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s5-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s5-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s5",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-s5-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        256479522
+                    ],
+                    "allocations": [
+                        425861
+                    ],
+                    "total_bytes": [
+                        358767861
+                    ],
+                    "rss_bytes": [
+                        386592768
+                    ]
+                },
+                "columns": 150000,
+                "rows": 137000,
+                "nonzeros": 150000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 850000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.6106413090001297,
+                "max": 1.645928079999976,
+                "mean": 1.6264871936000418,
+                "stddev": 0.01563673524515694,
+                "rounds": 5,
+                "median": 1.6232935339994583,
+                "iqr": 0.02834215800066886,
+                "q1": 1.6126149864999206,
+                "q3": 1.6409571445005895,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 1.6106413090001297,
+                "hd15iqr": 1.645928079999976,
+                "ops": 0.6148219327731781,
+                "total": 8.132435968000209,
+                "data": [
+                    1.6232935339994583,
+                    1.639300166000794,
+                    1.6106413090001297,
+                    1.645928079999976,
+                    1.613272878999851
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-s5-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-s5-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "s5",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-s5-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        23598529
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        24413058
+                    ],
+                    "rss_bytes": [
+                        219308032
+                    ]
+                },
+                "columns": 150000,
+                "rows": 137000,
+                "nonzeros": 150000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 850000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.035531970000192814,
+                "max": 0.03664503399977548,
+                "mean": 0.035818986333146716,
+                "stddev": 0.0003512802033282226,
+                "rounds": 9,
+                "median": 0.03567198200016719,
+                "iqr": 0.00027560500075196614,
+                "q1": 0.0356106429992451,
+                "q3": 0.03588624799999707,
+                "iqr_outliers": 1,
+                "stddev_outliers": 1,
+                "outliers": "1;1",
+                "ld15iqr": 0.035531970000192814,
+                "hd15iqr": 0.0360750290001306,
+                "ops": 27.91815465404739,
+                "total": 0.32237087699832045,
+                "data": [
+                    0.03664503399977548,
+                    0.035625077000077,
+                    0.0360750290001306,
+                    0.03582332099995256,
+                    0.03567198200016719,
+                    0.03557740299947909,
+                    0.035531970000192814,
+                    0.03579933799937862,
+                    0.035621722999167105
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-m-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        429972827
+                    ],
+                    "allocations": [
+                        64521
+                    ],
+                    "total_bytes": [
+                        592199340
+                    ],
+                    "rss_bytes": [
+                        470921216
+                    ]
+                },
+                "columns": 300000,
+                "rows": 236000,
+                "nonzeros": 300000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700000,
+                "phase_seconds": {
+                    "load": 0.001064297999619157,
+                    "tidy": 0.043096005000734294,
+                    "attach": 0.0056902799997260445,
+                    "build": 0.07457453099959821
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.18041518700010784,
+                "max": 0.21438108600068517,
+                "mean": 0.1935770920002445,
+                "stddev": 0.011358506284565775,
+                "rounds": 9,
+                "median": 0.19224305599982472,
+                "iqr": 0.016867555750195606,
+                "q1": 0.18378550900024493,
+                "q3": 0.20065306475044054,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.18041518700010784,
+                "hd15iqr": 0.21438108600068517,
+                "ops": 5.165900518842059,
+                "total": 1.7421938280022005,
+                "data": [
+                    0.21438108600068517,
+                    0.18041518700010784,
+                    0.19224305599982472,
+                    0.18903058300020348,
+                    0.18437383800028329,
+                    0.20607022100011818,
+                    0.19481198900029995,
+                    0.18202052200012986,
+                    0.198847346000548
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-m-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        416865362
+                    ],
+                    "allocations": [
+                        65616
+                    ],
+                    "total_bytes": [
+                        597488735
+                    ],
+                    "rss_bytes": [
+                        440242176
+                    ]
+                },
+                "columns": 300000,
+                "rows": 236000,
+                "nonzeros": 300000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700000,
+                "phase_seconds": {
+                    "load": 0.0009862899996733177,
+                    "tidy": 0.03275338599996758,
+                    "attach": 0.005197020000196062,
+                    "build": 0.08264739799960807
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.17839030400045885,
+                "max": 0.2049872569996296,
+                "mean": 0.19466697999986435,
+                "stddev": 0.008553489115864118,
+                "rounds": 9,
+                "median": 0.19441958799961867,
+                "iqr": 0.010991114249691236,
+                "q1": 0.1901865945001191,
+                "q3": 0.20117770874981034,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.17839030400045885,
+                "hd15iqr": 0.2049872569996296,
+                "ops": 5.136978032949896,
+                "total": 1.7520028199987792,
+                "data": [
+                    0.20249576999958663,
+                    0.17839030400045885,
+                    0.2007383549998849,
+                    0.18615914099973452,
+                    0.2049872569996296,
+                    0.19441958799961867,
+                    0.20022061999952712,
+                    0.1915290790002473,
+                    0.19306270600009157
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-m-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1368665094
+                    ],
+                    "allocations": [
+                        560398
+                    ],
+                    "total_bytes": [
+                        2398172055
+                    ],
+                    "rss_bytes": [
+                        579112960
+                    ]
+                },
+                "columns": 300000,
+                "rows": 236000,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.7793322210000042,
+                "max": 0.808685566999884,
+                "mean": 0.7953758951111417,
+                "stddev": 0.009006194845472826,
+                "rounds": 9,
+                "median": 0.7986136509998687,
+                "iqr": 0.011810732249841749,
+                "q1": 0.7891795040002307,
+                "q3": 0.8009902362500725,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.7793322210000042,
+                "hd15iqr": 0.808685566999884,
+                "ops": 1.2572671690789237,
+                "total": 7.158383056000275,
+                "data": [
+                    0.8024824100002661,
+                    0.7898392770002829,
+                    0.7872001850000743,
+                    0.7793322210000042,
+                    0.7920477739999114,
+                    0.800492845000008,
+                    0.808685566999884,
+                    0.7986136509998687,
+                    0.7996891259999757
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-m-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1979835820
+                    ],
+                    "allocations": [
+                        2916233
+                    ],
+                    "total_bytes": [
+                        2790056222
+                    ],
+                    "rss_bytes": [
+                        1178787840
+                    ]
+                },
+                "columns": 300000,
+                "rows": 236000,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 12.361962851000499,
+                "max": 12.515548464999483,
+                "mean": 12.446063426600086,
+                "stddev": 0.06581925129080594,
+                "rounds": 5,
+                "median": 12.440593579000051,
+                "iqr": 0.1148521804993834,
+                "q1": 12.394342413500453,
+                "q3": 12.509194593999837,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 12.361962851000499,
+                "hd15iqr": 12.515548464999483,
+                "ops": 0.08034669001145946,
+                "total": 62.230317133000426,
+                "data": [
+                    12.361962851000499,
+                    12.405135601000438,
+                    12.440593579000051,
+                    12.515548464999483,
+                    12.507076636999955
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-m-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        397826894
+                    ],
+                    "allocations": [
+                        774055
+                    ],
+                    "total_bytes": [
+                        582678219
+                    ],
+                    "rss_bytes": [
+                        523059200
+                    ]
+                },
+                "columns": 300000,
+                "rows": 236000,
+                "nonzeros": 300000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 2.9593042879996574,
+                "max": 3.001267010000447,
+                "mean": 2.974289353399945,
+                "stddev": 0.01886082786189385,
+                "rounds": 5,
+                "median": 2.963682218000031,
+                "iqr": 0.030534242250269017,
+                "q1": 2.9600017602497246,
+                "q3": 2.9905360024999936,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 2.9593042879996574,
+                "hd15iqr": 3.001267010000447,
+                "ops": 0.3362147663464176,
+                "total": 14.871446766999725,
+                "data": [
+                    2.963682218000031,
+                    2.9869589999998425,
+                    3.001267010000447,
+                    2.960234250999747,
+                    2.9593042879996574
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-m-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        42822529
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        43637058
+                    ],
+                    "rss_bytes": [
+                        241008640
+                    ]
+                },
+                "columns": 300000,
+                "rows": 236000,
+                "nonzeros": 300000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.06636716800039721,
+                "max": 0.07030424000004132,
+                "mean": 0.06735018255565389,
+                "stddev": 0.0012022425779030003,
+                "rounds": 9,
+                "median": 0.06686591699963174,
+                "iqr": 0.0008428832497884287,
+                "q1": 0.06664981100016121,
+                "q3": 0.06749269424994964,
+                "iqr_outliers": 1,
+                "stddev_outliers": 1,
+                "outliers": "1;1",
+                "ld15iqr": 0.06636716800039721,
+                "hd15iqr": 0.06789282299996557,
+                "ops": 14.84776970238594,
+                "total": 0.6061516430008851,
+                "data": [
+                    0.07030424000004132,
+                    0.06636716800039721,
+                    0.06686591699963174,
+                    0.06665976200019941,
+                    0.06735931799994432,
+                    0.06730623400017066,
+                    0.06677622300048824,
+                    0.06661995800004661,
+                    0.06789282299996557
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m5-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m5-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m5",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-m5-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1051060283
+                    ],
+                    "allocations": [
+                        64556
+                    ],
+                    "total_bytes": [
+                        1242135494
+                    ],
+                    "rss_bytes": [
+                        784052224
+                    ]
+                },
+                "columns": 1500000,
+                "rows": 1170000,
+                "nonzeros": 1500000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500000,
+                "phase_seconds": {
+                    "load": 0.0011181520003447076,
+                    "tidy": 0.23294188199997734,
+                    "attach": 0.013681404999260849,
+                    "build": 0.2789584060001289
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.8737652290001279,
+                "max": 0.9459223859994381,
+                "mean": 0.8999383435554288,
+                "stddev": 0.02365617940439165,
+                "rounds": 9,
+                "median": 0.8974172389998785,
+                "iqr": 0.028453730750015893,
+                "q1": 0.8830731455002478,
+                "q3": 0.9115268762502637,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.8737652290001279,
+                "hd15iqr": 0.9459223859994381,
+                "ops": 1.1111872353935415,
+                "total": 8.09944509199886,
+                "data": [
+                    0.927913591000106,
+                    0.9459223859994381,
+                    0.8853928599992287,
+                    0.8974172389998785,
+                    0.8986195269999371,
+                    0.8737652290001279,
+                    0.8803781419992447,
+                    0.9060646380003163,
+                    0.8839714800005822
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m5-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m5-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m5",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-m5-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1153296754
+                    ],
+                    "allocations": [
+                        65643
+                    ],
+                    "total_bytes": [
+                        1362769393
+                    ],
+                    "rss_bytes": [
+                        830865408
+                    ]
+                },
+                "columns": 1500000,
+                "rows": 1170000,
+                "nonzeros": 1500000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500000,
+                "phase_seconds": {
+                    "load": 0.0010057780000352068,
+                    "tidy": 0.22563531099967804,
+                    "attach": 0.014260174000810366,
+                    "build": 0.3825265859995852
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.9234645340002317,
+                "max": 1.0018673559998206,
+                "mean": 0.9718875581111206,
+                "stddev": 0.025536738450273322,
+                "rounds": 9,
+                "median": 0.9793164160000742,
+                "iqr": 0.036948486749906806,
+                "q1": 0.9531392775002132,
+                "q3": 0.99008776425012,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.9234645340002317,
+                "hd15iqr": 1.0018673559998206,
+                "ops": 1.0289256114601533,
+                "total": 8.746988023000085,
+                "data": [
+                    0.9553437140002643,
+                    0.9234645340002317,
+                    0.9973098089994892,
+                    0.9820480630005477,
+                    0.94652596800006,
+                    0.9876804160003303,
+                    1.0018673559998206,
+                    0.9734317469992675,
+                    0.9793164160000742
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m5-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m5-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m5",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-m5-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        2395571623
+                    ],
+                    "allocations": [
+                        1854114
+                    ],
+                    "total_bytes": [
+                        6514520947
+                    ],
+                    "rss_bytes": [
+                        1682317312
+                    ]
+                },
+                "columns": 1500000,
+                "rows": 1170000,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 3.7769752599997446,
+                "max": 3.922598639000171,
+                "mean": 3.835422424999888,
+                "stddev": 0.060106347486098825,
+                "rounds": 5,
+                "median": 3.819128754999838,
+                "iqr": 0.09538966749937572,
+                "q1": 3.786655455250184,
+                "q3": 3.8820451227495596,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 3.7769752599997446,
+                "hd15iqr": 3.922598639000171,
+                "ops": 0.26072747384534295,
+                "total": 19.17711212499944,
+                "data": [
+                    3.922598639000171,
+                    3.868527283999356,
+                    3.819128754999838,
+                    3.7898821870003303,
+                    3.7769752599997446
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m5-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m5-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m5",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-m5-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        1581657718
+                    ],
+                    "allocations": [
+                        3843588
+                    ],
+                    "total_bytes": [
+                        2493536134
+                    ],
+                    "rss_bytes": [
+                        1698578432
+                    ]
+                },
+                "columns": 1500000,
+                "rows": 1170000,
+                "nonzeros": 1500000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 13.359719192000739,
+                "max": 13.59564865899938,
+                "mean": 13.477194847799728,
+                "stddev": 0.08455564689891364,
+                "rounds": 5,
+                "median": 13.478596244999608,
+                "iqr": 0.08826118999922983,
+                "q1": 13.432294189999993,
+                "q3": 13.520555379999223,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 13.359719192000739,
+                "hd15iqr": 13.59564865899938,
+                "ops": 0.07419941696274124,
+                "total": 67.38597423899864,
+                "data": [
+                    13.59564865899938,
+                    13.478596244999608,
+                    13.456485855999745,
+                    13.49552428699917,
+                    13.359719192000739
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-m5-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-m5-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "m5",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-m5-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        208076529
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        208891058
+                    ],
+                    "rss_bytes": [
+                        418000896
+                    ]
+                },
+                "columns": 1500000,
+                "rows": 1170000,
+                "nonzeros": 1500000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 8500000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.31464487300036126,
+                "max": 0.32324417999916477,
+                "mean": 0.31911123988902546,
+                "stddev": 0.0032357932936632728,
+                "rounds": 9,
+                "median": 0.32034049300000333,
+                "iqr": 0.005886015250098353,
+                "q1": 0.3153309772501416,
+                "q3": 0.32121699250023994,
+                "iqr_outliers": 0,
+                "stddev_outliers": 4,
+                "outliers": "4;0",
+                "ld15iqr": 0.31464487300036126,
+                "hd15iqr": 0.32324417999916477,
+                "ops": 3.133703470763867,
+                "total": 2.872001159001229,
+                "data": [
+                    0.3221485180001764,
+                    0.3205718720000732,
+                    0.3209064840002611,
+                    0.3150123210007223,
+                    0.315437195999948,
+                    0.31464487300036126,
+                    0.3196952220005187,
+                    0.32034049300000333,
+                    0.32324417999916477
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-l-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-l-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "l",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-l-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        2109391595
+                    ],
+                    "allocations": [
+                        64595
+                    ],
+                    "total_bytes": [
+                        2341349826
+                    ],
+                    "rss_bytes": [
+                        1287696384
+                    ]
+                },
+                "columns": 3000000,
+                "rows": 2500000,
+                "nonzeros": 3000000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000000,
+                "phase_seconds": {
+                    "load": 0.00126984199960134,
+                    "tidy": 0.4164357290001135,
+                    "attach": 0.016908393000448996,
+                    "build": 0.5802065640000365
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.8062410259999524,
+                "max": 1.9246144859998822,
+                "mean": 1.8444549702000586,
+                "stddev": 0.046483471306380135,
+                "rounds": 5,
+                "median": 1.8319090770000912,
+                "iqr": 0.04331770649991995,
+                "q1": 1.817014434000157,
+                "q3": 1.860332140500077,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 1.8062410259999524,
+                "hd15iqr": 1.9246144859998822,
+                "ops": 0.5421655807035154,
+                "total": 9.222274851000293,
+                "data": [
+                    1.9246144859998822,
+                    1.8319090770000912,
+                    1.8062410259999524,
+                    1.8206055700002253,
+                    1.838904692000142
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-l-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-l-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "l",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-l-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        2156053762
+                    ],
+                    "allocations": [
+                        65679
+                    ],
+                    "total_bytes": [
+                        2406408605
+                    ],
+                    "rss_bytes": [
+                        1296535552
+                    ]
+                },
+                "columns": 3000000,
+                "rows": 2500000,
+                "nonzeros": 3000000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000000,
+                "phase_seconds": {
+                    "load": 0.0009316750001744367,
+                    "tidy": 0.42501047299992933,
+                    "attach": 0.02093731199965987,
+                    "build": 0.7470188759998564
+                }
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 1.9797864199999822,
+                "max": 2.061873505999756,
+                "mean": 2.023119136799869,
+                "stddev": 0.03201150465851161,
+                "rounds": 5,
+                "median": 2.033256765999795,
+                "iqr": 0.046526249999487845,
+                "q1": 1.9971989877501528,
+                "q3": 2.0437252377496407,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 1.9797864199999822,
+                "hd15iqr": 2.061873505999756,
+                "ops": 0.4942862641207481,
+                "total": 10.115595683999345,
+                "data": [
+                    2.061873505999756,
+                    2.037675814999602,
+                    1.9797864199999822,
+                    2.033256765999795,
+                    2.0030031770002097
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-l-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-l-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "l",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-l-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        3736184670
+                    ],
+                    "allocations": [
+                        3637184
+                    ],
+                    "total_bytes": [
+                        11768225587
+                    ],
+                    "rss_bytes": [
+                        3112792064
+                    ]
+                },
+                "columns": 3000000,
+                "rows": 2500000,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 7.800719568999739,
+                "max": 7.828285857999617,
+                "mean": 7.815824758799863,
+                "stddev": 0.013760006850994523,
+                "rounds": 5,
+                "median": 7.821505963000163,
+                "iqr": 0.026363204249719274,
+                "q1": 7.801173727749983,
+                "q3": 7.827536931999703,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 7.800719568999739,
+                "hd15iqr": 7.828285857999617,
+                "ops": 0.12794555032392413,
+                "total": 39.079123793999315,
+                "data": [
+                    7.828285857999617,
+                    7.800719568999739,
+                    7.827287289999731,
+                    7.821505963000163,
+                    7.801325114000065
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-l-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-l-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "l",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-l-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        3261365268
+                    ],
+                    "allocations": [
+                        8005655
+                    ],
+                    "total_bytes": [
+                        5192613545
+                    ],
+                    "rss_bytes": [
+                        3275526144
+                    ]
+                },
+                "columns": 3000000,
+                "rows": 2500000,
+                "nonzeros": 3000000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 27.389423149999857,
+                "max": 29.52914018499996,
+                "mean": 28.48726805319966,
+                "stddev": 0.9500929982694237,
+                "rounds": 5,
+                "median": 28.322860433999267,
+                "iqr": 1.7295887315005984,
+                "q1": 27.698119737499383,
+                "q3": 29.42770846899998,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 27.389423149999857,
+                "hd15iqr": 29.52914018499996,
+                "ops": 0.03510340121532577,
+                "total": 142.4363402659983,
+                "data": [
+                    27.389423149999857,
+                    28.322860433999267,
+                    27.801018599999225,
+                    29.393897896999988,
+                    29.52914018499996
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_emit[sector-l-gurobipy-matrix-gurobi]",
+            "fullname": "bench/test_ladder.py::test_emit[sector-l-gurobipy-matrix-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "l",
+                "arm": "gurobipy-matrix",
+                "sink": "gurobi"
+            },
+            "param": "sector-l-gurobipy-matrix-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        428986529
+                    ],
+                    "allocations": [
+                        866
+                    ],
+                    "total_bytes": [
+                        429801058
+                    ],
+                    "rss_bytes": [
+                        648794112
+                    ]
+                },
+                "columns": 3000000,
+                "rows": 2500000,
+                "nonzeros": 3000000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000000
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.7687063639996268,
+                "max": 0.8211559009996563,
+                "mean": 0.7917677996666599,
+                "stddev": 0.01662087771371096,
+                "rounds": 9,
+                "median": 0.7863558990002275,
+                "iqr": 0.023443177999979525,
+                "q1": 0.7808989087498048,
+                "q3": 0.8043420867497844,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.7687063639996268,
+                "hd15iqr": 0.8211559009996563,
+                "ops": 1.2629965507829535,
+                "total": 7.125910196999939,
+                "data": [
+                    0.7862321789998532,
+                    0.7820163609994779,
+                    0.7687063639996268,
+                    0.8023405269996147,
+                    0.8103467660002934,
+                    0.7775465520007856,
+                    0.8211559009996563,
+                    0.7863558990002275,
+                    0.7912096480004038
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-2xs-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-2xs-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": 300,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700,
+                "phase_seconds": {
+                    "load": 0.004810888000065461,
+                    "tidy": 0.012760098999933689,
+                    "attach": 0.001575924999997369,
+                    "build": 0.009606395999981032,
+                    "first_window": 0.4153119299999162
+                },
+                "process_rss_bytes": 187117568
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.47043664700049703,
+                "max": 0.5330080020003152,
+                "mean": 0.5063842010001989,
+                "stddev": 0.026747839436041428,
+                "rounds": 9,
+                "median": 0.5218495040007838,
+                "iqr": 0.05377004449997003,
+                "q1": 0.47345400924996284,
+                "q3": 0.5272240537499329,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.47043664700049703,
+                "hd15iqr": 0.5330080020003152,
+                "ops": 1.9747851493487005,
+                "total": 4.557457809001789,
+                "data": [
+                    0.47156866000023,
+                    0.4740824589998738,
+                    0.5234406700001273,
+                    0.5218495040007838,
+                    0.5330080020003152,
+                    0.47043664700049703,
+                    0.5071319759999824,
+                    0.5264781619998757,
+                    0.5294617290001042
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-2xs-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-2xs-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": 300,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700,
+                "phase_seconds": {
+                    "load": 0.005643557999974291,
+                    "tidy": 0.034383036999315664,
+                    "attach": 0.0011536510000951239,
+                    "build": 0.01105227200059744,
+                    "first_window": 0.39851473799990345
+                },
+                "process_rss_bytes": 186650624
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.4968786770004954,
+                "max": 0.5288800660000561,
+                "mean": 0.5105728636667158,
+                "stddev": 0.011100957688314735,
+                "rounds": 9,
+                "median": 0.5093593190003958,
+                "iqr": 0.012199910250274115,
+                "q1": 0.502362741749721,
+                "q3": 0.5145626519999951,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.4968786770004954,
+                "hd15iqr": 0.5288800660000561,
+                "ops": 1.958584310216622,
+                "total": 4.595155773000442,
+                "data": [
+                    0.502231061999737,
+                    0.509744700999363,
+                    0.5024066349997156,
+                    0.5282972220002193,
+                    0.5093593190003958,
+                    0.5288800660000561,
+                    0.50737362900054,
+                    0.5099844619999203,
+                    0.4968786770004954
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-2xs-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-2xs-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        27
+                    ],
+                    "total_bytes": [
+                        165253
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700,
+                "phase_seconds": {
+                    "first_window": 0.7525414070005354
+                },
+                "process_rss_bytes": 279060480
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.9110816540005544,
+                "max": 0.9530649190000986,
+                "mean": 0.9263353288889549,
+                "stddev": 0.014561447076290607,
+                "rounds": 9,
+                "median": 0.9263253799999802,
+                "iqr": 0.024391140749912665,
+                "q1": 0.9129682702498485,
+                "q3": 0.9373594109997612,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.9110816540005544,
+                "hd15iqr": 0.9530649190000986,
+                "ops": 1.0795226834319256,
+                "total": 8.337017960000594,
+                "data": [
+                    0.9371100319995094,
+                    0.9530649190000986,
+                    0.9263253799999802,
+                    0.9381075480005165,
+                    0.9298865540004044,
+                    0.9116444399996908,
+                    0.9110816540005544,
+                    0.9134095469999011,
+                    0.9163878859999386
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-2xs-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-2xs-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700,
+                "phase_seconds": {
+                    "first_window": 0.4325507080002353
+                },
+                "process_rss_bytes": 194600960
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.5475025739997363,
+                "max": 0.555559792999702,
+                "mean": 0.5512526293331474,
+                "stddev": 0.002925841389091749,
+                "rounds": 9,
+                "median": 0.5500148809996972,
+                "iqr": 0.004931588000317788,
+                "q1": 0.549119825999469,
+                "q3": 0.5540514139997867,
+                "iqr_outliers": 0,
+                "stddev_outliers": 3,
+                "outliers": "3;0",
+                "ld15iqr": 0.5475025739997363,
+                "hd15iqr": 0.555559792999702,
+                "ops": 1.8140503043218208,
+                "total": 4.961273663998327,
+                "data": [
+                    0.552558160999979,
+                    0.5475025739997363,
+                    0.5538822079997772,
+                    0.5485256669999217,
+                    0.5493534690003798,
+                    0.555559792999702,
+                    0.5500148809996972,
+                    0.549317878999318,
+                    0.5545590319998155
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-2xs-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-2xs-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "2xs",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-2xs-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 300,
+                "rows": 252,
+                "nonzeros": 300,
+                "live_fraction": 0.17647058823529413,
+                "variables": 1700,
+                "phase_seconds": {
+                    "first_window": 0.1396288599999025
+                },
+                "process_rss_bytes": 127381504
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.1982882359998257,
+                "max": 0.21317220699984318,
+                "mean": 0.20707546322218048,
+                "stddev": 0.004315580952626266,
+                "rounds": 9,
+                "median": 0.20704272900002252,
+                "iqr": 0.0051795397494061035,
+                "q1": 0.20529501625014746,
+                "q3": 0.21047455599955356,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.1982882359998257,
+                "hd15iqr": 0.21317220699984318,
+                "ops": 4.8291573730638255,
+                "total": 1.8636791689996244,
+                "data": [
+                    0.2103090049995444,
+                    0.20704272900002252,
+                    0.210971208999581,
+                    0.21317220699984318,
+                    0.2056911730005595,
+                    0.2051652069994816,
+                    0.1982882359998257,
+                    0.2053382860003694,
+                    0.20770111700039706
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-xs-specsolve-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-xs-specsolve-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "specsolve",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-specsolve-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": 3000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000,
+                "phase_seconds": {
+                    "load": 0.004444973000317987,
+                    "tidy": 0.012415012000019487,
+                    "attach": 0.0013337609998416156,
+                    "build": 0.011173640000379237,
+                    "first_window": 0.38933138599986705
+                },
+                "process_rss_bytes": 190394368
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.48242369900071935,
+                "max": 0.4962569879999137,
+                "mean": 0.4885334222000893,
+                "stddev": 0.005544054136287226,
+                "rounds": 5,
+                "median": 0.4898351459996775,
+                "iqr": 0.008204016249919732,
+                "q1": 0.4835398070001702,
+                "q3": 0.4917438232500899,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.48242369900071935,
+                "hd15iqr": 0.4962569879999137,
+                "ops": 2.0469428590914887,
+                "total": 2.4426671110004463,
+                "data": [
+                    0.49023943500014866,
+                    0.48242369900071935,
+                    0.48391184299998713,
+                    0.4962569879999137,
+                    0.4898351459996775
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-xs-specsolve-in-memory-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-xs-specsolve-in-memory-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "specsolve-in-memory",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-specsolve-in-memory-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": 3000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000,
+                "phase_seconds": {
+                    "load": 0.005310167000061483,
+                    "tidy": 0.06214579799961939,
+                    "attach": 0.001139914000304998,
+                    "build": 0.009737706999658258,
+                    "first_window": 0.42583100399951945
+                },
+                "process_rss_bytes": 189788160
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.5085352919995785,
+                "max": 0.5349367749995508,
+                "mean": 0.5241928885998277,
+                "stddev": 0.010725809676217982,
+                "rounds": 5,
+                "median": 0.5275398079993465,
+                "iqr": 0.016502146749871827,
+                "q1": 0.5159151480002038,
+                "q3": 0.5324172947500756,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.5085352919995785,
+                "hd15iqr": 0.5349367749995508,
+                "ops": 1.9076947088525014,
+                "total": 2.6209644429991386,
+                "data": [
+                    0.5349367749995508,
+                    0.5315774680002505,
+                    0.5085352919995785,
+                    0.5275398079993465,
+                    0.5183751000004122
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-xs-linopy-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-xs-linopy-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "linopy",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-linopy-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        27
+                    ],
+                    "total_bytes": [
+                        165253
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000,
+                "phase_seconds": {
+                    "first_window": 0.7592298259996824
+                },
+                "process_rss_bytes": 287473664
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.9217473629996675,
+                "max": 0.9396248120001474,
+                "mean": 0.9326276105999568,
+                "stddev": 0.007658481086866813,
+                "rounds": 5,
+                "median": 0.93451078399994,
+                "iqr": 0.012802306249795947,
+                "q1": 0.9264910290000898,
+                "q3": 0.9392933352498858,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.9217473629996675,
+                "hd15iqr": 0.9396248120001474,
+                "ops": 1.072239325358063,
+                "total": 4.663138052999784,
+                "data": [
+                    0.93451078399994,
+                    0.9396248120001474,
+                    0.9391828429997986,
+                    0.9280722510002306,
+                    0.9217473629996675
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-xs-pyomo-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-xs-pyomo-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "pyomo",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-pyomo-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": null,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000,
+                "phase_seconds": {
+                    "first_window": 0.5235129799993956
+                },
+                "process_rss_bytes": 208891904
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.6389136970001346,
+                "max": 0.6761979459997747,
+                "mean": 0.652303603999826,
+                "stddev": 0.014570094268470024,
+                "rounds": 5,
+                "median": 0.6484135069995318,
+                "iqr": 0.017666901750317265,
+                "q1": 0.6423028307497134,
+                "q3": 0.6599697325000307,
+                "iqr_outliers": 0,
+                "stddev_outliers": 1,
+                "outliers": "1;0",
+                "ld15iqr": 0.6389136970001346,
+                "hd15iqr": 0.6761979459997747,
+                "ops": 1.5330284761085986,
+                "total": 3.26151801999913,
+                "data": [
+                    0.6389136970001346,
+                    0.6484135069995318,
+                    0.654560328000116,
+                    0.6761979459997747,
+                    0.643432541999573
+                ],
+                "iterations": 1
+            }
+        },
+        {
+            "group": null,
+            "name": "test_fresh[sector-xs-gurobipy-loop-gurobi]",
+            "fullname": "bench/test_ladder.py::test_fresh[sector-xs-gurobipy-loop-gurobi]",
+            "params": {
+                "case_name": "sector",
+                "size": "xs",
+                "arm": "gurobipy-loop",
+                "sink": "gurobi"
+            },
+            "param": "sector-xs-gurobipy-loop-gurobi",
+            "extra_info": {
+                "benchmem": {
+                    "peak_bytes": [
+                        59705
+                    ],
+                    "allocations": [
+                        25
+                    ],
+                    "total_bytes": [
+                        132349
+                    ]
+                },
+                "columns": 3000,
+                "rows": 2600,
+                "nonzeros": 3000,
+                "live_fraction": 0.17647058823529413,
+                "variables": 17000,
+                "phase_seconds": {
+                    "first_window": 0.17205926300084684
+                },
+                "process_rss_bytes": 130043904
+            },
+            "options": {
+                "disable_gc": false,
+                "timer": "perf_counter",
+                "min_rounds": 5,
+                "max_time": 1.0,
+                "min_time": 5e-06,
+                "precision": null,
+                "confidence": null,
+                "warmup": false
+            },
+            "stats": {
+                "min": 0.23807452999972156,
+                "max": 0.24558376200002385,
+                "mean": 0.24128568720007024,
+                "stddev": 0.0029555412921660074,
+                "rounds": 5,
+                "median": 0.24038512900006026,
+                "iqr": 0.004325469250034075,
+                "q1": 0.23918893250015572,
+                "q3": 0.2435144017501898,
+                "iqr_outliers": 0,
+                "stddev_outliers": 2,
+                "outliers": "2;0",
+                "ld15iqr": 0.23807452999972156,
+                "hd15iqr": 0.24558376200002385,
+                "ops": 4.144464645227033,
+                "total": 1.2064284360003512,
+                "data": [
+                    0.24558376200002385,
+                    0.2428246150002451,
+                    0.24038512900006026,
+                    0.23807452999972156,
+                    0.23956040000030043
+                ],
+                "iterations": 1
+            }
+        }
+    ],
+    "datetime": "2026-11-25T22:21:14.093991+00:00",
+    "version": "5.3.1"
+}

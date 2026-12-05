@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from bench import results as bench_results
+from specsolve._answer.records import PHASES
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -59,11 +60,51 @@ _SPREAD_NOTE = (
 )
 
 
+def facts(run: Row) -> dict[str, str]:
+    """One run's box as the facts two runs are compared by, each only where the run recorded it.
+
+    The clock is rounded to 0.1 GHz, so one host reading 2.3964 GHz and 2.4000
+    GHz is one machine, and a host at 2.2 GHz is another. The layout is
+    `/proc/cpuinfo`'s ``cpu cores`` per package against its ``siblings``, the
+    threads per package: eight cores read as 8 of 8, or as 4 of 8 when each
+    core runs two threads. A layout with only one of the two is left out.
+    """
+    host = run.get('host') or {}
+    known = {
+        'cpu': run.get('cpu'),
+        'cores': f'{run["cores"]} cores' if run.get('cores') else None,
+        'clock': f'{run["clock_hz"] / 1e9:.1f} GHz' if run.get('clock_hz') else None,
+        'layout': f'{host["cpu cores"]} cores of {host["siblings"]} threads'
+        if host.get('cpu cores') and host.get('siblings')
+        else None,
+        'microcode': host.get('microcode'),
+        'platform': (run.get('platform') or '').strip() or None,
+    }
+    return {k: str(v) for k, v in known.items() if v}
+
+
 def machine(run: Row) -> str:
-    """One run's box, as the string two runs are compared by; every key is optional."""
-    cores = f', {run["cores"]} cores' if run.get('cores') else ''
-    where = (run.get('platform') or '?').strip() or '?'
-    return f'{run.get("cpu") or "?"}{cores} ({where})'
+    """One run's box as one line; every key is optional."""
+    f = facts(run)
+    detail = ''.join(
+        [
+            f', {f["cores"]}' if 'cores' in f else '',
+            f' at {f["clock"]}' if 'clock' in f else '',
+            f', {f["layout"]}' if 'layout' in f else '',
+            f', microcode {f["microcode"]}' if 'microcode' in f else '',
+        ]
+    )
+    return f'{f.get("cpu", "?")}{detail} ({f.get("platform", "?")})'
+
+
+def same_machine(a: Row, b: Row) -> bool:
+    """Whether two runs can be one machine: no fact both of them recorded differs.
+
+    A fact only one of them recorded is unknown rather than a difference, so a
+    run that records the microcode still matches a file from before it did.
+    """
+    fa, fb = facts(a), facts(b)
+    return all(fa[k] == fb[k] for k in fa.keys() & fb.keys())
 
 
 def provenance(runs: list[Row]) -> str:
@@ -229,16 +270,16 @@ def _at_rung(rows: dict[Key, Row], case: str, size: str, sink: str, arms: tuple[
 
 
 _DENSITY_RUNG = re.compile(r'd\d+$')
-_DECLARATION_RUNG = re.compile(r'n\d+m?$')
+_DECLARATION_RUNG = re.compile(r'n\d+[me]?$')
 #: Rungs that grow the model sideways — entity counts x N, snapshots fixed.
 _WIDTH_RUNG = re.compile(r'w\d+$')
 _SWEEPS = (_DENSITY_RUNG, _DECLARATION_RUNG, _WIDTH_RUNG)
 
 
 def _rung_value(size: str) -> str:
-    """The swept value a rung label carries; a trailing ``m`` prints as the masked twin."""
-    count = int(size[1:].removesuffix('m'))
-    return f'{count} masked' if size.endswith('m') else str(count)
+    """The swept value a rung label carries; a trailing ``m`` or ``e`` prints as the twin it is."""
+    count = int(size[1:].rstrip('me'))
+    return {'m': f'{count} masked', 'e': f'{count} + empty'}.get(size[-1], str(count))
 
 
 def _sweep_of(size: str) -> re.Pattern[str] | None:
@@ -296,6 +337,42 @@ def table(case: str, rows: dict[Key, Row], sink: str = 'lp') -> str:
         arms,
         ratios=False,
     )
+
+
+def phases(rows: dict[Key, Row], sink: str = 'highs') -> str:
+    """specsolve's seconds per phase along each case's size ladder, one table per case.
+
+    A phase is a row and a rung a column, so a phase that grows faster than
+    the model stands out. The phases are specsolve's engine's own, so no other
+    arm has them. A phase a run did not clock reads ``—``: a run taken before
+    a phase existed has none of it.
+    """
+    tables = []
+    for case in sorted({c for c, _, k, arm in rows if k == sink and arm == 'specsolve'}):
+        runs = [run for size in sizes_of(case, rows, sink) if (run := rows.get((case, size, sink, 'specsolve')))]
+        seen = [phase for run in runs for phase in run.get('phase_seconds') or {}]
+        if not seen:
+            continue
+        clocked = [*(p for p in PHASES if p in seen), *sorted(set(seen) - set(PHASES))]
+        lines = [
+            '<details markdown="1">',
+            f"<summary><b>{case}</b> — specsolve's phases on the {sink} sink</summary>",
+            '',
+            '| phase | ' + ' | '.join(f'{_si(run["counts"]["columns"])} columns' for run in runs) + ' |',
+            '| --- |' + ' --: |' * len(runs),
+        ]
+        lines += [
+            f'| {phase} | ' + ' | '.join(_clock((run.get('phase_seconds') or {}).get(phase)) for run in runs) + ' |'
+            for phase in clocked
+        ]
+        tables.append('\n'.join([*lines, '', '</details>']))
+    return '\n\n'.join(tables)
+
+
+def _clock(seconds: float | None) -> str:
+    if seconds is None:
+        return '—'
+    return f'{seconds * 1e3:.3g} ms' if seconds < 1 else f'{seconds:.3g} s'
 
 
 def _live(r: Row) -> str:
@@ -369,7 +446,7 @@ def marginal(loop_rows: list[Row]) -> str:
         '',
         '**Read down a column, not across the row.** The build is not the same '
         'work in every library — one that defers materialising its coefficients '
-        'to its writer spends almost nothing here and pays it at the seam — so '
+        'to its writer spends almost nothing here and pays it at the handoff — so '
         'these columns carry no ratios. The tables above measure to a common '
         'artifact and are where a comparison belongs.',
         '',
@@ -395,37 +472,57 @@ def marginal(loop_rows: list[Row]) -> str:
     return '\n'.join(lines)
 
 
-def fresh(rows: dict[Key, Row]) -> str:
-    """What a process started for one solve pays, launch to exit, at the rungs `test_fresh` measures.
+#: The sink the start-up table reads: the solver specsolve installs with.
+FRESH_SINK = 'highs'
 
-    Every arm pays its own interpreter, import and first build here, so the
-    totals compare across libraries; the phases inside them do not. No ratio
-    columns, as in the per-model tables.
+
+def fresh(rows: dict[Key, Row]) -> str:
+    """What a script that builds one model pays, launch to exit, on `FRESH_SINK`, as a heat table.
+
+    One row per arm and one column per case, each case at the largest rung the
+    fresh phase measured, so a reader compares libraries down a column. Wall
+    only: every arm pays its own interpreter, import and first build, so the
+    totals compare across libraries, and the phases inside them do not.
+
+    The table is HTML in the charts' own `bench-heat` style. A cell beside
+    `BASELINE` carries its ratio in ``data-ratio``, and the page's
+    ``benchmarks.js`` shades it with the charts' bins, so the bins have one home.
     """
-    if not rows:
+    rows = {k: r for k, r in rows.items() if k[2] == FRESH_SINK}
+    cases = sorted({c for c, _, _, _ in rows})
+    if not cases:
         return ''
-    arms = arms_in(rows)
-    return _grid(
-        [
-            '### A process started for one solve',
-            '',
-            'Launch to exit: a new interpreter imports the library, builds the model '
-            'once and hands it to the sink. The tables above run warm and exclude '
-            'the import, so the gap between this wall and the same rung there is '
-            "what starting costs. The peak is the new process's own.",
-        ],
-        ('case', 'sink', 'variables'),
-        (
-            ([case, sink, _si(ref['counts']['columns'])], at_rung, (case, size, sink))
-            for case in sorted({c for c, _, _, _ in rows})
-            for sink in sorted({k for c, _, k, _ in rows if c == case})
-            for size in sizes_of(case, rows, sink)
-            for at_rung, ref in [_at_rung(rows, case, size, sink, arms)]
-            if ref
-        ),
-        arms,
-        ratios=False,
-    )
+    rung = {c: sizes_of(c, rows, FRESH_SINK)[-1] for c in cases}
+    columns = {
+        c: next(r for (cc, s, _, _), r in rows.items() if (cc, s) == (c, rung[c]))['counts']['columns'] for c in cases
+    }
+    head = ''.join(f'<th>{c}<br>{_si(columns[c])} columns</th>' for c in cases)
+    body = []
+    marked = False
+    for arm in arms_in(rows):
+        cells = []
+        for case in cases:
+            row = rows.get((case, rung[case], FRESH_SINK, arm))
+            ours = rows.get((case, rung[case], FRESH_SINK, BASELINE))
+            noisy = suspect(row)
+            marked = marked or noisy
+            if not row:
+                cells.append(f'<td class="none">{over_budget(case, rung[case], FRESH_SINK, arm) or "—"}</td>')
+            elif arm == BASELINE or not ours:
+                cells.append(f'<td class="own">{_marked(f"{row['wall_seconds']:.2f} s", noisy=noisy)}</td>')
+            else:
+                ratio = row['wall_seconds'] / ours['wall_seconds']
+                text = _marked(f'{row["wall_seconds"]:.2f} s · {ratio:.1f}x', noisy=noisy)
+                cells.append(f'<td data-ratio="{ratio:.3f}">{text}</td>')
+        body.append(f'<tr><td>{arm}</td>{"".join(cells)}</tr>')
+    lines = [
+        '<div class="bench"><div class="bench-table"><table class="bench-heat">',
+        f'<thead><tr><th>launch to exit</th>{head}</tr></thead>',
+        '<tbody>',
+        *body,
+        '</tbody></table></div></div>',
+    ]
+    return '\n'.join(_note(lines, marked=marked))
 
 
 def _sweep(
@@ -506,7 +603,9 @@ def declarations(rows: dict[Key, Row]) -> str:
             'N declarations of pool/N units each, so total variables and rows are '
             'flat and only the declaration count moves. A `masked` row is the same '
             'rung with a `where:` on every declaration — the same model, so the '
-            'difference is what the mask costs per declaration.',
+            'difference is what the mask costs per declaration. A `+ empty` row adds '
+            "declarations that hold no row, as most of PyPSA's do — again the same "
+            'model, so the difference is what they cost.',
         ],
         second='declarations',
         newest_first=False,
@@ -514,6 +613,92 @@ def declarations(rows: dict[Key, Row]) -> str:
 
 
 #: The published page, and the only file `--write` touches.
+def _span(values: list[float]) -> str:
+    """One count, or the range from the smallest to the largest, to three figures: a size, not a measurement."""
+
+    def short(n: float) -> str:
+        return next((f'{n / scale:.3g}{unit}' for unit, scale in (('M', 1e6), ('k', 1e3)) if n >= scale), f'{n:.3g}')
+
+    lo, hi = min(values), max(values)
+    return short(lo) if lo == hi else f'{short(lo)}\N{EN DASH}{short(hi)}'
+
+
+#: A sum that groups its terms through a relation, as a spec writes it: what is summed over, and into what.
+_GROUPED = re.compile(r'sum\(\s*[^,]+,\s*over=(\[[^\]]*\]|\w+),\s*by=\w+\[(\w+)\]\s*\)')
+
+
+def grouped_sums(spec: Path | None) -> str:
+    """Each distinct grouped sum in *spec*, as ``over → into``, or a dash where it has none."""
+    found = []
+    for over, into in _GROUPED.findall(spec.read_text() if spec else ''):
+        dims = ' \N{MULTIPLICATION SIGN} '.join(d.strip() for d in over.strip('[]').split(','))
+        if (pair := f'{dims} \N{RIGHTWARDS ARROW} {into}') not in found:
+            found.append(pair)
+    return ', '.join(found) or '\N{EM DASH}'
+
+
+def declared(spec: Path | None, kind: str) -> str:
+    """The *kind* (``variables`` or ``constraints``) a spec declares, each with its dimensions but ``snapshot``."""
+    import yaml
+
+    block = (yaml.safe_load(spec.read_text()) if spec else {}).get(kind) or {}
+    named = []
+    for name, body in block.items():
+        dims = [d for d in body.get('dims', []) if d != 'snapshot']
+        named.append(f'{name}[{", ".join(dims)}]' if dims else name)
+    return ', '.join(named) or '\N{EM DASH}'
+
+
+def models(rows: dict[Key, Row]) -> str:
+    """Each model on the size ladder as one column: what it declares, and what one snapshot sends to the solver.
+
+    Every ladder grows along ``snapshot`` alone, and every declaration runs over
+    it, so a model is its declarations, its fixed dimensions, its density and its
+    grouped sums, plus the columns, rows and nonzeros one snapshot adds: read off
+    `BASELINE`'s largest measurement, the model as built. The snapshots row is
+    the range the ladder measured. Declarations and grouped sums are read off the
+    case's spec. Nothing in the table is typed into the page.
+    """
+    from bench.cases import CASES
+
+    ours = {k: r for k, r in rows.items() if k[3] == BASELINE and _sweep_of(k[1]) is None}
+    cases = sorted({c for c, _, _, _ in ours})
+    if not cases:
+        return ''
+    cells: dict[str, list[str]] = {}
+    for case in cases:
+        counts = {k[1]: r['counts'] for k, r in ours.items() if k[0] == case}
+        shapes = {s.label: s for s in CASES[case].ladder if s.label in counts}
+        largest = max(counts, key=lambda size: counts[size]['columns'])
+        snapshots = shapes[largest].sizes['snapshot']
+        spec = CASES[case].spec
+        cells[case] = [
+            CASES[case].about or '\N{EM DASH}',
+            declared(spec, 'variables'),
+            declared(spec, 'constraints'),
+            grouped_sums(spec),
+            ', '.join(f'{d} {n}' for d, n in shapes[largest].sizes.items() if d != 'snapshot'),
+            f'{shapes[largest].density:.0%}',
+            _span([s.sizes['snapshot'] for s in shapes.values()]),
+            *(_span([counts[largest][n] / snapshots]) for n in ('columns', 'rows', 'nonzeros')),
+        ]
+    labels = (
+        'for',
+        'variables',
+        'constraints',
+        'grouped sums',
+        'dimensions',
+        'density',
+        'snapshots',
+        'columns per snapshot',
+        'rows per snapshot',
+        'nonzeros per snapshot',
+    )
+    lines = [f'| | {" | ".join(cases)} |', f'| --- |{" --- |" * len(cases)}']
+    lines += [f'| {label} | {" | ".join(cells[c][i] for c in cases)} |' for i, label in enumerate(labels)]
+    return '\n'.join(lines)
+
+
 PAGE = Path('docs/about/benchmarks.md')
 
 
@@ -610,8 +795,10 @@ def main(argv: list[str] | None = None) -> int:
         results.append(f'<!-- {" ".join(k for k in key if k)}: {error} -->')
 
     fragments = {
+        'models': models(rows),
         'results': '\n'.join(results),
         'fresh': fresh(best(started)),
+        'phases': phases(rows),
         'marginal': marginal(loop),
         'sweeps': '\n\n'.join(t for t in (width(rows), density(rows), declarations(rows)) if t),
     }

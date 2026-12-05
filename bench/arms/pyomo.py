@@ -4,7 +4,7 @@ The model is a `ConcreteModel` with `Set`/`Var`/`Constraint` rules, one per
 case in `bench/models/<case>/pyomo.py`, read from parquet with pandas.
 
 The solver sinks go through appsi's persistent interfaces: `set_instance`
-populates the solver's own model, the seam the `Highs` and `Gurobi` constructors
+populates the solver's own model, the handoff the `Highs` and `Gurobi` constructors
 reach. The LP writer is pyomo's own. `symbolic_solver_labels` stays at its
 default, off.
 """
@@ -80,6 +80,11 @@ def build_and_emit(sink: str, prepared: Prepared) -> Counts:
 def build_only(prepared: Prepared) -> Counts:
     """Just the build — no sink, nothing to release."""
     return _counts(_built(prepared))
+
+
+def written(prepared: Prepared, path: Path) -> None:
+    """Build and write the model to *path* as an LP file, through the same writer as the `lp` sink."""
+    _built(prepared).write(str(path))
 
 
 def objective(prepared: Prepared) -> float:

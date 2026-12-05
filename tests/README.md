@@ -1,6 +1,6 @@
 # How this suite is built
 
-Four tiers. A new test lands in the cheapest tier that can catch its failure,
+Six tiers. A new test lands in the cheapest tier that can catch its failure,
 using the harness that serves it — not a hand-rolled copy.
 
 | tier | the claim | the harness |
@@ -8,7 +8,9 @@ using the harness that serves it — not a hand-rolled copy.
 | **corpus sweeps** | every model in the repo loads, round-trips, stays inside the language, and its gallery page is current | `conftest.SPEC_PATHS` (= `tools.constructs.models()`) — one list, so a model added anywhere is covered the day it lands |
 | **differential** | the same YAML means the same thing on the linopy lane and the relational one — the same objective, and the same shape in columns and rows — and in the written LP file, with `lp=True` | `tests.differential.differential()`; importing it *is* the `[linopy]` guard. `at_a_point()` for a read: no solver, every coordinate compared |
 | **probes** | one mechanism each, pinned on the smallest model whose data can reach it | `conftest.DISPATCH_SPEC` + `override`, or a purpose-built module constant |
+| **cases** | a model, its data and one call give what the case states: an objective, a row count, a table of values, or a refusal and its words | an entry in `tests/frozen/<construct>.yaml`, run by `test_frozen.py`; no Python |
 | **goldens** | an example prints what the docs show | `conftest.run_example` + `assert_golden`; regenerate with `--update-golden` |
+| **fuzz** | a random model and its data, drawn from a seed, passes every oracle: both lanes build, read at a point, solve and write the LP alike, and a shuffle of the table rows moves nothing | `python -m tests.fuzz --seeds 0:2000` runs a campaign and `--reduce` shrinks a seed's findings; `test_fuzz.py` keeps each reduced finding as a strict `xfail`. CI (`fuzz.yml`) runs `pixi run fuzz` on every pull request, which compares a thousand seeds with `tests/fuzz/baseline.json` both ways, and `pixi run fuzz-fresh` every night, which fails only on a kind `tests/fuzz/kinds.json` does not name |
 
 `examples/ports/` cuts across the tiers: the one corpus checked against optima
 that did not come from us (`conftest.port`, `references.json`) — data and
@@ -18,7 +20,7 @@ reference committed *because* the provenance is external.
 compares the two lanes' **coefficient matrices**, constraint by constraint,
 canonically: each constraint as the sorted multiset of its rows, each row as
 the sorted multiset of its coefficients, so the claim survives the two lanes
-numbering rows and columns in their own declaration order. Structure exactly,
+numbering rows and columns in their own entry order. Structure exactly,
 values to a tolerance — the same coefficient reached by a different order of
 operations differs in its last bit, and that is not a difference in the model.
 
@@ -27,7 +29,7 @@ cannot make. An LP with alternative optima has many optimal primal and dual
 solutions, so comparing answers compares which vertex a solver happened to
 reach: `genx_piecewise_fuel` agrees on the objective to nine decimals and
 disagrees on a quarter of one dual vector, while its two matrices are
-identical to the entry ([#992]). Duals and primals are therefore **never**
+identical coefficient for coefficient ([#992]). Duals and primals are therefore **never**
 compared lane to lane. A read at a point is the exception that proves
 it: `at_a_point()` holds every variable at a seeded value rather than asking a
 solver for one, so the point is the test's choice, and each lane's value of an
@@ -43,6 +45,42 @@ reach.
 
 [#992]: https://github.com/fluxopt/specsolve/pull/992
 
+## A case
+
+A test that is one model, its data, one call and what came back is not
+written in Python. It is an entry in the file of its construct under
+`tests/frozen/`:
+
+```yaml
+- id: a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it
+  why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
+  spec: *by_parameter
+  sources: {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}, usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
+  call: both
+  lp: true
+  expect: {rows: 2, objective: 10.0}
+```
+
+| word | what it holds |
+|---|---|
+| `id`, `why` | the case's name in `pytest -k`, and one sentence with its `#nnn` |
+| `spec`, `patch` | a mapping, usually an anchor under the file's `models:`, or a path from the repository root; then dotted paths to replace |
+| `sources` | a mapping of columns is a table, a list is labels, a scalar is a scalar; a relation leaves out the label it does not map |
+| `call` | `check`, `build`, `solve`, `both` for the two lanes, or `{evaluate: <expression>}`; `over:` makes a solve a sweep |
+| `solver`, `options`, `lp`, `tolerance`, `xfail` | which solver and how; `lp: true` re-solves the written file; `tolerance: 0` compares exactly; `xfail` is the reason a filed bug still fails |
+| `expect` | a refusal (`raises` with `says`, `matches`, `unsaid`, `message`), a warning (`warns`), the model (`rows`, `columns`), the answer (`status`, `termination`, `objective`, `primal`, `dual`, `expression`, `value`), a sweep (`keys`, `objectives`), the reference lane (`linopy`) |
+
+A table of values is a list in coordinate order, or a mapping by coordinate
+such as `'a,0': 1.0`, with the dimensions in name order.
+A parametrized case is
+written once with an anchor and merged, `<<: *anchor`, into each variant. A
+word the runner does not read fails the file, so an expectation cannot be
+skipped by a typo.
+
+A test stays in Python where it needs more than that: a fixture of generated
+data, a patched function, a file on disk, a solver's own handle, or two
+answers compared with each other.
+
 ## Rules
 
 - **A probe model is purpose-built.** A shared model cannot be assumed to
@@ -51,11 +89,44 @@ reach.
   model whose data reaches the guard, with data small enough to read in a
   failure.
 - **A probe moves to `conftest.py` on its second importer.** Not before.
+- **A model two modules solve lives in `tests/models.py`**, as a `Model` with
+  its sources, or as a spec beside the function that makes its data. A `Model`
+  declared there is in `MODELS`, so `test_solver_conformance.py` runs it on
+  every installed solver that takes it. No test module imports from another;
+  `test_suite_layout.py` checks it.
+- **A test of the inside stands under `tests/internals/`.** A test that
+  patches a function or reads a private name of specsolve goes in the folder
+  of the component it reaches into: `engine`, `sinks`, `answer`, `sweep` or
+  `sources`. A large topic keeps a file of its own there, and the small ones
+  share `test_<component>.py`, a topic to a class. A module outside
+  `internals/` calls specsolve as a user does. What the two halves of a topic
+  share is in `tests/models.py` under the topic's banner, or in `conftest.py`
+  where it is a fixture. `test_suite_layout.py` checks the rule, and names the
+  four modules that test the repository itself and so read what they check.
+- **A claim about every output, or every shape of answer, is one test over the
+  list.** `OUTPUT_KINDS` names the tables an output carries and
+  `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: held, pooled,
+  archived as it went, read and scanned. `test_outputs.py` runs both, so a new
+  output or a new shape is covered by being listed, and a reader's own module
+  keeps only what is particular to that reader.
+- **A slice of a sweep is compared with that slice solved alone, on data with
+  no tie.** A serial sweep starts each slice from the one before, so at a point
+  with two bases it ends on the other one, and the reduced costs and the basis
+  differ with nothing wrong. `scenario_sources()` has such a point: `mid` opens
+  on a load of exactly wind's capacity. `test_outputs.py` moves every load off
+  it before it compares.
+- **A test's docstring is one sentence and its `#nnn`.** What was wrong and
+  how it was found are in the pull request the number names.
+- **Every test stands in a class.** A module gives each claim it makes a
+  class, named for the claim as a phrase: `TestWhatBindRefusesAndWhatItTakes`,
+  not `TestBind`. A module that makes one claim holds one class. A class takes
+  a docstring where the name leaves something unsaid. `test_suite_layout.py`
+  checks that no test stands outside one.
 - **A claim decided at `to_spec` lives in mathspec's own suite** (#1150),
-  and nothing there imports a consumer — including `specsolve` itself, whose
-  top-level namespace is the runner. The door the claim is *decided at* is the test, not
-  the subject it is about: "a stray dim is refused" is the language's, while
-  "`check` reaches that refusal with no sources bound" is `check`'s and belongs
+  and nothing there imports a tool — including `specsolve` itself, whose
+  top-level namespace is the runner. The function the claim is *decided at* is the test, not
+  the subject it is about: "a stray dimension is refused" is the language's, while
+  "`check` reaches that refusal with no sources attached" is `check`'s and belongs
   beside it. The package docstring carries the rule and the two tests that
   deliberately span both halves.
 - **Data is generated, seeded and feasible by construction**

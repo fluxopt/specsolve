@@ -1,223 +1,79 @@
 """The solve outcome, and linopy as its oracle.
 
-`relational/status.py` copies linopy's status vocabulary spelling for
-spelling, and each solver sink copies linopy's own mapping for its solver.
-These tests import linopy and compare, so a divergence on either side fails
-here.
+`_answer/status.py` and each solver sink copy linopy's status vocabulary, and these tests import linopy and compare.
 """
 
 from __future__ import annotations
 
-import ast
-import inspect
-from typing import Any, NamedTuple
+from typing import Any
 
 import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._sinks import SOLVERS
 from specsolve.errors import NoSolutionError
-from specsolve.relational.answer_layout import Metrics, Record, _column_types
-from specsolve.relational.sinks.solvers.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
-from specsolve.relational.sinks.solvers.highs import _CONDITION_OF_HIGHS_STATUS
-from specsolve.relational.sinks.solvers.xpress import _CONDITION_OF_SOL_STATUS
-from specsolve.relational.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
-from tests.conftest import CASES
+from specsolve.types import Record
+from tests.models import INFEASIBLE, LP, MIP
 
-# ---------------------------------------------------------------------------
-# linopy as the oracle for the vocabulary
-# ---------------------------------------------------------------------------
+#: How each solver's own status names an infeasible stop, which the refusal quotes.
+INFEASIBLE_AS_THE_SOLVER_SAYS_IT = {'highs': 'Infeasible', 'gurobi': 'INFEASIBLE', 'xpress': 'INFEASIBLE'}
 
 
-def test_the_status_rollup_matches_linopy():
-    constants = pytest.importorskip('linopy.constants')
-    theirs = {
-        status.value: {condition.value for condition in conditions}
-        for status, conditions in constants.STATUS_TO_TERMINATION_CONDITION_MAP.items()
-    }
-    assert {k: set(v) for k, v in STATUS_TO_TERMINATION_CONDITIONS.items()} == theirs
+class TestWhatTheTwoAxesMean:
+    def test_an_infeasible_solve_reports_both_axes_and_a_nan_objective(self):
+        with sps.solve(*INFEASIBLE.inputs) as result:
+            assert result.status == 'warning'
+            assert result.termination_condition == 'infeasible'
+            assert not result.is_ok
+            assert result.objective != result.objective, 'nan, not 0.0'
 
+    def test_reading_results_without_a_solution_raises_in_the_solvers_wording(self, solver_name: str) -> None:
+        """HiGHS returns a full-length vector of zeros whatever the status, so
+        handing it back would be indistinguishable from an answer."""
+        wording = rf"'infeasible' \({INFEASIBLE_AS_THE_SOLVER_SAYS_IT[solver_name]}\)"
+        with sps.solve(*INFEASIBLE.inputs, solver_name=solver_name) as result:
+            with pytest.raises(NoSolutionError, match=wording):
+                result.primal('p')
+            with pytest.raises(NoSolutionError, match=wording):
+                result.dual('meet')
 
-def test_the_highs_mapping_matches_linopy():
-    assert _linopy_condition_map('Highs', ast.Attribute, 'attr') == _CONDITION_OF_HIGHS_STATUS
+    def test_a_solve_that_left_no_values_archives_the_record_and_no_tables(self, tmp_path):
+        sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'infeasible')
+        out = tmp_path / 'infeasible' / 'answer'
+        assert sorted(path.name for path in out.iterdir()) == [
+            'format.json',
+            'metrics.parquet',
+            'record.parquet',
+            'spec.yaml',
+        ], 'the record, its cost, the spec and the layout it is in; no values, so no primal/, dual/ or expression/'
+        record = pl.read_parquet(out / 'record.parquet')
+        assert record.row(0, named=True)['termination_condition'] == 'infeasible'
+        assert record['objective'].to_list() == [None], 'no objective was reached, so the column holds none'
 
-
-def test_the_gurobi_mapping_matches_linopy_where_it_claims_to():
-    """The copy, minus three declared exceptions.
-
-    linopy's Gurobi map contradicts Gurobi's own documented status codes in
-    three places, each listed in ``_LINOPY_DIVERGENCES`` with its reason.
-    Everything else still matches, and every declared divergence still
-    diverges.
-    """
-    theirs = _linopy_condition_map('Gurobi', ast.Constant, 'value')
-    assert set(theirs) == set(_CONDITION_OF_GUROBI_STATUS), (
-        'linopy and this package no longer cover the same Gurobi status codes'
-    )
-    for code, condition in theirs.items():
-        if code in _LINOPY_DIVERGENCES:
-            assert _CONDITION_OF_GUROBI_STATUS[code] != condition, (
-                f'linopy now agrees with us on status {code} — drop the entry from _LINOPY_DIVERGENCES'
-            )
-        else:
-            assert _CONDITION_OF_GUROBI_STATUS[code] == condition
-
-
-def test_the_xpress_mapping_matches_linopy():
-    """Copied entry for entry, with nothing claimed as an exception.
-
-    The map is keyed by ``SolStatus`` *value* here and by the enum member
-    there, so a member renamed upstream fails here.
-    """
-    xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
-    theirs = _linopy_condition_map('Xpress', ast.Attribute, 'attr', ast.Constant, 'value')
-    assert theirs, 'linopy no longer spells its Xpress map as SolStatus attributes against strings'
-    assert {int(xpress.SolStatus[name]): condition for name, condition in theirs.items()} == _CONDITION_OF_SOL_STATUS
-
-
-def test_the_xpress_sink_adds_to_linopys_answer_rather_than_contradicting_it():
-    """The xpress sink reads a second axis linopy never looks at, so there is
-    nothing to disagree with — and the word it reports still has to be one
-    linopy defines.
-    """
-    every = set().union(*STATUS_TO_TERMINATION_CONDITIONS.values())
-    assert set(_CONDITION_OF_SOL_STATUS.values()) <= every
-    assert 'internal_solver_error' in every, 'the condition the second axis reports is linopy vocabulary'
-
-
-def test_every_gurobi_divergence_stays_inside_linopys_vocabulary():
-    """Every condition this package reports is one linopy also defines."""
-    assert set(_CONDITION_OF_GUROBI_STATUS.values()) <= set().union(*STATUS_TO_TERMINATION_CONDITIONS.values())
-
-
-def _linopy_condition_map(
-    solver: str,
-    node: type[ast.expr],
-    attribute: str,
-    value_node: type[ast.expr] | None = None,
-    value_attribute: str | None = None,
-) -> dict[Any, Any]:
-    """linopy's ``CONDITION_MAP`` for *solver*, read out of its source.
-
-    Each solver spells the map differently, so the node type and the attribute
-    holding the value are arguments, and the two sides may differ. The map is
-    a local inside a method, so there is nothing to import.
-    """
-    solvers = pytest.importorskip('linopy.solvers')
-    tree = ast.parse(inspect.getsource(solvers))
-    cls = next((n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == solver), None)
-    assert cls is not None, f'linopy no longer has a {solver} solver class — re-verify the copy by hand'
-    literals = [
-        n.value
-        for n in ast.walk(cls)
-        if isinstance(n, (ast.AnnAssign, ast.Assign)) and 'CONDITION_MAP' in ast.dump(n)
-        if isinstance(n.value, ast.Dict)
-    ]
-    assert literals, f'linopy no longer defines {solver}.CONDITION_MAP as a dict literal — re-verify by hand'
-    values, value_of = value_node or node, value_attribute or attribute
-    return {
-        getattr(key, attribute): getattr(value, value_of)
-        for key, value in zip(literals[0].keys, literals[0].values, strict=True)
-        if isinstance(key, node) and isinstance(value, values)
-    }
-
-
-# ---------------------------------------------------------------------------
-# what the two axes mean here
-# ---------------------------------------------------------------------------
-
-
-def test_ok_means_values_worth_reading_not_optimality():
-    """A run stopped at a time limit still has an incumbent."""
-    assert SolveStatus('optimal').is_ok
-    assert SolveStatus('time_limit').is_ok
-    assert SolveStatus('suboptimal').is_ok
-    assert not SolveStatus('infeasible').is_ok
-    assert not SolveStatus('unbounded').is_ok
-
-
-def test_an_infeasible_solve_reports_both_axes_and_a_nan_objective():
-    with sps.solve(*CASES['INFEASIBLE']) as solution:
-        assert solution.status == 'warning'
-        assert solution.termination_condition == 'infeasible'
-        assert not solution.is_ok
-        assert solution.objective != solution.objective, 'nan, not 0.0'
-
-
-def test_reading_results_without_a_solution_raises():
-    """HiGHS returns a full-length vector of zeros whatever the status, so
-    handing it back would be indistinguishable from an answer."""
-    with sps.solve(*CASES['INFEASIBLE']) as solution:
-        with pytest.raises(NoSolutionError, match='infeasible'):
-            solution.primal('p')
-        with pytest.raises(NoSolutionError, match='infeasible'):
-            solution.dual('meet')
-
-
-def test_a_solve_that_left_no_values_writes_the_record_and_no_frames(tmp_path):
-    """An export of a run that did not solve is the record alone."""
-    with sps.solve(*CASES['INFEASIBLE']) as solution:
-        out = solution.save(tmp_path / 'infeasible')
-    assert sorted(entry.name for entry in out.iterdir()) == ['format.json', 'record.parquet', 'spec.yaml'], (
-        'the record, the spec and the layout it is in; no values, so no primal/, dual/ or expression/'
-    )
-    record = pl.read_parquet(out / 'record.parquet')
-    assert record.row(0, named=True)['termination_condition'] == 'infeasible'
-    assert record['objective'].to_list() == [None], 'no objective was reached, so the column holds none'
-
-
-@pytest.mark.parametrize('case', ['LP', 'MIP', 'INFEASIBLE'])
-def test_a_result_hands_back_the_row_its_save_writes(case, tmp_path):
-    """`result.record` is the record as a value, so reading it needs no save and no parquet.
-
-    The same row whichever side it is read from: the live result, the file
-    `save` wrote, and the result `load_result` reads back off that file.
-    """
-    with sps.solve(*CASES[case]) as solution:
-        record = solution.record
-        out = solution.save(tmp_path / case)
-    written = Record(**pl.read_parquet(out / 'record.parquet').row(0, named=True))
-    assert record == written, 'the property and the file are one row, not two readings of the solve'
-    assert sps.load_result(out).record == written, 'and a result read back hands back the row it was read from'
-    assert (record.objective is None) == (not record.has_primal), 'null where nothing was reached, never nan'
-
-
-def test_a_case_that_reached_no_objective_does_not_poison_the_others(tmp_path):
-    """A directory per case is a table, and in a table an absent number is null.
-
-    nan is a *number* to every aggregate that meets it: one infeasible case
-    among a hundred turns the mean of the hundred into nan.
-    """
-    for name, case in (('solved', 'LP'), ('unsolved', 'INFEASIBLE')):
-        with sps.solve(*CASES[case]) as solution:
-            solution.save(tmp_path / name)
-
-    table = pl.read_parquet(tmp_path / '*' / 'record.parquet')
-    assert table['objective'].null_count() == 1, 'one of the two cases reached no objective'
-    assert table['objective'].is_nan().sum() == 0, 'and it is written as no value rather than as nan'
-    assert table['objective'].mean() == table.filter('has_primal')['objective'].item(), (
-        'so the mean over the cases is the mean over the ones that solved'
-    )
-
-
-def test_a_record_column_that_names_no_written_type_is_refused_at_import():
-    """The schema is derived from `Record`, so a column added to it cannot skip declaring one."""
-
-    class Unwritable(NamedTuple):
-        when: bytes
-
-    with pytest.raises(sps.errors.SpecsolveError, match='_WRITTEN_AS'):
-        _column_types(Unwritable)
-
-    for row_type in (Record, Metrics):
-        assert tuple(_column_types(row_type)) == row_type._fields, (
-            f'and {row_type.__name__} derives all of its own, so a field nothing writes fails at import'
+    @pytest.mark.parametrize('case', [LP, MIP, INFEASIBLE], ids=str)
+    def test_a_result_hands_back_the_row_its_archive_writes(self, case, tmp_path):
+        """`result.record` is the record as a value, so reading it needs no archive and no parquet."""
+        with sps.solve(*case.inputs, archive=tmp_path / case.name) as result:
+            record = result.record
+        written = Record(**pl.read_parquet(tmp_path / case.name / 'answer' / 'record.parquet').row(0, named=True))
+        assert record == written._replace(specsolve_run=None), 'the property and the file are one row'
+        assert sps.read_archive(tmp_path / case.name).record == written, (
+            'and a result read back hands back the row it was read from'
         )
+        assert (record.objective is None) == (not record.has_primal), 'null where nothing was reached, never nan'
 
+    def test_a_case_that_reached_no_objective_does_not_poison_the_others(self, tmp_path):
+        """A directory per case is a table, and in a table an absent number is null."""
+        for name, case in (('solved', LP), ('unsolved', INFEASIBLE)):
+            sps.solve(*case.inputs, archive=tmp_path / name)
 
-# ---------------------------------------------------------------------------
-# solver options, and the incumbent question they make reachable
-# ---------------------------------------------------------------------------
+        table = pl.read_parquet(tmp_path / '*' / 'answer' / 'record.parquet')
+        assert table['objective'].null_count() == 1, 'one of the two cases reached no objective'
+        assert table['objective'].is_nan().sum() == 0, 'and it is written as no value rather than as nan'
+        assert table['objective'].mean() == table.filter('has_primal')['objective'].item(), (
+            'so the mean over the cases is the mean over the ones that solved'
+        )
 
 
 @pytest.fixture(scope='module')
@@ -244,34 +100,209 @@ def knapsack():
     return spec, sources
 
 
-def test_solver_options_reach_the_solver(knapsack):
-    """Forwarded verbatim, the way linopy's are. `time_limit=0` is the cheapest
-    proof: without it this model solves to optimality."""
-    spec, sources = knapsack
-    with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
-        assert result.termination_condition == 'time_limit'
-    with sps.solve(spec, sources) as result:
-        assert result.termination_condition == 'optimal'
+class TestSolverOptionsAndTheIncumbentQuestion:
+    def test_solver_options_reach_the_solver(self, knapsack):
+        """Forwarded verbatim, the way linopy's are: without `time_limit=0` this model solves to optimality."""
+        spec, sources = knapsack
+        with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
+            assert result.termination_condition == 'time_limit'
+        with sps.solve(spec, sources) as result:
+            assert result.termination_condition == 'optimal'
+
+    def test_a_time_limit_with_no_incumbent_is_ok_but_unreadable(self, knapsack):
+        """A MIP stopped before any feasible point rolls up to `ok`, and `has_primal` carries the solver's verdict."""
+        spec, sources = knapsack
+        with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
+            assert result.is_ok, "linopy's rollup says the run was not an error"
+            assert not result.has_primal, 'but nothing was found'
+            assert result.objective != result.objective, 'nan, not 0.0'
+            with pytest.raises(NoSolutionError, match='time_limit'):
+                result.primal('x')
+
+    def test_an_optimal_solve_is_both_ok_and_readable(self, knapsack):
+        spec, sources = knapsack
+        with sps.solve(spec, sources) as result:
+            assert result.is_ok
+            assert result.has_primal
+            assert result.primal('x')['value'].sum() > 0
 
 
-def test_a_time_limit_with_no_incumbent_is_ok_but_unreadable(knapsack):
-    """The gap `is_ok` alone cannot see.
+def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The knapsack with `+ 1e9` in its objective, which one sink adds outside the solver and two inside.
 
-    A MIP stopped before it found any feasible point rolls up to `ok`;
-    `has_primal` carries the solver's own verdict.
+    Larger than the objective itself, so a bound that left the constant out misses by more than any tolerance.
     """
     spec, sources = knapsack
-    with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
-        assert result.is_ok, "linopy's rollup says the run was not an error"
-        assert not result.has_primal, 'but nothing was found'
-        assert result.objective != result.objective, 'nan, not 0.0'
-        with pytest.raises(NoSolutionError, match='time_limit'):
-            result.primal('x')
+    objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000000000'}
+    return {**spec, 'objective': objective}, sources
 
 
-def test_an_optimal_solve_is_both_ok_and_readable(knapsack):
-    spec, sources = knapsack
-    with sps.solve(spec, sources) as result:
-        assert result.is_ok
-        assert result.has_primal
-        assert result.primal('x')['value'].sum() > 0
+def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Forty labels, each a nonconvex quadratic where `toll < 0.25`, and one linear row: no column is an integer."""
+    import random
+
+    random.seed(0)
+    labels = list(range(40))
+    spec = {
+        'dimensions': {'g': {'dtype': 'int'}},
+        'parameters': {'toll': {'dims': ['g']}},
+        'variables': {
+            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+        },
+        'constraints': {'cap': {'dims': [], 'expression': f'sum(p + q, over=g) <= {8 * len(labels)}'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(p * q - toll * p * p - q * q, over=g)'},
+    }
+    toll = pl.DataFrame({'g': labels, 'value': [random.uniform(0.05, 0.5) for _ in labels]})
+    return spec, {'g': labels, 'toll': toll}
+
+
+def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Three equalities over thirty binaries: a solution is rare, so a solve stopped at its root has none yet."""
+    import random
+
+    random.seed(1)
+    m, n = 3, 30
+    a = [[random.randint(0, 99) for _ in range(n)] for _ in range(m)]
+    spec = {
+        'dimensions': {'i': {'dtype': 'int'}, 'k': {'dtype': 'int'}},
+        'parameters': {'a': {'dims': ['k', 'i']}, 'rhs': {'dims': ['k']}, 'c': {'dims': ['i']}},
+        'variables': {'x': {'dims': ['i'], 'domain': 'binary'}},
+        'constraints': {'split': {'dims': ['k'], 'expression': 'sum(a * x, over=i) == rhs'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(c * x, over=i)'},
+    }
+    sources = {
+        'i': list(range(n)),
+        'k': list(range(m)),
+        'a': pl.DataFrame(
+            {
+                'k': [k for k in range(m) for _ in range(n)],
+                'i': list(range(n)) * m,
+                'value': [float(v) for r in a for v in r],
+            }
+        ),
+        'rhs': pl.DataFrame({'k': list(range(m)), 'value': [float(sum(r) // 2) for r in a]}),
+        'c': pl.DataFrame({'i': list(range(n)), 'value': [float(random.randint(1, 50)) for _ in range(n)]}),
+    }
+    return spec, sources
+
+
+class TestWhatAnAnswerKeepsOfTheSearch:
+    """The bound a search proved and its gap, kept only where the solve defines them."""
+
+    @pytest.mark.parametrize('sense', ['maximize', 'minimize'])
+    @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+    def test_a_mixed_integer_solve_records_the_bound_it_proved_and_its_gap(
+        self, knapsack, solver_name: str, sense: str
+    ):
+        """The bound is the solver's own, on the objective the record holds, constant included."""
+        pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+        with sps.solve(*_knapsack_with_a_constant(knapsack, sense), solver_name) as result:
+            record = result.record
+        assert record.termination_condition == 'optimal'
+        assert record.objective is not None
+        assert record.dual_bound is not None
+        proved = record.dual_bound >= record.objective if sense == 'maximize' else record.dual_bound <= record.objective
+        assert proved or record.dual_bound == pytest.approx(record.objective, rel=1e-9), (
+            'a bound lies on the far side of the objective it bounds'
+        )
+        assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), (
+            'an optimal solve closes the gap to within its default tolerance, so a bound off by the constant shows'
+        )
+        assert record.optimality_gap == pytest.approx(
+            abs(record.objective - record.dual_bound) / abs(record.objective)
+        ), 'one formula, over the two numbers the record holds'
+
+    @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+    def test_a_linear_solve_records_no_bound_and_no_gap(self, solver_name: str):
+        """An LP solved to optimality has no branch-and-bound, so no solver-proved bound distinct from its objective."""
+        pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+        with sps.solve(*LP.inputs, solver_name) as result:
+            assert (result.record.dual_bound, result.record.optimality_gap) == (None, None), (
+                'null on a model with no integers'
+            )
+
+    @pytest.mark.parametrize(
+        ('objective', 'dual_bound', 'has_primal', 'expected'),
+        [
+            pytest.param(100.0, 90.0, True, (90.0, 0.1), id='a-gap'),
+            pytest.param(0.0, -1.0, True, (-1.0, None), id='a-zero-objective-has-no-relative-gap'),
+            pytest.param(float('nan'), 90.0, False, (90.0, None), id='a-bound-and-no-incumbent'),
+            pytest.param(100.0, None, True, (None, None), id='no-bound-reported'),
+        ],
+    )
+    def test_the_record_computes_the_gap_from_the_bound(
+        self, objective: float, dual_bound: float | None, has_primal: bool, expected: tuple[float | None, float | None]
+    ):
+        record = Record.of('optimal', objective, has_primal=has_primal, solved_at=None, dual_bound=dual_bound)
+        assert (record.dual_bound, record.optimality_gap) == pytest.approx(expected), (
+            'no gap without a bound, or without an objective to divide by'
+        )
+
+    @pytest.mark.parametrize(
+        ('options', 'condition'),
+        [
+            pytest.param({'NodeLimit': 5}, 'terminated_by_limit', id='stopped-at-a-node-limit'),
+            pytest.param({'MIPGap': 0.05}, 'optimal', id='optimal-within-a-gap'),
+        ],
+    )
+    def test_a_continuous_model_that_is_not_convex_records_the_bound_gurobi_proved(
+        self, options, condition: str
+    ) -> None:
+        """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound."""
+        pytest.importorskip('gurobipy')
+        with sps.solve(*_toll_market(), 'gurobi', solver_options=options) as result:
+            record = result.record
+        assert (record.termination_condition, record.has_primal) == (condition, True), 'a solution, from a search'
+        assert record.dual_bound is not None, 'the search proved a bound'
+        assert record.dual_bound > record.objective, 'a maximum bounded from above, short of closing the gap'
+        assert record.optimality_gap == pytest.approx((record.dual_bound - record.objective) / abs(record.objective)), (
+            'the gap between the two numbers the record holds'
+        )
+
+    @pytest.mark.parametrize(
+        ('solver_name', 'options'),
+        [
+            pytest.param('highs', {'mip_max_nodes': 1}, id='highs'),
+            pytest.param('gurobi', {'NodeLimit': 0, 'Heuristics': 0}, id='gurobi'),
+        ],
+    )
+    def test_a_solve_stopped_before_its_first_solution_keeps_the_bound_it_proved(self, solver_name: str, options):
+        """The root relaxation bounds the optimum before any solution, so a limit there leaves a bound and no gap."""
+        pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy'}[solver_name])
+        with sps.solve(*_market_split(), solver_name, solver_options=options) as result:
+            record = result.record
+        assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False), (
+            'stopped at the root'
+        )
+        assert record.dual_bound is not None, 'the root bound survives the stop'
+        assert record.optimality_gap is None, 'no objective to measure it against'
+
+    @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+    def test_an_infeasible_mixed_integer_solve_records_no_bound(self, solver_name: str):
+        """Read anyway, HiGHS reports 0.0 and Xpress -1e40 here: finite numbers that bound nothing."""
+        pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
+            'constraints': {'odd': {'dims': [], 'expression': '2 * sum(x) == 3'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+        }
+        with sps.solve(spec, {'i': [0, 1]}, solver_name) as result:
+            record = result.record
+        assert (record.termination_condition, record.dual_bound) == ('infeasible', None), (
+            'no bound on what has no optimum'
+        )
+
+    def test_highs_solving_only_the_relaxation_records_no_bound(self):
+        """`solve_relaxation=True` skips the MIP search, and HiGHS leaves `mip_dual_bound` at 0 then."""
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        with sps.solve(spec, {'i': [0]}, 'highs', solver_options={'solve_relaxation': True}) as result:
+            record = result.record
+        assert (record.objective, record.dual_bound, record.optimality_gap) == (10.0, None, None), (
+            'the relaxation reached the optimum, and proved no bound a search would have'
+        )

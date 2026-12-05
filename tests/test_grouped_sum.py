@@ -1,15 +1,6 @@
-"""sum: the transport YAML through both backends, and what coordinates buy.
+"""sum over ``examples/transport.yaml`` and ``examples/monthly_budget.yaml``, and the tables a grouped sum builds.
 
-Three-way differential on examples/transport.yaml:
-  1. specsolve_linopy.build + solve (sum via linopy groupby)
-  2. lowered Program -> Engine -> the `highs` solver, plus the LP file
-  3. hand-built indicator-matrix linopy model (an independent oracle that
-     involves no sum at all)
-
-Plus ``examples/monthly_budget.yaml``, which is the same primitive over *time*:
-a relation over ``snapshot`` groups it into months exactly as a relation over
-``generator`` groups onto buses. The gallery page quotes its dual and prints
-its snapshot index, so a test has to hold both.
+A grouped sum's own labels, an empty group and a bare sum, as cases, are in ``frozen/grouped_sum.yaml``.
 """
 
 from __future__ import annotations
@@ -22,17 +13,15 @@ import polars as pl
 import pytest
 from mathspec.program import (
     Add,
-    GroupSum,
-    Named,
+    ExpressionReference,
+    Join,
     Negate,
-    Variable,
+    Sum,
 )
 
 import specsolve as sps
 from specsolve.errors import DataError
-from specsolve.relational.engine.engine import Engine
-from specsolve.sources import tidy_sources
-from tests.conftest import EXAMPLES_DIR, override, schema_of
+from tests.conftest import EXAMPLES_DIR, schema_of
 from tests.differential import RTOL, differential
 from tests.oracle import pd, specsolve_linopy, transport_linopy_objective
 
@@ -58,19 +47,8 @@ def _inputs(gens, lines, load):
     }
 
 
-def test_transport_yaml_agrees_with_an_independent_oracle(transport_data):
-    gens, lines, load = transport_data
-    data = _inputs(gens, lines, load)
-
-    independent = transport_linopy_objective(gens, lines, load)
-    assert np.isfinite(independent), 'indicator matrices, no sum involved — an oracle for the oracle'
-
-    with differential(TRANSPORT_YAML, data, lp=True) as run:
-        assert run.oracle == pytest.approx(independent, rel=RTOL)
-
-
 # ---------------------------------------------------------------------------
-# lowering
+# compiling
 # ---------------------------------------------------------------------------
 
 
@@ -79,98 +57,48 @@ def _flatten(expr):
         return _flatten(expr.left) + _flatten(expr.right)
     if isinstance(expr, Negate):
         return _flatten(expr.operand)
-    if isinstance(expr, Named):
+    if isinstance(expr, ExpressionReference):
         return _flatten(expr.body)
     return [expr]
 
 
-def test_sum_lowers_to_one_node_per_injection_term():
-    program = schema_of(TRANSPORT_YAML).program
+class TestTheTransportModel:
+    def test_transport_yaml_agrees_with_an_independent_oracle(self, transport_data):
+        gens, lines, load = transport_data
+        data = _inputs(gens, lines, load)
 
-    (c,) = program.constraints.values()
-    assert c.dims == ('snapshot', 'bus')
-    terms = _flatten(c.lhs)
-    grouped = {
-        (t.operand, t.direction.consumed_dims, t.direction.name, t.direction.produced_dims)
-        for t in terms
-        if isinstance(t, GroupSum)
-    }
-    assert (Variable('p'), ('generator',), 'gen_bus', ('bus',)) in grouped, (
-        'generation is grouped out of generator onto bus, through gen_bus and nothing else'
-    )
-    assert (Variable('f'), ('line',), 'line_to', ('bus',)) in grouped, (
-        'inflow is grouped out of line onto bus, through line_to and nothing else'
-    )
+        independent = transport_linopy_objective(gens, lines, load)
+        assert np.isfinite(independent), 'indicator matrices, no sum involved — an oracle for the oracle'
 
+        with differential(TRANSPORT_YAML, data, lp=True) as run:
+            assert run.oracle == pytest.approx(independent, rel=RTOL)
 
-# ---------------------------------------------------------------------------
-# the hole a coordinate closes: a label that is not a coordinate of its target
-# ---------------------------------------------------------------------------
+    def test_sum_lowers_to_one_node_per_injection_term(self):
+        program = schema_of(TRANSPORT_YAML).program
+
+        (c,) = program.constraints.values()
+        assert c.dims == ('bus', 'snapshot'), 'the dimensions sorted by name'
+        terms = _flatten(c.lhs)
+        grouped = {
+            (
+                t.operand.operand.name,
+                t.operand.columns.dropped_dims,
+                t.operand.columns.name,
+                t.operand.columns.added_dims,
+            )
+            for t in terms
+            if isinstance(t, Sum) and isinstance(t.operand, Join)
+        }
+        assert ('p', ('generator',), 'gen_bus', ('bus',)) in grouped, (
+            'generation is grouped out of generator onto bus, through gen_bus and nothing else'
+        )
+        assert ('f', ('line',), 'line_to', ('bus',)) in grouped, (
+            'inflow is grouped out of line onto bus, through line_to and nothing else'
+        )
 
 
 def _relationally(data):
-    schema = schema_of(TRANSPORT_YAML)
-    program = schema.program
-    with Engine() as engine:
-        engine.build(program, tidy_sources(program, data))
-
-
-def test_a_mistyped_coordinate_is_refused_on_both_lanes(transport_data):
-    """A mapping value that is not a declared label would drop its generator out of the balance silently."""
-    gens, lines, load = transport_data
-    bad = gens.copy()
-    bad.loc[bad.index[0], 'bus'] = 'nowhere'  # a bus that does not exist
-    data = _inputs(bad, lines, load)
-
-    with pytest.raises(DataError, match="not 'bus' labels"):
-        _relationally(data)
-    with pytest.raises(DataError, match="not 'bus' labels"):
-        specsolve_linopy.build(TRANSPORT_YAML, data)
-
-
-def test_a_coordinate_must_be_single_valued(transport_data):
-    """Two rows disagreeing about a generator's bus is a data bug, not a
-    silently-picked winner.
-
-    Only the *index* is doubled here. Doubling the generator frame outright
-    duplicates the parameters it also feeds, and the keyed-parameter check
-    below catches that first — which is correct, and would leave this test
-    asserting the wrong message.
-    """
-    gens, lines, load = transport_data
-    other = 's' if gens['bus'].iloc[0] != 's' else 'n'
-    data = _inputs(gens, lines, load)
-    data['gen_bus'] = pd.concat([data['gen_bus'], data['gen_bus'].head(1).assign(bus=other)])
-
-    with pytest.raises(DataError, match='more than once'):
-        _relationally(data)
-
-
-def test_a_parameter_carrying_a_coordinate_twice_is_refused(transport_data):
-    """A parameter is a function of its dims, so two rows for one coordinate
-    has no answer — and the linopy lane will not lay such a source out either.
-    """
-    gens, lines, load = transport_data
-    data = _inputs(gens, lines, load)
-    data['p_max'] = pd.concat([data['p_max'], data['p_max'].head(1)])
-
-    with pytest.raises(DataError, match="parameter 'p_max' has more than one row"):
-        _relationally(data)
-
-
-def test_a_coordinate_bearing_dim_needs_an_index_source(transport_data):
-    """A coordinate cannot be inferred from the parameters that use the dim —
-    inferring it is what would let a typo extend the label space.
-
-    Nor from the map over it: `gen_bus` still says which generators sit where,
-    and a relation over a dimension never says which of its members exist.
-    """
-    gens, lines, load = transport_data
-    data = _inputs(gens, lines, load)
-    del data['generator']
-
-    with pytest.raises(DataError, match=re.escape("has its maps (sources['gen_bus'])")):
-        _relationally(data)
+    sps.build(schema_of(TRANSPORT_YAML), data).close()
 
 
 PARTIAL_YAML = """
@@ -178,7 +106,7 @@ dimensions:
   g: {dtype: str}
   item: {dtype: str}
 relations:
-  grp: {key: item, values: g}
+  grp: {key: item, values: g, missing: absent}
 parameters:
   cap: {dims: [item]}
   target: {dims: [g]}
@@ -189,7 +117,7 @@ variables:
 constraints:
   meet:
     dims: [g]
-    expression: sum(x, by=grp, over=item, into=g) >= target
+    expression: sum(x, over=item, by=grp[g]) >= target
 objective:
   sense: minimize
   expression: sum(x, over=item)
@@ -199,11 +127,11 @@ objective:
 def _partial_inputs():
     """`item` carries relation `grp`: i0 and i1 in group g0, i2 in none."""
     items = ['i0', 'i1', 'i2']
-    index = pd.DataFrame({'item': items})
+    labels = pd.DataFrame({'item': items})
     grp = pd.DataFrame({'item': ['i0', 'i1'], 'g': ['g0', 'g0']})
     return (
         {  # relational sources
-            'item': index,
+            'item': labels,
             'grp': grp,
             'g': pd.DataFrame({'g': ['g0']}),
             'cap': pd.DataFrame({'item': items, 'value': [5.0, 5.0, 5.0]}),
@@ -212,216 +140,73 @@ def _partial_inputs():
         {  # the same, in the shapes the linopy lane is usually fed
             'cap': pd.Series([5.0, 5.0, 5.0], index=pd.Index(items, name='item')),
             'target': pd.Series([3.0], index=pd.Index(['g0'], name='g')),
-            'item': index,
+            'item': labels,
             'grp': grp,
             'g': pd.Index(['g0'], name='g'),
         },
     )
 
 
-def test_a_partial_coordinate_places_its_orphans_nowhere(tmp_path):
-    """A null coordinate means "this label is in no group", not "typo".
+class TestTheHoleACoordinateCloses:
+    """A label that is not a coordinate of its target is refused, and a label in no group is placed nowhere."""
 
-    `i2` belongs to no group, so `sum` places its terms nowhere and only
-    `i0`/`i1` can meet the target of 3.
-    """
-    path = tmp_path / 'partial.yaml'
-    path.write_text(PARTIAL_YAML)
-    sources, data = _partial_inputs()
+    def test_a_mistyped_coordinate_is_refused_on_both_lanes(self, transport_data):
+        """A mapping value that is not a declared label would drop its generator out of the balance silently."""
+        gens, lines, load = transport_data
+        bad = gens.copy()
+        bad.loc[bad.index[0], 'bus'] = 'nowhere'  # a bus that does not exist
+        data = _inputs(bad, lines, load)
 
-    with sps.solve(path, sources) as result:
-        assert result.is_ok
-        assert result.objective == pytest.approx(3.0)
-        assert result.to_pandas('x').set_index('item')['value']['i2'] == pytest.approx(0.0), (
-            'the orphan is still a variable; it just carries no group obligation'
-        )
+        with pytest.raises(DataError, match="not 'bus' labels"):
+            _relationally(data)
+        with pytest.raises(DataError, match="not 'bus' labels"):
+            specsolve_linopy.build(TRANSPORT_YAML, data)
 
-    model = specsolve_linopy.build(path, data)
-    model.solve(solver_name='highs', output_flag=False)
-    assert float(model.objective.value) == pytest.approx(3.0)
+    def test_a_coordinate_must_be_single_valued(self, transport_data):
+        """Two rows that disagree about a generator's bus are refused, with the relation alone doubled."""
+        gens, lines, load = transport_data
+        other = 's' if gens['bus'].iloc[0] != 's' else 'n'
+        data = _inputs(gens, lines, load)
+        data['gen_bus'] = pd.concat([data['gen_bus'], data['gen_bus'].head(1).assign(bus=other)])
 
+        with pytest.raises(DataError, match='more than once'):
+            _relationally(data)
 
-GROUPED_ONTO_BUS = {
-    'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-    'parameters': {'p_max': {'dims': ['generator']}, 'load': {'dims': ['bus']}},
-    'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'balance': {'dims': ['bus'], 'expression': 'sum(p, by=gen_bus, over=generator, into=bus) >= load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=generator)'},
-}
+    def test_a_parameter_carrying_a_coordinate_twice_is_refused(self, transport_data):
+        """A parameter is a function of its dimensions, so two rows for one coordinate have no answer."""
+        gens, lines, load = transport_data
+        data = _inputs(gens, lines, load)
+        data['p_max'] = pd.concat([data['p_max'], data['p_max'].head(1)])
 
-#: The two ways a grouped sum's own index departs from the dimension it
-#: produces. Both instances carry 10 of load in total, so landing the group on
-#: the declared index is the only thing between them and the same optimum.
-GROUPED_ONTO_BUS_SOURCES = {
-    'a label no member reaches': {
-        'bus': pl.DataFrame({'bus': ['north', 'south', 'east']}),
-        'generator': ['g1', 'g2'],
-        'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
-        'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
-        'load': pl.DataFrame({'bus': ['north', 'south', 'east'], 'value': [4.0, 6.0, 0.0]}),
-    },
-    'a declared order that is not sorted': {
-        'bus': pl.DataFrame({'bus': ['south', 'north']}),
-        'generator': ['g1', 'g2'],
-        'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
-        'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
-        'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [4.0, 6.0]}),
-    },
-}
+        with pytest.raises(DataError, match="parameter 'p_max' has more than one row"):
+            _relationally(data)
 
+    def test_a_coordinate_bearing_dim_needs_a_labels_source(self, transport_data):
+        """Labels are inferred neither from the parameters over a dimension nor from a map over it."""
+        gens, lines, load = transport_data
+        data = _inputs(gens, lines, load)
+        del data['generator']
 
-@pytest.mark.parametrize('sources', GROUPED_ONTO_BUS_SOURCES.values(), ids=GROUPED_ONTO_BUS_SOURCES.keys())
-def test_a_grouped_sum_lands_on_the_dimension_it_declares(sources):
-    """The result spans ``bus``'s declared index, not the labels the relation reaches.
+        with pytest.raises(DataError, match=re.escape("has its maps (sources['gen_bus'])")):
+            _relationally(data)
 
-    A groupby yields only the labels some member points at, and in sorted
-    order. Either departure — a bus no generator sits on, or a declared order
-    that is not alphabetical — leaves the linopy lane holding a ``bus`` that is
-    not the model's ``bus``, and linopy v1 refuses the next combination, since
-    it aligns on membership and order alike. The relational lane never faces
-    the question: it joins on the label and takes its rows from the dims
-    product, not from whatever the group produced.
-    """
-    with differential(GROUPED_ONTO_BUS, sources) as run:
-        assert run.oracle == pytest.approx(10.0, rel=RTOL), 'every bus must be served, including one with no generator'
+    def test_a_partial_coordinate_places_its_orphans_nowhere(self, tmp_path):
+        """`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3."""
+        path = tmp_path / 'partial.yaml'
+        path.write_text(PARTIAL_YAML)
+        sources, data = _partial_inputs()
 
+        with sps.solve(path, sources) as result:
+            assert result.is_ok
+            assert result.objective == pytest.approx(3.0)
+            assert result.to_pandas('x').set_index('item')['value']['i2'] == pytest.approx(0.0), (
+                'the orphan is still a variable; it just carries no group obligation'
+            )
 
-BROADCAST_GROUP_SUM = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int'},
-        'generator': {'dtype': 'str'},
-        'bus': {'dtype': 'str'},
-    },
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-    'parameters': {'w': {'dims': ['generator']}, 'limit': {'dims': ['snapshot', 'bus']}},
-    'variables': {'x': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {
-        'cap': {
-            'dims': ['snapshot', 'bus'],
-            'expression': 'sum(x * w, by=gen_bus, over=generator, into=bus) <= limit',
-        }
-    },
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+        model = specsolve_linopy.build(path, data)
+        model.solve(solver_name='highs', output_flag=False)
+        assert float(model.objective.value) == pytest.approx(3.0)
 
-#: g1 and g2 share a bus, so grouping merges two rows carrying the *same*
-#: variable — which is the case a broadcast `over` creates and a `dims:` one
-#: cannot.
-BROADCAST_SOURCES = {
-    'snapshot': [0, 1],
-    'w': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'value': [1.0, 2.0, 5.0]}),
-    'limit': pl.DataFrame({'snapshot': [0, 0, 1, 1], 'bus': ['b1', 'b2'] * 2, 'value': [9.0, 100.0, 9.0, 100.0]}),
-    'generator': ['g1', 'g2', 'g3'],
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'bus': ['b1', 'b1', 'b2']}),
-    'bus': pl.DataFrame({'bus': ['b1', 'b2']}),
-}
-
-
-def test_sum_over_a_broadcast_dim_still_collapses_its_terms():
-    """The variable does not carry the grouped dim, so a group holds it twice.
-
-    `sum(x * w, by=gen_bus, over=generator, into=bus)` with `x` indexed by snapshot
-    alone: `generator` reaches the piece by broadcast from `w`, so two
-    generators on one bus put the *same* `var_label` on one row. Nothing after
-    this point can tell them apart — a solver handed a row with a column twice
-    is entitled to reject the whole model, and HiGHS does.
-    """
-    with sps.build(BROADCAST_GROUP_SUM, BROADCAST_SOURCES) as model:
-        tables = model._engine._model.handoff
-        matrix = tables.matrix_block(0, tables.row_count).sort('row', 'col')
-        assert matrix.height == 4, 'a column appears twice on a row'
-        assert matrix['coeff'].to_list() == [3.0, 5.0, 3.0, 5.0], 'the 1.0 and the 2.0 merged'
-
-        result = model.solve()
-    assert result.termination_condition == 'optimal'
-    assert result.objective == pytest.approx(6.0), '3x <= 9 at b1, over two snapshots'
-
-
-def test_sum_over_a_declared_dim_needs_no_such_collapse():
-    """The counterpart: when the variable carries the grouped dim, each merged
-    row has its own label and there is nothing to add."""
-    spec = override(
-        BROADCAST_GROUP_SUM,
-        **{
-            'variables.x.dims': ['snapshot', 'generator'],
-            'constraints.cap.expression': 'sum(x * w, by=gen_bus, over=generator, into=bus) <= limit',
-        },
-    )
-    with sps.build(spec, BROADCAST_SOURCES) as model:
-        tables = model._engine._model.handoff
-        matrix = tables.matrix_block(0, tables.row_count).sort('row', 'col')
-        assert matrix.height == 6, 'one entry per (row, generator-on-that-bus), not one per bus'
-        assert model.solve().termination_condition == 'optimal'
-
-
-# ---------------------------------------------------------------------------
-# the objective's own key — the projection the matrix does not do
-# ---------------------------------------------------------------------------
-
-#: `y` is indexed by bus and `w` by snapshot, so `y * w` holds one row per
-#: (bus, snapshot) and one *column* per bus. It is the objective's projection
-#: down to `(col, coeff)` that drops the dims and merges those rows.
-BROADCAST_OBJECTIVE = {
-    'dimensions': {'snapshot': {'dtype': 'int'}, 'bus': {'dtype': 'str'}},
-    'parameters': {'w': {'dims': ['snapshot']}, 'floor': {'dims': ['bus']}},
-    'variables': {'y': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'atleast': {'dims': ['bus'], 'expression': 'y >= floor'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(y * w)'},
-}
-
-#: ``w`` is deliberately unequal across snapshots, so last-write-wins is not
-#: the same number as the sum.
-BROADCAST_OBJECTIVE_SOURCES = {
-    'snapshot': [0, 1, 2, 3],
-    'w': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [1.0, 10.0, 100.0, 1000.0]}),
-    'floor': pl.DataFrame({'bus': ['b0', 'b1', 'b2'], 'value': [1.0, 2.0, 3.0]}),
-    'bus': pl.DataFrame({'bus': ['b0', 'b1', 'b2']}),
-}
-
-
-def test_an_objective_term_carrying_dims_is_still_summed_per_column():
-    """A coefficient is the *sum* over the dims the objective projects away.
-
-    The matrix keeps a piece's dims — a constraint row is a function of dims
-    that include them — so one row there is one `(row, col)` cell. The
-    objective drops them, and a piece that still carries one then holds
-    several rows per column.
-    """
-    with sps.build(BROADCAST_OBJECTIVE, BROADCAST_OBJECTIVE_SOURCES) as model:
-        obj = model._engine._model.handoff.obj.sort('col')
-        assert obj.height == 3, 'one row per column, not one per (bus, snapshot)'
-        assert obj['coeff'].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
-
-
-def test_the_broadcast_objective_agrees_with_the_linopy_lane():
-    """The same model end to end, against linopy — 6666.0, not 6000.0."""
-    data = {
-        'w': pd.Series([1.0, 10.0, 100.0, 1000.0], index=pd.Index([0, 1, 2, 3], name='snapshot')),
-        'floor': pd.Series([1.0, 2.0, 3.0], index=pd.Index(['b0', 'b1', 'b2'], name='bus')),
-    }
-    index = {'snapshot': [0, 1, 2, 3], 'bus': pd.Index(['b0', 'b1', 'b2'], name='bus')}
-    with differential(BROADCAST_OBJECTIVE, data | index, lp=True) as run:
-        assert run.oracle == pytest.approx(6666.0)
-
-
-def test_an_objective_over_the_variables_own_dims_keeps_its_coefficients():
-    """The counterpart: a projection that merges nothing must change nothing.
-
-    `y * floor` reaches the objective carrying `bus` alone — `y`'s own dim — so
-    each column holds exactly one row and the sum over it is that row. The
-    aggregate must not turn a coefficient into anything but itself.
-    """
-    spec = override(BROADCAST_OBJECTIVE, **{'objective.expression': 'sum(y * floor)'})
-    with sps.build(spec, BROADCAST_OBJECTIVE_SOURCES) as model:
-        obj = model._engine._model.handoff.obj.sort('col')
-        assert obj.height == 3
-        assert obj['coeff'].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
-
-
-# ---------------------------------------------------------------------------
-# the same construct, grouping time
-# ---------------------------------------------------------------------------
 
 MONTHLY_YAML = EXAMPLES_DIR / 'monthly_budget.yaml'
 MONTHLY_PAGE = Path('docs/examples/monthly_budget.md')
@@ -429,11 +214,7 @@ MONTHLY_PAGE = Path('docs/examples/monthly_budget.md')
 
 @pytest.fixture
 def monthly():
-    """The snapshot index and sources: six snapshots over three calendar months,
-    wind capped in the first.
-
-    The `month_of` relation is data prep: one polars expression.
-    """
+    """The `month_of` table and the sources: six snapshots over three calendar months, wind capped in the first."""
     import datetime as dt
 
     hours = [dt.datetime(2030, 1, 1) + dt.timedelta(days=15 * i) for i in range(6)]
@@ -462,120 +243,62 @@ def monthly():
     )
 
 
-def test_a_monthly_budget_binds_and_prices_itself(monthly):
-    """The number the gallery page quotes, held by a test.
+class TestGroupingTime:
+    def test_a_monthly_budget_binds_and_prices_itself(self, monthly):
+        """January's cap of 5 binds and prices at gas's 50 against wind's 1, the number the gallery page quotes."""
+        month_of, sources = monthly
+        with sps.solve(MONTHLY_YAML, sources) as result:
+            assert result.is_ok
+            wind = (
+                result.primal('p')
+                .filter(pl.col('generator') == 'wind')
+                .join(month_of, on='snapshot')
+                .group_by('month')
+                .agg(pl.col('value').sum())
+                .sort('month')
+            )
+            assert wind['value'].to_list() == pytest.approx([5.0, 10.0, 20.0]), (
+                '3 snapshots in Jan (capped at 5), 1 in Feb, 2 in Mar — unequal groups'
+            )
 
-    January caps wind at 5 where three snapshots could carry 30, so the cap
-    binds and its shadow price is the cost of covering that energy with gas
-    instead — 50 against 1. February and March are slack and price at zero,
-    which is what distinguishes a binding budget from a decorative one.
-    """
-    month_of, sources = monthly
-    with sps.solve(MONTHLY_YAML, sources) as result:
-        assert result.is_ok
-        wind = (
-            result.primal('p')
-            .filter(pl.col('generator') == 'wind')
-            .join(month_of, on='snapshot')
-            .group_by('month')
-            .agg(pl.col('value').sum())
-            .sort('month')
+            duals = result.dual('monthly_budget').filter(pl.col('generator') == 'wind').sort('month')
+            assert duals['value'].to_list() == pytest.approx([-49.0, 0.0, 0.0])
+
+    def test_the_monthly_grouping_is_a_column_and_nothing_else(self, monthly):
+        """Quarters instead of months is one different column in `month_of`, and the model is untouched."""
+        month_of, sources = monthly
+        quarters = month_of.with_columns(pl.lit('2030-Q1').alias('month'))
+        regrouped = {
+            **sources,
+            'month_of': quarters,
+            'month': pl.DataFrame({'month': ['2030-Q1']}),
+            'monthly_cap': pl.DataFrame({'month': ['2030-Q1'] * 2, 'generator': ['wind', 'gas'], 'value': [5.0, 1e4]}),
+        }
+        with sps.solve(MONTHLY_YAML, regrouped) as result:
+            assert result.is_ok
+            assert result.dual('monthly_budget').height == 2, 'one row per group, and there is now one group'
+            wind = result.primal('p').filter(pl.col('generator') == 'wind')['value'].sum()
+            assert wind == pytest.approx(5.0), 'the cap now binds across the whole quarter'
+
+    def test_a_mistyped_month_is_a_typo_and_not_a_new_group(self, monthly):
+        """`2030-3` beside `2030-03` is checked against the declared months, not made a fourth group with a cap."""
+        month_of, sources = monthly
+        typo = month_of.with_columns(
+            pl.when(pl.col('month') == '2030-03').then(pl.lit('2030-3')).otherwise(pl.col('month')).alias('month')
         )
-        assert wind['value'].to_list() == pytest.approx([5.0, 10.0, 20.0]), (
-            '3 snapshots in Jan (capped at 5), 1 in Feb, 2 in Mar — unequal groups'
-        )
+        with pytest.raises(
+            DataError, match=r"relation 'month_of' has value\(s\) in 'month' that are not 'month' labels"
+        ):
+            sps.solve(MONTHLY_YAML, {**sources, 'month_of': typo})
 
-        duals = result.dual('monthly_budget').filter(pl.col('generator') == 'wind').sort('month')
-        assert duals['value'].to_list() == pytest.approx([-49.0, 0.0, 0.0])
-
-
-def test_the_monthly_grouping_is_a_column_and_nothing_else(monthly):
-    """Re-grouping the same snapshots re-states the budget, model untouched.
-
-    Quarters instead of months: one different column in the snapshot index,
-    and the constraint now spans three-month blocks. That is the claim the
-    page makes about weeks, seasons and representative periods, checked once.
-    """
-    month_of, sources = monthly
-    quarters = month_of.with_columns(pl.lit('2030-Q1').alias('month'))
-    regrouped = {
-        **sources,
-        'month_of': quarters,
-        'month': pl.DataFrame({'month': ['2030-Q1']}),
-        'monthly_cap': pl.DataFrame({'month': ['2030-Q1'] * 2, 'generator': ['wind', 'gas'], 'value': [5.0, 1e4]}),
-    }
-    with sps.solve(MONTHLY_YAML, regrouped) as result:
-        assert result.is_ok
-        assert result.dual('monthly_budget').height == 2, 'one row per group, and there is now one group'
-        wind = result.primal('p').filter(pl.col('generator') == 'wind')['value'].sum()
-        assert wind == pytest.approx(5.0), 'the cap now binds across the whole quarter'
-
-
-def test_a_mistyped_month_is_a_typo_and_not_a_new_group(monthly):
-    """Why the target of a coordinate has to be a declared dimension.
-
-    Without one there is nothing to check the snapshot index against, and
-    `2030-3` beside `2030-03` would quietly become a fourth group with a budget
-    of its own — the model then solves a smaller problem and says nothing. The
-    same check catches a generator assigned to a bus that does not exist.
-    """
-    month_of, sources = monthly
-    typo = month_of.with_columns(
-        pl.when(pl.col('month') == '2030-03').then(pl.lit('2030-3')).otherwise(pl.col('month')).alias('month')
-    )
-    with pytest.raises(DataError, match=r"relation 'month_of' has value\(s\) in 'month' that are not 'month' labels"):
-        sps.solve(MONTHLY_YAML, {**sources, 'month_of': typo})
-
-
-def test_the_index_the_page_prints_is_the_index_it_solves(monthly):
-    """The frame printed on the page is the frame these tests build.
-
-    `test_doc_examples.py` sweeps `python` and `yaml` fences and runs neither,
-    so a pasted *output* block is the one kind of doc claim nothing checks —
-    change the timestamps here and the page would keep printing the old ones.
-    Defaults are restored while formatting, so a contributor's `POLARS_FMT_*`
-    environment cannot fail this.
-    """
-    month_of, _sources = monthly
-    fences = re.findall(r'^```text\n(.*?)^```', MONTHLY_PAGE.read_text(), re.MULTILINE | re.DOTALL)
-    printed = [block for block in fences if block.startswith('shape: (')]
-    assert len(printed) == 1, 'the page prints exactly one frame'
-    with pl.Config(restore_defaults=True):
-        assert printed[0].rstrip('\n') == str(month_of)
-
-
-#: Every load stands, so the `otherwise` region of `demand` holds no member
-#: at all and its grouped sum lands on no bus.
-DEMAND_BY_REGION = {
-    'dimensions': {'bus': {'dtype': 'str'}, 'load': {'dtype': 'str'}},
-    'relations': {'load_bus': {'key': 'load', 'values': 'bus'}},
-    'parameters': {'p_set': {'dims': ['load']}, 'active': {'dims': ['load'], 'dtype': 'bool'}},
-    'variables': {'g': {'dims': ['bus'], 'bounds': {'lower': 0}}},
-    'expressions': {
-        'demand': {'dims': ['load'], 'cases': {'on': {'when': 'active', 'expression': 'p_set'}}, 'otherwise': 0},
-    },
-    'constraints': {'balance': {'dims': ['bus'], 'expression': 'g == sum(demand, by=load_bus, over=load, into=bus)'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(g)'},
-}
-
-
-def test_a_region_that_holds_no_member_of_a_group_adds_the_empty_sum():
-    """The `otherwise` region of `demand` is empty at both buses, which is a sum of nothing, not a missing value.
-
-    The zero an empty group adds was written only for a bus the relation maps
-    no load to. Here the relation maps a load to every bus and the region
-    leaves each out, so the group was empty with no zero written, and the
-    balance was refused as short of `p_set`.
-    """
-    sources = {
-        'bus': ['north', 'south'],
-        'load': ['a', 'b'],
-        'load_bus': pd.DataFrame({'load': ['a', 'b'], 'bus': ['north', 'south']}),
-        'p_set': pd.Series({'a': 3.0, 'b': 4.0}).rename_axis('load'),
-        'active': pd.Series({'a': True, 'b': True}).rename_axis('load'),
-    }
-    with differential(DEMAND_BY_REGION, sources) as run:
-        assert float(run.result.objective) == pytest.approx(7.0, rel=RTOL), 'each bus generates its own load'
+    def test_the_table_the_page_prints_is_the_table_it_solves(self, monthly):
+        """The one table the page prints is the table these tests build, formatted with polars' defaults restored."""
+        month_of, _sources = monthly
+        fences = re.findall(r'^```text\n(.*?)^```', MONTHLY_PAGE.read_text(), re.MULTILINE | re.DOTALL)
+        printed = [block for block in fences if block.startswith('shape: (')]
+        assert len(printed) == 1, 'the page prints exactly one table'
+        with pl.Config(restore_defaults=True):
+            assert printed[0].rstrip('\n') == str(month_of)
 
 
 #: `tap` has no labels, so the angle each bus reads is a sum over nothing that
@@ -589,17 +312,69 @@ SUM_OVER_NOTHING = {
 }
 
 
-def test_a_sum_over_a_dimension_with_no_labels_is_zero():
-    """`sum(angle, over=tap)` with no tap is the empty sum, so each bus floors at one.
+class TestAGroupWithNoMember:
+    def test_a_sum_over_a_dimension_with_no_labels_is_zero(self):
+        """`sum(angle, over=tap)` with no tap is the empty sum, so each bus floors at one."""
+        sources = {
+            'bus': ['north', 'south'],
+            'tap': pd.Index([], name='tap', dtype=str),
+            'angle': pd.DataFrame({'bus': pd.Series([], dtype=str), 'tap': pd.Series([], dtype=str), 'value': []}),
+        }
+        with differential(SUM_OVER_NOTHING, sources) as run:
+            assert float(run.result.objective) == pytest.approx(2.0, rel=RTOL), 'two buses at one each'
 
-    A constant summed over a dimension kept no row at a coordinate no member
-    landed in, so the row read a gap there and was refused as short of
-    `angle`, which has no row to be short of.
-    """
-    sources = {
-        'bus': ['north', 'south'],
-        'tap': pd.Index([], name='tap', dtype=str),
-        'angle': pd.DataFrame({'bus': pd.Series([], dtype=str), 'tap': pd.Series([], dtype=str), 'value': []}),
+
+BUDGET_SNAPSHOTS = [0, 1]
+BUDGET_GENERATORS = ['wind', 'gas']
+
+
+#: Bare and nested say the same reduction: the nest names the two dimensions the
+#: operand carries, in either order, and the bare form takes both unnamed.
+BARE_AND_NESTED = {
+    'bare': 'sum(p * cost)',
+    'nested': 'sum(sum(p * cost, over=generator), over=snapshot)',
+    'nested-the-other-way': 'sum(sum(p * cost, over=snapshot), over=generator)',
+}
+
+
+def _budget_spec(budget: str) -> dict:
+    return {
+        'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
+        'parameters': {
+            'p_max': {'dims': ['generator']},
+            'cost': {'dims': ['generator']},
+            'cap': {'dims': []},
+        },
+        'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
+        'constraints': {'budget': {'dims': [], 'expression': f'{budget} <= cap'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
     }
-    with differential(SUM_OVER_NOTHING, sources) as run:
-        assert float(run.result.objective) == pytest.approx(2.0, rel=RTOL), 'two buses at one each'
+
+
+def _budget_sources(p_max: list[float]) -> dict[str, pl.DataFrame]:
+    return {
+        'snapshot': pl.DataFrame({'snapshot': BUDGET_SNAPSHOTS}),
+        'generator': BUDGET_GENERATORS,
+        'p_max': pl.DataFrame({'generator': BUDGET_GENERATORS, 'value': p_max}),
+        'cost': pl.DataFrame({'generator': BUDGET_GENERATORS, 'value': [1.0, 4.0]}),
+        'cap': pl.DataFrame({'value': [60.0]}),
+    }
+
+
+class TestASumNamingNoDimension:
+    """``sum()`` naming no dimension reduces every dimension its operand carries, in a scalar constraint (#1046)."""
+
+    @pytest.mark.parametrize('spelling', sorted(BARE_AND_NESTED), ids=sorted(BARE_AND_NESTED))
+    def test_a_bare_sum_builds_what_the_nest_builds(self, spelling, tmp_path):
+        """The three spellings reach one optimum and write one LP file, where a budget row per coordinate reaches 70."""
+        spec = _budget_spec(BARE_AND_NESTED[spelling])
+        sources = _budget_sources([20.0, 20.0])
+
+        with differential(spec, sources, lp=True) as run:
+            assert run.result.objective == pytest.approx(45.0), 'the budget binds once for the model, not once per row'
+
+        written = tmp_path / f'{spelling}.lp'
+        sps.write(spec, sources, written)
+        reference = tmp_path / 'reference.lp'
+        sps.write(_budget_spec(BARE_AND_NESTED['nested']), sources, reference)
+        assert written.read_text() == reference.read_text(), 'a bare sum wrote a different model than the nest'

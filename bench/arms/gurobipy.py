@@ -3,7 +3,7 @@
 One runtime for two arms: `gurobipy-loop` and `gurobipy-matrix` differ only in
 which formulation module they call.
 
-The seam is `update()`, inside the clock, because gurobipy defers every
+The handoff is `update()`, inside the clock, because gurobipy defers every
 `addVar` and `addConstr` until the model is flushed; constructing `Gurobi` ends with
 the same call. `OutputFlag` goes off at `Env` construction, so the licence
 banner is never written. There is one sink.
@@ -28,7 +28,7 @@ REQUIRES = ('gurobipy',)
 
 
 class Prepared(NamedTuple):
-    """What the timed verbs need; the parquet is read inside the clock."""
+    """Where the parquet is; every verb reads it inside its call, the matrix floor's `load_setup` excepted."""
 
     dialect: str
     case_name: str
@@ -40,34 +40,86 @@ def prepare(dialect: str, case_name: str, size: str, paths: dict[str, str], opti
     return Prepared(dialect, case_name, dict(paths))
 
 
-def _model(env: Any, dialect: str, case_name: str, tables: Mapping[str, Any]) -> Any:
-    """The model, however this dialect spells one.
+class Arrays(NamedTuple):
+    """The `gurobipy-matrix` model as `loadModel` takes it: the matrix by column, one sense byte per row."""
 
-    `gurobipy-loop` returns a `Model`. `gurobipy-matrix` returns the
-    solver-neutral `Lp`, pushed here into `addMVar` and `addMConstr`.
+    obj: Any
+    lb: Any
+    ub: Any
+    data: Any
+    indices: Any
+    indptr: Any
+    sense: Any
+    rhs: Any
+
+
+def matrix_arrays(case_name: str, tables: Mapping[str, Any]) -> Arrays:
+    """The `gurobipy-matrix` formulation over *tables*, finished for `loadModel`.
+
+    `loadModel` reads the matrix by column, so the CSR is transposed here.
     """
-    import gurobipy as gp
+    import numpy as np
 
     from bench.models import formulation
 
-    build = formulation(case_name, dialect).build
+    lp = formulation(case_name, 'gurobipy-matrix').build(tables)
+    matrix = lp.matrix.tocsc()
+    return Arrays(
+        obj=lp.obj,
+        lb=lp.lower,
+        ub=lp.upper,
+        data=matrix.data,
+        indices=matrix.indices,
+        indptr=matrix.indptr,
+        sense=np.asarray(lp.senses, dtype='S1'),
+        rhs=lp.rhs,
+    )
+
+
+def matrix_loaded(env: Any, arrays: Arrays) -> Any:
+    """A model holding *arrays*, in one `loadModel` call.
+
+    The fastest bulk API gurobipy has, and the one specsolve's own `Gurobi`
+    loads through.
+    """
+    import gurobipy as gp
+
+    return gp.loadModel(
+        env=env,
+        numvars=len(arrays.obj),
+        numconstrs=len(arrays.rhs),
+        obj=arrays.obj,
+        lb=arrays.lb,
+        ub=arrays.ub,
+        constr_csc=(arrays.data, arrays.indices, arrays.indptr),
+        sense=arrays.sense,
+        rhs=arrays.rhs,
+    )
+
+
+def _model(env: Any, dialect: str, case_name: str, tables: Mapping[str, Any]) -> Any:
+    """The model, however this dialect spells one: a `Model` from `gurobipy-loop`, `loadModel` for `gurobipy-matrix`."""
+    from bench.models import formulation
+
     if dialect == 'gurobipy-loop':
-        return build(env, tables)
-    lp = build(tables)
-    model = gp.Model(env=env)
-    columns = model.addMVar(len(lp.obj), lb=lp.lower, ub=lp.upper, obj=lp.obj)
-    model.addMConstr(lp.matrix, columns, lp.senses, lp.rhs)
-    return model
+        return formulation(case_name, dialect).build(env, tables)
+    return matrix_loaded(env, matrix_arrays(case_name, tables))
+
+
+def tables(prepared: Prepared) -> dict[str, Any]:
+    """The parquet, read into polars."""
+    import polars as pl
+
+    return {name: pl.read_parquet(path) for name, path in prepared.paths.items()}
 
 
 def _built(prepared: Prepared) -> tuple[Any, Any]:
-    """The environment and a flushed model — every timed verb's whole body."""
+    """The environment and a flushed model, the parquet read inside the call."""
     import gurobipy as gp
-    import polars as pl
 
-    tables = {name: pl.read_parquet(path) for name, path in prepared.paths.items()}
+    read = tables(prepared)
     env = gp.Env(params={'OutputFlag': 0})
-    model = _model(env, prepared.dialect, prepared.case_name, tables)
+    model = _model(env, prepared.dialect, prepared.case_name, read)
     model.update()
     return env, model
 
@@ -80,6 +132,19 @@ def _release(env: Any, model: Any) -> None:
     """Both, or the next round's peak is this round's high-water mark as well."""
     model.dispose()
     env.dispose()
+
+
+def matrix_load(arrays: Arrays) -> Counts:
+    """*arrays* loaded into a new environment and flushed, then released — the `gurobipy-matrix` floor's timed body."""
+    import gurobipy as gp
+
+    env = gp.Env(params={'OutputFlag': 0})
+    model = matrix_loaded(env, arrays)
+    model.update()
+    try:
+        return _counts(model)
+    finally:
+        _release(env, model)
 
 
 def build_and_emit(sink: str, prepared: Prepared) -> Counts:
@@ -101,6 +166,15 @@ def build_only(prepared: Prepared) -> Counts:
         _release(env, model)
 
 
+def written(prepared: Prepared, path: Path) -> None:
+    """Build and write the model to *path* as an LP file; writing, unlike solving, is not size-limited."""
+    env, model = _built(prepared)
+    try:
+        model.write(str(path))
+    finally:
+        _release(env, model)
+
+
 def objective(prepared: Prepared) -> float:
     """Write the model out and solve it with HiGHS — never with Gurobi.
 
@@ -109,18 +183,14 @@ def objective(prepared: Prepared) -> float:
     """
     import highspy
 
-    env, model = _built(prepared)
-    try:
-        with tempfile.TemporaryDirectory(prefix='specsolve-bench-') as tmp:
-            path = str(Path(tmp) / 'model.lp')
-            model.write(path)
-            highs = highspy.Highs()
-            highs.setOptionValue('output_flag', False)
-            highs.readModel(path)
-            highs.run()
-            status = highs.getModelStatus()
-            if highs.modelStatusToString(status) != 'Optimal':
-                raise RuntimeError(f'HiGHS finished {highs.modelStatusToString(status)!r} on the gurobipy model')
-            return float(highs.getInfo().objective_function_value)
-    finally:
-        _release(env, model)
+    with tempfile.TemporaryDirectory(prefix='specsolve-bench-') as tmp:
+        path = Path(tmp) / 'model.lp'
+        written(prepared, path)
+        highs = highspy.Highs()
+        highs.setOptionValue('output_flag', False)
+        highs.readModel(str(path))
+        highs.run()
+        status = highs.getModelStatus()
+        if highs.modelStatusToString(status) != 'Optimal':
+            raise RuntimeError(f'HiGHS finished {highs.modelStatusToString(status)!r} on the gurobipy model')
+        return float(highs.getInfo().objective_function_value)

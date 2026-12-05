@@ -1,0 +1,95 @@
+# evaluate: a spec with no variables is a calculation, so each expression has a value with no solver.
+models:
+  - &dispatched
+    dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}, node: {dtype: str}}
+    parameters: {dispatch: {dims: [snapshot, generator]}, cost: {dims: [generator]}}
+    relations: {bus: {key: generator, values: node}}
+    expressions:
+      cost_by_gen: dispatch * cost
+      total_cost: sum(dispatch * cost)
+      served: 'sum(dispatch, over=generator)'
+      by_node: 'sum(dispatch, over=generator, by=bus[node])'
+data:
+  - &three_hours
+    snapshot: [0, 1, 2]
+    generator: [wind, gas]
+    node: [n1, n2]
+    cost: {generator: [wind, gas], value: [1.0, 50.0]}
+    dispatch:
+      snapshot: [0, 0, 1, 1, 2, 2]
+      generator: [wind, gas, wind, gas, wind, gas]
+      value: [10.0, 2.0, 20.0, 3.0, 5.0, 7.0]
+    bus: {generator: [wind, gas], node: [n1, n2]}
+
+cases:
+  - &reads
+    id: a-scalar-expression-is-the-arithmetic-the-data-implies
+    why: An expression with no dimensions is a single value, here 10·1 + 2·50 + 20·1 + 3·50 + 5·1 + 7·50.
+    spec: *dispatched
+    sources: *three_hours
+    call: {evaluate: total_cost}
+    expect: {value: {'': 635.0}}
+  - &served
+    <<: *reads
+    id: a-sum-over-one-of-two-dims-is-the-per-coordinate-total
+    why: A sum over the generators adds the two of them at each snapshot.
+    call: {evaluate: served}
+    tolerance: 0
+    expect: {value: {0: 12.0, 1: 23.0, 2: 12.0}}
+  - <<: *reads
+    id: the-table-carries-exactly-the-dims-the-expression-survives-over/no-reduction
+    why: The table answers over the dimensions the expression still ranges over after its sums.
+    call: {evaluate: cost_by_gen}
+    expect: {value: {'gas,0': 100.0, 'gas,1': 150.0, 'gas,2': 350.0, 'wind,0': 10.0, 'wind,1': 20.0, 'wind,2': 5.0}}
+  - <<: *served
+    id: the-table-carries-exactly-the-dims-the-expression-survives-over/one-dimension-summed-away
+    why: The table answers over the dimensions the expression still ranges over after its sums.
+  - <<: *reads
+    id: the-table-carries-exactly-the-dims-the-expression-survives-over/everything-summed-away
+    why: The table answers over the dimensions the expression still ranges over after its sums.
+  - <<: *served
+    id: an-expression-the-file-never-named-reads-the-same-arithmetic
+    why: An undeclared expression is compiled against the spec and read as arithmetic.
+    call: {evaluate: 'sum(dispatch, over=generator)'}
+  - <<: *served
+    id: a-mapping-is-the-other-form-the-language-writes-an-expression-in
+    why: The mapping form of an entry reads the value its bare string reads, to the last bit.
+    call: {evaluate: {expression: 'sum(dispatch, over=generator)'}}
+  - id: a-quotient-is-absent-where-its-divisor-is-zero
+    why: With no solve the data is the only source of a zero, and the quotient has no row there rather than inf (#1775).
+    spec: *dispatched
+    patch: {parameters.weight: {dims: [generator]}}
+    sources: {<<: *three_hours, weight: {generator: [wind, gas], value: [2.0, 0.0]}}
+    call: {evaluate: cost / weight}
+    expect: {value: {wind: 0.5}}
+  - &whole
+    <<: *reads
+    id: an-operand-that-is-a-sum-is-taken-whole/a-base
+    why: The sum of cost is 51, and a power or a quotient reads that total rather than each term of the sum (#1777).
+    call: {evaluate: sum(cost) ** 2}
+    expect: {value: {'': 2601.0}}
+  - <<: *whole
+    id: an-operand-that-is-a-sum-is-taken-whole/an-exponent
+    call: {evaluate: 2 ** sum(cost / 50)}
+    expect: {value: {'': 2.027918959580058}}
+  - <<: *whole
+    id: an-operand-that-is-a-sum-is-taken-whole/a-divisor
+    call: {evaluate: 102 / sum(cost)}
+    expect: {value: {'': 2.0}}
+  - <<: *reads
+    id: a-name-the-spec-does-not-declare-is-refused
+    why: A name nothing declares has nothing to read.
+    call: {evaluate: nope}
+    expect: {raises: LanguageError, says: nope}
+  - &decides
+    <<: *reads
+    id: a-spec-that-declares-a-decision-is-refused-and-names-solve/a-variable
+    why: A spec with a decision belongs to solve, and the refusal names the decision it found.
+    patch: {variables: {x: {dims: [generator], bounds: {lower: 0, upper: cost}}}}
+    expect: {raises: SpecsolveError, says: [sps.solve, variables (x)]}
+  - <<: *decides
+    id: a-spec-that-declares-a-decision-is-refused-and-names-solve/a-variable-and-objective
+    patch:
+      variables: {x: {dims: [generator], bounds: {lower: 0, upper: cost}}}
+      objective: {sense: minimize, expression: sum(x * cost)}
+    expect: {raises: SpecsolveError, says: [sps.solve, an objective]}

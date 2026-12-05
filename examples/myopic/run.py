@@ -7,13 +7,12 @@ inheriting the fleet the last one left.
 
 One file, `pathway.yaml`, written for *a* period. The driver supplies which:
 
-    sps.solve_over(model, sources, sps.EachCoordinate('year'),
-                   carry={'existing': 'total'})
+    sps.solve_over(model, sources, sps.EachLabel('year', carry={'existing': 'total'}))
 
 The periods run in sorted order, which is the order the carry chains them in.
 `total` is over `(generator)` and so is `existing`, so the whole fleet vector
 moves forward. The rolling-horizon case (`examples/rolling/`) is the same
-keyword where a dimension is dropped.
+keyword on its axis where a dimension is dropped.
 
 **The accumulation is in the YAML.** `carry` copies; it never adds.
 `total == existing + build` is a constraint in `pathway.yaml`.
@@ -102,13 +101,12 @@ def main() -> None:
     sweep = sps.solve_over(
         MODEL,
         sources(),
-        sps.EachCoordinate('year'),
-        carry={'existing': 'total'},
+        sps.EachLabel('year', carry={'existing': 'total'}),
     )
 
     print('myopic pathway — each period sees only itself, and inherits the last')
     print()
-    print(sweep.record.select('year', 'termination_condition', pl.col('objective').round(0)))
+    print(sweep.records.select('year', 'termination_condition', pl.col('objective').round(0)))
     print()
 
     fleet = sweep.primal('total').pivot('generator', index='year', values='value')
@@ -134,8 +132,8 @@ def _check_the_carry_moved_the_fleet(sweep: sps.types.Sweep) -> None:
     """
     totals, builds = sweep.primal('total'), sweep.primal('build')
 
-    def per_year(frame: pl.DataFrame, year: int) -> list[float]:
-        return frame.filter(pl.col('year') == year).sort('generator')['value'].to_list()
+    def per_year(table: pl.DataFrame, year: int) -> list[float]:
+        return table.filter(pl.col('year') == year).sort('generator')['value'].to_list()
 
     for earlier, later in itertools.pairwise(YEARS):
         ended = per_year(totals, earlier)

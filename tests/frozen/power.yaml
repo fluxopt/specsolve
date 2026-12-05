@@ -1,0 +1,88 @@
+# power: `**` over parameters, the one exponent the language reads off the data, added up before the power is taken.
+models:
+  - &discounted
+    dimensions: {g: {dtype: str}}
+    parameters: {cost: {dims: [g]}, growth: {dims: []}, period: {dims: [g]}}
+    variables: {p: {dims: [g], bounds: {lower: 0, upper: 10}}}
+    constraints: {meet: {dims: [], expression: sum(p) >= 12}}
+    objective: {sense: minimize, expression: sum(p * cost / growth ** period)}
+data:
+  - &three_periods
+    g: [a, b, c]
+    cost: {g: [a, b, c], value: [5.0, 5.0, 5.0]}
+    growth: {value: [1.1]}
+    period: {g: [a, b, c], value: [0.0, 1.0, 2.0]}
+
+cases:
+  - &lanes
+    id: both-lanes-reach-one-optimum/a-discount-factor
+    why: A power is one number per coordinate on either lane.
+    spec: *discounted
+    sources: *three_periods
+    call: both
+    expect: {objective: 50.41322314049587}
+  - <<: *lanes
+    id: both-lanes-reach-one-optimum/a-growth-factor
+    patch: {objective.expression: sum(p * cost * growth ** period)}
+    expect: {objective: 61.0}
+  - <<: *lanes
+    id: both-lanes-reach-one-optimum/right-associative
+    patch: {objective.expression: sum(p * growth ** period ** period)}
+    expect: {objective: 13.2}
+  - <<: *lanes
+    id: both-lanes-reach-one-optimum/a-literal-exponent
+    patch: {objective.expression: sum(p * cost / growth ** 2)}
+    expect: {objective: 49.58677685950413}
+  - <<: *lanes
+    id: both-lanes-reach-one-optimum/a-literal-base
+    patch: {objective.expression: sum(p * cost / 2 ** period)}
+    expect: {objective: 17.5}
+  - <<: *lanes
+    id: both-lanes-reach-one-optimum/a-base-that-adds
+    patch: {objective.expression: sum(p * cost / (1 + growth) ** period)}
+    expect: {objective: 16.099773242630384}
+  - <<: *lanes
+    id: both-lanes-reach-one-optimum/an-exponent-that-adds
+    patch: {objective.expression: sum(p * cost / growth ** (period + 1))}
+    expect: {objective: 45.83020285499623}
+  - <<: *lanes
+    id: both-lanes-reach-one-optimum/both-operands-add
+    patch: {objective.expression: sum(p * cost / (growth - 0.5) ** (2 * period - 1))}
+    expect: {objective: 46.66666666666667}
+  - &by_hand
+    id: the-discount-factor-is-the-one-a-hand-computes/a-growth-parameter
+    why: Unit costs discount to 5, 5/1.1 and 5/1.21, so the cheapest twelve units are all ten of c and two of b.
+    spec: *discounted
+    sources: *three_periods
+    call: solve
+    expect: {objective: 50.41322314049587, primal: {p: [0.0, 2.0, 10.0]}}
+  - <<: *by_hand
+    id: the-discount-factor-is-the-one-a-hand-computes/a-base-that-adds
+    why: (1 + rate) is added up before the power; taken term by term it would read 1 ** period and discount nothing.
+    patch: {parameters.rate: {dims: []}, objective.expression: sum(p * cost / (1 + rate) ** period)}
+    sources: {<<: *three_periods, rate: {value: [0.1]}}
+  - id: a-missing-row-under-a-power-that-adds-reads-as-zero-on-both-lanes
+    why: (1 + period) ** 2 is 1 where period has no row, so c is priced at 5 like a, and twelve units are ten of a and two of c.
+    spec: *discounted
+    patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * (1 + period) ** 2)}
+    sources: {<<: *three_periods, period: {g: [a, b], value: [0.0, 1.0]}}
+    call: both
+    expect: {objective: 60.0}
+  - &power_of_a_missing_row
+    id: a-power-reads-a-missing-row-as-zero/the-base
+    why: period ** 0 is 1 where period has no row, as 0 ** 0 is, so a is priced at 5 like b and c, and twelve units cost 60 (#2309).
+    spec: *discounted
+    patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * period ** 0)}
+    sources: {<<: *three_periods, period: {g: [b, c], value: [1.0, 2.0]}}
+    call: both
+    expect: {objective: 60.0}
+  - <<: *power_of_a_missing_row
+    id: a-power-reads-a-missing-row-as-zero/the-exponent
+    why: growth ** period is 1 where period has no row, so a is priced at 5, under b at 5.5, and twelve units cost 61 (#2309).
+    patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * growth ** period)}
+    expect: {objective: 61.0}
+  - <<: *power_of_a_missing_row
+    id: a-power-reads-a-missing-row-as-zero/a-read
+    why: An expression read at the solution takes 0 ** 0 as 1 where period has no row, as the build does (#2309).
+    call: solve
+    expect: {expression: {'2 ** period': [1.0, 2.0, 4.0]}}
