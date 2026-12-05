@@ -8,6 +8,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - perf(engine): a named expression several entries read is built once ([#2269](https://github.com/fluxopt/specsolve/pull/2269))
+- feat(api): a written LP or MPS file can name each variable and constraint by its declaration and coordinate ([#1795](https://github.com/fluxopt/specsolve/pull/1795))
 - perf(engine): a case whose when: reads every dimension of its expression builds faster ([#2268](https://github.com/fluxopt/specsolve/pull/2268))
 - perf(engine): a case whose when: reads fewer dimensions than its expression builds faster ([#2267](https://github.com/fluxopt/specsolve/pull/2267))
 - perf(sinks): a loaded solver takes a linear constraint's new coefficients in place rather than loading the model again ([#2072](https://github.com/fluxopt/specsolve/pull/2072))

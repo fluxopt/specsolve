@@ -29,7 +29,9 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
-    Write = Callable[[SinkTables, Path], None]
+    from specsolve._sinks.text import Names
+
+    Write = Callable[[SinkTables, Path, Names], None]
 
 __all__ = [
     'SOLVERS',

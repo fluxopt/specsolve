@@ -25,6 +25,7 @@ from specsolve._messages import coordinate_expr, reported_divisor_message, unkno
 from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.text import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -196,6 +197,67 @@ def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
         coefficients.with_columns(pl.col(COL).cast(pl.Int64))
         .join(owners.with_columns(pl.col(COL).cast(pl.Int64)), on=COL, how='left', maintain_order='left')
         .select('variable', 'coordinate', pl.col(COEFF).alias('coefficient'))
+    )
+
+
+#: What a label keeps in a file name. LP reads nothing else back, and
+#: ``(``, ``)`` and ``,`` are the name's own.
+_UNSAFE_IN_A_NAME = r"""[^\w!"#$%&'.;?@`{|}~]"""
+
+
+def file_names(model: BuiltModel) -> Names:
+    """Every column and row named by its entry at its coordinate, ``p(2030,wind)``.
+
+    A label keeps the characters both LP and MPS readers take back and writes
+    each other one as ``_``, so ``2030-01-01`` becomes ``2030_01_01``. An
+    entry with no dimensions is ``p()``: a bare name can be a keyword, and
+    ``end`` or ``st`` ends a section.
+
+    Raises:
+        SpecsolveError: Two coordinates of one entry write as one name,
+            which a reader would take for one column or refuse as a duplicate row.
+    """
+    return Names(
+        columns=_declared_names(model.variables, model.program.variables, 'variable'),
+        rows=_declared_names(model.constraints, model.program.constraints, 'constraint'),
+    )
+
+
+def _declared_names(
+    owned: Mapping[str, indices.Indexed],
+    declarations: Mapping[str, program.Variable | program.Constraint],
+    kind: str,
+) -> pl.Series:
+    """One kind's names in solver order: each entry's table, spelled and concatenated.
+
+    The build keeps its entries in the order it numbered them, and each table
+    arrives in index order, so the concatenation is in solver order.
+    """
+    names = []
+    for name, held in owned.items():
+        dims = declarations[name].dims
+        cleaned = [pl.col(d).cast(pl.String).str.replace_all(_UNSAFE_IN_A_NAME, '_') for d in dims]
+        if cleaned:
+            spelled = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
+            frame = held.table.select(*dims, spelled.alias('#name')).pipe(collected)
+        else:
+            frame = pl.DataFrame({'#name': [f'{name}()'] * held.height}, schema={'#name': pl.String})
+        _refuse_a_shared_name(frame, name, dims, kind)
+        names.append(frame.get_column('#name'))
+    return pl.concat(names) if names else pl.Series('#name', [], dtype=pl.String)
+
+
+def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...], kind: str) -> None:
+    """Refuse an entry two of whose coordinates clean to one name, naming both."""
+    shared = frame.filter(pl.col('#name').is_duplicated())
+    if not shared.height:
+        return
+    first = shared.filter(pl.col('#name') == shared.item(0, '#name')).head(2)
+    a, b = (tuple(first.row(i, named=True)[d] for d in dims) for i in range(2))
+    raise SpecsolveError(
+        f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, '#name')!r}. "
+        'A name keeps letters, digits and !"#$%&\'.;?@`{|}~ from a label and writes any other character '
+        'as _. Relabel one of the two, or write the file without names.'
     )
 
 
