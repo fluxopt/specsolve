@@ -1,12 +1,13 @@
 """The scope a query is built in: what each name stands for, and what a dimension means as a coordinate.
 
 ``variables`` is the build's own dict, not a copy: a constraint queried after
-a variable is built has to see its table.
+a variable is built has to see its table. ``admitted`` fills the same way, so
+a condition an earlier entry read is not read again.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -75,6 +76,10 @@ class Scope:
     program: program.Program
     attached: AttachedSources
     variables: Mapping[str, Indexed]
+    admitted: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+    """The coordinates each condition admits over each tuple of dimensions, kept by [`indices.admitted`][specsolve._engine.indices.admitted]."""
 
     def absent(self, parameter: str) -> bool:
         """Whether *parameter* declares ``missing: absent`` and the data is short of a row, so a read of it carries a presence."""

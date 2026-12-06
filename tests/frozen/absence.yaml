@@ -194,6 +194,19 @@ cases:
     sources: {f: [a, b], cost: {f: [a, b], value: [1.0, 2.0]}, budget: 120.0}
     call: solve
     expect: {objective: 300.0, dual: {cap: []}}
+  - id: an-absent-scalar-variable-read-as-zero-keeps-the-row-that-reads-it-alone
+    why: '`missing: 0` reads the absent `slack` as zero, so `slack <= budget` stays a row with no variable on it.'
+    spec:
+      dimensions: {f: {dtype: str}}
+      parameters: {cost: {dims: [f]}, budget: {dims: []}}
+      variables:
+        x: {dims: [f], bounds: {lower: 0, upper: 100}}
+        slack: {dims: [], where: budget > 1000, missing: 0, bounds: {lower: 0, upper: 10}}
+      constraints: {cap: {dims: [], expression: slack <= budget}}
+      objective: {sense: maximize, expression: sum(x * cost)}
+    sources: {f: [a, b], cost: {f: [a, b], value: [1.0, 2.0]}, budget: 120.0}
+    call: both
+    expect: {columns: 2, rows: 1, objective: 300.0}
   - id: a-condition-survives-a-broadcast-into-a-reduction
     why: A condition keeps its own dimensions through a product that widens them (#345).
     spec:

@@ -1,4 +1,4 @@
-"""Contiguous solver indices for a coordinate product narrowed by a condition.
+"""The coordinates a condition admits, and contiguous solver indices for them.
 
 ``COL`` is the solver's column index and ``ROW`` its row index, so two
 builds of one model must agree on every solver index
@@ -16,7 +16,7 @@ import polars as pl
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import UNIT, join_on, position_column
-from specsolve._engine.terms import PRESENT, where_present
+from specsolve._engine.terms import PRESENT, Presence, where_present
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from mathspec import program
 
     from specsolve._engine.scope import Scope
-    from specsolve._engine.terms import Presence
 
 
 @dataclass(frozen=True)
@@ -38,12 +37,22 @@ class Indexed:
             dimensions.
         start: The first solver index of the run.
         height: How many indices the run holds.
+        present: Where the entry is built, or ``None`` at every coordinate of
+            its dimensions. Keyed by as few dimensions as say it, the
+            coordinates in row-major order: the entry holds each of them at
+            every coordinate of its other dimensions.
     """
 
     dims: tuple[str, ...]
     table: pl.LazyFrame
     start: int
     height: int
+    present: Presence | None
+
+    @property
+    def dense(self) -> bool:
+        """Whether the entry is built at every coordinate, so a coordinate's index is ``start`` plus its row-major position."""
+        return self.present is None
 
     def share(self, values: pl.Series) -> pl.Series:
         """This entry's share of a solver vector — a slice, never a join."""
@@ -59,36 +68,52 @@ class Indexed:
         """
         return self.table.with_columns(self.share(values)).select(*self.dims, values.name)
 
-    def coordinates(self) -> pl.LazyFrame:
-        """The coordinates the entry is built at, under its dimensions; a scalar's one row under [`PRESENT`][].
 
-        A scalar's marker is its [`UNIT`][] column renamed, never a
-        ``pl.lit()``: a select of literals alone is length 1, so an absent
-        scalar would come back present.
-        """
-        if self.dims:
-            return self.table.select(*self.dims)
-        return self.table.select(pl.col(UNIT).alias(PRESENT))
+def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl.DataFrame:
+    """The coordinates of *dims* that *condition* admits, in row-major order, read once per scope.
+
+    Every reader of one condition over one tuple of dimensions is handed the
+    same table: an entry's index, a variable's presence and a ``cases:``
+    region's claim. A condition that leaves some of the dimensions free is
+    read over the ones it reads alone, and its survivors crossed with the
+    free ones in order ([`_in_index_order`][]): the full product is never
+    built to be filtered, wherever the free dimensions stand.
+
+    Returns:
+        ``(dims…)``, or ``([`UNIT`][])`` over no dimensions, each column in
+        one chunk.
+    """
+    key = (condition, dims)
+    if key not in scope.admitted:
+        read = tuple(d for d in dims if d in condition.dims)
+        if read and len(read) < len(dims):
+            kept = _in_index_order(scope, dims, read, admitted(scope, read, condition))
+        else:
+            kept = narrowed(scope, dims, condition)
+        keys, position = dims or (UNIT,), '#position'
+        placed = kept.select(*keys, _row_major(scope, dims).alias(position)).pipe(collected)
+        scope.admitted[key] = in_position_order(placed, position).select(*keys).rechunk()
+    return scope.admitted[key]
 
 
 def table(
     scope: Scope,
     dims: tuple[str, ...],
-    where: program.Mask | None,
+    condition: program.Mask | None,
     index: str,
     start: int,
     presences: Sequence[Presence] = (),
 ) -> pl.DataFrame:
-    """The coordinate product of *dims* narrowed by *where*, with a contiguous *index* from *start*.
+    """The coordinates of *dims* that *condition* admits and every one of *presences* holds, with a contiguous *index* from *start*.
 
     The index is row-major over the dimensions' positions, so it is the
-    solver's own index with no remapping. The rows are built in that order
-    ([`_kept`][]), so a row's index is its number: [`in_position_order`][]
-    verifies the order on each row's position in the full product, the one
-    rule every row has whatever narrowed it, and with nothing to narrow the
-    full product that position is the index. *presences* are the variable
-    presences that narrow a constraint's rows; which rows they remove is
-    unknown until data is read.
+    solver's own index with no remapping. The rows are numbered in that order:
+    [`admitted`][] hands them over in it, and with no *condition* the product is
+    built in it and [`in_position_order`][] verifies it on each row's
+    position, which with nothing to narrow the product is the index.
+    *presences* are the variable presences that narrow a constraint's rows;
+    which rows they remove is unknown until data is read, so the survivors
+    are put back in order by the number they had before.
 
     Returns:
         ``(dims…, index)`` in that column order and in index order; the next
@@ -98,47 +123,51 @@ def table(
         ``([`UNIT`][], index)``, the column a reader keys a scalar on, since selecting
         nothing drops the empty product's one row.
     """
-    kept = where_present(_kept(scope, dims, where), presences)
-    whole = where is None and not presences
-    position = index if whole else '#position'
-    offset = pl.lit(start if whole else 0, dtype=pl.Int64)
-    ordered = in_position_order(
-        kept.select(*(dims or (UNIT,)), (offset + _row_major(scope, dims)).alias(position)).pipe(collected), position
-    )
-    if whole:
-        return ordered.with_columns(pl.col(index).set_sorted()).rechunk()
-    return _numbered(ordered, dims, index, start)
+    keys, position = dims or (UNIT,), '#position'
+    if condition is None and not presences:
+        numbers = pl.lit(start, dtype=pl.Int64) + _row_major(scope, dims)
+        numbered = scope.product(dims).select(*keys, numbers.alias(index)).pipe(collected)
+        return in_position_order(numbered, index).with_columns(pl.col(index).set_sorted()).rechunk()
+    if condition is None:
+        placed = scope.product(dims).select(*keys, _row_major(scope, dims).alias(position))
+    else:
+        kept = admitted(scope, dims, condition)
+        if not presences:
+            return _numbered(kept, dims, index, start)
+        placed = kept.lazy().with_columns(pl.int_range(pl.len(), dtype=pl.Int64).alias(position))
+    surviving = where_present(placed, presences).pipe(collected)
+    return _numbered(in_position_order(surviving, position), dims, index, start)
 
 
-def _kept(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) -> pl.LazyFrame:
-    """The coordinates of *dims* the condition keeps, with their positions, in row-major order.
+def indexed(
+    scope: Scope,
+    of: tuple[str, object],
+    dims: tuple[str, ...],
+    condition: program.Mask | None,
+    table: pl.DataFrame,
+    start: int,
+) -> Indexed:
+    """Entry *of*'s [`Indexed`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
 
-    A condition that leaves some of the dimensions free is evaluated on the
-    product of the ones it reads alone, and its survivors crossed with the
-    free ones in order ([`_in_index_order`][]): the full product is never
-    built to be filtered, wherever the free dimensions stand.
+    Its presence is the coordinates *condition* admits over the dimensions it
+    reads ([`admitted`][], read already), where those crossed with the other
+    dimensions are all the entry holds. An entry that a presence narrowed
+    further, or whose condition reads every dimension, is keyed by them all.
+    A scalar's marker is its [`UNIT`][] column renamed, never a ``pl.lit()``:
+    a select of literals alone is length 1, so an absent scalar would come
+    back present.
     """
-    if where is None:
-        return scope.product(dims)
-    read = tuple(d for d in dims if d in where.dims)
-    if not read or len(read) == len(dims):
-        return narrowed(scope, dims, where)
-    positions = [position_column(d) for d in read]
-    survivors = narrowed(scope, read, where).select(*read, *positions).sort(positions).pipe(collected)
-    return _in_index_order(scope, dims, read, survivors)
-
-
-def narrowed_by(
-    indexed: pl.DataFrame, dims: tuple[str, ...], index: str, start: int, presences: Sequence[Presence]
-) -> pl.DataFrame:
-    """*indexed*, as [`table`][] indexed a ``where`` without *presences*, narrowed by them and numbered again from *start*.
-
-    The table [`table`][] gives with the presences, without reading the
-    ``where`` a second time: both number the survivors in position order, and
-    *indexed*'s index already runs in it.
-    """
-    surviving = where_present(indexed.lazy(), presences)
-    return _numbered(in_position_order(surviving.pipe(collected), index), dims, index, start)
+    height = table.height
+    if height == scope.attached.product_size(dims):
+        return Indexed(dims, table.lazy(), start, height, None)
+    read = tuple(d for d in dims if condition is not None and d in condition.dims)
+    if read and len(read) < len(dims):
+        assert condition is not None
+        kept = admitted(scope, read, condition)
+        if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in read)) == height:
+            return Indexed(dims, table.lazy(), start, height, Presence(kept.lazy(), read, of=of))
+    coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
+    return Indexed(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
@@ -175,7 +204,7 @@ def _in_index_order(
         on = seen if is_read else ()
         if is_read:
             seen = (*seen, *run)
-            part = survivors.lazy().select(*seen, *(position_column(d) for d in run))
+            part = survivors.lazy().select(*seen, *(scope.position_of(d).alias(position_column(d)) for d in run))
             if seen != read:
                 part = part.unique(maintain_order=True)
         else:

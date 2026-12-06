@@ -218,16 +218,15 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
         return tuple(travelled(x) for x in p.presences)
 
     def travelled(presence: Presence) -> Presence:
-        presence = presence.written_out(scope, p.dims)
-        source, joined_on = presence.table, presence.joined_on
-        if joined_on is not None and not set(edge.keys).issubset(joined_on):
-            source, joined_on = scope.widen(source, joined_on, p.dims), None
-        join_columns = p.dims if joined_on is None else joined_on
-        moved_presence = remap(source, [], join_columns)
+        presence = presence.written_out(scope)
+        source, keys = presence.table, presence.keys
+        if not set(edge.keys).issubset(keys):
+            source, keys = scope.widen(source, keys, p.dims), p.dims
+        moved_presence = remap(source, [], keys)
         if s.wrap or s.fill is None:
-            return Presence(moved_presence, joined_on)
-        vacated = edge.vacated(scope, join_columns, beside=source if over_a_variable else None)
-        return Presence(pl.concat([moved_presence, vacated], how='vertical_relaxed').unique(), joined_on)
+            return Presence(moved_presence, keys)
+        vacated = edge.vacated(scope, keys, beside=source if over_a_variable else None)
+        return Presence(pl.concat([moved_presence, vacated], how='vertical_relaxed').unique(), keys)
 
     table = remap(p.table, p.carried, p.dims)
     if not s.wrap and s.fill is not None and p.kind == 'constant':
