@@ -82,12 +82,7 @@ def table(
     ordered = in_position_order(
         kept.select(*(dims or (UNIT,)), _row_major(scope, dims).alias(position)).pipe(collected), position
     )
-    return (
-        ordered.drop(position)
-        .with_row_index(index, offset=start)
-        .select(*(dims or (UNIT,)), pl.col(index).cast(pl.Int64).set_sorted())
-        .rechunk()
-    )
+    return _numbered(ordered, dims, index, start)
 
 
 def _kept(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) -> pl.LazyFrame:
@@ -120,10 +115,13 @@ def narrowed_by(
     surviving = indexed.lazy()
     for presence in presences:
         surviving = presence.narrow(surviving, presence.joined_on or ())
-    kept = in_position_order(surviving.pipe(collected), index).drop(index)
-    return kept.with_row_index(index, offset=start).select(
-        *(dims or (UNIT,)), pl.col(index).cast(pl.Int64).set_sorted()
-    )
+    return _numbered(in_position_order(surviving.pipe(collected), index), dims, index, start)
+
+
+def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
+    """*ordered*'s coordinates with *index* numbering its rows from *start*, each column in one chunk."""
+    numbers = pl.int_range(start, start + pl.len(), dtype=pl.Int64).set_sorted().alias(index)
+    return ordered.select(*(dims or (UNIT,)), numbers).rechunk()
 
 
 def nothing(scope: Scope, dims: tuple[str, ...], index: str) -> pl.DataFrame:
