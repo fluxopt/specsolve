@@ -458,6 +458,7 @@ class Assembly:
         self.constraints[name] = indices.Indexed(c.dims, table, start, indexed.height)
 
         rows = self._constant_side(name, c, table, constant)
+        _record(self.measured.rhs, name, rows, 'rhs')
 
         if not linear and not quadratic:
             return rows, None, None
@@ -465,7 +466,6 @@ class Assembly:
         matrix = self._linear_share(name, c, table, start, linear, dense=c.where is None and not presences)
         qmatrix = self._quadratic_share(table, quadratic, name, c)
         _record(self.measured.coefficients, name, matrix, COEFF)
-        _record(self.measured.rhs, name, rows, 'rhs')
         return rows, matrix, qmatrix
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
