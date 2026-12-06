@@ -25,7 +25,6 @@ if TYPE_CHECKING:
     from mathspec import program
 
     from specsolve._engine.scope import Scope
-    from specsolve._engine.terms import PresenceOf
 
 
 #: The fewest indices an entry holds for [`placed`][] to find a row by its
@@ -77,8 +76,8 @@ class Indexed:
         return self.table.with_columns(self.share(values)).select(*self.dims, values.name)
 
 
-def admitted(scope: Scope, dims: tuple[str, ...], where: program.Mask) -> pl.DataFrame:
-    """The coordinates of *dims* that *where* admits, in row-major order, read once per scope.
+def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl.DataFrame:
+    """The coordinates of *dims* that *condition* admits, in row-major order, read once per scope.
 
     Every reader of one condition over one tuple of dimensions is handed the
     same table: an entry's index, a variable's presence and a ``cases:``
@@ -91,13 +90,13 @@ def admitted(scope: Scope, dims: tuple[str, ...], where: program.Mask) -> pl.Dat
         ``(dims…)``, or ``([`UNIT`][])`` over no dimensions, each column in
         one chunk.
     """
-    key = (where, dims)
+    key = (condition, dims)
     if key not in scope.admitted:
-        read = tuple(d for d in dims if d in where.dims)
+        read = tuple(d for d in dims if d in condition.dims)
         if read and len(read) < len(dims):
-            kept = _in_index_order(scope, dims, read, admitted(scope, read, where))
+            kept = _in_index_order(scope, dims, read, admitted(scope, read, condition))
         else:
-            kept = narrowed(scope, dims, where)
+            kept = narrowed(scope, dims, condition)
         keys, position = dims or (UNIT,), '#position'
         placed = kept.select(*keys, _row_major(scope, dims).alias(position)).pipe(collected)
         scope.admitted[key] = in_position_order(placed, position).select(*keys).rechunk()
@@ -107,16 +106,16 @@ def admitted(scope: Scope, dims: tuple[str, ...], where: program.Mask) -> pl.Dat
 def table(
     scope: Scope,
     dims: tuple[str, ...],
-    where: program.Mask | None,
+    condition: program.Mask | None,
     index: str,
     start: int,
     presences: Sequence[Presence] = (),
 ) -> pl.DataFrame:
-    """The coordinates of *dims* that *where* admits and every one of *presences* holds, with a contiguous *index* from *start*.
+    """The coordinates of *dims* that *condition* admits and every one of *presences* holds, with a contiguous *index* from *start*.
 
     The index is row-major over the dimensions' positions, so it is the
     solver's own index with no remapping. The rows are numbered in that order:
-    [`admitted`][] hands them over in it, and with no *where* the product is
+    [`admitted`][] hands them over in it, and with no *condition* the product is
     built in it and [`in_position_order`][] verifies it on each row's
     position, which with nothing to narrow the product is the index.
     *presences* are the variable presences that narrow a constraint's rows;
@@ -132,14 +131,14 @@ def table(
         nothing drops the empty product's one row.
     """
     keys, position = dims or (UNIT,), '#position'
-    if where is None and not presences:
+    if condition is None and not presences:
         numbers = pl.lit(start, dtype=pl.Int64) + _row_major(scope, dims)
         numbered = scope.product(dims).select(*keys, numbers.alias(index)).pipe(collected)
         return in_position_order(numbered, index).with_columns(pl.col(index).set_sorted()).rechunk()
-    if where is None:
+    if condition is None:
         placed = scope.product(dims).select(*keys, _row_major(scope, dims).alias(position))
     else:
-        kept = admitted(scope, dims, where)
+        kept = admitted(scope, dims, condition)
         if not presences:
             return _numbered(kept, dims, index, start)
         placed = kept.lazy().with_columns(pl.int_range(pl.len(), dtype=pl.Int64).alias(position))
@@ -148,11 +147,16 @@ def table(
 
 
 def indexed(
-    scope: Scope, of: PresenceOf, dims: tuple[str, ...], where: program.Mask | None, table: pl.DataFrame, start: int
+    scope: Scope,
+    of: tuple[str, object],
+    dims: tuple[str, ...],
+    condition: program.Mask | None,
+    table: pl.DataFrame,
+    start: int,
 ) -> Indexed:
-    """Entry *of*'s [`Indexed`][] over *table*, which [`table`][] built for it from *start* under *where*, or [`nothing`][].
+    """Entry *of*'s [`Indexed`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
 
-    Its presence is the coordinates *where* admits over the dimensions it
+    Its presence is the coordinates *condition* admits over the dimensions it
     reads ([`admitted`][], read already), where those crossed with the other
     dimensions are all the entry holds. An entry that a presence narrowed
     further, or whose condition reads every dimension, is keyed by them all.
@@ -163,10 +167,10 @@ def indexed(
     height = table.height
     if height == scope.attached.product_size(dims):
         return Indexed(dims, table.lazy(), start, height, None)
-    read = tuple(d for d in dims if where is not None and d in where.dims)
+    read = tuple(d for d in dims if condition is not None and d in condition.dims)
     if read and len(read) < len(dims):
-        assert where is not None
-        kept = admitted(scope, read, where)
+        assert condition is not None
+        kept = admitted(scope, read, condition)
         if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in read)) == height:
             return Indexed(dims, table.lazy(), start, height, Presence(kept.lazy(), read, of=of))
     coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))

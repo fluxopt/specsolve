@@ -39,10 +39,6 @@ _RHS = '__rhs value__'
 PRESENT = '__present__'
 
 
-#: What names a presence: a variable's or a constraint's built coordinates, a parameter's rows, or a condition's.
-PresenceOf = tuple[Literal['variable', 'constraint', 'parameter', 'condition'], object]
-
-
 @dataclass(frozen=True)
 class Presence:
     """The coordinates of *keys* something exists at, standing for every coordinate of every other dimension.
@@ -75,7 +71,7 @@ class Presence:
     table: pl.LazyFrame
     keys: tuple[str, ...]
     unclaimed: tuple[Presence, ...] = ()
-    of: PresenceOf | None = None
+    of: tuple[str, object] | None = None
 
     @property
     def join_columns(self) -> tuple[str, ...]:

@@ -508,7 +508,7 @@ class Assembly:
         tables = []
         for p, sign in linear:
             tables.append(
-                self._on_its_rows(held, p).select(
+                self._placed(held, p).select(
                     ROW,
                     pl.col(COL).cast(_DTYPES[COL]).alias(COL),
                     (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
@@ -570,7 +570,7 @@ class Assembly:
         )
         return indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
-    def _on_its_rows(self, held: indices.Indexed, p: Term) -> pl.LazyFrame:
+    def _placed(self, held: indices.Indexed, p: Term) -> pl.LazyFrame:
         """*p*'s nonzero coefficients beside the row of *held* each lands on.
 
         A term over all of the constraint's dimensions finds its row from its
@@ -598,7 +598,7 @@ class Assembly:
         if not quadratic:
             return None
         tables = [
-            self._on_its_rows(held, p).select(
+            self._placed(held, p).select(
                 ROW,
                 *_ordered_pair(),
                 (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
