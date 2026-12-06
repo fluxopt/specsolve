@@ -23,15 +23,15 @@ spec: examples/walkthrough/walkthrough.yaml
     )
     ^ frozen dataclasses, no macro, no YAML, no linopy, no engine
 
-[4] plan + data -> the model tables  (_engine/assembly.py)
+[4] program + data -> the sink tables  (_engine/assembly.py)
     cols                   18 rows
     obj                     6 rows
     rows                    6 rows
     A                      18 rows
 
-    cols/rows/A/obj = the LP itself, in COO form:
-    a column is a bound and a cost, a row a sense and a rhs,
-    and A is every nonzero coefficient as (row, col, coeff).
+    cols/obj/rows/A = the LP itself:
+    a column is its bounds, obj a cost per column, a row a sense and a rhs,
+    and A is every nonzero coefficient as (col, coeff), row after row.
 
     where "p_max > 0" is not a mask array — it is row absence:
     p has 18 rows, not 24: retired oil never becomes a column.
@@ -47,7 +47,7 @@ spec: examples/walkthrough/walkthrough.yaml
     │ wind      ┆ 3        ┆ 3             │
     └───────────┴──────────┴───────────────┘
 
-[5] sink: stream the tables to an LP file  (_sinks/lp_file.py)
+[5] sink: the tables written as an LP file  (_sinks/lp_file.py)
     min
     
     obj:
@@ -61,7 +61,7 @@ spec: examples/walkthrough/walkthrough.yaml
     s.t.
     ... (64 lines total)
 
-[6] sink: batches -> highspy -> solution tables  (_sinks/highs.py)
+[6] sink: the tables -> highspy -> solution tables  (_sinks/highs.py)
     status     ok (optimal)
     objective  1,000.0
     shape: (6, 3)

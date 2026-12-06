@@ -1,6 +1,6 @@
 """sum_back: the constants a window owes, read off the linopy lane's own rows.
 
-A window's width, its edge, its partition and what an absent slot is under it are in ``frozen/sum_back.yaml``.
+A window's width, its edge, its partition and what an absent coordinate is under it are in ``frozen/sum_back.yaml``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from tests.oracle import pd
 
 
 class TestAbsenceUnderAWindow:
-    """An absent slot a window reaches is a zero, and the row stands."""
+    """An absent coordinate a window reaches is a zero, and the row stands."""
 
     def test_an_operand_carrying_a_constant_owes_the_window_of_constants(self):
         """`x - p` puts a constant beside the variable in every lag, and each row owes the sum of its window's."""

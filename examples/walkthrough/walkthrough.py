@@ -80,8 +80,8 @@ def main() -> None:
 
     schema = validated_model()
     expanded_ast(schema)
-    program = relational_ir(schema)
-    built = model_tables(program)
+    program = compiled_program(schema)
+    built = sink_tables(program)
     lp_file(built)
     solution(built)
     refusals()
@@ -124,30 +124,30 @@ def expanded_ast(schema: Spec) -> None:
     print('                 ^ the macro is gone: sum(p * cost, over=generator)')
 
 
-def relational_ir(schema: Spec) -> Any:
-    """Stage 3 — the core AST lowered to the relational plan.
+def compiled_program(schema: Spec) -> Any:
+    """Stage 3 — the spec compiled to its program.
 
-    The language's boundary is decided here, by attempting the lowering. It
-    needs no data, so ``sps.check()`` can compile a spec with nothing attached.
+    The language's boundary is decided here, by compiling. It needs no data,
+    so ``sps.check()`` can compile a spec with nothing attached.
     """
     banner(3, 'a spec -> the program both lanes build from', 'Spec.program')
     program = schema.program
     print('    Program(')
-    for name, decl in (*program.variables.items(), *program.constraints.items()):
-        print(f'      {name}: {decl}')
+    for name, entry in (*program.variables.items(), *program.constraints.items()):
+        print(f'      {name}: {entry}')
     print(f'      {program.objective}')
     print('    )')
     print('    ^ frozen dataclasses, no macro, no YAML, no linopy, no engine')
     return program
 
 
-def model_tables(program: Any) -> BuiltModel:
-    """Stage 4 — plan plus data to the model tables, the first stage to see a number.
+def sink_tables(program: Any) -> BuiltModel:
+    """Stage 4 — program plus data to the sink tables, the first stage to see a number.
 
     Sources are adapted to tidy tables (dims..., value), attached to the
     program, and the engine assembles the model from them.
     """
-    banner(4, 'plan + data -> the model tables', '_engine/assembly.py')
+    banner(4, 'program + data -> the sink tables', '_engine/assembly.py')
     built = build(attach_sources(program, SOURCES)[1], Measured(), untimed)
     tables = built.tables
     for name, table in (
@@ -157,9 +157,9 @@ def model_tables(program: Any) -> BuiltModel:
         ('A', tables.matrix),
     ):
         print(f'    {name:<20} {table.height:>4} rows')
-    print('\n    cols/rows/A/obj = the LP itself, in COO form:')
-    print('    a column is a bound and a cost, a row a sense and a rhs,')
-    print('    and A is every nonzero coefficient as (row, col, coeff).')
+    print('\n    cols/obj/rows/A = the LP itself:')
+    print('    a column is its bounds, obj a cost per column, a row a sense and a rhs,')
+    print('    and A is every nonzero coefficient as (col, coeff), row after row.')
 
     variables = built.variables['p'].table.collect()
     n_full = 6 * 4
@@ -170,12 +170,11 @@ def model_tables(program: Any) -> BuiltModel:
 
 
 def lp_file(built: BuiltModel) -> None:
-    """Stage 5 — the same tables, second sink.
+    """Stage 5 — the same tables, written by a sink that is a file writer.
 
-    The other one (the ``highs`` solver, stage 6) hands COO batches to highspy
-    without ever forming a full CSR here.
+    Stage 6 hands them to a sink that is a solver.
     """
-    banner(5, 'sink: stream the tables to an LP file', '_sinks/lp_file.py')
+    banner(5, 'sink: the tables written as an LP file', '_sinks/lp_file.py')
     with tempfile.TemporaryDirectory() as tmp:
         lp = Path(tmp) / 'model.lp'
         WRITERS['.lp'].write(built.tables, lp)
@@ -185,16 +184,16 @@ def lp_file(built: BuiltModel) -> None:
 
 
 def solution(built: BuiltModel) -> None:
-    """Stage 6 — batches to highspy, and the solution read back by solver index.
+    """Stage 6 — the tables to highspy, and the solution read back by solver index.
 
     Never densified. ``primal()`` hands back a table, printed unsorted: index
     order, row-major over the coordinate product, as ``Result.primal``
     documents.
 
-    ``evaluate()`` reads the quantity stage 1 named, lowered on this call
+    ``evaluate()`` reads the quantity stage 1 named, compiled on this call
     rather than at build.
     """
-    banner(6, 'sink: batches -> highspy -> solution tables', '_sinks/highs.py')
+    banner(6, 'sink: the tables -> highspy -> solution tables', '_sinks/highs.py')
     with Highs(built.tables) as solver:
         result = readback.result(built, solver.run(built.tables), 'highs', None)
     print(f'    status     {result.status} ({result.termination_condition})')

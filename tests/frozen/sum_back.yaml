@@ -1,4 +1,4 @@
-# sum_back: a trailing window whose width is a literal or data, per entity or per group, and what an absent slot is under it.
+# sum_back: a trailing window whose width is a literal or data, per entity or per group, and what an absent coordinate is under it.
 models:
   - &up_time
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
@@ -63,6 +63,12 @@ models:
       y: {dims: [t, u], bounds: {lower: 0, upper: 10}}
     constraints: {c: {dims: [t, u], expression: 'y <= sum_back(x, along=t, window=w)'}}
     objective: {sense: maximize, expression: sum(y) - 1000 * sum(x)}
+  - &power_of_absent_window
+    dimensions: {s: {dtype: int, ordered: true}, t: {dtype: str}}
+    parameters: {a: {dims: [s, t]}, w: {dims: [t], dtype: int, missing: absent}}
+    variables: {p: {dims: [s, t], bounds: {lower: 0, upper: 1}}, q: {dims: [s, t], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [s], expression: 'sum((p + q) * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}}
+    objective: {sense: maximize, expression: sum(p + q)}
 data:
   - &start_last
     g: [slow, fast]
@@ -152,7 +158,7 @@ cases:
     patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=-2) <= on'}
   - <<: *whole
     id: a-window-refuses-a-numeric-edge
-    why: A window has no vacated slot to fill, since a short window is simply short.
+    why: A window has no vacated coordinate to fill, since a short window is simply short.
     patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=min_up, edge=0) <= on'}
     expect: {raises: LanguageError, says: takes 'wrap' or nothing}
   - <<: *whole
@@ -236,7 +242,7 @@ cases:
     expect: {rows: 3, objective: 30.0}
   - {<<: *no_width, id: an-entity-whose-width-is-absent-has-no-window-and-no-row/dense-operand, patch: {}}
   - &absent_slot
-    id: a-window-over-only-absent-slots-is-zero-and-its-row-stands
+    id: a-window-over-only-absent-coordinates-is-zero-and-its-row-stands
     why: A width of 1 at the absent snapshot is an empty sum, so its row holds take[1] at 0 rather than dropping (#2092).
     spec: tests/frozen/models/narrowed_operand.yaml
     patch: {constraints.held: {dims: [t], expression: 'take <= sum_back(level, along=t, window=1)'}}
@@ -245,15 +251,15 @@ cases:
     lp: true
     expect: {rows: 4, objective: 0.0}
   - <<: *absent_slot
-    id: an-absent-slot-the-window-reaches-is-a-zero-rather-than-a-dropped-row/acyclic
-    why: Absence stops at a reduction, so a window reaching one live slot is a row and every take is capped (#1059, #1060).
+    id: an-absent-coordinate-the-window-reaches-is-a-zero-rather-than-a-dropped-row/acyclic
+    why: Absence stops at a reduction, so a window reaching one live coordinate is a row and every take is capped (#1059, #1060).
     patch: {constraints.held: {dims: [t], expression: 'take <= sum_back(level, along=t, window=2)'}}
   - <<: *absent_slot
-    id: an-absent-slot-the-window-reaches-is-a-zero-rather-than-a-dropped-row/wrap
-    why: Absence stops at a reduction, so a window reaching one live slot is a row and every take is capped (#1059, #1060).
+    id: an-absent-coordinate-the-window-reaches-is-a-zero-rather-than-a-dropped-row/wrap
+    why: Absence stops at a reduction, so a window reaching one live coordinate is a row and every take is capped (#1059, #1060).
     patch: {constraints.held: {dims: [t], expression: "take <= sum_back(level, along=t, window=2, edge='wrap')"}}
-  - id: a-per-entity-window-over-only-absent-slots-keeps-that-entitys-row
-    why: narrow's window at the absent snapshot reaches that slot alone, an empty sum, and its row holds take at 0 (#2092).
+  - id: a-per-entity-window-over-only-absent-coordinates-keeps-that-entitys-row
+    why: narrow's window at the absent snapshot reaches that coordinate alone, an empty sum, and its row holds take at 0 (#2092).
     spec: *per_entity_window
     sources:
       g: [narrow, wide]
@@ -270,3 +276,15 @@ cases:
     call: both
     lp: true
     expect: {rows: 3, objective: 10.0}
+  - &power_of_absent_window_case
+    id: a-power-of-a-window-whose-width-is-absent-has-no-term-there/two-terms-share-the-window
+    why: w has no row at x, so the window is absent there, and 2 ** its empty sum must not put p or q in the row at x (#2323).
+    spec: *power_of_absent_window
+    sources: {s: [0], t: [x, y], a: {s: [0, 0], t: [x, y], value: [0.0, 0.0]}, w: {t: [y], value: [1]}}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 3.0}
+  - <<: *power_of_absent_window_case
+    id: a-power-of-a-window-whose-width-is-absent-has-no-term-there/one-term
+    patch: {constraints.c.expression: 'sum(p * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}
+    expect: {objective: 4.0}

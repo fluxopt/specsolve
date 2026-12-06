@@ -62,8 +62,8 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 7.0}
-  - id: a-bare-sum-skips-the-slots-its-operand-does-not-reach
-    why: A reduction skips absent slots, so with gas absent the budget row is wind's two terms and does not bind.
+  - id: a-bare-sum-skips-the-coordinates-its-operand-does-not-reach
+    why: A reduction skips absent coordinates, so with gas absent the budget row is wind's two terms and does not bind.
     spec:
       dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
       parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, cap: {dims: []}}

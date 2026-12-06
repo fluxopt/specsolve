@@ -123,6 +123,11 @@ at once: polars runs their queries side by side, so the time is the group's
 and names no entry. `objective` is the objective. Then `matrix` stacks every constraint
 into one matrix, and `sink_tables` builds the rest of what the solver is
 handed.
+An update that gives only new numbers at the old coordinates reads again
+just the entries those numbers feed, one after another. Its build logs
+`splice`, one `variable` or `constraint` row per entry it reads again, the
+`objective` and `sink_tables`, with no `matrix` row: a coefficient read again
+is spliced into the matrix within its constraint's row.
 
 ## The steps of a handoff
 

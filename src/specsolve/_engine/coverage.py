@@ -27,7 +27,7 @@ from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.terms import constant_scalar
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
-from specsolve._names import COEFF, CONSTANT, ROW
+from specsolve._names import CONSTANT, ROW
 from specsolve._sinks.tables import SENSE
 from specsolve.errors import DataError
 
@@ -43,28 +43,18 @@ def divisors_of(*expressions: program.Expression) -> tuple[program.Expression, .
     return tuple(node.divisor for node in program.walk(*expressions) if isinstance(node, program.Divide))
 
 
-def coefficient_counts() -> list[pl.Expr]:
-    """What [`refuse_null_coefficients`][] reads off a share: ``#null`` and ``#non_finite`` coefficients.
+def refuse_undefined_coefficients(nulls: int, non_finite: int, subject: str, *expressions: program.Expression) -> None:
+    """Refuse *nulls* coefficients, each a divisor of *expressions* without a value where the model divided, then *non_finite* ones.
 
-    Expressions rather than a query, so they ride on whichever pass reads the share.
-    """
-    coeff = pl.col(COEFF)
-    return [coeff.null_count().alias('#null'), coeff.is_finite().not_().sum().alias('#non_finite')]
-
-
-def refuse_null_coefficients(counts: Mapping[str, float], subject: str, *expressions: program.Expression) -> None:
-    """A null coefficient in a share means a divisor had no value where the model divided.
-
-    One that is not finite has no number to build either. *counts* are
-    [`coefficient_counts`][] of the share, read before any cell collapses,
-    since ``sum`` reads a null as zero.
+    A coefficient that is not finite has no number to build either. The
+    counts are taken before repeated keys are summed, since ``sum`` reads a null as zero.
 
     Raises:
         DataError: Naming the divisor parameters of *expressions* and the
             count of undefined coefficients.
     """
-    divisors = program.parameters_of(*divisors_of(*expressions))
-    _refuse_undefined(int(counts['#null']), int(counts['#non_finite']), divisors, subject)
+    if nulls or non_finite:
+        _refuse_undefined(nulls, non_finite, program.parameters_of(*divisors_of(*expressions)), subject)
 
 
 def null_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[str]) -> list[pl.LazyFrame]:

@@ -233,7 +233,7 @@ def _along(arr: xr.DataArray, dimension: str, master_coords: Mapping[str, pd.Ind
 def _defined(arr: xr.DataArray, dtype: str) -> xr.DataArray:
     """What a bare parameter name in a ``where`` asks: the entry picks the reading.
 
-    A ``bool`` is its own answer — a slot the data has no row for is false,
+    A ``bool`` is its own answer — a coordinate the data has no row for is false,
     the array having widened to float to hold the NaN — a ``str`` is defined
     wherever the data has a row, and a number has to be finite as well.
     """

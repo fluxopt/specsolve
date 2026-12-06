@@ -2,7 +2,8 @@
 
 MPS is column-major and the engine's matrix is row-major, so this writer sorts
 the matrix by column. The names are the LP writer's — ``x0`` a column, ``c0`` a
-row, ``s0`` a set — and every section is written in index order.
+row, ``s0`` a set, or the declared names both take — and every section is
+written in index order.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import polars as pl
 from specsolve._names import COEFF, COL, ROW
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.tables import SENSE_CODES, ranges
-from specsolve._sinks.text import append_lines, chunk_key, digits, number
+from specsolve._sinks.text import NUMBERED, Names, append_lines, chunk_key, digits, number
 
 if TYPE_CHECKING:
     from specsolve._sinks.tables import SinkTables
@@ -37,8 +38,8 @@ _MARKER = "    MARKER 'MARKER' '{}'"
 EMIT_BUDGET = 500_000
 
 
-def write_mps_file(tables: SinkTables, path: str | Path) -> None:
-    """Write the model as MPS text."""
+def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
+    """Write the model as MPS text, its columns and rows called what *names* calls them."""
     path = Path(path)
     coefficients, starts = _column_major(tables)
 
@@ -48,25 +49,25 @@ def write_mps_file(tables: SinkTables, path: str | Path) -> None:
             f.write(b'OBJSENSE\n    MAX\n')
 
         f.write(b'ROWS\n N  obj\n')
-        append_lines(_row_lines(tables), f)
+        append_lines(_row_lines(tables, names), f)
 
         f.write(b'COLUMNS\n')
         width = tables.matrix.height / max(1, tables.column_count)
         for lo, hi in ranges(tables.column_count, EMIT_BUDGET, width):
             owned = coefficients.slice(int(starts[lo]), int(starts[hi] - starts[lo]))
-            append_lines(_column_lines(tables, lo, hi, owned), f)
+            append_lines(_column_lines(tables, lo, hi, owned, names), f)
 
         f.write(b'RHS\n')
         if tables.objective_constant:
             f.write(f'    rhs obj {-tables.objective_constant!r}\n'.encode())
-        append_lines(_rhs_lines(tables), f)
+        append_lines(_rhs_lines(tables, names), f)
 
         f.write(b'BOUNDS\n')
-        _write_bounds(tables, f)
+        _write_bounds(tables, f, names)
 
         if tables.sos.height:
             f.write(b'SOS\n')
-            append_lines(_set_lines(tables), f)
+            append_lines(_set_lines(tables, names), f)
 
         f.write(b'ENDATA\n')
 
@@ -78,27 +79,27 @@ def _column_major(tables: SinkTables) -> tuple[pl.DataFrame, np.ndarray[tuple[in
     return coefficients, np.concatenate(([0], np.cumsum(counts)))
 
 
-def _row_lines(tables: SinkTables) -> pl.LazyFrame:
+def _row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """One ``ROWS`` line per constraint row, after the objective's ``N``."""
     return tables.rows.lazy().select(
         pl.concat_str(
             pl.lit(' '),
             pl.col('sense').replace_strict(_MPS_SENSE, return_dtype=pl.String),
-            pl.lit('  c'),
-            digits(pl.col(ROW)),
+            pl.lit('  '),
+            names.row(pl.col(ROW)),
         )
     )
 
 
-def _rhs_lines(tables: SinkTables) -> pl.LazyFrame:
+def _rhs_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Each row's right-hand side, in row order."""
     return tables.rows.lazy().select(
-        pl.concat_str(pl.lit('    rhs c'), digits(pl.col(ROW)), pl.lit(' '), number(pl.col('rhs')))
+        pl.concat_str(pl.lit('    rhs '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col('rhs')))
     )
 
 
-def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame) -> pl.LazyFrame:
-    """Every ``COLUMNS`` line for columns ``[lo, hi)``, one sorted stream.
+def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
+    """Every ``COLUMNS`` line for columns ``[lo, hi)``, as one sorted table.
 
     A column's lines occupy ``slots`` consecutive keys — the integer marker, its
     objective coefficient, each coefficient at its row index, the closing
@@ -115,7 +116,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
         tables.cols.lazy().slice(lo, hi - lo).with_row_index(COL, offset=lo).with_columns(pl.col(COL).cast(pl.Int64))
     )
     integral = columns.filter(pl.col('vtype') != 'continuous')
-    name = pl.concat_str(pl.lit('    x'), digits(pl.col(COL)))
+    name = pl.concat_str(pl.lit('    '), names.column(pl.col(COL)))
     cost = columns.join(tables.obj.lazy().with_columns(pl.col(COL).cast(pl.Int64)), on=COL, how='left').select(
         _key(pl.lit(1, dtype=pl.Int64)),
         pl.concat_str(name, pl.lit(' obj '), number(pl.col(COEFF).fill_null(0.0))).alias('line'),
@@ -125,7 +126,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
         .with_columns(pl.col(COL).cast(pl.Int64))
         .select(
             _key(pl.col(ROW).cast(pl.Int64) + 2),
-            pl.concat_str(name, pl.lit(' c'), digits(pl.col(ROW)), pl.lit(' '), number(pl.col(COEFF))).alias('line'),
+            pl.concat_str(name, pl.lit(' '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col(COEFF))).alias('line'),
         )
     )
     markers = [
@@ -135,14 +136,14 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
     return pl.concat([*markers, cost, terms]).sort('key').select('line')
 
 
-def _write_bounds(tables: SinkTables, f: IO[bytes]) -> None:
+def _write_bounds(tables: SinkTables, f: IO[bytes], names: Names) -> None:
     """Every column's lower bound, then every column's upper.
 
     A reader given every lower bound does not apply the MPS rule that an ``UP``
     below zero implies an unbounded lower one.
     """
     for keyword, unbounded, column in (('LO', 'MI', 'lb'), ('UP', 'PL', 'ub')):
-        name = pl.concat_str(pl.lit(' bnd x'), digits(pl.col(COL)))
+        name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(COL)))
         append_lines(
             tables.cols.lazy()
             .with_row_index(COL)
@@ -155,11 +156,11 @@ def _write_bounds(tables: SinkTables, f: IO[bytes]) -> None:
         )
 
 
-def _set_lines(tables: SinkTables) -> pl.LazyFrame:
+def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Each special-ordered set as its header line and one line per member.
 
-    The stream arrives grouped by set and ascending in weight, so the key is the
-    member's own index, doubled to leave the header a slot before its first
+    The table arrives grouped by set and ascending in weight, so the key is the
+    member's own index, doubled to leave the header a key before its first
     member.
     """
     members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))
@@ -173,6 +174,6 @@ def _set_lines(tables: SinkTables) -> pl.LazyFrame:
     )
     lines = members.select(
         (pl.col('ord') * 2 + 1).alias('key'),
-        pl.concat_str(pl.lit('    x'), digits(pl.col(COL)), pl.lit(' '), digits(pl.col('weight'))).alias('line'),
+        pl.concat_str(pl.lit('    '), names.column(pl.col(COL)), pl.lit(' '), digits(pl.col('weight'))).alias('line'),
     )
     return pl.concat([headers, lines]).sort('key').select('line')

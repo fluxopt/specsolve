@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
 import pytest
@@ -17,7 +17,9 @@ from tests.conftest import (
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
     UPDATE_SNAPSHOTS,
+    expanded,
     override,
+    port_sources,
     update_sources,
 )
 from tests.models import (
@@ -29,6 +31,9 @@ from tests.models import (
     update_reach_sources,
     update_reaching,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class Rung(NamedTuple):
@@ -450,6 +455,39 @@ class TestWhatAnUpdateTakesAndLeaves:
         with pytest.raises(sps.errors.DataError, match='load'):
             update_model.update({'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [9.0, 2.0, 1.0]})})
 
+    def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
+        """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+            'parameters': {'a': {'dims': ['t'], 'missing': 0}, 'cap': {'dims': ['t']}, 'eff': {'dims': ['t']}},
+            'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0}}},
+            'constraints': {'limit': {'dims': ['t'], 'expression': 'a * x <= cap / eff'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        t = [0, 1, 2]
+        data = {
+            't': t,
+            'a': pl.DataFrame({'t': [0, 1], 'value': [1.0, 1.0]}),
+            'cap': pl.DataFrame({'t': t, 'value': [5.0, 5.0, 5.0]}),
+            'eff': pl.DataFrame({'t': t, 'value': [1.0, 1.0, 1.0]}),
+        }
+        change = {'eff': pl.DataFrame({'t': t, 'value': [1.0, 1.0, 0.0]})}
+        with pytest.raises(sps.errors.DataError, match='eff') as fresh:
+            sps.build(spec, data | change)
+        with sps.build(spec, data) as model, pytest.raises(sps.errors.DataError) as updated:
+            model.update(change)
+        assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
+
+    def test_a_divisor_falling_to_zero_is_refused_as_a_fresh_build_refuses_it(self):
+        """`p / eff` read again on the old indices still refuses a divisor of zero, in a fresh build's words."""
+        spec = override(UPDATE_ROLES, **{'constraints.meet.expression': 'sum(p / eff, over=generator) >= demand'})
+        change = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.0, 2.0]))}
+        with pytest.raises(sps.errors.DataError, match='eff') as fresh:
+            sps.build(spec, UPDATE_ROLE_DATA | change)
+        with sps.build(spec, UPDATE_ROLE_DATA) as model, pytest.raises(sps.errors.DataError) as updated:
+            model.update(change)
+        assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
+
     @pytest.mark.parametrize(
         'one_shot',
         [
@@ -475,3 +513,58 @@ class TestWhatAnUpdateTakesAndLeaves:
             assert model.diagnostics().omissions.is_empty(), 'every declared row reached the solver'
 
         assert model.metrics().nonzeros == seen.nonzeros, 'a released model still says how big it was'
+
+
+def _moved(given: Any) -> Any | None:
+    """*given* at the same coordinates with every number moved, or ``None`` where it holds no number to move.
+
+    A float takes half again and an integer doubles, so a sign, and with it a
+    ``where: x > 0``, stays as it was.
+    """
+    if isinstance(given, float):
+        return given * 1.5
+    if not isinstance(given, pl.DataFrame) or 'value' not in given.columns:
+        return None
+    dtype = given.schema['value']
+    if dtype.is_float():
+        return given.with_columns(pl.col('value') * 1.5)
+    if dtype.is_integer():
+        return given.with_columns(pl.col('value') * 2)
+    return None
+
+
+def _written(model: sps.Model, path: Path) -> list[str]:
+    model.write(path)
+    return path.read_text().splitlines()
+
+
+def _first_difference(got: list[str], expected: list[str]) -> str | None:
+    """The first line where *got* and *expected* part, with both versions, or ``None`` where they are the same file."""
+    for number, (a, b) in enumerate(zip(got, expected, strict=False), start=1):
+        if a != b:
+            return f'line {number}: {a!r}, a fresh build writes {b!r}'
+    if len(got) != len(expected):
+        return f'{len(got)} lines, a fresh build writes {len(expected)}'
+    return None
+
+
+class TestAnUpdateBuildsWhatAFreshBuildBuilds:
+    def test_each_number_of_a_port_updated_in_turn_writes_what_a_fresh_build_writes(
+        self, port: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """Each numeric parameter moved in turn on one model, then all put back in one update: a fresh build's LP file each time."""
+        spec = expanded(port['spec'])
+        given = port_sources(port['name'])
+        moves = {name: moved for name, table in sorted(given.items()) if (moved := _moved(table)) is not None}
+        assert moves, f'{port["name"]} has no number to move, so it checks nothing'
+        current = dict(given)
+        with sps.build(spec, given) as model:
+            first = _written(model, tmp_path / 'first.lp')
+            for name, moved in moves.items():
+                current[name] = moved
+                updated = _written(model.update({name: moved}), tmp_path / 'updated.lp')
+                with sps.build(spec, current) as fresh:
+                    difference = _first_difference(updated, _written(fresh, tmp_path / 'fresh.lp'))
+                assert difference is None, f'after updating {name!r}, {difference}'
+            back = _written(model.update({name: given[name] for name in moves}), tmp_path / 'back.lp')
+            assert _first_difference(back, first) is None, 'every number put back writes the file the build wrote'

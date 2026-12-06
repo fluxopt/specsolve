@@ -28,7 +28,7 @@ The same spec on the other lane, which streams::
 
 **Importing this module sets** ``linopy.options['semantics'] = 'v1'``. This
 lane speaks v1 and the option is global: linopy's ``legacy`` default fills every
-absent slot with 0, where the relational lane drops the row, so left alone the
+absent coordinate with 0, where the relational lane drops the row, so left alone the
 two lanes answer the same YAML with different numbers. linopy's own context
 manager cannot scope it — its ``__exit__`` resets *every* option to its default
 rather than its prior value.

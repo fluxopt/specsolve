@@ -13,7 +13,21 @@ models:
     <<: *per_unit
     variables: {pick: {dims: [unit, step], bounds: {lower: 0, upper: 1}}}
     objective: {sense: maximize, expression: 'sum(sum(pick, over=unit), over=step)'}
+  # `cap > 2 OR cap <= 2` holds at every coordinate though neither side does, so no data settles it away.
+  - &everywhere
+    dimensions: {unit: {dtype: str}, step: {dtype: int, ordered: true}}
+    parameters: {cap: {dims: [unit, step]}, share: {dims: [unit, step]}}
+    variables: {take: {dims: [unit, step], where: cap > 2 OR cap <= 2, bounds: {lower: 0, upper: cap}}}
+    expressions: {doubled: 2 * take}
+    constraints: {limit: {dims: [unit, step], where: cap > 2 OR cap <= 2, expression: share * take + take <= cap}}
+    objective: {sense: maximize, expression: 'sum(sum(take, over=unit), over=step)'}
 data:
+  - &by_unit_and_step {unit: [a, a, b, b], step: [0, 1, 0, 1]}
+  - &caps
+    unit: [a, b]
+    step: [0, 1]
+    cap: {<<: *by_unit_and_step, value: [1.0, 2.0, 3.0, 4.0]}
+    share: {<<: *by_unit_and_step, value: [1.0, 1.0, 3.0, 1.0]}
   # `a` is cheap and runs at three consecutive steps, `b` is dear and runs at two that are not, `c` is cheap and runs at one.
   - &units
     unit: [a, b, c]
@@ -97,3 +111,21 @@ cases:
       variables.follow: {dims: [unit], bounds: {lower: 0, upper: 1}, where: pick}
       objective.expression: 'sum(follow, over=unit)'
     expect: {columns: 4, objective: 2.0}
+  - &dense
+    id: a-where-that-holds-everywhere-builds-the-entry-it-would-without-it
+    why: A variable and a constraint the data leaves dense take the paths of entries with no `where`, and `take` is `cap / (1 + share)`.
+    spec: *everywhere
+    sources: *caps
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect:
+      columns: 4
+      rows: 4
+      objective: 4.25
+      primal: {take: {'0,a': 0.5, '0,b': 0.75, '1,a': 1.0, '1,b': 2.0}}
+      expression: {doubled: {'0,a': 1.0, '0,b': 1.5, '1,a': 2.0, '1,b': 4.0}}
+  - <<: *dense
+    id: a-dense-variable-under-a-numeric-missing-is-read-back-with-nothing-to-fill
+    why: '`missing: 0` fills the coordinates a `where` leaves out, and this one leaves none out.'
+    patch: {variables.take.missing: 0}

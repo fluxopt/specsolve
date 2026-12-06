@@ -37,6 +37,18 @@ class TestTheLapsOfABuildAndItsRuns:
             pending = model.timings().filter(run=1)
         assert set(pending.get_column('phase')) >= {'tidy', 'attach', 'build'}, 'the update, logged under run 1'
 
+    def test_an_update_of_numbers_alone_logs_each_entry_it_reads_again(self):
+        """New numbers at the old coordinates read `balance` again and nothing else, so the build logs no other entry and no `matrix`."""
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            model.solve()
+            model.update(NUMBERS)
+            build = model.timings().filter(phase='build', run=1)
+        assert build.select('step', 'entry').rows() == [
+            ('splice', None),
+            ('constraint', 'balance'),
+            ('sink_tables', None),
+        ], 'the splice, the one entry the load feeds, then the sink tables'
+
     def test_a_model_with_no_objective_logs_no_objective_row(self):
         """Nothing was built for an objective the spec does not declare."""
         spec = {k: v for k, v in TIMINGS_SPEC.items() if k != 'objective'}

@@ -208,9 +208,9 @@ class TestWhatABuildSkips:
 
         programs, real = [], assembly_module.Assembly.__init__
 
-        def spied(self, compiled, *args):
-            programs.append(compiled)
-            real(self, compiled, *args)
+        def spied(self, attached, *args):
+            programs.append(attached.program)
+            real(self, attached, *args)
 
         monkeypatch.setattr(assembly_module.Assembly, '__init__', spied)
         sps.build(DELAYED, _delayed_sources(delay)).close()
@@ -266,9 +266,9 @@ class TestAVariableTimesASumOfParameters:
         stacked = []
         query = assembly.Assembly._linear_query
 
-        def spied(self, table, linear, c, presences):
+        def spied(self, held, linear):
             stacked.append(len(linear))
-            return query(self, table, linear, c, presences)
+            return query(self, held, linear)
 
         monkeypatch.setattr(assembly.Assembly, '_linear_query', spied)
         spec = {**COEFFICIENT_FOLD_SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'x * (a - b) <= 10'}}}
@@ -324,7 +324,7 @@ class TestAVariableTimesASumOfParameters:
 
 #: What the linopy lane accepts and cannot build, keyed by model; a strict xfail on `OracleCannotBuildError`.
 LANE_GAPS: dict[str, str] = {
-    'osemosys_utopia': '#894 — linopy has no objective-constant slot',
+    'osemosys_utopia': '#894 — linopy holds no objective constant',
 }
 
 
@@ -949,7 +949,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
             )
 
     def test_a_condition_that_empties_a_set_leaves_the_numbering_dense(self):
-        """A set is renumbered where a row was dropped, so emptying the first set leaves no hole in the numbers."""
+        """A set is renumbered where a row was dropped, so emptying the first set leaves no gap in the numbers."""
         take = {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'live'}
         raw = sos_spec(1) | {'variables': {'take': take}}
         raw['parameters'] = raw['parameters'] | {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}}
@@ -958,7 +958,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
         ).with_columns(pl.col('value').cast(pl.Boolean))
         with sps.build(raw, SOS_DATA | {'live': live}) as model:
             assert model._built.tables.sos['set'].to_list() == [0, 0, 0, 0], (
-                'the emptied set left a hole, so a set number is a position rather than an index'
+                'the emptied set left a gap, so a set number is a position rather than an index'
             )
 
 
