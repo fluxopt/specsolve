@@ -103,10 +103,10 @@ class PositionMap:
         """*values* at *positions* of the *size* positions of *dims*, *fill* everywhere else.
 
         polars 1.33, the floor `pyproject.toml` declares, scatters into a Boolean
-        or a String column only at sorted positions, so the positions are sorted
-        first, whatever the dtype, unless they already are.
+        or a String column only at sorted positions, so for a column that is
+        not of numbers the positions are sorted first, unless they already are.
         """
-        if not positions.is_sorted():
+        if not values.dtype.is_numeric() and not positions.is_sorted():
             order = positions.arg_sort()
             positions, values = positions.gather(order), values.gather(order)
         held = pl.repeat(fill, size, dtype=values.dtype, eager=True).scatter(positions, values)
