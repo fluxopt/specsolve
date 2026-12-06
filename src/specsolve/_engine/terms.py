@@ -70,15 +70,16 @@ class Presence:
     dimensions, implied columns that stay right as downstream operators rewrite
     them. A shift or window edge states narrower ones. A coordinate is also
     present outside each region in ``unclaimed``; a presence with one always
-    spells out ``joined_on``. ``variable`` names the variable whose condition
-    *table* holds, where that is all it holds: any two such presences of one
-    variable hold the same coordinates. Every other presence is itself only.
+    spells out ``joined_on``. ``of`` names the variable whose condition, or
+    the parameter whose rows, *table* holds, where that is all it holds: any
+    two presences of one of them hold the same coordinates. Every other
+    presence is itself only.
     """
 
     table: pl.LazyFrame
     joined_on: tuple[str, ...] | None = None
     unclaimed: tuple[Unclaimed, ...] = ()
-    variable: str | None = None
+    of: tuple[Literal['variable', 'parameter'], str] | None = None
 
     def keys(self, term_dims: tuple[str, ...]) -> tuple[str, ...]:
         """The columns *table* is keyed by, for a term over *term_dims*."""
@@ -90,13 +91,14 @@ class Presence:
         return tuple(dict.fromkeys((*keys, *(d for u in self.unclaimed for d in u.on))))
 
     def identity(self, term_dims: tuple[str, ...]) -> tuple[object, ...]:
-        """What two presences that narrow a term over *term_dims* alike share: one variable's, or one table, on the same columns, outside the same regions.
+        """What two presences that narrow a term over *term_dims* alike share: one variable's or parameter's, or one table, on the same columns, outside the same regions.
 
         Never equal for two presences that admit different rows: a presence
-        names its variable only where it holds that variable's condition and
-        nothing else, and a region is named by the condition that claims it.
+        names what it is [`of`][specsolve._engine.terms.Presence] only where its
+        table holds that and nothing else, and a region is named by the
+        condition that claims it.
         """
-        held = self.variable if self.variable is not None else id(self.table)
+        held = self.of if self.of is not None else id(self.table)
         return (held, self.keys(term_dims), tuple((u.when, u.on) for u in self.unclaimed))
 
     def keyed(self, term_dims: tuple[str, ...]) -> Presence:

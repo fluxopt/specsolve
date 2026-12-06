@@ -47,6 +47,9 @@ Q = program.VariableReference('q', dims=('generator', 'snapshot'))
 COST = program.ParameterReference('cost', dims=('generator',))
 LOAD = program.ParameterReference('load', dims=('snapshot',))
 
+#: A parameter under `missing: absent`, for the builders [`_with_pu`][] makes.
+PU = program.ParameterReference('pu', dims=('snapshot', 'generator'))
+
 #: A variable over `generator` alone, whose condition reads every dimension it has.
 R = program.VariableReference('r', dims=('generator',))
 
@@ -179,10 +182,15 @@ class TestExpressions:
                 program.Cases((program.Region(LOADED, program.Add(P, P, dims=P.dims)),), dims=P.dims),
                 id='inside a region',
             ),
+            pytest.param(
+                lambda: _with_pu(_EVERY_SNAPSHOT),
+                program.Add(program.Multiply(P, PU, dims=P.dims), program.Multiply(P, PU, dims=P.dims), dims=P.dims),
+                id='a parameter with no row at some coordinates',
+            ),
         ],
     )
     def test_a_variable_read_twice_narrows_by_one_presence(self, builder, expression) -> None:
-        """Each read of a variable builds its presence again, and every one names the variable, so the rows are narrowed by it once (#2269)."""
+        """Each read of a variable or a parameter builds its presence again, and every one names it, so the rows are narrowed by it once (#2269)."""
         terms = builder().expression(expression, 'test')
         assert len(presences_of(terms.linear)) == 1, 'one presence for the variable, however often it is read'
 
@@ -434,19 +442,44 @@ class TestShapeOperators:
         ('pair', 'same'),
         [
             pytest.param(
-                lambda t, u: (Presence(t, ('generator',), variable='p'), Presence(u, ('generator',), variable='p')),
+                lambda t, u: (
+                    Presence(t, ('generator',), of=('variable', 'p')),
+                    Presence(u, ('generator',), of=('variable', 'p')),
+                ),
                 True,
                 id="one variable's presence in two tables",
             ),
             pytest.param(
-                lambda t, u: (Presence(t, ('generator',), variable='p'), Presence(t, ('generator',), variable='q')),
+                lambda t, u: (
+                    Presence(t, ('generator',), of=('variable', 'p')),
+                    Presence(t, ('generator',), of=('variable', 'q')),
+                ),
                 False,
                 id='two variables in one table',
             ),
             pytest.param(
-                lambda t, u: (Presence(t, ('generator',), variable='p'), Presence(t, ('snapshot',), variable='p')),
+                lambda t, u: (
+                    Presence(t, ('generator',), of=('variable', 'p')),
+                    Presence(t, ('snapshot',), of=('variable', 'p')),
+                ),
                 False,
                 id='one variable on other columns',
+            ),
+            pytest.param(
+                lambda t, u: (
+                    Presence(t, ('generator',), of=('parameter', 'pu')),
+                    Presence(u, ('generator',), of=('parameter', 'pu')),
+                ),
+                True,
+                id="one parameter's presence in two tables",
+            ),
+            pytest.param(
+                lambda t, u: (
+                    Presence(t, ('generator',), of=('variable', 'p')),
+                    Presence(t, ('generator',), of=('parameter', 'p')),
+                ),
+                False,
+                id='a variable and a parameter of one name',
             ),
             pytest.param(lambda t, u: (Presence(t), Presence(t)), True, id='one table'),
             pytest.param(lambda t, u: (Presence(t), Presence(u)), False, id='two tables with the same rows'),

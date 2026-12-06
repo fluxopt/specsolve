@@ -247,14 +247,19 @@ class QueryBuilder:
         return _ExpressionWalk(self, context, admits_quadratic, reported).terms(expr)
 
     def _parameter_term(self, name: str) -> Term:
-        """A parameter as a constant term, keyed by its declared dimensions, present only at its rows under ``missing: absent``."""
+        """A parameter as a constant term, keyed by its declared dimensions, present only at its rows under ``missing: absent``.
+
+        Its presence is named by the parameter, so any two reads of it are one
+        to [`Presence.identity`][specsolve._engine.terms.Presence.identity].
+        """
         dims = self.scope.program.parameters[name].dims
         table = self.scope.data.parameters[name].select(*dims, pl.col(VALUE).cast(pl.Float64).alias(CONSTANT))
         present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(PRESENT))
         presences = ()
         if self.scope.absent(name):
             keys = self._sparse_along(name, dims, present) if dims else dims
-            presences = (Presence(present if keys == dims else present.select(*keys).unique(), keys),)
+            rows = present if keys == dims else present.select(*keys).unique()
+            presences = (Presence(rows, keys, of=('parameter', name)),)
         return Term(dims, table, 'constant', presences=presences, parameters=frozenset({name}))
 
     def _sparse_along(self, name: str, dims: tuple[str, ...], present: pl.LazyFrame) -> tuple[str, ...]:
@@ -322,8 +327,8 @@ class QueryBuilder:
         dims = entry.dims
         read = tuple(d for d in self.scope.program.dimensions if d in dims and d in entry.where.dims)
         if read and len(read) < len(dims):
-            return (Presence(self._coordinates(entry.where, read).lazy(), read, variable=name),)
-        return (Presence(_presence(self.scope.variables[name], dims, COL), dims, variable=name),)
+            return (Presence(self._coordinates(entry.where, read).lazy(), read, of=('variable', name)),)
+        return (Presence(_presence(self.scope.variables[name], dims, COL), dims, of=('variable', name)),)
 
     def _solved_term(self, name: str) -> Term:
         """A variable at its primal — the constant term a read turns it into, carrying the presence its linear term would.
