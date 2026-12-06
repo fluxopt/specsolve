@@ -309,6 +309,52 @@ class TestShapeOperators:
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 
+    def test_a_named_expression_held_in_memory_has_the_tables_it_was_built_with(self) -> None:
+        """Every table a shared expression's terms read comes back from collection beside the term, presence and region it belongs to."""
+        from specsolve._engine.queries import _collected
+        from specsolve._engine.terms import Presence, Term, Unclaimed
+
+        def table(column: str, *labels: str) -> pl.LazyFrame:
+            return pl.LazyFrame({column: list(labels)})
+
+        claimed = (
+            Unclaimed(table('snapshot', 'u0'), ('snapshot',)),
+            Unclaimed(table('generator', 'u1'), ('generator',)),
+        )
+        terms = ExpressionTerms(
+            linear=(
+                Term(('generator',), table('generator', 'p'), 'linear', (Presence(table('generator', 'x0')),)),
+                Term(
+                    ('generator',),
+                    table('generator', 'q'),
+                    'linear',
+                    (Presence(table('generator', 'x1'), ('generator',), claimed),),
+                ),
+            ),
+            constant=(
+                Term(('generator',), table('generator', 'c'), 'constant', (Presence(table('generator', 'x2')),)),
+            ),
+            quadratic=(Term(('generator',), table('generator', 'pq'), 'quadratic'),),
+        )
+
+        def read(held: ExpressionTerms) -> list[tuple[str, dict[str, list]]]:
+            return [
+                (f'{kind}[{i}]{where}', frame.collect().to_dict(as_series=False))
+                for kind in ('linear', 'constant', 'quadratic')
+                for i, p in enumerate(getattr(held, kind))
+                for where, frame in [
+                    ('', p.table),
+                    *((f'.presences[{j}]', x.table) for j, x in enumerate(p.presences)),
+                    *(
+                        (f'.presences[{j}].unclaimed[{k}] on {u.on}', u.table)
+                        for j, x in enumerate(p.presences)
+                        for k, u in enumerate(x.unclaimed)
+                    ),
+                ]
+            ]
+
+        assert read(_collected(terms)) == read(terms), 'each collected table lands where its query stood'
+
     def test_a_region_condition_is_read_once_per_build(self) -> None:
         """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
         builder = _reading_cost_p(1)
