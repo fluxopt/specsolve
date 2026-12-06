@@ -85,14 +85,13 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
     """
     key = (condition, dims)
     if key not in scope.admitted:
-        read = tuple(d for d in dims if d in condition.dims)
+        read = _read(dims, condition)
         if read and len(read) < len(dims):
-            kept = _in_index_order(scope, dims, read, admitted(scope, read, condition))
+            scope.admitted[key] = _spread(scope, dims, read, admitted(scope, read, condition))
         else:
-            kept = narrowed(scope, dims, condition)
-        keys, position = dims or (UNIT,), '#position'
-        placed = kept.select(*keys, _row_major(scope, dims).alias(position)).pipe(collected)
-        scope.admitted[key] = in_position_order(placed, position).select(*keys).rechunk()
+            keys, position = dims or (UNIT,), '#position'
+            kept = narrowed(scope, dims, condition).select(*keys, _row_major(scope, dims).alias(position))
+            scope.admitted[key] = in_position_order(kept.pipe(collected), position).select(*keys).rechunk()
     return scope.admitted[key]
 
 
@@ -113,7 +112,10 @@ def table(
     position, which with nothing to narrow the product is the index.
     *presences* are the variable presences that narrow a constraint's rows;
     which rows they remove is unknown until data is read, so the survivors
-    are put back in order by the number they had before.
+    are put back in order by the number they had before. Where *condition*
+    and *presences* together read only some of the dimensions, the survivors
+    are found over those and crossed with the others in order: the full
+    product is never built to be narrowed.
 
     Returns:
         ``(dims…, index)`` in that column order and in index order; the next
@@ -124,6 +126,10 @@ def table(
         nothing drops the empty product's one row.
     """
     keys, position = dims or (UNIT,), '#position'
+    read = _read(dims, condition, presences)
+    if presences and read and len(read) < len(dims):
+        kept = table(scope, read, condition, position, 0, presences).select(*read)
+        return _numbered(_spread(scope, dims, read, kept), dims, index, start)
     if condition is None and not presences:
         numbers = pl.lit(start, dtype=pl.Int64) + _row_major(scope, dims)
         numbered = scope.product(dims).select(*keys, numbers.alias(index)).pipe(collected)
@@ -160,7 +166,7 @@ def indexed(
     height = table.height
     if height == scope.attached.product_size(dims):
         return Indexed(dims, table.lazy(), start, height, None)
-    read = tuple(d for d in dims if condition is not None and d in condition.dims)
+    read = _read(dims, condition)
     if read and len(read) < len(dims):
         assert condition is not None
         kept = admitted(scope, read, condition)
@@ -183,6 +189,19 @@ def nothing(scope: Scope, dims: tuple[str, ...], index: str) -> pl.DataFrame:
     """
     schema = {d: scope.attached.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
     return pl.DataFrame(schema=schema | {index: pl.Int64})
+
+
+def _read(dims: tuple[str, ...], condition: program.Mask | None, presences: Sequence[Presence] = ()) -> tuple[str, ...]:
+    """The dimensions of *dims* that *condition* or one of *presences* reads: an entry's rows differ along no other."""
+    reads = {d for x in presences for d in x.join_columns} | set(condition.dims if condition is not None else ())
+    return tuple(d for d in dims if d in reads)
+
+
+def _spread(scope: Scope, dims: tuple[str, ...], read: tuple[str, ...], survivors: pl.DataFrame) -> pl.DataFrame:
+    """Every coordinate of *dims* whose *read* coordinates are among *survivors*, in row-major order, each column in one chunk."""
+    position = '#position'
+    placed = _in_index_order(scope, dims, read, survivors).select(*dims, _row_major(scope, dims).alias(position))
+    return in_position_order(placed.pipe(collected), position).select(*dims).rechunk()
 
 
 def _in_index_order(

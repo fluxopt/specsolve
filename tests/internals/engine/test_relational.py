@@ -272,6 +272,45 @@ class TestTheIndexSpace:
                     'the survivors, in the order the index table holds them'
                 )
 
+    @pytest.mark.parametrize(
+        ('where', 'read', 'rows'),
+        [
+            pytest.param(None, {'b'}, 30, id='no-condition-of-its-own'),
+            pytest.param('level > 1', {'b'}, 30, id='the-condition-its-variable-has'),
+            pytest.param('share > 1', {'a', 'b'}, 20, id='a-condition-on-another-dimension'),
+        ],
+    )
+    def test_a_constraint_its_terms_narrow_is_indexed_over_the_dimensions_they_and_its_condition_read(
+        self, where: str | None, read: set[str], rows: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A row whose terms are all absent is not built, and an absent `x` reads only `b`: the rows are the survivors over the dimensions read, once per coordinate of the rest, and the full product is never narrowed."""
+        spec, sources = _under_a_condition('level > 1', ('b',))
+        spec['parameters']['share'] = {'dims': ['a']}
+        sources['share'] = pl.DataFrame({'a': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
+        spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'} | (
+            {'where': where} if where else {}
+        )
+        narrowed: list[set[str]] = []
+        real = indices.where_present
+
+        def recording(table: pl.LazyFrame, presences: object) -> pl.LazyFrame:
+            narrowed.append({'a', 'b', 'c'} & set(table.collect_schema().names()))
+            return real(table, presences)
+
+        def index_table() -> pl.DataFrame:
+            with sps.build(spec, sources) as model:
+                return model._built.constraints['c'].table.collect()
+
+        monkeypatch.setattr(indices, 'where_present', recording)
+        built = index_table()
+        assert narrowed == [read], (
+            'the presence narrowed the dimensions it and the condition read, not the product of all'
+        )
+        assert built.height == rows, 'the survivors over the dimensions read, at each coordinate of the rest'
+
+        monkeypatch.setattr(indices, '_read', lambda dims, condition, presences=(): dims)
+        assert built.equals(index_table()), 'the index table narrowing the full product gives'
+
     def test_a_constraint_its_terms_narrow_is_present_at_its_own_rows(self):
         """A row every term of which is absent is not built, which no condition says, so the presence is the rows themselves."""
         spec, sources = _under_a_condition('level > 1', ('b',))
