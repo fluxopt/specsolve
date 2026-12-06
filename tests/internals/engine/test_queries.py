@@ -77,6 +77,7 @@ VARIABLES = {
         pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, COL: pl.Int64}),
         0,
         0,
+        dense=False,
     )
 }
 
@@ -229,7 +230,7 @@ def _wholly_conditioned() -> QueryBuilder:
     """A query builder whose `r` has a condition over every dimension it has."""
     where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
-    held = Indexed(('generator',), pl.LazyFrame(schema={'generator': pl.String, COL: pl.Int64}), 0, 0)
+    held = Indexed(('generator',), pl.LazyFrame(schema={'generator': pl.String, COL: pl.Int64}), 0, 0, dense=False)
     return QueryBuilder(Scope(masked, attached(), {'r': held}))
 
 
@@ -295,7 +296,7 @@ class TestShapeOperators:
         )
         total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
         terms = QueryBuilder(
-            Scope(declared(), data, {'p': Indexed(('snapshot', 'generator'), coordinates, 0, 72)})
+            Scope(declared(), data, {'p': Indexed(('snapshot', 'generator'), coordinates, 0, 72, dense=True)})
         ).expression(program.Multiply(P, total, dims=P.dims), 'test')
         rows = terms.linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'

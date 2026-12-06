@@ -167,10 +167,10 @@ class QueryBuilder:
 
     def bounds(self, table: pl.LazyFrame, variable: str, v: program.Variable) -> pl.LazyFrame:
         """*table* with ``lb``/``ub`` columns for the variable *variable* declares as *v*."""
-        carrier = Carrier(table)
+        carrier, held = Carrier(table), self.scope.variables[variable]
 
         def attach_bound(f: pl.LazyFrame, alias: str, name: str) -> pl.LazyFrame:
-            aligned = self._aligned_bound(f, name, v, alias)
+            aligned = self._aligned_bound(f, name, held, alias)
             if aligned is not None:
                 return aligned
             subject = f"bound parameter '{name}' of variable '{variable}'"
@@ -195,25 +195,23 @@ class QueryBuilder:
         lower, upper = bound(v.lower, -math.inf), bound(v.upper, math.inf)
         return carrier.table.with_columns(lower.alias('lb'), upper.alias('ub'))
 
-    def _aligned_bound(
-        self, table: pl.LazyFrame, parameter: str, v: program.Variable, alias: str
-    ) -> pl.LazyFrame | None:
-        """*table* with *parameter* attached by position, or ``None`` to join.
+    def _aligned_bound(self, table: pl.LazyFrame, parameter: str, held: Indexed, alias: str) -> pl.LazyFrame | None:
+        """*table*, the index table of the variable *held*, with *parameter* attached by position, or ``None`` to join.
 
         Position lines up only for a dense parameter over the dimensions of a
-        variable without a condition, in order. Height stands in for density because
+        dense variable, in order. Height stands in for the parameter's density because
         duplicates are refused by [`tidy_sources`][specsolve._sources.tidy_sources].
         """
         entry = self.scope.program.parameters[parameter]
-        if v.where is not None or tuple(entry.dims) != tuple(v.dims) or not v.dims:
+        if not held.dense or tuple(entry.dims) != held.dims or not held.dims:
             return None
 
-        expected = self.scope.attached.product_size(v.dims)
+        expected = held.height
         values = self.scope.attached.parameters[parameter]
         if values.select(pl.len()).pipe(collected).item() != expected:
             return None
 
-        position = self.scope.row_major(v.dims, self.scope.position_of)
+        position = self.scope.row_major(held.dims, self.scope.position_of)
         pairs = values.select(position.alias('__at__'), pl.col(VALUE)).pipe(collected)
         return table.with_columns(pl.Series(alias, _scattered(pairs['__at__'], pairs[VALUE], expected)))
 
@@ -307,7 +305,7 @@ class QueryBuilder:
         return held[1] if held is not None else None
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
-        """Presence only for a variable with a condition under ``missing: absent``, keyed explicitly as [`Presence`][] requires.
+        """Presence only for a variable that is not dense under ``missing: absent``, keyed explicitly as [`Presence`][] requires.
 
         A variable is its condition crossed with every dimension the condition
         does not read, so its presence is keyed by the dimensions it reads.
@@ -318,7 +316,7 @@ class QueryBuilder:
         [`Presence.identity`][specsolve._engine.terms.Presence.identity].
         """
         entry = self.scope.program.variables[name]
-        if entry.where is None or entry.missing != 'absent':
+        if entry.where is None or entry.missing != 'absent' or self.scope.variables[name].dense:
             return ()
         dims = entry.dims
         read = tuple(d for d in dims if d in entry.where.dims)
@@ -337,7 +335,7 @@ class QueryBuilder:
         dims = held.dims
         keys = dims or (UNIT,)
         rows = held.table.select(*keys).with_columns(held.share(self.solution.primal).alias(CONSTANT))
-        if entry.where is not None and not isinstance(entry.missing, str):
+        if not held.dense and not isinstance(entry.missing, str):
             everywhere = self.scope.product(dims).select(*keys)
             rows = join_on(everywhere, rows, keys, 'left').with_columns(
                 pl.col(CONSTANT).fill_null(float(entry.missing))

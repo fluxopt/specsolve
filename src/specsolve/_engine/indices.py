@@ -38,12 +38,16 @@ class Indexed:
             dimensions.
         start: The first solver index of the run.
         height: How many indices the run holds.
+        dense: Whether the entry is built at every coordinate of its
+            dimensions, so a coordinate's index is ``start`` plus its
+            row-major position.
     """
 
     dims: tuple[str, ...]
     table: pl.LazyFrame
     start: int
     height: int
+    dense: bool
 
     def share(self, values: pl.Series) -> pl.Series:
         """This entry's share of a solver vector — a slice, never a join."""
@@ -139,6 +143,11 @@ def table(
         placed = kept.lazy().with_columns(pl.int_range(pl.len(), dtype=pl.Int64).alias(position))
     surviving = where_present(placed, presences).pipe(collected)
     return _numbered(in_position_order(surviving, position), dims, index, start)
+
+
+def indexed(scope: Scope, dims: tuple[str, ...], table: pl.DataFrame, start: int) -> Indexed:
+    """An entry's [`Indexed`][] over *table*, which [`table`][] or [`nothing`][] built for it from *start*."""
+    return Indexed(dims, table.lazy(), start, table.height, table.height == scope.attached.product_size(dims))
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:

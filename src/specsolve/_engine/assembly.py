@@ -289,8 +289,7 @@ class Assembly:
         """*rows*, *matrix* and its row *starts* with the share of constraint *name* read again.
 
         Its coefficients are read again only where *changed* scales a variable
-        in it. It built every row it indexed ([`numbers_only`][]), so one with
-        no ``where`` spans the whole product of its dimensions.
+        in it.
         """
         held, c = self.constraints[name], self.program.constraints[name]
         linear, _, constant = self._terms(name, c)
@@ -300,7 +299,7 @@ class Assembly:
         lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')
         rows = _spliced(rows, lo, hi, share)
         if _coefficient_parameters(c) & set(changed):
-            coefficients = self._linear_share(name, c, held.table, held.start, linear, dense=c.where is None)
+            coefficients = self._linear_share(name, c, held, linear)
             matrix, starts = _respliced(matrix, starts, held.start, held.start + held.height, coefficients)
             _record(self.measured.coefficients, name, coefficients, COEFF)
         return rows, matrix, starts
@@ -360,7 +359,7 @@ class Assembly:
         else:
             indexed = indices.table(self.scope, v.dims, v.where, COL, start)
         self.n_cols = start + indexed.height
-        self.variables[name] = indices.Indexed(v.dims, indexed.lazy(), start, indexed.height)
+        self.variables[name] = indices.indexed(self.scope, v.dims, indexed, start)
         if not indexed.height:
             return _stack([], _COLS)
         return self._columns(name, v, indexed.lazy())
@@ -390,7 +389,7 @@ class Assembly:
         stride = self.attached.product_size(v.dims[v.dims.index(s.along) + 1 :])
         span = along * stride
 
-        if v.where is None:
+        if held.dense:
             table = pl.select(pl.int_range(held.height, dtype=pl.Int64).alias('#position')).lazy()
             place, col = pl.col('#position'), (pl.col('#position') + held.start)
         else:
@@ -404,7 +403,7 @@ class Assembly:
 
         position = pl.col('#set position')
         grouped = placed if placed.get_column('#set position').is_sorted() else placed.sort('#set position', 'weight')
-        contiguous = position if v.where is None else (position != position.shift(1)).fill_null(True).cum_sum() - 1
+        contiguous = position if held.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
         built = grouped.select(
             (contiguous + self.n_sets).cast(_DTYPES['set']).alias('set'),
             pl.lit(s.sos_type, dtype=_DTYPES['type']).alias('type'),
@@ -434,17 +433,16 @@ class Assembly:
         if presences and (omitted := self._admitted_rows(c) - indexed.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         self.n_rows = start + indexed.height
-        table = indexed.lazy()
-        self.constraints[name] = indices.Indexed(c.dims, table, start, indexed.height)
+        held = self.constraints[name] = indices.indexed(self.scope, c.dims, indexed, start)
 
-        rows = self._constant_side(name, c, table, constant)
+        rows = self._constant_side(name, c, held.table, constant)
         _record(self.measured.rhs, name, rows, 'rhs')
 
         if not linear and not quadratic:
             return rows, None, None
 
-        matrix = self._linear_share(name, c, table, start, linear, dense=c.where is None and not presences)
-        qmatrix = self._quadratic_share(table, quadratic, name, c)
+        matrix = self._linear_share(name, c, held, linear)
+        qmatrix = self._quadratic_share(held.table, quadratic, name, c)
         _record(self.measured.coefficients, name, matrix, COEFF)
         return rows, matrix, qmatrix
 
@@ -471,7 +469,7 @@ class Assembly:
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self.constraints[name] = indices.Indexed(c.dims, self._empty_table(c.dims, ROW).lazy(), start, 0)
+        self.constraints[name] = indices.indexed(self.scope, c.dims, self._empty_table(c.dims, ROW), start)
         return _stack([], _ROWS), None, None
 
     def _terms(
@@ -490,33 +488,28 @@ class Assembly:
         return linear, quadratic, constant
 
     def _linear_share(
-        self,
-        name: str,
-        c: program.Constraint,
-        table: pl.LazyFrame,
-        start: int,
-        linear: list[tuple[Term, float]],
-        *,
-        dense: bool,
+        self, name: str, c: program.Constraint, held: indices.Indexed, linear: list[tuple[Term, float]]
     ) -> pl.DataFrame:
-        """*c*'s *linear* terms placed on the rows of *table*, numbered from *start*, as [`_matrix_share`][] returns them.
+        """*c*'s *linear* terms placed on the rows *held* indexes, as [`_matrix_share`][] returns them.
 
-        *dense* says *table* is the whole product of *c*'s dimensions, so a term
-        over all of them computes its row ([`_dense_row`][]) instead of joining,
-        and a constraint whose one term is a variable built at every coordinate
-        computes its coefficients ([`_computed_coefficients`][]).
+        Where *held* is dense, a term over all of *c*'s dimensions computes its
+        row ([`_dense_row`][]) instead of joining, and a constraint whose one
+        term is a variable built at every coordinate computes its coefficients
+        ([`_computed_coefficients`][]).
         """
         if not linear:
             return _stack([], _MATRIX)
-        if dense and len(linear) == 1 and (share := self._computed_coefficients(c, start, *linear[0])) is not None:
-            return share
+        if held.dense and len(linear) == 1:
+            share = self._computed_coefficients(c, held.start, *linear[0])
+            if share is not None:
+                return share
         tables = []
         for p, sign in linear:
             terms = _without_zeros(p.table)
-            if dense and set(p.dims) == set(c.dims):
-                placed = terms.with_columns(self._dense_row(c.dims, start).alias(ROW))
+            if held.dense and set(p.dims) == set(c.dims):
+                placed = terms.with_columns(self._dense_row(c.dims, held.start).alias(ROW))
             else:
-                placed = join_on(table, terms, p.dims, 'inner')
+                placed = join_on(held.table, terms, p.dims, 'inner')
             tables.append(
                 placed.select(
                     ROW,
@@ -531,8 +524,7 @@ class Assembly:
 
         ``None`` unless *p* is a bare variable or a sum of one
         ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable]),
-        it has *c*'s dimensions, and the variable has a column at every
-        coordinate of its dimensions. Then a coefficient's row and column are
+        it has *c*'s dimensions, and the variable is dense. Then a coefficient's row and column are
         both row-major positions, so each is computed from its number in *c*'s
         row order: no join finds them, no sort orders them, and no two land on
         one row and column.
@@ -541,10 +533,10 @@ class Assembly:
         if name is None or set(p.dims) != set(c.dims):
             return None
         held = self.variables[name]
+        if not held.dense:
+            return None
         dims = held.dims
         sizes = {d: self.attached.dimensions[d].size for d in dims}
-        if held.height != math.prod(sizes.values()):
-            return None
         over = tuple(d for d in dims if d not in c.dims)
         count = pl.int_range(0, held.height, dtype=pl.Int64)
         position = _positions(count, (*c.dims, *over), sizes)

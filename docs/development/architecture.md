@@ -569,7 +569,10 @@ The names the code uses for its own parts. The names a caller meets are in
 **Index table** and **share**
 : An entry's index table gives the solver index of each coordinate the
   entry is built at. An entry's indices are one contiguous run, so its
-  share of a solver vector is that run (`Indexed`, `indices.py`).
+  share of a solver vector is that run. An index table says whether its
+  entry is dense, built at every coordinate of its dimensions, and what
+  places a term on a dense entry computes the index rather than joining
+  for it (`Indexed`, `indices.py`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares
