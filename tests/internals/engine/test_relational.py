@@ -19,7 +19,7 @@ import specsolve as sps
 from specsolve._engine import assembly, indices, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
-from specsolve._engine.scope import Scope, join_on
+from specsolve._engine.scope import Scope
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
@@ -545,79 +545,28 @@ class TestWhatReachesTheSolverAsACoefficient:
         'reads',
         [
             pytest.param(('a',), id='a-condition-on-the-first'),
-            pytest.param(('b',), id='a-condition-on-the-middle'),
-            pytest.param(('c',), id='a-condition-on-the-last'),
-            pytest.param(('a', 'b'), id='a-condition-on-two-next-to-each-other'),
             pytest.param(('a', 'c'), id='a-condition-on-two-apart'),
             pytest.param(('a', 'b', 'c'), id='a-condition-on-every-dimension'),
         ],
     )
-    @pytest.mark.parametrize(
-        'where',
-        [
-            pytest.param('level > 1', id='removes-coordinates'),
-            pytest.param('level > 1 OR level <= 1', id='keeps-every-coordinate'),
-        ],
-    )
-    def test_a_row_found_from_its_coordinate_is_the_row_its_index_table_holds(
-        self, where: str, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+    def test_a_row_computed_from_its_coordinate_is_the_row_its_index_table_holds(
+        self, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
     ):
-        """Whatever a constraint's condition reads, a linear or a quadratic term lands on the rows a join against the constraint's index table gives."""
-        spec, sources = _under_a_condition(where, reads)
-        monkeypatch.setattr(indices, '_RANKED_FROM', 0)
+        """A constraint built at every coordinate computes the row of a linear or a quadratic term, and it is the row a join against the constraint's index table gives."""
+        spec, sources = _under_a_condition('level > 1 OR level <= 1', reads)
 
         def coefficients() -> tuple[pl.DataFrame, pl.DataFrame]:
             with sps.build(spec, sources) as model:
+                assert model._built.constraints['c'].present is None, 'the condition keeps every coordinate'
                 return model._built.tables.matrix, model._built.tables.qmatrix
 
-        found = coefficients()
-        monkeypatch.setattr(
-            indices, 'placed', lambda scope, held, table, index: join_on(held.table, table, held.dims, 'inner')
-        )
+        computed = coefficients()
+        monkeypatch.setattr(indices.Indexed, 'dense', property(lambda self: False))
         joined = coefficients()
 
-        for part, by_coordinate, by_join in zip(('linear', 'quadratic'), found, joined, strict=True):
+        for part, by_coordinate, by_join in zip(('linear', 'quadratic'), computed, joined, strict=True):
             assert by_join.height, f'the constraint placed no {part} coefficient, so the comparison holds nothing'
-            assert by_coordinate.equals(by_join), f'the {part} rows found differ:\n{by_coordinate}\n{by_join}'
-
-    @pytest.mark.parametrize(
-        ('where', 'reads'),
-        [
-            pytest.param(None, (), id='no-condition'),
-            pytest.param('level > 1 OR level <= 1', ('b',), id='a-condition-that-keeps-every-coordinate'),
-            pytest.param('level > 1', ('b',), id='a-condition-on-one-dimension'),
-            pytest.param('level > 1', ('a', 'b'), id='a-condition-on-two-next-to-each-other'),
-        ],
-    )
-    def test_a_row_is_found_without_the_index_table_where_its_coordinate_says_it(
-        self, where: str | None, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
-    ):
-        """A constraint under a condition on some of its dimensions holds the survivors once per coordinate of the rest; a term finds its row from the survivors alone."""
-        spec, sources = _under_a_condition(where, reads)
-        monkeypatch.setattr(indices, '_RANKED_FROM', 0)
-        with sps.build(spec, sources) as model:
-            built = model._built
-            scope, held = Scope(built.program, built.attached, built.variables), built.constraints['c']
-            everywhere = scope.product(held.dims).select(*held.dims)
-            unread = replace(held, table=pl.LazyFrame())
-            found = indices.placed(scope, unread, everywhere, ROW).collect().sort(ROW)
-            assert found.equals(held.table.collect()), (
-                'each coordinate the constraint holds, on its own row, and no other'
-            )
-
-    def test_a_row_of_a_small_entry_is_found_in_its_index_table(self):
-        """Finding a row by rank is a larger query to plan than one join, which a model of many small entries pays per term and a small table never earns back."""
-        spec, sources = _under_a_condition('level > 1', ('b',))
-        with sps.build(spec, sources) as model:
-            built = model._built
-            scope, held = Scope(built.program, built.attached, built.variables), built.constraints['c']
-            assert held.present is not None, 'the condition removes coordinates'
-            everywhere = scope.product(held.dims).select(*held.dims)
-            unranked = replace(held, present=replace(held.present, table=pl.LazyFrame()))
-            found = indices.placed(scope, unranked, everywhere, ROW).collect().sort(ROW)
-            assert found.select(*held.dims, ROW).equals(held.table.collect()), (
-                'each coordinate the constraint holds, on its own row, read off the index table alone'
-            )
+            assert by_coordinate.equals(by_join), f'the {part} rows computed differ:\n{by_coordinate}\n{by_join}'
 
     @pytest.mark.parametrize(
         ('reads', 'removes', 'expected'),

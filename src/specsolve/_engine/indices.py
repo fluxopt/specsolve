@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._attached import row_major
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import UNIT, join_on, position_column
@@ -25,12 +24,6 @@ if TYPE_CHECKING:
     from mathspec import program
 
     from specsolve._engine.scope import Scope
-
-
-#: The fewest indices an entry holds for [`placed`][] to find a row by its
-#: rank. Under it, a join against the index table costs no more and is a
-#: smaller query to plan (#2339).
-_RANKED_FROM = 10_000
 
 
 @dataclass(frozen=True)
@@ -175,58 +168,6 @@ def indexed(
             return Indexed(dims, table.lazy(), start, height, Presence(kept.lazy(), read, of=of))
     coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
     return Indexed(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
-
-
-def survivors(scope: Scope, held: Indexed) -> tuple[tuple[str, ...], int] | None:
-    """The dimensions *held*'s presence is keyed by and how many of their coordinates it keeps, where they count as one dimension.
-
-    ``((), 1)`` for an entry built at every coordinate. Any other is the
-    kept coordinates crossed with every coordinate of its other dimensions,
-    in row-major order, so where the key dimensions stand next to each other
-    they count as one dimension whose positions are the kept coordinates'
-    ranks. ``None`` where they do not, and for an entry over no dimension
-    that is not built.
-    """
-    if held.present is None:
-        return (), 1
-    keys = held.present.keys
-    if not keys or held.dims[held.dims.index(keys[0]) :][: len(keys)] != keys:
-        return None
-    return keys, held.height // scope.attached.product_size(tuple(d for d in held.dims if d not in keys))
-
-
-def placed(scope: Scope, held: Indexed, table: pl.LazyFrame, index: str) -> pl.LazyFrame:
-    """*table*, which holds every dimension of *held*, beside the *index* each row lands on, without the rows *held* is not built at.
-
-    The index is computed from the row's own coordinate where it can be. At
-    every coordinate it is the row-major position. Under a presence keyed by
-    dimensions next to each other, those count as one dimension
-    ([`survivors`][]), and a row's position in it is its rank among the kept
-    coordinates: a join against those few rows, not against the index table,
-    which holds each of them once per coordinate of the other dimensions. Any
-    other entry joins its index table, and so does one that holds fewer than
-    [`_RANKED_FROM`][] indices.
-    [`tidy_sources`][specsolve._sources.tidy_sources] admits no label outside
-    its dimension, so every coordinate *table* carries is one the entry's
-    dimensions hold, as the join would find.
-    """
-    run = survivors(scope, held)
-    if run is None or (run[0] and held.height < _RANKED_FROM):
-        return join_on(held.table, table, held.dims, 'inner')
-    keys, kept = run
-    start = pl.lit(held.start, dtype=pl.Int64)
-    if not keys:
-        return table.with_columns((start + scope.row_major(held.dims, scope.position_of)).alias(index))
-    assert held.present is not None
-    rank = '#rank'
-    ranked = held.present.table.select(*keys).with_row_index(rank)
-    first = held.dims.index(keys[0])
-    before, after = held.dims[:first], held.dims[first + len(keys) :]
-    size = {d: scope.attached.dimensions[d].size for d in (*before, *after)}
-    sizes = [*(size[d] for d in before), kept, *(size[d] for d in after)]
-    positions = [*map(scope.position_of, before), pl.col(rank).cast(pl.Int64), *map(scope.position_of, after)]
-    numbered = join_on(table, ranked, keys, 'inner').with_columns((start + row_major(sizes, positions)).alias(index))
-    return numbered.drop(rank)
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:

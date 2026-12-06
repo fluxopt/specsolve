@@ -575,10 +575,9 @@ The names the code uses for its own parts. The names a caller meets are in
   entry is built at. An entry's indices are one contiguous run, so its
   share of a solver vector is that run. An index table holds its entry's
   presence, keyed by the dimensions the entry's condition reads. An entry
-  built at every coordinate of its dimensions is dense and has none. What
-  places a term on an entry computes the index from the term's coordinate
-  where the presence allows it, and joins the index table where it does not
-  (`Indexed`, `indices.placed`).
+  built at every coordinate of its dimensions is dense and has none. A term
+  placed on a dense entry computes its index from its own coordinate, and a
+  term placed on any other entry joins the index table (`Indexed`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares

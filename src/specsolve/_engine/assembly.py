@@ -523,7 +523,7 @@ class Assembly:
         ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable])
         that has *c*'s dimensions, the variable has a column, and it is built at every
         coordinate or its presence is keyed only by dimensions the sum removes,
-        next to each other ([`indices.survivors`][specsolve._engine.indices.survivors]). Then a coefficient's row and
+        next to each other. Then a coefficient's row and
         column are both row-major positions, so they are listed in *c*'s row
         order ([`_row_major_grid`][]): no join finds them, no sort orders
         them, and no two land on one row and column. The coordinates a
@@ -534,14 +534,13 @@ class Assembly:
         if name is None or set(p.dims) != set(c.dims):
             return None
         held = self.variables[name]
-        sizes = {d: self.attached.dimensions[d].size for d in held.dims}
-        survivors = indices.survivors(self.scope, held)
-        if survivors is None or not held.height:
-            return None
-        read, kept = survivors
+        read = () if held.present is None else held.present.keys
         over = tuple(d for d in held.dims if d not in c.dims)
-        if not set(read) <= set(over):
+        first = held.dims.index(read[0]) if read else 0
+        if not held.height or not set(read) <= set(over) or held.dims[first : first + len(read)] != read:
             return None
+        sizes = {d: self.attached.dimensions[d].size for d in held.dims}
+        kept = held.height // math.prod(sizes[d] for d in held.dims if d not in read)
         sizes |= dict.fromkeys(read[1:], 1) | dict.fromkeys(read[:1], kept)
         return pl.DataFrame(
             {
@@ -573,14 +572,19 @@ class Assembly:
     def _placed(self, held: indices.Indexed, p: Term) -> pl.LazyFrame:
         """*p*'s nonzero coefficients beside the row of *held* each lands on.
 
-        A term over all of the constraint's dimensions finds its row from its
-        own coordinate where *held* allows it
-        ([`indices.placed`][specsolve._engine.indices.placed]). One over fewer
-        is on every row that shares its coordinate, which the index table lists.
+        A term over every dimension of a dense constraint computes its row
+        from its own coordinate: the row-major position, which is how
+        [`indices.table`][specsolve._engine.indices.table] numbers a product.
+        [`tidy_sources`][specsolve._sources.tidy_sources] admits no label
+        outside its dimension, so every coordinate the term carries is a row
+        of the constraint, as a join would find. Any other term joins the
+        index table: one over fewer dimensions is on every row that shares
+        its coordinate.
         """
         terms = _without_zeros(p.table)
-        if set(p.dims) == set(held.dims):
-            return indices.placed(self.scope, held, terms, ROW)
+        if held.dense and set(p.dims) == set(held.dims):
+            row = pl.lit(held.start, dtype=pl.Int64) + self.scope.row_major(held.dims, self.scope.position_of)
+            return terms.with_columns(row.alias(ROW))
         return join_on(held.table, terms, p.dims, 'inner')
 
     def _quadratic_share(
