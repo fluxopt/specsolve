@@ -87,7 +87,7 @@ def table(
     )
     if whole:
         return ordered.with_columns(pl.col(index).set_sorted()).rechunk()
-    return _numbered(ordered, dims, index, start)
+    return numbered(ordered, dims, index, start)
 
 
 def _kept(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) -> pl.LazyFrame:
@@ -108,6 +108,26 @@ def _kept(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) -> pl
     return _in_index_order(scope, dims, read, survivors)
 
 
+def from_positions(scope: Scope, dims: tuple[str, ...], positions: pl.Series, index: str, start: int) -> pl.DataFrame:
+    """[`table`][]'s answer for the coordinates at *positions* in the product of *dims*, ascending, numbered from *start*.
+
+    Each label is read off its dimension at the coordinate's position, so the
+    product the coordinates lie in is never formed: a constraint that a
+    variable narrowed by its ``where:`` cuts to half its coordinates holds half
+    the table, not the whole of it first. Over no dimensions [`table`][] keys
+    the one row itself.
+    """
+    assert dims, 'an entry over no dimensions is one row, which table() indexes'
+    columns: list[pl.Series] = []
+    stride = scope.data.size(dims)
+    for d in dims:
+        held = scope.data.dimensions[d]
+        stride //= held.size
+        columns.append(held.labels.gather((positions // stride) % held.size).alias(d))
+    numbered = pl.int_range(start, start + positions.len(), dtype=pl.Int64, eager=True).alias(index)
+    return pl.DataFrame([*columns, numbered.set_sorted()])
+
+
 def narrowed_by(
     indexed: pl.DataFrame, dims: tuple[str, ...], index: str, start: int, presences: Sequence[Presence]
 ) -> pl.DataFrame:
@@ -120,10 +140,10 @@ def narrowed_by(
     surviving = indexed.lazy()
     for presence in presences:
         surviving = presence.narrow(surviving, presence.joined_on or ())
-    return _numbered(in_position_order(surviving.pipe(collected), index), dims, index, start)
+    return numbered(in_position_order(surviving.pipe(collected), index), dims, index, start)
 
 
-def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
+def numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
     """*ordered*'s coordinates with *index* numbering its rows from *start*, each column in one chunk."""
     numbers = pl.int_range(start, start + pl.len(), dtype=pl.Int64).set_sorted().alias(index)
     return ordered.select(*(dims or (UNIT,)), numbers).rechunk()

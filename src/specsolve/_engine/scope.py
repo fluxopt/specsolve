@@ -6,13 +6,13 @@ a variable is built has to see its table.
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import polars as pl
 
 from specsolve._attached import row_major
+from specsolve._engine import positional
 from specsolve._names import LABEL, POSITION, VALUE
 
 if TYPE_CHECKING:
@@ -76,13 +76,15 @@ class Scope:
     program: program.Program
     data: AttachedSources
     variables: Mapping[str, Indexed]
+    #: Each map read by position, by what it holds and its name; [`positional`][specsolve._engine.positional] fills it.
+    positional_cache: dict[tuple[str, str], positional.PositionMap] = field(default_factory=dict)
 
     def absent(self, parameter: str) -> bool:
         """Whether *parameter* declares ``missing: absent`` and the data is short of a row, so a read of it carries a presence."""
         entry = self.program.parameters[parameter]
         if entry.missing != 'absent':
             return False
-        return self.data.parameter_rows[parameter] < math.prod(self.data.dimensions[d].size for d in entry.dims)
+        return not self.data.covers(parameter, entry.dims)
 
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
         """Cross join of the dimension tables: labels and positions, nothing else.
@@ -119,15 +121,34 @@ class Scope:
         A parameter over a dimension *table* lacks would be reduced over it, so
         that is refused, naming *subject*. A left join of a parameter over no
         dimensions keeps every row of *table*, reading null where the parameter
-        has no row, which a cross join with its empty table would not.
+        has no row, which a cross join with its empty table would not. A
+        parameter with a row at every coordinate, and enough of them to be
+        [read by position][specsolve._engine.positional.reads_by_position], is read at
+        each row's [`position`][Scope.position] instead, which is what a left
+        or an inner join of it finds.
         """
         entry = self.program.parameters[parameter]
         assert not set(entry.dims) - set(table_dims), f'{subject} has dimensions outside {list(table_dims)}'
+        reads = how in ('left', 'inner') and positional.reads_by_position(self, parameter)
+        position = self.position(entry.dims) if reads else None
+        if position is not None:
+            return table.with_columns(positional.parameter_column(self, parameter).at(position).alias(alias))
         values = self.data.parameters[parameter].rename({VALUE: alias})
         if not entry.dims and how == 'left':
             null = pl.LazyFrame({alias: [None]}, schema={alias: values.collect_schema()[alias]})
             values = pl.concat([values, null]).head(1)
         return join_on(table, values, entry.dims, how, maintain_order)
+
+    def position(self, dims: tuple[str, ...]) -> pl.Expr | None:
+        """A table row's [`row_major`][Scope.row_major] position over *dims*, read off its dimension columns alone.
+
+        ``None`` where a dimension's labels are neither an ``Enum`` nor a run of
+        consecutive integers: their positions are then a lookup per row, which
+        is the join this is offered in place of.
+        """
+        if not all(self.data.dimensions[d].positioned for d in dims):
+            return None
+        return self.row_major(dims, self.position_of)
 
     def row_major(self, dims: tuple[str, ...], positions: Callable[[str], pl.Expr]) -> pl.Expr:
         """A coordinate's row-major position in the declared product of *dims*, contiguous over the full product.
