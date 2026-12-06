@@ -1,0 +1,23 @@
+position,sha,pr,committed,type,scope,mathspec_pin,subject
+1,93dd1862110498918643d4d8bd9a5c5f4dee752f,2071,2026-12-05T09:31:12+00:00,perf,engine,">=0.5.0a1,<0.6",perf(engine): an update that gives a linear constraint's coefficients new numbers at the coordinates they had skips most of the build (#2071)
+6,b0f2445bc6513686efab570aa3e33945ab47cec7,2267,2026-12-05T09:06:58+01:00,perf,engine,">=0.5.0a1,<0.6",perf(engine): a case whose when: reads fewer dimensions than its expression builds faster (#2267)
+11,3a83366c42094b70c1deb58c274c6e91246c7a5f,2309,2026-12-04T17:20:04+00:00,fix,engine,">=0.5.0a1,<0.6",fix(engine): a power reads a missing row of its operand as zero (#2309)
+16,4512a444886b13c066b776840311e9ea55ddf3d6,2299,2026-12-04T10:19:14+00:00,perf,engine,">=0.5.0a1,<0.6",perf(engine): a constraint with a constant term no longer leaves the whole model's rows to be sorted at the end of a build (#2299)
+21,44d648abba1dc764ef2082763f2ed5dced958793,2297,2026-12-03T13:47:29+01:00,test,,">=0.5.0a1,<0.6",test: a test of the inside stands under tests/internals (#2297)
+26,680ccbb9ce6d445b5adb0a4697b1e7a44369b75d,2290,2026-12-03T09:06:52+01:00,test,,">=0.5.0a1,<0.6",test: a solver twin is one test over every solver (#2290)
+31,d3f1304df051cc950cda4f3565808bfc5aece4b5,2283,2026-12-03T08:39:03+01:00,fix,sinks,">=0.5.0a1,<0.6",fix(sinks): a model with a set answers as mixed-integer on every solver (#2283)
+36,3b60f9e3f29702fe89bd699aee6c6dca8072e82a,2262,2026-11-28T17:20:14+01:00,chore,bench,">=0.5.0a1,<0.6",chore(bench): the A/B builds carbon_management in a second shape (#2262)
+41,4fb9a006bfbd07dfc8990ccebd522576211deed9,2260,2026-11-28T14:36:53+01:00,refactor,api,">=0.5.0a1,<0.6","refactor(api): timings show the program specialized once, in the attach (#2260)"
+46,0b2d3646ee27ebcdc821e737ca83e2a423b5ed64,2250,2026-11-27T17:36:52+01:00,refactor,api,">=0.5.0a1,<0.6","refactor(api): tidy refuses the data a build refuses, and timings name each step of reading it (#2250)"
+51,2191ba3b8d468a1503ef7cf8ae4e78e15ecc5cb2,2157,2026-11-27T12:48:27+01:00,perf,engine,">=0.5.0a1,<0.6",perf(engine): a case that claims no coordinate builds no term (#2157)
+56,08c60a4556129f79a7c8107c02dd1dbd5c58db6e,2233,2026-11-25T20:59:28+00:00,chore,bench,">=0.5.0a1,<0.6",chore(bench): the published benchmark keeps every lap of specsolve's build and handoff (#2233)
+61,b1b89b4c26dc682bdc8c19d1e932a3bc044dc537,2224,2026-11-25T19:26:37+01:00,chore,bench,">=0.5.0a1,<0.6",chore(bench): the A/B builds PyPSA's carbon_management model (#2224)
+63,a31b0d25033e9496d54150fa63248adc1335dcfd,2199,2026-11-25T18:04:25+01:00,feat,,">=0.5.0a1,<0.6","feat!: specsolve requires mathspec 0.5.0a1, where a missing row reads as the value `missing:` names and a piecewise entry names its links (#2199)"
+66,5ec40841475baa8c2c257da5444838bc12db493a,2219,2026-11-25T10:49:36+01:00,chore,engine,">=0.4.0,<0.5",chore(engine): the type checker refuses a lap under an unknown phase or step (#2219)
+71,69f9f1788c7a190a912132ff1972e22926ccb340,2211,2026-11-24T19:41:34+00:00,fix,api,">=0.4.0,<0.5",fix(api): a model's timings hold the last step of building it (#2211)
+76,1a634e44545d0932c2f1b458762c9c254865aa4b,2204,2026-11-24T12:53:50+01:00,chore,bench,">=0.4.0,<0.5",chore(bench): the crossover and warm-start studies leave the tree (#2204)
+81,882a36eb660ca97aa54a792d64f9cdecb1306b62,2192,2026-11-23T13:44:21+01:00,refactor,api,">=0.4.0,<0.5","refactor(api): an answer is kept on disk only as an archive, which a sweep writes slice by slice (#2192)"
+86,18cafb4dd65b12aa394fe1fd9e1e13c938b70f55,2184,2026-11-23T09:46:27+01:00,chore,bench,">=0.4.0,<0.5","chore(bench): an A/B of two refs says which phase moved, not only that the total did (#2184)"
+91,88cb07911cf38156b0f80c849189d869b12f481d,2178,2026-11-22T16:12:30+01:00,chore,,">=0.4.0,<0.5",chore: a helper that refuses data is named for what it refuses (#2178)
+96,6b5c4d4f3e724e3e9b0940005004218f59cb12d5,2172,2026-11-22T01:19:48+01:00,chore,engine,">=0.4.0,<0.5","chore(engine): the engine builds an expression's queries, and only a spec is compiled (#2172)"
+100,1298a1c76dc1ab0371fe559bf5a2c6e43ce341cb,2168,2026-11-22T00:15:01+01:00,chore,bench,">=0.4.0,<0.5","chore(bench): a result records the host it ran on, and the comment warns when the two runs differ (#2168)"
