@@ -58,7 +58,7 @@ from specsolve._names import COEFF, COL, CONSTANT, LABEL, ROW, VALUE
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from specsolve._engine.indices import Indexed
 
@@ -72,28 +72,31 @@ def _totalled(p: Term) -> pl.LazyFrame:
     return p.table.group_by(p.dims).agg(total) if p.dims else p.table.select(total)
 
 
-def _collected(terms: ExpressionTerms) -> ExpressionTerms:
-    """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims."""
-    every = [*terms.linear, *terms.constant, *terms.quadratic]
-    tables = [p.table for p in every]
-    tables += [x.table for p in every for x in p.presences]
-    tables += [u.table for p in every for x in p.presences for u in x.unclaimed]
-    collected_tables = iter(frame.lazy() for frame in collected_all(tables))
-    own = [next(collected_tables) for _ in every]
+def _collected(terms: ExpressionTerms, kept: Collection[pl.LazyFrame]) -> ExpressionTerms:
+    """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims.
 
-    def held_presence(x: Presence) -> Presence:
-        table = next(collected_tables)
-        return replace(x, table=table)
+    A table two places share is collected once and stays shared, and one in
+    *kept*, a variable's presence, stays as it is, since
+    [`Presence.identity`][specsolve._engine.terms.Presence.identity] tells two
+    presences apart by the table they hold.
+    """
+    skipped = {id(t) for t in kept}
+    tables: dict[int, pl.LazyFrame] = {}
+    for p in (*terms.linear, *terms.constant, *terms.quadratic):
+        tables.setdefault(id(p.table), p.table)
+        for x in p.presences:
+            if id(x.table) not in skipped:
+                tables.setdefault(id(x.table), x.table)
+            for u in x.unclaimed:
+                tables.setdefault(id(u.table), u.table)
+    held = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
 
-    presences = [tuple(held_presence(x) for x in p.presences) for p in every]
-    claims = [[tuple(Unclaimed(next(collected_tables), u.on) for u in x.unclaimed) for x in ps] for ps in presences]
-    rebuilt = [
-        replace(p, table=t, presences=tuple(replace(x, unclaimed=c) for x, c in zip(ps, cs, strict=True)))
-        for p, t, ps, cs in zip(every, own, presences, claims, strict=True)
-    ]
-    n_lin, n_con = len(terms.linear), len(terms.constant)
-    return ExpressionTerms(
-        tuple(rebuilt[:n_lin]), tuple(rebuilt[n_lin : n_lin + n_con]), tuple(rebuilt[n_lin + n_con :])
+    def presence(x: Presence) -> Presence:
+        unclaimed = tuple(replace(u, table=held[id(u.table)]) for u in x.unclaimed)
+        return replace(x, table=held.get(id(x.table), x.table), unclaimed=unclaimed)
+
+    return map_terms(
+        terms, lambda p: replace(p, table=held[id(p.table)], presences=tuple(presence(x) for x in p.presences))
     )
 
 
@@ -295,7 +298,7 @@ class QueryBuilder:
         if self._read_counts[name] < 2:
             return build()
         if name not in self._named:
-            self._named[name] = _collected(build())
+            self._named[name] = _collected(build(), [x.table for x in self._variable_presence.values()])
         return self._named[name]
 
     def _claimed(self, when: program.Mask, on: tuple[str, ...]) -> pl.DataFrame:

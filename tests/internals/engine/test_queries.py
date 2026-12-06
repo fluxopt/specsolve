@@ -137,6 +137,27 @@ class TestExpressions:
         terms = narrowed_builder().expression(program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims), 'test')
         assert len(presences_of(terms.linear)) == 2, 'one presence for p and one for q'
 
+    @pytest.mark.parametrize(
+        'read',
+        [
+            pytest.param(lambda e: e, id='the expression reads p twice'),
+            pytest.param(lambda e: program.Add(e, P, dims=P.dims), id='the expression and a bare p'),
+        ],
+    )
+    def test_a_shared_expression_narrows_by_its_variables_presence_once(self, read) -> None:
+        """An expression two entries share is held in memory, and its terms still carry `p`'s presence itself, so `p` narrows the rows once (#2269)."""
+        shared = program.ExpressionReference('pp', program.Add(P, P, dims=P.dims), dims=P.dims)
+        zero = program.Constant(0.0, dims=())
+        rows = {f'c{i}': program.Constraint(P.dims, shared, '>=', zero) for i in range(2)}
+        narrowed = narrowed_builder()
+        builder = replace(
+            narrowed,
+            scope=replace(narrowed.scope, program=replace(narrowed.scope.program, constraints=rows)),
+            builds=True,
+        )
+        terms = builder.expression(read(shared), 'test')
+        assert len(presences_of(terms.linear)) == 1, 'one presence for p, however it was read'
+
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
         """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
         with pytest.raises(AssertionError, match='quadratic product in an affine position'):
@@ -370,7 +391,7 @@ class TestShapeOperators:
                 ]
             ]
 
-        assert read(_collected(terms)) == read(terms), 'each collected table lands where its query stood'
+        assert read(_collected(terms, ())) == read(terms), 'each collected table lands where its query stood'
 
     def test_a_region_condition_is_read_once_per_build(self) -> None:
         """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
