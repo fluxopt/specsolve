@@ -190,17 +190,17 @@ def placed(scope: Scope, held: Indexed, table: pl.LazyFrame, index: str) -> pl.L
 
     The index is computed from the row's own coordinate where it can be. At
     every coordinate it is the row-major position. Under a presence keyed by
-    fewer dimensions than the entry has, next to each other, those count as
-    one dimension ([`survivors`][]), and a row's position in it is its rank
-    among the kept coordinates: a join against those few rows, not against
-    the index table, which holds each of them once per coordinate of the
-    other dimensions. Any other entry joins its index table.
+    dimensions next to each other, those count as one dimension
+    ([`survivors`][]), and a row's position in it is its rank among the kept
+    coordinates: a join against those few rows, not against the index table,
+    which holds each of them once per coordinate of the other dimensions. Any
+    other entry joins its index table.
     [`tidy_sources`][specsolve._sources.tidy_sources] admits no label outside
     its dimension, so every coordinate *table* carries is one the entry's
     dimensions hold, as the join would find.
     """
     run = survivors(scope, held)
-    if run is None or (run[0] and run[0] == held.dims):
+    if run is None:
         return join_on(held.table, table, held.dims, 'inner')
     keys, kept = run
     start = pl.lit(held.start, dtype=pl.Int64)

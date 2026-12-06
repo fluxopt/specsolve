@@ -532,7 +532,11 @@ The names the code uses for its own parts. The names a caller meets are in
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
   quadratic or constant; where the variable under it exists; the part of a
-  `cases:` block it covers (`terms.py`).
+  `cases:` block it covers. A presence is the coordinates of a few key
+  dimensions that something exists at, and it stands for every coordinate of
+  the other dimensions. Where an entry is built, which rows a
+  `missing: absent` parameter has and what a `cases:` region claims are each
+  a presence (`terms.py`).
 
 **Carrier**
 : A table of one row per coordinate that values are joined onto: a
@@ -547,8 +551,8 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Admitted coordinates**
 : The coordinates of some dimensions that a condition admits, read off the
-  data once per build. An entry's index table, a variable's presence and a
-  `cases:` region under one condition are all built from the one table
+  data once per build. An entry's index table, its presence and a `cases:`
+  region under one condition are all built from the one table
   (`indices.admitted`).
 
 **Gap**
@@ -569,10 +573,12 @@ The names the code uses for its own parts. The names a caller meets are in
 **Index table** and **share**
 : An entry's index table gives the solver index of each coordinate the
   entry is built at. An entry's indices are one contiguous run, so its
-  share of a solver vector is that run. An index table says whether its
-  entry is dense, built at every coordinate of its dimensions, and what
-  places a term on a dense entry computes the index rather than joining
-  for it (`Indexed`, `indices.py`).
+  share of a solver vector is that run. An index table holds its entry's
+  presence, keyed by the dimensions the entry's condition reads. An entry
+  built at every coordinate of its dimensions is dense and has none. What
+  places a term on an entry computes the index from the term's coordinate
+  where the presence allows it, and joins the index table where it does not
+  (`Indexed`, `indices.placed`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares
