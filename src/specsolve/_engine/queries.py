@@ -304,24 +304,17 @@ class QueryBuilder:
         return held[1] if held is not None else None
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
-        """Presence only for a variable that is not dense under ``missing: absent``, keyed explicitly as [`Presence`][] requires.
+        """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
 
-        A variable is its condition crossed with every dimension the condition
-        does not read, so its presence is keyed by the dimensions it reads.
-        Keyed by all of them, a ``cases:`` region over fewer widens it to
-        their full product. Those coordinates are the ones its index table
-        was built from ([`admitted`][specsolve._engine.indices.admitted]).
-        Named by the variable, so any two of its presences are one to
-        [`Presence.identity`][specsolve._engine.terms.Presence.identity].
+        That one is keyed by the dimensions the variable's condition reads
+        ([`Indexed`][specsolve._engine.indices.Indexed]). Keyed by all of
+        them, a ``cases:`` region over fewer would widen it to their full
+        product.
         """
-        entry = self.scope.program.variables[name]
-        if entry.where is None or entry.missing != 'absent' or self.scope.variables[name].dense:
+        present = self.scope.variables[name].present
+        if present is None or self.scope.program.variables[name].missing != 'absent':
             return ()
-        dims = entry.dims
-        read = tuple(d for d in dims if d in entry.where.dims)
-        if read and len(read) < len(dims):
-            return (Presence(admitted(self.scope, read, entry.where).lazy(), read, of=('variable', name)),)
-        return (Presence(self.scope.variables[name].coordinates(), dims, of=('variable', name)),)
+        return (present,)
 
     def _solved_term(self, name: str) -> Term:
         """A variable at its primal — the constant term a read turns it into, carrying the presence its linear term would.
@@ -354,7 +347,7 @@ class QueryBuilder:
             raise SpecsolveError(solution.no_duals)
         held = solution.constraints[name]
         table = held.valued(solution.dual.alias(CONSTANT))
-        return Term(held.dims, table, 'constant', presences=(Presence(held.coordinates(), held.dims),))
+        return Term(held.dims, table, 'constant', presences=() if held.present is None else (held.present,))
 
     def _read_divisor(self, divisor: Term) -> Term:
         """*divisor* absent wherever it is zero, which is how a reported quotient reads a zero divisor.

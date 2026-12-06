@@ -77,7 +77,7 @@ VARIABLES = {
         pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, COL: pl.Int64}),
         0,
         0,
-        dense=False,
+        None,
     )
 }
 
@@ -232,7 +232,11 @@ def narrowed_builder() -> QueryBuilder:
         objective=PROGRAM.objective,
         dimensions=PROGRAM.dimensions,
     )
-    tables = dict(VARIABLES, q=VARIABLES['p'])
+    nowhere = pl.LazyFrame(schema={'generator': pl.String})
+    tables = {
+        name: replace(VARIABLES['p'], present=Presence(nowhere, ('generator',), of=('variable', name)))
+        for name in ('p', 'q')
+    }
     return QueryBuilder(Scope(masked, attached(), tables))
 
 
@@ -240,7 +244,14 @@ def _wholly_conditioned() -> QueryBuilder:
     """A query builder whose `r` has a condition over every dimension it has."""
     where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
-    held = Indexed(('generator',), pl.LazyFrame(schema={'generator': pl.String, COL: pl.Int64}), 0, 0, dense=False)
+    nowhere = pl.LazyFrame(schema={'generator': pl.String})
+    held = Indexed(
+        ('generator',),
+        nowhere.with_columns(pl.lit(0, dtype=pl.Int64).alias(COL)),
+        0,
+        0,
+        Presence(nowhere, ('generator',), of=('variable', 'r')),
+    )
     return QueryBuilder(Scope(masked, attached(), {'r': held}))
 
 
@@ -248,7 +259,7 @@ def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
     """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
     where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
-    held = Indexed(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, dense=True)
+    held = Indexed(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, None)
     solution = Solution(pl.Series([1.0, 2.0, 3.0]), None, {}, 'the probe solved nothing')
     return QueryBuilder(Scope(masked, attached(), {'r': held}), solution)
 
@@ -315,7 +326,7 @@ class TestShapeOperators:
         )
         total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
         terms = QueryBuilder(
-            Scope(declared(), data, {'p': Indexed(('snapshot', 'generator'), coordinates, 0, 72, dense=True)})
+            Scope(declared(), data, {'p': Indexed(('snapshot', 'generator'), coordinates, 0, 72, None)})
         ).expression(program.Multiply(P, total, dims=P.dims), 'test')
         rows = terms.linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'

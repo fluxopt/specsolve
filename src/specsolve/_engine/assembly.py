@@ -362,7 +362,7 @@ class Assembly:
         else:
             indexed = indices.table(self.scope, v.dims, v.where, COL, start)
         self.n_cols = start + indexed.height
-        self.variables[name] = indices.indexed(self.scope, v.dims, indexed, start)
+        self.variables[name] = indices.indexed(self.scope, ('variable', name), v.dims, v.where, indexed, start)
         if not indexed.height:
             return _stack([], _COLS)
         return self._columns(name, v, indexed.lazy())
@@ -436,7 +436,9 @@ class Assembly:
         if presences and (omitted := self._admitted_rows(c) - indexed.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         self.n_rows = start + indexed.height
-        held = self.constraints[name] = indices.indexed(self.scope, c.dims, indexed, start)
+        held = self.constraints[name] = indices.indexed(
+            self.scope, ('constraint', name), c.dims, c.where, indexed, start
+        )
 
         rows = self._constant_side(name, c, held.table, constant)
         _record(self.measured.rhs, name, rows, 'rhs')
@@ -472,7 +474,9 @@ class Assembly:
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self.constraints[name] = indices.indexed(self.scope, c.dims, self._empty_table(c.dims, ROW), start)
+        self.constraints[name] = indices.indexed(
+            self.scope, ('constraint', name), c.dims, c.where, self._empty_table(c.dims, ROW), start
+        )
         return _stack([], _ROWS), None, None
 
     def _terms(
@@ -495,9 +499,10 @@ class Assembly:
     ) -> pl.DataFrame:
         """*c*'s *linear* terms placed on the rows *held* indexes, as [`_matrix_share`][] returns them.
 
-        Where *held* is dense, a term over all of *c*'s dimensions computes its
-        row ([`_dense_row`][]) instead of joining, and a constraint whose one
-        term is a variable built at every coordinate computes its coefficients
+        A term over all of *c*'s dimensions finds its row from its own
+        coordinate where *held* allows it ([`indices.placed`][specsolve._engine.indices.placed]),
+        and a constraint built at every coordinate whose one term is a
+        variable or a sum of one computes its coefficients
         ([`_computed_coefficients`][]).
         """
         if not linear:
@@ -509,8 +514,8 @@ class Assembly:
         tables = []
         for p, sign in linear:
             terms = _without_zeros(p.table)
-            if held.dense and set(p.dims) == set(c.dims):
-                placed = terms.with_columns(self._dense_row(c.dims, held.start).alias(ROW))
+            if set(p.dims) == set(c.dims):
+                placed = indices.placed(self.scope, held, terms, ROW)
             else:
                 placed = join_on(held.table, terms, p.dims, 'inner')
             tables.append(
@@ -527,8 +532,9 @@ class Assembly:
 
         ``None`` unless *p* is a bare variable or a sum of one
         ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable])
-        that has *c*'s dimensions, and the variable has no condition or one
-        that reads only dimensions the sum removes, next to each other ([`_survivors`][]). Then a coefficient's row and
+        that has *c*'s dimensions, and the variable is built at every
+        coordinate or its presence is keyed only by dimensions the sum removes,
+        next to each other ([`indices.survivors`][specsolve._engine.indices.survivors]). Then a coefficient's row and
         column are both row-major positions, so they are listed in *c*'s row
         order ([`_row_major_grid`][]): no join finds them, no sort orders
         them, and no two land on one row and column.
@@ -538,7 +544,7 @@ class Assembly:
             return None
         held = self.variables[name]
         sizes = {d: self.attached.dimensions[d].size for d in held.dims}
-        survivors = self._survivors(name, held, sizes)
+        survivors = indices.survivors(self.scope, held)
         if survivors is None:
             return None
         dims, read = held.dims, survivors[0]
@@ -558,26 +564,6 @@ class Assembly:
             }
         )
 
-    def _survivors(self, name: str, held: indices.Indexed, sizes: dict[str, int]) -> tuple[tuple[str, ...], int] | None:
-        """The dimensions variable *name*'s condition reads, and how many of their coordinates it keeps.
-
-        ``((), 1)`` for a variable with no condition, which is also what the
-        build leaves of a condition that keeps every coordinate. Otherwise the
-        variable is those coordinates crossed with
-        every coordinate of the dimensions the condition does not read, in
-        row-major order, so where the read dimensions stand next to each
-        other they count as one dimension whose positions are the kept
-        coordinates. ``None`` where they do not, and for a condition that reads
-        none of the variable's dimensions and so keeps nothing.
-        """
-        where = self.program.variables[name].where
-        if where is None:
-            return (), 1
-        read = tuple(d for d in held.dims if d in where.dims)
-        if not read or held.dims[held.dims.index(read[0]) :][: len(read)] != read:
-            return None
-        return read, held.height // math.prod(n for d, n in sizes.items() if d not in read)
-
     def _constant_side(
         self, name: str, c: program.Constraint, table: pl.LazyFrame, constant: list[tuple[Term, float]]
     ) -> pl.DataFrame:
@@ -594,17 +580,6 @@ class Assembly:
             subject,
         )
         return indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
-
-    def _dense_row(self, dims: tuple[str, ...], start: int) -> pl.Expr:
-        """The row a coordinate lands on in an entry indexed over the whole product of *dims* from *start*.
-
-        Such an entry numbers its rows row-major over the positions
-        ([`indices.table`][specsolve._engine.indices.table]), so a term
-        computes its row from its own coordinate rather than joining the entry's rows.
-        [`tidy_sources`][specsolve._sources.tidy_sources] admits no label outside its dimension, so every coordinate a
-        term carries is a row of the entry, as the join would find.
-        """
-        return pl.lit(start, dtype=pl.Int64) + self.scope.row_major(dims, self.scope.position_of)
 
     def _quadratic_share(
         self,
