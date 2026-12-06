@@ -15,6 +15,7 @@ from specsolve._engine.conditions import narrowed
 from specsolve._engine.indices import Indexed
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
+from specsolve._engine.terms import presences_of
 from specsolve._names import COEFF, COL, CONSTANT
 from specsolve.errors import SpecsolveError
 
@@ -131,6 +132,11 @@ class TestExpressions:
         assert columns(term.table) == ['snapshot', 'generator', COL, COEFF]
         assert 'JOIN' in query(term.table)
 
+    def test_a_variable_referenced_twice_narrows_the_rows_once(self):
+        """`p + q + p` narrows by the presences of `p` and `q`, once each: a second semi join by one removes no row (#2323)."""
+        terms = narrowed_builder().expression(program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims), 'test')
+        assert len(presences_of(terms.linear)) == 2, 'one presence for p and one for q'
+
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
         """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
         with pytest.raises(AssertionError, match='quadratic product in an affine position'):
@@ -218,6 +224,18 @@ class TestShapeOperators:
 
         alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         assert joins(alone.linear[0].table) == 0
+
+    def test_a_reduction_narrows_a_term_by_each_presence_once(self):
+        """In `sum(p + q + p)` each term is narrowed by the one presence it does not carry: a repeat removes no row (#2323)."""
+        terms = narrowed_builder().expression(
+            program.Sum(
+                program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims),
+                (program.Axis('generator'),),
+                dims=('snapshot',),
+            ),
+            'test',
+        )
+        assert [joins(t.table) for t in terms.linear] == [1, 1, 1], 'p by q, q by p once, the second p by q'
 
     def test_a_reduction_narrows_by_existence_and_does_not_deduplicate(self):
         """A semi-join asks whether a key occurs, so a distinct on its right changes no row."""
