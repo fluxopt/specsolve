@@ -455,10 +455,13 @@ class Assembly:
         """*c*'s *linear* terms placed on the rows of *table*, numbered from *start*, as [`_matrix_share`][] returns them.
 
         *dense* says *table* is the whole product of *c*'s dimensions, so a term
-        over all of them computes its row ([`_dense_row`][]) instead of joining.
+        over all of them computes its row ([`_dense_row`][]) instead of joining,
+        and a lone term that is a whole variable is laid out in order ([`_whole_share`][]).
         """
         if not linear:
             return _stack([], _MATRIX)
+        if dense and len(linear) == 1 and (share := self._whole_share(c, start, *linear[0])) is not None:
+            return share
         tables = []
         for p, sign in linear:
             terms = _without_zeros(p.table)
@@ -474,6 +477,32 @@ class Assembly:
                 )
             )
         return self._matrix_share(tables, f"constraint '{name}'", c.lhs, c.rhs)
+
+    def _whole_share(self, c: program.Constraint, start: int, p: Term, sign: float) -> pl.DataFrame | None:
+        """*sign* times a whole variable, summed over the dimensions *c* lacks, on *c*'s every row from *start*.
+
+        ``None`` unless *p* is such a variable ([`QueryBuilder.variable_of`][specsolve._engine.queries.QueryBuilder.variable_of])
+        over *c*'s dimensions and holds every coordinate of its own. Then its
+        columns are row-major over their positions as *c*'s rows are, so both
+        are counted out in *c*'s row order: no join places a term, no sort
+        turns the variable's order into the constraint's, and no cell repeats.
+        """
+        name = self.builder.variable_of(p)
+        if name is None or set(p.dims) != set(c.dims):
+            return None
+        dims = self.program.variables[name].dims
+        sizes = {d: self.scope.data.dimensions[d].size for d in dims}
+        held = self.variables[name]
+        if held.height != math.prod(sizes.values()):
+            return None
+        over = tuple(d for d in dims if d not in c.dims)
+        count = pl.int_range(0, held.height, dtype=pl.Int64)
+        position = _digits(count, (*c.dims, *over), sizes)
+        return pl.select(
+            (start + count // math.prod(sizes[d] for d in over)).alias(ROW),
+            (held.start + self.scope.row_major(dims, position.__getitem__)).cast(_DTYPES[COL]).alias(COL),
+            pl.repeat(sign, held.height, dtype=pl.Float64).alias(COEFF),
+        )
 
     def _constant_side(
         self, name: str, c: program.Constraint, table: pl.LazyFrame, constant: list[tuple[Term, float]]
@@ -859,6 +888,16 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     """
     nearest = bound.round()
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
+
+
+def _digits(count: pl.Expr, dims: tuple[str, ...], sizes: dict[str, int]) -> dict[str, pl.Expr]:
+    """Each of *dims*' positions in the coordinate *count* numbers, counting row-major over *dims*."""
+    digits = {}
+    stride = 1
+    for d in reversed(dims):
+        digits[d] = (count // stride) % sizes[d]
+        stride *= sizes[d]
+    return digits
 
 
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
