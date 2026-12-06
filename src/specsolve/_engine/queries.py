@@ -164,6 +164,9 @@ class QueryBuilder:
     _claims: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
     )
+    _variable_presence: dict[tuple[str, tuple[str, ...]], Presence] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     # ------------------------------------------------------------------
     # bounds
@@ -314,17 +317,24 @@ class QueryBuilder:
         A variable is its condition crossed with every dimension the condition
         does not read, so its presence is keyed by the dimensions it reads.
         Keyed by all of them, a ``cases:`` region over fewer widens it to
-        their full product.
+        their full product. Built on the first reference over *dims* and
+        handed back on every later one, so that a presence two terms share
+        is the same object, which [`Presence.identity`][specsolve._engine.terms.Presence.identity] compares.
         """
         entry = self.scope.program.variables[name]
         if entry.where is None or entry.missing != 'absent':
             return ()
-        read = tuple(d for d in dims if d in entry.where.dims)
+        if (name, dims) not in self._variable_presence:
+            self._variable_presence[name, dims] = self._built_presence(name, dims, entry.where)
+        return (self._variable_presence[name, dims],)
+
+    def _built_presence(self, name: str, dims: tuple[str, ...], where: program.Mask) -> Presence:
+        read = tuple(d for d in dims if d in where.dims)
         if read and len(read) < len(dims):
             if name not in self._variable_keys:
-                self._variable_keys[name] = narrowed(self.scope, read, entry.where).select(*read).pipe(collected)
-            return (Presence(self._variable_keys[name].lazy(), read),)
-        return (Presence(_presence(self.scope.variables[name], dims, COL), dims),)
+                self._variable_keys[name] = narrowed(self.scope, read, where).select(*read).pipe(collected)
+            return Presence(self._variable_keys[name].lazy(), read)
+        return Presence(_presence(self.scope.variables[name], dims, COL), dims)
 
     def _solved_term(self, name: str) -> Term:
         """A variable at its primal — the constant term a read turns it into, carrying the presence its linear term would.
@@ -501,7 +511,11 @@ class QueryBuilder:
         all land nowhere. Asked of the term rather than the relation for that
         last reason. A `missing: 0` parameter short of a label leaves the sum one
         term fewer. Only for a constant term: a sum of no variable has no column
-        to put a zero on, and its row stands on its constants alone.
+        to put a zero on, and its row stands on its constants alone. A zero
+        stays inside the presences *p* carries, as every term's rows do
+        ([`propagate_absence`][specsolve._engine.terms.propagate_absence]):
+        a window whose width is absent is no window, and a power of its zero
+        would be a coefficient.
         """
         if p.kind != 'constant':
             return p
@@ -511,6 +525,8 @@ class QueryBuilder:
         first = self.scope.data.dimensions[p.dims[0]].table.select(pl.col(LABEL).alias(p.dims[0]))
         universe = self.scope.spread(first, p.dims[1:])
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
+        for x in p.presences:
+            empty = x.narrow(empty, x.join_columns(p.dims))
         zeros = empty.with_columns(pl.lit(0.0, dtype=pl.Float64).alias(CONSTANT)).select(*p.dims, *p.carried)
         return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros]))
 
