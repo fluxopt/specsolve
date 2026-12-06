@@ -160,7 +160,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Each special-ordered set as its header line and one line per member.
 
     The stream arrives grouped by set and ascending in weight, so the key is the
-    member's own index, doubled to leave the header a slot before its first
+    member's own index, doubled to leave the header a key before its first
     member.
     """
     members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))

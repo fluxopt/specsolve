@@ -146,6 +146,11 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
   parameter's table can. A table that is not dense leaves the coordinates it
   has no row for to `missing:`.
 
+**Sparse**
+: Not dense: short of a row at one coordinate or more. A build reports the
+  parameters attached sparse in
+  [`Diagnostics.sparse_parameters`](api.md#specsolve.types.Diagnostics).
+
 **Flag**
 : A parameter of `0` and `1` that a `where:` reads, such as `committable`, so
   that the data switches entries on or off.
@@ -238,6 +243,9 @@ word to write. A plural is refused with its word.
 | `seam`, `tax`, `closure` | the plain thing |
 | `handover`, `owned` | horizon end, the window's horizon |
 | `matrix entry` | coefficient |
+| `slot` | coordinate; position, for where a solver index lands |
+| `hole` | gap, for a coordinate with no row or no value |
+| `model tables`, `indexed table` | sink tables, index table |
 | `door` | the function by name: `tidy_sources`, `as_program` |
 | `held sweep`, `spilled sweep` | a sweep in memory, an archived sweep |
 

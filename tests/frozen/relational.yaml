@@ -26,7 +26,7 @@ models:
     parameters: {k: {dims: [t]}, d: {dims: [t]}, load: {dims: []}}
     variables: {x: {dims: [t], where: t != 2, bounds: {lower: 0}}}
     objective: {sense: minimize, expression: 'sum(x, over=t)'}
-  # A constant beside a term absent at t = 2; the powers of ten make a disagreement name the slot it kept.
+  # A constant beside a term absent at t = 2; the powers of ten make a disagreement name the coordinate it kept.
   - &absent_slot
     dimensions: {t: {dtype: int, ordered: true}, r: {dtype: str}}
     relations: {r_of: {key: t, values: r}}
@@ -203,7 +203,7 @@ cases:
     patch: {constraints.bal: {dims: [], expression: 'sum(sum_back(x * k + d, along=t, window=2), over=t) >= load'}}
     expect: {objective: 3.0}
   - &slot
-    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/sum-over
+    id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/sum-over
     why: Every operator that moves along a dimension drops the constant with the term, and the linopy lane is the reference (#1142).
     spec: *absent_slot
     patch: {constraints.bal: {dims: [], expression: 'sum(x * k + d, over=t) >= load'}}
@@ -212,24 +212,24 @@ cases:
     tolerance: 1.0e-9
     expect: {objective: 989.0}
   - <<: *slot
-    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/sum-by
+    id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/sum-by
     patch: {constraints.bal: {dims: [], expression: 'sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load'}}
   - <<: *slot
-    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/shift-forward
+    id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/shift-forward
     patch: {constraints.bal: {dims: [], expression: 'sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load'}}
   - <<: *slot
-    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/shift-back
+    id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/shift-back
     patch: {constraints.bal: {dims: [], expression: 'sum(shift(x * k + d, along=t, offset=-1, edge=0), over=t) >= load'}}
     expect: {objective: 990.0}
   - <<: *slot
-    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/shift-wrap
+    id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/shift-wrap
     patch: {constraints.bal: {dims: [], expression: "sum(shift(x * k + d, along=t, offset=1, edge='wrap'), over=t) >= load"}}
   - <<: *slot
-    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/at
+    id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/at
     patch: {constraints.bal: {dims: [], expression: 'sum(at(sum(x * k + d, over=t, by=r_of[r]), by=r_of[r]), over=t) >= load'}}
     expect: {objective: 489.0}
   - <<: *slot
-    id: a-constant-at-an-absent-slot-reads-the-same-on-both-lanes/sum-back
+    id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/sum-back
     patch: {constraints.bal: {dims: [], expression: 'sum(sum_back(x * k + d, along=t, window=2), over=t) >= load'}}
     expect: {objective: 489.0}
   - id: a-column-name-outside-the-declared-dims-is-an-error

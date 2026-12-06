@@ -107,7 +107,7 @@ data:
 
 cases:
   - id: a-zero-edge-fills-the-boundary-and-not-an-absence-already-there
-    why: The row at t=0 is the vacated edge and is filled; t=2 reads a slot absent for its own reason and drops (#987).
+    why: The row at t=0 is the vacated edge and is filled; t=2 reads a coordinate absent for its own reason and drops (#987).
     spec: tests/frozen/models/narrowed_operand.yaml
     patch: {constraints.link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0)'}}
     sources: {t: [0, 1, 2], usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
@@ -234,7 +234,7 @@ cases:
     patch: {constraints.c.expression: "y <= shift(x, along=t, offset=off, edge='wrap')", variables.x.where: t > 0}
     expect: {rows: 2, objective: 40.0}
   - id: a-named-offset-must-say-what-the-vacated-positions-contribute
-    why: A per-entity offset vacates a different slot per entity, which a presence table keyed by the dimension cannot carry.
+    why: A per-entity offset vacates a different coordinate per entity, which a presence table keyed by the dimension cannot carry.
     spec:
       dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
       parameters: {lead: {dims: [g], dtype: int}}
@@ -353,7 +353,7 @@ cases:
     patch: {constraints.r: {dims: [t], expression: 'x <= shift(dt, along=t, offset=1, edge=0)'}}
     expect: {primal: {x: [0.0, 5.0, 6.0]}}
   - id: a-bare-shift-over-data-is-refused-rather-than-filled
-    why: A parameter has no absence to propagate, so the slot with no value is refused at load (#289).
+    why: A parameter has no absence to propagate, so the coordinate with no value is refused at load (#289).
     spec: *reindexed
     patch: {constraints.r: {dims: [t], expression: 'x <= shift(dt, along=t, offset=1)'}}
     call: check

@@ -237,11 +237,11 @@ def operator_sum_back(array: Any, *, over: str, within: Any, wrap: bool, by: Any
     the data asks for — a bound read from data, sound because it decides how
     many *terms* are added rather than what the program does.
 
-    A position the window cannot reach, or an absent slot it reaches,
+    A position the window cannot reach, or an absent coordinate it reaches,
     contributes a **zero**, never an absence: a window is a sum, so an absent
     term is one term fewer and a window at the first position is short,
     not empty. A window that reaches nothing, a width of zero or only absent
-    slots, is an empty sum and reads zero; a row it leaves with no variable
+    coordinates, is an empty sum and reads zero; a row it leaves with no variable
     stays, with its constants alone.
 
     ``by=`` stops the window at each group's edge. A coordinate with no
@@ -277,9 +277,9 @@ def _widest(within: Any) -> int:
 
     A coordinate the relation maps nowhere asks for no window: a width read
     through one carries the operand's own absence there (:func:`_per_group`),
-    so the maximum skips the holes rather than coming back absent itself, and
+    so the maximum skips the gaps rather than coming back absent itself, and
     a width no coordinate carries at all is a window of nothing. The lag loop
-    takes it from there — ``within > lag`` is false at a hole, so the
+    takes it from there — ``within > lag`` is false at a gap, so the
     coordinate contributes no term and keeps no row.
     """
     if not isinstance(within, xr.DataArray):
@@ -313,7 +313,7 @@ def _present(mappings: tuple[Any, ...]) -> Any:
 def _reindexed(summed: Any, *, into: tuple[str, ...], labels: Mapping[str, pd.Index]) -> Any:
     """*summed* over exactly the declared labels, empty groups filled with an empty sum.
 
-    Reindexing onto a label no key reached creates an **absent** slot, and
+    Reindexing onto a label no key reached creates an **absent** coordinate, and
     the unstacked multi-key groupby invents the combinations no key lands on
     the same way. Neither is an absence in this language: a group with no
     labels holds the empty sum, which is 0. ``fillna`` reaches the constant of
@@ -362,7 +362,7 @@ def _absent_where_unread(offset: Any, gather: Callable[[Any], Any]) -> Any:
     """*gather* at *offset*, absent wherever *offset* is NaN — a ``missing: absent`` row — whatever the edge.
 
     The gather takes a stand-in of 0 there and is emptied after, so no edge
-    fills the slot: a NaN in the arithmetic would read as off the axis, which a
+    fills the coordinate: a NaN in the arithmetic would read as off the axis, which a
     fill writes.
     """
     if not isinstance(offset, xr.DataArray) or bool(offset.notnull().all()):
