@@ -346,7 +346,7 @@ class Assembly:
         elif indexed is None:
             indexed = indices.from_positions(self.scope, dims, positions, ROW, start)
         elif kept is not None:
-            indexed = indices.renumbered(indexed.filter(kept), dims, ROW, start)
+            indexed = indices.numbered(indexed.filter(kept), dims, ROW, start)
         return coefficients.select((pl.col('index') + start).alias(ROW), COL, COEFF), indexed, positions
 
     def _sides_by_position(
