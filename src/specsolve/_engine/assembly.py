@@ -456,12 +456,12 @@ class Assembly:
 
         *dense* says *table* is the whole product of *c*'s dimensions, so a term
         over all of them computes its row ([`_dense_row`][]) instead of joining,
-        and a constraint whose one term is a variable with no gaps computes all
-        of its cells ([`_computed_cells`][]).
+        and a constraint whose one term is a variable built at every coordinate
+        computes its coefficients ([`_computed_coefficients`][]).
         """
         if not linear:
             return _stack([], _MATRIX)
-        if dense and len(linear) == 1 and (share := self._computed_cells(c, start, *linear[0])) is not None:
+        if dense and len(linear) == 1 and (share := self._computed_coefficients(c, start, *linear[0])) is not None:
             return share
         tables = []
         for p, sign in linear:
@@ -479,18 +479,18 @@ class Assembly:
             )
         return self._matrix_share(tables, f"constraint '{name}'", c.lhs, c.rhs)
 
-    def _computed_cells(self, c: program.Constraint, start: int, p: Term, sign: float) -> pl.DataFrame | None:
-        """The matrix cells of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
+    def _computed_coefficients(self, c: program.Constraint, start: int, p: Term, sign: float) -> pl.DataFrame | None:
+        """The coefficients of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
 
-        ``None`` unless *p* is a variable as written or summed
-        ([`QueryBuilder.plain_variable`][specsolve._engine.queries.QueryBuilder.plain_variable]),
+        ``None`` unless *p* is a bare variable or a sum of one
+        ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable]),
         it has *c*'s dimensions, and the variable has a column at every
-        combination of its dimensions' labels. Then a cell's row and column are
-        both row-major positions, so every cell is computed from its number in
-        *c*'s row order: no join finds them, no sort orders them, and no two land
-        on one cell.
+        coordinate of its dimensions. Then a coefficient's row and column are
+        both row-major positions, so each is computed from its number in *c*'s
+        row order: no join finds them, no sort orders them, and no two land on
+        one row and column.
         """
-        name = self.builder.plain_variable(p)
+        name = self.builder.bare_variable(p)
         if name is None or set(p.dims) != set(c.dims):
             return None
         dims = self.program.variables[name].dims

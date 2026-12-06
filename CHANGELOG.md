@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- perf(engine): a constraint that sums a variable with no gaps builds faster ([#2334](https://github.com/fluxopt/specsolve/pull/2334))
+- perf(engine): a constraint that sums a variable built at every coordinate builds faster ([#2334](https://github.com/fluxopt/specsolve/pull/2334))
 - perf(engine): a zero coefficient leaves every constraint before it is placed on its row ([#2327](https://github.com/fluxopt/specsolve/pull/2327))
 - perf(engine): a named expression several entries read is built once ([#2269](https://github.com/fluxopt/specsolve/pull/2269))
 - perf(engine): a variable builds as fast whichever of its dimensions its condition reads ([#2325](https://github.com/fluxopt/specsolve/pull/2325))

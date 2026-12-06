@@ -373,7 +373,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(['b', 'c'], 'sum(2 * x, over=a) <= 1', None, id='scaled'),
         ],
     )
-    def test_a_variable_with_no_gaps_gives_the_same_matrix_computed_as_joined(
+    def test_a_variable_built_at_every_coordinate_gives_the_same_matrix_computed_as_joined(
         self,
         dims: list[str],
         expression: str,
@@ -381,7 +381,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         survivors: list[bool] | None,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        """A variable with a column at every combination of its labels, computed in the constraint's row order, gives the cells joining and sorting give."""
+        """A variable built at every coordinate, computed in the constraint's row order, gives the coefficients joining and sorting give."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
         constraint = {'dims': dims, 'expression': expression} | ({'where': where} if where else {})
         spec = {
@@ -408,13 +408,15 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix
 
         computed = matrix()
-        monkeypatch.setattr(QueryBuilder, 'plain_variable', lambda self, p: None)
+        monkeypatch.setattr(QueryBuilder, 'bare_variable', lambda self, p: None)
         joined = matrix()
 
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
-        assert computed.equals(joined), f'the computed cells differ from the joined ones:\n{computed}\n{joined}'
+        assert computed.equals(joined), f'the computed coefficients differ from the joined ones:\n{computed}\n{joined}'
 
-    def test_a_sum_of_a_variable_with_no_gaps_is_computed_not_joined_and_sorted(self, monkeypatch: pytest.MonkeyPatch):
+    def test_a_sum_of_a_variable_built_at_every_coordinate_is_computed_not_joined_and_sorted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
         """`sum(x, over=a)` on every `(b, c)` is computed in row order, so it skips the step that joins and sorts terms."""
         spec = {
             'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
@@ -431,7 +433,7 @@ class TestWhatReachesTheSolverAsACoefficient:
 
         monkeypatch.setattr(Assembly, '_matrix_share', recording)
         with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': [0, 1, 2, 3, 4]}) as model:
-            assert model._built.tables.matrix.height == 60, 'one cell for each of the 3 x 4 x 5 columns'
+            assert model._built.tables.matrix.height == 60, 'one coefficient for each of the 3 x 4 x 5 columns'
 
         assert stacked == [], 'the sum went through the step that joins and sorts terms'
 
