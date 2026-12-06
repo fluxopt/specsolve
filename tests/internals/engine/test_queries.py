@@ -15,7 +15,7 @@ from specsolve._engine.conditions import narrowed
 from specsolve._engine.indices import Indexed
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
-from specsolve._engine.terms import ExpressionTerms
+from specsolve._engine.terms import presences_of
 from specsolve._names import COEFF, COL, CONSTANT
 from specsolve.errors import SpecsolveError
 
@@ -132,6 +132,11 @@ class TestExpressions:
         assert columns(term.table) == ['snapshot', 'generator', COL, COEFF]
         assert 'JOIN' in query(term.table)
 
+    def test_a_variable_referenced_twice_narrows_the_rows_once(self):
+        """`p + q + p` narrows by the presences of `p` and `q`, once each: a second semi join by one removes no row (#2323)."""
+        terms = narrowed_builder().expression(program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims), 'test')
+        assert len(presences_of(terms.linear)) == 2, 'one presence for p and one for q'
+
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
         """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
         with pytest.raises(AssertionError, match='quadratic product in an affine position'):
@@ -174,17 +179,6 @@ def _with_pu(rows: pl.DataFrame) -> QueryBuilder:
 _EVERY_SNAPSHOT = pl.DataFrame(
     {'snapshot': [s for s in range(24) for _ in ('g0', 'g1')], 'generator': ['g0', 'g1'] * 24, 'value': 1.0}
 )
-
-
-#: A named expression, `cost * p`, for the cases that read it from one entry or two.
-COST_P = program.ExpressionReference('cost_p', program.Multiply(P, COST, dims=P.dims), dims=P.dims)
-
-
-def _reading_cost_p(entries: int) -> QueryBuilder:
-    """A builder for a build whose *entries* constraints each read `cost_p` once."""
-    zero = program.Constant(0.0, dims=())
-    rows = {f'c{i}': program.Constraint(P.dims, COST_P, '>=', zero) for i in range(entries)}
-    return QueryBuilder(Scope(replace(PROGRAM, constraints=rows), attached(), VARIABLES), builds=True)
 
 
 class TestShapeOperators:
@@ -230,6 +224,18 @@ class TestShapeOperators:
 
         alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         assert joins(alone.linear[0].table) == 0
+
+    def test_a_reduction_narrows_a_term_by_each_presence_once(self):
+        """In `sum(p + q + p)` each term is narrowed by the one presence it does not carry: a repeat removes no row (#2323)."""
+        terms = narrowed_builder().expression(
+            program.Sum(
+                program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims),
+                (program.Axis('generator'),),
+                dims=('snapshot',),
+            ),
+            'test',
+        )
+        assert [joins(t.table) for t in terms.linear] == [1, 1, 1], 'p by q, q by p once, the second p by q'
 
     def test_a_reduction_narrows_by_existence_and_does_not_deduplicate(self):
         """A semi-join asks whether a key occurs, so a distinct on its right changes no row."""
@@ -289,33 +295,6 @@ class TestShapeOperators:
             'the claimed form keeps the rows the written-out complement keeps, no more, none twice'
         )
         assert kept.height > 0, 'the case admits some row, so the comparison is not of two empty tables'
-
-    @pytest.mark.parametrize(
-        ('entries', 'built'),
-        [
-            pytest.param(2, 1, id='read by two entries, built once'),
-            pytest.param(1, 2, id='read by one entry, built at each ask'),
-        ],
-    )
-    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(self, entries: int, built: int) -> None:
-        """Each entry runs its own query, so an expression two of them read is held in memory once; one entry's stays a query its joins push into."""
-        builder, calls = _reading_cost_p(entries), []
-
-        def build() -> ExpressionTerms:
-            calls.append(1)
-            return ExpressionTerms((), ())
-
-        first, second = builder._named_terms('cost_p', build), builder._named_terms('cost_p', build)
-        assert len(calls) == built, 'the expression is built once where the program reads it twice'
-        assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
-
-    def test_a_region_condition_is_read_once_per_build(self) -> None:
-        """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
-        builder = _reading_cost_p(1)
-        when = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
-        assert builder._claimed(when, ('generator',)) is builder._claimed(when, ('generator',)), (
-            'a second region testing the same condition reuses the first read'
-        )
 
     def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality(self):
         """Linopy parity: summing a snapshot-only term over `generator` repeats it."""

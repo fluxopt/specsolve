@@ -34,6 +34,7 @@ Step = Literal[
     'fill',
     'specialize',
     'assumptions',
+    'splice',
     'variable',
     'sos',
     'constraint',

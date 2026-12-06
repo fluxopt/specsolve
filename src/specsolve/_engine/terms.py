@@ -85,6 +85,10 @@ class Presence:
         keys = self.keys(term_dims)
         return tuple(dict.fromkeys((*keys, *(d for u in self.unclaimed for d in u.on))))
 
+    def identity(self, term_dims: tuple[str, ...]) -> tuple[object, ...]:
+        """What two presences that narrow a term over *term_dims* alike share: the same tables on the same columns."""
+        return (id(self.table), self.keys(term_dims), tuple((id(u.table), u.on) for u in self.unclaimed))
+
     def keyed(self, term_dims: tuple[str, ...]) -> Presence:
         """This presence with its keys spelled out, for a term that leaves *term_dims* behind."""
         return replace(self, joined_on=self.keys(term_dims))
@@ -253,8 +257,14 @@ def presences_of(terms: Sequence[Term]) -> list[Presence]:
     """The presence tables a constraint's rows — or a read's — have to be contained in.
 
     Each leaves with its join columns spelled out, since indexing cannot know the term it came from.
+    One that two terms share leaves once: a second semi join by it removes no
+    row and still costs a pass over every row the first left.
     """
-    return [x.keyed(p.dims) for p in terms for x in p.presences]
+    unique: dict[tuple[object, ...], Presence] = {}
+    for p in terms:
+        for x in p.presences:
+            unique.setdefault(x.identity(p.dims), x.keyed(p.dims))
+    return list(unique.values())
 
 
 #: How a node's output rows relate to its input slots.
@@ -309,7 +319,10 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     A term lacking a dimension a presence is joined on is first repeated
     along it, never along a dimension in *along*, which the operator refuses itself
     ([`refuse_a_term_without_the_dims`][]). A term is never narrowed
-    by its own presence: its rows are inside it by construction.
+    by a presence it carries itself, whichever term it came from: its rows
+    are inside it by construction. Nor twice by one presence that several
+    other terms carry: a second semi join removes no row and still costs a
+    pass over every row the first left.
     """
     absent = [(p, x) for p in (*terms.linear, *terms.quadratic, *terms.constant) for x in p.presences]
     if not absent:
@@ -317,9 +330,12 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
 
     def narrow(p: Term) -> Term:
         table, dims, narrowed = p.table, p.dims, False
+        held = {x.identity(p.dims) for x in p.presences}
         for source, presence in absent:
-            if source is p:
+            identity = presence.identity(source.dims)
+            if source is p or identity in held:
                 continue
+            held.add(identity)
             on = list(presence.join_columns(source.dims))
             missing = [d for d in on if d not in dims]
             if any(d in along for d in missing):

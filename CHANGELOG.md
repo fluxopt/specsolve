@@ -8,8 +8,11 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - perf(engine): a constraint, a where or a bound over data with a value at every coordinate reads it by position rather than by a join ([#2300](https://github.com/fluxopt/specsolve/pull/2300))
-- perf(engine): a term whose coefficient is exactly zero is left out before it is placed on its row ([#2270](https://github.com/fluxopt/specsolve/pull/2270))
-- perf(engine): a named expression several entries read is built once ([#2269](https://github.com/fluxopt/specsolve/pull/2269))
+- perf(engine): a term whose coefficient is exactly zero is left out before it is placed on its row ([#2324](https://github.com/fluxopt/specsolve/pull/2324))
+- perf(engine): a sum or a constraint whose terms read the same conditioned variable builds faster ([#2323](https://github.com/fluxopt/specsolve/pull/2323))
+- perf(engine): an update that gives a linear constraint's coefficients new numbers at the coordinates they had skips most of the build ([#2071](https://github.com/fluxopt/specsolve/pull/2071))
+- perf(engine): an update that gives a bound, a right-hand side or a cost new numbers at the coordinates it had skips most of the build ([#2070](https://github.com/fluxopt/specsolve/pull/2070))
+- feat(api): a written LP or MPS file can name each variable and constraint by its declaration and coordinate ([#1795](https://github.com/fluxopt/specsolve/pull/1795))
 - perf(engine): a case whose when: reads every dimension of its expression builds faster ([#2268](https://github.com/fluxopt/specsolve/pull/2268))
 - perf(engine): a case whose when: reads fewer dimensions than its expression builds faster ([#2267](https://github.com/fluxopt/specsolve/pull/2267))
 - perf(sinks): a loaded solver takes a linear constraint's new coefficients in place rather than loading the model again ([#2072](https://github.com/fluxopt/specsolve/pull/2072))
