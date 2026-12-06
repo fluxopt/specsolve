@@ -19,7 +19,7 @@ from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices
-from specsolve._engine.queries import QueryBuilder
+from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty, specialized_on
 from specsolve._engine.terms import Term, presences_of
@@ -171,13 +171,13 @@ class Assembly:
         self.variables: dict[str, indices.Indexed] = {}
         self.constraints: dict[str, indices.Indexed] = {}
         self.scope = Scope(self.program, attached, self.variables)
-        self.builder = QueryBuilder(self.scope, builds=True)
+        self.builder = QueryBuilder(self.scope, builds=True, shared=shared_expressions(self.program))
         self.n_cols = 0
         self.n_rows = 0
         #: How many special-ordered sets have been numbered, contiguous ``0..n-1`` across the model.
         self.n_sets = 0
         self._empty_tables = {}
-        self._where_coordinates: dict[tuple[tuple[str, ...], Mask], pl.DataFrame] = {}
+        self._admitted: dict[tuple[tuple[str, ...], Mask], pl.DataFrame] = {}
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
@@ -416,12 +416,12 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
-    def _where_rows(self, dims: tuple[str, ...], where: program.Mask, start: int) -> pl.DataFrame:
+    def _admitted_rows(self, dims: tuple[str, ...], where: program.Mask, start: int) -> pl.DataFrame:
         """The coordinates over *dims* that *where* keeps, numbered from *start*, read once per build however many constraints share it."""
         key = (dims, where)
-        if key not in self._where_coordinates:
-            self._where_coordinates[key] = indices.table(self.scope, dims, where, ROW, 0)
-        rows = self._where_coordinates[key]
+        if key not in self._admitted:
+            self._admitted[key] = indices.table(self.scope, dims, where, ROW, 0)
+        rows = self._admitted[key]
         return rows.with_columns((pl.col(ROW) + start).set_sorted()) if start else rows
 
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
@@ -437,7 +437,7 @@ class Assembly:
         start = self.n_rows
         if is_empty(c, self.attached):
             return self._without_a_row(name, c, self._empty_table(c.dims, ROW), start)
-        admitted = None if c.where is None else self._where_rows(c.dims, c.where, start)
+        admitted = None if c.where is None else self._admitted_rows(c.dims, c.where, start)
         if admitted is not None and not admitted.height:
             return self._without_a_row(name, c, admitted, start)
         linear, quadratic, constant = self._terms(name, c)
