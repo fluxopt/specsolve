@@ -160,6 +160,7 @@ class QueryBuilder:
     _variable_presence: dict[tuple[str, tuple[str, ...]], Presence] = field(
         default_factory=dict, compare=False, repr=False
     )
+    _bare: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -302,7 +303,19 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         held = self.scope.variables[name]
         table = held.table.select(*held.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
+        self._bare[id(table)] = (table, name)
         return Term(held.dims, table, 'linear', presences=self._variable_presences(name, held.dims))
+
+    def bare_variable(self, p: Term) -> str | None:
+        """The variable *p* is, bare or summed over some of its dimensions, else ``None``.
+
+        Known by the table *p* holds, which [`_variable_term`][] and
+        [`_sum_term`][] hand out: a variable scaled, shifted or otherwise
+        rewritten holds another table, so it is not bare. Each table is held
+        beside its id, so no other table takes that id while it is held.
+        """
+        held = self._bare.get(id(p.table))
+        return held[1] if held is not None else None
 
     def _variable_presences(self, name: str, dims: tuple[str, ...]) -> tuple[Presence, ...]:
         """Presence only for a variable with a condition under ``missing: absent``, keyed explicitly as [`Presence`][] requires.
@@ -477,6 +490,8 @@ class QueryBuilder:
             refuse_a_term_without_the_dims(p, missing, context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
+        if (variable := self.bare_variable(p)) is not None:
+            self._bare[id(table)] = (table, variable)
         return self._empty_sums(Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters))
 
     def _group_term(self, p: Term, columns: program.JoinColumns, context: str) -> Term:
