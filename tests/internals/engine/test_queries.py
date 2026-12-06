@@ -191,6 +191,15 @@ class TestExpressions:
                 id='inside a region',
             ),
             pytest.param(
+                lambda: narrowed_builder(),
+                program.Add(
+                    program.Cases((program.Region(LOADED, P),), dims=P.dims),
+                    program.Cases((program.Region(LOADED, P),), dims=P.dims),
+                    dims=P.dims,
+                ),
+                id='in two regions under one condition',
+            ),
+            pytest.param(
                 lambda: _with_pu(_EVERY_SNAPSHOT),
                 program.Add(program.Multiply(P, PU, dims=P.dims), program.Multiply(P, PU, dims=P.dims), dims=P.dims),
                 id='a parameter with no row at some coordinates',

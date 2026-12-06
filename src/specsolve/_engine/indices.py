@@ -158,7 +158,7 @@ def indexed(
     if height == scope.attached.product_size(dims):
         return Indexed(dims, table.lazy(), start, height, None)
     read = tuple(d for d in dims if where is not None and d in where.dims)
-    if height and read and len(read) < len(dims):
+    if read and len(read) < len(dims):
         assert where is not None
         kept = admitted(scope, read, where)
         if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in read)) == height:
