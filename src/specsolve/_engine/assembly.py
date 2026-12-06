@@ -391,6 +391,8 @@ class Assembly:
         self.constraints[name] = indices.Indexed(table, start, indexed.height)
 
         rows = indices.in_position_order(self._constant_side(name, c, table, constant), ROW)
+        if (sides := _magnitude_range(rows, 'rhs')) is not None:
+            self.measured.rhs[name] = sides
 
         if not linear and not quadratic:
             return rows, None, None
@@ -400,8 +402,6 @@ class Assembly:
         spread = _magnitude_range(matrix, COEFF)
         if spread is not None:
             self.measured.coefficients[name] = spread
-        if (sides := _magnitude_range(rows, 'rhs')) is not None:
-            self.measured.rhs[name] = sides
         return rows, matrix, qmatrix
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
