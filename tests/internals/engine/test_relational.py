@@ -564,6 +564,7 @@ class TestWhatReachesTheSolverAsACoefficient:
     ):
         """Whatever a constraint's condition reads, a linear or a quadratic term lands on the rows a join against the constraint's index table gives."""
         spec, sources = _under_a_condition(where, reads)
+        monkeypatch.setattr(indices, '_RANKED_FROM', 0)
 
         def coefficients() -> tuple[pl.DataFrame, pl.DataFrame]:
             with sps.build(spec, sources) as model:
@@ -589,10 +590,11 @@ class TestWhatReachesTheSolverAsACoefficient:
         ],
     )
     def test_a_row_is_found_without_the_index_table_where_its_coordinate_says_it(
-        self, where: str | None, reads: tuple[str, ...]
+        self, where: str | None, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
     ):
         """A constraint under a condition on some of its dimensions holds the survivors once per coordinate of the rest; a term finds its row from the survivors alone."""
         spec, sources = _under_a_condition(where, reads)
+        monkeypatch.setattr(indices, '_RANKED_FROM', 0)
         with sps.build(spec, sources) as model:
             built = model._built
             scope, held = Scope(built.program, built.attached, built.variables), built.constraints['c']
@@ -601,6 +603,20 @@ class TestWhatReachesTheSolverAsACoefficient:
             found = indices.placed(scope, unread, everywhere, ROW).collect().sort(ROW)
             assert found.equals(held.table.collect()), (
                 'each coordinate the constraint holds, on its own row, and no other'
+            )
+
+    def test_a_row_of_a_small_entry_is_found_in_its_index_table(self):
+        """Finding a row by rank is a larger query to plan than one join, which a model of many small entries pays per term and a small table never earns back."""
+        spec, sources = _under_a_condition('level > 1', ('b',))
+        with sps.build(spec, sources) as model:
+            built = model._built
+            scope, held = Scope(built.program, built.attached, built.variables), built.constraints['c']
+            assert held.present is not None, 'the condition removes coordinates'
+            everywhere = scope.product(held.dims).select(*held.dims)
+            unranked = replace(held, present=replace(held.present, table=pl.LazyFrame()))
+            found = indices.placed(scope, unranked, everywhere, ROW).collect().sort(ROW)
+            assert found.select(*held.dims, ROW).equals(held.table.collect()), (
+                'each coordinate the constraint holds, on its own row, read off the index table alone'
             )
 
     @pytest.mark.parametrize(

@@ -28,6 +28,12 @@ if TYPE_CHECKING:
     from specsolve._engine.terms import PresenceOf
 
 
+#: The fewest indices an entry holds for [`placed`][] to find a row by its
+#: rank. Under it, a join against the index table costs no more and is a
+#: smaller query to plan (#2339).
+_RANKED_FROM = 10_000
+
+
 @dataclass(frozen=True)
 class Indexed:
     """One entry's index table, and the contiguous run of solver indices it owns.
@@ -194,13 +200,14 @@ def placed(scope: Scope, held: Indexed, table: pl.LazyFrame, index: str) -> pl.L
     ([`survivors`][]), and a row's position in it is its rank among the kept
     coordinates: a join against those few rows, not against the index table,
     which holds each of them once per coordinate of the other dimensions. Any
-    other entry joins its index table.
+    other entry joins its index table, and so does one that holds fewer than
+    [`_RANKED_FROM`][] indices.
     [`tidy_sources`][specsolve._sources.tidy_sources] admits no label outside
     its dimension, so every coordinate *table* carries is one the entry's
     dimensions hold, as the join would find.
     """
     run = survivors(scope, held)
-    if run is None:
+    if run is None or (run[0] and held.height < _RANKED_FROM):
         return join_on(held.table, table, held.dims, 'inner')
     keys, kept = run
     start = pl.lit(held.start, dtype=pl.Int64)
