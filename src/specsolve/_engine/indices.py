@@ -63,7 +63,8 @@ def table(
     solver's own index with no remapping. The rows are built in that order
     ([`_kept`][]), so a row's index is its number: [`in_position_order`][]
     verifies the order on each row's position in the full product, the one
-    rule every row has whatever narrowed it. *presences* are the variable
+    rule every row has whatever narrowed it, and with nothing to narrow the
+    full product that position is the index. *presences* are the variable
     presences that narrow a constraint's rows; which rows they remove is
     unknown until data is read.
 
@@ -78,10 +79,14 @@ def table(
     kept = _kept(scope, dims, where)
     for presence in presences:
         kept = presence.narrow(kept, presence.joined_on or ())
-    position = '#position'
+    whole = where is None and not presences
+    position = index if whole else '#position'
+    offset = pl.lit(start if whole else 0, dtype=pl.Int64)
     ordered = in_position_order(
-        kept.select(*(dims or (UNIT,)), _row_major(scope, dims).alias(position)).pipe(collected), position
+        kept.select(*(dims or (UNIT,)), (offset + _row_major(scope, dims)).alias(position)).pipe(collected), position
     )
+    if whole:
+        return ordered.with_columns(pl.col(index).set_sorted()).rechunk()
     return _numbered(ordered, dims, index, start)
 
 
