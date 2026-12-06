@@ -29,7 +29,7 @@ from mathspec.program import walk
 from specsolve._collect import collected, collected_all
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
-from specsolve._engine.relations import landed, mapping, traded
+from specsolve._engine.relations import landed, mapping, walk_join
 from specsolve._engine.scope import UNIT, Scope, missing_value
 from specsolve._engine.shifts import shift_keys, translate_term, window_term
 from specsolve._engine.terms import (
@@ -535,7 +535,7 @@ class QueryBuilder:
         return replace(remapped, presences=self._pulled_back_presences(p, a))
 
     def _pulled_back_presences(self, p: Term, a: program.JoinColumns) -> tuple[Presence, ...]:
-        """Where the variables under an ``at`` exist, joined on the fine dimensions they now span, as [`Presence`][] requires.
+        """Where a lookup's variables exist, joined on the fine dimensions they now span, as [`Presence`][] requires.
 
         [`_remap_term`][]'s inner join swallows both the operand's absence and
         the relation's; unreported, the row survives to assert ``x <= 0`` where
@@ -561,13 +561,13 @@ class QueryBuilder:
                 if carries_targets
                 else (self.scope.widen(presence.table, join_columns, p.dims), p.dims)
             )
-            return Presence(*traded(source, table, a, join_columns))
+            return Presence(*walk_join(source, table, a, join_columns))
 
         return tuple(pulled(x) for x in p.presences)
 
     def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
         """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
-        table, dims = traded(p.table, mapping(self.scope.attached.relations, columns), columns, p.dims, p.carried)
+        table, dims = walk_join(p.table, mapping(self.scope.attached.relations, columns), columns, p.dims, p.carried)
         return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
 
 

@@ -15,7 +15,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, traded
+from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, walk_join
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.shifts import translate_rows
 from specsolve._messages import position_out_of_range_message, short_groups_message
@@ -350,7 +350,7 @@ def _joined(scope: Scope, p: program.JoinedCondition, alias: str) -> pl.LazyFram
     """
     dims = scope.in_dimension_order(p.operand.dims)
     admitted = narrowed(scope, dims, p.operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
-    read, _ = traded(admitted, mapping(scope.attached.relations, p.columns), p.columns, dims, [alias])
+    read, _ = walk_join(admitted, mapping(scope.attached.relations, p.columns), p.columns, dims, [alias])
     return read
 
 

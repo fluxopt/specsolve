@@ -13,7 +13,7 @@ is asserted line for line by `tests/test_walkthrough.py`.
 A spec compiles to a **closed program known before any data is touched**, so
 it can be built two ways that mean the same thing. The package's build is the
 *relational lane* (`_engine/`, `_sinks/` and the modules both read), a program
-streamed to a sink. The test suite's
+built as tables a sink reads. The test suite's
 is *the linopy lane* (`tests/linopy_lane/`), a `linopy.Model`.
 
 ```mermaid
@@ -434,7 +434,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_messages.py` | a wording two modules raise |
 | `_engine/scope.py` | the program, its attached data and the variables' index tables built so far |
 | `_engine/queries.py` | program → lazy queries |
-| `_engine/relations.py` | a relation's table as a join reads it |
+| `_engine/relations.py` | a relation's table as a walk reads it |
 | `_engine/shifts.py` | `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant |
@@ -486,10 +486,10 @@ The names the code uses for its own parts. The names a caller meets are in
   and it is the one a build reads: `AttachedSources.program`.
 
 **Walk**
-: One pass over the nodes of an expression or a condition (`program.walk`,
-  `conditions.py`). A table read through a relation is *traded*: it gives up
-  the dimensions the relation joins on for the ones it adds
-  (`relations.traded`).
+: Read a table through a relation, which trades the dimensions the relation
+  joins on for the ones it adds (`relations.walk_join`). It is mathspec's
+  word. `program.walk` is the other use: one pass over the nodes of an
+  expression or a condition.
 
 **Query builder**
 : `QueryBuilder` (`queries.py`): turns a program's expressions into polars lazy

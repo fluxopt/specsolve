@@ -605,7 +605,7 @@ class Model:
         return landed
 
     def write(self, path: str | Path, *, names: bool = False) -> None:
-        """Stream the built model to *path*, in the format its suffix names.
+        """Write the built model to *path*, in the format its suffix names.
 
         Args:
             path: Where to write; the suffix picks the format.
@@ -913,7 +913,7 @@ def write(
     *,
     names: bool = False,
 ) -> Path:
-    """Build *spec* and stream it to *out*, in the format its suffix names.
+    """Build *spec* and write it to *out*, in the format its suffix names.
 
     Args:
         spec: As [`check`][] takes it.

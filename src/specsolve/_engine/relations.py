@@ -1,4 +1,4 @@
-"""A relation's table as a join reads it — the one place a role becomes a column.
+"""A relation's table as a walk reads it — the one place a role becomes a column.
 
 A `JoinColumns` names roles; an operand carries its coordinates under dimension
 names. Nothing here reads data or holds state.
@@ -27,7 +27,7 @@ GROUP_SIZE = '__group size__'
 
 
 def landing(dim: str) -> str:
-    """The column a dimension a join adds waits under until the one it drops is gone.
+    """The column a dimension a walk adds waits under until the one it drops is gone.
 
     A self-map adds the dimension it drops. The spaces make the name
     unrepresentable as a declared one.
@@ -68,7 +68,7 @@ def landed(mapping: pl.LazyFrame, columns: program.JoinColumns) -> pl.LazyFrame:
     return mapping.select(*kept, *(pl.col(landing(d)).alias(d) for d in columns.added_dims))
 
 
-def traded(
+def walk_join(
     table: pl.LazyFrame,
     mapping: pl.LazyFrame,
     columns: program.JoinColumns,
