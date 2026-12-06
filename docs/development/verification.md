@@ -49,7 +49,7 @@ Each row lives in `tests/linopy_lane/builder.py`.
 | A `where:` | linopy |
 |---|---|
 | on an entry | the `mask=` argument; a `where:` that leaves nothing absent is passed as `None` |
-| `defined(x)` | `Model.variables['x'].labels != -1`, linopy's own marker for an absent slot |
+| `defined(x)` | `Model.variables['x'].labels != -1`, linopy's own marker for an absent coordinate |
 | a comparison | the Python comparison operators element-wise, absence reading as false |
 
 A missing row of a `missing: 0` parameter is zero in a coefficient, an
@@ -61,7 +61,7 @@ error in `bounds:`, and false in a `where` operand
 Three files pass `check` and build on one side only.
 
 - **An objective with a constant** builds only in specsolve, because
-  `linopy.Objective` has no slot for one (`osemosys_utopia`,
+  `linopy.Objective` holds none (`osemosys_utopia`,
   [#894](https://github.com/fluxopt/specsolve/issues/894)).
 - **A relation that is not a single-valued map** builds only in specsolve,
   because the linopy lane holds each relation as one dense array.

@@ -128,7 +128,7 @@ class TestSeveralValueColumns:
         assert primals['p']['g4'] == pytest.approx(2.0), 'the dearest generator serves what the others cannot'
 
     def test_a_combination_no_member_lands_on_is_an_empty_sum_on_a_constant_side(self, tmp_path):
-        """(b, sun) has no generator, so a constant grouped there is a zero rather than a hole that refuses the row."""
+        """(b, sun) has no generator, so a constant grouped there is a zero rather than a gap that refuses the row."""
         spec = _two_value_spec(
             'headroom <= limit - sum(bonus, over=generator, by=gen_bt[bus, technology])', demand=0, headroom=True
         )

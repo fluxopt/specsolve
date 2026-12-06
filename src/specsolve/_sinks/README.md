@@ -88,13 +88,14 @@ solves with HiGHS.
 ## The contract
 
 A sink takes a `SinkTables` and nothing else: the tables `cols`
-(col, lb, ub, vtype), `obj` (col, coeff), `rows` (row, sense, rhs), `matrix`
-(row, col, coeff) and `sos` (set, type, col, weight), plus the counts it
-chunks by and the objective's sense and constant — those last two live outside
-the tables because a constant has no column to attach to.
+(lb, ub, vtype), `obj` (col, coeff), `rows` (row, sense, rhs), `matrix`
+(col, coeff) in CSR with its row starts, `quad` (col_l, col_r, coeff),
+`qmatrix` (row, col_l, col_r, coeff) and `sos` (set, type, col, weight), plus
+the counts it chunks by and the objective's sense and constant — those last
+two live outside the tables because a constant has no column to attach to.
 
 A sink never learns how the tables were filled, and the engine never learns
-how it is drained. That is the point: `mps_file.py` is a module beside
+how they are read. That is the point: `mps_file.py` is a module beside
 `lp_file.py`, not another branch of the build.
 
 The one thing sinks may share is a *projection* of those tables, never a step
@@ -114,12 +115,13 @@ engine, decides the order. The engine holds no column index because this is
 its one reader, and building one on every build to serve it would be paid by
 every caller who never writes a file.
 
-## The one uneven stream
+## The tables not every sink takes
 
-Four of the five are the same question to every sink. `sos` is not: Gurobi
-branches on a set, `lp_file` writes it as text, and HiGHS has no such concept
-at all. A sink **declares** whether it takes one, in the descriptor *what a
-sink can ingest* below gives it —
+`cols`, `obj`, `rows` and `matrix` are the same question to every sink. `sos`,
+`quad` and `qmatrix` are not. Take `sos`: Gurobi branches on a set, `lp_file`
+writes it as text, and HiGHS has no such concept at all. A sink **declares**
+whether it takes one, in the descriptor *what a sink can ingest* below gives
+it —
 
 ```python
 supports = frozenset({'sos', ...})  # gurobi: addSOS, no binaries and no bound to have
@@ -134,7 +136,7 @@ rewritten at the handoff: the language writes a set out itself,
 `to_spec(...).expand()` stating each as binaries and linking rows, and that is
 the model a sink without the concept is given. `_load`, `push`, `_solve` and the
 span check see one model, the one that was built, so a member is written as
-though the fifth stream were never there.
+though `sos` were never there.
 
 ## How the three take the matrix
 
@@ -178,8 +180,8 @@ fact about itself, so the pair travels together. Render through `text.py`
 rather than casting in the module — that is what makes two files describe one
 model to a reader holding both.
 
-Either way it declares what it can ingest, and stream — nothing here may
-materialise the model a second time — and nothing above changes. No method on the engine, no branch in `_api.py`,
+Either way it declares what it can ingest, and reads the tables as they
+are — nothing here may materialise the model a second time — and nothing above changes. No method on the engine, no branch in `_api.py`,
 no name in the public API.
 
 ## What a sink can ingest

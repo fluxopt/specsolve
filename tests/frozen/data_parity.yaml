@@ -52,8 +52,8 @@ data:
     cap: {f: [a, c], value: [5.0, 5.0]}
 
 cases:
-  - id: a-hole-in-a-scalar-parameter-is-refused-on-both-lanes
-    why: A parameter with no dimensions attaches one value, and one value that is a hole is still a hole.
+  - id: a-gap-in-a-scalar-parameter-is-refused-on-both-lanes
+    why: A parameter with no dimensions attaches one value, and one value that is a gap is still a gap.
     spec:
       dimensions: {f: {dtype: str}}
       parameters: {rate: {dims: []}}
