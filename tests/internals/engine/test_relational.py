@@ -11,11 +11,12 @@ import pytest
 from mathspec.program import (
     Mask,
     ParameterComparison,
+    ParameterDefined,
 )
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import indices, readback
+from specsolve._engine import indices, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
@@ -61,8 +62,60 @@ class TestWhatBindRefusesAndWhatItTakes:
             tidy_sources(relational_dispatch_program(), sources)
 
 
+#: `on` gates the variable `x`, the constraint `limit` and the region of `used` that `floor` reads.
+SHARED_CONDITION_SPEC = {
+    'dimensions': {'g': {}, 't': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'on': {'dims': ['g'], 'dtype': 'bool'}, 'cap': {'dims': ['g']}},
+    'variables': {
+        'x': {'dims': ['g', 't'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 'cap'}},
+        'y': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 1}},
+    },
+    'expressions': {
+        'used': {'dims': ['g', 't'], 'cases': {'running': {'when': 'on', 'expression': 'x'}}, 'otherwise': 'y'}
+    },
+    'constraints': {
+        'limit': {'dims': ['g', 't'], 'where': 'on', 'expression': 'x <= cap'},
+        'floor': {'dims': ['g', 't'], 'expression': 'used >= 1'},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
+}
+
+SHARED_CONDITION_SOURCES = {
+    'g': ['a', 'b', 'c'],
+    't': [0, 1],
+    'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [True, False, True]}),
+    'cap': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [1.0, 2.0, 3.0]}),
+}
+
+
+def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Mask, tuple[str, ...]]]:
+    """Every condition a build goes on to read off the data, beside the dimensions it is read over, in order."""
+    read: list[tuple[Mask, tuple[str, ...]]] = []
+    for module in (indices, queries):
+        real = module.narrowed
+
+        def spied(scope, dims, where, real=real):
+            if where is not None:
+                read.append((where, tuple(dims)))
+            return real(scope, dims, where)
+
+        monkeypatch.setattr(module, 'narrowed', spied)
+    return read
+
+
 class TestTheIndexSpace:
     """Which rows exist, and in what order, is decided by the entry and never by the data."""
+
+    def test_a_condition_several_entries_share_is_read_once(self, monkeypatch):
+        """A variable, a constraint and a region under one condition each read it off the data, three reads for one answer."""
+        read = _conditions_read(monkeypatch)
+        on = Mask(ParameterDefined('on', ('g',)))
+        with sps.build(SHARED_CONDITION_SPEC, SHARED_CONDITION_SOURCES) as model:
+            metrics = model.metrics()
+            assert (metrics.columns, metrics.rows) == (10, 10), '`on` holds at two of three `g`, each over two `t`'
+        assert [dims for where, dims in read if where == on] == [('g',)], (
+            '`x`, `limit` and the region of `used` share `on`, so it is read once, over the dimension it reads'
+        )
 
     def test_a_narrowed_variable_is_indexed_row_major_over_its_dimensions_sorted_by_name(self):
         """Column indices are contiguous over what the condition leaves, row-major over the dimensions in name order."""

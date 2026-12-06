@@ -29,6 +29,7 @@ from mathspec.program import walk
 from specsolve._collect import collected, collected_all
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
+from specsolve._engine.indices import admitted
 from specsolve._engine.relations import landed, mapping, walk_join
 from specsolve._engine.scope import UNIT, Scope, missing_value
 from specsolve._engine.shifts import shift_keys, translate_term, window_term
@@ -157,9 +158,6 @@ class QueryBuilder:
     builds: bool = False
     shared: frozenset[str] = frozenset()
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
-    _held_coordinates: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
-        default_factory=dict, compare=False, repr=False
-    )
     _held_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
     _bare: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
 
@@ -290,13 +288,6 @@ class QueryBuilder:
             self._held_terms[name] = _held_in_memory(build())
         return self._held_terms[name]
 
-    def _coordinates(self, when: program.Mask, on: tuple[str, ...]) -> pl.DataFrame:
-        """The coordinates over *on* where *when* holds, read once per build however many regions and variables ask."""
-        key = (when, on)
-        if key not in self._held_coordinates:
-            self._held_coordinates[key] = narrowed(self.scope, on, when).select(*on).pipe(collected)
-        return self._held_coordinates[key]
-
     def _variable_term(self, name: str) -> Term:
         """A variable as a linear term with unit coefficients."""
         held = self.scope.variables[name]
@@ -321,16 +312,18 @@ class QueryBuilder:
         A variable is its condition crossed with every dimension the condition
         does not read, so its presence is keyed by the dimensions it reads.
         Keyed by all of them, a ``cases:`` region over fewer widens it to
-        their full product. Named by the variable, so any two of its
-        presences are one to [`Presence.identity`][specsolve._engine.terms.Presence.identity].
+        their full product. Those coordinates are the ones its index table
+        was built from ([`admitted`][specsolve._engine.indices.admitted]).
+        Named by the variable, so any two of its presences are one to
+        [`Presence.identity`][specsolve._engine.terms.Presence.identity].
         """
         entry = self.scope.program.variables[name]
         if entry.where is None or entry.missing != 'absent':
             return ()
         dims = entry.dims
-        read = tuple(d for d in self.scope.program.dimensions if d in dims and d in entry.where.dims)
+        read = tuple(d for d in dims if d in entry.where.dims)
         if read and len(read) < len(dims):
-            return (Presence(self._coordinates(entry.where, read).lazy(), read, of=('variable', name)),)
+            return (Presence(admitted(self.scope, read, entry.where).lazy(), read, of=('variable', name)),)
         return (Presence(self.scope.variables[name].coordinates(), dims, of=('variable', name)),)
 
     def _solved_term(self, name: str) -> Term:
@@ -773,15 +766,15 @@ class _ExpressionWalk:
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept only where that region applies.
 
-        The coordinates it claims are read once, over the dimensions its
-        condition reads. In a build, a region that claims none builds no
+        The coordinates it claims are read once per build, over the dimensions
+        its condition reads ([`admitted`][specsolve._engine.indices.admitted]). In a build, a region that claims none builds no
         term: each term would carry presences over the full product of its
         dimensions, read only to be cut away. A read keeps it, since a read
         takes its dimensions from its terms and the region may be the only
         one over a dimension.
         """
         on = tuple(d for d in self.scope.program.dimensions if d in r.when.dims)
-        truth = self.builder._coordinates(r.when, on) if on else None
+        truth = admitted(self.scope, on, r.when) if on else None
         if truth is not None and not truth.height and self.builder.builds:
             return ExpressionTerms((), ())
         claimed = truth.lazy() if truth is not None else None

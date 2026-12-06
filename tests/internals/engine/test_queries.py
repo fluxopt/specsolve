@@ -12,7 +12,7 @@ from mathspec import program
 
 from specsolve._attached import AttachedSources, Dimension
 from specsolve._engine.conditions import narrowed
-from specsolve._engine.indices import Indexed
+from specsolve._engine.indices import Indexed, admitted
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, Unclaimed, presences_of
@@ -519,7 +519,8 @@ class TestShapeOperators:
         """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
         builder = _reading_cost_p(1)
         when = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
-        assert builder._coordinates(when, ('generator',)) is builder._coordinates(when, ('generator',)), (
+        first = admitted(builder.scope, ('generator',), when)
+        assert admitted(builder.scope, ('generator',), when) is first, (
             'a second region testing the same condition reuses the first read'
         )
 

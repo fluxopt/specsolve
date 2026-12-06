@@ -29,7 +29,7 @@ from specsolve._sinks.tables import SENSE
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping
 
-    from mathspec.program import Mask, Program
+    from mathspec.program import Program
     from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
@@ -177,7 +177,6 @@ class Assembly:
         #: How many special-ordered sets have been numbered, contiguous ``0..n-1`` across the model.
         self.n_sets = 0
         self._empty_tables = {}
-        self._admitted: dict[tuple[tuple[str, ...], Mask], pl.DataFrame] = {}
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
@@ -416,14 +415,6 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
-    def _admitted_rows(self, dims: tuple[str, ...], where: program.Mask, start: int) -> pl.DataFrame:
-        """The coordinates over *dims* that *where* keeps, numbered from *start*, read once per build however many constraints share it."""
-        key = (dims, where)
-        if key not in self._admitted:
-            self._admitted[key] = indices.table(self.scope, dims, where, ROW, 0)
-        rows = self._admitted[key]
-        return rows.with_columns((pl.col(ROW) + start).set_sorted()) if start else rows
-
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
         """One constraint as its ``rows``, its share of the matrix, and its quadratic share.
 
@@ -435,23 +426,13 @@ class Assembly:
         absence never meets the full product of its dimensions.
         """
         start = self.n_rows
-        if is_empty(c, self.attached):
-            return self._without_a_row(name, c, self._empty_table(c.dims, ROW), start)
-        admitted = None if c.where is None else self._admitted_rows(c.dims, c.where, start)
-        if admitted is not None and not admitted.height:
-            return self._without_a_row(name, c, admitted, start)
+        if is_empty(c, self.attached) or not self._admitted_rows(c):
+            return self._without_a_row(name, c, start)
         linear, quadratic, constant = self._terms(name, c)
         presences = presences_of([p for p, _ in (*linear, *quadratic, *constant)])
-        if admitted is None:
-            indexed = indices.table(self.scope, c.dims, None, ROW, start, presences)
-        elif presences:
-            indexed = indices.narrowed_by(admitted, c.dims, ROW, start, presences)
-        else:
-            indexed = admitted
-        if presences:
-            admitted_rows = self.attached.product_size(c.dims) if admitted is None else admitted.height
-            if admitted_rows > indexed.height:
-                self.measured.omitted[name] = self.measured.omitted.get(name, 0) + admitted_rows - indexed.height
+        indexed = indices.table(self.scope, c.dims, c.where, ROW, start, presences)
+        if presences and (omitted := self._admitted_rows(c) - indexed.height):
+            self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         self.n_rows = start + indexed.height
         table = indexed.lazy()
         self.constraints[name] = indices.Indexed(c.dims, table, start, indexed.height)
@@ -477,14 +458,20 @@ class Assembly:
             self._empty_tables[dims, index] = indices.nothing(self.scope, dims, index)
         return self._empty_tables[dims, index]
 
-    def _without_a_row(self, name: str, c: program.Constraint, indexed: pl.DataFrame, start: int) -> _ConstraintShare:
+    def _admitted_rows(self, c: program.Constraint) -> int:
+        """How many coordinates *c* admits: the rows it builds before an absent term takes any."""
+        if c.where is None:
+            return self.attached.product_size(c.dims)
+        return indices.admitted(self.scope, c.dims, c.where).height
+
+    def _without_a_row(self, name: str, c: program.Constraint, start: int) -> _ConstraintShare:
         """A constraint that holds no row, with no query built for its terms.
 
         Its terms could only narrow its rows further, so querying them would
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self.constraints[name] = indices.Indexed(c.dims, indexed.lazy(), start, 0)
+        self.constraints[name] = indices.Indexed(c.dims, self._empty_table(c.dims, ROW).lazy(), start, 0)
         return _stack([], _ROWS), None, None
 
     def _terms(
