@@ -524,7 +524,7 @@ class Assembly:
 
         ``None`` unless *p* is a bare variable or a sum of one
         ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable])
-        that has *c*'s dimensions, and the variable is built at every
+        that has *c*'s dimensions, the variable has a column, and it is built at every
         coordinate or its presence is keyed only by dimensions the sum removes,
         next to each other ([`indices.survivors`][specsolve._engine.indices.survivors]). Then a coefficient's row and
         column are both row-major positions, so they are listed in *c*'s row
@@ -537,7 +537,7 @@ class Assembly:
         held = self.variables[name]
         sizes = {d: self.attached.dimensions[d].size for d in held.dims}
         survivors = indices.survivors(self.scope, held)
-        if survivors is None:
+        if survivors is None or not held.height:
             return None
         dims, read = held.dims, survivors[0]
         over = tuple(d for d in dims if d not in c.dims)

@@ -16,7 +16,7 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import indices, queries, readback
+from specsolve._engine import assembly, indices, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on
@@ -659,6 +659,29 @@ class TestWhatReachesTheSolverAsACoefficient:
             assert model._built.tables.matrix.height == expected, 'one coefficient for each column of x'
 
         assert stacked == [], 'the sum went through the step that joins and sorts terms'
+
+    def test_a_sum_of_a_variable_with_no_column_lists_no_position(self, monkeypatch: pytest.MonkeyPatch):
+        """A variable over a dimension with no label has no coefficient, and listing positions over its other dimensions first would hold their whole product in memory (#2339)."""
+        spec = {
+            'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
+            'parameters': {},
+            'variables': {'x': {'dims': ['a', 'b', 'c'], 'bounds': {'lower': 0}}},
+            'constraints': {'c': {'dims': ['a'], 'expression': 'sum(x, over=[b, c]) <= 1'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+        }
+        listed: list[tuple[str, ...]] = []
+        grid = assembly._row_major_grid
+
+        def recording(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
+            listed.append(order)
+            return grid(order, dims, sizes)
+
+        monkeypatch.setattr(assembly, '_row_major_grid', recording)
+        with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': []}) as model:
+            assert model._built.constraints['c'].height == 3, 'a row for each `a`, with nothing on it'
+            assert model._built.tables.matrix.height == 0, 'x has no column, so no coefficient'
+
+        assert listed == [], 'positions were listed for a variable that has no column'
 
     def test_a_variable_appearing_twice_in_a_row_is_summed_not_duplicated(self):
         """`x + 2 * x` is two terms on one solver column, so the row holds one coefficient of 3 for it."""
