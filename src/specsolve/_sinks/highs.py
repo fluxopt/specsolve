@@ -113,6 +113,12 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     rows = tables.dense_rows(inf)
     rlb, rub = _row_bounds(rows, inf)
     sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
+    import scipy.sparse
+
+    csc = scipy.sparse.csr_matrix(
+        (tables.matrix[COEFF].to_numpy(), tables.matrix[COL].to_numpy(), tables.row_starts),
+        shape=(tables.row_count, tables.column_count),
+    ).tocsc()
     empty_i = np.empty(0, dtype=np.int32)
     empty_f = np.empty(0, dtype=np.float64)
     _loaded(
@@ -122,7 +128,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
             tables.row_count,
             tables.matrix.height,
             0,
-            int(highspy.MatrixFormat.kRowwise),
+            int(highspy.MatrixFormat.kColwise),
             int(highspy.HessianFormat.kTriangular),
             int(sense),
             0.0,
@@ -131,9 +137,9 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
             cols.ub,
             rlb,
             rub,
-            tables.row_starts.astype(np.int32),
-            tables.matrix[COL].to_numpy(),
-            tables.matrix[COEFF].to_numpy(),
+            csc.indptr.astype(np.int32),
+            csc.indices,
+            csc.data,
             empty_i,
             empty_i,
             empty_f,
