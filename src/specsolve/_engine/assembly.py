@@ -66,6 +66,9 @@ _DTYPES = {
     COL_L: pl.Int32, COL_R: pl.Int32,
 }  # fmt: skip
 
+#: The dimension a condition's kept coordinates count as in [`_one_digit`][].
+_SURVIVOR = '#survivor'
+
 
 @dataclass
 class Measured:
@@ -543,29 +546,57 @@ class Assembly:
         """The coefficients of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
 
         ``None`` unless *p* is a bare variable or a sum of one
-        ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable]),
-        it has *c*'s dimensions, and the variable has a column at every
-        coordinate of its dimensions. Then a coefficient's row and column are
-        both row-major positions, so each is computed from its number in *c*'s
-        row order: no join finds them, no sort orders them, and no two land on
-        one row and column.
+        ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable])
+        that has *c*'s dimensions, and the variable has no condition or one
+        that reads only dimensions the sum removes, next to each other ([`_survivors`][]). Then a coefficient's row and
+        column are both row-major positions, so they are listed in *c*'s row
+        order ([`_row_major_grid`][]): no join finds them, no sort orders
+        them, and no two land on one row and column.
         """
         name = self.builder.bare_variable(p)
         if name is None or set(p.dims) != set(c.dims):
             return None
         held = self.variables[name]
-        dims = held.dims
-        sizes = {d: self.attached.dimensions[d].size for d in dims}
-        if held.height != math.prod(sizes.values()):
+        sizes = {d: self.attached.dimensions[d].size for d in held.dims}
+        survivors = self._survivors(name, held, sizes)
+        if survivors is None:
             return None
+        dims, read = held.dims, survivors[0]
         over = tuple(d for d in dims if d not in c.dims)
-        count = pl.int_range(0, held.height, dtype=pl.Int64)
-        position = _positions(count, (*c.dims, *over), sizes)
-        return pl.select(
-            (start + count // math.prod(sizes[d] for d in over)).alias(ROW),
-            (held.start + self.scope.row_major(dims, position.__getitem__)).cast(_DTYPES[COL]).alias(COL),
-            pl.repeat(sign, held.height, dtype=pl.Float64).alias(COEFF),
+        if not set(read) <= set(over):
+            return None
+        if read:
+            sizes[_SURVIVOR] = survivors[1]
+            dims, over = _one_digit(dims, read), _one_digit(over, read)
+        return pl.DataFrame(
+            {
+                ROW: np.repeat(
+                    np.arange(start, start + math.prod(sizes[d] for d in c.dims)), math.prod(sizes[d] for d in over)
+                ),
+                COL: held.start + _row_major_grid((*c.dims, *over), dims, sizes),
+                COEFF: np.full(held.height, sign),
+            }
         )
+
+    def _survivors(self, name: str, held: indices.Indexed, sizes: dict[str, int]) -> tuple[tuple[str, ...], int] | None:
+        """The dimensions variable *name*'s condition reads, and how many of their coordinates it keeps.
+
+        ``((), 1)`` for a variable with no condition, which is also what the
+        build leaves of a condition that keeps every coordinate. Otherwise the
+        variable is those coordinates crossed with
+        every coordinate of the dimensions the condition does not read, in
+        row-major order, so where the read dimensions stand next to each
+        other they count as one dimension whose positions are the kept
+        coordinates. ``None`` where they do not, and for a condition that reads
+        none of the variable's dimensions and so keeps nothing.
+        """
+        where = self.program.variables[name].where
+        if where is None:
+            return (), 1
+        read = tuple(d for d in held.dims if d in where.dims)
+        if not read or held.dims[held.dims.index(read[0]) :][: len(read)] != read:
+            return None
+        return read, held.height // math.prod(n for d, n in sizes.items() if d not in read)
 
     def _constant_side(
         self, name: str, c: program.Constraint, table: pl.LazyFrame, constant: list[tuple[Term, float]]
@@ -888,14 +919,27 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
 
 
-def _positions(count: pl.Expr, dims: tuple[str, ...], sizes: dict[str, int]) -> dict[str, pl.Expr]:
-    """The position of each of *dims* in the coordinate numbered *count*, row-major over *dims*."""
-    digits = {}
-    stride = 1
+def _one_digit(dims: tuple[str, ...], read: tuple[str, ...]) -> tuple[str, ...]:
+    """*dims* with the run of *read* in it replaced by one dimension, the coordinates a condition keeps."""
+    first = dims.index(read[0])
+    return (*dims[:first], _SURVIVOR, *dims[first + len(read) :])
+
+
+def _row_major_grid(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
+    """Each coordinate's row-major position over *dims*, the coordinates listed row-major over *order*, the same dimensions.
+
+    An outer sum of one range per dimension, in 32-bit integers as a column
+    index is: a position computed from a coordinate's number divides once per
+    dimension, which costs several times the sum.
+    """
+    stride: dict[str, int] = {}
+    product = 1
     for d in reversed(dims):
-        digits[d] = (count // stride) % sizes[d]
-        stride *= sizes[d]
-    return digits
+        stride[d], product = product, product * sizes[d]
+    grid = np.zeros((), dtype=np.int32)
+    for d in order:
+        grid = grid[..., None] + np.arange(sizes[d], dtype=np.int32) * stride[d]
+    return grid.ravel()
 
 
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:

@@ -349,11 +349,15 @@ class TestWhatReachesTheSolverAsACoefficient:
     """One cell of the matrix is one coefficient, however many terms wrote to it."""
 
     @pytest.mark.parametrize(
-        'survivors',
+        ('reads', 'removes'),
         [
-            pytest.param(None, id='no-condition'),
-            pytest.param([True, True, True], id='a-condition-every-coordinate-survives'),
-            pytest.param([True, False, True], id='a-condition-that-removes-some'),
+            pytest.param((), False, id='no-condition'),
+            pytest.param(('a',), False, id='a-condition-that-keeps-every-coordinate'),
+            pytest.param(('a',), True, id='a-condition-on-a'),
+            pytest.param(('b',), True, id='a-condition-on-b'),
+            pytest.param(('c',), True, id='a-condition-on-c'),
+            pytest.param(('a', 'b'), True, id='a-condition-on-a-and-b'),
+            pytest.param(('a', 'c'), True, id='a-condition-on-a-and-c'),
         ],
     )
     @pytest.mark.parametrize(
@@ -364,6 +368,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(['c', 'a'], 'sum(x, over=b) <= 1', None, id='rows-in-another-order'),
             pytest.param(['a', 'b'], 'sum(x, over=c) <= 1', None, id='summed-over-the-last'),
             pytest.param(['b'], 'sum(x, over=[a, c]) <= 1', None, id='summed-over-two'),
+            pytest.param(['c'], 'sum(x, over=[a, b]) <= 1', None, id='summed-over-two-next-to-each-other'),
             pytest.param([], 'sum(x) <= 1', None, id='summed-over-every-dimension'),
             pytest.param(['c', 'a', 'b'], 'x <= 1', None, id='not-summed'),
             pytest.param(['b', 'c'], '1 <= sum(x, over=a)', None, id='on-the-right'),
@@ -373,35 +378,41 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(['b', 'c'], 'sum(2 * x, over=a) <= 1', None, id='scaled'),
         ],
     )
-    def test_a_variable_built_at_every_coordinate_gives_the_same_matrix_computed_as_joined(
+    def test_a_computed_constraint_has_the_matrix_joining_and_sorting_give(
         self,
         dims: list[str],
         expression: str,
         where: str | None,
-        survivors: list[bool] | None,
+        reads: tuple[str, ...],
+        removes: bool,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        """A variable built at every coordinate, computed in the constraint's row order, gives the coefficients joining and sorting give."""
+        """Whatever the variable's condition reads, the coefficients computed in the constraint's row order are the ones joining and sorting give."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
         constraint = {'dims': dims, 'expression': expression} | ({'where': where} if where else {})
         spec = {
             'dimensions': {d: {'dtype': 'int'} for d in sizes},
             'parameters': {
-                'live': {'dims': ['a'], 'dtype': 'bool', 'missing': False},
                 'open': {'dims': ['b'], 'dtype': 'bool', 'missing': False},
                 'cap': {'dims': ['b']},
-            },
+            }
+            | ({'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}} if reads else {}),
             'variables': {
-                'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if survivors else {})
+                'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
             },
             'constraints': {'c': constraint},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
+        live = [
+            dict(zip(reads, k, strict=True)) | {'value': not removes or sum(k) % 3 != 0}
+            for k in np.ndindex(*(sizes[d] for d in reads))
+        ]
         sources = {d: list(range(n)) for d, n in sizes.items()} | {
-            'live': pl.DataFrame({'a': [0, 1, 2], 'value': survivors or [True] * 3}),
             'open': pl.DataFrame({'b': [0, 1, 2, 3], 'value': [True, False, True, True]}),
             'cap': pl.DataFrame({'b': [0, 1, 2, 3], 'value': [1.0, 2.0, 3.0, 4.0]}),
         }
+        if reads:
+            sources['live'] = pl.DataFrame(live)
 
         def matrix() -> pl.DataFrame:
             with sps.build(spec, sources) as model:
@@ -414,16 +425,34 @@ class TestWhatReachesTheSolverAsACoefficient:
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
         assert computed.equals(joined), f'the computed coefficients differ from the joined ones:\n{computed}\n{joined}'
 
-    def test_a_sum_of_a_variable_built_at_every_coordinate_is_computed_not_joined_and_sorted(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ('reads', 'removes', 'expected'),
+        [
+            pytest.param((), False, 60, id='no-condition'),
+            pytest.param(('b',), False, 60, id='a-condition-on-the-rows-that-keeps-every-coordinate'),
+            pytest.param(('a',), True, 40, id='a-condition-on-what-the-sum-removes'),
+        ],
+    )
+    def test_a_sum_of_a_bare_variable_is_computed_not_joined_and_sorted(
+        self, reads: tuple[str, ...], removes: bool, expected: int, monkeypatch: pytest.MonkeyPatch
     ):
         """`sum(x, over=a)` on every `(b, c)` is computed in row order, so it skips the step that joins and sorts terms."""
+        sizes = {'a': 3, 'b': 4, 'c': 5}
         spec = {
-            'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
-            'variables': {'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}}},
+            'dimensions': {d: {'dtype': 'int'} for d in sizes},
+            'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}} if reads else {},
+            'variables': {
+                'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
+            },
             'constraints': {'c': {'dims': ['b', 'c'], 'expression': 'sum(x, over=a) <= 1'}},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
+        sources = {d: list(range(n)) for d, n in sizes.items()}
+        if reads:
+            (d,) = reads
+            sources['live'] = pl.DataFrame(
+                {d: range(sizes[d]), 'value': [not removes or v != 1 for v in range(sizes[d])]}
+            )
         stacked: list[str] = []
         share = Assembly._matrix_share
 
@@ -432,8 +461,8 @@ class TestWhatReachesTheSolverAsACoefficient:
             return share(self, tables, name, *expressions)
 
         monkeypatch.setattr(Assembly, '_matrix_share', recording)
-        with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': [0, 1, 2, 3, 4]}) as model:
-            assert model._built.tables.matrix.height == 60, 'one coefficient for each of the 3 x 4 x 5 columns'
+        with sps.build(spec, sources) as model:
+            assert model._built.tables.matrix.height == expected, 'one coefficient for each column of x'
 
         assert stacked == [], 'the sum went through the step that joins and sorts terms'
 
