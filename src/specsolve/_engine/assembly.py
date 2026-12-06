@@ -456,11 +456,12 @@ class Assembly:
 
         *dense* says *table* is the whole product of *c*'s dimensions, so a term
         over all of them computes its row ([`_dense_row`][]) instead of joining,
-        and a lone term that is a whole variable is laid out in order ([`_whole_share`][]).
+        and a constraint whose one term is a variable with no gaps computes all
+        of its cells ([`_computed_cells`][]).
         """
         if not linear:
             return _stack([], _MATRIX)
-        if dense and len(linear) == 1 and (share := self._whole_share(c, start, *linear[0])) is not None:
+        if dense and len(linear) == 1 and (share := self._computed_cells(c, start, *linear[0])) is not None:
             return share
         tables = []
         for p, sign in linear:
@@ -478,16 +479,18 @@ class Assembly:
             )
         return self._matrix_share(tables, f"constraint '{name}'", c.lhs, c.rhs)
 
-    def _whole_share(self, c: program.Constraint, start: int, p: Term, sign: float) -> pl.DataFrame | None:
-        """*sign* times a whole variable, summed over the dimensions *c* lacks, on *c*'s every row from *start*.
+    def _computed_cells(self, c: program.Constraint, start: int, p: Term, sign: float) -> pl.DataFrame | None:
+        """The matrix cells of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
 
-        ``None`` unless *p* is such a variable ([`QueryBuilder.variable_of`][specsolve._engine.queries.QueryBuilder.variable_of])
-        over *c*'s dimensions and holds every coordinate of its own. Then its
-        columns are row-major over their positions as *c*'s rows are, so both
-        are counted out in *c*'s row order: no join places a term, no sort
-        turns the variable's order into the constraint's, and no cell repeats.
+        ``None`` unless *p* is a variable as written or summed
+        ([`QueryBuilder.plain_variable`][specsolve._engine.queries.QueryBuilder.plain_variable]),
+        it has *c*'s dimensions, and the variable has a column at every
+        combination of its dimensions' labels. Then a cell's row and column are
+        both row-major positions, so every cell is computed from its number in
+        *c*'s row order: no join finds them, no sort orders them, and no two land
+        on one cell.
         """
-        name = self.builder.variable_of(p)
+        name = self.builder.plain_variable(p)
         if name is None or set(p.dims) != set(c.dims):
             return None
         dims = self.program.variables[name].dims
@@ -497,7 +500,7 @@ class Assembly:
             return None
         over = tuple(d for d in dims if d not in c.dims)
         count = pl.int_range(0, held.height, dtype=pl.Int64)
-        position = _digits(count, (*c.dims, *over), sizes)
+        position = _positions(count, (*c.dims, *over), sizes)
         return pl.select(
             (start + count // math.prod(sizes[d] for d in over)).alias(ROW),
             (held.start + self.scope.row_major(dims, position.__getitem__)).cast(_DTYPES[COL]).alias(COL),
@@ -890,8 +893,8 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
 
 
-def _digits(count: pl.Expr, dims: tuple[str, ...], sizes: dict[str, int]) -> dict[str, pl.Expr]:
-    """Each of *dims*' positions in the coordinate *count* numbers, counting row-major over *dims*."""
+def _positions(count: pl.Expr, dims: tuple[str, ...], sizes: dict[str, int]) -> dict[str, pl.Expr]:
+    """The position of each of *dims* in the coordinate numbered *count*, row-major over *dims*."""
     digits = {}
     stride = 1
     for d in reversed(dims):

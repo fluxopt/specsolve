@@ -373,7 +373,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(['b', 'c'], 'sum(2 * x, over=a) <= 1', None, id='scaled'),
         ],
     )
-    def test_a_whole_variable_laid_out_in_row_order_is_the_matrix_the_joins_place(
+    def test_a_variable_with_no_gaps_gives_the_same_matrix_computed_as_joined(
         self,
         dims: list[str],
         expression: str,
@@ -381,7 +381,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         survivors: list[bool] | None,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        """A variable that holds every coordinate, counted out in the constraint's row order, gives the cells a join and a sort give."""
+        """A variable with a column at every combination of its labels, computed in the constraint's row order, gives the cells joining and sorting give."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
         constraint = {'dims': dims, 'expression': expression} | ({'where': where} if where else {})
         spec = {
@@ -407,15 +407,15 @@ class TestWhatReachesTheSolverAsACoefficient:
             with sps.build(spec, sources) as model:
                 return model._built.tables.matrix
 
-        in_order = matrix()
-        monkeypatch.setattr(QueryBuilder, 'variable_of', lambda self, p: None)
+        computed = matrix()
+        monkeypatch.setattr(QueryBuilder, 'plain_variable', lambda self, p: None)
         joined = matrix()
 
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
-        assert in_order.equals(joined), f'the in-order cells differ from the joined ones:\n{in_order}\n{joined}'
+        assert computed.equals(joined), f'the computed cells differ from the joined ones:\n{computed}\n{joined}'
 
-    def test_a_whole_variable_summed_on_every_row_is_neither_joined_nor_sorted(self, monkeypatch: pytest.MonkeyPatch):
-        """`sum(x, over=a)` on every `(b, c)` is counted out in row order, so the share skips the stack that sorts."""
+    def test_a_sum_of_a_variable_with_no_gaps_is_computed_not_joined_and_sorted(self, monkeypatch: pytest.MonkeyPatch):
+        """`sum(x, over=a)` on every `(b, c)` is computed in row order, so it skips the step that joins and sorts terms."""
         spec = {
             'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
             'variables': {'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}}},
@@ -433,7 +433,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': [0, 1, 2, 3, 4]}) as model:
             assert model._built.tables.matrix.height == 60, 'one cell for each of the 3 x 4 x 5 columns'
 
-        assert stacked == [], 'the whole variable went through the stack that joins and sorts'
+        assert stacked == [], 'the sum went through the step that joins and sorts terms'
 
     def test_a_variable_appearing_twice_in_a_row_is_summed_not_duplicated(self):
         """`x + 2 * x` is two terms on one solver column, so the row holds one coefficient of 3 for it."""

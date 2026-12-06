@@ -170,7 +170,7 @@ class QueryBuilder:
     _variable_presence: dict[tuple[str, tuple[str, ...]], Presence] = field(
         default_factory=dict, compare=False, repr=False
     )
-    _whole: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
+    _plain: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -313,18 +313,18 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         dims = self.scope.program.variables[name].dims
         table = self.scope.variables[name].table.select(*dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        self._whole[id(table)] = (table, name)
+        self._plain[id(table)] = (table, name)
         return Term(dims, table, 'linear', presences=self._variable_presences(name, dims))
 
-    def variable_of(self, p: Term) -> str | None:
-        """The variable *p* is, every row of it at coefficient one and perhaps summed over some of its dimensions, else ``None``.
+    def plain_variable(self, p: Term) -> str | None:
+        """The variable *p* is, as written or summed over some of its dimensions, else ``None``.
 
         Known by the table *p* holds, which [`_variable_term`][] and
-        [`_sum_term`][] hand out: a term rewritten in any other way holds
-        another table and is not known. Each table is held beside its id, so
-        no other table takes that id while it is held.
+        [`_sum_term`][] hand out: a variable scaled, shifted or otherwise
+        rewritten holds another table, so it is not plain. Each table is held
+        beside its id, so no other table takes that id while it is held.
         """
-        held = self._whole.get(id(p.table))
+        held = self._plain.get(id(p.table))
         return held[1] if held is not None else None
 
     def _variable_presences(self, name: str, dims: tuple[str, ...]) -> tuple[Presence, ...]:
@@ -502,8 +502,8 @@ class QueryBuilder:
             refuse_a_term_without_the_dims(p, missing, context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        if (variable := self.variable_of(p)) is not None:
-            self._whole[id(table)] = (table, variable)
+        if (variable := self.plain_variable(p)) is not None:
+            self._plain[id(table)] = (table, variable)
         return self._empty_sums(Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters))
 
     def _group_term(self, p: Term, columns: program.JoinColumns, context: str) -> Term:
