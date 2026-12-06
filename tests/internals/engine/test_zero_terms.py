@@ -1,7 +1,7 @@
 """A term whose coefficient is exactly zero is left out before it is placed on its row, and the model is the one it was.
 
-The objective, and a constraint whose every row holds a variable added as it
-stands, drop their exact zeros before assembly would prune them. Each case here
+The objective and every constraint drop their exact zeros before assembly
+would prune them. Each case here
 writes the model both ways, with the shortcut and with it switched off, and
 holds the two to the same LP file or the same refusal: a zero term left out
 early can cost a row its only term, or hide a coefficient that zero times an
@@ -109,10 +109,10 @@ class TestWhatLeavesAndWhatStays:
         [
             pytest.param('x >= a * v', 5, id='held-by-x-the-zero-at-1-left-out'),
             pytest.param('x >= z * v', 3, id='held-by-x-a-zero-factor-stacks-nothing'),
-            pytest.param('a * v >= 1', 3, id='not-held-the-zero-stacked-for-its-row'),
+            pytest.param('a * v >= 1', 2, id='no-bare-variable-the-zero-left-out-too'),
         ],
     )
-    def test_a_row_held_by_its_own_variable_stacks_no_zero(self, monkeypatch, expression: str, terms: int) -> None:
+    def test_a_zero_term_is_not_stacked(self, monkeypatch, expression: str, terms: int) -> None:
         """The matrix share stacks the terms a row is built from; a zero left out is one fewer."""
         stacked = []
         share = assembly.Assembly._matrix_share
