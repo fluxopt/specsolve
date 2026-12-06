@@ -1,7 +1,7 @@
 # Walkthrough
 
 One spec run through every stage of the pipeline: YAML, schema, core AST,
-logical plan, model tables, LP text and solution. The script prints what each
+program, sink tables, LP text and solution. The script prints what each
 stage produces, then two specs the language refuses and why.
 
 ```bash

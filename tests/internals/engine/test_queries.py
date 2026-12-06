@@ -62,7 +62,14 @@ PARAMETERS = {
     'load': pl.LazyFrame(schema={'snapshot': pl.Int64, 'value': pl.Float64}),
     'available': pl.LazyFrame(schema={'generator': pl.String, 'value': pl.Float64}),
 }
-VARIABLES = {'p': Indexed(pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, COL: pl.Int64}), 0, 0)}
+VARIABLES = {
+    'p': Indexed(
+        ('snapshot', 'generator'),
+        pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, COL: pl.Int64}),
+        0,
+        0,
+    )
+}
 
 
 def attached() -> AttachedSources:
@@ -225,13 +232,13 @@ class TestShapeOperators:
         assert 'AGGREGATE' not in query(term.table)
 
     def test_a_factor_with_a_sum_under_it_is_added_up_before_the_product(self):
-        """`p * sum(load, over=snapshot)` holds one row per slot of `p`, not one per slot and snapshot."""
+        """`p * sum(load, over=snapshot)` holds one row per coordinate of `p`, not one per coordinate and snapshot."""
         snapshots, generators = range(24), ['a', 'b', 'c']
         data = replace(
             attached(),
             parameters=dict(PARAMETERS, load=pl.LazyFrame({'snapshot': list(snapshots), 'value': [1.0] * 24})),
         )
-        slots = pl.LazyFrame(
+        coordinates = pl.LazyFrame(
             {
                 'snapshot': [s for s in snapshots for _ in generators],
                 'generator': generators * len(snapshots),
@@ -239,11 +246,11 @@ class TestShapeOperators:
             }
         )
         total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
-        terms = QueryBuilder(Scope(declared(), data, {'p': Indexed(slots, 0, 72)})).expression(
-            program.Multiply(P, total, dims=P.dims), 'test'
-        )
+        terms = QueryBuilder(
+            Scope(declared(), data, {'p': Indexed(('snapshot', 'generator'), coordinates, 0, 72)})
+        ).expression(program.Multiply(P, total, dims=P.dims), 'test')
         rows = terms.linear[0].table.collect()
-        assert rows.height == 72, 'one row per slot of p, not one per slot and snapshot'
+        assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'
         assert rows[COEFF].unique().to_list() == [24.0], 'every term carries the whole total'
 
     def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
@@ -290,14 +297,14 @@ class TestShapeOperators:
             pytest.param(
                 lambda: _with_pu(_EVERY_SNAPSHOT.slice(1))._parameter_term('pu'),
                 ('snapshot', 'generator'),
-                id='a parameter with a hole along both',
+                id='a parameter with a gap along both',
             ),
         ],
     )
     def test_a_presence_is_keyed_only_by_the_dimensions_it_is_sparse_along(self, presence, keys: tuple[str, ...]):
         """A `cases:` region over fewer dimensions widens a presence to their product, so a key the term is whole along costs that product."""
         [held] = presence().presences
-        assert held.joined_on == keys, 'keyed by the dimensions the term has a hole along'
+        assert held.joined_on == keys, 'keyed by the dimensions the term has a gap along'
 
     @pytest.mark.parametrize(
         ('held', 'claims'),
@@ -552,7 +559,7 @@ class TestTablesAndBounds:
         assert bounded.row(0) == (float('-inf'), float('inf')), 'an open side is the infinity on that side'
 
     def test_a_zero_edge_writes_its_rows_like_any_other_fill(self):
-        """`edge=0` over a constant counts the filled slot as present, so it leaves a row, and a bare shift none."""
+        """`edge=0` over a constant counts the filled coordinate as present, so it leaves a row, and a bare shift none."""
         sources = AttachedSources(
             parameters={'load': pl.LazyFrame({'snapshot': [0, 1, 2], 'value': [10.0, 20.0, 30.0]})},
             dimensions={'snapshot': Dimension.of('snapshot', pl.Series([0, 1, 2]))},
@@ -566,7 +573,7 @@ class TestTablesAndBounds:
 
         rows = q.expression(shifted, 'test').constant[0].table.collect().sort('snapshot')
         assert rows['snapshot'].to_list() == [0, 1, 2], 'the vacated snapshot has no row, so its zero is invisible'
-        assert rows[CONSTANT].to_list() == [0.0, 10.0, 20.0], 'the fill is the value at the vacated slot'
+        assert rows[CONSTANT].to_list() == [0.0, 10.0, 20.0], 'the fill is the value at the vacated coordinate'
 
         bare = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=None, dims=LOAD.dims)
         vacated = q.expression(bare, 'test').constant[0].table.collect().sort('snapshot')

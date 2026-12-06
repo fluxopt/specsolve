@@ -8,7 +8,6 @@ reaches a build or a read.
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -63,7 +62,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     for name, p in program.parameters.items():
         if isinstance(p.missing, str) or p.missing is None or (reads_as_zero(p.missing) and name not in filled):
             continue
-        if rows[name] < math.prod(data.dimensions[d].size for d in p.dims):
+        if rows[name] < data.product_size(p.dims):
             table = parameters[name].pipe(collected)
             given[name] = table.select(*p.dims).lazy()
             whole = _filled(table, p.dims, p.missing, data.dimensions)
@@ -78,8 +77,8 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     return attached
 
 
-def filled_parameters(declared: program.Program) -> frozenset[str]:
-    """The parameters read under a divisor or a power anywhere in *declared*.
+def filled_parameters(compiled: program.Program) -> frozenset[str]:
+    """The parameters read under a divisor or a power anywhere in *compiled*.
 
     A ``missing: 0`` row of one is filled rather than left sparse: a sparse
     zero is no contribution to a term, but under a divisor it is the number
@@ -87,18 +86,18 @@ def filled_parameters(declared: program.Program) -> frozenset[str]:
     exponent, as in ``g ** d``, which reads 1 there. A bound fills its own
     read instead.
     """
-    named = tuple(e.expression for e in declared.expressions.values())
-    powers = (node for node in program_module.walk(*declared.roots, *named) if isinstance(node, program_module.Power))
-    return program_module.parameters_of(*divisors_of(*declared.roots, *named), *powers)
+    named = tuple(e.expression for e in compiled.expressions.values())
+    powers = (node for node in program_module.walk(*compiled.roots, *named) if isinstance(node, program_module.Power))
+    return program_module.parameters_of(*divisors_of(*compiled.roots, *named), *powers)
 
 
-def refuse_a_negative_window(data: AttachedSources, name: str) -> None:
+def refuse_a_negative_window(attached: AttachedSources, name: str) -> None:
     """Refuse parameter *name*, the window of a ``sum_back``, where a row holds a negative width.
 
     Raises:
         DataError: Naming *name* and each negative width it holds.
     """
-    negative = data.parameters[name].filter(pl.col(VALUE) < 0).select(pl.col(VALUE).unique().sort()).pipe(collected)
+    negative = attached.parameters[name].filter(pl.col(VALUE) < 0).select(pl.col(VALUE).unique().sort()).pipe(collected)
     if negative.height:
         raise DataError(negative_window_message(name, negative[VALUE].to_list()))
 

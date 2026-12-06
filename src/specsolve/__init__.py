@@ -1,6 +1,6 @@
 """Declarative optimisation: YAML math on a relational engine.
 
-Specs build relationally on polars and stream to the solver — see
+Specs build relationally on polars, as tables a solver or a file writer reads — see
 docs/development/architecture.md.
 
 Example::

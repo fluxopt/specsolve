@@ -16,6 +16,7 @@ import polars as pl
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import UNIT, join_on, position_column
+from specsolve._engine.terms import PRESENT, where_present
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -28,8 +29,18 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Indexed:
-    """One entry's indexed table, and the contiguous run of solver indices it owns."""
+    """One entry's index table, and the contiguous run of solver indices it owns.
 
+    Attributes:
+        dims: The entry's dimensions, in the order it declares them.
+        table: ``(dims…, index)`` in index order, one row per coordinate the
+            entry is built at; ``([`UNIT`][], index)`` for an entry over no
+            dimensions.
+        start: The first solver index of the run.
+        height: How many indices the run holds.
+    """
+
+    dims: tuple[str, ...]
     table: pl.LazyFrame
     start: int
     height: int
@@ -38,7 +49,7 @@ class Indexed:
         """This entry's share of a solver vector — a slice, never a join."""
         return values.slice(self.start, self.height)
 
-    def valued(self, dims: tuple[str, ...], values: pl.Series) -> pl.LazyFrame:
+    def valued(self, values: pl.Series) -> pl.LazyFrame:
         """``(dims…, values.name)``: each coordinate beside its [`share`][] of *values*, in index order.
 
         Projected after the share is attached, never ``select(*dims)`` first:
@@ -46,7 +57,18 @@ class Indexed:
         no columns no rows, so a scalar's one value would be lost. A share of the
         wrong length raises rather than padding with nulls.
         """
-        return self.table.with_columns(self.share(values)).select(*dims, values.name)
+        return self.table.with_columns(self.share(values)).select(*self.dims, values.name)
+
+    def coordinates(self) -> pl.LazyFrame:
+        """The coordinates the entry is built at, under its dimensions; a scalar's one row under [`PRESENT`][].
+
+        A scalar's marker is its [`UNIT`][] column renamed, never a
+        ``pl.lit()``: a select of literals alone is length 1, so an absent
+        scalar would come back present.
+        """
+        if self.dims:
+            return self.table.select(*self.dims)
+        return self.table.select(pl.col(UNIT).alias(PRESENT))
 
 
 def table(
@@ -76,9 +98,7 @@ def table(
         ``([`UNIT`][], index)``, the column a reader keys a scalar on, since selecting
         nothing drops the empty product's one row.
     """
-    kept = _kept(scope, dims, where)
-    for presence in presences:
-        kept = presence.narrow(kept, presence.joined_on or ())
+    kept = where_present(_kept(scope, dims, where), presences)
     whole = where is None and not presences
     position = index if whole else '#position'
     offset = pl.lit(start if whole else 0, dtype=pl.Int64)
@@ -117,9 +137,7 @@ def narrowed_by(
     ``where`` a second time: both number the survivors in position order, and
     *indexed*'s index already runs in it.
     """
-    surviving = indexed.lazy()
-    for presence in presences:
-        surviving = presence.narrow(surviving, presence.joined_on or ())
+    surviving = where_present(indexed.lazy(), presences)
     return _numbered(in_position_order(surviving.pipe(collected), index), dims, index, start)
 
 
@@ -134,7 +152,7 @@ def nothing(scope: Scope, dims: tuple[str, ...], index: str) -> pl.DataFrame:
 
     With no dimensions that is ``([`UNIT`][], index)``, as [`table`][] keys a scalar.
     """
-    schema = {d: scope.data.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
+    schema = {d: scope.attached.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
     return pl.DataFrame(schema=schema | {index: pl.Int64})
 
 

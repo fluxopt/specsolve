@@ -99,7 +99,7 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
 
 
 def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
-    """Every quadratic constraint, ``c7: +1 x0 + [ 2 x0 * x1 ] >= 4``, one sorted stream.
+    """Every quadratic constraint, ``c7: +1 x0 + [ 2 x0 * x1 ] >= 4``, as one sorted table.
 
     A line's key is ``(row, part, at)``: ``part`` orders header, linear terms,
     bracket, pairs and footer within a row, and ``at`` orders lines within a
@@ -186,7 +186,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
 
 
 def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
-    """Every constraint line for rows ``[lo, hi)``, one sorted stream.
+    """Every constraint line for rows ``[lo, hi)``, as one sorted table.
 
     A row's lines occupy ``slots`` consecutive keys — header, placeholder, each
     term at its column index, sense — so one sort fixes both the row order and

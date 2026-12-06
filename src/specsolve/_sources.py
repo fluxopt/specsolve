@@ -527,13 +527,13 @@ def _read_relation(
     )
     rows = _typed_as_labels(owner, rows, relation.columns, labels_by_dimension)
 
-    holes = rows.filter(pl.any_horizontal(pl.col(c).is_null() for c in roles))
-    if holes.height:
-        holed = [c for c in roles if holes[c].null_count()]
-        where = repr(holed[0]) if len(holed) == 1 else str(holed)
-        shown = coordinates_text(roles, holes.head(5).rows())
+    nulls = rows.filter(pl.any_horizontal(pl.col(c).is_null() for c in roles))
+    if nulls.height:
+        columns = [c for c in roles if nulls[c].null_count()]
+        where = repr(columns[0]) if len(columns) == 1 else str(columns)
+        shown = coordinates_text(roles, nulls.head(5).rows())
         raise DataError(
-            f"relation '{name}' carries {holes.height} row(s) with a null in {where}: {shown}. A relation "
+            f"relation '{name}' carries {nulls.height} row(s) with a null in {where}: {shown}. A relation "
             f'is partial by leaving a row out, not by relating a label to nothing — drop the row and '
             f'the label is unmapped, which is what every operator reading the relation already '
             f'means by it.'
@@ -725,15 +725,15 @@ def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame,
 def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
     """Every row carries a value: a null or a NaN is refused rather than read."""
     values = table.get_column(VALUE)
-    holes = values.null_count() + (int(values.is_nan().sum()) if values.dtype.is_float() else 0)
-    if not holes:
+    gaps = values.null_count() + (int(values.is_nan().sum()) if values.dtype.is_float() else 0)
+    if not gaps:
         return
     value = pl.col(VALUE)
-    holed = value.is_null() | value.is_nan() if values.dtype.is_float() else value.is_null()
-    shown = coordinates_text(p.dims, table.filter(holed).select(p.dims).head(3).rows()) if p.dims else ''
+    gap = value.is_null() | value.is_nan() if values.dtype.is_float() else value.is_null()
+    shown = coordinates_text(p.dims, table.filter(gap).select(p.dims).head(3).rows()) if p.dims else ''
     at = f': {shown}' if shown else ''
     raise DataError(
-        f"{kind} '{name}' carries {holes} row(s) with no value — null or NaN{at}. "
+        f"{kind} '{name}' carries {gaps} row(s) with no value — null or NaN{at}. "
         f'In long form the absence of a value is the absence of the row, and such a row '
         f'says the coordinate exists and denies it in the same breath.\n'
         f'  Drop them     polars .drop_nulls({VALUE!r}).drop_nans({VALUE!r}), pandas .dropna(subset=[{VALUE!r}])\n'
@@ -765,7 +765,7 @@ def declared_dtype_of(column: pl.DataType) -> str | None:
 def _refuse_another_value_dtype(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
     """The attached column is the type the entry claims.
 
-    Asked after the holes, so a column of nothing but nulls — which polars
+    Asked after the gaps, so a column of nothing but nulls — which polars
     types ``Null`` — is told it has no values rather than the wrong kind.
     """
     column = table.schema[VALUE]

@@ -99,7 +99,7 @@ def _rhs_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
 
 
 def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
-    """Every ``COLUMNS`` line for columns ``[lo, hi)``, one sorted stream.
+    """Every ``COLUMNS`` line for columns ``[lo, hi)``, as one sorted table.
 
     A column's lines occupy ``slots`` consecutive keys — the integer marker, its
     objective coefficient, each coefficient at its row index, the closing
@@ -159,8 +159,8 @@ def _write_bounds(tables: SinkTables, f: IO[bytes], names: Names) -> None:
 def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Each special-ordered set as its header line and one line per member.
 
-    The stream arrives grouped by set and ascending in weight, so the key is the
-    member's own index, doubled to leave the header a slot before its first
+    The table arrives grouped by set and ascending in weight, so the key is the
+    member's own index, doubled to leave the header a key before its first
     member.
     """
     members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))

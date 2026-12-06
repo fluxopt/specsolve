@@ -48,7 +48,7 @@ def refuse_undefined_coefficients(nulls: int, non_finite: int, subject: str, *ex
     """Refuse *nulls* coefficients, each a divisor of *expressions* without a value where the model divided, then *non_finite* ones.
 
     A coefficient that is not finite has no number to build either. The
-    counts are taken before any cell collapses, since ``sum`` reads a null as zero.
+    counts are taken before repeated keys are summed, since ``sum`` reads a null as zero.
 
     Raises:
         DataError: Naming the divisor parameters of *expressions* and the

@@ -104,7 +104,7 @@ def _cases() -> list[Case]:
             'a NaN value',
             {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, float('nan')])},
             {**good_e, 'cost': pd.Series({'a': 1.0, 'b': float('nan')})},
-            # The same hole, in the only spelling pandas has for one.
+            # The same gap, in the only spelling pandas has for one.
             DataError,
         ),
         Case(
@@ -115,7 +115,7 @@ def _cases() -> list[Case]:
             DataError,
         ),
         Case(
-            'a hole in a bound',
+            'a gap in a bound',
             {**good_r, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, None])},
             {**good_e, 'cap': pd.Series({'a': 5.0, 'b': None})},
             DataError,
@@ -171,7 +171,7 @@ class TestAHole:
     """A null in a parameter is refused where it sits, on both lanes."""
 
     def test_a_hole_is_named_where_it_sits_rather_than_as_a_divisor(self, spec_path: Path):
-        """`x * cost` divides by nothing, so a hole in `cost` is refused at attach as a hole."""
+        """`x * cost` divides by nothing, so a gap in `cost` is refused at attach as a gap."""
         labels = {'f': ['a', 'b']}
         holed = {
             **labels,
@@ -186,9 +186,9 @@ class TestAHole:
             specsolve_linopy.build(spec_path, linopy_lane)
 
         assert 'divisor' not in str(relational_error.value), (
-            'the message names the hole, not a divisor the model has not got'
+            'the message names the gap, not a divisor the model has not got'
         )
-        assert 'f=b' in str(relational_error.value), 'and names the coordinate the hole sits at'
+        assert 'f=b' in str(relational_error.value), 'and names the coordinate the gap sits at'
         assert str(relational_error.value) == str(linopy_error.value), 'one defect, one sentence'
 
     @pytest.mark.parametrize(
