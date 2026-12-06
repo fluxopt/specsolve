@@ -8,6 +8,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - perf(engine): a zero coefficient leaves every constraint before it is placed on its row ([#2327](https://github.com/fluxopt/specsolve/pull/2327))
+- perf(engine): a variable builds as fast whichever of its dimensions its condition reads ([#2325](https://github.com/fluxopt/specsolve/pull/2325))
 - perf(engine): a term whose coefficient is exactly zero is left out before it is placed on its row ([#2324](https://github.com/fluxopt/specsolve/pull/2324))
 - perf(engine): a sum or a constraint whose terms read the same conditioned variable builds faster ([#2323](https://github.com/fluxopt/specsolve/pull/2323))
 - perf(engine): an update that gives a linear constraint's coefficients new numbers at the coordinates they had skips most of the build ([#2071](https://github.com/fluxopt/specsolve/pull/2071))
