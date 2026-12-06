@@ -13,7 +13,7 @@ from mathspec import program
 from specsolve._attached import AttachedSources, Dimension
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.indices import Indexed, admitted
-from specsolve._engine.queries import QueryBuilder, shared_expressions
+from specsolve._engine.queries import QueryBuilder, Solution, shared_expressions
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, Unclaimed, presences_of
 from specsolve._names import COEFF, COL, CONSTANT
@@ -202,6 +202,16 @@ class TestExpressions:
         terms = builder().expression(expression, 'test')
         assert len(presences_of(terms.linear)) == 1, 'one presence for the variable, however often it is read'
 
+    def test_a_dense_variable_carries_no_presence(self) -> None:
+        """A condition that admits every coordinate leaves nothing for a presence to narrow, and each one costs a join."""
+        term = _dense_under_a_condition('absent')._variable_term('r')
+        assert term.presences == (), '`r` is built at every generator, so no row can lie outside it'
+
+    def test_a_dense_variable_is_read_back_with_nothing_to_fill(self) -> None:
+        """A numeric `missing:` fills the coordinates a condition leaves out by a join, and a dense variable has none."""
+        term = _dense_under_a_condition(0)._solved_term('r')
+        assert joins(term.table) == 0, '`r` has a value at every generator, so no join looks for one to fill'
+
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
         """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
         with pytest.raises(AssertionError, match='quadratic product in an affine position'):
@@ -232,6 +242,15 @@ def _wholly_conditioned() -> QueryBuilder:
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
     held = Indexed(('generator',), pl.LazyFrame(schema={'generator': pl.String, COL: pl.Int64}), 0, 0, dense=False)
     return QueryBuilder(Scope(masked, attached(), {'r': held}))
+
+
+def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
+    """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
+    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+    masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
+    held = Indexed(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, dense=True)
+    solution = Solution(pl.Series([1.0, 2.0, 3.0]), None, {}, 'the probe solved nothing')
+    return QueryBuilder(Scope(masked, attached(), {'r': held}), solution)
 
 
 def _with_pu(rows: pl.DataFrame) -> QueryBuilder:
