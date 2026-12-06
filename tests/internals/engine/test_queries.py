@@ -47,6 +47,12 @@ Q = program.VariableReference('q', dims=('generator', 'snapshot'))
 COST = program.ParameterReference('cost', dims=('generator',))
 LOAD = program.ParameterReference('load', dims=('snapshot',))
 
+#: A variable over `generator` alone, whose condition reads every dimension it has.
+R = program.VariableReference('r', dims=('generator',))
+
+#: A condition over `snapshot`, for a region its variable's condition does not read.
+LOADED = program.Mask(program.ParameterComparison('load', '>', 0.0, ('snapshot',)))
+
 #: The join every grouping case here reads: out of `generator`, into `bus`.
 GEN_BUS_JOIN = program.JoinColumns('gen_bus', GEN_BUS, joined=('generator',), grouped=('bus',))
 
@@ -159,6 +165,27 @@ class TestExpressions:
         terms = builder.expression(read(shared), 'test')
         assert len(presences_of(terms.linear)) == 1, 'one presence for p, however it was read'
 
+    @pytest.mark.parametrize(
+        ('builder', 'expression'),
+        [
+            pytest.param(
+                lambda: narrowed_builder(), program.Add(P, P, dims=P.dims), id='a condition over some dimensions'
+            ),
+            pytest.param(
+                lambda: _wholly_conditioned(), program.Add(R, R, dims=R.dims), id='a condition over every dimension'
+            ),
+            pytest.param(
+                lambda: narrowed_builder(),
+                program.Cases((program.Region(LOADED, program.Add(P, P, dims=P.dims)),), dims=P.dims),
+                id='inside a region',
+            ),
+        ],
+    )
+    def test_a_variable_read_twice_narrows_by_one_presence(self, builder, expression) -> None:
+        """Each read of a variable builds its presence again, and every one names the variable, so the rows are narrowed by it once (#2269)."""
+        terms = builder().expression(expression, 'test')
+        assert len(presences_of(terms.linear)) == 1, 'one presence for the variable, however often it is read'
+
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
         """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
         with pytest.raises(AssertionError, match='quadratic product in an affine position'):
@@ -181,6 +208,14 @@ def narrowed_builder() -> QueryBuilder:
     )
     tables = dict(VARIABLES, q=VARIABLES['p'])
     return QueryBuilder(Scope(masked, attached(), tables))
+
+
+def _wholly_conditioned() -> QueryBuilder:
+    """A query builder whose `r` has a condition over every dimension it has."""
+    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+    masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
+    held = Indexed(pl.LazyFrame(schema={'generator': pl.String, COL: pl.Int64}), 0, 0)
+    return QueryBuilder(Scope(masked, attached(), {'r': held}))
 
 
 def _with_pu(rows: pl.DataFrame) -> QueryBuilder:
