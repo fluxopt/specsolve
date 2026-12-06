@@ -38,7 +38,6 @@ from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,
     Term,
-    Unclaimed,
     acted_along,
     both_regions,
     constant_scalar,
@@ -514,7 +513,7 @@ class QueryBuilder:
         universe = self.scope.spread(first, p.dims[1:])
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
         for x in p.presences:
-            empty = x.narrow(empty, x.join_columns(p.dims))
+            empty = x.narrow(empty)
         zeros = empty.with_columns(pl.lit(0.0, dtype=pl.Float64).alias(CONSTANT)).select(*p.dims, *p.carried)
         return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros]))
 
@@ -548,10 +547,10 @@ class QueryBuilder:
             return () if reached == total else (Presence(reachable, fine),)
 
         def pulled(presence: Presence) -> Presence:
-            presence = presence.written_out(self.scope, p.dims)
-            join_columns = presence.join_columns(p.dims)
+            presence = presence.written_out(self.scope)
+            join_columns = presence.keys
             if not join_columns:
-                return Presence(presence.narrow(reachable, join_columns), fine)
+                return Presence(presence.narrow(reachable), fine)
             carries_targets = all(i in join_columns for i in a.joined_dims)
             source, join_columns = (
                 (presence.table, join_columns)
@@ -785,7 +784,7 @@ class _ExpressionWalk:
         the condition's dimensions. A condition reading no dimension
         filters by its own constant instead, and *claimed* is ``None``.
         """
-        presences = tuple(self._relaxed(x, p.dims, when, on, claimed) for x in p.presences)
+        presences = tuple(self._relaxed(x, when, on, claimed) for x in p.presences)
         region = both_regions(p.region, when)
         if claimed is None:
             carrier, condition = query_condition(self.scope, p.table, when, p.dims)
@@ -796,25 +795,22 @@ class _ExpressionWalk:
         table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
         return replace(p, dims=out_dims, table=table, presences=presences, region=region)
 
-    def _relaxed(
-        self, x: Presence, dims: tuple[str, ...], when: program.Mask, on: tuple[str, ...], claimed: pl.LazyFrame | None
-    ) -> Presence:
+    def _relaxed(self, x: Presence, when: program.Mask, on: tuple[str, ...], claimed: pl.LazyFrame | None) -> Presence:
         """A region's presence, silent about the coordinates the region does not claim.
 
         Unwidened, it would unmake rows another region covers. The
         regions are disjoint, so each coordinate is still held to the
         one region that claims it. The region's few *claimed* rows are kept
-        beside the presence ([`Unclaimed`][specsolve._engine.terms.Unclaimed])
+        beside the presence, as the presence of the region's condition,
         rather than its complement written out, which is the product of *on*
         widened to the presence's columns. Keyed by no dimension, both halves
         are the scalar marker [`PRESENT`][], since a table with no columns
         holds no rows.
         """
-        keys = x.keys(dims)
-        if claimed is not None and on and keys:
-            return replace(x, joined_on=keys, unclaimed=(*x.unclaimed, Unclaimed(claimed, on, when)))
-        x = x.written_out(self.scope, dims)
-        have = x.join_columns(dims)
+        if claimed is not None and on and x.keys:
+            return replace(x, unclaimed=(*x.unclaimed, Presence(claimed, on, of=('condition', when))))
+        x = x.written_out(self.scope)
+        have = x.keys
         join_columns = tuple(dict.fromkeys((*have, *on)))
         complement = narrowed(self.scope, on, ~when)
         if not join_columns:

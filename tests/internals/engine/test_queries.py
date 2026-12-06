@@ -15,7 +15,7 @@ from specsolve._engine.conditions import narrowed
 from specsolve._engine.indices import Indexed, admitted
 from specsolve._engine.queries import QueryBuilder, Solution, shared_expressions
 from specsolve._engine.scope import Scope
-from specsolve._engine.terms import ExpressionTerms, Presence, Term, Unclaimed, presences_of
+from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
 from specsolve._names import COEFF, COL, CONSTANT
 from specsolve.errors import SpecsolveError
 
@@ -372,7 +372,7 @@ class TestShapeOperators:
     def test_a_presence_is_keyed_only_by_the_dimensions_it_is_sparse_along(self, presence, keys: tuple[str, ...]):
         """A `cases:` region over fewer dimensions widens a presence to their product, so a key the term is whole along costs that product."""
         [held] = presence().presences
-        assert held.joined_on == keys, 'keyed by the dimensions the term has a gap along'
+        assert held.keys == keys, 'keyed by the dimensions the term has a gap along'
 
     @pytest.mark.parametrize(
         ('held', 'claims'),
@@ -387,15 +387,13 @@ class TestShapeOperators:
     ) -> None:
         """The claimed rows stand in for the region's complement, which is a product less those rows; a filter must not tell them apart."""
         scope = builder().scope
-        unclaimed = tuple(Unclaimed(pl.LazyFrame(c), tuple(c), AVAILABLE) for c in claims)
+        unclaimed = tuple(Presence(pl.LazyFrame(c), tuple(c), of=('condition', AVAILABLE)) for c in claims)
         presence = Presence(
             pl.LazyFrame({'generator': held}, schema={'generator': pl.String}), ('generator',), unclaimed
         )
         rows = scope.product(('snapshot', 'generator')).select('snapshot', 'generator')
-        on = presence.join_columns(('snapshot', 'generator'))
-        kept = presence.narrow(rows, on).collect().sort('snapshot', 'generator')
-        written_out = presence.written_out(scope, ('snapshot', 'generator'))
-        expected = written_out.narrow(rows, written_out.join_columns(on)).collect().sort('snapshot', 'generator')
+        kept = presence.narrow(rows).collect().sort('snapshot', 'generator')
+        expected = presence.written_out(scope).narrow(rows).collect().sort('snapshot', 'generator')
         assert kept.equals(expected), (
             'the claimed form keeps the rows the written-out complement keeps, no more, none twice'
         )
@@ -428,12 +426,17 @@ class TestShapeOperators:
             return pl.LazyFrame({column: list(labels)})
 
         claimed = (
-            Unclaimed(table('snapshot', 'u0'), ('snapshot',), AVAILABLE),
-            Unclaimed(table('generator', 'u1'), ('generator',), ~AVAILABLE),
+            Presence(table('snapshot', 'u0'), ('snapshot',), of=('condition', AVAILABLE)),
+            Presence(table('generator', 'u1'), ('generator',), of=('condition', ~AVAILABLE)),
         )
         terms = ExpressionTerms(
             linear=(
-                Term(('generator',), table('generator', 'p'), 'linear', (Presence(table('generator', 'x0')),)),
+                Term(
+                    ('generator',),
+                    table('generator', 'p'),
+                    'linear',
+                    (Presence(table('generator', 'x0'), ('generator',)),),
+                ),
                 Term(
                     ('generator',),
                     table('generator', 'q'),
@@ -442,7 +445,12 @@ class TestShapeOperators:
                 ),
             ),
             constant=(
-                Term(('generator',), table('generator', 'c'), 'constant', (Presence(table('generator', 'x2')),)),
+                Term(
+                    ('generator',),
+                    table('generator', 'c'),
+                    'constant',
+                    (Presence(table('generator', 'x2'), ('generator',)),),
+                ),
             ),
             quadratic=(Term(('generator',), table('generator', 'pq'), 'quadratic'),),
         )
@@ -456,7 +464,7 @@ class TestShapeOperators:
                     ('', p.table),
                     *((f'.presences[{j}]', x.table) for j, x in enumerate(p.presences)),
                     *(
-                        (f'.presences[{j}].unclaimed[{k}] on {u.on}', u.table)
+                        (f'.presences[{j}].unclaimed[{k}] on {u.keys}', u.table)
                         for j, x in enumerate(p.presences)
                         for k, u in enumerate(x.unclaimed)
                     ),
@@ -508,20 +516,24 @@ class TestShapeOperators:
                 False,
                 id='a variable and a parameter of one name',
             ),
-            pytest.param(lambda t, u: (Presence(t), Presence(t)), True, id='one table'),
-            pytest.param(lambda t, u: (Presence(t), Presence(u)), False, id='two tables with the same rows'),
+            pytest.param(lambda t, u: (Presence(t, ('generator',)), Presence(t, ('generator',))), True, id='one table'),
+            pytest.param(
+                lambda t, u: (Presence(t, ('generator',)), Presence(u, ('generator',))),
+                False,
+                id='two tables with the same rows',
+            ),
             pytest.param(
                 lambda t, u: (
-                    Presence(t, ('generator',), (Unclaimed(t, ('generator',), AVAILABLE),)),
-                    Presence(t, ('generator',), (Unclaimed(u, ('generator',), AVAILABLE),)),
+                    Presence(t, ('generator',), (Presence(t, ('generator',), of=('condition', AVAILABLE)),)),
+                    Presence(t, ('generator',), (Presence(u, ('generator',), of=('condition', AVAILABLE)),)),
                 ),
                 True,
                 id="one condition's claim in two tables",
             ),
             pytest.param(
                 lambda t, u: (
-                    Presence(t, ('generator',), (Unclaimed(t, ('generator',), AVAILABLE),)),
-                    Presence(t, ('generator',), (Unclaimed(t, ('generator',), ~AVAILABLE),)),
+                    Presence(t, ('generator',), (Presence(t, ('generator',), of=('condition', AVAILABLE)),)),
+                    Presence(t, ('generator',), (Presence(t, ('generator',), of=('condition', ~AVAILABLE)),)),
                 ),
                 False,
                 id="two conditions' claims in one table",
@@ -532,8 +544,7 @@ class TestShapeOperators:
         """A presence is one with another by the variable or condition it holds, never by a table that merely has the same rows (#2269)."""
         rows = {'generator': ['g0', 'g1']}
         a, b = pair(pl.LazyFrame(rows), pl.LazyFrame(rows))
-        dims = ('generator', 'snapshot')
-        assert (a.identity(dims) == b.identity(dims)) == same, 'one presence where they must admit the same rows'
+        assert (a.identity == b.identity) == same, 'one presence where they must admit the same rows'
 
     def test_a_region_condition_is_read_once_per_build(self) -> None:
         """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
