@@ -119,9 +119,9 @@ class TestWhatLeavesAndWhatStays:
         stacked = []
         share = assembly.Assembly._matrix_share
 
-        def spied(self, share_stack, name, *expressions, **order):
-            stacked.append(share_stack.height)
-            return share(self, share_stack, name, *expressions, **order)
+        def spied(self, tables, name, *expressions):
+            stacked.append(pl.concat(tables).collect().height)
+            return share(self, tables, name, *expressions)
 
         monkeypatch.setattr(assembly.Assembly, '_matrix_share', spied)
         sps.build({**SPEC, 'constraints': _row(expression)}, SOURCES).close()

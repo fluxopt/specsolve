@@ -12,7 +12,6 @@ one.
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from typing import TYPE_CHECKING, assert_never
 
@@ -48,26 +47,25 @@ def settle(compiled: program.Program, attached: AttachedSources) -> dict[program
     the atom or fails it everywhere at once. A parameter with no row, and a
     count along a dimension without a label, settle without a query.
     """
-    masks = _conditions(compiled)
     scope = Scope(compiled, attached, {})
-    atoms = {atom for mask in masks for atom in mask.atoms}
+    atoms = {atom for condition in _conditions(compiled) for atom in condition.atoms}
     out: dict[program.Condition, bool] = {}
     queried: list[program.ParameterDefined | program.ParameterComparison] = []
     for atom in atoms:
-        if isinstance(atom, program.CountComparison) and not scope.data.dimensions[atom.over].size:
+        if isinstance(atom, program.CountComparison) and not scope.attached.dimensions[atom.over].size:
             out[atom] = counted_over_nothing(atom)
         elif isinstance(atom, program.ParameterDefined | program.ParameterComparison):
-            if scope.data.parameter_rows[atom.name]:
+            if scope.attached.parameter_rows[atom.name]:
                 queried.append(atom)
             else:
                 out[atom] = passes_without_a_row(scope, atom)
     with in_memory():
         counts = collected_all(passing(scope, atom) for atom in queried)
     for atom, passed in zip(queried, counts, strict=True):
-        everywhere = math.prod(scope.data.dimensions[d].size for d in atom.dims)
+        everywhere = attached.product_size(atom.dims)
         count = passed.item()
         if passes_without_a_row(scope, atom):
-            count += everywhere - scope.data.parameter_rows[atom.name]
+            count += everywhere - scope.attached.parameter_rows[atom.name]
         if not count:
             out[atom] = False
         elif count == everywhere:
@@ -82,7 +80,7 @@ def specialized_on(compiled: program.Program) -> frozenset[str]:
     of them, numbers alone included, builds again rather than reading the
     old program's entries again.
     """
-    return frozenset(name for mask in _conditions(compiled) for name in mask.names_read)
+    return frozenset(name for condition in _conditions(compiled) for name in condition.names_read)
 
 
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:

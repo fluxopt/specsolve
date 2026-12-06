@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 
 def gaps_under(array: Any, mask: Any) -> int:
-    """How many slots of *array* are null where *mask* still admits the row.
+    """How many coordinates of *array* are null where *mask* still admits the row.
 
     The one way this lane asks "is this parameter defined where it is needed";
     ``None`` means nothing narrows the question.
@@ -145,7 +145,7 @@ def check_divisors_cover(
     region like the constant side is.
 
     Reached before :func:`~tests.linopy_lane.builder._eval`, the last moment the
-    gap is visible: :func:`absence.coefficient` fills an uncovered slot with
+    gap is visible: :func:`absence.coefficient` fills an uncovered coordinate with
     0.0 at the parameter leaf, and from there the division yields an infinity
     and the row is left absent silently. A zero the data holds is asked after
     the gaps, of the divisor as *evaluate* reads it, so a divisor that adds up
@@ -234,7 +234,7 @@ def _in_place(
 ) -> set[str]:
     """The variables, or the parameters, under *expression* that stand at its own coordinate.
 
-    A sum, a window, a shift or a lookup moves a variable's slots elsewhere, so
+    A sum, a window, a shift or a lookup moves a variable's coordinates elsewhere, so
     its condition says nothing about where *expression* exists: `sum(v) / p` divides
     at every coordinate of `p`. A parameter summed there is one term fewer
     where it has no row, never a gap in what it sums to.
@@ -270,7 +270,7 @@ def _refuse_gaps(
 
 
 def _zeros_under(divisor: Any, mask: Any) -> int:
-    """How many slots of *divisor* are zero where *mask* still admits the row."""
+    """How many coordinates of *divisor* are zero where *mask* still admits the row."""
     zero = xr.DataArray(divisor) == 0
     if mask is not None:
         zero = zero & mask

@@ -121,7 +121,7 @@ cases:
       expressions.cap.cases.flagged.expression: 'sum(hi, over=g)'
     sources: *summed
   - <<: *summed_region
-    id: a-hole-the-summed-region-reads-is-one-term-fewer
+    id: a-gap-the-summed-region-reads-is-one-term-fewer
     why: A missing row under the sum inside the region adds 0, so step 2 loses v's 30 and caps at 30 (#1465).
     sources: {<<: *summed, hi: {t: [0, 0, 2], g: [u, v, u], value: [30.0, 10.0, 30.0]}}
     expect: {objective: 80.0}

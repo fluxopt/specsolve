@@ -3,7 +3,7 @@
 Where a parameter has a row at every coordinate and a variable a column at
 most of them, a term is held by position (`_engine/positional.py`) and a constraint
 places it on its rows by index. Each case here is built both ways and the
-written models compared, and each says which way the constraint was placed.
+written models compared, and each says which way the constraint found its coefficients.
 """
 
 from __future__ import annotations
@@ -74,28 +74,35 @@ SOURCES = {
     's': 2.0,
 }
 
-BY_POSITION, BY_JOIN = 'position', 'join'
+BY_POSITION, BY_JOIN, COMPUTED = 'position', 'join', 'computed'
 
 pytestmark = pytest.mark.usefixtures('read_by_position')
 
 
 def _built(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
-    """The model as written, and how each constraint with a linear term placed its terms, in file order."""
+    """The model as written, and how each constraint with a linear term found its coefficients, in file order."""
     placed: list[str] = []
-    by_position, by_join = assembly.Assembly._placed_by_position, assembly.Assembly._placed_by_join
+    by_position, by_join = assembly.Assembly._placed_by_position, assembly.Assembly._matrix_share
+    computed = assembly.Assembly._computed_coefficients
 
     def spied_position(self, *args, **kwargs):
         placed.append(BY_POSITION)
         return by_position(self, *args, **kwargs)
 
-    def spied_join(self, linear, *args, **kwargs):
-        if linear:
-            placed.append(BY_JOIN)
-        return by_join(self, linear, *args, **kwargs)
+    def spied_join(self, *args):
+        placed.append(BY_JOIN)
+        return by_join(self, *args)
+
+    def spied_computed(self, *args):
+        share = computed(self, *args)
+        if share is not None:
+            placed.append(COMPUTED)
+        return share
 
     with monkeypatch.context() as patched:
         patched.setattr(assembly.Assembly, '_placed_by_position', spied_position)
-        patched.setattr(assembly.Assembly, '_placed_by_join', spied_join)
+        patched.setattr(assembly.Assembly, '_matrix_share', spied_join)
+        patched.setattr(assembly.Assembly, '_computed_coefficients', spied_computed)
         sps.write(spec, sources, path)
     return path.read_text(), placed
 
@@ -198,7 +205,9 @@ class TestTheModelIsTheOneTheJoinsBuild:
                 {'dims': ['i'], 'expression': 'gone * x <= 10'}, BY_JOIN, id='a-parameter-absent-at-a-coordinate'
             ),
             pytest.param({'dims': ['i'], 'expression': 'x / a <= 10'}, BY_JOIN, id='a-quotient'),
-            pytest.param({'dims': ['i'], 'expression': 'sum(y, over=j) <= 10'}, BY_JOIN, id='a-sum'),
+            pytest.param({'dims': ['i'], 'expression': 'sum(b * y, over=j) <= 10'}, BY_JOIN, id='a-sum'),
+            pytest.param({'dims': ['i'], 'expression': 'sum(y, over=j) <= 10'}, COMPUTED, id='a-sum-of-one-variable'),
+            pytest.param({'dims': ['i'], 'expression': 'x <= 10'}, COMPUTED, id='one-variable'),
             pytest.param(
                 {'dims': ['i'], 'expression': 'x + shift(x, along=i, offset=1) <= 10'},
                 BY_JOIN,
@@ -326,10 +335,10 @@ class TestWhatIsHeldByPositionAndWhatIsNot:
             pytest.param({'dims': ['i'], 'where': 'a > 5', 'expression': 'narrowed + x <= 10'}, id='under-a-where'),
         ],
     )
-    def test_rows_indexed_from_their_positions_read_back_at_the_coordinates_the_joins_give(
+    def test_rows_placed_by_position_read_back_at_the_coordinates_the_joins_give(
         self, monkeypatch: pytest.MonkeyPatch, constraint: dict
     ) -> None:
-        """A constraint without a `where` is indexed from the positions its terms keep, not from the product of its dimensions."""
+        """A constraint whose terms are read at its rows' positions answers at the coordinates the joins give."""
         spec = {**SPEC, 'constraints': {'row': constraint}}
         read = {}
         for label, by_join in (('by position', False), ('by join', True)):
@@ -382,15 +391,10 @@ class TestWhatAReadByPositionRefuses:
         with pytest.raises(SpecsolveError, match='does not cover'):
             values(positional.Positions(('i',), {'i': i}))
 
-    def test_a_term_given_a_presence_its_body_does_not_hold_is_placed_by_join(
+    def test_a_term_given_a_presence_its_body_does_not_hold_keeps_only_the_rows_it_admits(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """No operator does this today: each that adds a presence makes the term a table.
-
-        One that kept the body would leave it saying less than the term, and read
-        by position the constraint would keep the rows the presence removes. Here
-        `x` is given a presence at the first two labels only.
-        """
+        """The rows are indexed from the terms' presences before a body is read, so a body that says less than its term places nothing on a row the presence removes; `x` is given a presence at the first two labels only."""
         variable_term = QueryBuilder._variable_term
 
         def narrowed(self, name: str) -> Term:
@@ -411,6 +415,7 @@ class TestWhatAReadByPositionRefuses:
         monkeypatch.setattr(QueryBuilder, '_variable_term', narrowed)
         monkeypatch.setattr(assembly.Assembly, '_placed_by_position', spied)
         with sps.build(spec, SOURCES) as model:
-            rows = model.metrics().rows
-        assert not placed, 'a term whose presence its body does not hold is not read by position'
-        assert rows == 2, f'the presence admits two rows, and {rows} were built'
+            metrics = model.metrics()
+        assert placed == [BY_POSITION], f'the term was placed by {placed}, and its body is still held by position'
+        assert metrics.rows == 2, f'the presence admits two rows, and {metrics.rows} were built'
+        assert metrics.nonzeros == 2, f'two rows hold one coefficient each, and {metrics.nonzeros} were placed'

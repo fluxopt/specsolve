@@ -76,7 +76,7 @@ cases:
     call: both
     expect: {raises: DataError, says: "parameter 'bp_x' has no row at bp=2, generator=B"}
   - id: a-curve-supplied-at-every-breakpoint-passes
-    why: The guard is about holes, not about how the table is written.
+    why: The guard is about gaps, not about how the table is written.
     spec: *two_dim
     sources: {<<: *ragged, bp_x: *whole_x, bp_y: *whole_y}
     call: both
@@ -132,14 +132,14 @@ cases:
     expect: {objective: 25.0, primal: {cost_curve_lam: {'0,A': 0.5, '1,A': 0.5, '2,A': 0.0}}}
   - <<: *narrowed
     id: values-missing-where-the-condition-says-present-are-still-refused
-    why: The guard for a hole follows the condition, and with a condition declared it says to narrow that one (#1105).
+    why: The guard for a gap follows the condition, and with a condition declared it says to narrow that one (#1105).
     patch: {}
     sources: {<<: *short_b, bp_x: {generator: [A, A, B, B], bp: [0, 1, 0, 1], value: [0.0, 10.0, 10.0, 20.0]}}
     expect:
       raises: DataError
       says: [every breakpoint the curve runs through needs a row, "narrow where: 'bp_present' to where the curve runs"]
   - <<: *narrowed
-    id: the-hole-message-offers-the-condition-to-a-block-that-has-none
+    id: the-gap-message-offers-the-condition-to-a-block-that-has-none
     why: A ragged curve under a block with no `where:` is told to declare one; with one declared, the case above.
     patch:
       parameters:

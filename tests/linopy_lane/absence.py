@@ -26,7 +26,7 @@ __all__ = [
     'combined',
     'divisor',
     'filled',
-    'holes',
+    'gaps',
     'power',
     'present',
     'quotient',
@@ -37,7 +37,7 @@ __all__ = [
 
 
 def present(model: Any, name: str) -> Any:
-    """The coordinates variable *name* occupies — ``-1`` is linopy's own marker for an absent slot."""
+    """The coordinates variable *name* occupies — ``-1`` is linopy's own marker for an absent coordinate."""
     return model.variables[name].labels != -1
 
 
@@ -50,9 +50,9 @@ def variable_term(variable: Any, missing: str | float) -> Any:
     """The variable as it enters an expression, carrying its declared ``missing:``.
 
     The ``where:`` stays on the variable either way — it is what keeps the absent
-    coordinates out of the model. Under v1 an absent slot propagates and takes
+    coordinates out of the model. Under v1 an absent coordinate propagates and takes
     its row, which is ``missing: absent``; ``fillna(0)`` is linopy's own
-    per-expression escape back to the other reading: the slot contributes
+    per-expression escape back to the other reading: the coordinate contributes
     nothing and the row stands.
     """
     return variable if isinstance(missing, str) else variable.fillna(missing)
@@ -61,7 +61,7 @@ def variable_term(variable: Any, missing: str | float) -> Any:
 def variable_value(variable: Any, missing: str | float) -> Any:
     """The variable's primal as it enters a read, carrying its declared ``missing:``.
 
-    :func:`variable_term`'s two readings over values: an absent slot is NaN,
+    :func:`variable_term`'s two readings over values: an absent coordinate is NaN,
     which propagates through the arithmetic the way the absent term takes its
     row, and ``missing: 0`` fills it.
     """
@@ -70,15 +70,15 @@ def variable_value(variable: Any, missing: str | float) -> Any:
 
 
 def coefficient(parameter: Any) -> Any:
-    """A parameter in a coefficient position, its uncovered slots at zero.
+    """A parameter in a coefficient position, its uncovered coordinates at zero.
 
     ``load_parameters`` reindexes to the master coordinates, so an uncovered
-    slot arrives as NaN, which linopy refuses in a user-supplied constant.
+    coordinate arrives as NaN, which linopy refuses in a user-supplied constant.
     """
     return parameter.fillna(0.0)
 
 
-def holes(side: Any) -> xr.DataArray | None:
+def gaps(side: Any) -> xr.DataArray | None:
     """Where *side*, a value rather than a linopy term, is absent; ``None`` where it holds no absence.
 
     A ``missing: absent`` parameter is the one value that arrives NaN at a
@@ -101,11 +101,11 @@ def combined(op: Callable[[Any, Any], Any], left: Any, right: Any, *, neutral: f
     the row as any absent term does.
     """
     terms = [hasattr(side, 'to_linexpr') or hasattr(side, 'nterm') for side in (left, right)]
-    gaps = [holes(side) for side in (left, right)]
-    if not any(terms) or all(gap is None for gap in gaps):
+    found = [gaps(side) for side in (left, right)]
+    if not any(terms) or all(gap is None for gap in found):
         return op(left, right)
-    absent = reduce(operator.or_, (gap for gap in gaps if gap is not None))
-    sides = [side.fillna(neutral) if gap is not None else side for side, gap in zip((left, right), gaps, strict=True)]
+    absent = reduce(operator.or_, (gap for gap in found if gap is not None))
+    sides = [side.fillna(neutral) if gap is not None else side for side, gap in zip((left, right), found, strict=True)]
     result = op(*sides)
     if hasattr(result, 'to_linexpr'):
         result = result.to_linexpr()
@@ -116,12 +116,12 @@ def power(base: Any, exponent: Any) -> Any:
     """``base ** exponent``, absent wherever either side is.
 
     IEEE answers ``nan ** 0`` and ``1 ** nan`` with 1, and the language
-    answers an absent operand with absence, so the holes are put back after
+    answers an absent operand with absence, so the gaps are put back after
     the power is taken.
     """
     raised = base**exponent
     for side in (base, exponent):
-        if (gap := holes(side)) is not None:
+        if (gap := gaps(side)) is not None:
             raised = raised.where(~gap)
     return raised
 
@@ -130,7 +130,7 @@ def quotient(numerator: Any, divisor: Any) -> Any:
     """``numerator / divisor`` as a build divides, a term's zero constant staying zero over a zero divisor.
 
     linopy divides a term's constant with its coefficients, and ``0 / 0`` is
-    the NaN that marks an absent slot, so a term with no constant there — a sum
+    the NaN that marks an absent coordinate, so a term with no constant there — a sum
     with no terms among them — would be absent and take its row. The
     coefficients keep the infinity or NaN a zero divisor leaves: whether one
     reaches a row the build keeps is the builder's question.
@@ -166,7 +166,7 @@ def vacated(shifted: Any, operand: Any, over: str, vacated: Any, fill: float) ->
     just made and a coordinate *operand* never had are both absent, and filling
     the second builds a row asserting ``x <= 0`` where the model said nothing.
     So over a term the fill lands where the shift vacated **and** the operand
-    carries the coordinate, and every other slot keeps the absence it arrived
+    carries the coordinate, and every other coordinate keeps the absence it arrived
     with. Over data it lands at every vacated position, as an unpartitioned
     ``DataArray.shift`` fills it.
     """

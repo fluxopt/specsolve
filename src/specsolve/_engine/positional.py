@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 
     from specsolve._attached import Dimension
     from specsolve._engine.scope import Scope
-    from specsolve._engine.terms import Presence
 
     #: A term's columns at each of the [`Positions`][], ``-1`` where its variable has none.
     type ColumnsAt = Callable[[Positions], pl.Expr]
@@ -131,10 +130,7 @@ class PositionalTerm:
     over dimensions that include its own, and ``columns`` the one that reads
     the column under it, ``None`` for a constant term. ``last_column`` is the
     last column its variable can hold. ``table`` is the same term as the join
-    path reads it, formed the first time something asks. ``presence`` is the
-    presence a coordinate without a column stands for, where the term's
-    variable is narrowed by its ``where:`` and removes the row it is missing
-    from; ``None`` where a missing column is a zero.
+    path reads it, formed the first time something asks.
     """
 
     def __init__(
@@ -143,27 +139,16 @@ class PositionalTerm:
         as_table: Callable[[], pl.LazyFrame],
         columns: ColumnsAt | None = None,
         last_column: int = -1,
-        presence: Presence | None = None,
     ) -> None:
         self.values = values
         self.columns = columns
         self.last_column = last_column
-        self.presence = presence
         self._as_table = as_table
 
     @cached_property
     def table(self) -> pl.LazyFrame:
         """The term as ``(dims…, column-index columns, value)``, one row per coordinate it holds."""
         return self._as_table()
-
-    def matches(self, presences: Sequence[Presence]) -> bool:
-        """Whether *presences*, a term's, are exactly what this body's missing columns say.
-
-        An operator that gives a term another presence leaves the body
-        saying less than the term does, and the term is then read as a table.
-        """
-        own = () if self.presence is None else (self.presence,)
-        return len(presences) == len(own) and all(theirs is mine for theirs, mine in zip(presences, own, strict=True))
 
 
 def constant_term(value: float) -> ValuesAt | None:
@@ -173,13 +158,13 @@ def constant_term(value: float) -> ValuesAt | None:
 
 def is_complete(scope: Scope, name: str) -> bool:
     """Whether parameter *name* has a row at every position: it [covers][specsolve._attached.AttachedSources.covers] its dimensions."""
-    return scope.data.covers(name, scope.program.parameters[name].dims)
+    return scope.attached.covers(name, scope.program.parameters[name].dims)
 
 
 def reads_by_position(scope: Scope, name: str) -> bool:
     """Whether parameter *name* [`is_complete`][] and spans [`READ_BY_POSITION_FROM`][] coordinates or more."""
     dims = scope.program.parameters[name].dims
-    return is_complete(scope, name) and scope.data.size(dims) >= READ_BY_POSITION_FROM
+    return is_complete(scope, name) and scope.attached.product_size(dims) >= READ_BY_POSITION_FROM
 
 
 def parameter_column(scope: Scope, name: str) -> PositionMap:
@@ -203,20 +188,19 @@ def parameter_term(scope: Scope, name: str) -> ValuesAt | None:
 def variable_term(scope: Scope, name: str) -> ColumnsAt | None:
     """Variable *name*'s columns by position, or ``None`` where position is not worth holding.
 
-    A variable with no condition has its start plus its position as its
-    column, so nothing is held. One narrowed by its ``where:`` holds an
-    integer per coordinate of its dimensions, which is refused past
-    [`POSITIONS_PER_ENTRY`][] per column it has; one it narrows to nothing
-    has no column anywhere.
+    A variable built at every coordinate has its start plus its position as
+    its column, so nothing is held. Any other holds an integer per coordinate
+    of its dimensions, which is refused past [`POSITIONS_PER_ENTRY`][] per
+    column it has; one with no column has none anywhere.
     """
-    entry, held = scope.program.variables[name], scope.variables[name]
-    dims = entry.dims
-    if entry.where is None:
+    held = scope.variables[name]
+    dims = held.dims
+    if held.dense:
         numbering = PositionMap.numbering(dims, held.start)
         return lambda at: numbering.at(at.of(dims))
     if not held.height:
         return lambda at: pl.lit(-1, dtype=pl.Int32)
-    if scope.data.size(dims) > POSITIONS_PER_ENTRY * held.height:
+    if scope.attached.product_size(dims) > POSITIONS_PER_ENTRY * held.height:
         return None
     return lambda at: _cached(scope, ('variable', name), _variable_columns).at(at.of(dims))
 
@@ -228,7 +212,7 @@ def one(at: Positions) -> pl.Expr:
 
 def negated(body: PositionalTerm, as_table: Callable[[], pl.LazyFrame]) -> PositionalTerm:
     """``-body``, *as_table* being the same on the join path."""
-    return PositionalTerm(lambda at: -body.values(at), as_table, body.columns, body.last_column, body.presence)
+    return PositionalTerm(lambda at: -body.values(at), as_table, body.columns, body.last_column)
 
 
 def product(a: PositionalTerm, c: PositionalTerm, as_table: Callable[[], pl.LazyFrame]) -> PositionalTerm:
@@ -237,35 +221,21 @@ def product(a: PositionalTerm, c: PositionalTerm, as_table: Callable[[], pl.Lazy
     Each factor reads the coordinate along its own dimensions, which is the
     broadcast the join makes by matching the dimensions the two share.
     """
-    return PositionalTerm(lambda at: a.values(at) * c.values(at), as_table, a.columns, a.last_column, a.presence)
+    return PositionalTerm(lambda at: a.values(at) * c.values(at), as_table, a.columns, a.last_column)
 
 
-def coefficients(
-    terms: Sequence[tuple[PositionalTerm, float]], positions: pl.Series, at: Positions
-) -> tuple[pl.Series, pl.Series | None, pl.DataFrame]:
+def coefficients(terms: Sequence[tuple[PositionalTerm, float]], positions: pl.Series, at: Positions) -> pl.DataFrame:
     """The coefficients of *terms*, each a body and its sign, at the coordinates *positions* gives and *at* describes.
 
-    A coordinate where a term has a ``presence`` and no column keeps no row,
-    and which those are is read first, so every term is read only where a row
-    stands.
-
     Returns:
-        The positions that keep a row, and which of *positions* they are,
-        ``None`` for all of them. Then the coefficients as ``(index, COL, COEFF)``
-        in ``(index, COL)`` order, *index* counting the positions kept. A term
-        whose variable has no column at a coordinate holds no coefficient
-        there. Within a coordinate the terms are laid out by ``last_column``,
-        which is column order for terms over different variables: each
-        coordinate's coefficients are a list, one entry per term, exploded in
-        place, so no sort runs and no tie is left to a merge.
+        ``(index, COL, COEFF)`` in ``(index, COL)`` order, *index* counting
+        *positions*. A term whose variable has no column at a coordinate
+        holds no coefficient there. Within a coordinate the terms are laid
+        out by ``last_column``, which is column order for terms over
+        different variables: each coordinate's coefficients are a list, one
+        entry per term, exploded in place, so no sort runs and no tie is left
+        to a merge.
     """
-    kept = None
-    there = [_columns_of(body, at) >= 0 for body, _ in terms if body.presence is not None]
-    if there:
-        standing = pl.DataFrame({POSITION: positions}).select(pl.all_horizontal(there).alias('#kept')).to_series()
-        if not standing.all():
-            kept, positions = standing, positions.filter(standing)
-
     index = pl.int_range(positions.len(), dtype=pl.Int64, eager=True).set_sorted()
     laid_out = sorted(terms, key=lambda term: term[0].last_column)
     columns = [_columns_of(body, at).cast(pl.Int32) for body, _ in laid_out]
@@ -277,7 +247,7 @@ def coefficients(
         placed = coordinates.select(
             'index', pl.concat_list(columns).alias(COL), pl.concat_list(values).alias(COEFF)
         ).explode(COL, COEFF)
-    return positions, kept, placed.filter(pl.col(COL) >= 0).pipe(collected)
+    return placed.filter(pl.col(COL) >= 0).pipe(collected)
 
 
 def constant_sum(terms: Sequence[tuple[PositionalTerm, float]], at: Positions) -> pl.Expr:
@@ -322,9 +292,9 @@ def _parameter_column(scope: Scope, name: str) -> PositionMap:
             a coordinate, which [`encoded`][specsolve._encoding.encoded]'s refusal of a repeated coordinate rules out.
     """
     dims = scope.program.parameters[name].dims
-    size = scope.data.size(dims)
+    size = scope.attached.product_size(dims)
     position = scope.row_major(dims, scope.position_of).alias(POSITION)
-    held = scope.data.parameters[name].select(position, VALUE).pipe(collected)
+    held = scope.attached.parameters[name].select(position, VALUE).pipe(collected)
     at, column = held.get_column(POSITION), held.get_column(VALUE)
     if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
         return PositionMap(dims, column)
@@ -341,4 +311,6 @@ def _variable_columns(scope: Scope, name: str) -> PositionMap:
     dims = scope.program.variables[name].dims
     position = scope.row_major(dims, scope.position_of)
     held = scope.variables[name].table.select(position.alias(POSITION), pl.col(COL).cast(pl.Int32)).pipe(collected)
-    return PositionMap.scattered(dims, scope.data.size(dims), held.get_column(POSITION), held.get_column(COL), fill=-1)
+    return PositionMap.scattered(
+        dims, scope.attached.product_size(dims), held.get_column(POSITION), held.get_column(COL), fill=-1
+    )

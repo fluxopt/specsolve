@@ -53,7 +53,7 @@ data:
 cases:
   - &non_law
     id: a-reduction-does-not-distribute-over-addition-when-an-operand-is-absent/together
-    why: x + y is absent at f=b, so the reduction skips that slot, x[b] with it, and x[b] is free to its bound (#311).
+    why: x + y is absent at f=b, so the reduction skips that coordinate, x[b] with it, and x[b] is free to its bound (#311).
     spec: *law
     patch: {constraints.c: {dims: [t], expression: 'sum(x + y, over=f) <= 120'}}
     sources: *law_data

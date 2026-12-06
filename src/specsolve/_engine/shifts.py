@@ -2,7 +2,7 @@
 
 ``shift`` is a pointwise remap of the dimension through its positions and
 ``sum_back`` a one-to-many one. They share the position arithmetic and the
-question of the edge, where the walk runs out of dimension.
+question of the edge, where the move runs out of dimension.
 """
 
 from __future__ import annotations
@@ -36,13 +36,13 @@ _POSITION_OUT = '__position out__'
 
 @dataclass(frozen=True)
 class _Order:
-    """A grouping as an operator walks along it: the two keyed sides of the remap.
+    """A grouping as an operator steps along it: the two keyed sides of the remap.
 
     ``incoming`` and ``outgoing`` read the same rank column, so a change to how
-    a walk ranks moves both sides.
+    a step is ranked moves both sides.
     """
 
-    #: The groups the walk stays inside — the whole dimension where no ``by=`` was written.
+    #: The groups a step stays inside — the whole dimension where no ``by=`` was written.
     grouping: Grouping
     incoming: pl.LazyFrame
     outgoing: pl.LazyFrame
@@ -50,7 +50,9 @@ class _Order:
     @classmethod
     def of(cls, scope: Scope, dimension: str, partition: program.Partition | None) -> _Order:
         """Rank *dimension* inside each group of *partition*, or along the whole of it."""
-        grouping = Grouping.whole(scope.data, dimension) if partition is None else Grouping.of(scope.data, partition)
+        grouping = (
+            Grouping.whole(scope.attached, dimension) if partition is None else Grouping.of(scope.attached, partition)
+        )
         incoming = grouping.table.select(
             pl.col(LABEL).alias(dimension), pl.col(GROUP_RANK).alias(_POSITION_IN), *grouping.key, pl.col(GROUP_SIZE)
         )
@@ -68,25 +70,25 @@ class _Order:
         moved: pl.Expr,
         prepared: Callable[[pl.LazyFrame], pl.LazyFrame],
     ) -> pl.LazyFrame:
-        """*source* with the walked dimension moved by *moved*.
+        """*source* with the dimension stepped along moved by *moved*.
 
         *dims* is the caller's, since a presence table need not carry the
         term's. *prepared* adds the operator's extra join between the two keyed sides.
         """
         dimension = self.grouping.dimension
         kept = [d for d in dims if d != dimension]
-        walked = prepared(source.join(self.incoming, on=list(self.grouping.keys), how='inner').drop(dimension))
+        ranked = prepared(source.join(self.incoming, on=list(self.grouping.keys), how='inner').drop(dimension))
         return (
-            walked.with_columns(moved.alias(_POSITION_OUT))
+            ranked.with_columns(moved.alias(_POSITION_OUT))
             .join(self.outgoing, on=[_POSITION_OUT, *self.grouping.key], how='inner')
             .select(*kept, dimension, *carried)
         )
 
 
-def walked_dims(scope: Scope, s: program.Translate | program.WindowSum) -> tuple[str, ...]:
-    """The dimensions a walk keys each row of its operand by.
+def shift_keys(scope: Scope, s: program.Translate | program.WindowSum) -> tuple[str, ...]:
+    """The dimensions a shift or a window keys each row of its operand by.
 
-    The dimension walked, a partition's joined dimensions, and a named offset's
+    The dimension stepped along, a partition's joined dimensions, and a named offset's
     or width's own dimensions, less the ones a partition groups into, which it reads
     under the group column ([`_named_amount`][]).
     """
@@ -113,8 +115,8 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
     """A one-to-many remap of the dimension: a row at *o* contributes at every ``o + lag`` inside the window.
 
     The lag table is built to the widest window the data asks for. A window
-    is a sum, so the operand's presence does not travel: an absent slot leaves
-    the sum one term fewer, and a window of only absent slots is an empty sum
+    is a sum, so the operand's presence does not travel: an absent coordinate leaves
+    the sum one term fewer, and a window of only absent coordinates is an empty sum
     whose row stands. The absence it reports is a coordinate with no window at
     all: one a partition places in no group, or one a ``missing: absent`` width
     has no row for ([`_widths_defined`][]).
@@ -125,18 +127,18 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
 
     width_name = s.width if isinstance(s.width, str) else None
     if width_name is not None:
-        widest = int(scope.data.parameters[width_name].select(pl.col(VALUE).max()).pipe(collected).item() or 0)
+        widest = int(scope.attached.parameters[width_name].select(pl.col(VALUE).max()).pipe(collected).item() or 0)
     else:
         assert not isinstance(s.width, str)
         widest = s.width
-    lags = pl.LazyFrame({_LAG: pl.Series(range(min(widest, scope.data.dimensions[s.along].size)), dtype=pl.Int64)})
+    lags = pl.LazyFrame({_LAG: pl.Series(range(min(widest, scope.attached.dimensions[s.along].size)), dtype=pl.Int64)})
 
     moved = pl.col(_POSITION_IN) + pl.col(_LAG)
     if s.wrap:
         moved = moved % pl.col(GROUP_SIZE)
 
     def lagged(table: pl.LazyFrame) -> pl.LazyFrame:
-        """Every reachable lag beside each row — a named width keeps only the lags its entity reaches."""
+        """Every reachable lag beside each row — a named width keeps only the lags its coordinate reaches."""
         table = table.join(lags, how='cross')
         if width_name is None:
             return table
@@ -168,8 +170,8 @@ def _widths_defined(scope: Scope, order: _Order, name: str) -> Presence:
 def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *, over_a_variable: bool) -> Term:
     """A pointwise remap of the dimension: a row at *o* contributes at ``o + offset``.
 
-    Every fill over a constant is written, ``0`` included, so the slot has a
-    value. Over a linear term a fill writes nothing: the vacated slot contributes no
+    Every fill over a constant is written, ``0`` included, so the coordinate has a
+    value. Over a linear term a fill writes nothing: the vacated coordinate contributes no
     term, and the program admits no nonzero fill over a variable.
     *over_a_variable* says whether the whole operand carries a variable, which
     decides where a fill stands ([`_Edge.vacated`][]).
@@ -190,7 +192,7 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
         moved = (moved % pl.col(GROUP_SIZE) + pl.col(GROUP_SIZE)) % pl.col(GROUP_SIZE)
 
     def offsetted(table: pl.LazyFrame) -> pl.LazyFrame:
-        """A per-entity offset is one more equi-join, on keys *table* already carries."""
+        """A named offset is one more equi-join, on keys *table* already carries."""
         if edge.offsets is None:
             return table
         offsets, keys = edge.offsets
@@ -216,16 +218,15 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
         return tuple(travelled(x) for x in p.presences)
 
     def travelled(presence: Presence) -> Presence:
-        presence = presence.written_out(scope, p.dims)
-        source, joined_on = presence.table, presence.joined_on
-        if joined_on is not None and not set(edge.keys).issubset(joined_on):
-            source, joined_on = scope.widen(source, joined_on, p.dims), None
-        join_columns = p.dims if joined_on is None else joined_on
-        moved_presence = remap(source, [], join_columns)
+        presence = presence.written_out(scope)
+        source, keys = presence.table, presence.keys
+        if not set(edge.keys).issubset(keys):
+            source, keys = scope.widen(source, keys, p.dims), p.dims
+        moved_presence = remap(source, [], keys)
         if s.wrap or s.fill is None:
-            return Presence(moved_presence, joined_on)
-        vacated = edge.vacated(scope, join_columns, beside=source if over_a_variable else None)
-        return Presence(pl.concat([moved_presence, vacated], how='vertical_relaxed').unique(), joined_on)
+            return Presence(moved_presence, keys)
+        vacated = edge.vacated(scope, keys, beside=source if over_a_variable else None)
+        return Presence(pl.concat([moved_presence, vacated], how='vertical_relaxed').unique(), keys)
 
     table = remap(p.table, p.carried, p.dims)
     if not s.wrap and s.fill is not None and p.kind == 'constant':
@@ -244,7 +245,7 @@ class _Edge:
 
     order: _Order
     shift: program.Translate
-    #: The dimensions a per-entity offset varies over — empty where it is a number.
+    #: The dimensions a named offset varies over — empty where it is a number.
     offset_dims: tuple[str, ...]
     #: A named offset's values and the keys the order's table reads them by, or ``None`` for a number.
     offsets: tuple[pl.LazyFrame, list[str]] | None
@@ -322,7 +323,7 @@ def _named_amount(scope: Scope, order: _Order, name: str, alias: str) -> tuple[p
     """
     dims = scope.program.parameters[name].dims
     keys = [order.grouping.column_of(d) or d for d in dims]
-    table = scope.data.parameters[name].select(
+    table = scope.attached.parameters[name].select(
         *(pl.col(d).alias(key) for d, key in zip(dims, keys, strict=True)),
         pl.col(VALUE).cast(pl.Int64).alias(alias),
     )

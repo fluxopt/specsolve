@@ -148,7 +148,7 @@ def nothing_by_position(put: Callable[[object, str, object], None] = setattr) ->
     """Every read by position switched off. *put* sets an attribute: a test passes ``monkeypatch.setattr`` to have it undone."""
     from specsolve._engine import assembly, positional
 
-    put(assembly.Assembly, '_row_numbers', lambda *args: None)
+    put(assembly.Assembly, '_row_lookup', lambda *args: None)
     put(positional, 'constant_term', lambda *args: None)
     put(positional, 'variable_term', lambda *args: None)
     put(positional, 'is_complete', lambda *args: False)

@@ -61,6 +61,15 @@ cases:
     lp: true
     expect: {objective: 14.0}
   - {<<: *both_lanes, id: both-lanes-and-the-enumeration-agree/sos2, spec: *sos2, expect: {objective: 26.0}}
+  - &dense_where
+    <<: *both_lanes
+    id: a-set-over-a-variable-whose-where-holds-everywhere-is-the-set-without-it/sos1
+    why: '`cap > 2 OR cap <= 2` holds at every size though neither side does, so the sets are numbered as with no `where`.'
+    patch: {variables.take.where: cap > 2 OR cap <= 2}
+  - <<: *dense_where
+    id: a-set-over-a-variable-whose-where-holds-everywhere-is-the-set-without-it/sos2
+    spec: *sos2
+    expect: {objective: 26.0}
   - &native
     id: the-native-sink-reaches-the-same-optimum/sos1
     why: Gurobi branches on the set where HiGHS is handed it written out, and both give one answer.

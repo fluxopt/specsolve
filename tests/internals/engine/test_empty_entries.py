@@ -149,17 +149,17 @@ class TestAnEntryThatHoldsNoRow:
             'constraints': {'capped': {**SPARSE_SPEC['constraints']['capped'], 'where': 'on'}},
         }
         sources = SPARSE_SOURCES | {'on': pl.DataFrame({'g': ['a', 'b'], 'value': [True, False]})}
-        table, read = indices.table, []
+        narrowed, read = indices.narrowed, []
 
-        def spied_table(scope, dims, where, *args, **kwargs):
+        def spied_narrowed(scope, dims, where):
             if where is not None:
                 read.append(tuple(dims))
-            return table(scope, dims, where, *args, **kwargs)
+            return narrowed(scope, dims, where)
 
-        monkeypatch.setattr(indices, 'table', spied_table)
+        monkeypatch.setattr(indices, 'narrowed', spied_narrowed)
         with sps.build(spec, sources) as model:
             assert model.metrics().rows == 1, '`limit` has one row, so `capped` keeps one'
-        assert read == [('g', 'h')], f'`capped` read its `where` {len(read)} times, where once indexes it'
+        assert read == [('g',)], f'`capped` read its `where` {len(read)} times, where once indexes it'
 
     @pytest.mark.parametrize(
         ('where', 'columns'),

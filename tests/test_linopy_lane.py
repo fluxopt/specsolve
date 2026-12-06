@@ -611,7 +611,7 @@ class TestNamedExpressions:
             linopy_lane = specsolve_linopy.evaluate(run.model, path, 'grown', dict(ZERO_ABSENCE_DATA))
             got = {int(k): v for k, v in zip(tidy['snapshot'], tidy['value'], strict=True)}
             want = {int(k): float(v) for k, v in linopy_lane.to_series().items()}
-            assert got == pytest.approx(want), 'the two lanes disagree about an absent slot declared zero'
+            assert got == pytest.approx(want), 'the two lanes disagree about an absent coordinate declared zero'
             assert all(v == pytest.approx(1.0) for v in want.values()), (
                 'each snapshot reads 1, the absent generator as 0.5 ** 0, plus a term below double precision from the present one'
             )
@@ -695,7 +695,7 @@ _BARE_SHIFT = {
 
 
 #: The one construct this lane accepts and cannot build: a bare parameter term
-#: in the objective, which linopy has no slot for. `osemosys_utopia` owes one
+#: in the objective, which linopy does not hold. `osemosys_utopia` owes one
 #: as the fixed cost of capacity that already stood in 1990.
 OBJECTIVE_CONSTANT = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},

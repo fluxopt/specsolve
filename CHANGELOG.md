@@ -7,7 +7,11 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- perf(engine): a constraint, a where or a bound over data with a value at every coordinate reads it by position rather than by a join ([#2300](https://github.com/fluxopt/specsolve/pull/2300))
+- perf(engine): a constraint, a condition or a bound over data with a value at every coordinate builds faster ([#2300](https://github.com/fluxopt/specsolve/pull/2300))
+- perf(engine): a constraint with no condition of its own builds faster where its variable's condition leaves rows out ([#2341](https://github.com/fluxopt/specsolve/pull/2341))
+- perf(engine): a constraint that sums a variable over the dimensions the variable's condition reads builds faster ([#2339](https://github.com/fluxopt/specsolve/pull/2339))
+- perf(engine): a constraint that sums a variable built at every coordinate builds faster ([#2334](https://github.com/fluxopt/specsolve/pull/2334))
+- fix(engine): a row with no variable reports its right-hand side in the diagnostics ([#2337](https://github.com/fluxopt/specsolve/pull/2337))
 - perf(engine): a zero coefficient leaves every constraint before it is placed on its row ([#2327](https://github.com/fluxopt/specsolve/pull/2327))
 - perf(engine): a named expression several entries read is built once ([#2269](https://github.com/fluxopt/specsolve/pull/2269))
 - perf(engine): a variable builds as fast whichever of its dimensions its condition reads ([#2325](https://github.com/fluxopt/specsolve/pull/2325))
