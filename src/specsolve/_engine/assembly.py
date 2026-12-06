@@ -447,7 +447,7 @@ class Assembly:
             return rows, None, None
 
         matrix = self._linear_share(name, c, held, linear)
-        qmatrix = self._quadratic_share(held.table, quadratic, name, c)
+        qmatrix = self._quadratic_share(held, quadratic, name, c)
         _record(self.measured.coefficients, name, matrix, COEFF)
         return rows, matrix, qmatrix
 
@@ -499,11 +499,8 @@ class Assembly:
     ) -> pl.DataFrame:
         """*c*'s *linear* terms placed on the rows *held* indexes, as [`_matrix_share`][] returns them.
 
-        A term over all of *c*'s dimensions finds its row from its own
-        coordinate where *held* allows it ([`indices.placed`][specsolve._engine.indices.placed]),
-        and a constraint built at every coordinate whose one term is a
-        variable or a sum of one computes its coefficients
-        ([`_computed_coefficients`][]).
+        A constraint built at every coordinate whose one term is a variable
+        or a sum of one computes its coefficients ([`_computed_coefficients`][]).
         """
         if not linear:
             return _stack([], _MATRIX)
@@ -513,13 +510,8 @@ class Assembly:
                 return share
         tables = []
         for p, sign in linear:
-            terms = _without_zeros(p.table)
-            if set(p.dims) == set(c.dims):
-                placed = indices.placed(self.scope, held, terms, ROW)
-            else:
-                placed = join_on(held.table, terms, p.dims, 'inner')
             tables.append(
-                placed.select(
+                self._on_its_rows(held, p).select(
                     ROW,
                     pl.col(COL).cast(_DTYPES[COL]).alias(COL),
                     (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
@@ -581,9 +573,22 @@ class Assembly:
         )
         return indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
+    def _on_its_rows(self, held: indices.Indexed, p: Term) -> pl.LazyFrame:
+        """*p*'s nonzero coefficients beside the row of *held* each lands on.
+
+        A term over all of the constraint's dimensions finds its row from its
+        own coordinate where *held* allows it
+        ([`indices.placed`][specsolve._engine.indices.placed]). One over fewer
+        is on every row that shares its coordinate, which the index table lists.
+        """
+        terms = _without_zeros(p.table)
+        if set(p.dims) == set(held.dims):
+            return indices.placed(self.scope, held, terms, ROW)
+        return join_on(held.table, terms, p.dims, 'inner')
+
     def _quadratic_share(
         self,
-        table: pl.LazyFrame,
+        held: indices.Indexed,
         quadratic: list[tuple[Term, float]],
         name: str,
         c: program.Constraint,
@@ -596,7 +601,7 @@ class Assembly:
         if not quadratic:
             return None
         tables = [
-            join_on(table, _without_zeros(p.table), p.dims, 'inner').select(
+            self._on_its_rows(held, p).select(
                 ROW,
                 *_ordered_pair(),
                 (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),

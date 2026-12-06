@@ -114,7 +114,7 @@ def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[dict,
         'dimensions': {d: {'dtype': 'int'} for d in sizes},
         'parameters': {'level': {'dims': list(reads)}} if where else {},
         'variables': {'x': entry | {'bounds': {'lower': 0}}, 'y': {'dims': ['a', 'b', 'c'], 'bounds': {'lower': 0}}},
-        'constraints': {'c': entry | {'expression': 'x + 2 * y <= 1'}},
+        'constraints': {'c': entry | {'expression': 'x + 2 * y + x * y <= 1'}},
         'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
     }
     sources: dict[str, object] = {d: list(range(n)) for d, n in sizes.items()}
@@ -562,21 +562,22 @@ class TestWhatReachesTheSolverAsACoefficient:
     def test_a_row_found_from_its_coordinate_is_the_row_its_index_table_holds(
         self, where: str, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
     ):
-        """Whatever a constraint's condition reads, a term lands on the rows a join against the constraint's index table gives."""
+        """Whatever a constraint's condition reads, a linear or a quadratic term lands on the rows a join against the constraint's index table gives."""
         spec, sources = _under_a_condition(where, reads)
 
-        def matrix() -> pl.DataFrame:
+        def coefficients() -> tuple[pl.DataFrame, pl.DataFrame]:
             with sps.build(spec, sources) as model:
-                return model._built.tables.matrix
+                return model._built.tables.matrix, model._built.tables.qmatrix
 
-        found = matrix()
+        found = coefficients()
         monkeypatch.setattr(
             indices, 'placed', lambda scope, held, table, index: join_on(held.table, table, held.dims, 'inner')
         )
-        joined = matrix()
+        joined = coefficients()
 
-        assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
-        assert found.equals(joined), f'the rows found differ from the joined ones:\n{found}\n{joined}'
+        for part, by_coordinate, by_join in zip(('linear', 'quadratic'), found, joined, strict=True):
+            assert by_join.height, f'the constraint placed no {part} coefficient, so the comparison holds nothing'
+            assert by_coordinate.equals(by_join), f'the {part} rows found differ:\n{by_coordinate}\n{by_join}'
 
     @pytest.mark.parametrize(
         ('where', 'reads'),
