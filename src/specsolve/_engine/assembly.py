@@ -66,9 +66,6 @@ _DTYPES = {
     COL_L: pl.Int32, COL_R: pl.Int32,
 }  # fmt: skip
 
-#: The dimension a condition's kept coordinates count as in [`_one_digit`][].
-_SURVIVOR = '#survivor'
-
 
 @dataclass
 class Measured:
@@ -529,7 +526,9 @@ class Assembly:
         next to each other ([`indices.survivors`][specsolve._engine.indices.survivors]). Then a coefficient's row and
         column are both row-major positions, so they are listed in *c*'s row
         order ([`_row_major_grid`][]): no join finds them, no sort orders
-        them, and no two land on one row and column.
+        them, and no two land on one row and column. The coordinates a
+        condition keeps are one digit of a column's position: they are counted
+        on the first dimension the condition reads, and its others count as one.
         """
         name = self.builder.bare_variable(p)
         if name is None or set(p.dims) != set(c.dims):
@@ -539,19 +538,17 @@ class Assembly:
         survivors = indices.survivors(self.scope, held)
         if survivors is None or not held.height:
             return None
-        dims, read = held.dims, survivors[0]
-        over = tuple(d for d in dims if d not in c.dims)
+        read, kept = survivors
+        over = tuple(d for d in held.dims if d not in c.dims)
         if not set(read) <= set(over):
             return None
-        if read:
-            sizes[_SURVIVOR] = survivors[1]
-            dims, over = _one_digit(dims, read), _one_digit(over, read)
+        sizes |= dict.fromkeys(read[1:], 1) | dict.fromkeys(read[:1], kept)
         return pl.DataFrame(
             {
                 ROW: np.repeat(
                     np.arange(start, start + math.prod(sizes[d] for d in c.dims)), math.prod(sizes[d] for d in over)
                 ),
-                COL: held.start + _row_major_grid((*c.dims, *over), dims, sizes),
+                COL: held.start + _row_major_grid((*c.dims, *over), held.dims, sizes),
                 COEFF: np.full(held.height, sign),
             }
         )
@@ -877,12 +874,6 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     """
     nearest = bound.round()
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
-
-
-def _one_digit(dims: tuple[str, ...], read: tuple[str, ...]) -> tuple[str, ...]:
-    """*dims* with the run of *read* in it replaced by one dimension, the coordinates a condition keeps."""
-    first = dims.index(read[0])
-    return (*dims[:first], _SURVIVOR, *dims[first + len(read) :])
 
 
 def _row_major_grid(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
