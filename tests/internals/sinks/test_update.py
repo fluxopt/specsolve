@@ -237,6 +237,26 @@ def _idle_data(floor: float, ceiling: float) -> dict[str, object]:
     }
 
 
+#: `on` is false at every generator, so `used` is 0 and `unmet` is built with no variable: `0 <= floor`.
+NO_VARIABLE_LEFT = {
+    'dimensions': {'g': {}},
+    'parameters': {'floor': {'dims': ['g']}, 'on': {'dims': ['g'], 'dtype': 'bool'}},
+    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}}},
+    'expressions': {'used': {'dims': ['g'], 'cases': {'running': {'when': 'on', 'expression': 'x'}}, 'otherwise': '0'}},
+    'constraints': {'unmet': {'dims': ['g'], 'expression': 'used <= floor'}},
+    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+}
+
+
+def _no_variable_data(floor: float) -> dict[str, object]:
+    labels = ['a', 'b']
+    return {
+        'g': labels,
+        'on': pl.DataFrame({'g': labels, 'value': [False, False]}),
+        'floor': pl.DataFrame({'g': labels, 'value': [floor] * 2}),
+    }
+
+
 #: `on` is 1 at every generator, so the data settles every atom of it true and the build drops it.
 FLAGGED = {
     'a constraint where': {
@@ -338,6 +358,19 @@ class TestAChangeOfNumbersAlone:
             assert model.metrics().solver_instances == loads, (
                 f'the solver was loaded {model.metrics().solver_instances} times'
             )
+
+    def test_a_row_with_no_variable_reports_its_right_hand_side_built_or_spliced(self, spliced):
+        """A build left a row with no variable out of `rhs_range`, and a splice of the same row reported it."""
+        with (
+            sps.build(NO_VARIABLE_LEFT, _no_variable_data(1.0)) as model,
+            sps.build(NO_VARIABLE_LEFT, _no_variable_data(4.0)) as reference,
+        ):
+            model.update({'floor': _no_variable_data(4.0)['floor']})
+            assert spliced, 'the right-hand side changed alone, so the update spliced it'
+            _same_diagnostics(model, reference, 'a row with no variable')
+            assert reference.diagnostics().rhs_range.to_dicts() == [
+                {'constraint': 'unmet', 'smallest': 4.0, 'largest': 4.0}
+            ], 'the row reaches the solver, so its right-hand side is in the range'
 
     def test_a_coefficient_of_a_quadratic_constraint_builds_in_full(self, spliced):
         """A quadratic row goes to a sink whole, coefficients and all, so its coefficients are not read again."""

@@ -7,6 +7,8 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(engine): a row with no variable reports its right-hand side in the diagnostics ([#2337](https://github.com/fluxopt/specsolve/pull/2337))
+- perf(engine): a zero coefficient leaves every constraint before it is placed on its row ([#2327](https://github.com/fluxopt/specsolve/pull/2327))
 - perf(engine): a named expression several entries read is built once ([#2269](https://github.com/fluxopt/specsolve/pull/2269))
 - perf(engine): a variable builds as fast whichever of its dimensions its condition reads ([#2325](https://github.com/fluxopt/specsolve/pull/2325))
 - perf(engine): a term whose coefficient is exactly zero is left out before it is placed on its row ([#2324](https://github.com/fluxopt/specsolve/pull/2324))

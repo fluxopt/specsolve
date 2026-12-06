@@ -2,7 +2,7 @@
 
 A label's position is its row among its dimension's labels, and a coordinate's
 is its row in the product of its dimensions, row-major ([`row_major`][]). A
-solver index, a bound's slot, a set's position and the check that no
+solver index, a bound's position, a set's position and the check that no
 coordinate has two rows all read that one rule, so two builds of one model
 agree on every index.
 
@@ -13,6 +13,7 @@ it with what the model makes of the data.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -153,3 +154,7 @@ class AttachedSources:
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
+
+    def product_size(self, dims: Iterable[str]) -> int:
+        """How many coordinates the product of *dims* holds: one for each combination of their labels."""
+        return math.prod(self.dimensions[d].size for d in dims)

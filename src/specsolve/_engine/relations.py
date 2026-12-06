@@ -1,4 +1,4 @@
-"""A relation's table as a call reads it — the one place a role becomes a column.
+"""A relation's table as a walk reads it — the one place a role becomes a column.
 
 A `JoinColumns` names roles; an operand carries its coordinates under dimension
 names. Nothing here reads data or holds state.
@@ -27,9 +27,9 @@ GROUP_SIZE = '__group size__'
 
 
 def landing(dim: str) -> str:
-    """The column a walk's produced column waits under until the consumed one is dropped.
+    """The column a dimension a walk adds waits under until the one it drops is gone.
 
-    A self-map produces the dimension it consumes. The spaces make the name
+    A self-map adds the dimension it drops. The spaces make the name
     unrepresentable as a declared one.
     """
     return f'__landing {dim}__'
@@ -118,28 +118,28 @@ class Grouping:
     table: pl.LazyFrame
 
     @classmethod
-    def whole(cls, data: AttachedSources, dimension: str) -> Grouping:
+    def whole(cls, attached: AttachedSources, dimension: str) -> Grouping:
         """*dimension* as one group, so an unpartitioned call reads the same table shape."""
-        table = data.dimensions[dimension].table.with_columns(
+        table = attached.dimensions[dimension].table.with_columns(
             pl.col(POSITION).alias(GROUP_RANK),
-            pl.lit(data.dimensions[dimension].size, dtype=pl.Int64).alias(GROUP_SIZE),
+            pl.lit(attached.dimensions[dimension].size, dtype=pl.Int64).alias(GROUP_SIZE),
         )
         return cls(dimension, (), (), (), table)
 
     @classmethod
-    def of(cls, data: AttachedSources, partition: program.Partition) -> Grouping:
+    def of(cls, attached: AttachedSources, partition: program.Partition) -> Grouping:
         """Rank the dimension *partition* steps along inside the groups its ``within=`` columns make."""
         dimension = partition.along_dim
         joined = partition.joined_dims
         groups = tuple(group_column(role) for role in partition.grouped)
-        rows = data.relations[partition.name].select(
+        rows = attached.relations[partition.name].select(
             pl.col(partition.along).alias(LABEL),
             *(pl.col(role).alias(dim) for role, dim in zip(partition.joined, joined, strict=True)),
             *(pl.col(role).alias(column) for role, column in zip(partition.grouped, groups, strict=True)),
         )
         key = [*joined, *groups]
         table = (
-            data.dimensions[dimension]
+            attached.dimensions[dimension]
             .table.join(rows, on=LABEL, how='inner')
             .with_columns(
                 (pl.col(POSITION).rank('ordinal').over(key) - 1).cast(pl.Int64).alias(GROUP_RANK),

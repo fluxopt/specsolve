@@ -208,7 +208,7 @@ def _build_constraints(ctx: EvaluationContext) -> None:
             rhs = _linear_where_squares_vanish(_eval(row.rhs, ctx), context)
             term, other, sense = _sides(lhs, rhs, row.sense)
             term = _holding_every_row(context, term, ctx.model)
-            if (gap := absence.holes(other)) is not None:
+            if (gap := absence.gaps(other)) is not None:
                 mask, other = mask & ~gap, other.fillna(0.0)
                 if not bool(np.asarray(mask).any()):
                     continue
@@ -313,11 +313,11 @@ def _sides(lhs: Any, rhs: Any, sense: program.ConstraintSense) -> tuple[Any, Any
 
 
 def _holding_every_row(context: str, side: Any, model: linopy.Model) -> Any:
-    """*side* as an expression with a variable slot at every row it does not leave absent.
+    """*side* as an expression with a variable at every row it does not leave absent.
 
     The language keeps a row that a sum or the data leaves with no variable,
     such as ``0 >= 10``, and drops only a row absence reaches. linopy builds
-    no row without a variable slot, so such a row takes one existing column at
+    no row without a variable, so such a row takes one existing column at
     coefficient zero, which the solve keeps under ``sanitize_zeros=False``. A
     row arithmetic made absent is null under v1, and stays out.
 
@@ -330,7 +330,7 @@ def _holding_every_row(context: str, side: Any, model: linopy.Model) -> Any:
     if not hasattr(side, 'to_linexpr') and not hasattr(side, 'nterm'):
         if held is None:
             raise OracleCannotBuildError(f'{context}: the linopy lane cannot build a row in a model with no column')
-        gap = absence.holes(side)
+        gap = absence.gaps(side)
         expression = 0 * held + (side if gap is None else side.fillna(0.0))
         return expression if gap is None else expression.where(~gap)
     expression = side.to_linexpr() if hasattr(side, 'to_linexpr') else side
@@ -526,7 +526,7 @@ def _unsupplied_left_out(product: Any, node: program.Multiply, sides: tuple[Any,
     with none is not built (the absence page), while a zero the data gave is a
     term whose row stands. Filled with zero, the two read alike, so the factor
     is evaluated again with the missing rows kept NaN to tell them apart. A
-    slot already absent stays absent.
+    coordinate already absent stays absent.
     """
     if not _terms(product):
         return product

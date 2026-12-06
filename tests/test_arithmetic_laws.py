@@ -101,7 +101,7 @@ class TestNonLaws:
         )
 
     def test_shift_and_a_filled_shift_are_different_operators(self):
-        """Bare, the vacated slot is absent and the row goes with it (#289); filled, the row survives."""
+        """Bare, the vacated coordinate is absent and the row goes with it (#289); filled, the row survives."""
         bare = _objective_of('sum(x - shift(x, along=t, offset=1), over=f) <= 10')
         filled = _objective_of('sum(x - shift(x, along=t, offset=1, edge=0), over=f) <= 10')
 

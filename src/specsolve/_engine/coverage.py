@@ -28,7 +28,7 @@ from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.terms import constant_scalar
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
-from specsolve._names import COEFF, CONSTANT, ROW
+from specsolve._names import CONSTANT, ROW
 from specsolve._sinks.tables import SENSE
 from specsolve.errors import DataError
 
@@ -44,20 +44,18 @@ def divisors_of(*expressions: program.Expression) -> tuple[program.Expression, .
     return tuple(node.divisor for node in program.walk(*expressions) if isinstance(node, program.Divide))
 
 
-def refuse_null_coefficients(stacked: pl.DataFrame, subject: str, *expressions: program.Expression) -> None:
-    """A null coefficient in *stacked* means a divisor had no value where the model divided.
+def refuse_undefined_coefficients(nulls: int, non_finite: int, subject: str, *expressions: program.Expression) -> None:
+    """Refuse *nulls* coefficients, each a divisor of *expressions* without a value where the model divided, then *non_finite* ones.
 
-    One that is not finite has no number to build either.
-
-    Asked before any cell collapses, since ``sum`` reads a null as zero.
+    A coefficient that is not finite has no number to build either. The
+    counts are taken before repeated keys are summed, since ``sum`` reads a null as zero.
 
     Raises:
         DataError: Naming the divisor parameters of *expressions* and the
             count of undefined coefficients.
     """
-    coeff = stacked.get_column(COEFF)
-    divisors = program.parameters_of(*divisors_of(*expressions))
-    _refuse_undefined(int(coeff.null_count()), int(coeff.is_finite().not_().sum()), divisors, subject)
+    if nulls or non_finite:
+        _refuse_undefined(nulls, non_finite, program.parameters_of(*divisors_of(*expressions)), subject)
 
 
 def refuse_null_constants(
