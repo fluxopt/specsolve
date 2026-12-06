@@ -103,6 +103,13 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 : Holding no value at a coordinate. An absent value is not zero: a `where:`
   leaves an entry absent, and so does a missing row under `missing: absent`.
 
+**Admitted**
+: Kept by a condition. A `where:` admits the coordinates where it is true,
+  and an entry with no `where:` admits every coordinate of its dimensions. A
+  constraint builds a row at each coordinate it admits, except where an
+  absent term takes the row, and
+  [`Diagnostics.omissions`](api.md#specsolve.types.Diagnostics) counts those.
+
 **Operator**
 : A construct built into the language, such as `sum`, `at` or `shift`. A file
   cannot add one ([operators](https://mathspec.readthedocs.io/en/latest/reference/language/operators/)).
