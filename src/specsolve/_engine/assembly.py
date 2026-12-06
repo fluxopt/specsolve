@@ -266,8 +266,7 @@ class Assembly:
         """
         cell = pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64)
         stacked = pl.concat(tables).sort(cell).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, name, *expressions)
-        return _collapsed(stacked, (ROW, COL), ordered=True)
+        return _collapsed(stacked, (ROW, COL), name, expressions, ordered=True)
 
     # ------------------------------------------------------------------
     # entries
@@ -521,8 +520,7 @@ class Assembly:
             for p, sign in quadratic
         ]
         stacked = pl.concat(tables).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, f"constraint '{name}'", c.lhs, c.rhs)
-        return _collapsed(stacked, (ROW, COL_L, COL_R), ordered=True)
+        return _collapsed(stacked, (ROW, COL_L, COL_R), f"constraint '{name}'", (c.lhs, c.rhs), ordered=True)
 
     def _build_objective(self, o: program.Objective | None) -> pl.DataFrame | None:
         """The objective as ``(col, coeff)``, or ``None`` if it has no terms.
@@ -552,8 +550,7 @@ class Assembly:
             for p in terms.linear
         ]
         stacked = pl.concat(tables).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, 'objective', o.expression)
-        objective = _collapsed(stacked, (COL,), ordered=False, space=self.n_cols)
+        objective = _collapsed(stacked, (COL,), 'objective', (o.expression,), ordered=False, space=self.n_cols)
         self.measured.objective_range = _magnitude_range(objective, COEFF)
         return objective
 
@@ -568,8 +565,7 @@ class Assembly:
             return None
         tables = [_without_zeros(p.table).select(*_ordered_pair(), pl.col(COEFF)) for p in quadratic]
         stacked = pl.concat(tables).pipe(collected)
-        coverage.refuse_null_coefficients(stacked, 'objective', expression)
-        quad = _collapsed(stacked, (COL_L, COL_R), ordered=True)
+        quad = _collapsed(stacked, (COL_L, COL_R), 'objective', (expression,), ordered=True)
         return quad
 
 
@@ -894,22 +890,42 @@ def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] 
 
 
 def _collapsed(
-    stacked: pl.DataFrame, keys: tuple[str, ...], *, ordered: bool, space: int | None = None
+    stacked: pl.DataFrame,
+    keys: tuple[str, ...],
+    subject: str,
+    expressions: tuple[program.Expression, ...],
+    *,
+    ordered: bool,
+    space: int | None = None,
 ) -> pl.DataFrame:
     """*stacked* with repeated *keys* summed and zeros dropped, in key order where *ordered*.
 
-    The sort and the aggregate run only when a linear probe says they would
-    change something. The stack is rechunked first, because ``shift(1)``
-    crosses chunk boundaries that ``is_sorted`` does not. Ordered, the aggregate
-    is [`_summed_in_order`][], so the share is sorted once. A cancelling pair
-    becomes a zero only at the aggregate, so the prune runs again there.
-    Unordered, a repeat is probed over *space*, the contiguous index count.
+    One linear probe counts the undefined coefficients refused for *subject*,
+    before ``sum`` could read a null as zero, and finds a zero to prune and,
+    ordered, the key order and a repeat. The sort and the aggregate run only
+    where it says they change something. The stack is rechunked first, because
+    ``shift(1)`` crosses chunk boundaries that ``is_sorted`` does not. Ordered,
+    the aggregate is [`_summed_in_order`][], so the share is sorted once. A
+    cancelling pair becomes a zero only at the aggregate, so the prune runs
+    again there. Unordered, a repeat is probed over *space*, the contiguous
+    index count.
     """
-    stacked = _pruned(stacked.rechunk())
+    stacked = stacked.rechunk()
+    coeff = pl.col(COEFF)
+    probes = [
+        coeff.null_count().alias('#nulls'),
+        coeff.is_finite().not_().sum().alias('#inf'),
+        coeff.eq(0).any().alias('#0'),
+    ]
     if ordered:
-        probes = stacked.select(_in_key_order(keys).all().alias('#ordered'), _tied(keys).any().alias('#repeated'))
-        in_order, repeated = probes.row(0)
-        if not in_order:
+        probes += [_in_key_order(keys).all().alias('#ordered'), _tied(keys).any().alias('#repeated')]
+    found = stacked.select(probes).row(0, named=True)
+    coverage.refuse_undefined_coefficients(found['#nulls'], found['#inf'], subject, *expressions)
+    if found['#0']:
+        stacked = stacked.filter(coeff != 0).rechunk()
+    if ordered:
+        repeated = found['#repeated']
+        if not found['#ordered']:
             stacked = _sorted(stacked, keys)
             repeated = stacked.select(_tied(keys).any()).item()
         if not repeated:
