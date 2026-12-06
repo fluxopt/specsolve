@@ -15,7 +15,7 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import readback
+from specsolve._engine import indices, readback
 from specsolve._engine.assembly import _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
@@ -120,6 +120,51 @@ class TestTheIndexSpace:
         assert list(indexed.select('snapshot', 'node', 'tech').iter_rows()) == expected, (
             'row-major over node, snapshot, tech, the dimensions sorted by name'
         )
+
+    @pytest.mark.parametrize(
+        'reads',
+        [
+            pytest.param(('a',), id='the-first'),
+            pytest.param(('b',), id='the-middle'),
+            pytest.param(('c',), id='the-last'),
+            pytest.param(('a', 'b'), id='the-first-two'),
+            pytest.param(('a', 'c'), id='the-outer-two'),
+            pytest.param(('b', 'c'), id='the-last-two'),
+        ],
+    )
+    def test_a_condition_on_any_of_the_dimensions_indexes_the_survivors_row_major_without_a_sort(
+        self, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+    ):
+        """Wherever the dimensions a condition leaves free stand in the name order, the rows leave in index order."""
+        sizes = {'a': 3, 'b': 4, 'c': 5}
+        coords = list(np.ndindex(*(sizes[d] for d in reads)))
+        live = {k: sum(k) % 3 != 0 for k in coords}
+        spec = {
+            'dimensions': {d: {'dtype': 'int'} for d in sizes},
+            'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}},
+            'variables': {'x': {'dims': ['c', 'a', 'b'], 'where': 'live', 'bounds': {'lower': 0, 'upper': 1}}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+        }
+        sources = {d: list(range(n)) for d, n in sizes.items()} | {
+            'live': pl.DataFrame([dict(zip(reads, k, strict=True)) | {'value': v} for k, v in live.items()])
+        }
+        expected = [k for k in np.ndindex(*sizes.values()) if live[tuple(k[list(sizes).index(d)] for d in reads)]]
+        emitted: list[bool] = []
+        ordered = indices.in_position_order
+
+        def recording(materialised: pl.DataFrame, position: str) -> pl.DataFrame:
+            if set(sizes) <= set(materialised.columns):
+                emitted.append(materialised.get_column(position).is_sorted())
+            return ordered(materialised, position)
+
+        monkeypatch.setattr(indices, 'in_position_order', recording)
+        with sps.build(spec, sources) as model:
+            indexed = model._built.variables['x'].table.collect()
+
+        assert sps.check(spec).variables['x'].dims == ('a', 'b', 'c'), 'the dimensions sort by name'
+        assert indexed[COL].to_list() == list(range(len(expected))), 'column indices must be contiguous and ascending'
+        assert list(indexed.select('a', 'b', 'c').iter_rows()) == expected, 'row-major over a, b, c, the survivors only'
+        assert emitted == [True], 'the rows left out of index order, so this layout pays for a sort the others do not'
 
     def test_a_string_dimension_is_enum_encoded_up_to_the_read_back(self):
         """A string dimension is an ``Enum`` in label order for the whole build, and ``String`` once handed back."""

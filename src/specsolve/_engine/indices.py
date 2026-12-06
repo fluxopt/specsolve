@@ -7,6 +7,8 @@ builds of one model must agree on every solver index
 
 from __future__ import annotations
 
+import itertools
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -14,10 +16,10 @@ import polars as pl
 
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed
-from specsolve._engine.scope import UNIT, position_column
+from specsolve._engine.scope import UNIT, join_on, position_column
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Sequence
 
     from mathspec import program
 
@@ -73,9 +75,9 @@ def table(
         nothing drops the empty product's one row.
     """
     if where is not None and not presences:
-        free = _free_prefix(dims, where.dims)
-        if free:
-            factored = _factored(scope, dims, free, where, index, start)
+        read = tuple(d for d in dims if d in where.dims)
+        if read and len(read) < len(dims):
+            factored = _factored(scope, dims, read, where, index, start)
             if factored is not None:
                 return factored
 
@@ -173,54 +175,101 @@ def nothing(scope: Scope, dims: tuple[str, ...], index: str) -> pl.DataFrame:
 def _factored(
     scope: Scope,
     dims: tuple[str, ...],
-    free: int,
+    read: tuple[str, ...],
     where: program.Mask,
     index: str,
     start: int,
 ) -> pl.DataFrame | None:
-    """Solver indices for a condition that reads none of the first *free* dimensions.
+    """Solver indices for a condition that reads the *read* dimensions and leaves the rest of *dims* free.
 
-    The survivors are the full head product against one surviving suffix set,
-    so only the suffix is ranked, and the index is the number the counted path
-    gives. ``None`` when nothing survives, for the counted path to answer.
-    Which side of the cross join cycles is polars' choice, so
-    [`in_position_order`][] verifies it.
+    The survivors are the full product of the free dimensions against one set
+    of surviving coordinates of the read ones, wherever each stands in *dims*.
+    So the index is counted on that set alone ([`_offsets`][]) and the rows are
+    laid out in index order by joins that keep it ([`_in_index_order`][]): no
+    order of the dimensions' names costs a sort of the full product.
+    [`in_position_order`][] verifies the order. ``None`` when nothing survives,
+    for the counted path to answer.
     """
-    head, kept = dims[:free], dims[free:]
     rank = '#rank'
     survivors = (
-        narrowed(scope, kept, where)
-        .sort([position_column(d) for d in kept])
-        .select(*kept)
+        narrowed(scope, read, where)
+        .sort([position_column(d) for d in read])
+        .select(*read)
         .with_row_index(rank)
         .pipe(collected)
     )
-    width = survivors.height
-    if width == 0:
+    if survivors.height == 0:
         return None
-
-    position = '#position'
-    indexed = (
-        survivors.lazy()
-        .join(narrowed(scope, head, None).select(*head, _row_major(scope, head).alias(position)), how='cross')
-        .select(
-            *dims,
-            (pl.lit(start, dtype=pl.Int64) + pl.col(position) * width + pl.col(rank)).alias(index),
-        )
-        .pipe(collected)
+    offsets = _offsets(scope, dims, read, survivors, rank, start)
+    free = [d for d in dims if d not in read]
+    numbered = pl.col(_BASE) + pl.sum_horizontal(
+        pl.col(position_column(d)).cast(pl.Int64) * pl.col(_multiplier(d)) for d in free
     )
+    indexed = _in_index_order(scope, dims, read, offsets).select(*dims, numbered.alias(index)).pipe(collected)
     return in_position_order(indexed, index).with_columns(pl.col(index).set_sorted()).rechunk()
 
 
-def _free_prefix(dims: tuple[str, ...], touched: Collection[str]) -> int:
-    """How many leading dimensions the condition does not read; 0 when it reads the first dimension or none.
+_BASE = '#base'
 
-    Only a prefix leaves the survivors contiguous in row-major order.
+
+def _multiplier(dim: str) -> str:
+    """The column of [`_offsets`][] that a free *dim*'s position is multiplied by."""
+    return f'#multiplier {dim}'
+
+
+def _offsets(
+    scope: Scope, dims: tuple[str, ...], read: tuple[str, ...], survivors: pl.DataFrame, rank: str, start: int
+) -> pl.DataFrame:
+    """Each surviving coordinate of the *read* dimensions, beside what the indices of its rows are counted from.
+
+    *survivors* is distinct and in row-major order, *rank* numbering it. A
+    row's index is *start* plus how many rows precede it, counted one
+    dimension at a time along *dims*. A read dimension adds the survivors that
+    agree on the read dimensions before it and come earlier in its own; a free
+    dimension adds its position times the survivors that agree on the read
+    dimensions before it. Each count is scaled by the size of the free
+    dimensions after it. ``_BASE`` holds what the read dimensions add, and
+    [`_multiplier`][] a free dimension's factor, so the full product needs no
+    count of its own.
     """
-    free = 0
-    while free < len(dims) and dims[free] not in touched:
-        free += 1
-    return free if free < len(dims) else 0
+    ranked = pl.col(rank).cast(pl.Int64)
+    seen: tuple[str, ...] = ()
+    base = pl.lit(start, dtype=pl.Int64)
+    multipliers = []
+    for i, d in enumerate(dims):
+        after = math.prod(scope.data.dimensions[f].size for f in dims[i + 1 :] if f not in read)
+        if d in read:
+            earlier = ranked.min().over(seen) if seen else pl.lit(0, dtype=pl.Int64)
+            seen = (*seen, d)
+            base = base + (ranked.min().over(seen) - earlier) * after
+        else:
+            agreeing = pl.len().over(seen) if seen else pl.len()
+            multipliers.append((agreeing.cast(pl.Int64) * after).alias(_multiplier(d)))
+    return survivors.select(*read, base.alias(_BASE), *multipliers)
+
+
+def _in_index_order(scope: Scope, dims: tuple[str, ...], read: tuple[str, ...], offsets: pl.DataFrame) -> pl.LazyFrame:
+    """Every surviving row of *dims*, with its positions and *offsets*, in row-major order.
+
+    Built one run of consecutive read or free dimensions at a time: a free run
+    is crossed with its product, and a read run joined with the survivors'
+    distinct coordinates up to it, on the read dimensions before it. Each join
+    keeps its left side's order, then its right's; left to polars, a cross
+    join loops over its larger side outermost, so the order would follow the
+    sizes.
+    """
+    out: pl.LazyFrame | None = None
+    seen: tuple[str, ...] = ()
+    for is_read, run in itertools.groupby(dims, key=lambda d: d in read):
+        on = seen if is_read else ()
+        if is_read:
+            seen = (*seen, *run)
+            part = offsets.lazy() if seen == read else offsets.lazy().select(*seen).unique(maintain_order=True)
+        else:
+            part = scope.product(tuple(run))
+        out = part if out is None else join_on(out, part, on, 'inner', maintain_order='left_right')
+    assert out is not None, 'a factored table has a read and a free dimension'
+    return out
 
 
 def _row_major(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
