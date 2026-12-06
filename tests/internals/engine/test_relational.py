@@ -16,7 +16,7 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._engine import indices, readback
-from specsolve._engine.assembly import _collapsed, _sorted
+from specsolve._engine.assembly import Assembly, _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
@@ -347,6 +347,95 @@ def _spelled_zeros(rows: list[list[float]]) -> pl.DataFrame:
 
 class TestWhatReachesTheSolverAsACoefficient:
     """One cell of the matrix is one coefficient, however many terms wrote to it."""
+
+    @pytest.mark.parametrize(
+        'survivors',
+        [
+            pytest.param(None, id='no-condition'),
+            pytest.param([True, True, True], id='a-condition-every-coordinate-survives'),
+            pytest.param([True, False, True], id='a-condition-that-removes-some'),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ('dims', 'expression', 'where'),
+        [
+            pytest.param(['b', 'c'], 'sum(x, over=a) <= 1', None, id='summed-over-the-first'),
+            pytest.param(['a', 'c'], 'sum(x, over=b) <= 1', None, id='summed-over-the-middle'),
+            pytest.param(['c', 'a'], 'sum(x, over=b) <= 1', None, id='rows-in-another-order'),
+            pytest.param(['a', 'b'], 'sum(x, over=c) <= 1', None, id='summed-over-the-last'),
+            pytest.param(['b'], 'sum(x, over=[a, c]) <= 1', None, id='summed-over-two'),
+            pytest.param([], 'sum(x) <= 1', None, id='summed-over-every-dimension'),
+            pytest.param(['c', 'a', 'b'], 'x <= 1', None, id='not-summed'),
+            pytest.param(['b', 'c'], '1 <= sum(x, over=a)', None, id='on-the-right'),
+            pytest.param(['b', 'c'], 'sum(x, over=a) + sum(x, over=a) <= 1', None, id='twice'),
+            pytest.param(['b', 'c'], 'sum(x, over=[a, b]) <= cap', None, id='a-term-over-fewer-dimensions'),
+            pytest.param(['b', 'c'], 'sum(x, over=a) <= 1', 'open', id='a-condition-on-the-rows'),
+            pytest.param(['b', 'c'], 'sum(2 * x, over=a) <= 1', None, id='scaled'),
+        ],
+    )
+    def test_a_variable_built_at_every_coordinate_gives_the_same_matrix_computed_as_joined(
+        self,
+        dims: list[str],
+        expression: str,
+        where: str | None,
+        survivors: list[bool] | None,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A variable built at every coordinate, computed in the constraint's row order, gives the coefficients joining and sorting give."""
+        sizes = {'a': 3, 'b': 4, 'c': 5}
+        constraint = {'dims': dims, 'expression': expression} | ({'where': where} if where else {})
+        spec = {
+            'dimensions': {d: {'dtype': 'int'} for d in sizes},
+            'parameters': {
+                'live': {'dims': ['a'], 'dtype': 'bool', 'missing': False},
+                'open': {'dims': ['b'], 'dtype': 'bool', 'missing': False},
+                'cap': {'dims': ['b']},
+            },
+            'variables': {
+                'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if survivors else {})
+            },
+            'constraints': {'c': constraint},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+        }
+        sources = {d: list(range(n)) for d, n in sizes.items()} | {
+            'live': pl.DataFrame({'a': [0, 1, 2], 'value': survivors or [True] * 3}),
+            'open': pl.DataFrame({'b': [0, 1, 2, 3], 'value': [True, False, True, True]}),
+            'cap': pl.DataFrame({'b': [0, 1, 2, 3], 'value': [1.0, 2.0, 3.0, 4.0]}),
+        }
+
+        def matrix() -> pl.DataFrame:
+            with sps.build(spec, sources) as model:
+                return model._built.tables.matrix
+
+        computed = matrix()
+        monkeypatch.setattr(QueryBuilder, 'bare_variable', lambda self, p: None)
+        joined = matrix()
+
+        assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
+        assert computed.equals(joined), f'the computed coefficients differ from the joined ones:\n{computed}\n{joined}'
+
+    def test_a_sum_of_a_variable_built_at_every_coordinate_is_computed_not_joined_and_sorted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """`sum(x, over=a)` on every `(b, c)` is computed in row order, so it skips the step that joins and sorts terms."""
+        spec = {
+            'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
+            'variables': {'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}}},
+            'constraints': {'c': {'dims': ['b', 'c'], 'expression': 'sum(x, over=a) <= 1'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+        }
+        stacked: list[str] = []
+        share = Assembly._matrix_share
+
+        def recording(self: Assembly, tables: list[pl.LazyFrame], name: str, *expressions: object) -> pl.DataFrame:
+            stacked.append(name)
+            return share(self, tables, name, *expressions)
+
+        monkeypatch.setattr(Assembly, '_matrix_share', recording)
+        with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': [0, 1, 2, 3, 4]}) as model:
+            assert model._built.tables.matrix.height == 60, 'one coefficient for each of the 3 x 4 x 5 columns'
+
+        assert stacked == [], 'the sum went through the step that joins and sorts terms'
 
     def test_a_variable_appearing_twice_in_a_row_is_summed_not_duplicated(self):
         """`x + 2 * x` is two terms on one solver column, so the row holds one coefficient of 3 for it."""
