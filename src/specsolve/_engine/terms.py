@@ -48,11 +48,14 @@ class Unclaimed:
     A condition reads a missing row as false under a negation too
     ([`falsy_if_null`][specsolve._engine.conditions.falsy_if_null]), so the
     coordinates outside *table* are exactly the complement. One row per
-    coordinate, as the left join that reads it requires.
+    coordinate, as the left join that reads it requires. *when* is the
+    condition that claims them, so two regions under one condition claim the
+    same coordinates whatever table object holds them.
     """
 
     table: pl.LazyFrame
     on: tuple[str, ...]
+    when: program.Mask
 
 
 @dataclass(frozen=True)
@@ -67,12 +70,15 @@ class Presence:
     dimensions, implied columns that stay right as downstream operators rewrite
     them. A shift or window edge states narrower ones. A coordinate is also
     present outside each region in ``unclaimed``; a presence with one always
-    spells out ``joined_on``.
+    spells out ``joined_on``. ``variable`` names the variable whose condition
+    *table* holds, where that is all it holds: any two such presences of one
+    variable hold the same coordinates. Every other presence is itself only.
     """
 
     table: pl.LazyFrame
     joined_on: tuple[str, ...] | None = None
     unclaimed: tuple[Unclaimed, ...] = ()
+    variable: str | None = None
 
     def keys(self, term_dims: tuple[str, ...]) -> tuple[str, ...]:
         """The columns *table* is keyed by, for a term over *term_dims*."""
@@ -84,8 +90,14 @@ class Presence:
         return tuple(dict.fromkeys((*keys, *(d for u in self.unclaimed for d in u.on))))
 
     def identity(self, term_dims: tuple[str, ...]) -> tuple[object, ...]:
-        """What two presences that narrow a term over *term_dims* alike share: the same tables on the same columns."""
-        return (id(self.table), self.keys(term_dims), tuple((id(u.table), u.on) for u in self.unclaimed))
+        """What two presences that narrow a term over *term_dims* alike share: one variable's, or one table, on the same columns, outside the same regions.
+
+        Never equal for two presences that admit different rows: a presence
+        names its variable only where it holds that variable's condition and
+        nothing else, and a region is named by the condition that claims it.
+        """
+        held = self.variable if self.variable is not None else id(self.table)
+        return (held, self.keys(term_dims), tuple((u.when, u.on) for u in self.unclaimed))
 
     def keyed(self, term_dims: tuple[str, ...]) -> Presence:
         """This presence with its keys spelled out, for a term that leaves *term_dims* behind."""

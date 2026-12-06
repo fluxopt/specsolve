@@ -58,7 +58,7 @@ from specsolve._names import COEFF, COL, CONSTANT, LABEL, ROW, VALUE
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from specsolve._engine.indices import Indexed
 
@@ -72,32 +72,35 @@ def _totalled(p: Term) -> pl.LazyFrame:
     return p.table.group_by(p.dims).agg(total) if p.dims else p.table.select(total)
 
 
-def _collected(terms: ExpressionTerms, kept: Collection[pl.LazyFrame]) -> ExpressionTerms:
+def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
     """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims.
 
-    A table two places share is collected once and stays shared, and one in
-    *kept*, a variable's presence, stays as it is, since
-    [`Presence.identity`][specsolve._engine.terms.Presence.identity] tells two
-    presences apart by the table they hold.
+    A table two places share is collected once and stays shared. A presence
+    keeps its [`identity`][specsolve._engine.terms.Presence.identity], which
+    a collected table changes only for one compared by its table object.
     """
-    skipped = {id(t) for t in kept}
     tables: dict[int, pl.LazyFrame] = {}
     for p in (*terms.linear, *terms.constant, *terms.quadratic):
         tables.setdefault(id(p.table), p.table)
         for x in p.presences:
-            if id(x.table) not in skipped:
-                tables.setdefault(id(x.table), x.table)
+            tables.setdefault(id(x.table), x.table)
             for u in x.unclaimed:
                 tables.setdefault(id(u.table), u.table)
     held = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
 
     def presence(x: Presence) -> Presence:
         unclaimed = tuple(replace(u, table=held[id(u.table)]) for u in x.unclaimed)
-        return replace(x, table=held.get(id(x.table), x.table), unclaimed=unclaimed)
+        return replace(x, table=held[id(x.table)], unclaimed=unclaimed)
 
     return map_terms(
         terms, lambda p: replace(p, table=held[id(p.table)], presences=tuple(presence(x) for x in p.presences))
     )
+
+
+def shared_expressions(compiled: program.Program) -> frozenset[str]:
+    """The named expressions *compiled* reads more than once, over every entry and nested reads included."""
+    counts = Counter(n.name for n in walk(*compiled.roots) if isinstance(n, program.ExpressionReference))
+    return frozenset(name for name, count in counts.items() if count > 1)
 
 
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
@@ -155,21 +158,19 @@ class QueryBuilder:
     on the builder of a build and on no other: a build places each term on an
     entry's rows by the term's own dimensions, so a term that holds nothing
     can be left out, where a read takes its dimensions from the terms it is given.
+    ``shared`` names the expressions a build holds in memory once built
+    ([`shared_expressions`][]).
     """
 
     scope: Scope
     solution: Solution | None = None
     builds: bool = False
-    _presence_keys: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
-    _variable_keys: dict[str, pl.DataFrame] = field(default_factory=dict, compare=False, repr=False)
-    _read_counts: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
-    _named: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
-    _claims: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
+    shared: frozenset[str] = frozenset()
+    _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
+    _held_coordinates: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
     )
-    _variable_presence: dict[tuple[str, tuple[str, ...]], Presence] = field(
-        default_factory=dict, compare=False, repr=False
-    )
+    _held_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -265,8 +266,8 @@ class QueryBuilder:
         held twice, so rows that number the distinct keys of the other
         dimensions times the size of one cover that one completely.
         """
-        if name in self._presence_keys:
-            return self._presence_keys[name]
+        if name in self._sparse_dims:
+            return self._sparse_dims[name]
         keys, rows = list(dims), self.scope.data.parameter_rows[name]
         for d in reversed(dims):
             rest = [k for k in keys if k != d]
@@ -275,69 +276,54 @@ class QueryBuilder:
             distinct = present.select(rest).unique().select(pl.len()).pipe(collected).item()
             if distinct * self.scope.data.dimensions[d].size == rows:
                 keys, rows = rest, distinct
-        self._presence_keys[name] = tuple(keys)
+        self._sparse_dims[name] = tuple(keys)
         return tuple(keys)
 
-    def _named_terms(self, name: str, build: Callable[[], ExpressionTerms]) -> ExpressionTerms:
-        """The terms of the named expression *name*, built once per build where the program reads it more than once.
+    def _shared_terms(self, name: str, build: Callable[[], ExpressionTerms]) -> ExpressionTerms:
+        """The terms of the named expression *name*, built once and held in memory where it is [`shared`][].
 
         A term is a query, so two entries reading one expression run it twice.
-        Where its read count is two or more, its tables, the tables that say
-        where its terms exist and the coordinates its cases claim are collected
-        once, together, and each reader joins what is in memory. Read once, it stays
-        a query, so the entry's own joins still push down into it. A read is
-        built every time: it reads at a solution.
+        A shared one's tables, the tables that say where its terms exist and
+        the coordinates its cases claim are collected once, together, and each
+        reader joins what is in memory. Read once, it stays a query, so the
+        entry's own joins still push down into it.
         """
-        if not self.builds or self.solution is not None:
+        if name not in self.shared:
             return build()
-        if not self._read_counts:
-            counts = Counter(
-                n.name for n in walk(*self.scope.program.roots) if isinstance(n, program.ExpressionReference)
-            )
-            self._read_counts.update(counts)
-        if self._read_counts[name] < 2:
-            return build()
-        if name not in self._named:
-            self._named[name] = _collected(build(), [x.table for x in self._variable_presence.values()])
-        return self._named[name]
+        if name not in self._held_terms:
+            self._held_terms[name] = _held_in_memory(build())
+        return self._held_terms[name]
 
-    def _claimed(self, when: program.Mask, on: tuple[str, ...]) -> pl.DataFrame:
-        """The coordinates over *on* where *when* holds, read once per build however many regions ask."""
+    def _coordinates(self, when: program.Mask, on: tuple[str, ...]) -> pl.DataFrame:
+        """The coordinates over *on* where *when* holds, read once per build however many regions and variables ask."""
         key = (when, on)
-        if key not in self._claims:
-            self._claims[key] = narrowed(self.scope, on, when).select(*on).pipe(collected)
-        return self._claims[key]
+        if key not in self._held_coordinates:
+            self._held_coordinates[key] = narrowed(self.scope, on, when).select(*on).pipe(collected)
+        return self._held_coordinates[key]
 
     def _variable_term(self, name: str) -> Term:
         """A variable as a linear term with unit coefficients."""
         dims = self.scope.program.variables[name].dims
         table = self.scope.variables[name].table.select(*dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        return Term(dims, table, 'linear', presences=self._variable_presences(name, dims))
+        return Term(dims, table, 'linear', presences=self._variable_presences(name))
 
-    def _variable_presences(self, name: str, dims: tuple[str, ...]) -> tuple[Presence, ...]:
+    def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """Presence only for a variable with a condition under ``missing: absent``, keyed explicitly as [`Presence`][] requires.
 
         A variable is its condition crossed with every dimension the condition
         does not read, so its presence is keyed by the dimensions it reads.
         Keyed by all of them, a ``cases:`` region over fewer widens it to
-        their full product. Built on the first reference over *dims* and
-        handed back on every later one, so that a presence two terms share
-        is the same object, which [`Presence.identity`][specsolve._engine.terms.Presence.identity] compares.
+        their full product. Named by the variable, so any two of its
+        presences are one to [`Presence.identity`][specsolve._engine.terms.Presence.identity].
         """
         entry = self.scope.program.variables[name]
         if entry.where is None or entry.missing != 'absent':
             return ()
-        if (name, dims) not in self._variable_presence:
-            self._variable_presence[name, dims] = self._built_presence(name, dims, entry.where)
-        return (self._variable_presence[name, dims],)
-
-    def _built_presence(self, name: str, dims: tuple[str, ...], where: program.Mask) -> Presence:
-        read = tuple(d for d in dims if d in where.dims)
+        dims = entry.dims
+        read = tuple(d for d in self.scope.program.dimensions if d in dims and d in entry.where.dims)
         if read and len(read) < len(dims):
-            if name not in self._variable_keys:
-                self._variable_keys[name] = narrowed(self.scope, read, where).select(*read).pipe(collected)
-            return Presence(self._variable_keys[name].lazy(), read)
-        return Presence(_presence(self.scope.variables[name], dims, COL), dims)
+            return (Presence(self._coordinates(entry.where, read).lazy(), read, variable=name),)
+        return (Presence(_presence(self.scope.variables[name], dims, COL), dims, variable=name),)
 
     def _solved_term(self, name: str) -> Term:
         """A variable at its primal — the constant term a read turns it into, carrying the presence its linear term would.
@@ -355,7 +341,7 @@ class QueryBuilder:
             rows = join_on(everywhere, rows, keys, 'left').with_columns(
                 pl.col(CONSTANT).fill_null(float(entry.missing))
             )
-        return Term(dims, rows.select(*dims, CONSTANT), 'constant', presences=self._variable_presences(name, dims))
+        return Term(dims, rows.select(*dims, CONSTANT), 'constant', presences=self._variable_presences(name))
 
     def _dual_term(self, name: str) -> Term:
         """``dual(name)`` at the solve's row duals — one value per row the constraint built, and present exactly there.
@@ -667,7 +653,7 @@ class _ExpressionWalk:
         if isinstance(e, program.Cases):
             return self._cases(e)
         if isinstance(e, program.ExpressionReference):
-            return self.builder._named_terms(e.name, lambda: self.terms(e.body))
+            return self.builder._shared_terms(e.name, lambda: self.terms(e.body))
         assert_never(e)
 
     def _product(self, a: ExpressionTerms, b: ExpressionTerms) -> ExpressionTerms:
@@ -787,7 +773,7 @@ class _ExpressionWalk:
         one over a dimension.
         """
         on = tuple(d for d in self.scope.program.dimensions if d in r.when.dims)
-        truth = self.builder._claimed(r.when, on) if on else None
+        truth = self.builder._coordinates(r.when, on) if on else None
         if truth is not None and not truth.height and self.builder.builds:
             return ExpressionTerms((), ())
         claimed = truth.lazy() if truth is not None else None
@@ -827,7 +813,7 @@ class _ExpressionWalk:
         """
         keys = x.keys(dims)
         if claimed is not None and on and keys:
-            return Presence(x.table, keys, (*x.unclaimed, Unclaimed(claimed, on)))
+            return replace(x, joined_on=keys, unclaimed=(*x.unclaimed, Unclaimed(claimed, on, when)))
         x = x.written_out(self.scope, dims)
         have = x.join_columns(dims)
         join_columns = tuple(dict.fromkeys((*have, *on)))
