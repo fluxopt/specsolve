@@ -432,13 +432,13 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_names.py` | the columns specsolve writes beside a spec's own |
 | `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension with what turns a label into its position, and the one row-major rule |
 | `_messages.py` | a wording two modules raise |
-| `_engine/scope.py` | the program, its attached data and the variables' index tables built so far |
+| `_engine/scope.py` | the program, its attached data, the variables' index tables built so far and the coordinates each condition admits |
 | `_engine/queries.py` | program → lazy queries |
 | `_engine/relations.py` | a relation's table as a walk reads it |
 | `_engine/shifts.py` | `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant |
-| `_engine/indices.py` | which coordinate gets which solver index |
+| `_engine/indices.py` | which coordinates a condition admits, and which solver index each gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assumptions.py` | a spec's `assumptions:` and a curve's conditions, checked against the attached data |
 | `_engine/specialize.py` | what the data decides about a program before an entry is built: the conditions it settles, and the program rewritten with them |
@@ -532,7 +532,11 @@ The names the code uses for its own parts. The names a caller meets are in
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
   quadratic or constant; where the variable under it exists; the part of a
-  `cases:` block it covers (`terms.py`).
+  `cases:` block it covers. A presence is the coordinates of a few key
+  dimensions that something exists at, and it stands for every coordinate of
+  the other dimensions. Where an entry is built, which rows a
+  `missing: absent` parameter has and what a `cases:` region claims are each
+  a presence (`terms.py`).
 
 **Carrier**
 : A table of one row per coordinate that values are joined onto: a
@@ -544,6 +548,12 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Narrow**
 : Cut a table to the coordinates a condition or a presence admits.
+
+**Admitted coordinates**
+: The coordinates of some dimensions that a condition admits, read off the
+  data once per build. An entry's index table, its presence and a `cases:`
+  region under one condition are all built from the one table
+  (`indices.admitted`).
 
 **Gap**
 : A coordinate a table has no row for, or a row with no value. A gap in a
@@ -563,7 +573,12 @@ The names the code uses for its own parts. The names a caller meets are in
 **Index table** and **share**
 : An entry's index table gives the solver index of each coordinate the
   entry is built at. An entry's indices are one contiguous run, so its
-  share of a solver vector is that run (`Indexed`, `indices.py`).
+  share of a solver vector is that run. An index table holds its entry's
+  presence, keyed by the dimensions the entry's condition reads. An entry
+  built at every coordinate of its dimensions is dense and has none. What
+  places a term on an entry computes the index from the term's coordinate
+  where the presence allows it, and joins the index table where it does not
+  (`Indexed`, `indices.placed`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares

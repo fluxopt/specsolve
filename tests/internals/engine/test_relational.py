@@ -11,14 +11,15 @@ import pytest
 from mathspec.program import (
     Mask,
     ParameterComparison,
+    ParameterDefined,
 )
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import indices, readback
+from specsolve._engine import indices, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
-from specsolve._engine.scope import Scope
+from specsolve._engine.scope import Scope, join_on
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
@@ -61,8 +62,85 @@ class TestWhatBindRefusesAndWhatItTakes:
             tidy_sources(relational_dispatch_program(), sources)
 
 
+#: `on` gates the variable `x`, the constraint `limit` and the region of `used` that `floor` reads.
+SHARED_CONDITION_SPEC = {
+    'dimensions': {'g': {}, 't': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'on': {'dims': ['g'], 'dtype': 'bool'}, 'cap': {'dims': ['g']}},
+    'variables': {
+        'x': {'dims': ['g', 't'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 'cap'}},
+        'y': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 1}},
+    },
+    'expressions': {
+        'used': {'dims': ['g', 't'], 'cases': {'running': {'when': 'on', 'expression': 'x'}}, 'otherwise': 'y'}
+    },
+    'constraints': {
+        'limit': {'dims': ['g', 't'], 'where': 'on', 'expression': 'x <= cap'},
+        'floor': {'dims': ['g', 't'], 'expression': 'used >= 1'},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
+}
+
+SHARED_CONDITION_SOURCES = {
+    'g': ['a', 'b', 'c'],
+    't': [0, 1],
+    'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [True, False, True]}),
+    'cap': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [1.0, 2.0, 3.0]}),
+}
+
+
+def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Mask, tuple[str, ...]]]:
+    """Every condition a build goes on to read off the data, beside the dimensions it is read over, in order."""
+    read: list[tuple[Mask, tuple[str, ...]]] = []
+    for module in (indices, queries):
+        real = module.narrowed
+
+        def spied(scope, dims, where, real=real):
+            if where is not None:
+                read.append((where, tuple(dims)))
+            return real(scope, dims, where)
+
+        monkeypatch.setattr(module, 'narrowed', spied)
+    return read
+
+
+def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[dict, dict]:
+    """`x` and the constraint `c` over ``(a, b, c)`` under *where*, which reads `level` over *reads*.
+
+    `level` is 1 or 2, by the parity of the coordinate's sum, so ``level > 1`` keeps half the coordinates.
+    """
+    sizes = {'a': 3, 'b': 4, 'c': 5}
+    entry = {'dims': ['c', 'a', 'b']} | ({'where': where} if where else {})
+    spec = {
+        'dimensions': {d: {'dtype': 'int'} for d in sizes},
+        'parameters': {'level': {'dims': list(reads)}} if where else {},
+        'variables': {'x': entry | {'bounds': {'lower': 0}}, 'y': {'dims': ['a', 'b', 'c'], 'bounds': {'lower': 0}}},
+        'constraints': {'c': entry | {'expression': 'x + 2 * y + x * y <= 1'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
+    }
+    sources: dict[str, object] = {d: list(range(n)) for d, n in sizes.items()}
+    if where:
+        sources['level'] = pl.DataFrame(
+            [
+                dict(zip(reads, k, strict=True)) | {'value': 1.0 + sum(k) % 2}
+                for k in np.ndindex(*(sizes[d] for d in reads))
+            ]
+        )
+    return spec, sources
+
+
 class TestTheIndexSpace:
     """Which rows exist, and in what order, is decided by the entry and never by the data."""
+
+    def test_a_condition_several_entries_share_is_read_once(self, monkeypatch):
+        """A variable, a constraint and a region under one condition each read it off the data, three reads for one answer."""
+        read = _conditions_read(monkeypatch)
+        on = Mask(ParameterDefined('on', ('g',)))
+        with sps.build(SHARED_CONDITION_SPEC, SHARED_CONDITION_SOURCES) as model:
+            metrics = model.metrics()
+            assert (metrics.columns, metrics.rows) == (10, 10), '`on` holds at two of three `g`, each over two `t`'
+        assert [dims for where, dims in read if where == on] == [('g',)], (
+            '`x`, `limit` and the region of `used` share `on`, so it is read once, over the dimension it reads'
+        )
 
     def test_a_narrowed_variable_is_indexed_row_major_over_its_dimensions_sorted_by_name(self):
         """Column indices are contiguous over what the condition leaves, row-major over the dimensions in name order."""
@@ -165,6 +243,44 @@ class TestTheIndexSpace:
         assert indexed[COL].to_list() == list(range(len(expected))), 'column indices must be contiguous and ascending'
         assert list(indexed.select('a', 'b', 'c').iter_rows()) == expected, 'row-major over a, b, c, the survivors only'
         assert emitted == [True], 'the rows left out of index order, so this layout pays for a sort the others do not'
+
+    @pytest.mark.parametrize(
+        ('where', 'reads', 'keys', 'kept'),
+        [
+            pytest.param(None, (), None, None, id='no-condition'),
+            pytest.param('level > 1 OR level <= 1', ('b',), None, None, id='a-condition-that-keeps-every-coordinate'),
+            pytest.param('level > 1', ('b',), ('b',), 2, id='a-condition-on-one-dimension'),
+            pytest.param('level > 1', ('a', 'c'), ('a', 'c'), 7, id='a-condition-on-two-apart'),
+            pytest.param('level > 1', ('a', 'b', 'c'), ('a', 'b', 'c'), 30, id='a-condition-on-every-dimension'),
+        ],
+    )
+    def test_an_entry_is_present_at_what_its_condition_keeps_of_the_dimensions_it_reads(
+        self, where: str | None, reads: tuple[str, ...], keys: tuple[str, ...] | None, kept: int | None
+    ):
+        """An index table holds its condition's survivors once per coordinate of the dimensions the condition leaves free, so its presence is the survivors alone."""
+        spec, sources = _under_a_condition(where, reads)
+        with sps.build(spec, sources) as model:
+            for held in (model._built.variables['x'], model._built.constraints['c']):
+                if keys is None:
+                    assert held.present is None, 'built at every coordinate, so nothing is left to say'
+                    continue
+                assert held.present is not None, 'the condition removes coordinates'
+                assert held.present.keys == keys, 'keyed by the dimensions the condition reads, in name order'
+                survivors = held.present.table.collect()
+                assert survivors.height == kept, 'one row for each coordinate the condition keeps'
+                assert survivors.equals(held.table.select(keys).unique(maintain_order=True).collect()), (
+                    'the survivors, in the order the index table holds them'
+                )
+
+    def test_a_constraint_its_terms_narrow_is_present_at_its_own_rows(self):
+        """A row every term of which is absent is not built, which no condition says, so the presence is the rows themselves."""
+        spec, sources = _under_a_condition('level > 1', ('b',))
+        spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'}
+        with sps.build(spec, sources) as model:
+            held = model._built.constraints['c']
+            assert held.present is not None, 'the rows where `x` is absent are not built'
+            assert held.present.keys == ('a', 'b', 'c'), 'keyed by every dimension of the constraint'
+            assert held.present.table.collect().equals(held.table.select('a', 'b', 'c').collect()), 'its own rows'
 
     def test_a_string_dimension_is_enum_encoded_up_to_the_read_back(self):
         """A string dimension is an ``Enum`` in label order for the whole build, and ``String`` once handed back."""
@@ -349,11 +465,15 @@ class TestWhatReachesTheSolverAsACoefficient:
     """One cell of the matrix is one coefficient, however many terms wrote to it."""
 
     @pytest.mark.parametrize(
-        'survivors',
+        ('reads', 'removes'),
         [
-            pytest.param(None, id='no-condition'),
-            pytest.param([True, True, True], id='a-condition-every-coordinate-survives'),
-            pytest.param([True, False, True], id='a-condition-that-removes-some'),
+            pytest.param((), False, id='no-condition'),
+            pytest.param(('a',), False, id='a-condition-that-keeps-every-coordinate'),
+            pytest.param(('a',), True, id='a-condition-on-a'),
+            pytest.param(('b',), True, id='a-condition-on-b'),
+            pytest.param(('c',), True, id='a-condition-on-c'),
+            pytest.param(('a', 'b'), True, id='a-condition-on-a-and-b'),
+            pytest.param(('a', 'c'), True, id='a-condition-on-a-and-c'),
         ],
     )
     @pytest.mark.parametrize(
@@ -364,6 +484,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(['c', 'a'], 'sum(x, over=b) <= 1', None, id='rows-in-another-order'),
             pytest.param(['a', 'b'], 'sum(x, over=c) <= 1', None, id='summed-over-the-last'),
             pytest.param(['b'], 'sum(x, over=[a, c]) <= 1', None, id='summed-over-two'),
+            pytest.param(['c'], 'sum(x, over=[a, b]) <= 1', None, id='summed-over-two-next-to-each-other'),
             pytest.param([], 'sum(x) <= 1', None, id='summed-over-every-dimension'),
             pytest.param(['c', 'a', 'b'], 'x <= 1', None, id='not-summed'),
             pytest.param(['b', 'c'], '1 <= sum(x, over=a)', None, id='on-the-right'),
@@ -373,35 +494,41 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(['b', 'c'], 'sum(2 * x, over=a) <= 1', None, id='scaled'),
         ],
     )
-    def test_a_variable_built_at_every_coordinate_gives_the_same_matrix_computed_as_joined(
+    def test_a_computed_constraint_has_the_matrix_joining_and_sorting_give(
         self,
         dims: list[str],
         expression: str,
         where: str | None,
-        survivors: list[bool] | None,
+        reads: tuple[str, ...],
+        removes: bool,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        """A variable built at every coordinate, computed in the constraint's row order, gives the coefficients joining and sorting give."""
+        """Whatever the variable's condition reads, the coefficients computed in the constraint's row order are the ones joining and sorting give."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
         constraint = {'dims': dims, 'expression': expression} | ({'where': where} if where else {})
         spec = {
             'dimensions': {d: {'dtype': 'int'} for d in sizes},
             'parameters': {
-                'live': {'dims': ['a'], 'dtype': 'bool', 'missing': False},
                 'open': {'dims': ['b'], 'dtype': 'bool', 'missing': False},
                 'cap': {'dims': ['b']},
-            },
+            }
+            | ({'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}} if reads else {}),
             'variables': {
-                'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if survivors else {})
+                'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
             },
             'constraints': {'c': constraint},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
+        live = [
+            dict(zip(reads, k, strict=True)) | {'value': not removes or sum(k) % 3 != 0}
+            for k in np.ndindex(*(sizes[d] for d in reads))
+        ]
         sources = {d: list(range(n)) for d, n in sizes.items()} | {
-            'live': pl.DataFrame({'a': [0, 1, 2], 'value': survivors or [True] * 3}),
             'open': pl.DataFrame({'b': [0, 1, 2, 3], 'value': [True, False, True, True]}),
             'cap': pl.DataFrame({'b': [0, 1, 2, 3], 'value': [1.0, 2.0, 3.0, 4.0]}),
         }
+        if reads:
+            sources['live'] = pl.DataFrame(live)
 
         def matrix() -> pl.DataFrame:
             with sps.build(spec, sources) as model:
@@ -414,16 +541,96 @@ class TestWhatReachesTheSolverAsACoefficient:
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
         assert computed.equals(joined), f'the computed coefficients differ from the joined ones:\n{computed}\n{joined}'
 
-    def test_a_sum_of_a_variable_built_at_every_coordinate_is_computed_not_joined_and_sorted(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        'reads',
+        [
+            pytest.param(('a',), id='a-condition-on-the-first'),
+            pytest.param(('b',), id='a-condition-on-the-middle'),
+            pytest.param(('c',), id='a-condition-on-the-last'),
+            pytest.param(('a', 'b'), id='a-condition-on-two-next-to-each-other'),
+            pytest.param(('a', 'c'), id='a-condition-on-two-apart'),
+            pytest.param(('a', 'b', 'c'), id='a-condition-on-every-dimension'),
+        ],
+    )
+    @pytest.mark.parametrize(
+        'where',
+        [
+            pytest.param('level > 1', id='removes-coordinates'),
+            pytest.param('level > 1 OR level <= 1', id='keeps-every-coordinate'),
+        ],
+    )
+    def test_a_row_found_from_its_coordinate_is_the_row_its_index_table_holds(
+        self, where: str, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+    ):
+        """Whatever a constraint's condition reads, a linear or a quadratic term lands on the rows a join against the constraint's index table gives."""
+        spec, sources = _under_a_condition(where, reads)
+
+        def coefficients() -> tuple[pl.DataFrame, pl.DataFrame]:
+            with sps.build(spec, sources) as model:
+                return model._built.tables.matrix, model._built.tables.qmatrix
+
+        found = coefficients()
+        monkeypatch.setattr(
+            indices, 'placed', lambda scope, held, table, index: join_on(held.table, table, held.dims, 'inner')
+        )
+        joined = coefficients()
+
+        for part, by_coordinate, by_join in zip(('linear', 'quadratic'), found, joined, strict=True):
+            assert by_join.height, f'the constraint placed no {part} coefficient, so the comparison holds nothing'
+            assert by_coordinate.equals(by_join), f'the {part} rows found differ:\n{by_coordinate}\n{by_join}'
+
+    @pytest.mark.parametrize(
+        ('where', 'reads'),
+        [
+            pytest.param(None, (), id='no-condition'),
+            pytest.param('level > 1 OR level <= 1', ('b',), id='a-condition-that-keeps-every-coordinate'),
+            pytest.param('level > 1', ('b',), id='a-condition-on-one-dimension'),
+            pytest.param('level > 1', ('a', 'b'), id='a-condition-on-two-next-to-each-other'),
+        ],
+    )
+    def test_a_row_is_found_without_the_index_table_where_its_coordinate_says_it(
+        self, where: str | None, reads: tuple[str, ...]
+    ):
+        """A constraint under a condition on some of its dimensions holds the survivors once per coordinate of the rest; a term finds its row from the survivors alone."""
+        spec, sources = _under_a_condition(where, reads)
+        with sps.build(spec, sources) as model:
+            built = model._built
+            scope, held = Scope(built.program, built.attached, built.variables), built.constraints['c']
+            everywhere = scope.product(held.dims).select(*held.dims)
+            unread = replace(held, table=pl.LazyFrame())
+            found = indices.placed(scope, unread, everywhere, ROW).collect().sort(ROW)
+            assert found.equals(held.table.collect()), (
+                'each coordinate the constraint holds, on its own row, and no other'
+            )
+
+    @pytest.mark.parametrize(
+        ('reads', 'removes', 'expected'),
+        [
+            pytest.param((), False, 60, id='no-condition'),
+            pytest.param(('b',), False, 60, id='a-condition-on-the-rows-that-keeps-every-coordinate'),
+            pytest.param(('a',), True, 40, id='a-condition-on-what-the-sum-removes'),
+        ],
+    )
+    def test_a_sum_of_a_bare_variable_is_computed_not_joined_and_sorted(
+        self, reads: tuple[str, ...], removes: bool, expected: int, monkeypatch: pytest.MonkeyPatch
     ):
         """`sum(x, over=a)` on every `(b, c)` is computed in row order, so it skips the step that joins and sorts terms."""
+        sizes = {'a': 3, 'b': 4, 'c': 5}
         spec = {
-            'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
-            'variables': {'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}}},
+            'dimensions': {d: {'dtype': 'int'} for d in sizes},
+            'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}} if reads else {},
+            'variables': {
+                'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
+            },
             'constraints': {'c': {'dims': ['b', 'c'], 'expression': 'sum(x, over=a) <= 1'}},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
+        sources = {d: list(range(n)) for d, n in sizes.items()}
+        if reads:
+            (d,) = reads
+            sources['live'] = pl.DataFrame(
+                {d: range(sizes[d]), 'value': [not removes or v != 1 for v in range(sizes[d])]}
+            )
         stacked: list[str] = []
         share = Assembly._matrix_share
 
@@ -432,8 +639,8 @@ class TestWhatReachesTheSolverAsACoefficient:
             return share(self, tables, name, *expressions)
 
         monkeypatch.setattr(Assembly, '_matrix_share', recording)
-        with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': [0, 1, 2, 3, 4]}) as model:
-            assert model._built.tables.matrix.height == 60, 'one coefficient for each of the 3 x 4 x 5 columns'
+        with sps.build(spec, sources) as model:
+            assert model._built.tables.matrix.height == expected, 'one coefficient for each column of x'
 
         assert stacked == [], 'the sum went through the step that joins and sorts terms'
 
