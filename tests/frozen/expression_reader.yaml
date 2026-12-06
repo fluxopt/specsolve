@@ -224,6 +224,12 @@ cases:
     tolerance: 0
     expect: {dual: {balance: [10.0, 20.0, 10.0]}, expression: {dual(balance) * 2: [20.0, 40.0, 20.0]}}
   - <<: *read
+    id: a-dual-is-absent-where-its-constraint-has-no-row
+    why: '`balance` has no row at the first snapshot, so a sum that reads its dual has no value there, where the load alone would read 50.'
+    patch: {constraints.balance.where: load > 60}
+    tolerance: 0
+    expect: {expression: {dual(balance) + load: {1: 140.0, 2: 90.0}}}
+  - <<: *read
     id: the-splice-steps-over-an-entry-of-its-own-name
     why: The spliced entry lands beside a declared one of its own name, so an expression still reads the declared one.
     patch: {expressions._evaluated: 'sum(p, over=generator) * 3'}

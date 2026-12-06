@@ -12,7 +12,6 @@ one.
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from typing import TYPE_CHECKING, assert_never
 
@@ -48,36 +47,40 @@ def settle(compiled: program.Program, attached: AttachedSources) -> dict[program
     the atom or fails it everywhere at once. A parameter with no row, and a
     count along a dimension without a label, settle without a query.
     """
-    entries = [*compiled.variables.values(), *compiled.constraints.values(), *compiled.assumptions.values()]
-    bounds = [b for v in compiled.variables.values() for b in (v.lower, v.upper) if b is not None]
-    regions = [
-        r.when for node in walk(*compiled.roots, *bounds) if isinstance(node, program.Cases) for r in node.regions
-    ]
-    masks = [*(e.where for e in entries if e.where is not None), *regions]
     scope = Scope(compiled, attached, {})
-    atoms = {atom for mask in masks for atom in mask.atoms}
+    atoms = {atom for condition in _conditions(compiled) for atom in condition.atoms}
     out: dict[program.Condition, bool] = {}
     queried: list[program.ParameterDefined | program.ParameterComparison] = []
     for atom in atoms:
-        if isinstance(atom, program.CountComparison) and not scope.data.dimensions[atom.over].size:
+        if isinstance(atom, program.CountComparison) and not scope.attached.dimensions[atom.over].size:
             out[atom] = counted_over_nothing(atom)
         elif isinstance(atom, program.ParameterDefined | program.ParameterComparison):
-            if scope.data.parameter_rows[atom.name]:
+            if scope.attached.parameter_rows[atom.name]:
                 queried.append(atom)
             else:
                 out[atom] = passes_without_a_row(scope, atom)
     with in_memory():
         counts = collected_all(passing(scope, atom) for atom in queried)
     for atom, passed in zip(queried, counts, strict=True):
-        everywhere = math.prod(scope.data.dimensions[d].size for d in atom.dims)
+        everywhere = attached.product_size(atom.dims)
         count = passed.item()
         if passes_without_a_row(scope, atom):
-            count += everywhere - scope.data.parameter_rows[atom.name]
+            count += everywhere - scope.attached.parameter_rows[atom.name]
         if not count:
             out[atom] = False
         elif count == everywhere:
             out[atom] = True
     return out
+
+
+def specialized_on(compiled: program.Program) -> frozenset[str]:
+    """The parameters whose data [`specialized`][] rewrites *compiled* by: a change of one can change the program built.
+
+    They are the names every condition [`settle`][] reads. An update of one
+    of them, numbers alone included, builds again rather than reading the
+    old program's entries again.
+    """
+    return frozenset(name for condition in _conditions(compiled) for name in condition.names_read)
 
 
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:
@@ -133,6 +136,16 @@ def rules_out(where: program.Mask | None, attached: AttachedSources) -> bool:
 def is_empty(entry: program.Variable | program.Constraint, attached: AttachedSources) -> bool:
     """Whether *entry* holds nothing whatever its terms, no column or no row: it spans a dimension without a label, or its ``where`` is ruled out."""
     return any(not attached.dimensions[d].size for d in entry.dims) or rules_out(entry.where, attached)
+
+
+def _conditions(compiled: program.Program) -> list[program.Mask]:
+    """Every condition the data can settle: each ``where``, and each ``cases:`` region the rows and bounds read."""
+    entries = [*compiled.variables.values(), *compiled.constraints.values(), *compiled.assumptions.values()]
+    bounds = [b for v in compiled.variables.values() for b in (v.lower, v.upper) if b is not None]
+    regions = [
+        r.when for node in walk(*compiled.roots, *bounds) if isinstance(node, program.Cases) for r in node.regions
+    ]
+    return [*(e.where for e in entries if e.where is not None), *regions]
 
 
 def _specialized_mask(mask: program.Mask, settled: Mapping[program.Condition, bool]) -> program.Mask:

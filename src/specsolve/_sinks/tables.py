@@ -105,9 +105,9 @@ class SinkTables:
     row of the tail may own no pair, where every one it had summed to zero.
 
     ``sos`` is ``(set, type, col, weight)`` in ``(set, weight)`` order, one row
-    per member. It is the only table a sink may be unable to ingest — SOS is a
-    *sink capability* — so a solver without the concept refuses a model
-    carrying one.
+    per member. A sink may be unable to ingest it, as it may ``quad`` and
+    ``qmatrix``: each is a *sink capability*, so a sink without it refuses a
+    model that holds a row of that table.
 
     ``cols``, ``rows`` and ``matrix`` arrive in the solver's own order —
     ``cols`` by column, the other two by row — and ``COL`` and ``ROW`` are

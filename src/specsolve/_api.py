@@ -39,11 +39,12 @@ from specsolve._archive_layout import carried_sources, check_the_target, write_a
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded
 from specsolve._engine import readback
-from specsolve._engine.assembly import Measured
+from specsolve._engine.assembly import Measured, numbers_only, spliced_model
 from specsolve._engine.assembly import build as build_model
 from specsolve._engine.attaching import attach
 from specsolve._inputs import Label, Source, SpecLike, as_program, as_spec, expression_node
 from specsolve._sinks.solver import Basis
+from specsolve._sinks.text import NUMBERED
 from specsolve._sources import refuse_unknown_sources, tidy_sources
 from specsolve._start import read_start, refuse_unknown_start_word
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -276,9 +277,9 @@ class Model:
         #: What the last solve concluded, or ``None`` once a load, a build or
         #: [`close`][] has changed what the solver holds.
         self._solved: SolveStatus | None = None
-        self._fill()
+        self._build()
 
-    def _lower(self, written: str | Mapping[str, object]) -> Expression:
+    def _expression_node(self, written: str | Mapping[str, object]) -> Expression:
         """One unnamed expression as a program node, for a result reading a quantity the file never named.
 
         Held here because nothing under ``_engine/`` may see the model as
@@ -296,7 +297,7 @@ class Model:
             )
         return self._built
 
-    def _fill(self, changed: Collection[str] = ()) -> None:
+    def _build(self, changed: Collection[str] = ()) -> None:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive: a one-shot iterator is
@@ -305,13 +306,19 @@ class Model:
         update reads what this build read. A parameter that the sources named
         *changed* leave alone is taken as the standing build read it
         ([`attach_sources`][]); with no standing build, as after a failure,
-        every source is read again. The held solver
+        every source is read again. A change of numbers alone
+        ([`numbers_only`][specsolve._engine.assembly.numbers_only]) reads
+        again only the bounds, constant sides, linear coefficients and
+        objective it feeds
+        ([`spliced_model`][specsolve._engine.assembly.spliced_model]);
+        anything else builds in full. The held solver
         reads its [`structure`][specsolve._sinks.solver.Solver.structure]
         before the previous build is released, since that read lets go of its
         tables.
         """
         lap = self._clock.lap
-        last = None if self._built is None else (self._tidied, self._built.attached)
+        standing, measured = self._built, self._measured
+        last = None if standing is None else (self._tidied, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
             self._sources |= {
@@ -322,6 +329,9 @@ class Model:
                 lap('handoff', 'digest')
             self._built = None
             self._solved = None
+            if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
+                self._built = spliced_model(standing, attached, changed, measured, lap)
+                return
             self._measured = Measured()
             self._built = build_model(attached, self._measured, lap)
         except BaseException:
@@ -367,7 +377,7 @@ class Model:
         self._clock.start()
         refuse_unknown_sources(self._program, sources)
         self._sources.update(sources)
-        self._fill(sources.keys())
+        self._build(sources.keys())
         return self
 
     def solve(
@@ -484,7 +494,7 @@ class Model:
         vectors = held.run(model.tables, basis='basis' in options.outputs)
         self._clock.lap('solve')
         self._solved = vectors.status
-        solved = readback.result(model, vectors, options.solver_name, self._lower, options.outputs)
+        solved = readback.result(model, vectors, options.solver_name, self._expression_node, options.outputs)
         answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
         answered = answered._taking(self._share())
@@ -594,23 +604,33 @@ class Model:
         self._clock.lap('archive')
         return landed
 
-    def write(self, path: str | Path) -> None:
-        """Stream the built model to *path*, in the format its suffix names.
+    def write(self, path: str | Path, *, names: bool = False) -> None:
+        """Write the built model to *path*, in the format its suffix names.
+
+        Args:
+            path: Where to write; the suffix picks the format.
+            names: Name each column and row by its entry and coordinate,
+                ``p(2030,wind)`` and ``balance(2030)``, rather than ``x7`` and
+                ``c3``. A label keeps letters, digits and
+                ``!"#$%&'.;?@`{|}~`` and writes any other character as ``_``;
+                an entry with no dimensions is ``total()``. LP and MPS name a
+                model the same way either way.
 
         Raises:
             ValueError: A suffix nothing writes.
-            SpecsolveError: A construct the format has no section for, as
-                [`check_sink`][] refuses it.
+            SpecsolveError: What [`check_sink`][] refuses for this suffix and
+                *names*.
         """
         self._clock.start()
         path = Path(path)
         suffix = path.suffix.lower()
         chosen = sinks.writer(suffix)
         self.check_sink(suffix)
-        chosen.write(self._standing('to hand over').tables, path)
+        built = self._standing('to hand over')
+        chosen.write(built.tables, path, readback.file_names(built) if names else NUMBERED)
         self._clock.lap('write')
 
-    def check_sink(self, sink: str) -> None:
+    def check_sink(self, sink: str, *, names: bool = False) -> None:
         """Refuse the built model where *sink* cannot take it; no solve, no file.
 
         ::
@@ -625,13 +645,23 @@ class Model:
         Args:
             sink: A solver name (``highs``, ``gurobi``, ``xpress``) or an
                 output suffix (``.lp``, ``.mps``).
+            names: Also refuse what [`write`][]'s *names* refuses: two
+                coordinates of one entry that write as one name. Read
+                by an output suffix only.
 
         Raises:
             SpecsolveError: A construct the sink cannot take, naming it and the
-                sinks that do; or a name belonging to no sink.
+                sinks that do; a name belonging to no sink; *names* for a sink
+                that writes no file; or, with *names*, two coordinates of one
+                entry that write as one name.
         """
-        if (refused := sinks.refusal(self._standing('to hand over').tables, sink)) is not None:
+        built = self._standing('to hand over')
+        if (refused := sinks.refusal(built.tables, sink)) is not None:
             raise SpecsolveError(refused)
+        if names and sink.lower() not in sinks.WRITERS:
+            raise SpecsolveError(f'names= is read by a written file ({", ".join(sinks.WRITERS)}), not by {sink!r}.')
+        if names:
+            readback.file_names(built)
 
     def row(self, name: str, /, **coordinate: Label) -> ConstraintRow:
         """One built constraint row at one coordinate — its terms, sense and right-hand side.
@@ -729,7 +759,7 @@ class Model:
             duals: The same per constraint, or ``None`` where the solve left none.
             no_duals: Why there are no duals, raised at a dual read.
         """
-        return readback.evaluator(self._standing('to hand over'), primals, duals, no_duals, self._lower)
+        return readback.evaluator(self._standing('to hand over'), primals, duals, no_duals, self._expression_node)
 
     def metrics(self) -> Metrics:
         """This model's size, counters and clocks over its whole life, taken now.
@@ -756,7 +786,8 @@ class Model:
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. The tidy's steps are ``read``, every
+        entries build in another order. An update that gives only new numbers
+        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, relation and
         parameter, each held to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
@@ -879,14 +910,18 @@ def write(
     spec: SpecLike,
     sources: Mapping[str, Source],
     out: str | Path,
+    *,
+    names: bool = False,
 ) -> Path:
-    """Build *spec* and stream it to *out*, in the format its suffix names.
+    """Build *spec* and write it to *out*, in the format its suffix names.
 
     Args:
         spec: As [`check`][] takes it.
         sources: As [`build`][] takes them.
         out: Where to write; ``.lp`` and ``.mps`` ship, and name a model's
             columns and rows the same way.
+        names: Name each column and row by its entry and coordinate, as
+            [`Model.write`][specsolve._api.Model.write] does.
 
     Returns:
         The path written.
@@ -894,12 +929,13 @@ def write(
     Raises:
         ValueError: A suffix nothing writes — checked before the build.
         SpecsolveError: A construct the format has no section for, read off the
-            built model, naming the sinks that take it.
+            built model, naming the sinks that take it; or, with *names*, two
+            coordinates of one entry that write as one name.
     """
     out = Path(out)
     sinks.writer(out.suffix.lower())
     with build(spec, sources) as model:
-        model.write(out)
+        model.write(out, names=names)
     return out
 
 

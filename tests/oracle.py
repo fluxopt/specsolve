@@ -5,7 +5,7 @@ dependencies (the ``dev`` group's linopy, and xarray and pandas) are absent.
 Import linopy, xarray and pandas through here, so import ordering cannot bypass
 the guard.
 
-The linopy lane is linopy's v1 convention only: legacy fills every absent slot with
+The linopy lane is linopy's v1 convention only: legacy fills every absent coordinate with
 0 (PyPSA/linopy#712). A linopy without it raises rather than skips.
 """
 

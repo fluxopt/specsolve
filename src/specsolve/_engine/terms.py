@@ -41,32 +41,96 @@ PRESENT = '__present__'
 
 @dataclass(frozen=True)
 class Presence:
-    """Where the *variable* under a term exists, and the columns it is joined on.
+    """The coordinates of *keys* something exists at, standing for every coordinate of every other dimension.
 
-    Not which rows the term's table has: a `missing: 0` parameter's missing
-    rows are a zero coefficient, those a variable's condition leaves out are
-    absence, and the table cannot tell them apart.
+    One type says where an entry is built, where the variable under a term
+    exists, which rows a ``missing: absent`` parameter has and which
+    coordinates a ``cases:`` region claims. It is not which rows a term's
+    table has: a `missing: 0` parameter's missing rows are a zero coefficient,
+    those a variable's condition leaves out are absence, and the table cannot
+    tell them apart.
 
-    ``joined_on`` is ``None`` where the table is joined on the term's own
-    dimensions, implied columns that stay right as downstream operators rewrite
-    them. A shift or window edge states narrower ones.
+    Attributes:
+        table: ``(keys…)``, one row per coordinate. With no key it holds the
+            one column [`PRESENT`][], and a row where the scalar is present.
+        keys: The dimensions *table* says anything about, as few as say it:
+            a variable under a condition is keyed by the dimensions its
+            condition reads, so narrowing by it joins that many rows.
+        unclaimed: The regions of a ``cases:`` that relaxed this presence. A
+            coordinate outside any of them is present too, whatever *table*
+            holds. Each is the presence of what its condition claims, and a
+            condition reads a missing row as false under a negation too
+            ([`falsy_if_null`][specsolve._engine.conditions.falsy_if_null]),
+            so the coordinates outside its table are exactly its complement.
+            A presence with one has a key.
+        of: What *table* holds, where that is all it holds: any two presences
+            of one variable, constraint, parameter or condition hold the same
+            coordinates. Every other presence is itself only.
     """
 
     table: pl.LazyFrame
-    joined_on: tuple[str, ...] | None = None
+    keys: tuple[str, ...]
+    unclaimed: tuple[Presence, ...] = ()
+    of: tuple[str, object] | None = None
 
-    def join_columns(self, term_dims: tuple[str, ...]) -> tuple[str, ...]:
-        """The columns this presence narrows by, for a term over *term_dims*."""
-        return self.joined_on if self.joined_on is not None else term_dims
+    @property
+    def join_columns(self) -> tuple[str, ...]:
+        """The columns this presence narrows by: its keys, then each region's."""
+        return tuple(dict.fromkeys((*self.keys, *(d for u in self.unclaimed for d in u.keys))))
 
-    def narrow(self, table: pl.LazyFrame, on: Sequence[str]) -> pl.LazyFrame:
-        """Keep only the rows of *table* this presence admits.
+    @property
+    def identity(self) -> tuple[object, ...]:
+        """What two presences that narrow alike share: what they are of, or one table, on the same keys, outside the same regions.
+
+        Never equal for two presences that admit different rows: a presence
+        names what it is [`of`][specsolve._engine.terms.Presence] only where its
+        table holds that and nothing else.
+        """
+        held = self.of if self.of is not None else id(self.table)
+        return (held, self.keys, tuple(u.identity for u in self.unclaimed))
+
+    def narrow(self, table: pl.LazyFrame) -> pl.LazyFrame:
+        """Keep only the rows of *table*, which holds every join column, that this presence admits.
 
         With no key, every row survives a present scalar and none an absent one.
+        A row outside the presence's own table survives where some region in
+        ``unclaimed`` does not claim it. Each part is a flag a left join
+        attaches, read by one filter: a split into the rows inside and the
+        rest would read *table* twice, and narrowed by several presences,
+        twice per presence.
         """
-        if on:
-            return table.join(self.table.select(list(on)), on=list(on), how='semi')
-        return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
+        keys = list(self.keys)
+        if not self.unclaimed:
+            if keys:
+                return table.join(self.table.select(keys), on=keys, how='semi')
+            return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
+        assert keys, 'a presence a region relaxed has a key'
+        held = '__held__'
+        flags = [f'__claimed {i}__' for i in range(len(self.unclaimed))]
+        marked = table.join(
+            self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(held)), on=keys, how='left'
+        )
+        for flag, u in zip(flags, self.unclaimed, strict=True):
+            claimed = u.table.select(*u.keys).with_columns(pl.lit(value=True).alias(flag))
+            marked = marked.join(claimed, on=list(u.keys), how='left')
+        admitted = pl.col(held).is_not_null() | pl.any_horizontal(pl.col(f).is_null() for f in flags)
+        return marked.filter(admitted).drop(held, *flags)
+
+    def written_out(self, scope: Scope) -> Presence:
+        """This presence as one table over its join columns, each region's complement written out.
+
+        For an operator that moves coordinates rather than filtering them: a
+        complement does not survive a map that sends several coordinates to one.
+        """
+        if not self.unclaimed:
+            return self
+        columns = self.join_columns
+        parts = [scope.widen(self.table.select(*self.keys), self.keys, columns)]
+        for u in self.unclaimed:
+            everywhere = scope.product(u.keys).select(*u.keys)
+            complement = everywhere.join(u.table.select(*u.keys), on=list(u.keys), how='anti')
+            parts.append(scope.widen(complement, u.keys, columns))
+        return Presence(pl.concat(parts, how='vertical_relaxed').unique(), columns)
 
 
 #: What a term carries: one variable, a product of two, or none.
@@ -84,7 +148,7 @@ class Term:
     presences: tuple[Presence, ...] = ()
     """Where the variables under this term exist; a quadratic term is absent where either is.
 
-    Empty for a constant term and after a reduction, which skips absent slots.
+    Empty for a constant term and after a reduction, which skips absent coordinates.
     """
 
     region: program.Mask | None = None
@@ -125,8 +189,8 @@ def refuse_a_term_without_the_dims(p: Term, dims: list[str], context: str, opera
         raise SpecsolveError(
             f'in {context}: {operator} acts along {dims}, which a constant term of the expression '
             f'does not carry, and specsolve cannot build that. A constant term becomes its own '
-            f'table, so a term with no rows for {dims} has no slots for the operator to act on — '
-            f'and under a condition, which slots those are is known only to the rows. Declare the '
+            f'table, so a term with no rows for {dims} has no coordinates for the operator to act on — '
+            f'and under a condition, which coordinates those are is known only to the rows. Declare the '
             f'parameter over {dims} and supply it there: the model is the same and the number is unchanged.'
         )
     msg = f'in {context}: {operator} along {dims}, which the expression does not span'
@@ -134,17 +198,13 @@ def refuse_a_term_without_the_dims(p: Term, dims: list[str], context: str, opera
 
 
 def spread_term(scope: Scope, p: Term, dims: Sequence[str]) -> Term:
-    """*p* repeated at every label of each of *dims* it lacks, the same value at each.
-
-    Its presences leave with their join columns spelled out, since the implied ones,
-    the term's dimensions, now name columns their tables do not hold.
-    """
+    """*p* repeated at every label of each of *dims* it lacks, the same value at each."""
     missing = [d for d in dims if d not in p.dims]
     if not missing:
         return p
     out = scope.in_dimension_order((*p.dims, *missing))
     table = scope.spread(p.table, missing).select(*out, *p.carried)
-    return replace(p, dims=out, table=table, presences=_keyed(p))
+    return replace(p, dims=out, table=table)
 
 
 #: The column-index columns each kind carries, in the order a projection keeps them.
@@ -184,12 +244,24 @@ def constant_scalar(p: Term) -> pl.LazyFrame:
 def presences_of(terms: Sequence[Term]) -> list[Presence]:
     """The presence tables a constraint's rows — or a read's — have to be contained in.
 
-    Each leaves with its join columns spelled out, since indexing cannot know the term it came from.
+    One that two terms share leaves once: a second semi join by it removes no
+    row and still costs a pass over every row the first left.
     """
-    return [Presence(x.table, x.join_columns(p.dims)) for p in terms for x in p.presences]
+    unique: dict[tuple[object, ...], Presence] = {}
+    for p in terms:
+        for x in p.presences:
+            unique.setdefault(x.identity, x)
+    return list(unique.values())
 
 
-#: How a node's output rows relate to its input slots.
+def where_present(table: pl.LazyFrame, presences: Sequence[Presence]) -> pl.LazyFrame:
+    """*table* cut to the rows every one of *presences* admits."""
+    for presence in presences:
+        table = presence.narrow(table)
+    return table
+
+
+#: How a node's output rows relate to its operand's coordinates.
 FanIn = Literal['one-to-one', 'many-to-one', 'one-to-many']
 
 
@@ -201,9 +273,9 @@ def acted_along(expression: program.Sum | program.WindowSum) -> tuple[str, ...]:
 
 
 def fan_in(expression: program.Expression) -> FanIn:
-    """How *expression*'s output rows relate to its input slots.
+    """How *expression*'s output rows relate to its operand's coordinates.
 
-    Both classes other than ``'one-to-one'`` sum several input slots into an
+    Both classes other than ``'one-to-one'`` sum several of the operand's coordinates into an
     output row, so [`propagate_absence`][] runs before them.
     """
     if isinstance(expression, program.ExpressionReference):
@@ -237,11 +309,14 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     """Narrow every term to where the *whole* expression exists.
 
     Needed before a node that is not one-to-one ([`fan_in`][]): the row-level
-    intersection at assembly cannot say which input slots behind a row survived.
+    intersection at assembly cannot say which of the operand's coordinates behind a row survived.
     A term lacking a dimension a presence is joined on is first repeated
     along it, never along a dimension in *along*, which the operator refuses itself
     ([`refuse_a_term_without_the_dims`][]). A term is never narrowed
-    by its own presence: its rows are inside it by construction.
+    by a presence it carries itself, whichever term it came from: its rows
+    are inside it by construction. Nor twice by one presence that several
+    other terms carry: a second semi join removes no row and still costs a
+    pass over every row the first left.
     """
     absent = [(p, x) for p in (*terms.linear, *terms.quadratic, *terms.constant) for x in p.presences]
     if not absent:
@@ -249,17 +324,19 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
 
     def narrow(p: Term) -> Term:
         table, dims = p.table, p.dims
+        held = {x.identity for x in p.presences}
         for source, presence in absent:
-            if source is p:
+            identity = presence.identity
+            if source is p or identity in held:
                 continue
-            on = list(presence.join_columns(source.dims))
-            missing = [d for d in on if d not in dims]
+            held.add(identity)
+            missing = [d for d in presence.join_columns if d not in dims]
             if any(d in along for d in missing):
                 continue
             if missing:
                 dims = scope.in_dimension_order((*dims, *missing))
                 table = scope.spread(table, missing).select(*dims, *p.carried)
-            table = presence.narrow(table, on)
+            table = presence.narrow(table)
         return p if table is p.table else replace(p, dims=dims, table=table)
 
     return map_terms(terms, narrow)
@@ -305,15 +382,6 @@ def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[p
     return joined, a.dims + tuple(d for d in b.dims if d not in a.dims)
 
 
-def _keyed(p: Term) -> tuple[Presence, ...]:
-    """*p*'s presences with their join columns spelled out, before a product gives them a term over more dimensions.
-
-    The implied join columns are the term's own dimensions, and the product's are a superset,
-    so carried over unspelled it would name columns the table does not hold.
-    """
-    return tuple(Presence(x.table, x.join_columns(p.dims)) for x in p.presences)
-
-
 def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
@@ -327,7 +395,7 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
     joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RHS}), 'left' if divide else 'inner')
     if divide:
         for presence in c.presences:
-            joined = presence.narrow(joined, presence.join_columns(c.dims))
+            joined = presence.narrow(joined)
 
     value, rhs = pl.col(a.value_column), pl.col(_RHS)
     combined = value / rhs if divide else value * rhs
@@ -344,7 +412,7 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
         dims=out_dims,
         table=table,
         kind=kind,
-        presences=_keyed(a) + _keyed(c),
+        presences=a.presences + c.presences,
         region=both_regions(a.region, c.region),
         parameters=parameters,
     )
@@ -364,7 +432,7 @@ def to_the_power(a: Term, b: Term) -> Term:
         out_dims,
         table,
         'constant',
-        presences=_keyed(a) + _keyed(b),
+        presences=a.presences + b.presences,
         region=both_regions(a.region, b.region),
         parameters=a.parameters | b.parameters,
     )
@@ -382,4 +450,6 @@ def times_variable(a: Term, b: Term) -> Term:
     table = joined.with_columns((pl.col(COEFF) * pl.col(_RHS)).alias(COEFF)).select(
         *out_dims, *carried_columns('quadratic')
     )
-    return Term(out_dims, table, 'quadratic', presences=_keyed(a) + _keyed(b), region=both_regions(a.region, b.region))
+    return Term(
+        out_dims, table, 'quadratic', presences=a.presences + b.presences, region=both_regions(a.region, b.region)
+    )

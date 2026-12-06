@@ -302,7 +302,7 @@ class Metrics(NamedTuple):
     #: into rows is spent where it is read: in [`archive_seconds`][] for an
     #: archive, in your code otherwise.
     readback_seconds: float
-    #: The format checked to take the model, and the model streamed to an LP
+    #: The format checked to take the model, and the model written to an LP
     #: or MPS file by [`write`][specsolve._api.Model.write].
     write_seconds: float
     #: The spec, the sources and the answer written to disk. Every member is

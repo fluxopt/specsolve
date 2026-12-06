@@ -1,13 +1,13 @@
 """The scope a query is built in: what each name stands for, and what a dimension means as a coordinate.
 
 ``variables`` is the build's own dict, not a copy: a constraint queried after
-a variable is built has to see its table.
+a variable is built has to see its table. ``admitted`` fills the same way, so
+a condition an earlier entry read is not read again.
 """
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -26,15 +26,15 @@ if TYPE_CHECKING:
     from specsolve._engine.terms import Term
 
 
-def missing_value(declared: program.Program, name: str) -> float | bool | None:
+def missing_value(program: program.Program, name: str) -> float | bool | None:
     """The value a missing row of the parameter *name* reads as, or ``None`` under ``refused`` or ``absent``.
 
     ``None`` too for a name that is no parameter, such as a variable a mask tests.
     """
-    declaration = declared.parameters.get(name)
-    if declaration is None or isinstance(declaration.missing, str):
+    entry = program.parameters.get(name)
+    if entry is None or isinstance(entry.missing, str):
         return None
-    return declaration.missing
+    return entry.missing
 
 
 def reads_as_zero(missing: program.ParameterMissing | None) -> bool:
@@ -74,15 +74,19 @@ class Scope:
     """What a name resolves to here: the program for its entry, the data and the variable tables for its rows."""
 
     program: program.Program
-    data: AttachedSources
+    attached: AttachedSources
     variables: Mapping[str, Indexed]
+    admitted: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+    """The coordinates each condition admits over each tuple of dimensions, kept by [`indices.admitted`][specsolve._engine.indices.admitted]."""
 
     def absent(self, parameter: str) -> bool:
         """Whether *parameter* declares ``missing: absent`` and the data is short of a row, so a read of it carries a presence."""
         entry = self.program.parameters[parameter]
         if entry.missing != 'absent':
             return False
-        return self.data.parameter_rows[parameter] < math.prod(self.data.dimensions[d].size for d in entry.dims)
+        return self.attached.parameter_rows[parameter] < self.attached.product_size(entry.dims)
 
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
         """Cross join of the dimension tables: labels and positions, nothing else.
@@ -96,7 +100,7 @@ class Scope:
         """
         out: pl.LazyFrame | None = None
         for d in dims:
-            table = self.data.dimensions[d].table.select(
+            table = self.attached.dimensions[d].table.select(
                 pl.col(LABEL).alias(d), pl.col(POSITION).alias(position_column(d))
             )
             out = table if out is None else out.join(table, how='cross', maintain_order='left_right')
@@ -123,7 +127,7 @@ class Scope:
         """
         entry = self.program.parameters[parameter]
         assert not set(entry.dims) - set(table_dims), f'{subject} has dimensions outside {list(table_dims)}'
-        values = self.data.parameters[parameter].rename({VALUE: alias})
+        values = self.attached.parameters[parameter].rename({VALUE: alias})
         if not entry.dims and how == 'left':
             null = pl.LazyFrame({alias: [None]}, schema={alias: values.collect_schema()[alias]})
             values = pl.concat([values, null]).head(1)
@@ -132,11 +136,11 @@ class Scope:
     def row_major(self, dims: tuple[str, ...], positions: Callable[[str], pl.Expr]) -> pl.Expr:
         """A coordinate's row-major position in the declared product of *dims*, contiguous over the full product.
 
-        A solver index, a bound's slot and a set's position all read this one rule, so two
+        A solver index, a bound's position and a set's position all read this one rule, so two
         builds of one model agree on every index. *positions* reads a dimension's
         position off the table in hand.
         """
-        return row_major((self.data.dimensions[d].size for d in dims), (positions(d) for d in dims))
+        return row_major((self.attached.dimensions[d].size for d in dims), (positions(d) for d in dims))
 
     def position_of(self, dim: str) -> pl.Expr:
         """A *dim* value column as that dimension's position.
@@ -144,7 +148,7 @@ class Scope:
         Attaching encodes an ``Enum`` in label order, so its physical code is the
         position, and a run of consecutive integers is its own position less its first.
         """
-        return self.data.dimensions[dim].position(pl.col(dim))
+        return self.attached.dimensions[dim].position(pl.col(dim))
 
     def widen(self, presence: pl.LazyFrame, have: tuple[str, ...], want: tuple[str, ...]) -> pl.LazyFrame:
         """*presence* over every dimension in *want*, saying the same thing.
@@ -157,7 +161,7 @@ class Scope:
     def spread(self, table: pl.LazyFrame, dims: Iterable[str]) -> pl.LazyFrame:
         """*table* repeated at every label of each of *dims*, which it does not carry."""
         for d in dims:
-            table = table.join(self.data.dimensions[d].table.select(pl.col(LABEL).alias(d)), how='cross')
+            table = table.join(self.attached.dimensions[d].table.select(pl.col(LABEL).alias(d)), how='cross')
         return table
 
     def spanned(self, terms: Sequence[Term]) -> tuple[str, ...]:

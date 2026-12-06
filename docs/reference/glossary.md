@@ -103,6 +103,13 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 : Holding no value at a coordinate. An absent value is not zero: a `where:`
   leaves an entry absent, and so does a missing row under `missing: absent`.
 
+**Admitted**
+: Kept by a condition. A `where:` admits the coordinates where it is true,
+  and an entry with no `where:` admits every coordinate of its dimensions. A
+  constraint builds a row at each coordinate it admits, except where an
+  absent term takes the row, and
+  [`Diagnostics.omissions`](api.md#specsolve.types.Diagnostics) counts those.
+
 **Operator**
 : A construct built into the language, such as `sum`, `at` or `shift`. A file
   cannot add one ([operators](https://mathspec.readthedocs.io/en/latest/reference/language/operators/)).
@@ -145,6 +152,11 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 : Having a row, or a value, at every coordinate of its dimensions, as a
   parameter's table can. A table that is not dense leaves the coordinates it
   has no row for to `missing:`.
+
+**Sparse**
+: Not dense: short of a row at one coordinate or more. A build reports the
+  parameters attached sparse in
+  [`Diagnostics.sparse_parameters`](api.md#specsolve.types.Diagnostics).
 
 **Flag**
 : A parameter of `0` and `1` that a `where:` reads, such as `committable`, so
@@ -238,6 +250,9 @@ word to write. A plural is refused with its word.
 | `seam`, `tax`, `closure` | the plain thing |
 | `handover`, `owned` | horizon end, the window's horizon |
 | `matrix entry` | coefficient |
+| `slot` | coordinate; position, for where a solver index lands |
+| `hole` | gap, for a coordinate with no row or no value |
+| `model tables`, `indexed table` | sink tables, index table |
 | `door` | the function by name: `tidy_sources`, `as_program` |
 | `held sweep`, `spilled sweep` | a sweep in memory, an archived sweep |
 

@@ -73,7 +73,7 @@ class TestTheEdge:
     """What a shift reads where it has no predecessor: nothing, the far end, or a fill."""
 
     def test_a_wrapping_edge_is_cyclic_on_both_lanes(self, storage_inputs):
-        """`edge='wrap'` closes the recurrence, so `soc[0]` reads the last slot."""
+        """`edge='wrap'` closes the recurrence, so `soc[0]` reads the last label."""
         data = storage_inputs
 
         with differential(STORAGE_YAML, data, lp=True) as run:
@@ -85,7 +85,7 @@ class TestTheEdge:
             assert np.allclose(soc, np.roll(soc, 1) + 0.9 * charge - discharge, atol=1e-6)
 
     def test_shift_drops_the_row_it_has_no_predecessor_for_on_both_lanes(self, storage_inputs):
-        """``soc[0]`` has no predecessor, so its slot is absent and the ``t=0`` row is not built (#289)."""
+        """``soc[0]`` has no predecessor, so it is absent there and the ``t=0`` row is not built (#289)."""
         acyclic = _storage_variant('shift(soc, along=snapshot, offset=1)')
         with differential(acyclic, _dimmed(storage_inputs)) as run:
             soc, charge, discharge = _soc_trace(run.result)

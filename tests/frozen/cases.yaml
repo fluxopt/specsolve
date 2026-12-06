@@ -121,7 +121,7 @@ cases:
       expressions.cap.cases.flagged.expression: 'sum(hi, over=g)'
     sources: *summed
   - <<: *summed_region
-    id: a-hole-the-summed-region-reads-is-one-term-fewer
+    id: a-gap-the-summed-region-reads-is-one-term-fewer
     why: A missing row under the sum inside the region adds 0, so step 2 loses v's 30 and caps at 30 (#1465).
     sources: {<<: *summed, hi: {t: [0, 0, 2], g: [u, v, u], value: [30.0, 10.0, 30.0]}}
     expect: {objective: 80.0}
@@ -149,3 +149,18 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 15.0}
+  - id: a-variable-read-inside-a-region-and-outside-it-is-absent-where-it-is
+    why: At t=0 p is absent, so the row p + p >= 1 is too; the region's p admits t=0 only because the region does not claim it (#2323).
+    spec:
+      dimensions: {t: {dtype: int, ordered: true}}
+      parameters: {has_p: {dims: [t], dtype: bool, missing: false}}
+      variables: {p: {dims: [t], where: has_p, bounds: {lower: 0, upper: 10}}}
+      expressions: {e: {dims: [t], cases: {late: {when: t >= 2, expression: p}}, otherwise: 0}}
+      constraints: {floor: {dims: [t], expression: e + p >= 1}}
+      objective: {sense: minimize, expression: 'sum(p, over=t)'}
+    sources:
+      t: [0, 1, 2, 3]
+      has_p: {t: [0, 1, 2, 3], value: [false, true, true, true]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 2.0}

@@ -65,3 +65,20 @@ format, `.lp` or `.mps`:
 ```python
 sps.write('dispatch.yaml', sources, 'dispatch.lp')
 ```
+
+A written column is `x0` and a row is `c0` unless you ask for names. With
+`names=True`, each column and row is named by its entry and coordinate, such as
+`p(wind,0)` and `balance(0)`, with the labels in the order of the entry's
+dimensions, which is by name. Use it when the tool that reads the file finds a
+variable by name, as JuMP's `variable_by_name` does:
+
+```python
+sps.write('dispatch.yaml', sources, 'dispatch.lp', names=True)
+```
+
+A label keeps its letters, digits and ``!"#$%&'.;?@`{|}~``. Every other
+character is written as `_`, because an LP reader refuses it, so `north sea`
+becomes `north_sea`. An entry with no dimensions is written `total()`. When
+two labels of one entry become the same name, the write is refused and the
+error names both labels. `model.check_sink('.lp', names=True)` gives the same
+refusal without writing a file.
