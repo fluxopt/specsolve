@@ -277,9 +277,9 @@ class Model:
         #: What the last solve concluded, or ``None`` once a load, a build or
         #: [`close`][] has changed what the solver holds.
         self._solved: SolveStatus | None = None
-        self._fill()
+        self._build()
 
-    def _lower(self, written: str | Mapping[str, object]) -> Expression:
+    def _expression_node(self, written: str | Mapping[str, object]) -> Expression:
         """One unnamed expression as a program node, for a result reading a quantity the file never named.
 
         Held here because nothing under ``_engine/`` may see the model as
@@ -297,7 +297,7 @@ class Model:
             )
         return self._built
 
-    def _fill(self, changed: Collection[str] = ()) -> None:
+    def _build(self, changed: Collection[str] = ()) -> None:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive: a one-shot iterator is
@@ -317,8 +317,8 @@ class Model:
         tables.
         """
         lap = self._clock.lap
-        held, measured = self._built, self._measured
-        last = None if held is None else (self._tidied, held.attached)
+        standing, measured = self._built, self._measured
+        last = None if standing is None else (self._tidied, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
             self._sources |= {
@@ -329,8 +329,8 @@ class Model:
                 lap('handoff', 'digest')
             self._built = None
             self._solved = None
-            if held is not None and changed and numbers_only(self._program, held, measured, attached, changed):
-                self._built = spliced_model(held, attached, changed, measured, lap)
+            if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
+                self._built = spliced_model(standing, attached, changed, measured, lap)
                 return
             self._measured = Measured()
             self._built = build_model(attached, self._measured, lap)
@@ -377,7 +377,7 @@ class Model:
         self._clock.start()
         refuse_unknown_sources(self._program, sources)
         self._sources.update(sources)
-        self._fill(sources.keys())
+        self._build(sources.keys())
         return self
 
     def solve(
@@ -494,7 +494,7 @@ class Model:
         vectors = held.run(model.tables, basis='basis' in options.outputs)
         self._clock.lap('solve')
         self._solved = vectors.status
-        solved = readback.result(model, vectors, options.solver_name, self._lower, options.outputs)
+        solved = readback.result(model, vectors, options.solver_name, self._expression_node, options.outputs)
         answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
         answered = answered._taking(self._share())
@@ -759,7 +759,7 @@ class Model:
             duals: The same per constraint, or ``None`` where the solve left none.
             no_duals: Why there are no duals, raised at a dual read.
         """
-        return readback.evaluator(self._standing('to hand over'), primals, duals, no_duals, self._lower)
+        return readback.evaluator(self._standing('to hand over'), primals, duals, no_duals, self._expression_node)
 
     def metrics(self) -> Metrics:
         """This model's size, counters and clocks over its whole life, taken now.

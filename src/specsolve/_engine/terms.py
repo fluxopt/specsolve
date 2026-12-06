@@ -149,7 +149,7 @@ class Term:
     presences: tuple[Presence, ...] = ()
     """Where the variables under this term exist; a quadratic term is absent where either is.
 
-    Empty for a constant term and after a reduction, which skips absent slots.
+    Empty for a constant term and after a reduction, which skips absent coordinates.
     """
 
     region: program.Mask | None = None
@@ -190,8 +190,8 @@ def refuse_a_term_without_the_dims(p: Term, dims: list[str], context: str, opera
         raise SpecsolveError(
             f'in {context}: {operator} acts along {dims}, which a constant term of the expression '
             f'does not carry, and specsolve cannot build that. A constant term becomes its own '
-            f'table, so a term with no rows for {dims} has no slots for the operator to act on — '
-            f'and under a condition, which slots those are is known only to the rows. Declare the '
+            f'table, so a term with no rows for {dims} has no coordinates for the operator to act on — '
+            f'and under a condition, which coordinates those are is known only to the rows. Declare the '
             f'parameter over {dims} and supply it there: the model is the same and the number is unchanged.'
         )
     msg = f'in {context}: {operator} along {dims}, which the expression does not span'
@@ -260,7 +260,14 @@ def presences_of(terms: Sequence[Term]) -> list[Presence]:
     return list(unique.values())
 
 
-#: How a node's output rows relate to its input slots.
+def where_present(table: pl.LazyFrame, presences: Sequence[Presence]) -> pl.LazyFrame:
+    """*table* cut to the rows every one of *presences* admits, each keyed as [`presences_of`][] leaves it."""
+    for presence in presences:
+        table = presence.narrow(table, presence.joined_on or ())
+    return table
+
+
+#: How a node's output rows relate to its operand's coordinates.
 FanIn = Literal['one-to-one', 'many-to-one', 'one-to-many']
 
 
@@ -272,9 +279,9 @@ def acted_along(expression: program.Sum | program.WindowSum) -> tuple[str, ...]:
 
 
 def fan_in(expression: program.Expression) -> FanIn:
-    """How *expression*'s output rows relate to its input slots.
+    """How *expression*'s output rows relate to its operand's coordinates.
 
-    Both classes other than ``'one-to-one'`` sum several input slots into an
+    Both classes other than ``'one-to-one'`` sum several of the operand's coordinates into an
     output row, so [`propagate_absence`][] runs before them.
     """
     if isinstance(expression, program.ExpressionReference):
@@ -308,7 +315,7 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     """Narrow every term to where the *whole* expression exists.
 
     Needed before a node that is not one-to-one ([`fan_in`][]): the row-level
-    intersection at assembly cannot say which input slots behind a row survived.
+    intersection at assembly cannot say which of the operand's coordinates behind a row survived.
     A term lacking a dimension a presence is joined on is first repeated
     along it, never along a dimension in *along*, which the operator refuses itself
     ([`refuse_a_term_without_the_dims`][]). A term is never narrowed

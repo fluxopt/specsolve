@@ -2,7 +2,7 @@
 
 The program's condition nodes in; a boolean expression out, with the table
 the walk joined the condition's parameters onto. [`narrowed`][] is the product
-an entry is instantiated over, cut by its condition.
+an entry is built over, cut by its condition.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, walk_join
+from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, traded
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.shifts import translate_rows
 from specsolve._messages import position_out_of_range_message, short_groups_message
@@ -82,12 +82,12 @@ def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) ->
 
 
 def passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison) -> pl.LazyFrame:
-    """How many rows of *atom*'s parameter it holds at, as a one-cell table; a missing row reads as false."""
+    """How many rows of *atom*'s parameter it holds at, as a table of one value; a missing row reads as false."""
     keys = tuple(atom.dims)
     if not keys:
         carrier, condition = query_condition(scope, scope.product(()), program.Mask(atom), keys)
     else:
-        own = scope.data.parameters[atom.name].rename({VALUE: _parameter_alias(atom.name)})
+        own = scope.attached.parameters[atom.name].rename({VALUE: _parameter_alias(atom.name)})
         carrier, condition = query_condition(scope, own, program.Mask(atom), keys, (atom.name,))
     return carrier.filter(falsy_if_null(condition)).select(pl.len())
 
@@ -161,7 +161,7 @@ class _ConditionWalk:
         return self.carrier.once(
             f'__where position {dimension}__',
             lambda f, alias: f.join(
-                self.scope.data.dimensions[dimension].table.select(
+                self.scope.attached.dimensions[dimension].table.select(
                     pl.col(LABEL).alias(dimension), pl.col(POSITION).alias(alias)
                 ),
                 on=dimension,
@@ -172,7 +172,7 @@ class _ConditionWalk:
     def _join_group_offset(self, p: program.DimensionPosition) -> str:
         """One column: the row's position minus its own group's target position."""
         assert p.partition is not None, 'an ungrouped position counts along the whole dimension and asks for no table'
-        grouping = Grouping.of(self.scope.data, p.partition)
+        grouping = Grouping.of(self.scope.attached, p.partition)
         for dim in grouping.keys:
             self._refuse_outside_table(f"dimension '{dim}'", dim)
         _refuse_short_groups(p, grouping)
@@ -198,7 +198,7 @@ class _ConditionWalk:
         return self.carrier.once(
             f'__where relation {relation}.{column or ""}__',
             lambda f, alias: f.join(
-                self.scope.data.relations[relation].select(
+                self.scope.attached.relations[relation].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), read.alias(alias)
                 ),
                 on=list(dims),
@@ -231,7 +231,7 @@ class _ConditionWalk:
             )
             return _COLUMN_COMPARISONS[p.op](pl.col(columns[0]), pl.col(columns[1]))
         if isinstance(p, program.CountComparison):
-            if not self.scope.data.dimensions[p.over].size:
+            if not self.scope.attached.dimensions[p.over].size:
                 return _COLUMN_COMPARISONS[p.op](pl.lit(0), pl.lit(p.value))
             keys = self.scope.in_dimension_order(p.dims)
             alias = self._join_reduction('count', lambda a: _counted(self.scope, p, a), keys)
@@ -250,7 +250,7 @@ class _ConditionWalk:
         if isinstance(p, program.DimensionPosition):
             if p.partition is not None:
                 return falsy_if_null(_COLUMN_COMPARISONS[p.op](pl.col(self._join_group_offset(p)), pl.lit(0)))
-            at = _resolved_position(p, self.scope.data.dimensions[p.name].size)
+            at = _resolved_position(p, self.scope.attached.dimensions[p.name].size)
             return _COLUMN_COMPARISONS[p.op](pl.col(self._join_position(p.name)), pl.lit(at))
         if isinstance(p, program.RelationComparison):
             column = pl.col(self._join_relation(p.name, p.dims, p.column))
@@ -266,12 +266,12 @@ class _ConditionWalk:
         if isinstance(p, program.ParameterDefined):
             dtype = self.scope.program.parameters[p.name].dtype
             defined = _defined(pl.col(self._join_parameter(p.name)), dtype)
-            if dtype == 'bool' or p.name not in self.scope.data.given:
+            if dtype == 'bool' or p.name not in self.scope.attached.given:
                 return defined
             given = self.carrier.once(
                 f'__where given {p.name}__',
                 lambda f, alias: join_on(
-                    f, self.scope.data.given[p.name].with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'
+                    f, self.scope.attached.given[p.name].with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'
                 ),
             )
             return falsy_if_null(pl.col(given)) & defined
@@ -316,7 +316,7 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
         'a where compares expressions the language keeps every variable out of'
     )
     dims = scope.spanned(terms.constant)
-    added = builder.summed_onto(terms.constant, narrowed(scope, dims, None), absent='spreads')
+    added = builder.summed_onto(terms.constant, scope.product(dims), absent='spreads')
     return added.select(*dims, CONSTANT), dims
 
 
@@ -350,7 +350,7 @@ def _joined(scope: Scope, p: program.JoinedCondition, alias: str) -> pl.LazyFram
     """
     dims = scope.in_dimension_order(p.operand.dims)
     admitted = narrowed(scope, dims, p.operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
-    read, _ = walk_join(admitted, mapping(scope.data.relations, p.columns), p.columns, dims, [alias])
+    read, _ = traded(admitted, mapping(scope.attached.relations, p.columns), p.columns, dims, [alias])
     return read
 
 

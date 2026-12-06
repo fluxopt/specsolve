@@ -38,10 +38,10 @@ if TYPE_CHECKING:
     from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
     from specsolve._sinks.tables import SinkTables
 
-#: How an expression the caller writes becomes a program node. ``None``
+#: How an expression the caller writes is compiled to a program node. ``None``
 #: wherever one stands for a build with no spec as written to compile it
 #: against.
-type Lower = Callable[[str | Mapping[str, object]], program.Expression]
+type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
 
 #: Scratch columns. The spaces make them unrepresentable as declared names.
 _SOLUTION = '__solution value__'
@@ -90,43 +90,41 @@ def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -
         ]
     )
     return InfeasibleSubsystem(
-        constraints=_members(model, model.constraints, model.program.constraints, rows, ROW, ('sense', 'rhs')),
-        bounds=_members(model, model.variables, model.program.variables, bounds, COL, ('bound', VALUE)),
+        constraints=_members(model.attached, model.constraints, rows, ROW, ('sense', 'rhs')),
+        bounds=_members(model.attached, model.variables, bounds, COL, ('bound', VALUE)),
     )
 
 
 def _members(
-    model: BuiltModel,
-    registry: Mapping[str, indices.Indexed],
-    declared: Mapping[str, program.Variable | program.Constraint],
+    attached: AttachedSources,
+    indexed: Mapping[str, indices.Indexed],
     found: pl.DataFrame,
     index: str,
     carried: Sequence[str],
 ) -> dict[str, pl.DataFrame]:
-    """``(dims…, *carried)`` per entry owning a solver index in *found*, in entry and index order.
+    """``(dims…, *carried)`` per entry of *indexed* owning a solver index in *found*, in entry and index order.
 
     An entry owns a contiguous run of solver indices, so its share is a range test.
     """
     found = found.with_columns(pl.col(index).cast(pl.Int64))
     out = {}
-    for name, held in registry.items():
+    for name, held in indexed.items():
         mine = found.filter((pl.col(index) >= held.start) & (pl.col(index) < held.start + held.height))
         if not mine.height:
             continue
-        dims = declared[name].dims
         table = (
             held.table.with_columns(pl.col(index).cast(pl.Int64))
             .join(mine.lazy(), on=index)
             .sort(index, *carried)
-            .select(*dims, *carried)
+            .select(*held.dims, *carried)
         )
-        out[name] = _as_strings(table, model.attached, dims).pipe(collected)
+        out[name] = _as_strings(table, attached, held.dims).pipe(collected)
     return out
 
 
 def _row_index(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> tuple[int, dict[str, object]]:
     """The global row index constraint *name* built at *coordinate*, and that coordinate in dimension order."""
-    dims = model.program.constraints[name].dims
+    dims = model.constraints[name].dims
     if set(coordinate) != set(dims):
         raise SpecsolveError(
             f"constraint '{name}' is declared over {list(dims)}, and a row is read at all of them "
@@ -176,11 +174,10 @@ def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
         inside = wanted[(wanted >= held.start) & (wanted < held.start + held.height)]
         if not inside.size:
             continue
-        dims = model.program.variables[variable].dims
         at = pl.Series('#position', inside - held.start, dtype=pl.UInt32)
-        picked = held.table.select(pl.col(COL), *(pl.col(d) for d in dims)).select(pl.all().gather(at))
+        picked = held.table.select(pl.col(COL), *(pl.col(d) for d in held.dims)).select(pl.all().gather(at))
         schema = held.table.collect_schema()
-        rendered = coordinate_expr({d: schema[d] for d in dims})
+        rendered = coordinate_expr({d: schema[d] for d in held.dims})
         named.append(
             picked.select(
                 pl.col(COL).alias(COL),
@@ -218,24 +215,20 @@ def file_names(model: BuiltModel) -> Names:
             which a reader would take for one column or refuse as a duplicate row.
     """
     return Names(
-        columns=_declared_names(model.variables, model.program.variables, 'variable'),
-        rows=_declared_names(model.constraints, model.program.constraints, 'constraint'),
+        columns=_entry_names(model.variables, 'variable'),
+        rows=_entry_names(model.constraints, 'constraint'),
     )
 
 
-def _declared_names(
-    owned: Mapping[str, indices.Indexed],
-    declarations: Mapping[str, program.Variable | program.Constraint],
-    kind: str,
-) -> pl.Series:
-    """One kind's names in solver order: each entry's table, spelled and concatenated.
+def _entry_names(indexed: Mapping[str, indices.Indexed], kind: str) -> pl.Series:
+    """One kind's names in solver order: each entry's index table, spelled and concatenated.
 
     The build keeps its entries in the order it numbered them, and each table
     arrives in index order, so the concatenation is in solver order.
     """
     names = []
-    for name, held in owned.items():
-        dims = declarations[name].dims
+    for name, held in indexed.items():
+        dims = held.dims
         cleaned = [pl.col(d).cast(pl.String).str.replace_all(_UNSAFE_IN_A_NAME, '_') for d in dims]
         if cleaned:
             spelled = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
@@ -261,14 +254,12 @@ def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...],
     )
 
 
-def laid_out(
-    attached: AttachedSources, held: indices.Indexed, dims: tuple[str, ...], values: pl.Series
-) -> pl.LazyFrame:
+def laid_out(attached: AttachedSources, held: indices.Indexed, values: pl.Series) -> pl.LazyFrame:
     """One entry's coordinates in index order, beside its share of *values*.
 
     Dimension columns leave as ``String`` ([`_as_strings`][]).
     """
-    return _as_strings(held.valued(dims, values), attached, dims)
+    return _as_strings(held.valued(values), attached, held.dims)
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:
@@ -328,10 +319,7 @@ def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSou
 
 
 def reordered(
-    attached: AttachedSources,
-    registry: Mapping[str, indices.Indexed],
-    declared: Mapping[str, program.Variable | program.Constraint],
-    tables: Mapping[str, pl.DataFrame],
+    attached: AttachedSources, indexed: Mapping[str, indices.Indexed], tables: Mapping[str, pl.DataFrame]
 ) -> pl.Series:
     """A saved solution's value tables back as the positional vector — the inverse of [`laid_out`][].
 
@@ -342,16 +330,12 @@ def reordered(
         SpecsolveError: An entry whose saved table misses a coordinate the
             rebuilt model holds — the table is not this model's answer.
     """
-    in_start_order = sorted((held.start, name) for name, held in registry.items())
-    aligned = [
-        _aligned(attached, name, registry[name], declared[name].dims, tables.get(name)) for _, name in in_start_order
-    ]
+    in_start_order = sorted((held.start, name) for name, held in indexed.items())
+    aligned = [_aligned(attached, name, indexed[name], tables.get(name)) for _, name in in_start_order]
     return pl.concat(aligned) if aligned else pl.Series(_SOLUTION, [], dtype=pl.Float64)
 
 
-def _aligned(
-    attached: AttachedSources, name: str, held: indices.Indexed, dims: tuple[str, ...], stored: pl.DataFrame | None
-) -> pl.Series:
+def _aligned(attached: AttachedSources, name: str, held: indices.Indexed, stored: pl.DataFrame | None) -> pl.Series:
     """One entry's saved values in its index order — its slice of the vector.
 
     An entry the rebuild leaves wholly absent has an empty slice, so a
@@ -364,6 +348,7 @@ def _aligned(
             f"the saved answer holds no '{name}' table, but this model builds it, so it is not this model's "
             f'answer. Re-solve rather than read.'
         )
+    dims = held.dims
     if not dims:
         return stored[VALUE].rename(_SOLUTION)
     order = _as_strings(held.table.select(*dims).pipe(collected), attached, dims).with_row_index(_INDEX_ORDER)
@@ -377,11 +362,11 @@ def _aligned(
 
 
 def expressions(
-    builder: QueryBuilder, named: Mapping[str, program.NamedExpression], lower: Lower | None
+    builder: QueryBuilder, named: Mapping[str, program.NamedExpression], expression_node: ExpressionNode | None
 ) -> Expressions:
     """The reads [`evaluate`][specsolve._answer.result.Result.evaluate] is built from, over one builder.
 
-    No query is built until a reader is called. Without *lower* there is no
+    No query is built until a reader is called. Without *expression_node* there is no
     spec as written to compile against, so an undeclared expression has no reader.
     """
 
@@ -389,12 +374,12 @@ def expressions(
         return lambda: expression_table(name, expression, builder)
 
     declared = {name: reader(name, e.expression) for name, e in named.items()}
-    if lower is None:
+    if expression_node is None:
         return Expressions(declared)
 
     def evaluate(written: str | Mapping[str, object]) -> pl.DataFrame:
         name = written if isinstance(written, str) and written in named else 'the expression'
-        return expression_table(name, lower(written), builder)
+        return expression_table(name, expression_node(written), builder)
 
     return Expressions(declared, evaluate)
 
@@ -419,7 +404,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
     coverage.refuse_null_constants(
-        [_holed(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)],
+        [_gaps(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)],
         program.parameters_of(*coverage.divisors_of(expr)),
         context,
         reported_divisor_message,
@@ -428,30 +413,30 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     added = builder.summed_onto(terms, carrier, absent='zero')
     out = added.select(_EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
     ordered = indices.in_position_order(out, _EXPRESSION_ROW).drop(_EXPRESSION_ROW)
-    return _as_strings(ordered, builder.scope.data, dims)
+    return _as_strings(ordered, builder.scope.attached, dims)
 
 
-def _holed(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
+def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
     """One ``CONSTANT`` per row of *carrier*, null where any of *terms* holds a null there, else zero.
 
     The refusal counts the coordinates the expression divides at, and two
-    terms can hold a hole at one coordinate, as ``v / p - v / p`` does.
+    terms can hold a gap at one coordinate, as ``v / p - v / p`` does.
     """
-    holed: pl.Expr = pl.lit(False)
+    any_gap: pl.Expr = pl.lit(False)
     for i, p in enumerate(terms):
-        column = f'__hole {i}__'
+        column = f'__gap {i}__'
         if p.dims:
-            hole = (
+            gap = (
                 p.table.filter(pl.col(CONSTANT).is_null())
                 .select(*p.dims)
                 .unique()
                 .with_columns(pl.lit(True).alias(column))
             )
-            carrier = carrier.join(hole, on=list(p.dims), how='left')
+            carrier = carrier.join(gap, on=list(p.dims), how='left')
         else:
             carrier = carrier.join(p.table.select(pl.col(CONSTANT).is_null().any().alias(column)), how='cross')
-        holed = holed | pl.col(column).fill_null(False)
-    return carrier.select(pl.when(holed).then(None).otherwise(0.0).alias(CONSTANT))
+        any_gap = any_gap | pl.col(column).fill_null(False)
+    return carrier.select(pl.when(any_gap).then(None).otherwise(0.0).alias(CONSTANT))
 
 
 def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
@@ -471,9 +456,9 @@ def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: 
     tables = model.tables
     status = pl.col(VALUE).cast(BASIS).to_physical()
     placed_columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
-    placed = _place(placed_columns, model, model.variables, model.program.variables, columns, status)
+    placed = _place(placed_columns, model.attached, model.variables, columns, status)
     placed_rows = np.full(tables.row_count, BASIC, dtype=np.int8)
-    placed += _place(placed_rows, model, model.constraints, model.program.constraints, rows, status)
+    placed += _place(placed_rows, model.attached, model.constraints, rows, status)
     _refuse_nothing_placed(placed)
     return seated(tables, *_counted(placed_columns, placed_rows))
 
@@ -488,9 +473,7 @@ def matched_values(model: BuiltModel, values: Mapping[str, pl.LazyFrame]) -> np.
         SpecsolveError: No value lands at a coordinate this build holds.
     """
     out = np.full(model.tables.column_count, np.nan)
-    _refuse_nothing_placed(
-        _place(out, model, model.variables, model.program.variables, values, pl.col(VALUE).cast(pl.Float64))
-    )
+    _refuse_nothing_placed(_place(out, model.attached, model.variables, values, pl.col(VALUE).cast(pl.Float64)))
     return out
 
 
@@ -505,13 +488,12 @@ def _refuse_nothing_placed(placed: int) -> None:
 
 def _place(
     into: np.ndarray,
-    model: BuiltModel,
-    held: Mapping[str, indices.Indexed],
-    declared: Mapping[str, program.Variable] | Mapping[str, program.Constraint],
+    attached: AttachedSources,
+    indexed: Mapping[str, indices.Indexed],
     previous: Mapping[str, pl.LazyFrame],
     value: pl.Expr,
 ) -> int:
-    """*value* off each table of *previous*, written into *into* at the solver index of the same coordinate in *held*; how many landed.
+    """*value* off each table of *previous*, written into *into* at the solver index of the same coordinate in *indexed*; how many landed.
 
     The join casts every dimension to a string on both sides, so a table typed
     otherwise than the read-back still matches: ``3`` and ``'3'`` are one
@@ -520,12 +502,12 @@ def _place(
     """
     positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
     placed = 0
-    for name, indexed in held.items():
-        dims = list(declared[name].dims)
+    for name, held in indexed.items():
+        dims = list(held.dims)
         before = previous.get(name)
         if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
             continue
-        here = laid_out(model.attached, indexed, tuple(dims), positions).select(
+        here = laid_out(attached, held, positions).select(
             *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(_INDEX_ORDER)
         )
         given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
@@ -564,7 +546,7 @@ def result(
     model: BuiltModel,
     answer: SolveAnswer,
     solver_name: str,
-    lower: Lower | None,
+    expression_node: ExpressionNode | None,
     outputs: frozenset[Output] = frozenset(),
 ) -> Result:
     """*answer*'s vectors laid out against *model*, as a [`Result`][].
@@ -576,7 +558,7 @@ def result(
         model: The build *answer* answered.
         answer: What the solver returned.
         solver_name: The solver that returned it, for the reason it left no ray.
-        lower: How an expression the caller writes becomes a program node, for
+        expression_node: How an expression the caller writes is compiled to a program node, for
             [`evaluate`][specsolve._answer.result.Result.evaluate].
         outputs: Which of [`OUTPUTS`][specsolve._answer.outputs.OUTPUTS] the result
             carries, already checked.
@@ -613,7 +595,7 @@ def result(
             reasons={} if no_duals is None else {'dual': {WHOLE: no_duals}},
             wording=status.solver_wording,
         ),
-        _expressions=_expressions(model, answer.primal, answer.dual, no_duals, lower),
+        _expressions=_expressions(model, answer.primal, answer.dual, no_duals, expression_node),
         _dual_rays=rays,
         _no_dual_ray=None if answer.dual_ray is not None else _no_dual_ray_message(status, solver_name),
     )
@@ -661,34 +643,32 @@ def _statuses(codes: np.ndarray) -> pl.Series:
 
 def _per_constraint(model: BuiltModel, values: pl.Series) -> dict[str, pl.LazyFrame]:
     """A vector over the rows as one table per constraint."""
-    return {
-        name: laid_out(model.attached, model.constraints[name], c.dims, values)
-        for name, c in model.program.constraints.items()
-    }
+    return {name: laid_out(model.attached, model.constraints[name], values) for name in model.program.constraints}
 
 
 def _per_variable(model: BuiltModel, values: pl.Series) -> dict[str, pl.LazyFrame]:
     """A vector over the columns as one table per variable."""
-    return {
-        name: laid_out(model.attached, model.variables[name], v.dims, values)
-        for name, v in model.program.variables.items()
-    }
+    return {name: laid_out(model.attached, model.variables[name], values) for name in model.program.variables}
 
 
 def _expressions(
-    model: BuiltModel, primal: pl.Series | None, dual: pl.Series | None, no_duals: str | None, lower: Lower | None
+    model: BuiltModel,
+    primal: pl.Series | None,
+    dual: pl.Series | None,
+    no_duals: str | None,
+    expression_node: ExpressionNode | None,
 ) -> Expressions:
     """What [`evaluate`][specsolve._answer.result.Result.evaluate] reads through, at the solution *primal* and *dual* hold.
 
     The readers close over a snapshot the result owns, including a copy of
-    the variable registry, so they keep answering after an update or
+    the variables' index tables, so they keep answering after an update or
     ``close()``. A solve that left no primal has none.
     """
     if primal is None:
         return Expressions()
     solution = Solution(primal, dual, dict(model.constraints), no_duals)
     builder = QueryBuilder(Scope(model.program, model.attached, dict(model.variables)), solution)
-    return expressions(builder, model.program.expressions, lower)
+    return expressions(builder, model.program.expressions, expression_node)
 
 
 def evaluator(
@@ -696,7 +676,7 @@ def evaluator(
     primals: Mapping[str, pl.DataFrame],
     duals: Mapping[str, pl.DataFrame] | None,
     no_duals: str | None,
-    lower: Lower,
+    expression_node: ExpressionNode,
 ) -> Callable[[str | Mapping[str, object]], pl.DataFrame]:
     """The reader of an expression the file never named, for a saved solution put back against *model*.
 
@@ -708,28 +688,30 @@ def evaluator(
         primals: The saved ``(dims…, value)`` table per variable.
         duals: The same per constraint, or ``None`` where the solve left no duals.
         no_duals: Why there are no duals, or ``None`` when *duals* holds them.
-        lower: How an expression the caller writes becomes a program node.
+        expression_node: How an expression the caller writes is compiled to a program node.
     """
-    primal = reordered(model.attached, model.variables, model.program.variables, primals)
-    dual = reordered(model.attached, model.constraints, model.program.constraints, duals) if duals is not None else None
-    evaluate = _expressions(model, primal, dual, no_duals, lower).undeclared
-    assert evaluate is not None, 'a reader given a way to lower an expression reads an undeclared one'
+    primal = reordered(model.attached, model.variables, primals)
+    dual = reordered(model.attached, model.constraints, duals) if duals is not None else None
+    evaluate = _expressions(model, primal, dual, no_duals, expression_node).undeclared
+    assert evaluate is not None, 'a reader given a way to compile an expression reads an undeclared one'
     return evaluate
 
 
-def expressions_of(program: program.Program, attached: AttachedSources, lower: Lower | None) -> Expressions:
+def expressions_of(
+    program: program.Program, attached: AttachedSources, expression_node: ExpressionNode | None
+) -> Expressions:
     """The reads [`specsolve.evaluate`][] values one expression through, deferred.
 
     Args:
         program: A compiled program with no variables — a calculation, so every
             expression has a value with no solver.
         attached: Its data, as [`attach`][specsolve._engine.attaching.attach] returns it.
-        lower: How an expression the caller writes becomes a program node.
+        expression_node: How an expression the caller writes is compiled to a program node.
 
     Returns:
         The readers, each of which builds its query on call.
     """
-    return expressions(QueryBuilder(Scope(program, attached, {})), program.expressions, lower)
+    return expressions(QueryBuilder(Scope(program, attached, {})), program.expressions, expression_node)
 
 
 def discrete_variables(model: BuiltModel) -> list[str]:
