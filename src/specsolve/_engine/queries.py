@@ -73,7 +73,7 @@ def _totalled(p: Term) -> pl.LazyFrame:
     return p.table.group_by(p.dims).agg(total) if p.dims else p.table.select(total)
 
 
-def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
+def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
     """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims.
 
     A table two places share is collected once and stays shared. A presence
@@ -87,14 +87,14 @@ def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
             tables.setdefault(id(x.table), x.table)
             for u in x.unclaimed:
                 tables.setdefault(id(u.table), u.table)
-    held = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
+    kept = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
 
     def presence(x: Presence) -> Presence:
-        unclaimed = tuple(replace(u, table=held[id(u.table)]) for u in x.unclaimed)
-        return replace(x, table=held[id(x.table)], unclaimed=unclaimed)
+        unclaimed = tuple(replace(u, table=kept[id(u.table)]) for u in x.unclaimed)
+        return replace(x, table=kept[id(x.table)], unclaimed=unclaimed)
 
     return map_terms(
-        terms, lambda p: replace(p, table=held[id(p.table)], presences=tuple(presence(x) for x in p.presences))
+        terms, lambda p: replace(p, table=kept[id(p.table)], presences=tuple(presence(x) for x in p.presences))
     )
 
 
@@ -157,7 +157,7 @@ class QueryBuilder:
     builds: bool = False
     shared: frozenset[str] = frozenset()
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
-    _held_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
+    _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
     _bare: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
@@ -253,8 +253,8 @@ class QueryBuilder:
 
         A presence keyed by a dimension the rows are complete along is that
         many times larger than it needs to be, and a ``cases:`` region over
-        the others widens it to their full product. A coordinate is never
-        held twice, so rows that number the distinct keys of the other
+        the others widens it to their full product. A coordinate never
+        has two rows, so rows that number the distinct keys of the other
         dimensions times the size of one cover that one completely.
         """
         if name in self._sparse_dims:
@@ -271,7 +271,7 @@ class QueryBuilder:
         return tuple(keys)
 
     def _shared_terms(self, name: str, build: Callable[[], ExpressionTerms]) -> ExpressionTerms:
-        """The terms of the named expression *name*, built once and held in memory where it is [`shared`][].
+        """The terms of the named expression *name*, built once and collected where it is [`shared`][].
 
         A term is a query, so two entries reading one expression run it twice.
         A shared one's tables, the tables that say where its terms exist and
@@ -281,9 +281,9 @@ class QueryBuilder:
         """
         if name not in self.shared:
             return build()
-        if name not in self._held_terms:
-            self._held_terms[name] = _held_in_memory(build())
-        return self._held_terms[name]
+        if name not in self._collected_terms:
+            self._collected_terms[name] = _collected_in_memory(build())
+        return self._collected_terms[name]
 
     def _variable_term(self, name: str) -> Term:
         """A variable as a linear term with unit coefficients."""
@@ -792,7 +792,7 @@ class _ExpressionWalk:
         """A region's presence, silent about the coordinates the region does not claim.
 
         Unwidened, it would unmake rows another region covers. The
-        regions are disjoint, so each coordinate is still held to the
+        regions are disjoint, so each coordinate still answers to the
         one region that claims it. The region's few *claimed* rows are kept
         beside the presence, as the presence of the region's condition,
         rather than its complement written out, which is the product of *on*

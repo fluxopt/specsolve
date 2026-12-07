@@ -1,7 +1,7 @@
-"""What a model makes of its data before an entry is built: missing rows filled, the program specialized, assumptions held.
+"""What a model makes of its data before an entry is built: missing rows filled, the program specialized, assumptions checked.
 
 [`encoded`][specsolve._encoding.encoded] has put every table in its
-dimensions' types and held it to what the spec declares; [`attach`][] is what
+dimensions' types and shaped it to what the spec declares; [`attach`][] is what
 needs the program's expressions and conditions. Its result is the one way data
 reaches a build or a read.
 """
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) -> AttachedSources:
-    """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions held.
+    """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions checked.
 
     A parameter that declares a value for a missing row has it written in
     where a divisor or a power reads it; one [`encoded`][specsolve._encoding.encoded]

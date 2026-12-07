@@ -144,8 +144,8 @@ also imports the solver's package. There are as many `solver_instance` rows as
 A later solve keeps the solver it holds where only numbers moved, and `push`es
 them onto it; otherwise it closes it and takes a new `solver_instance`. A
 `digest`
-row comes only from an `update` that rebuilds the model while a solver is held:
-the held solver reads its fingerprint of its model before the rebuild. Two
+row comes only from an `update` that rebuilds the model while a solver is loaded:
+the loaded solver reads its fingerprint of its model before the rebuild. Two
 solves with no `update` between them log no `digest`.
 
 ## Each solve of a loop

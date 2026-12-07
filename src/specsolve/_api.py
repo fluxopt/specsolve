@@ -137,7 +137,7 @@ def attach_sources(
     last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
     changed: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
-    """*sources* read, held to what *program* declares and attached to it: the one way a caller's data reaches a build.
+    """*sources* read, shaped to what *program* declares and attached to it: the one way a caller's data reaches a build.
 
     Args:
         program: The compiled spec.
@@ -160,12 +160,12 @@ def attach_sources(
     Raises:
         DataError: As [`build`][] refuses the sources.
     """
-    read, held = last if last is not None else (None, None)
+    read, previous = last if last is not None else (None, None)
     kept = () if last is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
     if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
         return attach_sources(program, sources, lap, last, {*changed, *relabelled})
-    return tables, attach(program, encoded(program, tables, lap, held, kept), lap)
+    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
 
 
 def _relabelled(
@@ -282,7 +282,7 @@ class Model:
     def _expression_node(self, written: str | Mapping[str, object]) -> Expression:
         """One unnamed expression as a program node, for a result reading a quantity the file never named.
 
-        Held here because nothing under ``_engine/`` may see the model as
+        Lives here because nothing under ``_engine/`` may see the model as
         written (docs/development/architecture.md, hard rule 2).
         """
         return expression_node(self._spec, written)
@@ -311,7 +311,7 @@ class Model:
         again only the bounds, constant sides, linear coefficients and
         objective it feeds
         ([`spliced_model`][specsolve._engine.assembly.spliced_model]);
-        anything else builds in full. The held solver
+        anything else builds in full. The loaded solver
         reads its [`structure`][specsolve._sinks.solver.Solver.structure]
         before the previous build is released, since that read lets go of its
         tables.
@@ -488,10 +488,10 @@ class Model:
             check_the_target(out)
         refuse_unknown_start_word(start)
         read = start if start is None or isinstance(start, (str, Result)) else self._read_start(start)
-        held, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
+        solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
-        vectors = held.run(model.tables, basis='basis' in options.outputs)
+        vectors = solver.run(model.tables, basis='basis' in options.outputs)
         self._clock.lap('solve')
         self._solved = vectors.status
         solved = readback.result(model, vectors, options.solver_name, self._expression_node, options.outputs)
@@ -513,10 +513,10 @@ class Model:
         """The handoff phase whole: [`solve`][] up to the run, lapped as ``handoff``.
 
         *start* is matched, the sink checked, the solver loaded or the new
-        numbers pushed onto the one held, as [`loaded`][specsolve._sinks.loaded]
+        numbers pushed onto the one loaded, as [`loaded`][specsolve._sinks.loaded]
         decides, and the start given. A solver kept forgets its last run unless
         *start* is ``'previous'``. A load or push that raises leaves no solver
-        held, so the next handoff loads one. Counts no solve, so a benchmark that times
+        loaded, so the next handoff loads one. Counts no solve, so a benchmark that times
         this alone leaves the counters true.
 
         Returns:
@@ -533,9 +533,9 @@ class Model:
         self.check_sink(solver_name)
         self._solved = None
         lap('handoff', 'capability')
-        held, self._solver = self._solver, None
-        self._solver = sinks.loaded(held, solver_name, model.tables, solver_options)
-        reloaded = self._solver is not held
+        current, self._solver = self._solver, None
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
             self._solver.forget()
@@ -789,7 +789,7 @@ class Model:
         entries build in another order. An update that gives only new numbers
         logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, relation and
-        parameter, each held to its columns and their types, the first
+        parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
         with no entry for the refusal that needs every source read. The
         attach's steps are ``encode``, one row per relation and parameter,
@@ -801,12 +801,12 @@ class Model:
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again. The
-        handoff's steps are ``digest``, the held solver's fingerprint of its
+        handoff's steps are ``digest``, the loaded solver's fingerprint of its
         model, read before a rebuild;
         ``match``, the ``start=`` matched to this build; ``capability``, the
-        solver checked to take the model; ``push``, the held solver kept and the new
+        solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance
-        given the model, the held one closed, as
+        given the model, the loaded one closed, as
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances]
         counts them; and ``start``, the start given to the solver, or its last
         solve forgotten. The same steps for every

@@ -28,7 +28,7 @@ case/
 ```
 
 **An answer holds the primal, the duals and the declared expressions.**
-Anything else is held only when `outputs=` asks for it.
+Anything else is stored only when `outputs=` asks for it.
 
 **The record keeps the solver options that change the answer**, such as a time
 limit or a gap. Any other option is `<not recorded>` unless you name it in

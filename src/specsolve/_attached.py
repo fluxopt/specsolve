@@ -46,7 +46,7 @@ def row_major(
 
 @dataclass(frozen=True, eq=False)
 class Dimension:
-    """One dimension's labels, held once for everything that reads them."""
+    """One dimension's labels, collected once for everything that reads them."""
 
     name: str
     #: The labels in the order they arrived, as the engine holds them:
@@ -54,7 +54,7 @@ class Dimension:
     #: a label's position, and any other in the type they arrived in.
     labels: pl.Series
     #: The cast of a column called [`name`][] into [`dtype`][], null where a
-    #: value is none of the labels, or ``None`` where the labels are held as
+    #: value is none of the labels, or ``None`` where the labels are stored as
     #: they arrived. Built once and shared by every table that carries the
     #: dimension, since building a cast to an ``Enum`` of many labels costs a
     #: fixed time per expression.
@@ -118,7 +118,7 @@ class Dimension:
 
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     """Every combination of the labels of each of *columns*' dimensions, one column per name, in row-major order."""
-    tables = [held.table.select(pl.col(LABEL).alias(column)) for column, held in columns.items()]
+    tables = [dimension.table.select(pl.col(LABEL).alias(column)) for column, dimension in columns.items()]
     product = tables[0]
     for table in tables[1:]:
         product = product.join(table, how='cross', maintain_order='left_right')

@@ -438,9 +438,9 @@ class TestShapeOperators:
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 
-    def test_a_named_expression_held_in_memory_has_the_tables_it_was_built_with(self) -> None:
+    def test_a_named_expression_collected_in_memory_has_the_tables_it_was_built_with(self) -> None:
         """Every table a shared expression's terms read comes back from collection beside the term, presence and region it belongs to."""
-        from specsolve._engine.queries import _held_in_memory
+        from specsolve._engine.queries import _collected_in_memory
 
         def table(column: str, *labels: str) -> pl.LazyFrame:
             return pl.LazyFrame({column: list(labels)})
@@ -491,7 +491,7 @@ class TestShapeOperators:
                 ]
             ]
 
-        assert read(_held_in_memory(terms)) == read(terms), 'each collected table lands where its query stood'
+        assert read(_collected_in_memory(terms)) == read(terms), 'each collected table lands where its query stood'
 
     @pytest.mark.parametrize(
         ('pair', 'same'),
