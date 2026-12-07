@@ -103,7 +103,7 @@ From 100k columns up, linopy's peak memory stays within 1.4× of specsolve's
 on HiGHS, except on `network`, the one model that sums through a grouping.
 There it is 2.7× at 1M columns, 1.80 GB against 0.67 GB, and the memory
 budget stops linopy at that size
-([#2242](https://github.com/fluxopt/specsolve/pull/2242)).
+([#2349](https://github.com/fluxopt/specsolve/pull/2349)).
 
 ## A script that builds one model
 
