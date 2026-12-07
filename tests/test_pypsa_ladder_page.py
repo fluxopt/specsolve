@@ -2,7 +2,7 @@
 
 The projection, the script and the tables under `differential/pypsa/` are what
 the parity runner wrote from the pinned mathspec; the `PyPSA parity` workflow
-holds them to the corpus. Here, with no pypsa on the install, what is held is
+holds them to the corpus. Here, with no pypsa on the install, what is checked is
 the page: each fence is one of those files verbatim, and every page is what
 `tools.ladder` prints from them and the certificate.
 """

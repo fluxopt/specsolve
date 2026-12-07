@@ -2,7 +2,7 @@
 
 Each of ``tests.models.MODELS`` runs on every installed solver that takes it. The
 model states how its solve may terminate and whether it leaves values, and every
-solver is held to that, HiGHS included. Every other field is compared with HiGHS's, the reference
+solver is checked against that, HiGHS included. Every other field is compared with HiGHS's, the reference
 because it always ships, where HiGHS takes the model too:
 
 - exactly, which record columns are null and which kinds the reasons refuse;

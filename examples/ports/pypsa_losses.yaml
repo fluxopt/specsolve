@@ -91,7 +91,7 @@ variables:
   loss:
     description: >-
       the energy a line dissipates carrying its flow — pushed down by the
-      objective and held up by the tangents, so it settles on the approximated
+      objective and bounded below by the tangents, so it settles on the approximated
       curve rather than needing an equality of its own. A line with no
       resistance dissipates nothing, which is a loss of zero rather than a
       quantity with no value, so the balances and ratings that name it keep

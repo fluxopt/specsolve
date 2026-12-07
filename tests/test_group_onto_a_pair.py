@@ -17,7 +17,7 @@ SPEC = Path(__file__).parent / 'frozen' / 'models' / 'group_onto_a_pair_placemen
 
 class TestTheLinopyGrouper:
     def test_a_grouped_parameter_reads_zero_where_no_member_lands(self):
-        """The combination the unstack invents is an empty sum and not a NaN, held here since no model reaches it."""
+        """The combination the unstack invents is an empty sum and not a NaN, checked here since no model reaches it."""
         generator = pd.Index(['g1', 'g2'], name='generator')
         cost = xr.DataArray([1.0, 2.0], coords=[generator])
         of_bus = xr.DataArray(['a', 'b'], coords=[generator])

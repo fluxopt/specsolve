@@ -186,7 +186,7 @@ class TestTheLifecycle:
         assert namespace['pinning'].solver_instances == 1, (
             'a pin writes bounds, so the solver keeps the model it has loaded'
         )
-        assert namespace['held'] > namespace['unpinned'], 'holding gas at 60 has to cost something, or it pins nothing'
+        assert namespace['at_60'] > namespace['unpinned'], 'fixing gas at 60 has to cost something, or it pins nothing'
 
     def test_integrality_is_declared_and_costs_the_duals(self, lifecycle: tuple[dict[str, Any], str]) -> None:
         """The relax page's claim: a domain edit is a rebuild, and a MILP has no prices."""

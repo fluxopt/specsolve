@@ -371,11 +371,11 @@ def _add_quadratic_rows(m: Any, columns: list[Any], tables: SinkTables, rows: Ro
     import scipy.sparse
 
     for row, pairs in tables.quadratic_rows():
-        held, at = np.unique(np.concatenate([pairs[COL_L].to_numpy(), pairs[COL_R].to_numpy()]), return_inverse=True)
+        used, at = np.unique(np.concatenate([pairs[COL_L].to_numpy(), pairs[COL_R].to_numpy()]), return_inverse=True)
         quadratic = scipy.sparse.csr_matrix(
-            (pairs[COEFF].to_numpy(), (at[: pairs.height], at[pairs.height :])), shape=(held.size, held.size)
+            (pairs[COEFF].to_numpy(), (at[: pairs.height], at[pairs.height :])), shape=(used.size, used.size)
         )
-        on = [columns[col] for col in held]
+        on = [columns[col] for col in used]
         coefficients = tables.matrix_chunk(row, row + 1)
         linear = [columns[col] for col in coefficients[COL]]
         m.addMQConstr(

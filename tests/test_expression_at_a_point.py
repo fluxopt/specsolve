@@ -60,7 +60,7 @@ ANSWERS = 60
 
 @pytest.fixture(scope='module')
 def agreed() -> Iterator[Read]:
-    """The fixture held at one point: ``agreed(expression)`` is the table both lanes read, or a failure naming both."""
+    """The fixture fixed at one point: ``agreed(expression)`` is the table both lanes read, or a failure naming both."""
     with at_a_point(_spec(), _data()) as read:
         yield read
 
