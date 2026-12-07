@@ -16,7 +16,7 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import assembly, indices, queries, readback
+from specsolve._engine import assembly, coverage, indices, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
@@ -81,7 +81,7 @@ EMPTY_GROUP_SOURCES = {
 }
 
 
-class TestAConstantSideShortOfARow:
+class TestTheConstantSideOfAConstraint:
     def test_a_constant_term_with_no_value_at_a_row_it_is_owed_is_refused(self, monkeypatch):
         """With the zero of an empty sum left unwritten, `south` has a row and no cap, which is refused rather than read as `imports <= 0`."""
         with sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES) as model:
@@ -91,6 +91,21 @@ class TestAConstantSideShortOfARow:
             DataError, match="constraint 'import_limit': parameter 'capacity' covers 1 fewer coordinates"
         ):
             sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES)
+
+    def test_a_constant_side_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
+        """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
+        i = [0, 1, 2]
+        constant_side = coverage.constant_side
+
+        def backwards(*args):
+            query, gaps = constant_side(*args)
+            return query.sort(ROW, descending=True), gaps
+
+        with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
+            monkeypatch.setattr(coverage, 'constant_side', backwards)
+            model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
+            rows = model._built.tables.rows
+        assert rows.select(ROW, 'rhs').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], 'each row beside its own new value'
 
 
 #: `on` gates the variable `x`, the constraint `limit` and the region of `used` that `floor` reads.
@@ -1247,3 +1262,26 @@ class TestCollapsingAShare:
         share, _ = _collapsed_share(stacked, facts, keys)
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
+
+    def test_objective_terms_that_cancel_on_a_column_leave_no_coefficient(self):
+        """`a` and `b` are equal at two coordinates, so `x` sums to zero there and holds no row of the objective."""
+        i = [0, 1, 2]
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'parameters': {'a': {'dims': ['i']}, 'b': {'dims': ['i']}},
+            'variables': {
+                'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}},
+                'y': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}},
+            },
+            'objective': {'sense': 'minimize', 'expression': 'sum(a * x) - sum(b * x) + sum(y)'},
+        }
+        sources = {
+            'i': i,
+            'a': pl.DataFrame({'i': i, 'value': [2.0, 3.0, 4.0]}),
+            'b': pl.DataFrame({'i': i, 'value': [2.0, 3.0, 1.0]}),
+        }
+        with sps.build(spec, sources) as model:
+            objective = model._built.tables.obj
+        assert sorted(objective.rows()) == [(2, 3.0), (3, 1.0), (4, 1.0), (5, 1.0)], (
+            '`x` at i=2 costs 4 - 1 and each `y` costs 1; `x` at i=0 and i=1 has no row'
+        )
