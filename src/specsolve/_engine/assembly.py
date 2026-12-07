@@ -296,8 +296,8 @@ class Assembly:
         held, c = self.constraints[name], self.program.constraints[name]
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
-        read = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = self._rhs_and_coefficients(name, c, held, read)
+        affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
+        share, coefficients, _ = self._rhs_and_coefficients(name, c, held, affected)
         at = rows.get_column(ROW)
         lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')
         rows = _spliced(rows, lo, hi, share)
@@ -334,13 +334,13 @@ class Assembly:
     # ------------------------------------------------------------------
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """One variable's share of ``cols``: its columns found and claimed, then their bounds read.
+        """One variable's share of ``cols``: its columns found and assigned, then their bounds read off the data.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
         position is its solver column index.
         """
         index = self._column_index(v)
-        columns = self._claimed_columns(name, v, index)
+        columns = self._assigned_columns(name, v, index)
         return self._bounds(name, v, columns)
 
     def _column_index(self, v: program.Variable) -> pl.DataFrame:
@@ -349,8 +349,8 @@ class Assembly:
             return self._empty_table(v.dims, COL)
         return indices.table(self.scope, v.dims, v.where, COL, self.n_cols)
 
-    def _claimed_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Indexed:
-        """The columns *index* lists, claimed for variable *name*: an entry built later reads it there, and the next free column moves past them."""
+    def _assigned_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Indexed:
+        """The columns *index* lists, assigned to variable *name*: an entry built later finds it there, and the next free column moves past them."""
         held = self.variables[name] = indices.indexed(
             self.scope, ('variable', name), v.dims, v.where, index, self.n_cols
         )
@@ -417,7 +417,7 @@ class Assembly:
         return built
 
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """One constraint's ``rows``, its share of the matrix and its quadratic share: its rows found and claimed, then read.
+        """One constraint's ``rows``, its share of the matrix and its quadratic share: its rows found and assigned, then their right-hand sides and coefficients read off the data.
 
         Every row absence leaves is built, a row with no variable term too:
         ``0 >= 10`` is infeasible. A constraint whose ``where`` admits no row
@@ -427,7 +427,7 @@ class Assembly:
             return self._without_a_row(name, c)
         terms = self._lhs_minus_rhs(name, c)
         index = self._row_index(name, c, presences_of(terms.every))
-        rows = self._claimed_rows(name, c, index)
+        rows = self._assigned_rows(name, c, index)
         return self._rhs_and_coefficients(name, c, rows, terms)
 
     def _row_index(self, name: str, c: program.Constraint, presences: Sequence[Presence]) -> pl.DataFrame:
@@ -443,8 +443,8 @@ class Assembly:
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         return index
 
-    def _claimed_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Indexed:
-        """The rows *index* lists, claimed for constraint *name*: a read finds it there, and the next free row moves past them."""
+    def _assigned_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Indexed:
+        """The rows *index* lists, assigned to constraint *name*: a read of the solution finds it there, and the next free row moves past them."""
         held = self.constraints[name] = indices.indexed(
             self.scope, ('constraint', name), c.dims, c.where, index, self.n_rows
         )
@@ -474,7 +474,7 @@ class Assembly:
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self._claimed_rows(name, c, self._empty_table(c.dims, ROW))
+        self._assigned_rows(name, c, self._empty_table(c.dims, ROW))
         return _stack([], _ROWS), None, None
 
     def _lhs_minus_rhs(self, name: str, c: program.Constraint) -> ExpressionTerms:
@@ -515,7 +515,7 @@ class Assembly:
         constants, (built,), stacked = collected_groups(counted, [rows_query], asked.values())
         coverage.refuse_null_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
-        (sides,), read = collected_groups(
+        (sides,), answers = collected_groups(
             [rows.lazy().select(_magnitude_sides(('rhs',)))],
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
         )
@@ -523,7 +523,7 @@ class Assembly:
         if not linear and not terms.quadratic:
             return rows, None, None
         collapsed = {}
-        for keys, share, answer in zip(asked, stacked, read, strict=True):
+        for keys, share, answer in zip(asked, stacked, answers, strict=True):
             facts = answer.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#nulls'], facts['#inf'], subject, c.lhs, c.rhs)
             collapsed[keys] = _collapsed_share(share, facts, keys)
@@ -662,9 +662,9 @@ class Assembly:
         constants, totals, stacked = collected_groups(counted, sums, asked.values())
         coverage.refuse_null_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
-        read = collected_all(_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True))
+        answers = collected_all(_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True))
         collapsed = {}
-        for keys, share, answer in zip(asked, stacked, read, strict=True):
+        for keys, share, answer in zip(asked, stacked, answers, strict=True):
             facts = answer.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#nulls'], facts['#inf'], 'objective', o.expression)
             collapsed[keys] = _collapsed_share(share, facts, keys, space=self.n_cols if keys == (COL,) else None)
