@@ -44,7 +44,6 @@ from specsolve._engine.terms import (
     fan_in,
     join_on,
     map_terms,
-    negate,
     presences_of,
     propagate_absence,
     refuse_a_term_without_the_dims,
@@ -158,7 +157,6 @@ class QueryBuilder:
     shared: frozenset[str] = frozenset()
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _held_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
-    _bare: dict[int, tuple[pl.LazyFrame, str, float]] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -289,28 +287,7 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         held = self.scope.variables[name]
         table = held.table.select(*held.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        self._bare[id(table)] = (table, name, 1.0)
-        return Term(held.dims, table, 'linear', presences=self._variable_presences(name))
-
-    def bare_variable(self, p: Term) -> tuple[str, float] | None:
-        """The variable *p* is and the coefficient it has at every coordinate, 1 or -1, else ``None``.
-
-        *p* is one bare, negated or summed over some of its dimensions. Known
-        by the table *p* holds, which [`_variable_term`][], [`negated`][] and
-        [`_sum_term`][] hand out: a variable scaled, shifted or otherwise
-        rewritten holds another table, so it is not bare. Each table is held
-        beside its id, so no other table takes that id while it is held.
-        """
-        held = self._bare.get(id(p.table))
-        return held[1:] if held is not None else None
-
-    def negated(self, p: Term) -> Term:
-        """*p* with its value negated; a bare variable stays one, at the opposite coefficient."""
-        out = negate(p)
-        if (bare := self.bare_variable(p)) is not None:
-            name, coefficient = bare
-            self._bare[id(out.table)] = (out.table, name, -coefficient)
-        return out
+        return Term(held.dims, table, 'linear', presences=self._variable_presences(name)).as_variable(name, 1.0)
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
@@ -473,9 +450,8 @@ class QueryBuilder:
             refuse_a_term_without_the_dims(p, missing, context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        if (bare := self.bare_variable(p)) is not None:
-            self._bare[id(table)] = (table, *bare)
-        return self._empty_sums(Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters))
+        summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)
+        return self._empty_sums(summed if p.bare is None else summed.as_variable(*p.bare))
 
     def _group_term(self, p: Term, columns: program.JoinColumns, context: str) -> Term:
         """Relabel the dimensions the join drops to the ones it adds, through its relation.
@@ -605,7 +581,7 @@ class _ExpressionWalk:
             )
             return ExpressionTerms((), (builder._dual_term(e.constraint),))
         if isinstance(e, program.Negate):
-            return map_terms(self.terms(e.operand), builder.negated)
+            return -self.terms(e.operand)
         if isinstance(e, program.Add):
             return self.terms(e.left) + self.terms(e.right)
         if isinstance(e, program.Multiply):
