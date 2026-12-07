@@ -680,6 +680,7 @@ Each word on the left is a retired name for a part of the code.
 | `positional term`, `positional terms` | a term read by position |
 | `join path` | read by join |
 | `parameter column`, `parameter columns` | a parameter read by position |
+| `laid out`, `lays out` | by coordinate, for a vector's values beside their coordinates |
 
 ## Extension checklists
 
