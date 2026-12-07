@@ -314,8 +314,8 @@ class Assembly:
         held, c = self.constraints[name], self.program.constraints[name]
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
-        read = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = steps.run(self._rhs_and_coefficients(name, c, held, read))
+        affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
+        share, coefficients, _ = steps.run(self._rhs_and_coefficients(name, c, held, affected))
         at = rows.get_column(ROW)
         lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')
         rows = _spliced(rows, lo, hi, share)
@@ -348,17 +348,18 @@ class Assembly:
     # ------------------------------------------------------------------
 
     def _build_variables(self, names: list[str]) -> list[pl.DataFrame]:
-        """Each of the variables *names*' share of ``cols``: their columns found at once and claimed in their order, then their bounds read at once.
+        """Each of the variables *names*' share of ``cols``: their columns found at once and assigned in their order, then their bounds read off the data at once.
 
         One whose columns fail to be found leaves the ones before it to be
-        claimed and read before it is raised ([`steps.attempted`][specsolve._engine.steps.attempted]).
+        assigned and their bounds read before it is raised ([`steps.attempted`][specsolve._engine.steps.attempted]).
         """
         entries = [(name, self.program.variables[name]) for name in names]
         indexes, failed = steps.attempted([self._column_index(v) for _, v in entries])
-        claimed = [
-            (name, v, self._claimed_columns(name, v, index)) for (name, v), index in zip(entries, indexes, strict=False)
+        assigned = [
+            (name, v, self._assigned_columns(name, v, index))
+            for (name, v), index in zip(entries, indexes, strict=False)
         ]
-        return steps.together([self._bounds(*entry) for entry in claimed], then_raise=failed)
+        return steps.together([self._bounds(*entry) for entry in assigned], then_raise=failed)
 
     def _column_index(self, v: program.Variable) -> Steps[pl.DataFrame]:
         """The coordinates *v* is built at, each with its column, counted from zero."""
@@ -366,10 +367,10 @@ class Assembly:
             return self._empty_table(v.dims, COL)
         return (yield from indices.table_steps(self.scope, v.dims, v.where, COL, 0))
 
-    def _claimed_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Indexed:
-        """The columns *index* lists, counted from the next free one and claimed for variable *name*.
+    def _assigned_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Indexed:
+        """The columns *index* lists, counted from the next free one and assigned to variable *name*.
 
-        An entry built later reads it there, and the next free column moves past them.
+        An entry built later finds it there, and the next free column moves past them.
         """
         held = self.variables[name] = indices.indexed(
             self.scope, ('variable', name), v.dims, v.where, _counted_from(index, COL, self.n_cols), self.n_cols
@@ -434,21 +435,21 @@ class Assembly:
         return built
 
     def _build_constraints(self) -> list[_ConstraintShare]:
-        """Every constraint's rows found at once and claimed in build order, then read at once.
+        """Every constraint's rows found at once and assigned in build order, then their right-hand sides and coefficients read off the data at once.
 
         Quadratic constraints build last, so their rows are a contiguous tail
         a sink takes as a slice; the sort is stable, so file order survives in
         each half. One whose rows fail to be found leaves the ones before it
-        to be claimed and read before it is raised
+        to be assigned and filled before it is raised
         ([`steps.attempted`][specsolve._engine.steps.attempted]).
         """
         ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
         indexes, failed = steps.attempted([self._row_index(name, c) for name, c in ordered])
-        claimed = [
-            (name, c, self._claimed_rows(name, c, index), terms)
+        assigned = [
+            (name, c, self._assigned_rows(name, c, index), terms)
             for (name, c), (index, terms) in zip(ordered, indexes, strict=False)
         ]
-        return steps.together([self._rhs_and_coefficients(*entry) for entry in claimed], then_raise=failed)
+        return steps.together([self._rhs_and_coefficients(*entry) for entry in assigned], then_raise=failed)
 
     def _row_index(self, name: str, c: program.Constraint) -> Steps[tuple[pl.DataFrame, ExpressionTerms | None]]:
         """The coordinates *c* is built at, each with its row, counted from zero, and the terms that narrow them.
@@ -470,10 +471,10 @@ class Assembly:
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         return index, terms
 
-    def _claimed_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Indexed:
-        """The rows *index* lists, counted from the next free one and claimed for constraint *name*.
+    def _assigned_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Indexed:
+        """The rows *index* lists, counted from the next free one and assigned to constraint *name*.
 
-        A read finds it there, and the next free row moves past them.
+        A read of the solution finds it there, and the next free row moves past them.
         """
         held = self.constraints[name] = indices.indexed(
             self.scope, ('constraint', name), c.dims, c.where, _counted_from(index, ROW, self.n_rows), self.n_rows
@@ -539,7 +540,7 @@ class Assembly:
         constants, (built,), stacked = yield from steps.ask_groups(counted, [rows_query], asked.values())
         coverage.refuse_null_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
-        (sides,), read = yield from steps.ask_groups(
+        (sides,), answers = yield from steps.ask_groups(
             [rows.lazy().select(_magnitude_sides(('rhs',)))],
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
         )
@@ -547,7 +548,7 @@ class Assembly:
         if not linear and not terms.quadratic:
             return rows, None, None
         collapsed = {}
-        for keys, share, answer in zip(asked, stacked, read, strict=True):
+        for keys, share, answer in zip(asked, stacked, answers, strict=True):
             facts = answer.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#nulls'], facts['#inf'], subject, c.lhs, c.rhs)
             collapsed[keys] = yield from _collapsed_share(share, facts, keys)
@@ -686,11 +687,11 @@ class Assembly:
         constants, totals, stacked = yield from steps.ask_groups(counted, sums, asked.values())
         coverage.refuse_null_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
-        read = yield from steps.ask_all(
+        answers = yield from steps.ask_all(
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)]
         )
         collapsed = {}
-        for keys, share, answer in zip(asked, stacked, read, strict=True):
+        for keys, share, answer in zip(asked, stacked, answers, strict=True):
             facts = answer.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#nulls'], facts['#inf'], 'objective', o.expression)
             collapsed[keys] = yield from _collapsed_share(
