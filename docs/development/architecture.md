@@ -681,7 +681,6 @@ Each word on the left is a retired name for a part of the code.
 | `join path` | read by join |
 | `parameter column`, `parameter columns` | a parameter read by position |
 | `laid out`, `lays out` | by coordinate, for a vector's values beside their coordinates |
-| `constant side`, `constant sides` | constant, for what a constraint compares its variables to |
 
 ## Extension checklists
 

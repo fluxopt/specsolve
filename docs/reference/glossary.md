@@ -82,6 +82,11 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 **Constraint**
 : An entry the solution must hold: one row of the model per coordinate.
 
+**Constant**
+: What a constraint compares its variables to: its terms with no variable,
+  usually written on the right-hand side, such as `demand` in
+  `p + import >= demand`. A constant written on the left moves to the right.
+
 **Relation**
 : A named map between dimensions, such as the bus each generator sits on. Its
   rows arrive with the data.
@@ -252,6 +257,7 @@ word to write. A plural is refused with its word.
 | `matrix entry` | coefficient |
 | `slot` | coordinate; position, for where a solver index lands |
 | `hole` | gap, for a coordinate with no row or no value |
+| `constant side`, `constant sides` | constant |
 | `model tables`, `indexed table` | sink tables, index table |
 | `door` | the function by name: `tidy_sources`, `as_program` |
 | `held sweep`, `spilled sweep` | a sweep in memory, an archived sweep |
