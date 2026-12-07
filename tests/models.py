@@ -1650,7 +1650,7 @@ def update_reach_sources() -> dict[str, pl.DataFrame]:
     }
 
 
-#: One parameter in each role: `cap` a bound, `demand` a constant side, `price`
+#: One parameter in each role: `cap` a bound, `demand` a constant, `price`
 #: a cost, and `on` and `eff` unused until a case writes them in.
 UPDATE_ROLES = {
     'dimensions': {'generator': {'dtype': 'str'}},

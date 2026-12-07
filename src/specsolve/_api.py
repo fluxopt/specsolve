@@ -308,7 +308,7 @@ class Model:
         ([`attach_sources`][]); with no standing build, as after a failure,
         every source is read again. A change of numbers alone
         ([`numbers_only`][specsolve._engine.assembly.numbers_only]) reads
-        again only the bounds, constant sides, linear coefficients and
+        again only the bounds, constants, linear coefficients and
         objective it feeds
         ([`spliced_model`][specsolve._engine.assembly.spliced_model]);
         anything else builds in full. The loaded solver

@@ -3,7 +3,7 @@
 Everything else in this lane reads a missing row of a ``missing: 0`` parameter as a
 zero coefficient (the absence rules). These are the two places that reading
 has no answer for: **a divisor**, where zero is not a divisor at all, and **a
-constant side**, where zero is the bound rather than the absence of one. Both
+constant**, where zero is the bound rather than the absence of one. Both
 are decided against the rows the entry actually builds, so a ``where``
 that removed the coordinate has already answered. A ``missing: absent``
 parameter is never asked: its missing row removes the row it would have
@@ -50,7 +50,7 @@ def gaps_under(array: Any, mask: Any) -> int:
 
 
 def check_constant_side_covers(name: str, row: program.Constraint, ctx: EvaluationContext, mask: Any) -> None:
-    """A comparison's constant side must have values wherever the row is built.
+    """A comparison's constant must have values wherever the row is built.
 
     A missing row is read as 0, and where that zero is a constant term it *is*
     the bound — `x <= cap` becomes `x <= 0`, and `x + hi <= 100` becomes
@@ -142,7 +142,7 @@ def check_divisors_cover(
     gap. Two things can already have removed a coordinate — the row's own
     ``where``, and the condition on a variable in the numerator — and either is
     enough, so the requirement is their conjunction, narrowed at a ``cases:``
-    region like the constant side is.
+    region like the constant is.
 
     Reached before :func:`~tests.linopy_lane.builder._eval`, the last moment the
     gap is visible: :func:`absence.coefficient` fills an uncovered coordinate with

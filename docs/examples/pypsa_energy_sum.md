@@ -223,7 +223,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
 attributes to ±∞ and emits a row only where the value is finite. Here the
 tables are short, one row in `e_sum_max` and one in `e_sum_min`, and the
 constraint carries `where: e_sum_max`. Leaving the `where:` off is refused at
-load time. A missing row on a comparison's constant side would be the bound,
+load time. A missing row of a comparison's constant would be the bound,
 so `x <= 0` would bind where the model said nothing.
 
 **The snapshot weightings are not 1, and that changes what a dual means.** They
