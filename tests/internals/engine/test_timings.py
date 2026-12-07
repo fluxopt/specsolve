@@ -110,10 +110,10 @@ class TestTheLapsOfABuildAndItsRuns:
             monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
             real = assembly.Assembly._shares
 
-            def slow(self, entry):
-                if entry.name == 'balance':
+            def slow(self, name, *args):
+                if name == 'balance':
                     added[0] += 10.0
-                return real(self, entry)
+                return real(self, name, *args)
 
             monkeypatch.setattr(assembly.Assembly, '_shares', slow)
             model.update(NUMBERS)

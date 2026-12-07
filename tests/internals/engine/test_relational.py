@@ -573,6 +573,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param([], 'sum(x) <= 1', None, id='summed-over-every-dimension'),
             pytest.param(['c', 'a', 'b'], 'x <= 1', None, id='not-summed'),
             pytest.param(['b', 'c'], '1 <= sum(x, over=a)', None, id='on-the-right'),
+            pytest.param(['b', 'c'], '-sum(x, over=a) >= -1', None, id='negated'),
             pytest.param(['b', 'c'], 'sum(x, over=a) + sum(x, over=a) <= 1', None, id='twice'),
             pytest.param(['b', 'c'], 'sum(x, over=[a, b]) <= cap', None, id='a-term-over-fewer-dimensions'),
             pytest.param(['b', 'c'], 'sum(x, over=a) <= 1', 'open', id='a-condition-on-the-rows'),
@@ -661,10 +662,19 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(('a',), True, 40, id='a-condition-on-what-the-sum-removes'),
         ],
     )
+    @pytest.mark.parametrize(
+        'expression',
+        [
+            pytest.param('sum(x, over=a) <= 1', id='on-the-left'),
+            pytest.param('1 >= sum(x, over=a)', id='on-the-right'),
+            pytest.param('-sum(x, over=a) >= -1', id='negated'),
+            pytest.param('sum(-x, over=a) >= -1', id='negated-under-the-sum'),
+        ],
+    )
     def test_a_sum_of_a_bare_variable_is_computed_not_joined_and_sorted(
-        self, reads: tuple[str, ...], removes: bool, expected: int, monkeypatch: pytest.MonkeyPatch
+        self, expression: str, reads: tuple[str, ...], removes: bool, expected: int, monkeypatch: pytest.MonkeyPatch
     ):
-        """`sum(x, over=a)` on every `(b, c)` is computed in row order, so it skips the step that joins and sorts terms."""
+        """`sum(x, over=a)` on every `(b, c)`, on either side or under a minus, is computed in row order, so it skips the step that joins and sorts terms."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
         spec = {
             'dimensions': {d: {'dtype': 'int'} for d in sizes},
@@ -672,7 +682,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             'variables': {
                 'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
             },
-            'constraints': {'c': {'dims': ['b', 'c'], 'expression': 'sum(x, over=a) <= 1'}},
+            'constraints': {'c': {'dims': ['b', 'c'], 'expression': expression}},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
         sources = {d: list(range(n)) for d, n in sizes.items()}

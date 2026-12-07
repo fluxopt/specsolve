@@ -164,7 +164,7 @@ class QueryBuilder:
     shared: frozenset[str] = frozenset()
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _held_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
-    _bare: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
+    _bare: dict[int, tuple[pl.LazyFrame, str, float]] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -291,7 +291,7 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         held = self.scope.variables[name]
         table = held.table.select(*held.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        self._bare[id(table)] = (table, name)
+        self._bare[id(table)] = (table, name, 1.0)
         columns = positional.variable_term(self.scope, name)
         body = (
             table
@@ -300,16 +300,25 @@ class QueryBuilder:
         )
         return Term(held.dims, body, 'linear', presences=self._variable_presences(name))
 
-    def bare_variable(self, p: Term) -> str | None:
-        """The variable *p* is, bare or summed over some of its dimensions, else ``None``.
+    def bare_variable(self, p: Term) -> tuple[str, float] | None:
+        """The variable *p* is and the coefficient it has at every coordinate, 1 or -1, else ``None``.
 
-        Known by the table *p* holds, which [`_variable_term`][] and
+        *p* is one bare, negated or summed over some of its dimensions. Known
+        by the table *p* holds, which [`_variable_term`][], [`negated`][] and
         [`_sum_term`][] hand out: a variable scaled, shifted or otherwise
         rewritten holds another table, so it is not bare. Each table is held
         beside its id, so no other table takes that id while it is held.
         """
         held = self._bare.get(id(p.table))
-        return held[1] if held is not None else None
+        return held[1:] if held is not None else None
+
+    def negated(self, p: Term) -> Term:
+        """*p* with its value negated; a bare variable stays one, at the opposite coefficient."""
+        out = negate(p)
+        if (bare := self.bare_variable(p)) is not None:
+            name, coefficient = bare
+            self._bare[id(out.table)] = (out.table, name, -coefficient)
+        return out
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
@@ -472,8 +481,8 @@ class QueryBuilder:
             refuse_a_term_without_the_dims(p, missing, context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        if (variable := self.bare_variable(p)) is not None:
-            self._bare[id(table)] = (table, variable)
+        if (bare := self.bare_variable(p)) is not None:
+            self._bare[id(table)] = (table, *bare)
         return self._empty_sums(Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters))
 
     def _group_term(self, p: Term, columns: program.JoinColumns, context: str) -> Term:
@@ -604,10 +613,9 @@ class _ExpressionWalk:
             )
             return ExpressionTerms((), (builder._dual_term(e.constraint),))
         if isinstance(e, program.Negate):
-            return map_terms(self.terms(e.operand), negate)
+            return map_terms(self.terms(e.operand), builder.negated)
         if isinstance(e, program.Add):
-            a, b = self.terms(e.left), self.terms(e.right)
-            return ExpressionTerms(a.linear + b.linear, a.constant + b.constant, a.quadratic + b.quadratic)
+            return self.terms(e.left) + self.terms(e.right)
         if isinstance(e, program.Multiply):
             return self._product(*(builder._factor(self.terms(f), f) for f in (e.left, e.right)))
         if isinstance(e, program.Divide):

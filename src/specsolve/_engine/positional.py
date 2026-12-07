@@ -223,10 +223,8 @@ def product(a: PositionalTerm, c: PositionalTerm, as_table: Callable[[], pl.Lazy
     return PositionalTerm(lambda at: a.values(at) * c.values(at), as_table, a.columns, a.last_column)
 
 
-def coefficients(
-    terms: Sequence[tuple[PositionalTerm, float]], coordinates: pl.LazyFrame, at: Positions
-) -> pl.LazyFrame:
-    """The coefficients of *terms*, each a body and its sign, on the rows *coordinates* lists as ``(ROW, POSITION)``.
+def coefficients(terms: Sequence[PositionalTerm], coordinates: pl.LazyFrame, at: Positions) -> pl.LazyFrame:
+    """The coefficients of *terms* on the rows *coordinates* lists as ``(ROW, POSITION)``.
 
     Returns:
         ``(ROW, COL, COEFF)`` as a query, in ``(ROW, COL)`` order where
@@ -237,9 +235,9 @@ def coefficients(
         variables: each row's coefficients are a list, one entry per term,
         exploded in place, so no sort runs and no tie is left to a merge.
     """
-    laid_out = sorted(terms, key=lambda term: term[0].last_column)
-    columns = [_columns_of(body, at).cast(pl.Int32) for body, _ in laid_out]
-    values = [(body.values(at) * sign).cast(pl.Float64) for body, sign in laid_out]
+    laid_out = sorted(terms, key=lambda body: body.last_column)
+    columns = [_columns_of(body, at).cast(pl.Int32) for body in laid_out]
+    values = [body.values(at).cast(pl.Float64) for body in laid_out]
     if len(laid_out) == 1:
         placed = coordinates.select(ROW, columns[0].alias(COL), values[0].alias(COEFF))
     else:
@@ -249,15 +247,15 @@ def coefficients(
     return placed.filter(pl.col(COL) >= 0)
 
 
-def constant_sum(terms: Sequence[tuple[PositionalTerm, float]], at: Positions) -> pl.Expr:
-    """The sum of *terms*, each a constant body and its sign, on a table of the coordinates *at* describes.
+def constant_sum(terms: Sequence[PositionalTerm], at: Positions) -> pl.Expr:
+    """The sum of *terms*, each a constant, on a table of the coordinates *at* describes.
 
     Every term has a value at every coordinate, so the sum is owed nothing: no
     coordinate is a gap for a coverage check to find.
     """
     total: pl.Expr = pl.lit(0.0, dtype=pl.Float64)
-    for body, sign in terms:
-        total = total + body.values(at) * sign
+    for body in terms:
+        total = total + body.values(at)
     return total
 
 
