@@ -422,7 +422,7 @@ class Assembly:
         if is_empty(c, self.attached) or not self._admitted_rows(c):
             return self._without_a_row(name, c)
         terms = self._terms(name, c)
-        indexed = self._index_constraint(name, c, presences_of([*terms.linear, *terms.quadratic, *terms.constant]))
+        indexed = self._index_constraint(name, c, presences_of(terms.every))
         held = self._number_constraint(name, c, indexed)
         return self._shares(name, c, held, terms)
 
