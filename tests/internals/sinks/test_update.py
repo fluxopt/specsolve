@@ -100,7 +100,7 @@ def _prices(result: Any, program: Any) -> dict[str, pl.DataFrame] | None:
         return None
 
 
-def _laid_out_alike(got: pl.DataFrame, want: pl.DataFrame, *, values: bool, where: str) -> None:
+def _alike_by_coordinate(got: pl.DataFrame, want: pl.DataFrame, *, values: bool, where: str) -> None:
     """*got* is *want*'s table: same coordinates in the same order, same numbers."""
     assert got.drop('value').equals(want.drop('value')), f'{where}: came back keyed or ordered differently'
     if values:
@@ -136,7 +136,7 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
                         )
                         unique = port['name'] not in ALTERNATE_OPTIMA
                         for name in program.variables:
-                            _laid_out_alike(
+                            _alike_by_coordinate(
                                 got.primal(name),
                                 reference.primal(name),
                                 values=wanted is not None and unique,
@@ -144,7 +144,9 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
                             )
                         for name in wanted or {}:
                             exact = name not in NONUNIQUE_PRICES.get(port['name'], set())
-                            _laid_out_alike(got.dual(name), wanted[name], values=exact, where=f'{where} {name} price')
+                            _alike_by_coordinate(
+                                got.dual(name), wanted[name], values=exact, where=f'{where} {name} price'
+                            )
 
                 if not step:
                     assert model.metrics().solver_instances == 1, (

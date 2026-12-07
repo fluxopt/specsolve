@@ -144,7 +144,9 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
 
             assert updated.objective == pytest.approx(reference.objective), 'the update reached a different optimum'
             for name in program.variables:
-                assert updated.primal(name).equals(reference.primal(name)), f"'{name}' came back laid out differently"
+                assert updated.primal(name).equals(reference.primal(name)), (
+                    f"'{name}' came back keyed or ordered differently"
+                )
             for name in _priced(program):
                 assert updated.dual(name).equals(reference.dual(name)), f"'{name}' came back priced differently"
 

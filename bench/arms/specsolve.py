@@ -263,7 +263,7 @@ def sweep(sink: str, prepared: tuple[Path, dict[str, str]]) -> Counts:
 def read_setup(prepared: tuple[Path, dict[str, str]], into: str) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """A build and an answer to it, before the clock — every column and row zero, reported optimal.
 
-    What reading an answer back costs is set by how many values it lays out,
+    What reading an answer back costs is set by how many values it sets by coordinate,
     not by what they are, so no solver runs. A model with an integer variable
     gets no duals, as a real solve leaves it.
     """
@@ -297,7 +297,7 @@ def read(model: Any, answer: Any, into: str) -> Counts:
     ``Model._with_record_fields`` as a solve's does, so what `solve` attaches
     is timed too; a checkout older than it reads the engine's answer as it is.
     """
-    result = _laid_out(model, answer)
+    result = _by_coordinate(model, answer)
     if (with_record_fields := getattr(model, '_with_record_fields', None)) is not None:
         result = with_record_fields(result, 'highs', None, ())
     if into == 'frames':
@@ -332,8 +332,8 @@ def _discrete(model: Any) -> list[str]:
     return named(model._built)
 
 
-def _laid_out(model: Any, answer: Any) -> Any:
-    """*answer* laid out against *model*'s build as a result: ``readback.result``, or ``Engine._answered`` before it."""
+def _by_coordinate(model: Any, answer: Any) -> Any:
+    """*answer* by coordinate of *model*'s build, as a result: ``readback.result``, or ``Engine._answered`` before it."""
     if (engine := getattr(model, '_engine', None)) is None:
         from specsolve._engine import readback
 

@@ -297,7 +297,7 @@ class Metrics(NamedTuple):
     handoff_seconds: float
     #: The solver's own run, up to the vectors it returns.
     solve_seconds: float
-    #: Those vectors laid out by coordinate as the result, and when and how it
+    #: Those vectors by coordinate, as the result, and when and how it
     #: was solved recorded on it. Its tables are read lazily, so turning one
     #: into rows is spent where it is read: in [`archive_seconds`][] for an
     #: archive, in your code otherwise.

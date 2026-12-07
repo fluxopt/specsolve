@@ -285,7 +285,7 @@ def test_read(
     arm: str,
     into: str,
 ) -> None:
-    """What reading a solve's answer back costs: every value laid out against the build, *into* frames or onto disk.
+    """What reading a solve's answer back costs: every value set by coordinate of the build, *into* frames or onto disk.
 
     The answer is a full-length one built in `read_setup`, so no solver runs and
     the cost is the rung's rather than the solve's, at every rung. Sink-free,
