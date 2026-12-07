@@ -12,11 +12,10 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._attached import row_major
 from specsolve._names import LABEL, POSITION, VALUE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from mathspec import program
     from polars._typing import JoinStrategy, MaintainOrderJoin
@@ -132,15 +131,6 @@ class Scope:
             null = pl.LazyFrame({alias: [None]}, schema={alias: values.collect_schema()[alias]})
             values = pl.concat([values, null]).head(1)
         return join_on(table, values, entry.dims, how, maintain_order)
-
-    def row_major(self, dims: tuple[str, ...], positions: Callable[[str], pl.Expr]) -> pl.Expr:
-        """A coordinate's row-major position in the declared product of *dims*, contiguous over the full product.
-
-        A solver index, a bound's position and a set's position all read this one rule, so two
-        builds of one model agree on every index. *positions* reads a dimension's
-        position off the table in hand.
-        """
-        return row_major((self.attached.dimensions[d].size for d in dims), (positions(d) for d in dims))
 
     def position_of(self, dim: str) -> pl.Expr:
         """A *dim* value column as that dimension's position.

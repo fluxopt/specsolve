@@ -210,7 +210,7 @@ class QueryBuilder:
         if values.select(pl.len()).pipe(collected).item() != expected:
             return None
 
-        position = self.scope.row_major(held.dims, self.scope.position_of)
+        position = self.scope.attached.positions(held.dims).of(self.scope.position_of)
         pairs = values.select(position.alias('__at__'), pl.col(VALUE)).pipe(collected)
         return table.with_columns(pl.Series(alias, _scattered(pairs['__at__'], pairs[VALUE], expected)))
 
