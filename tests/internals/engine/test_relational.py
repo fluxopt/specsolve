@@ -1148,6 +1148,17 @@ class TestThePositionalHandoff:
         sparse = override(DENSE_BOUND_SPEC, **{'parameters.avail.missing': 'absent'})
         assert _aligned_for(sparse, holey, monkeypatch) == {'avail': False}
 
+    def test_a_scalar_bound_is_read_by_position(self, monkeypatch):
+        """A variable over no dimensions has one row, and a parameter over none one value, so the two line up."""
+        spec = {
+            'parameters': {'cap': {'dims': []}},
+            'variables': {'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+            'objective': {'sense': 'maximize', 'expression': 'x'},
+        }
+        assert _aligned_for(spec, {'cap': 7.5}, monkeypatch) == {'cap': True}, 'the scalar bound is read by position'
+        with sps.solve(spec, {'cap': 7.5}) as result:
+            assert result.objective == pytest.approx(7.5, rel=RTOL), 'x sits at its bound'
+
     def test_a_table_as_tall_as_its_product_that_misses_a_coordinate_is_refused_rather_than_read(self):
         """`encoded` refuses a repeated coordinate, so only a caller of the engine can hold one; read by position, the gap would take another coordinate's bound."""
         program = sps.check(
