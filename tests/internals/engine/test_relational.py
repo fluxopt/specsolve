@@ -308,7 +308,7 @@ class TestTheIndexSpace:
         )
         assert built.height == rows, 'the survivors over the dimensions read, at each coordinate of the rest'
 
-        monkeypatch.setattr(indices, '_read', lambda dims, condition, presences=(): dims)
+        monkeypatch.setattr(indices, '_condition_dims', lambda dims, condition, presences=(): dims)
         assert built.equals(index_table()), 'the index table narrowing the full product gives'
 
     def test_a_constraint_its_terms_narrow_is_present_at_its_own_rows(self):
