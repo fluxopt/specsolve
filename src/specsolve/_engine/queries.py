@@ -647,21 +647,20 @@ class _ExpressionWalk:
             f'in {self.context}: a quadratic product in an affine position'
         )
         a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
-        quadratic = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in a.quadratic for c in b_one)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in b.quadratic for c in a_one)
-        linear = tuple(times_constant(t, c, t.kind) for t in a.linear for c in b_one)
-        linear += tuple(times_constant(t, c, t.kind) for t in b.linear for c in a_one)
-        a_carries, b_carries = bool(a.linear or a.quadratic), bool(b.linear or b.quadratic)
-        constant = tuple(
+        a_carrying, b_carrying = a.linear + a.quadratic, b.linear + b.quadratic
+        products = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
+        products += tuple(times_constant(t, c) for t in a_carrying for c in b_one)
+        products += tuple(times_constant(t, c) for t in b_carrying for c in a_one)
+        products += tuple(
             replace(
-                times_constant(x, c, 'constant'),
-                parameters=(frozenset() if b_carries else x.parameters) | (frozenset() if a_carries else c.parameters),
+                times_constant(x, c),
+                parameters=(frozenset() if b_carrying else x.parameters)
+                | (frozenset() if a_carrying else c.parameters),
             )
             for x in a.constant
             for c in b.constant
         )
-        return ExpressionTerms(linear + quadratic + constant)
+        return ExpressionTerms(products)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
@@ -677,11 +676,7 @@ class _ExpressionWalk:
         )
         assert len(b.constant) == 1, 'a variable-free divisor is added up to one term'
         inv = self.builder._read_divisor(b.constant[0]) if self.reported else b.constant[0]
-        a = map_terms(a, lambda p: spread_term(self.scope, p, inv.dims))
-        linear = tuple(times_constant(t, inv, t.kind, divide=True) for t in a.linear)
-        quadratic = tuple(times_constant(q, inv, 'quadratic', divide=True) for q in a.quadratic)
-        constant = tuple(times_constant(x, inv, 'constant', divide=True) for x in a.constant)
-        return ExpressionTerms(linear + quadratic + constant)
+        return map_terms(a, lambda p: times_constant(spread_term(self.scope, p, inv.dims), inv, divide=True))
 
     def _power(self, e: program.Power) -> ExpressionTerms:
         """``a ** b``, where neither side carries a variable; each side is added up first."""
