@@ -117,13 +117,14 @@ class TestWhatLeavesAndWhatStays:
         """The matrix share stacks the terms a row is built from; a zero left out is one fewer."""
         nothing_by_position(monkeypatch.setattr)
         stacked = []
-        share = assembly.Assembly._matrix_share
+        query = assembly.Assembly._linear_query
 
-        def spied(self, tables, name, *expressions):
-            stacked.append(pl.concat(tables).collect().height)
-            return share(self, tables, name, *expressions)
+        def spied(self, held, linear):
+            placed, known = query(self, held, linear)
+            stacked.append(placed.collect().height)
+            return placed, known
 
-        monkeypatch.setattr(assembly.Assembly, '_matrix_share', spied)
+        monkeypatch.setattr(assembly.Assembly, '_linear_query', spied)
         sps.build({**SPEC, 'constraints': _row(expression)}, SOURCES).close()
         assert stacked == [terms], f'{expression} stacked {stacked} terms, not {terms}'
 

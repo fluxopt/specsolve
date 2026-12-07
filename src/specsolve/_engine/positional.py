@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from specsolve._collect import collected
-from specsolve._names import COEFF, COL, POSITION, VALUE
+from specsolve._names import COEFF, COL, POSITION, ROW, VALUE
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -223,30 +223,30 @@ def product(a: PositionalTerm, c: PositionalTerm, as_table: Callable[[], pl.Lazy
     return PositionalTerm(lambda at: a.values(at) * c.values(at), as_table, a.columns, a.last_column)
 
 
-def coefficients(terms: Sequence[tuple[PositionalTerm, float]], positions: pl.Series, at: Positions) -> pl.DataFrame:
-    """The coefficients of *terms*, each a body and its sign, at the coordinates *positions* gives and *at* describes.
+def coefficients(
+    terms: Sequence[tuple[PositionalTerm, float]], coordinates: pl.LazyFrame, at: Positions
+) -> pl.LazyFrame:
+    """The coefficients of *terms*, each a body and its sign, on the rows *coordinates* lists as ``(ROW, POSITION)``.
 
     Returns:
-        ``(index, COL, COEFF)`` in ``(index, COL)`` order, *index* counting
-        *positions*. A term whose variable has no column at a coordinate
-        holds no coefficient there. Within a coordinate the terms are laid
-        out by ``last_column``, which is column order for terms over
-        different variables: each coordinate's coefficients are a list, one
-        entry per term, exploded in place, so no sort runs and no tie is left
-        to a merge.
+        ``(ROW, COL, COEFF)`` as a query, in ``(ROW, COL)`` order where
+        *coordinates* is in ``ROW`` order. *at* describes the positions. A
+        term whose variable has no column at a coordinate holds no
+        coefficient there. Within a row the terms are laid out by
+        ``last_column``, which is column order for terms over different
+        variables: each row's coefficients are a list, one entry per term,
+        exploded in place, so no sort runs and no tie is left to a merge.
     """
-    index = pl.int_range(positions.len(), dtype=pl.Int64, eager=True).set_sorted()
     laid_out = sorted(terms, key=lambda term: term[0].last_column)
     columns = [_columns_of(body, at).cast(pl.Int32) for body, _ in laid_out]
     values = [(body.values(at) * sign).cast(pl.Float64) for body, sign in laid_out]
-    coordinates = pl.LazyFrame({'index': index, POSITION: positions})
     if len(laid_out) == 1:
-        placed = coordinates.select('index', columns[0].alias(COL), values[0].alias(COEFF))
+        placed = coordinates.select(ROW, columns[0].alias(COL), values[0].alias(COEFF))
     else:
         placed = coordinates.select(
-            'index', pl.concat_list(columns).alias(COL), pl.concat_list(values).alias(COEFF)
+            ROW, pl.concat_list(columns).alias(COL), pl.concat_list(values).alias(COEFF)
         ).explode(COL, COEFF)
-    return placed.filter(pl.col(COL) >= 0).pipe(collected)
+    return placed.filter(pl.col(COL) >= 0)
 
 
 def constant_sum(terms: Sequence[tuple[PositionalTerm, float]], at: Positions) -> pl.Expr:

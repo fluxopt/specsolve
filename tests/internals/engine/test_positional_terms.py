@@ -20,6 +20,7 @@ from specsolve._engine import assembly, coverage, positional
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Presence, Term
+from specsolve._names import COL, ROW
 from specsolve.errors import DataError, SpecsolveError
 from tests.conftest import nothing_by_position
 
@@ -82,16 +83,19 @@ pytestmark = pytest.mark.usefixtures('read_by_position')
 def _built(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
     """The model as written, and how each constraint with a linear term found its coefficients, in file order."""
     placed: list[str] = []
-    by_position, by_join = assembly.Assembly._placed_by_position, assembly.Assembly._matrix_share
+    by_position, linear_query = positional.coefficients, assembly.Assembly._linear_query
     computed = assembly.Assembly._computed_coefficients
 
-    def spied_position(self, *args, **kwargs):
+    def spied_position(*args):
         placed.append(BY_POSITION)
-        return by_position(self, *args, **kwargs)
+        return by_position(*args)
 
-    def spied_join(self, *args):
-        placed.append(BY_JOIN)
-        return by_join(self, *args)
+    def spied_query(self, *args):
+        before = len(placed)
+        query, known = linear_query(self, *args)
+        if query is not None and len(placed) == before:
+            placed.append(BY_JOIN)
+        return query, known
 
     def spied_computed(self, *args):
         share = computed(self, *args)
@@ -100,8 +104,8 @@ def _built(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatc
         return share
 
     with monkeypatch.context() as patched:
-        patched.setattr(assembly.Assembly, '_placed_by_position', spied_position)
-        patched.setattr(assembly.Assembly, '_matrix_share', spied_join)
+        patched.setattr(positional, 'coefficients', spied_position)
+        patched.setattr(assembly.Assembly, '_linear_query', spied_query)
         patched.setattr(assembly.Assembly, '_computed_coefficients', spied_computed)
         sps.write(spec, sources, path)
     return path.read_text(), placed
@@ -119,18 +123,18 @@ def _joined(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPat
 def _sided(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
     """The model as written, and how each constraint's right-hand side was read, in file order."""
     read: list[str] = []
-    by_position, by_join = assembly.Assembly._sides_by_position, coverage.constant_side
+    by_position, by_join = positional.constant_sum, coverage.constant_side
 
-    def spied_position(self, *args, **kwargs):
+    def spied_position(*args):
         read.append(BY_POSITION)
-        return by_position(self, *args, **kwargs)
+        return by_position(*args)
 
     def spied_join(*args, **kwargs):
         read.append(BY_JOIN)
         return by_join(*args, **kwargs)
 
     with monkeypatch.context() as patched:
-        patched.setattr(assembly.Assembly, '_sides_by_position', spied_position)
+        patched.setattr(positional, 'constant_sum', spied_position)
         patched.setattr(coverage, 'constant_side', spied_join)
         sps.write(spec, sources, path)
     return path.read_text(), read
@@ -287,15 +291,24 @@ class TestTheModelIsTheOneTheJoinsBuild:
 
 
 class TestWhatIsHeldByPositionAndWhatIsNot:
-    def test_terms_that_name_a_later_variable_first_are_placed_without_a_sort(
+    def test_terms_that_name_a_later_variable_first_are_placed_in_column_order(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """`late` is declared after `x`, so in file order its coefficient would lead each row and the share would be sorted."""
-        sorts = []
-        monkeypatch.setattr(assembly, '_sorted', lambda stacked, keys: sorts.append(keys) or stacked.sort(*keys))
+        """`late` is declared after `x`, so in file order its coefficient would lead each row; the share is told to be in order and is not read for it."""
+        shares = []
+        by_position = positional.coefficients
+
+        def spied(*args):
+            placed = by_position(*args)
+            shares.append(placed.collect())
+            return placed
+
+        monkeypatch.setattr(positional, 'coefficients', spied)
         spec = {**SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'late - a * x <= 10'}}}
         sps.build(spec, SOURCES).close()
-        assert not sorts, f'the share of two terms over two variables was sorted by {sorts}'
+        (share,) = shares
+        assert share.height == 80, f'40 rows hold two coefficients each, and {share.height} were placed'
+        assert share.equals(share.sort(ROW, COL)), 'the two terms of a row left out of column order'
 
     def test_a_variable_narrowed_to_few_coordinates_is_not_held_by_position(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -406,14 +419,14 @@ class TestWhatAReadByPositionRefuses:
 
         spec = {**SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'a * x <= 10'}}}
         placed: list[str] = []
-        by_position = assembly.Assembly._placed_by_position
+        by_position = positional.coefficients
 
-        def spied(self, *args, **kwargs):
+        def spied(*args):
             placed.append(BY_POSITION)
-            return by_position(self, *args, **kwargs)
+            return by_position(*args)
 
         monkeypatch.setattr(QueryBuilder, '_variable_term', narrowed)
-        monkeypatch.setattr(assembly.Assembly, '_placed_by_position', spied)
+        monkeypatch.setattr(positional, 'coefficients', spied)
         with sps.build(spec, SOURCES) as model:
             metrics = model.metrics()
         assert placed == [BY_POSITION], f'the term was placed by {placed}, and its body is still held by position'

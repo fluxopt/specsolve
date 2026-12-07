@@ -7,7 +7,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _collect as collect
-from specsolve._collect import collected
+from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope, position_column
 from specsolve._names import COL
@@ -64,6 +64,24 @@ class TestTheOrderATableIsCollectedIn:
             product = Scope(built.program, built.attached, built.variables).product(('a', 'b')).pipe(collected)
         positions = product.select(position_column('a'), position_column('b')).rows()
         assert positions == sorted(positions), 'row-major: `a` varies slowest'
+
+    def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
+        """One pass answers every group, and each answer goes back to the group and the place it was asked in."""
+        passes = []
+        original = pl.collect_all
+
+        def recording(tables, **kwargs):
+            passes.append(len(tables))
+            return original(tables, **kwargs)
+
+        monkeypatch.setattr(pl, 'collect_all', recording)
+        ones, none, pair = collected_groups(
+            [pl.LazyFrame({'a': [1]})], [], [pl.LazyFrame({'b': [2]}), pl.LazyFrame({'c': [3]})]
+        )
+        assert passes == [3], 'the three tables of the three groups are collected in one pass'
+        assert [table.columns for table in ones] == [['a']], 'the first group holds its one table'
+        assert not none, 'a group that asked for nothing holds nothing'
+        assert [table.columns for table in pair] == [['b'], ['c']], 'the last group holds its two, in the order asked'
 
 
 @pytest.fixture
