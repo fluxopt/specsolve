@@ -153,7 +153,7 @@ class TestWhereThereIsNoneToRead:
 SCENARIOS = {**REDUCED_COST_SOURCES, 'total': pl.DataFrame({'scenario': ['low', 'high'], 'value': [5.0, 9.0]})}
 BY_HAND = {'low': [-1.0, 0.0, 1.0], 'high': [-2.0, -1.0, 0.0]}
 AXIS = sps.EachLabel('scenario')
-SHAPES = sweep_shapes('held', 'archiving', 'archived')
+SHAPES = sweep_shapes('in-memory', 'archiving', 'archived')
 
 
 class TestSweeps:

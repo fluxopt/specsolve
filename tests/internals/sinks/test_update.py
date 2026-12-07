@@ -591,7 +591,7 @@ class TestWhenTheSolverIsLoadedAgain:
 
 class TestAPushThatRaises:
     def test_a_push_that_stops_part_way_drops_the_solver(self, monkeypatch, solver_name):
-        """A push that raised after one coefficient left the solver held with a stale copy, so the change undone pushed nothing."""
+        """A push that raised after one coefficient left the loaded solver with a stale copy, so the change undone pushed nothing."""
         member = SOLVERS[solver_name]
         change = member._change_coefficients
 

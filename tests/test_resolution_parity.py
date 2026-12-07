@@ -227,7 +227,7 @@ class TestARowLeftWithNothing:
 def _both_lanes(spec, data) -> tuple[str, str, tuple[int, int]]:
     """Each lane's termination condition, and the rows each built as ``(linopy, relational)``.
 
-    The linopy lane solves with its zeros kept, so a row held on a zero coefficient stays a row.
+    The linopy lane solves with its zeros kept, so a row with a zero coefficient stays a row.
     """
     m = specsolve_linopy.build(spec, data)
     linopy_status = m.solve(solver_name='highs', io_api='direct', sanitize_zeros=False)[1]

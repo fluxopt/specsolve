@@ -479,7 +479,7 @@ class TestTheConventionThisLaneSpeaks:
         )
 
     def test_a_missing_zero_bound_reads_as_zero_on_both_lanes(self, yaml_file):
-        """`ub` is `missing: 0`, so `x` at `b` is held to 0 and only `a` runs, to 10."""
+        """`ub` is `missing: 0`, so `x` at `b` is capped at 0 and only `a` runs, to 10."""
         spec = yaml_file(_BOUND_SPEC.replace('ub: {dims: [f]}', 'ub: {dims: [f], missing: 0}'), 'zero.yaml')
         with differential(spec, dict(_BOUND_DATA)) as run:
             assert run.oracle == pytest.approx(10.0), 'b is bounded at 0, so the sum is a at 10'

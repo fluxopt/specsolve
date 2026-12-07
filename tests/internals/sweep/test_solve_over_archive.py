@@ -113,7 +113,7 @@ class TestArchivingAsTheFoldGoes:
         assert written['slice_axis'].unique().to_list() == [runs.key_name], 'the axis the sweep is cut on'
         assert written['slice'].to_list() == [str(key) for key in runs.keys], 'each slice key as text'
         held = getattr(runs, reader)
-        assert held.columns == [runs.key_name, *written.columns], 'the held table is the written one, keyed'
+        assert held.columns == [runs.key_name, *written.columns], 'the stored table is the written one, keyed'
 
     def test_a_slice_written_in_another_layout_is_refused_by_name(self, tmp_path):
         """A resume reads a slice's record back as values, so a file short of a column is refused by name."""
@@ -163,7 +163,7 @@ class TestArchivingAsTheFoldGoes:
             runs.scan('nope')
 
     def test_an_export_reads_the_key_off_each_row_and_skips_a_slice_with_none(self, sweep):
-        """A name is held per slice that produced it, so an export reads the key off the rows and not off a position."""
+        """A name is stored per slice that produced it, so an export reads the key off the rows and not off a position."""
         index = sweep._by_slice('primal')['p']
         assert list(index) == ['high', 'low', 'mid'], 'one table per slice, keyed by its own key'
         assert all(sweep.key_name not in table.columns for table in index.values()), 'the key column is dropped'

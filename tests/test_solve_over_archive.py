@@ -301,7 +301,7 @@ class TestResuming:
         ],
     )
     def test_a_resume_from_other_inputs_is_refused_and_touches_nothing(self, first, second, named, tmp_path):
-        """A resume rewrote the inputs with the second call's, and the manifest held neither carry nor lookahead."""
+        """A resume rewrote the inputs with the second call's, and the manifest had neither carry nor lookahead."""
         first(tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
         before = _the_files_under(tmp_path)
@@ -537,7 +537,7 @@ class TestEvaluateAcrossASweep:
             )
 
     def test_a_scanned_sweep_archive_evaluates_the_same(self, tmp_path):
-        """A sweep left on disk (`scan_archive`) evaluates against those tables, the same values held reads."""
+        """A sweep left on disk (`scan_archive`) evaluates against those tables, the same values a sweep in memory reads."""
         sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path / 'study.zip')
         expr = 'sum(p * cost, over=generator)'
         whole = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'whole').evaluate(expr)
@@ -617,7 +617,7 @@ class TestASweepArchive:
     def test_a_sweep_archive_read_whole_answers_the_table_readers(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """`read_archive` gives a held `Sweep`, `scan_archive` one that reads off the unpacked files."""
+        """`read_archive` gives a `Sweep` in memory, `scan_archive` one that reads off the unpacked files."""
         axis = sps.EachLabel('scenario')
         sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
         sps.solve_over(dispatch_yaml, sources, axis, archive=tmp_path / 'study.zip')

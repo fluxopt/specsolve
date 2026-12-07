@@ -88,7 +88,7 @@ variables:
       lower: neg_cap
       upper: cap
   r:
-    description: reserve held against an offer
+    description: reserve set aside against an offer
     dims: [offer]
     bounds:
       lower: 0

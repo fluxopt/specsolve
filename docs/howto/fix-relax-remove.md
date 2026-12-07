@@ -50,11 +50,11 @@ pinned = sps.build(pinnable, sources | {'p_lo': p_lo, 'p_hi': p_hi})
 unpinned = pinned.solve().objective
 
 hold = pl.when(pl.col('generator') == 'gas').then(60.0).otherwise(pl.col('value'))
-held = pinned.update({'p_lo': p_lo.with_columns(value=hold), 'p_hi': p_hi.with_columns(value=hold)}).solve().objective
+at_60 = pinned.update({'p_lo': p_lo.with_columns(value=hold), 'p_hi': p_hi.with_columns(value=hold)}).solve().objective
 
 pinning = pinned.metrics()
 print(f'{pinning.solver_instances} solver instance over {pinning.solves} solves — a pin moves bounds, not labels')
-print(pl.DataFrame({'gas': ['free to dispatch', 'held at 60'], 'objective': [unpinned, held]}))
+print(pl.DataFrame({'gas': ['free to dispatch', 'fixed at 60'], 'objective': [unpinned, at_60]}))
 ```
 
 One load for both answers. To fix a combination of variables, write a

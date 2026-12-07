@@ -638,6 +638,7 @@ Each word on the left is a retired name for a part of the code.
 | Not | Write |
 | --- | --- |
 | `wave` | batch, for variables built in one collect |
+| `null constant`, `null constants` | undefined constant, for a value that is null or not finite |
 | `positional term`, `positional terms` | a term read by position |
 | `join path` | read by join |
 | `parameter column`, `parameter columns` | a parameter read by position |

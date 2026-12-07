@@ -20,9 +20,6 @@ A word with no other meaning here is refused outright. A word that keeps a secon
 legitimate meaning, such as a dtype *declaration*, is capped by a ratchet:
 its ceiling is the count left in the tree, so a new use fails until a reviewer
 lowers it with the count.
-
-In ``src/``, `held` is refused outright, in prose and in names alike. Elsewhere it
-keeps its plain sense, a variable held to its bound, under its ceiling.
 """
 
 from __future__ import annotations
@@ -69,7 +66,6 @@ CEILING = {
     'declarations': 1,
     'dim': 1,
     'dims': 2,
-    'held': 53,
     'lowered': 1,
     'lowers': 2,
 }
@@ -96,7 +92,6 @@ _WORD = re.compile(
 _CODE = re.compile(r'``.*?``|`[^`\n]*`|\*[A-Za-z_]\w*\*|\]\([^)]*\)|<!--.*?-->', re.DOTALL)
 _FENCE = re.compile(r'^(```|~~~).*?^\1', re.MULTILINE | re.DOTALL)
 _GENERATED = re.compile(r'<!-- (\w+):begin -->.*?<!-- \1:end -->', re.DOTALL)
-_HELD = re.compile(r'(?<![A-Za-z])held(?![A-Za-z])', re.IGNORECASE)
 
 
 def _blanked(text: str, pattern: re.Pattern[str]) -> str:
@@ -227,13 +222,3 @@ class TestOneWordPerMeaning:
         assert not stale, 'set each name ceiling to the count the tree holds: ' + ', '.join(
             f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
         )
-
-    def test_held_is_not_written_in_the_source(self) -> None:
-        """`held` is refused in ``src/``, in a name, a docstring or a message, whatever its case."""
-        found = [
-            f'{path.relative_to(ROOT).as_posix()}:{number}'
-            for path in sorted((ROOT / 'src').rglob('*.py'))
-            for number, line in enumerate(path.read_text().splitlines(), start=1)
-            if _HELD.search(line)
-        ]
-        assert not found, f'src/ writes held — write {INSTEAD["held"]}: ' + ', '.join(found)

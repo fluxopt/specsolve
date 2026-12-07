@@ -1,7 +1,7 @@
 """The phases a solve is clocked in add up to the call, and each step is clocked in the phase that names it.
 
 [`Metrics`][specsolve._answer.records.Metrics] defines the phases. The model's own
-clocks are held to the process's CPU time over a whole call; the archived row, written
+clocks are checked against the process's CPU time over a whole call; the archived row, written
 before the archive lands, to at most what the model kept. One test slows one
 step at a time and finds the delay in its own phase and nowhere else.
 """

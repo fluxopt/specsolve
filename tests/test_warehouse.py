@@ -317,7 +317,7 @@ class TestTheWarehouseJoins:
             .with_columns(moved=pl.when(pl.col('bus') == 'north').then(-pl.col('flow')).otherwise(pl.col('flow')))
         )
         assert (balance['value_made'] + balance['moved'] - balance['value']).abs().max() < 1e-9, (
-            'the join through sited reproduces the balance the model held, to solver precision'
+            'the join through sited reproduces the balance the model met, to solver precision'
         )
 
     def test_a_total_through_a_bare_relation_counts_a_member_once_per_row_it_is_related_to(self, runs: Path) -> None:
