@@ -13,6 +13,7 @@ constant term        ``dims…``, ``CONSTANT``
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, NoReturn, assert_never
 
@@ -167,6 +168,8 @@ class Term:
     A linear or quadratic term carries none, since a sparse coefficient is a zero, and a divisor has its own check.
     """
 
+    _bare: tuple[pl.LazyFrame | PositionalTerm, str, float] | None = None
+
     @property
     def table(self) -> pl.LazyFrame:
         """The term as the join path reads it, whichever way it is held."""
@@ -176,6 +179,33 @@ class Term:
     def value_column(self) -> str:
         """``COEFF`` where a variable is under it, ``CONSTANT`` otherwise."""
         return value_column(self.kind)
+
+    @property
+    def bare(self) -> tuple[str, float] | None:
+        """The variable this term is and the coefficient it has at every coordinate, 1 or -1, else ``None``.
+
+        The term is one variable bare, negated or summed over some of its
+        dimensions. It is known beside the body it held then
+        ([`as_variable`][]): scaled, shifted or otherwise rewritten it holds
+        another body, so it stops being bare without being told.
+        """
+        if self._bare is None or self._bare[0] is not self.body:
+            return None
+        return self._bare[1:]
+
+    def as_variable(self, name: str, coefficient: float) -> Term:
+        """This term known as variable *name* at *coefficient* everywhere, for as long as it holds its body."""
+        return replace(self, _bare=(self.body, name, coefficient))
+
+    def __neg__(self) -> Term:
+        """This term negated, held by position where it was; a bare variable stays one, at the opposite coefficient."""
+
+        def tidy() -> pl.LazyFrame:
+            return self.table.with_columns(-pl.col(self.value_column))
+
+        body = positional.negated(self.body, tidy) if isinstance(self.body, PositionalTerm) else tidy()
+        negated = replace(self, body=body)
+        return negated if self.bare is None else negated.as_variable(self.bare[0], -self.bare[1])
 
     @property
     def carried(self) -> list[str]:
@@ -245,6 +275,14 @@ class ExpressionTerms:
         return ExpressionTerms(
             self.linear + other.linear, self.constant + other.constant, self.quadratic + other.quadratic
         )
+
+    def __neg__(self) -> ExpressionTerms:
+        """The terms of the expression negated."""
+        return map_terms(self, operator.neg)
+
+    def __sub__(self, other: ExpressionTerms) -> ExpressionTerms:
+        """The terms of this expression minus *other*."""
+        return self + -other
 
 
 def constant_scalar(p: Term) -> pl.LazyFrame:
@@ -380,13 +418,6 @@ def both_regions(a: program.Mask | None, b: program.Mask | None) -> program.Mask
 def region_over(region: program.Mask | None, dims: Sequence[str]) -> program.Mask | None:
     """*region* where a term over *dims* can still be cut to it, else ``None``."""
     return region if region is not None and set(region.dims) <= set(dims) else None
-
-
-def negate(p: Term) -> Term:
-    def tidy() -> pl.LazyFrame:
-        return p.table.with_columns(-pl.col(p.value_column))
-
-    return replace(p, body=positional.negated(p.body, tidy) if isinstance(p.body, PositionalTerm) else tidy())
 
 
 def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[pl.LazyFrame, tuple[str, ...]]:

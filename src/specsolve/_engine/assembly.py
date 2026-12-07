@@ -23,7 +23,7 @@ from specsolve._engine.positional import PositionalTerm
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty, specialized_on
-from specsolve._engine.terms import ExpressionTerms, Term, map_terms, presences_of
+from specsolve._engine.terms import ExpressionTerms, Term, presences_of
 from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, POSITION, ROW
 from specsolve._sinks.tables import SENSE
 
@@ -479,7 +479,7 @@ class Assembly:
         admits = declares_quadratic(c)
         lhs = self.builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
         rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
-        return lhs + map_terms(rhs, self.builder.negated)
+        return lhs - rhs
 
     def _shares(
         self, name: str, c: program.Constraint, held: indices.Indexed, terms: ExpressionTerms
@@ -602,7 +602,7 @@ class Assembly:
         """The coefficients of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
 
         ``None`` unless *p* is a bare variable or a sum of one
-        ([`QueryBuilder.bare_variable`][specsolve._engine.queries.QueryBuilder.bare_variable])
+        ([`Term.bare`][specsolve._engine.terms.Term.bare])
         that has *c*'s dimensions, the variable has a column, and it is built at every
         coordinate or its presence is keyed only by dimensions the sum removes,
         next to each other. Then a coefficient's row and
@@ -612,7 +612,7 @@ class Assembly:
         condition keeps are one digit of a column's position: they are counted
         on the first dimension the condition reads, and its others count as one.
         """
-        bare = self.builder.bare_variable(p)
+        bare = p.bare
         if bare is None or set(p.dims) != set(c.dims):
             return None
         name, coefficient = bare
