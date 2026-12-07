@@ -919,8 +919,8 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
             return
         seen.add(name)
         where = variables[name].where
-        for earlier in [n for n in variables if where is not None and n in where.names_read]:
-            place(earlier)
+        for dependency in [n for n in variables if where is not None and n in where.names_read]:
+            place(dependency)
         order.append(name)
 
     for name in variables:
