@@ -467,7 +467,7 @@ class Assembly:
         if is_empty(c, self.attached) or not self._admitted_rows(c):
             return self._empty_table(c.dims, ROW), None
         terms = self._terms(name, c)
-        presences = presences_of([*terms.linear, *terms.quadratic, *terms.constant])
+        presences = presences_of(terms.every)
         indexed = yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0, presences)
         if presences and (omitted := self._admitted_rows(c) - indexed.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
