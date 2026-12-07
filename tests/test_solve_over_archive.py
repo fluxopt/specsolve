@@ -617,7 +617,7 @@ class TestASweepArchive:
     def test_a_sweep_archive_read_whole_answers_the_table_readers(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
     ) -> None:
-        """`read_archive` gives a `Sweep` in memory, `scan_archive` one that reads off the unpacked files."""
+        """`read_archive` returns a `Sweep` in memory, `scan_archive` one that reads off the unpacked files."""
         axis = sps.EachLabel('scenario')
         sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
         sps.solve_over(dispatch_yaml, sources, axis, archive=tmp_path / 'study.zip')

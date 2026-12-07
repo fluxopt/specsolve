@@ -64,7 +64,7 @@ Energy and reserve co-optimization on a two-bus grid: an offer is a generator, m
 |---|---|
 | $`f`$ | `f` over $`\mathcal{L}`$ — flow on a line, signed towards its `line_to` bus |
 | $`p`$ | `p` over $`\mathcal{G}`$ — output of a generator |
-| $`r`$ | `r` over $`\mathcal{O}`$ — reserve set aside against an offer |
+| $`r`$ | `r` over $`\mathcal{O}`$ — reserve procured from an offer |
 
 #### Definitions
 
@@ -242,7 +242,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
           lower: neg_cap
           upper: cap
       r:
-        description: reserve set aside against an offer
+        description: reserve procured from an offer
         dims: [offer]
         bounds:
           lower: 0
