@@ -61,6 +61,16 @@ In the tree nothing is marked: `Co-Authored-By: Claude …` is the record.
   a table, a model — has one home, because a second copy drifts silently. Code
   that merely *looks* alike is not a duplication: folding it together buys a
   parameter, a branch and a detour for every future reader.
+- **Look for the home before you write a second one.** Before a new helper,
+  cache or constant, `git grep` the operation it performs (`row_major`, not your
+  name for it). A second home is fixed in the PR that would add it, not in a
+  cleanup after the merge — #2344 folded four.
+- **A name comes from the [glossary](docs/reference/glossary.md)**, or from
+  ARCHITECTURE's
+  [Internal names](docs/development/architecture.md#internal-names) for a part
+  no caller meets. A concept in neither gets its entry in the same PR, and its
+  name is that entry's word; `tests/test_words.py` refuses a retired word in a
+  name `src/` defines.
 - **A cleanup pass whose output is a defensive rename** rather than fewer lines
   and fewer concepts gets sent back.
 
