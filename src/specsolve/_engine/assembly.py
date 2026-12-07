@@ -582,7 +582,7 @@ class Assembly:
         """The rows *placement* indexes as ``(ROW, POSITION)``, in row order, and how a term read by position is read there.
 
         The one table every read by position of an entry runs on: its
-        coefficients ([`_linear_query`][]) and its constant side
+        coefficients ([`_linear_query`][]) and its constant
         ([`_constant`][]). A row's position is its place in the product
         of the entry's dimensions, which an entry built at every coordinate
         counts from its first row.
