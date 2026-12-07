@@ -206,9 +206,7 @@ class QueryBuilder:
             return None
         if not self.scope.attached.is_dense(parameter):
             return None
-        column = positional.parameter_values(self.scope, parameter).values
-        assert column is not None, 'a parameter map carries values, never a numbering'
-        return table.with_columns(column.alias(alias))
+        return table.with_columns(positional.parameter_values(self.scope, parameter).values.alias(alias))
 
     # ------------------------------------------------------------------
     # expressions → terms

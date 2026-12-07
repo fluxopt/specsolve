@@ -670,9 +670,9 @@ The names the code uses for its own parts. The names a caller meets are in
   by-position arm rewrites the table.
 
 **Position map**
-: A value at every position of a product: either a numbering from a start, or
-  a column one value per position long (`PositionMap`, `positional.py`). A
-  parameter read by position, and a variable's columns, are each one.
+: A value at every position of a product, one column one value per position
+  long (`PositionMap`, `positional.py`). A parameter read by position, and the
+  columns of a variable not built at every coordinate, are each one.
 
 **Placement**
 : Where one entry sits in the solver's vector: its index table and the

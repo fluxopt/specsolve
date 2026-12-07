@@ -52,21 +52,11 @@ POSITIONS_PER_ENTRY = 16
 
 
 class PositionMap:
-    """A value at every position of the product of *dims*.
+    """A value at every position of the product of *dims*: *values*, one per position, read by [`at`][PositionMap.at]."""
 
-    Either a numbering, ``start`` plus the position, which holds nothing, or a
-    column one value per position long, read by [`at`][PositionMap.at].
-    """
-
-    def __init__(self, dims: tuple[str, ...], values: pl.Series | None = None, start: int = 0) -> None:
+    def __init__(self, dims: tuple[str, ...], values: pl.Series) -> None:
         self.dims = dims
         self.values = values
-        self._start = start
-
-    @classmethod
-    def numbering(cls, dims: tuple[str, ...], start: int) -> PositionMap:
-        """Each position numbered from *start*, as an entry over the whole product of *dims* numbers its rows."""
-        return cls(dims, start=start)
 
     @classmethod
     def scattered(
@@ -90,8 +80,6 @@ class PositionMap:
         Over no dimensions it is the one value, said as a scalar: a gather of one
         row is a column of one row, which no table taller than that takes.
         """
-        if self.values is None:
-            return pl.lit(self._start, dtype=pl.Int64) + position
         return pl.lit(self.values).gather(position) if self.dims else pl.lit(self.values).first()
 
 
@@ -149,8 +137,7 @@ def columns_at(scope: Scope, name: str) -> ReadAt | None:
     placement = scope.variables[name]
     dims = placement.dims
     if placement.dense:
-        numbering = PositionMap.numbering(dims, placement.start)
-        return lambda positions: numbering.at(positions.within(dims))
+        return lambda positions: pl.lit(placement.start, dtype=pl.Int64) + positions.within(dims)
     if not placement.height:
         return lambda positions: pl.lit(-1, dtype=pl.Int32)
     if scope.attached.product_size(dims) > POSITIONS_PER_ENTRY * placement.height:
@@ -219,7 +206,6 @@ def _columns_of(p: Positional, positions: Positions) -> pl.Expr:
 
 
 def _as_float(column: PositionMap) -> PositionMap:
-    assert column.values is not None, 'a parameter map carries values, never a numbering'
     return PositionMap(column.dims, column.values.cast(pl.Float64))
 
 
@@ -250,7 +236,6 @@ def _parameter_map(scope: Scope, name: str) -> PositionMap:
     if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
         return PositionMap(dims, column)
     placed = PositionMap.scattered(dims, size, at, column)
-    assert placed.values is not None, 'a scattered map carries values'
     if at.len() != size or placed.values.null_count():
         msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
         raise SpecsolveError(msg)
