@@ -34,10 +34,10 @@ Step = Literal[
     'fill',
     'specialize',
     'assumptions',
+    'variables',
     'splice',
-    'variable',
     'sos',
-    'constraint',
+    'constraints',
     'objective',
     'matrix',
     'sink_tables',
@@ -67,10 +67,10 @@ def untimed(phase: Phase, step: Step | None, entry: str | None) -> None:
 
 
 class Clock:
-    """Every lap of one model's life, held as columns so a long-lived model's log stays small.
+    """Every lap of one model's life, stored as columns so a long-lived model's log stays small.
 
     Each step, ``(phase, step, entry)``, is stored once and a lap holds its
-    number: 21.5 bytes a lap held, where a tuple of the five took 145 (#2207).
+    number: 21.5 bytes a lap stored, where a tuple of the five took 145 (#2207).
     Each run's seconds per phase are added up as its laps arrive, so a run's
     clocks are read without the log, and the whole life's are the runs' summed
     exactly and rounded once, so no run passes the whole, not even in the last

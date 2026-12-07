@@ -1,4 +1,4 @@
-"""The relation shapes only the relational lane is held to: each optimum hand-derived, and the LP file re-solved to it.
+"""The relation shapes only the relational lane is checked against: each optimum hand-derived, and the LP file re-solved to it.
 
 A bare relation on both lanes, a where over two columns and the two refusals are in ``frozen/relation_shapes.yaml``.
 """

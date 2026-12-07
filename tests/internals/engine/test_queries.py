@@ -59,7 +59,7 @@ LOADED = program.Mask(program.ParameterComparison('load', '>', 0.0, ('snapshot',
 #: The join every grouping case here reads: out of `generator`, into `bus`.
 GEN_BUS_JOIN = program.JoinColumns('gen_bus', GEN_BUS, joined=('generator',), grouped=('bus',))
 
-#: Each dimension's labels as they arrived, held uncast, so a table over one stays the plain type its schema names.
+#: Each dimension's labels as they arrived, kept uncast, so a table over one stays the plain type its schema names.
 DIMENSIONS = {
     'snapshot': Dimension('snapshot', pl.Series(range(24), dtype=pl.Int64), None),
     'generator': Dimension('generator', pl.Series(['g0', 'g1', 'g2']), None),
@@ -162,7 +162,7 @@ class TestExpressions:
         ],
     )
     def test_a_shared_expression_narrows_by_its_variables_presence_once(self, read) -> None:
-        """An expression two entries share is held in memory, and its terms still carry `p`'s presence itself, so `p` narrows the rows once (#2269)."""
+        """An expression two entries share is collected into memory, and its terms still carry `p`'s presence itself, so `p` narrows the rows once (#2269)."""
         shared = program.ExpressionReference('pp', program.Add(P, P, dims=P.dims), dims=P.dims)
         zero = program.Constant(0.0, dims=())
         rows = {f'c{i}': program.Constraint(P.dims, shared, '>=', zero) for i in range(2)}
@@ -427,7 +427,7 @@ class TestShapeOperators:
         ],
     )
     def test_a_named_expression_is_built_once_per_build_where_entries_share_it(self, entries: int, built: int) -> None:
-        """Each entry runs its own query, so an expression two of them read is held in memory once; one entry's stays a query its joins push into."""
+        """Each entry runs its own query, so an expression two of them read is collected into memory once; one entry's stays a query its joins push into."""
         builder, calls = _reading_cost_p(entries), []
 
         def build() -> ExpressionTerms:
@@ -438,9 +438,9 @@ class TestShapeOperators:
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 
-    def test_a_named_expression_held_in_memory_has_the_tables_it_was_built_with(self) -> None:
+    def test_a_named_expression_collected_in_memory_has_the_tables_it_was_built_with(self) -> None:
         """Every table a shared expression's terms read comes back from collection beside the term, presence and region it belongs to."""
-        from specsolve._engine.queries import _held_in_memory
+        from specsolve._engine.queries import _collected_in_memory
 
         def table(column: str, *labels: str) -> pl.LazyFrame:
             return pl.LazyFrame({column: list(labels)})
@@ -489,7 +489,7 @@ class TestShapeOperators:
                 ]
             ]
 
-        assert read(_held_in_memory(terms)) == read(terms), 'each collected table lands where its query stood'
+        assert read(_collected_in_memory(terms)) == read(terms), 'each collected table lands where its query stood'
 
     @pytest.mark.parametrize(
         ('pair', 'same'),

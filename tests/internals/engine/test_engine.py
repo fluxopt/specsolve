@@ -18,6 +18,7 @@ from mathspec.program import (
 
 import specsolve as sps
 from specsolve import _api as api
+from specsolve import _collect
 from specsolve._engine import assembly, queries, readback
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
@@ -126,7 +127,7 @@ DELAYED = {
             'otherwise': 'p',
         }
     },
-    'constraints': {'held': {'dims': ['t', 'g'], 'expression': 'arrival <= 0.5'}},
+    'constraints': {'capped': {'dims': ['t', 'g'], 'expression': 'arrival <= 0.5'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
 }
 
@@ -141,7 +142,7 @@ class TestWhatABuildSkips:
     @pytest.mark.parametrize(
         ('delay', 'terms', 'objective', 'reads'),
         [
-            pytest.param([0, 0], 1, 4.0, 'every p is held to 0.5', id='a-region-that-claims-no-unit-builds-no-term'),
+            pytest.param([0, 0], 1, 4.0, 'every p is capped at 0.5', id='a-region-that-claims-no-unit-builds-no-term'),
             pytest.param(
                 [1, 0],
                 2,
@@ -162,19 +163,19 @@ class TestWhatABuildSkips:
 
         def spied(self, e, what, **kwargs):
             terms = expression(self, e, what, **kwargs)
-            if what == "constraint 'held' lhs":
+            if what == "constraint 'capped' lhs":
                 built.append(len(terms.linear))
             return terms
 
         monkeypatch.setattr(queries_module.QueryBuilder, 'expression', spied)
         with differential(DELAYED, _delayed_sources(delay)) as run:
             assert run.oracle == pytest.approx(objective, rel=RTOL), reads
-        assert built == [terms], f'`held` builds {terms} term(s): one per region that claims a unit'
+        assert built == [terms], f'`capped` builds {terms} term(s): one per region that claims a unit'
 
     @pytest.mark.parametrize(
         ('delay', 'objective', 'reads'),
         [
-            pytest.param([0, 0], 4.0, 'no unit is delayed, so every p is held to 0.5', id='settled-false'),
+            pytest.param([0, 0], 4.0, 'no unit is delayed, so every p is capped at 0.5', id='settled-false'),
             pytest.param(
                 [1, 1], 5.0, 'every unit reads p one step late, so each last p is free up to 1', id='settled-true'
             ),
@@ -214,8 +215,8 @@ class TestWhatABuildSkips:
 
         monkeypatch.setattr(assembly_module.Assembly, '__init__', spied)
         sps.build(DELAYED, _delayed_sources(delay)).close()
-        held = programs[0].constraints['held']
-        left = [e for e in program.walk(held.lhs, held.rhs) if isinstance(e, program.Cases)]
+        capped = programs[0].constraints['capped']
+        left = [e for e in program.walk(capped.lhs, capped.rhs) if isinstance(e, program.Cases)]
         assert not left, f'the build reads {left}, where the data settled every region of it'
 
 
@@ -975,3 +976,39 @@ class TestTheRowStarts:
         """A row with no coefficient starts where the next one does, whatever chunks the matrix arrived in."""
         matrix = pl.concat([pl.DataFrame({ROW: rows}, schema={ROW: pl.Int64}) for rows in chunks], rechunk=False)
         assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'
+
+
+class TestCollectsAnsweredInOneCollect:
+    def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
+        """One collect answers every group, and each answer goes back to the group and the place it was asked in."""
+        passes = []
+        original = pl.collect_all
+
+        def recording(tables, **kwargs):
+            passes.append(len(tables))
+            return original(tables, **kwargs)
+
+        monkeypatch.setattr(pl, 'collect_all', recording)
+        ones, none, pair = _collect.run(
+            _collect.ask_groups([pl.LazyFrame({'a': [1]})], [], [pl.LazyFrame({'b': [2]}), pl.LazyFrame({'c': [3]})])
+        )
+        assert passes == [3], 'the three tables of the three groups are collected in one collect'
+        assert [table.columns for table in ones] == [['a']], 'the first group holds its one table'
+        assert not none, 'a group that asked for nothing holds nothing'
+        assert [table.columns for table in pair] == [['b'], ['c']], 'the last group holds its two, in the order asked'
+
+    def test_attempted_hands_back_what_finished_before_its_first_failure(self):
+        """The second of three generators raises: the first's result comes back with the error, and the third never runs."""
+        ran = []
+
+        def step(name: str, fails: bool = False):
+            ran.append(name)
+            (got,) = yield [pl.LazyFrame({name: [1]})]
+            if fails:
+                raise RuntimeError(f'{name} fails')
+            return got.columns
+
+        results, failed = _collect.attempted([step('a'), step('b', fails=True), step('c')])
+        assert results == [['a']], 'only the generator before the failure hands back a result'
+        assert str(failed) == 'b fails'
+        assert ran == ['a', 'b', 'c'], 'every generator starts, since the failure comes a collect later'

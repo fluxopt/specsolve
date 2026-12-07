@@ -48,7 +48,7 @@ PyPSA multi-period investment: a build year and a lifetime decide which periods 
 
 | Symbol | Meaning |
 |---|---|
-| $`p`$ | `p` over $`\mathcal{G} \times \mathcal{T}`$ — output of a generator in a snapshot, held at zero in the snapshots whose period the generator does not exist in |
+| $`p`$ | `p` over $`\mathcal{G} \times \mathcal{T}`$ — output of a generator in a snapshot, forced to zero in the snapshots whose period the generator does not exist in |
 | $`p^{\mathrm{nom}}`$ | `p_nom` over $`\mathcal{G}`$ — capacity built at a generator |
 
 #### Variable domains
@@ -148,7 +148,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
     variables:
       p:
         description: >-
-          output of a generator in a snapshot, held at zero in the snapshots whose
+          output of a generator in a snapshot, forced to zero in the snapshots whose
           period the generator does not exist in
         dims: [snapshot, generator]
         bounds:

@@ -58,9 +58,9 @@ class PositionMap:
     column one value per position long, read by [`at`][PositionMap.at].
     """
 
-    def __init__(self, dims: tuple[str, ...], held: pl.Series | None = None, start: int = 0) -> None:
+    def __init__(self, dims: tuple[str, ...], values: pl.Series | None = None, start: int = 0) -> None:
         self.dims = dims
-        self.held = held
+        self.values = values
         self._start = start
 
     @classmethod
@@ -81,8 +81,8 @@ class PositionMap:
         if not values.dtype.is_numeric() and not positions.is_sorted():
             order = positions.arg_sort()
             positions, values = positions.gather(order), values.gather(order)
-        held = pl.repeat(fill, size, dtype=values.dtype, eager=True).scatter(positions, values)
-        return cls(dims, held.alias(values.name))
+        column = pl.repeat(fill, size, dtype=values.dtype, eager=True).scatter(positions, values)
+        return cls(dims, column.alias(values.name))
 
     def at(self, position: pl.Expr) -> pl.Expr:
         """The value at each *position*, an expression of positions in the product of *dims*.
@@ -90,9 +90,9 @@ class PositionMap:
         Over no dimensions it is the one value, said as a scalar: a gather of one
         row is a column of one row, which no table taller than that takes.
         """
-        if self.held is None:
+        if self.values is None:
             return pl.lit(self._start, dtype=pl.Int64) + position
-        return pl.lit(self.held).gather(position) if self.dims else pl.lit(self.held).first()
+        return pl.lit(self.values).gather(position) if self.dims else pl.lit(self.values).first()
 
 
 @dataclass(frozen=True)
@@ -219,8 +219,8 @@ def _columns_of(p: Positional, positions: Positions) -> pl.Expr:
 
 
 def _as_float(column: PositionMap) -> PositionMap:
-    assert column.held is not None, 'a parameter is held, never numbered'
-    return PositionMap(column.dims, column.held.cast(pl.Float64))
+    assert column.values is not None, 'a parameter map carries values, never a numbering'
+    return PositionMap(column.dims, column.values.cast(pl.Float64))
 
 
 def _cached(scope: Scope, key: tuple[str, str], read: Callable[[Scope, str], PositionMap]) -> PositionMap:
@@ -245,13 +245,13 @@ def _parameter_map(scope: Scope, name: str) -> PositionMap:
     dims = scope.program.parameters[name].dims
     size = scope.attached.product_size(dims)
     position = scope.attached.positions(dims).of(scope.position_of).alias(POSITION)
-    held = scope.attached.parameters[name].select(position, VALUE).pipe(collected)
-    at, column = held.get_column(POSITION), held.get_column(VALUE)
+    table = scope.attached.parameters[name].select(position, VALUE).pipe(collected)
+    at, column = table.get_column(POSITION), table.get_column(VALUE)
     if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
         return PositionMap(dims, column)
     placed = PositionMap.scattered(dims, size, at, column)
-    assert placed.held is not None, 'a scattered map is held'
-    if at.len() != size or placed.held.null_count():
+    assert placed.values is not None, 'a scattered map carries values'
+    if at.len() != size or placed.values.null_count():
         msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
         raise SpecsolveError(msg)
     return placed
@@ -261,7 +261,7 @@ def _variable_columns(scope: Scope, name: str) -> PositionMap:
     """Variable *name*'s column at each position of its dimensions, ``-1`` where it has none."""
     dims = scope.program.variables[name].dims
     position = scope.attached.positions(dims).of(scope.position_of)
-    held = scope.variables[name].table.select(position.alias(POSITION), pl.col(COL).cast(pl.Int32)).pipe(collected)
+    table = scope.variables[name].table.select(position.alias(POSITION), pl.col(COL).cast(pl.Int32)).pipe(collected)
     return PositionMap.scattered(
-        dims, scope.attached.product_size(dims), held.get_column(POSITION), held.get_column(COL), fill=-1
+        dims, scope.attached.product_size(dims), table.get_column(POSITION), table.get_column(COL), fill=-1
     )

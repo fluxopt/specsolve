@@ -27,7 +27,7 @@ the answer. A rule for a window's first row is written
 **A windowed dimension is declared `ordered: true`.** Any other is refused,
 since its windows would follow the row order of the data.
 
-**A datetime axis is held in microseconds**, as
+**A datetime axis is stored in microseconds**, as
 [a label is](data.md#the-type-of-a-label). A key finer than a
 microsecond is refused.
 

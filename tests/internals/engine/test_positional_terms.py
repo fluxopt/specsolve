@@ -384,7 +384,7 @@ class TestWhatAReadByPositionRefuses:
         assert str(by_position.value) == str(by_join.value)
 
     def test_a_table_as_tall_as_its_product_that_misses_a_coordinate_is_not_read_as_whole(self) -> None:
-        """`encoded` refuses a repeated coordinate, so only a caller of the engine can hold one; unchecked, the gap would read as whatever the array held."""
+        """`encoded` refuses a repeated coordinate, so only a caller of the engine can hold one; unchecked, the gap would read as whatever stood in the array there."""
         program = sps.check(
             {
                 'dimensions': {'i': {'dtype': 'int'}},

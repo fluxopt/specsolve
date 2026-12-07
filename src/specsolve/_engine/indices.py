@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._collect import collected
+from specsolve._collect import ask, collected, run
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import UNIT, join_on, position_column
 from specsolve._engine.terms import PRESENT, Presence, where_present
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from mathspec import program
 
+    from specsolve._collect import Collects
     from specsolve._engine.scope import Scope
 
 
@@ -87,7 +88,7 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
     if key not in scope.admitted:
         condition_dims = _condition_dims(dims, condition)
         if condition_dims and len(condition_dims) < len(dims):
-            scope.admitted[key] = _spread(scope, dims, condition_dims, admitted(scope, condition_dims, condition))
+            scope.admitted[key] = run(_spread(scope, dims, condition_dims, admitted(scope, condition_dims, condition)))
         else:
             keys, position = dims or (UNIT,), '#position'
             kept = narrowed(scope, dims, condition).select(*keys, _position(scope, dims).alias(position))
@@ -102,7 +103,7 @@ def table(
     index: str,
     start: int,
     presences: Sequence[Presence] = (),
-) -> pl.DataFrame:
+) -> Collects[pl.DataFrame]:
     """The coordinates of *dims* that *condition* admits and every one of *presences* holds, with a contiguous *index* from *start*.
 
     The index is row-major over the dimensions' positions, so it is the
@@ -128,11 +129,11 @@ def table(
     keys, position = dims or (UNIT,), '#position'
     condition_dims = _condition_dims(dims, condition, presences)
     if presences and condition_dims and len(condition_dims) < len(dims):
-        kept = table(scope, condition_dims, condition, position, 0, presences).select(*condition_dims)
-        return _numbered(_spread(scope, dims, condition_dims, kept), dims, index, start)
+        kept = (yield from table(scope, condition_dims, condition, position, 0, presences)).select(*condition_dims)
+        return _numbered((yield from _spread(scope, dims, condition_dims, kept)), dims, index, start)
     if condition is None and not presences:
         numbers = pl.lit(start, dtype=pl.Int64) + _position(scope, dims)
-        numbered = scope.product(dims).select(*keys, numbers.alias(index)).pipe(collected)
+        numbered = yield from ask(scope.product(dims).select(*keys, numbers.alias(index)))
         return in_position_order(numbered, index).with_columns(pl.col(index).set_sorted()).rechunk()
     if condition is None:
         placed = scope.product(dims).select(*keys, _position(scope, dims).alias(position))
@@ -141,7 +142,7 @@ def table(
         if not presences:
             return _numbered(kept, dims, index, start)
         placed = kept.lazy().with_columns(pl.int_range(pl.len(), dtype=pl.Int64).alias(position))
-    surviving = where_present(placed, presences).pipe(collected)
+    surviving = yield from ask(where_present(placed, presences))
     return _numbered(in_position_order(surviving, position), dims, index, start)
 
 
@@ -201,13 +202,13 @@ def _condition_dims(
 
 def _spread(
     scope: Scope, dims: tuple[str, ...], condition_dims: tuple[str, ...], survivors: pl.DataFrame
-) -> pl.DataFrame:
+) -> Collects[pl.DataFrame]:
     """Every coordinate of *dims* whose *condition_dims* coordinates are among *survivors*, in row-major order, each column in one chunk."""
     position = '#position'
     placed = _in_index_order(scope, dims, condition_dims, survivors).select(
         *dims, _position(scope, dims).alias(position)
     )
-    return in_position_order(placed.pipe(collected), position).select(*dims).rechunk()
+    return in_position_order((yield from ask(placed)), position).select(*dims).rechunk()
 
 
 def _in_index_order(

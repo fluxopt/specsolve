@@ -255,6 +255,7 @@ word to write. A plural is refused with its word.
 | `model tables`, `indexed table` | sink tables, index table |
 | `door` | the function by name: `tidy_sources`, `as_program` |
 | `held sweep`, `spilled sweep` | a sweep in memory, an archived sweep |
+| `held` | loaded, for a solver kept between solves; stored, in a file or as a dtype; shaped, to declared columns and dtypes; answered, by a sweep; collected, into memory |
 
 A dimension's labels are its labels, never its index: an index is a solver's
 position of a column or a row, or a pandas index.

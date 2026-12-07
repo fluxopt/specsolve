@@ -57,7 +57,7 @@ cases:
     expect: {status: ok, objective: 420.0}
   - <<: *relabelled
     id: a-negative-position-counts-from-the-end
-    why: -1 is the last coordinate, and ten held back at the end is ten not sold at the top price.
+    why: -1 is the last coordinate, and ten left in storage at the end is ten not sold at the top price.
     patch: {constraints.soc_final: {dims: [snapshot], where: position(snapshot) == -1, expression: soc >= 10}}
     expect: {objective: 75.0}
   - &unoccupied

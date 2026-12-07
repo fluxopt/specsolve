@@ -77,7 +77,7 @@ class Model:
         unique_duals: Duals and reduced costs are unique, so they are the same
             on every solver.
         rhs: Each constraint's right-hand side by row, on an infeasible model
-            whose columns are held only by a lower bound of zero; its ray is
+            whose columns are bounded only by a lower bound of zero; its ray is
             the certificate ``Σ weight · rhs > 0``.
         reference: The spec HiGHS answers in place of ``spec``, where HiGHS
             lacks a construct ``spec`` uses.
@@ -527,7 +527,7 @@ SOS2 = Model('sos2', _SOS2_AND_A_ROW, SOS_DATA, reference=expanded(_SOS2_AND_A_R
 # no optimum
 # ---------------------------------------------------------------------------
 
-#: ``p`` is held below a load it has to equal.
+#: ``p`` is capped below a load it has to equal.
 INFEASIBLE = Model(
     'infeasible_by_a_bound',
     {
@@ -545,7 +545,7 @@ INFEASIBLE = Model(
 SHORT_NEED = [3.0, 0.0]
 SHORT_CAP = [1.0, 5.0]
 
-#: Two rows that cannot both hold, and no bound in the argument: ``p`` is held
+#: Two rows that cannot both hold, and no bound in the argument: ``p`` is bounded
 #: only by a lower bound of zero, which delivers nothing into the combination,
 #: so the certificate is the simple ``Σ weight * rhs > 0``.
 SHORT = Model(
@@ -1499,7 +1499,7 @@ class Difference(NamedTuple):
 
     Attributes:
         got: What the solver under test answered, which a ``DIVERGENCES`` entry pins.
-        wanted: What it was held to, as the failure prints it.
+        wanted: What it was checked against, as the failure prints it.
     """
 
     got: Any
@@ -1578,10 +1578,8 @@ TIMINGS_DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [
 TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
 
 TIMINGS_BUILD = [
-    ('variable', 'p'),
-    ('variable', 'q'),
-    ('constraint', 'balance'),
-    ('constraint', 'cap'),
+    ('variables', None),
+    ('constraints', None),
     ('objective', None),
     ('matrix', None),
     ('sink_tables', None),

@@ -64,7 +64,7 @@ cases:
     expect: {objective: 3.0}
   - &nowhere
     id: at-through-a-null-relation-takes-the-row-with-it
-    why: A flow mapping nowhere has no value to read, so its row is not built and take[f3] is held by its own bound (#897).
+    why: A flow mapping nowhere has no value to read, so its row is not built and take[f3] is limited by its own bound (#897).
     spec: *dangling
     sources: *f3_maps_nowhere
     call: both

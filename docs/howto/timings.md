@@ -107,24 +107,27 @@ refuses to lack one. Each relation and parameter has one row of each. `fill`,
 or a power reads written in, the program rewritten with the conditions the
 data decides, and the spec's assumptions checked.
 
-## The entry a build spends
+## Where a build spends
 
-Filter the log to the build, and sort it, to find the entry that took the
+Filter the log to the build, and sort it, to find the step that took the
 time:
 
 ```python exec="true" source="material-block" result="text" session="timings"
 print(model.timings().filter(phase='build').sort('seconds', descending=True))
 ```
 
-The build's steps follow it: one `variable`, `sos` or `constraint` row per entry,
-the `objective`, then `matrix`, which stacks every constraint into one matrix,
-and `sink_tables`, the rest of what the solver is handed. An
-entry's seconds are its own: they hold when the entries build in another
-order.
+The build's steps follow it. `variables` is one row per batch of variables
+built at once: a variable whose `where:` reads another variable builds in a
+later batch. `sos` is one row per set. `constraints` is every constraint, built
+at once: polars runs their queries side by side, so the time is the group's
+and names no entry. `objective` is the objective. Then `matrix` stacks every constraint
+into one matrix, and `sink_tables` builds the rest of what the solver is
+handed.
 An update that gives only new numbers at the old coordinates reads again
-just the entries those numbers feed. Its build logs `splice`, those entries
-and `sink_tables`, with no `matrix` row: a coefficient read again is spliced
-into the matrix within its constraint's row.
+just the entries those numbers feed, one after another. Its build logs
+`splice`, one `variables` or `constraints` row per entry it reads again, that entry named, the
+`objective` and `sink_tables`, with no `matrix` row: a coefficient read again
+is spliced into the matrix within its constraint's row.
 
 ## The steps of a handoff
 
@@ -144,8 +147,8 @@ also imports the solver's package. There are as many `solver_instance` rows as
 A later solve keeps the solver it holds where only numbers moved, and `push`es
 them onto it; otherwise it closes it and takes a new `solver_instance`. A
 `digest`
-row comes only from an `update` that rebuilds the model while a solver is held:
-the held solver reads its fingerprint of its model before the rebuild. Two
+row comes only from an `update` that rebuilds the model while a solver is loaded:
+the loaded solver reads its fingerprint of its model before the rebuild. Two
 solves with no `update` between them log no `digest`.
 
 ## Each solve of a loop
@@ -180,7 +183,7 @@ run holds the landing and the result does not.
 | `build` and `handoff`, again on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded) |
 | `handoff`, in `solver_instance` on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded): only numbers may move |
 | `build` on many small models | [build many small models faster](faster.md#build-many-small-models-faster) |
-| `build` on a large model | the entry that holds the time, then [make the model smaller](faster.md#make-the-model-smaller) |
+| `build` on a large model | the step that holds the time, then [make the model smaller](faster.md#make-the-model-smaller) |
 
 ## Report a slow phase
 

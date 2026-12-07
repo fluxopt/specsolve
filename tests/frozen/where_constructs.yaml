@@ -91,6 +91,29 @@ cases:
     spec: *per_unit_and_step
     patch: {variables.pick.where: 'shift(live, along=step, offset=-1)'}
     expect: {objective: 3.0}
+  - id: a-variable-whose-where-reads-another-variable-holds-its-coordinates
+    why: '`where: pick` reads the variable `pick`, which builds first; `use` holds the two units `pick` does (#2308).'
+    spec:
+      dimensions: {unit: {dtype: str}}
+      parameters: {active: {dims: [unit], dtype: bool, missing: false}}
+      variables:
+        pick: {dims: [unit], bounds: {lower: 0, upper: 1}, where: active}
+        use: {dims: [unit], bounds: {lower: 0, upper: 1}, where: pick}
+      objective: {sense: maximize, expression: 'sum(use, over=unit)'}
+    sources: {unit: [a, b, c], active: {unit: [a, b, c], value: [true, false, true]}}
+    call: both
+    expect: {columns: 4, objective: 2.0}
+  - id: a-variable-whose-where-reads-a-variable-with-no-where-holds-every-coordinate
+    why: '`pick` has no `where`, so it is indexed in a pass it shares; `use` reads it only once it is built, and holds all three units (#2308).'
+    spec:
+      dimensions: {unit: {dtype: str}}
+      variables:
+        pick: {dims: [unit], bounds: {lower: 0, upper: 1}}
+        use: {dims: [unit], bounds: {lower: 0, upper: 1}, where: pick}
+      objective: {sense: maximize, expression: 'sum(use, over=unit)'}
+    sources: {unit: [a, b, c]}
+    call: both
+    expect: {columns: 6, objective: 3.0}
   - <<: *admits
     id: a-where-reading-a-variable-that-sorts-after-its-own-builds-that-variable-first
     why: '`follow` exists only where `pick` does, so it builds after `pick` although its name sorts first (#2311).'

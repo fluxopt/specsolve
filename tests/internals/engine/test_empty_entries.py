@@ -42,7 +42,7 @@ def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
 
     def spied_table(scope, dims, *args, **kwargs):
         seen['indexed'].add(tuple(dims))
-        return table(scope, dims, *args, **kwargs)
+        return (yield from table(scope, dims, *args, **kwargs))
 
     def spied_narrowed(scope, dims, where):
         seen['assumption'].update(dims)
@@ -95,7 +95,7 @@ def _indexed_wheres(monkeypatch: pytest.MonkeyPatch, spec: dict) -> tuple[int, i
     def spied_table(scope, dims, where, *args, **kwargs):
         if where is not None:
             indexed.append(where)
-        return table(scope, dims, where, *args, **kwargs)
+        return (yield from table(scope, dims, where, *args, **kwargs))
 
     monkeypatch.setattr(indices, 'table', spied_table)
     with sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES) as model:
@@ -129,10 +129,10 @@ class TestAnEntryThatHoldsNoRow:
         """A sparse absence narrows such a constraint, which indexed before its presences would hold its product."""
         table, unnarrowed = indices.table, []
 
-        def spied_table(scope, dims, where, index, start, presences=()):
+        def spied_table(scope, dims, where, index, start, presences=(), **kwargs):
             if index == ROW and where is None and not presences:
                 unnarrowed.append(tuple(dims))
-            return table(scope, dims, where, index, start, presences)
+            return (yield from table(scope, dims, where, index, start, presences, **kwargs))
 
         monkeypatch.setattr(indices, 'table', spied_table)
         with sps.build(SPARSE_SPEC, SPARSE_SOURCES) as model:
@@ -281,7 +281,7 @@ class TestAWhereTheDataSettles:
         def spied_table(scope, dims, where, *args, **kwargs):
             if where is not None:
                 indexed.append(tuple(sorted(where.dims)))
-            return table(scope, dims, where, *args, **kwargs)
+            return (yield from table(scope, dims, where, *args, **kwargs))
 
         monkeypatch.setattr(indices, 'table', spied_table)
         with sps.build(spec, sources) as model:

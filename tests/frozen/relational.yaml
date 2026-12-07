@@ -41,7 +41,7 @@ data:
 
 cases:
   - id: a-bound-parameter-short-of-a-coordinate-reads-its-declared-zero
-    why: 'cap is missing: 0, so x runs to 5 and 6, and at i=2, where cap has no row, is held to 0.'
+    why: 'cap is missing: 0, so x runs to 5 and 6, and at i=2, where cap has no row, is capped at 0.'
     spec:
       dimensions: {i: {dtype: int}}
       parameters: {cap: {dims: [i], missing: 0}}

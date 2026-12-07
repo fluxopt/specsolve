@@ -1,7 +1,7 @@
 """The tidy tables encoded against their dimensions, and checked for what the labels' positions show.
 
 [`tidy_sources`][specsolve._sources.tidy_sources] has read every source and
-held each to its shape. [`encoded`][] turns each label into its dimension's
+shaped each. [`encoded`][] turns each label into its dimension's
 own type, once, and asks of the result what is cheap to ask there: that every
 label is one its dimension has, that no coordinate has two rows, and that no
 coordinate lacks one where the spec refuses that. What the model makes of the
@@ -58,7 +58,7 @@ def encoded(
         kept: Parameters taken from *last* as it left them, filled and with
             the coordinates the data gave: a kept parameter is neither encoded
             nor checked again, and has no lap. Every one of its dimensions is
-            to hold the labels it held in *last*.
+            to hold the labels it had in *last*.
 
     Raises:
         DataError: A relation or a parameter holding a label its dimension
@@ -173,7 +173,7 @@ def _refuse_a_relation_that_does_not_fit(
         _refuse_a_missing_row('relation', name, rows.select(*wanted).unique(), columns)
 
 
-def _raise_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Series, held: Dimension) -> None:
+def _raise_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
     """The refusal of a relation column holding values that are no label of its dimension.
 
     Offenders keep their own type — a python native off polars, never a numpy
@@ -181,7 +181,7 @@ def _raise_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Se
     """
     unknown = list(dict.fromkeys(strays.to_list()))
     shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
-    spelled = [str(x) for x in held.labels.to_list()]
+    spelled = [str(x) for x in dimension.labels.to_list()]
     raise DataError(
         f"relation '{name}' has value(s) in '{role}' that are not '{dim}' labels: {shown}. '{dim}' takes "
         f'its labels from the data here, and they are {spelled[:8]}{" …" if len(spelled) > 8 else ""}. A '
@@ -207,10 +207,10 @@ def _refuse_unknown_or_repeated_coordinates(
     if not dims or not table.height:
         return
     for d in dims:
-        held = dimensions[d]
-        known = table.select(held.holds(pl.col(d))).to_series()
+        dimension = dimensions[d]
+        known = table.select(dimension.holds(pl.col(d))).to_series()
         if not known.all():
-            _raise_unknown_labels(name, kind, d, tidy.filter(~known)[d], held)
+            _raise_unknown_labels(name, kind, d, tidy.filter(~known)[d], dimension)
     positions = _coordinate_positions(dims, table, dimensions)
     repeated = table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
     if not repeated:
@@ -227,7 +227,7 @@ def _refuse_unknown_or_repeated_coordinates(
     )
 
 
-def _raise_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, held: Dimension) -> None:
+def _raise_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
     """The refusal of a table of values holding labels its dimension *dim* does not have."""
     unknown = strays.unique().to_list()
     shown = ', '.join(repr(s) for s in unknown[:5])
@@ -235,7 +235,7 @@ def _raise_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, hel
     raise DataError(
         f"{kind} '{name}' has label(s) in dimension '{dim}' that are not labels "
         f'of it: {shown}{more}.\n'
-        f'  {dim} has: {sorted(str(k) for k in held.labels.to_list())[:10]}\n'
+        f'  {dim} has: {sorted(str(k) for k in dimension.labels.to_list())[:10]}\n'
         f'A missing row means no value there, but a label the dimension does not have is a '
         f'typo: its row joins nothing, so the coordinate it was meant for silently reads '
         f'as absent. Fix the label, or add it to the labels of {dim}.'
@@ -274,7 +274,7 @@ def _refuse_a_missing_row(kind: str, name: str, rows: pl.DataFrame, columns: Map
     """
     if not columns:
         return
-    missing = math.prod(held.size for held in columns.values()) - rows.height
+    missing = math.prod(dimension.size for dimension in columns.values()) - rows.height
     if missing <= 0:
         return
     gaps = label_product(columns).join(rows.lazy().select(*columns), on=list(columns), how='anti')

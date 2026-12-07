@@ -73,6 +73,27 @@ class TestWhatTheSubsystemNames:
         }, 'snapshot 0 asks at least 3 and at most 1; snapshot 1 is slack'
         assert not found.bounds, "p's lower bound of zero is not needed for the conflict"
 
+    def test_the_rows_come_back_in_entry_order_whatever_each_took_to_build(self) -> None:
+        """``demand`` reads a ``where:`` and a sparse parameter, so it takes more rounds than ``limit`` and still lists first."""
+        spec = {
+            **TWO_ROWS,
+            'parameters': {**TWO_ROWS['parameters'], 'live': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}},
+            'constraints': {
+                'demand': {'dims': ['snapshot'], 'expression': 'p >= need', 'where': 'live'},
+                'limit': {'dims': ['snapshot'], 'expression': 'p <= cap'},
+            },
+        }
+        spec['parameters']['need'] = {'dims': ['snapshot'], 'missing': 'absent'}
+        sources = {
+            **TWO_ROWS_SOURCES,
+            'need': pl.DataFrame({'snapshot': [0], 'value': [3.0]}),
+            'live': pl.DataFrame({'snapshot': [0, 1], 'value': [True, False]}),
+        }
+        with sps.build(spec, sources) as model:
+            model.solve()
+            found = model.infeasible_subsystem()
+        assert list(found.constraints) == ['demand', 'limit'], 'the order the file declares them in'
+
     def test_the_subsystem_prints_one_line_per_member(self) -> None:
         """What a caller reads in a terminal: the row, then each bound, at its coordinate."""
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
@@ -85,7 +106,7 @@ class TestWhatTheSubsystemNames:
         ], 'constraints first, then bounds, each at its coordinate'
 
     def test_the_last_solve_is_the_one_explained(self, solver_name: str) -> None:
-        """New numbers pushed onto the held solver move the conflict, and the subsystem moves with it."""
+        """New numbers pushed onto the loaded solver move the conflict, and the subsystem moves with it."""
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             model.solve(solver_name)
             model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [200.0, 60.0]})})

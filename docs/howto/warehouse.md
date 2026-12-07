@@ -80,8 +80,8 @@ pl.read_parquet('runs/base/answer/primal/p.parquet').head(3)
 **A sweep's files add its key column**, so union solves and sweeps by name:
 
 ```python
-held = files('runs/*/answer/primal/p.parquet', 'runs/*/answer/primal/p/*.parquet')
-p = pl.concat([pl.read_parquet(file) for file in held], how='diagonal')
+paths = files('runs/*/answer/primal/p.parquet', 'runs/*/answer/primal/p/*.parquet')
+p = pl.concat([pl.read_parquet(file) for file in paths], how='diagonal')
 ```
 
 **A rolling horizon's files hold every row each window solved.** Where the

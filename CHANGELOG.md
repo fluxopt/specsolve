@@ -8,7 +8,8 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - perf(engine): a constraint, a condition or a bound over data with a value at every coordinate builds faster ([#2300](https://github.com/fluxopt/specsolve/pull/2300))
-- perf(engine): a constraint reads its coefficients and its right-hand side in one pass over the data ([#2342](https://github.com/fluxopt/specsolve/pull/2342))
+- perf(engine): a model with many variables and constraints builds faster ([#2308](https://github.com/fluxopt/specsolve/pull/2308))
+- perf(engine): a constraint reads its coefficients and its right-hand side from the data at once ([#2342](https://github.com/fluxopt/specsolve/pull/2342))
 - perf(engine): a constraint with no condition of its own builds faster where its variable's condition leaves rows out ([#2341](https://github.com/fluxopt/specsolve/pull/2341))
 - perf(engine): a constraint that sums a variable over the dimensions the variable's condition reads builds faster ([#2339](https://github.com/fluxopt/specsolve/pull/2339))
 - perf(engine): a constraint that sums a variable built at every coordinate builds faster ([#2334](https://github.com/fluxopt/specsolve/pull/2334))

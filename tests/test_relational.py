@@ -282,7 +282,7 @@ class TestTheIndexSpace:
 
         assert list(x) == labels, 'read-back follows label order'
         for label, bound in cap.items():
-            assert x[label] == pytest.approx(bound), f'x at t={label} is held by the cap of t={label}, no other'
+            assert x[label] == pytest.approx(bound), f'x at t={label} is bound by the cap of t={label}, no other'
 
     def test_two_solutions_over_different_members_concatenate(self):
         """An `Enum` column will not concatenate against other categories, and a sweep joins slices of other labels."""
