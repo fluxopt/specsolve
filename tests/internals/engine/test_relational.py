@@ -17,7 +17,7 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._engine import assembly, indices, queries, readback
-from specsolve._engine.assembly import Assembly, _collapsed, _sorted
+from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
@@ -635,14 +635,14 @@ class TestWhatReachesTheSolverAsACoefficient:
             sources['live'] = pl.DataFrame(
                 {d: range(sizes[d]), 'value': [not removes or v != 1 for v in range(sizes[d])]}
             )
-        stacked: list[str] = []
-        share = Assembly._matrix_share
+        stacked: list[int] = []
+        query = Assembly._linear_query
 
-        def recording(self: Assembly, tables: list[pl.LazyFrame], name: str, *expressions: object) -> pl.DataFrame:
-            stacked.append(name)
-            return share(self, tables, name, *expressions)
+        def recording(self: Assembly, held: indices.Indexed, linear: list) -> pl.LazyFrame | None:
+            stacked.append(len(linear))
+            return query(self, held, linear)
 
-        monkeypatch.setattr(Assembly, '_matrix_share', recording)
+        monkeypatch.setattr(Assembly, '_linear_query', recording)
         with sps.build(spec, sources) as model:
             assert model._built.tables.matrix.height == expected, 'one coefficient for each column of x'
 
@@ -1153,9 +1153,9 @@ class TestAttachingAnIndexToADimension:
         share = pl.DataFrame(
             {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
         )
-        assert _sorted(share, (ROW, COL_L, COL_R)).equals(share.sort(ROW, COL_L, COL_R)), (
-            'the share comes back in (row, col_l, col_r) order'
-        )
+        keys = (ROW, COL_L, COL_R)
+        ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
+        assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
 
 
 def _share(keys: tuple[str, ...], cells: list[tuple[int, ...]], coefficients: list[float]) -> pl.DataFrame:
@@ -1211,6 +1211,8 @@ class TestCollapsingAShare:
         summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(COEFF).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
-        share = _collapsed(stacked, keys, 'share', (), ordered=True)
+        facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
+
+        share, _ = _collapsed_share(stacked, facts, keys)
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
