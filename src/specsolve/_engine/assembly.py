@@ -621,14 +621,18 @@ class Assembly:
             return None
         name, coefficient = bare
         held = self.variables[name]
-        keyed = () if held.present is None else held.present.keys
+        condition_dims = () if held.present is None else held.present.keys
         over = tuple(d for d in held.dims if d not in c.dims)
-        first = held.dims.index(keyed[0]) if keyed else 0
-        if not held.height or not set(keyed) <= set(over) or held.dims[first : first + len(keyed)] != keyed:
+        first = held.dims.index(condition_dims[0]) if condition_dims else 0
+        if (
+            not held.height
+            or not set(condition_dims) <= set(over)
+            or held.dims[first : first + len(condition_dims)] != condition_dims
+        ):
             return None
         sizes = {d: self.attached.dimensions[d].size for d in held.dims}
-        kept = held.height // math.prod(sizes[d] for d in held.dims if d not in keyed)
-        sizes |= dict.fromkeys(keyed[1:], 1) | dict.fromkeys(keyed[:1], kept)
+        kept = held.height // math.prod(sizes[d] for d in held.dims if d not in condition_dims)
+        sizes |= dict.fromkeys(condition_dims[1:], 1) | dict.fromkeys(condition_dims[:1], kept)
         return pl.DataFrame(
             {
                 ROW: np.repeat(
