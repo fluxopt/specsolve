@@ -500,9 +500,7 @@ class Assembly:
         linear = terms.linear
         subject = f"constraint '{name}'"
         divisors = program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs))
-        counted = coverage.null_constant_counts(
-            coverage.narrowed_to_rows(held.table, terms.constant), divisors
-        )
+        counted = coverage.null_constant_counts(coverage.narrowed_to_rows(held.table, terms.constant), divisors)
         rows_query, gaps = coverage.constant_side(self.scope, held.table, terms.constant, c)
         computed = self._computed_coefficients(c, held.start, linear[0]) if held.dense and len(linear) == 1 else None
         queries = (
