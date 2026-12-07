@@ -188,6 +188,27 @@ class TestTheIndexSpace:
             '`x`, `limit` and the region of `used` share `on`, so it is read once, over the dimension it reads'
         )
 
+    def test_an_entry_numbered_after_another_keeps_its_index_flagged_as_sorted(self):
+        """`q` and `cap` are indexed from zero and moved to follow `p` and `balance`, and polars still knows their index is in order (#2308)."""
+        spec = {
+            'dimensions': {'t': {'dtype': 'int'}},
+            'variables': {'p': {'dims': ['t']}, 'q': {'dims': ['t']}},
+            'constraints': {
+                'balance': {'dims': ['t'], 'expression': 'p + q == 1'},
+                'cap': {'dims': ['t'], 'expression': 'p <= 3'},
+            },
+        }
+        with sps.build(spec, {'t': [0, 1, 2]}) as model:
+            built = model._built
+            flagged = {
+                name: held.table.collect().get_column(index).flags['SORTED_ASC']
+                for index, entries in ((COL, built.variables), (ROW, built.constraints))
+                for name, held in entries.items()
+            }
+        assert flagged == {'p': True, 'q': True, 'balance': True, 'cap': True}, (
+            'the first entry of each kind and the one moved after it are both flagged'
+        )
+
     def test_a_narrowed_variable_is_indexed_row_major_over_its_dimensions_sorted_by_name(self):
         """Column indices are contiguous over what the condition leaves, row-major over the dimensions in name order."""
         spec = {

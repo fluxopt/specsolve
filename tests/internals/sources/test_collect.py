@@ -10,6 +10,7 @@ from specsolve import _collect as collect
 from specsolve._collect import collected
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope, position_column
+from specsolve._names import COL
 
 
 def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
@@ -104,6 +105,32 @@ def _build_wide() -> None:
 
 
 class TestTheEngineACollectRunsOn:
+    def test_a_bound_read_again_is_collected_in_memory(self, monkeypatch):
+        """A bound an update reads again is read alone, and polars 2.0 streams its ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
+        monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
+        spec = {
+            'dimensions': {'t': {'dtype': 'int'}},
+            'parameters': {'cap': {'dims': ['t']}},
+            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
+        }
+        cap = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
+        engines: dict[tuple[str, ...], set[str]] = {}
+        original = pl.collect_all
+
+        def recording(tables, **kwargs):
+            for table in tables:
+                engines.setdefault(tuple(table.collect_schema().names()), set()).add(kwargs.get('engine'))
+            return original(tables, **kwargs)
+
+        with sps.build(spec, {'t': [0, 1, 2], 'cap': cap}) as model:
+            monkeypatch.setattr(pl, 'collect_all', recording)
+            model.update({'cap': cap.with_columns(pl.col('value') * 2)})
+            assert model._built.tables.cols.get_column('ub').to_list() == [2.0, 4.0, 6.0], 'the bound was read again'
+        assert engines[(COL, 'lb', 'ub')] == {'in-memory'}, (
+            f'the bounds read again name the in-memory engine: {engines}'
+        )
+
     def test_a_small_model_is_read_and_built_on_the_in_memory_engine(
         self, engines, dispatch_yaml, dispatch_table_inputs
     ):
