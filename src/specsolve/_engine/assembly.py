@@ -19,7 +19,7 @@ from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices, positional
-from specsolve._engine.positional import PositionalTerm, PositionMap
+from specsolve._engine.positional import PositionalTerm
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty, specialized_on
@@ -558,10 +558,7 @@ class Assembly:
         or a sum of one computes its coefficients ([`_computed_coefficients`][]).
         *indexed* is the table *held* reads, where the build has it in hand:
         terms all held by position are then read at its rows' positions
-        ([`_placed_by_position`][]), and any other term over the dimensions
-        of a constraint not built at every coordinate looks its row up there
-        ([`_row_lookup`][]). Without it every term is placed by [`_placed`][]
-        alone.
+        ([`_placed_by_position`][]). Any other term is placed by [`_placed`][].
         """
         if not linear:
             return _stack([], _MATRIX)
@@ -573,11 +570,10 @@ class Assembly:
         by_position = [(p.body, sign) for p, sign in linear if isinstance(p.body, PositionalTerm)]
         if indexed is not None and len(by_position) == len(linear):
             return self._placed_by_position(by_position, held, indexed, subject, c)
-        lookup = None if held.dense or indexed is None else self._row_lookup(held.dims, indexed)
         tables = []
         for p, sign in linear:
             tables.append(
-                self._placed(held, p, lookup).select(
+                self._placed(held, p).select(
                     ROW,
                     pl.col(COL).cast(_DTYPES[COL]).alias(COL),
                     (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
@@ -648,24 +644,7 @@ class Assembly:
             return self._sides_by_position(sides, c, indexed)
         return indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
-    def _row_lookup(self, dims: tuple[str, ...], indexed: pl.DataFrame) -> pl.Expr | None:
-        """The row of *indexed* a coordinate of *dims* lands on, read off its own dimension columns; ``-1`` where it has none.
-
-        Each coordinate's row is held once, which is refused past
-        [`POSITIONS_PER_ENTRY`][specsolve._engine.positional.POSITIONS_PER_ENTRY]
-        positions per row, and wherever a dimension has no position to read.
-        A term placed this way finds the rows the join on *dims* would.
-        """
-        position = self.scope.position(dims)
-        if position is None:
-            return None
-        size = self.attached.product_size(dims)
-        if size > positional.POSITIONS_PER_ENTRY * indexed.height:
-            return None
-        rows = PositionMap.scattered(dims, size, self._row_positions(dims, indexed), indexed.get_column(ROW), fill=-1)
-        return rows.at(position)
-
-    def _placed(self, held: indices.Indexed, p: Term, lookup: pl.Expr | None = None) -> pl.LazyFrame:
+    def _placed(self, held: indices.Indexed, p: Term) -> pl.LazyFrame:
         """*p*'s nonzero coefficients beside the row of *held* each lands on.
 
         A term over every dimension of a dense constraint computes its row
@@ -673,19 +652,14 @@ class Assembly:
         [`indices.table`][specsolve._engine.indices.table] numbers a product.
         [`tidy_sources`][specsolve._sources.tidy_sources] admits no label
         outside its dimension, so every coordinate the term carries is a row
-        of the constraint, as a join would find. One over every dimension of
-        any other constraint reads its row off *lookup*
-        ([`_row_lookup`][]), where there is one. Any other term joins the
+        of the constraint, as a join would find. Any other term joins the
         index table: one over fewer dimensions is on every row that shares
         its coordinate.
         """
         terms = _without_zeros(p.table)
-        if set(p.dims) == set(held.dims):
-            if held.dense:
-                row = pl.lit(held.start, dtype=pl.Int64) + self.scope.row_major(held.dims, self.scope.position_of)
-                return terms.with_columns(row.alias(ROW))
-            if lookup is not None:
-                return terms.with_columns(lookup.alias(ROW)).filter(pl.col(ROW) >= 0)
+        if held.dense and set(p.dims) == set(held.dims):
+            row = pl.lit(held.start, dtype=pl.Int64) + self.scope.row_major(held.dims, self.scope.position_of)
+            return terms.with_columns(row.alias(ROW))
         return join_on(held.table, terms, p.dims, 'inner')
 
     def _quadratic_share(

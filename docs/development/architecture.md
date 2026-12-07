@@ -400,10 +400,7 @@ share of the matrix and its right-hand side have a positional arm. A
 constraint takes the share's only when every linear term it holds is held by
 position, and the right-hand side's only when every constant term is. Its
 rows are indexed first, as any constraint's are, and either arm reads its
-terms at those rows' positions. Where a constraint does not take the share's
-arm, a term over the dimensions of a constraint that is not dense still finds
-its row by position, in a `PositionMap` of the constraint's rows, rather than
-by a join. A constraint built at every coordinate whose one term is a
+terms at those rows' positions. A constraint built at every coordinate whose one term is a
 variable, or a sum of one, lists its coefficients with no query at all, before
 either. A `where` and a bound read such a parameter at each row's position as
 well, from 100,000 coordinates up and where the row's labels are their own

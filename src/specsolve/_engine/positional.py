@@ -46,9 +46,8 @@ if TYPE_CHECKING:
 #: that runs anyway, and under this many rows it costs more than the join.
 READ_BY_POSITION_FROM = 100_000
 
-#: The most positions a [`PositionMap`][] that holds what an entry's rows say
-#: may span per row: a variable's columns where its ``where:`` narrows it, a
-#: constraint's rows where its ``where`` does.
+#: The most positions a [`PositionMap`][] that holds a variable's columns may
+#: span per column, where the variable's ``where:`` narrows it.
 POSITIONS_PER_ENTRY = 16
 
 

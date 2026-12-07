@@ -310,24 +310,6 @@ class TestWhatIsHeldByPositionAndWhatIsNot:
         assert placed == [BY_JOIN], f'a variable with one column over 80 coordinates was placed by {placed}'
         assert text == _joined(spec, SOURCES, tmp_path / 'joined.lp', monkeypatch)
 
-    def test_a_constraint_narrowed_to_few_rows_holds_no_row_per_coordinate(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """Looked up by position its one row would cost an integer per coordinate of its dimensions, 80 here."""
-        lookups = []
-        row_lookup = assembly.Assembly._row_lookup
-        monkeypatch.setattr(
-            assembly.Assembly, '_row_lookup', lambda self, *args: lookups.append(row_lookup(self, *args)) or lookups[-1]
-        )
-        spec = {
-            **SPEC,
-            'variables': {**SPEC['variables'], 'few': {'dims': ['i', 'j'], 'where': 'rare', 'bounds': {'lower': 0}}},
-            'constraints': {'row': {'dims': ['i', 'j'], 'where': 'rare', 'expression': 'few <= 10'}},
-        }
-        text, _ = _built(spec, SOURCES, tmp_path / 'built.lp', monkeypatch)
-        assert lookups == [None], 'a constraint with one row over 80 coordinates is placed by a join'
-        assert text == _joined(spec, SOURCES, tmp_path / 'joined.lp', monkeypatch)
-
     def test_rows_a_narrowed_variable_removes_are_counted_as_not_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """`on` is false at 14 of the 40 labels, and `narrowed` is absent there."""
         spec = {**SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'narrowed + x <= 10'}}}
