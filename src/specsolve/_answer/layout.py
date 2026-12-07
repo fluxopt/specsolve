@@ -113,12 +113,12 @@ HORIZON_FILE = 'horizon.parquet'
 
 
 def table_file(under: Path, kind: str, name: str, position: int | None = None) -> Path:
-    """Where *name*'s table of *kind* is held under *under*: one file, or the file of the sweep slice at *position*."""
+    """Where *name*'s table of *kind* is stored under *under*: one file, or the file of the sweep slice at *position*."""
     return under / kind / f'{name}.parquet' if position is None else under / kind / name / f'{position:06d}.parquet'
 
 
 def row_file(under: Path, file: str, position: int | None = None) -> Path:
-    """Where the one row *file* names is held under *under*: that file, or the sweep slice at *position*'s under its stem."""
+    """Where the one row *file* names is stored under *under*: that file, or the sweep slice at *position*'s under its stem."""
     return under / file if position is None else under / file.removesuffix('.parquet') / f'{position:06d}.parquet'
 
 
@@ -151,8 +151,8 @@ def write_spec(directory: Path, spec: Spec | None) -> None:
 
 def read_spec(directory: Path) -> Spec | None:
     """The spec [`write_spec`][] left in *directory*, or ``None`` where it left none."""
-    held = directory / SPEC_FILE
-    return to_spec(held) if held.is_file() else None
+    path = directory / SPEC_FILE
+    return to_spec(path) if path.is_file() else None
 
 
 #: How an answer's writer puts one table at one path: [`write_whole`][], or

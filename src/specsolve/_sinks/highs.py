@@ -84,7 +84,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     ``sps.write`` keeps.
 
     The integrality vector spans every column even where none is integer: HiGHS
-    reads an empty one as whatever the memory held (1.15.1).
+    reads an empty one as whatever the memory contained (1.15.1).
     """
     import highspy
     import numpy as np
@@ -222,7 +222,7 @@ class Highs(Solver):
     """HiGHS, holding one model at ``.handle``, a `highspy.Highs`.
 
     A re-solve pushes bounds, costs, right-hand sides and changed coefficients
-    onto the held model and starts from the basis the last solve ended on.
+    onto the loaded model and starts from the basis the last solve ended on.
     """
 
     #: The loaded model. ``close`` drops it.
@@ -356,7 +356,7 @@ class Highs(Solver):
         return _status_of(self._handle)
 
     def _objective(self, tables: SinkTables) -> float:
-        """``objective_function_value``, with the constant HiGHS never held added."""
+        """``objective_function_value``, with the constant HiGHS never stores added."""
         return self._handle.getInfo().objective_function_value + tables.objective_constant
 
     def _primal(self) -> pl.Series:
@@ -371,7 +371,7 @@ class Highs(Solver):
         return solver_vector(self._handle.getSolution().row_value)
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
-        """``mip_dual_bound``, with the constant HiGHS never held added as the objective has it.
+        """``mip_dual_bound``, with the constant HiGHS never stores added as the objective has it.
 
         Read only where a MIP search ran, ``mip_node_count`` at least 0:
         ``solve_relaxation`` skips the search and leaves the field at 0, which

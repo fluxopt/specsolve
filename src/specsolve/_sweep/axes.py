@@ -522,9 +522,9 @@ def _tables_over(
         if set(columns) <= set(schema.names()):
             if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
                 in_microseconds(table.select(finer).unique().pipe(collected), f"{kind} '{name}'")
-            held = _as_the_labels_hold(table, columns, labels)
+            shaped = _as_the_labels_hold(table, columns, labels)
             strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
-            out[name] = (held, columns, held.filter(strange).pipe(collected))
+            out[name] = (shaped, columns, shaped.filter(strange).pipe(collected))
     return out
 
 
@@ -539,17 +539,17 @@ def _within(
 def _as_the_labels_hold(table: pl.LazyFrame, columns: Sequence[str], labels: Sequence[Label]) -> pl.LazyFrame:
     """*table* with *columns* typed as *labels* are, so that a membership test compares like with like.
 
-    A datetime is held in microseconds. Where the labels are datetimes, a
+    A datetime is stored in microseconds. Where the labels are datetimes, a
     date is the microsecond its day starts on, as attach reads one.
     """
-    held = _in_microseconds(table, columns)
+    shaped = _in_microseconds(table, columns)
     if labels and isinstance(labels[0], datetime):
-        held = held.with_columns((cs.by_name(columns) & cs.date()).cast(pl.Datetime('us')))
-    return held
+        shaped = shaped.with_columns((cs.by_name(columns) & cs.date()).cast(pl.Datetime('us')))
+    return shaped
 
 
 def _in_microseconds(table: pl.LazyFrame, columns: Sequence[str]) -> pl.LazyFrame:
-    """*table* with each datetime column of *columns* held in microseconds, as attach holds a label, so a label matches its rows."""
+    """*table* with each datetime column of *columns* stored in microseconds, as attach stores a label, so a label matches its rows."""
     return table.with_columns((cs.by_name(columns) & cs.datetime()).dt.cast_time_unit('us'))
 
 
@@ -586,7 +586,7 @@ def _refuse_types_apart(carrying: Mapping[str, pl.LazyFrame], dim: str) -> None:
 def _labels_carried(sources: Mapping[str, Source], dim: str) -> tuple[dict[str, pl.LazyFrame], list[Label]]:
     """The sources an [`EachLabel`][] sweep has to cut, by name, and the labels of *dim* they carry, sorted by value.
 
-    A datetime column is held in microseconds, as attach holds a label, so a
+    A datetime column is stored in microseconds, as attach stores a label, so a
     label read out as a python datetime matches its rows.
     """
     carrying = sources_with_column(sources, dim)
@@ -603,12 +603,12 @@ def _labels_carried(sources: Mapping[str, Source], dim: str) -> tuple[dict[str, 
             f"source '{unlabelled}' holds a null '{dim}'. A slice is keyed by a label, and a null names none. "
             f'Drop those rows: polars .drop_nulls({dim!r}), pandas .dropna(subset=[{dim!r}]).'
         )
-    held = {name: set(in_microseconds(labels, f"source '{name}'")[dim]) for name, labels in unique.items()}
+    per_source = {name: set(in_microseconds(labels, f"source '{name}'")[dim]) for name, labels in unique.items()}
     carrying = {name: _in_microseconds(table, [dim]) for name, table in carrying.items()}
-    labels = sorted(set().union(*held.values()))
-    for name, mine in held.items():
+    labels = sorted(set().union(*per_source.values()))
+    for name, mine in per_source.items():
         if missing := sorted(set(labels) - mine):
-            other = next(o for o, theirs in held.items() if missing[0] in theirs)
+            other = next(o for o, theirs in per_source.items() if missing[0] in theirs)
             warnings.warn(
                 f"'{name}' has no rows for {dim} {missing[0]!r}, which '{other}' has, so the slice at "
                 f"{missing[0]!r} builds '{name}' empty and every row of it reads as absent. Supply the rows "

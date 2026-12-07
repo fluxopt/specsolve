@@ -142,8 +142,8 @@ def _read_by(reader: str, program: Program) -> tuple[str, Mapping[str, Variable]
 
 def _refuse_unknown_statuses(kind: str, name: str, table: pl.LazyFrame) -> None:
     """Refuse a basis status outside [`BASIS_STATUSES`][]."""
-    held = table.select(pl.col(VALUE).cast(pl.String).unique()).pipe(collected)[VALUE]
-    if unknown := sorted(set(held.drop_nulls()) - set(BASIS_STATUSES)):
+    statuses = table.select(pl.col(VALUE).cast(pl.String).unique()).pipe(collected)[VALUE]
+    if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES)):
         raise SpecsolveError(
             f"{kind} '{name}' gives the basis status {', '.join(map(repr, unknown))}, and a status is one of "
             f'{", ".join(map(repr, BASIS_STATUSES))}.'
@@ -199,8 +199,8 @@ def slice_starts(
         given: dict[str, dict[str, Source]] = {}
         for reader, named in tables.items():
             pieces = {name: _cut_one(obj, column, current.cut) for name, obj in named.items()}
-            if held := {name: piece for name, piece in pieces.items() if piece is not None}:
-                given[reader] = held
+            if kept := {name: piece for name, piece in pieces.items() if piece is not None}:
+                given[reader] = kept
         if not given:
             empty.append(current.key)
         starts.append(cast('Start', given) if given else None)

@@ -137,11 +137,11 @@ def _read_unpacked[T](path: str | Path, into: str | Path | None, read: Callable[
     A zip with no *into* is unpacked to a scratch directory that is gone when
     this returns, so *read* must not hand back a path into it.
     """
-    held = Path(path)
-    if into is not None or held.is_dir():
-        return read(opened(held, into), held)
+    archive = Path(path)
+    if into is not None or archive.is_dir():
+        return read(opened(archive, into), archive)
     with tempfile.TemporaryDirectory() as scratch:
-        return read(opened(held, scratch), held)
+        return read(opened(archive, scratch), archive)
 
 
 def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | Sweep:
@@ -231,7 +231,7 @@ def _attach_readers(answer: Result, spec: SpecLike, sources: Mapping[str, Source
             built.append(build(spec, sources)._evaluator(primals, duals, no_duals))
         return built[0](written)
 
-    return replace(answer, _expressions=replace(answer._held_expressions(), undeclared=evaluate))
+    return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=evaluate))
 
 
 def _attach_sweep_readers(
