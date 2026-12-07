@@ -33,7 +33,7 @@ def bound(scope: Scope, parameter: str, placement: Placement) -> pl.Series | Non
     lines up with it row for row.
     """
     dims = tuple(scope.program.parameters[parameter].dims)
-    if not placement.dense or not dims or dims != placement.dims or not scope.attached.is_dense(parameter):
+    if not placement.dense or dims != placement.dims or not scope.attached.is_dense(parameter):
         return None
     return parameter_values(scope, parameter)
 
