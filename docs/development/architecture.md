@@ -391,6 +391,11 @@ under the `specsolve_` prefix a dimension cannot take. Parameters are
 `(dims…, value)`. A variable's index table is `(dims…, COL)`. A linear expression is `(dims…, COL, COEFF)` plus a
 constant term. An absent coordinate is a missing row, and broadcasting is a join.
 
+**A bound with a row at every coordinate is read by position** (`positional.py`).
+A variable built at every coordinate lists them in its index table in position
+order, so a bound over the same dimensions, in the same order and dense, is
+attached to it row for row. Every other read is a join.
+
 **Solver indices are contiguous `0..n-1`, row-major over the coordinate product, absent coordinates skipped.**
 So `COL` is the solver column, `ROW` is the solver row, and a build is
 the same from run to run. `update` puts new bounds, costs and right-hand sides
@@ -434,6 +439,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_messages.py` | a wording two modules raise |
 | `_engine/scope.py` | the program, its attached data, the variables' index tables built so far and the coordinates each condition admits |
 | `_engine/queries.py` | program → lazy queries |
+| `_engine/positional.py` | data read by position instead of joined, where it has a row at every coordinate of its dimensions |
 | `_engine/relations.py` | a relation's table as a walk reads it |
 | `_engine/shifts.py` | `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query |
@@ -648,6 +654,12 @@ The names the code uses for its own parts. The names a caller meets are in
   dimensions, at sign 1 or -1 (`Term.signed_variable`, `terms.py`). It is known
   beside the table it had when it was made, so a term rewritten any other way
   stops being one.
+
+**Read by position** and **read by join**
+: Two ways to line data up with a table. Read by join, it is keyed by its
+  dimension columns and joined on them. Read by position, it is keyed by each
+  coordinate's row-major position, and the alignment is an index; only
+  dense data is read so (`positional.py`).
 
 ### Words the code does not use
 
