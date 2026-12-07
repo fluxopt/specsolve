@@ -44,7 +44,7 @@ from tests.fixtures import (  # noqa: F401
 from tools import constructs
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from specsolve._engine.assembly import BuiltModel
     from specsolve.types import Result, Sweep
@@ -129,11 +129,97 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Under ``--parquet-via-pyarrow``, specsolve takes this polars for one built without parquet."""
-    if config.getoption('--parquet-via-pyarrow'):
-        from specsolve import _parquet as parquet
+    """Under ``--parquet-via-pyarrow``, specsolve takes this polars for one built without parquet; without it, the run records who asks."""
+    from specsolve import _parquet as parquet
 
+    if config.getoption('--parquet-via-pyarrow'):
         parquet._polars_has_parquet = cache(lambda: False)
+    else:
+        parquet.require = _recording(parquet.require)
+
+
+# ---------------------------------------------------------------------------
+# --parquet-via-pyarrow runs only the tests that reach parquet
+# ---------------------------------------------------------------------------
+
+#: The pytest cache key of the tests that asked `_parquet.require` in the last run without the flag.
+REACHES_PARQUET = 'specsolve/reaches-parquet'
+
+_REACHED = ('reaches_parquet', True)
+_running: list[pytest.Item] = []
+_ran: set[str] = set()
+_reached: set[str] = set()
+
+
+def _recording(require: Callable[[str], str]) -> Callable[[str], str]:
+    """``require``, marking the running test as one whose outcome ``--parquet-via-pyarrow`` can change.
+
+    Every read and write in ``_parquet`` asks ``require`` first, and the flag
+    changes nothing outside ``_parquet``, so a test that never asks runs the
+    same code with the flag as without it. The mark is a user property because
+    xdist carries those from a worker to the controller, which keeps the record.
+    """
+
+    def recorded(what: str) -> str:
+        if _running and _REACHED not in _running[0].user_properties:
+            _running[0].user_properties.append(_REACHED)
+        return require(what)
+
+    return recorded
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> object:
+    _running[:] = [item]
+    try:
+        return (yield)
+    finally:
+        _running.clear()
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if report.when == 'teardown':
+        _ran.add(report.nodeid)
+        if _REACHED in report.user_properties:
+            _reached.add(report.nodeid)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    """Fold this run into the record: a test that ran is in it exactly when it reached parquet; the rest keep their entry."""
+    config = session.config
+    store = getattr(config, 'cache', None)
+    if hasattr(config, 'workerinput') or config.getoption('--parquet-via-pyarrow') or store is None or not _ran:
+        return
+    known = set(store.get(REACHES_PARQUET, []))
+    store.set(REACHES_PARQUET, sorted((known - _ran) | _reached))
+
+
+def _reaches_parquet(config: pytest.Config) -> set[str] | None:
+    """The tests the record holds, or None where there is no record and the flag runs every test."""
+    store = getattr(config, 'cache', None)
+    if not config.getoption('--parquet-via-pyarrow') or store is None:
+        return None
+    recorded = store.get(REACHES_PARQUET, None)
+    return None if recorded is None else set(recorded)
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> None:
+    if not config.getoption('--parquet-via-pyarrow'):
+        return
+    if _reaches_parquet(config) is None:
+        terminalreporter.write_line('parquet via pyarrow: no record of which tests reach parquet, so every test ran')
+    else:
+        terminalreporter.write_line(
+            'parquet via pyarrow: only the tests that reached parquet in the last run without the flag ran'
+        )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    reached = _reaches_parquet(config)
+    if reached is None:
+        return
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in reached])
+    items[:] = [item for item in items if item.nodeid in reached]
 
 
 @pytest.fixture

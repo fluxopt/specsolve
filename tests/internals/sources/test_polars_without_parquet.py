@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import sys
 import zoneinfo
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -15,7 +17,6 @@ from specsolve._names import RUN
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
 
 def _missing(*args: object, **kwargs: object) -> None:
@@ -52,6 +53,18 @@ class TestTheProbe:
     def test_polars_has_parquet_where_it_was_built_with_it(self, polars_parquet):
         parquet._polars_has_parquet.cache_clear()
         assert parquet.require('a test') == 'polars', 'the polars this suite runs on reads and writes parquet'
+
+    def test_only_require_asks_the_probe(self):
+        """``--parquet-via-pyarrow`` runs only the tests that asked ``require`` in a run without it, so nothing else may ask."""
+        askers = {
+            f'{path.name}:{function.name}'
+            for path in Path(parquet.__file__).parent.rglob('*.py')
+            for function in ast.walk(ast.parse(path.read_text()))
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and function.name != '_polars_has_parquet'
+            for node in ast.walk(function)
+            if (node.id if isinstance(node, ast.Name) else getattr(node, 'attr', None)) == '_polars_has_parquet'
+        }
+        assert askers == {'_parquet.py:require'}, 'only require asks whether this polars has parquet'
 
 
 def _saved(dispatch_yaml: Path, inputs: dict[str, object], tmp_path: Path) -> dict[str, Path]:

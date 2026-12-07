@@ -85,7 +85,7 @@ Everything below is the first one, in the order it runs.
 | `pixi run test` | the suite. Includes the differential lanes and the ported models. |
 | `pixi run docs-build` | the site. A dead cross-link or an anchor that no longer resolves — see *the docs* below. |
 | `pixi run docs-test` | a page's math reached the reader as literal backticks. Needs the docs environment, which is why it is not in `test`. |
-| `pixi run test-via-pyarrow` | a file specsolve reads or writes differs through pyarrow, which the browser's polars, built without parquet, falls back to. |
+| `pixi run test-via-pyarrow` | a file specsolve reads or writes differs through pyarrow, which the browser's polars, built without parquet, falls back to. It runs only the tests the last `pixi run test` saw reach parquet, and every test where no run has recorded them. |
 | `pixi run test-floors` | the engine reached for something it does not declare. |
 | `pixi run test-pyodide` | a wheel of the tree does not install, solve, sweep or archive in Pyodide, the browser's Python. Its polars has no streaming engine and no parquet, so the archive goes through pyarrow. |
 
