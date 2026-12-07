@@ -12,9 +12,10 @@ and the text of a page under ``docs/`` or at the top of the tree, outside code
 spans, code fences, link targets and generated blocks. A word is matched whole,
 in any letter case, and so is its plural.
 
-A name is one ``src/`` defines: a class, a function, a parameter, or a variable or
-attribute it assigns. A word is matched as one of its parts, split at ``_`` and at
-a capital, so ``slot_index`` and ``SlotIndex`` both use ``slot``.
+A name is one ``src/`` defines: a class, a function, a parameter, a variable or
+attribute it assigns, or an exception it catches ``as``. A word is matched as one
+of its parts, split at ``_`` and where a capital starts a word, so ``slot_index``,
+``SlotIndex`` and ``LPSlot`` all use ``slot``.
 
 A word with no other meaning here is refused outright. A word that keeps a second,
 legitimate meaning, such as a dtype *declaration*, is capped by a ratchet:
@@ -165,6 +166,8 @@ def _defined(tree: ast.AST) -> list[tuple[int, str]]:
             found.append((node.lineno, node.id))
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
             found.append((node.lineno, node.attr))
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            found.append((node.lineno, node.name))
     return found
 
 
@@ -175,7 +178,7 @@ def _name_uses() -> dict[str, list[str]]:
     for path in sorted((ROOT / 'src').rglob('*.py')):
         where = path.relative_to(ROOT).as_posix()
         for number, name in _defined(ast.parse(path.read_text())):
-            parts = '_' + re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', name).lower().strip('_') + '_'
+            parts = '_' + re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_', name).lower().strip('_') + '_'
             for word, padded in retired.items():
                 if padded in parts:
                     uses.setdefault(word, []).append(f'{where}:{number} {name}')
