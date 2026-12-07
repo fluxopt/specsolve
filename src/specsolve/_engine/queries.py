@@ -73,7 +73,7 @@ def _totalled(p: Term) -> pl.LazyFrame:
     return p.table.group_by(p.dims).agg(total) if p.dims else p.table.select(total)
 
 
-def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
+def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
     """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims.
 
     A table two places share is collected once and stays shared. A presence
@@ -87,14 +87,14 @@ def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
             tables.setdefault(id(x.table), x.table)
             for u in x.unclaimed:
                 tables.setdefault(id(u.table), u.table)
-    held = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
+    kept = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
 
     def presence(x: Presence) -> Presence:
-        unclaimed = tuple(replace(u, table=held[id(u.table)]) for u in x.unclaimed)
-        return replace(x, table=held[id(x.table)], unclaimed=unclaimed)
+        unclaimed = tuple(replace(u, table=kept[id(u.table)]) for u in x.unclaimed)
+        return replace(x, table=kept[id(x.table)], unclaimed=unclaimed)
 
     return map_terms(
-        terms, lambda p: replace(p, table=held[id(p.table)], presences=tuple(presence(x) for x in p.presences))
+        terms, lambda p: replace(p, table=kept[id(p.table)], presences=tuple(presence(x) for x in p.presences))
     )
 
 
@@ -157,7 +157,7 @@ class QueryBuilder:
     builds: bool = False
     shared: frozenset[str] = frozenset()
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
-    _held_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
+    _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
     _bare: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
@@ -166,10 +166,10 @@ class QueryBuilder:
 
     def bounds(self, table: pl.LazyFrame, variable: str, v: program.Variable) -> pl.LazyFrame:
         """*table* with ``lb``/``ub`` columns for the variable *variable* declares as *v*."""
-        carrier, held = Carrier(table), self.scope.variables[variable]
+        carrier, placement = Carrier(table), self.scope.variables[variable]
 
         def attach_bound(f: pl.LazyFrame, alias: str, name: str) -> pl.LazyFrame:
-            aligned = self._aligned_bound(f, name, held, alias)
+            aligned = self._aligned_bound(f, name, placement, alias)
             if aligned is not None:
                 return aligned
             subject = f"bound parameter '{name}' of variable '{variable}'"
@@ -194,23 +194,25 @@ class QueryBuilder:
         lower, upper = bound(v.lower, -math.inf), bound(v.upper, math.inf)
         return carrier.table.with_columns(lower.alias('lb'), upper.alias('ub'))
 
-    def _aligned_bound(self, table: pl.LazyFrame, parameter: str, held: Indexed, alias: str) -> pl.LazyFrame | None:
-        """*table*, the index table of the variable *held*, with *parameter* attached by position, or ``None`` to join.
+    def _aligned_bound(
+        self, table: pl.LazyFrame, parameter: str, placement: Indexed, alias: str
+    ) -> pl.LazyFrame | None:
+        """*table*, the index table of the variable placed at *placement*, with *parameter* attached by position, or ``None`` to join.
 
         Position lines up only for a dense parameter over the dimensions of a
         dense variable, in order. Height stands in for the parameter's density because
         duplicates are refused by [`tidy_sources`][specsolve._sources.tidy_sources].
         """
         entry = self.scope.program.parameters[parameter]
-        if not held.dense or tuple(entry.dims) != held.dims or not held.dims:
+        if not placement.dense or tuple(entry.dims) != placement.dims or not placement.dims:
             return None
 
-        expected = held.height
+        expected = placement.height
         values = self.scope.attached.parameters[parameter]
         if values.select(pl.len()).pipe(collected).item() != expected:
             return None
 
-        position = self.scope.row_major(held.dims, self.scope.position_of)
+        position = self.scope.row_major(placement.dims, self.scope.position_of)
         pairs = values.select(position.alias('__at__'), pl.col(VALUE)).pipe(collected)
         return table.with_columns(pl.Series(alias, _scattered(pairs['__at__'], pairs[VALUE], expected)))
 
@@ -253,8 +255,8 @@ class QueryBuilder:
 
         A presence keyed by a dimension the rows are complete along is that
         many times larger than it needs to be, and a ``cases:`` region over
-        the others widens it to their full product. A coordinate is never
-        held twice, so rows that number the distinct keys of the other
+        the others widens it to their full product. A coordinate never
+        has two rows, so rows that number the distinct keys of the other
         dimensions times the size of one cover that one completely.
         """
         if name in self._sparse_dims:
@@ -271,7 +273,7 @@ class QueryBuilder:
         return tuple(keys)
 
     def _shared_terms(self, name: str, build: Callable[[], ExpressionTerms]) -> ExpressionTerms:
-        """The terms of the named expression *name*, built once and held in memory where it is [`shared`][].
+        """The terms of the named expression *name*, built once and collected where it is [`shared`][].
 
         A term is a query, so two entries reading one expression run it twice.
         A shared one's tables, the tables that say where its terms exist and
@@ -281,27 +283,27 @@ class QueryBuilder:
         """
         if name not in self.shared:
             return build()
-        if name not in self._held_terms:
-            self._held_terms[name] = _held_in_memory(build())
-        return self._held_terms[name]
+        if name not in self._collected_terms:
+            self._collected_terms[name] = _collected_in_memory(build())
+        return self._collected_terms[name]
 
     def _variable_term(self, name: str) -> Term:
         """A variable as a linear term with unit coefficients."""
-        held = self.scope.variables[name]
-        table = held.table.select(*held.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
+        placement = self.scope.variables[name]
+        table = placement.table.select(*placement.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
         self._bare[id(table)] = (table, name)
-        return Term(held.dims, table, 'linear', presences=self._variable_presences(name))
+        return Term(placement.dims, table, 'linear', presences=self._variable_presences(name))
 
     def bare_variable(self, p: Term) -> str | None:
         """The variable *p* is, bare or summed over some of its dimensions, else ``None``.
 
         Known by the table *p* holds, which [`_variable_term`][] and
         [`_sum_term`][] hand out: a variable scaled, shifted or otherwise
-        rewritten holds another table, so it is not bare. Each table is held
-        beside its id, so no other table takes that id while it is held.
+        rewritten holds another table, so it is not bare. Each table is stored
+        beside its id, so no other table takes that id while it is stored.
         """
-        held = self._bare.get(id(p.table))
-        return held[1] if held is not None else None
+        entry = self._bare.get(id(p.table))
+        return entry[1] if entry is not None else None
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
@@ -323,11 +325,11 @@ class QueryBuilder:
         because a nonlinear read such as ``0.5 ** x`` tells a value from no row.
         """
         assert self.solution is not None
-        held, entry = self.scope.variables[name], self.scope.program.variables[name]
-        dims = held.dims
+        placement, entry = self.scope.variables[name], self.scope.program.variables[name]
+        dims = placement.dims
         keys = dims or (UNIT,)
-        rows = held.table.select(*keys).with_columns(held.share(self.solution.primal).alias(CONSTANT))
-        if not held.dense and not isinstance(entry.missing, str):
+        rows = placement.table.select(*keys).with_columns(placement.share(self.solution.primal).alias(CONSTANT))
+        if not placement.dense and not isinstance(entry.missing, str):
             everywhere = self.scope.product(dims).select(*keys)
             rows = join_on(everywhere, rows, keys, 'left').with_columns(
                 pl.col(CONSTANT).fill_null(float(entry.missing))
@@ -345,9 +347,11 @@ class QueryBuilder:
         if solution.dual is None:
             assert solution.no_duals is not None, 'a solve without duals says why'
             raise SpecsolveError(solution.no_duals)
-        held = solution.constraints[name]
-        table = held.valued(solution.dual.alias(CONSTANT))
-        return Term(held.dims, table, 'constant', presences=() if held.present is None else (held.present,))
+        placement = solution.constraints[name]
+        table = placement.valued(solution.dual.alias(CONSTANT))
+        return Term(
+            placement.dims, table, 'constant', presences=() if placement.present is None else (placement.present,)
+        )
 
     def _read_divisor(self, divisor: Term) -> Term:
         """*divisor* absent wherever it is zero, which is how a reported quotient reads a zero divisor.
@@ -792,7 +796,7 @@ class _ExpressionWalk:
         """A region's presence, silent about the coordinates the region does not claim.
 
         Unwidened, it would unmake rows another region covers. The
-        regions are disjoint, so each coordinate is still held to the
+        regions are disjoint, so each coordinate still answers to the
         one region that claims it. The region's few *claimed* rows are kept
         beside the presence, as the presence of the region's condition,
         rather than its complement written out, which is the product of *on*

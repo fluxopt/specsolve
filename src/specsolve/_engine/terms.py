@@ -86,8 +86,8 @@ class Presence:
         names what it is [`of`][specsolve._engine.terms.Presence] only where its
         table holds that and nothing else.
         """
-        held = self.of if self.of is not None else id(self.table)
-        return (held, self.keys, tuple(u.identity for u in self.unclaimed))
+        owner = self.of if self.of is not None else id(self.table)
+        return (owner, self.keys, tuple(u.identity for u in self.unclaimed))
 
     def narrow(self, table: pl.LazyFrame) -> pl.LazyFrame:
         """Keep only the rows of *table*, which holds every join column, that this presence admits.
@@ -105,16 +105,16 @@ class Presence:
                 return table.join(self.table.select(keys), on=keys, how='semi')
             return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
         assert keys, 'a presence a region relaxed has a key'
-        held = '__held__'
+        present = '__in presence__'
         flags = [f'__claimed {i}__' for i in range(len(self.unclaimed))]
         marked = table.join(
-            self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(held)), on=keys, how='left'
+            self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(present)), on=keys, how='left'
         )
         for flag, u in zip(flags, self.unclaimed, strict=True):
             claimed = u.table.select(*u.keys).with_columns(pl.lit(value=True).alias(flag))
             marked = marked.join(claimed, on=list(u.keys), how='left')
-        admitted = pl.col(held).is_not_null() | pl.any_horizontal(pl.col(f).is_null() for f in flags)
-        return marked.filter(admitted).drop(held, *flags)
+        admitted = pl.col(present).is_not_null() | pl.any_horizontal(pl.col(f).is_null() for f in flags)
+        return marked.filter(admitted).drop(present, *flags)
 
     def written_out(self, scope: Scope) -> Presence:
         """This presence as one table over its join columns, each region's complement written out.
@@ -324,12 +324,12 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
 
     def narrow(p: Term) -> Term:
         table, dims = p.table, p.dims
-        held = {x.identity for x in p.presences}
+        seen = {x.identity for x in p.presences}
         for source, presence in absent:
             identity = presence.identity
-            if source is p or identity in held:
+            if source is p or identity in seen:
                 continue
-            held.add(identity)
+            seen.add(identity)
             missing = [d for d in presence.join_columns if d not in dims]
             if any(d in along for d in missing):
                 continue

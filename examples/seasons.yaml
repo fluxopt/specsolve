@@ -29,7 +29,7 @@ parameters:
 
 variables:
   soc:
-    description: energy held at the end of a snapshot
+    description: energy stored at the end of a snapshot
     dims: [snapshot]
     bounds:
       lower: 0

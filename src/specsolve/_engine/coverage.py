@@ -58,7 +58,7 @@ def refuse_undefined_coefficients(nulls: int, non_finite: int, subject: str, *ex
         _refuse_undefined(nulls, non_finite, program.parameters_of(*divisors_of(*expressions)), subject)
 
 
-def refuse_null_constants(
+def refuse_undefined_constants(
     tables: Sequence[pl.LazyFrame],
     divisors: Collection[str],
     subject: str,
@@ -107,7 +107,7 @@ def _refuse_undefined(
 
 
 def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyFrame]:
-    """Each constant term cut to the rows built, for [`refuse_null_constants`][].
+    """Each constant term cut to the rows built, for [`refuse_undefined_constants`][].
 
     A term that lost the row's dimensions to a reduction is asked whole, but only
     if the entry builds a row at all.

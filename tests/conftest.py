@@ -638,10 +638,10 @@ def _archived_as(name: str, reader: str):
 
 #: Every shape the answer of a sweep takes, under the name a test id carries.
 #: Each solves the sweep it is given, as ``shape(tmp_path, spec, sources, axis, **asked)``,
-#: and hands it back in that shape: held in memory, solved in a pool, archived
+#: and hands it back in that shape: kept in memory, solved in a pool, archived
 #: as it went, and read or scanned off its directory or its zip.
 SWEEP_SHAPES = {
-    'held': lambda tmp_path, *model, **asked: sps.solve_over(*model, **asked),
+    'in-memory': lambda tmp_path, *model, **asked: sps.solve_over(*model, **asked),
     'threaded': _pooled(lambda: ThreadPoolExecutor(2)),
     'in-processes': _pooled(lambda: process_pool('spawn')),
     'archiving': lambda tmp_path, *model, **asked: sps.solve_over(*model, archive=tmp_path / 'run', **asked),

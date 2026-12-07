@@ -117,7 +117,7 @@ class Solver(ABC):
     A driver gets one from [`loaded`][specsolve._sinks.loaded],
     then runs and closes it::
 
-        solver = loaded(held, name, tables, options)
+        solver = loaded(current, name, tables, options)
         solver.run(tables)  # â€¦repeatedly
         solver.close()
     """
@@ -181,7 +181,7 @@ class Solver(ABC):
         return self._structure
 
     def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
-        """Whether this held solver may keep its load and take *tables* by value.
+        """Whether this loaded solver may keep its load and take *tables* by value.
 
         The same options and [`structure`][], and every coefficient of a
         quadratic constraint's linear part as loaded: a sink loads that row
@@ -505,9 +505,9 @@ def solver_vector(values: Any) -> pl.Series:  # pyrefly: ignore[explicit-any] â€
 
 
 def _unchanged(
-    new: np.ndarray[tuple[int], np.dtype[np.float64]], held: np.ndarray[tuple[int], np.dtype[np.float64]]
+    new: np.ndarray[tuple[int], np.dtype[np.float64]], previous: np.ndarray[tuple[int], np.dtype[np.float64]]
 ) -> np.ndarray[tuple[int], np.dtype[np.bool_]]:
-    """Which of *new* is within 1e-12 relative of the coefficient *held* in its place."""
+    """Which of *new* is within 1e-12 relative of the coefficient *previous* in its place."""
     import numpy as np
 
-    return np.isclose(new, held, rtol=1e-12, atol=0.0)
+    return np.isclose(new, previous, rtol=1e-12, atol=0.0)

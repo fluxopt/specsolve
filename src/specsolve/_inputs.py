@@ -234,8 +234,8 @@ def _refuse_reserved_names(program: Program) -> None:
         *((f"relation '{name}'", name) for name in program.relations),
         *(
             (f"column '{role}' of relation '{relation}'", role)
-            for relation, held in program.relations.items()
-            for role, _ in held.columns
+            for relation, declared in program.relations.items()
+            for role, _ in declared.columns
         ),
         *((f"parameter '{name}'", name) for name in program.parameters),
         *((f"variable '{name}'", name) for name in program.variables),

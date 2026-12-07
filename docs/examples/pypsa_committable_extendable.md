@@ -187,7 +187,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
 
       off_means_zero:
         description: >-
-          an uncommitted unit produces nothing, and a committed one is held only by
+          an uncommitted unit produces nothing, and a committed one is bounded only by
           the big-M — which is why the row above is the real capacity limit
         dims: [snapshot, generator]
         where: big_m

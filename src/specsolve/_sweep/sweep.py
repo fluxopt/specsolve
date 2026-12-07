@@ -248,8 +248,8 @@ class SliceFiles:
     def read_back(self, position: int) -> Answer:
         """A done slice's record and metrics, with no tables, and with no run, as one solved now has none."""
         row = {**parquet.read(row_file(self.directory, RECORD_FILE, position)).row(0, named=True), RUN: None}
-        held = {**parquet.read(row_file(self.directory, METRICS_FILE, position)).row(0, named=True), RUN: None}
-        return Answer(row_of(Record, row, self.directory), row_of(Metrics, held, self.directory))
+        metrics = {**parquet.read(row_file(self.directory, METRICS_FILE, position)).row(0, named=True), RUN: None}
+        return Answer(row_of(Record, row, self.directory), row_of(Metrics, metrics, self.directory))
 
     def written(self, kind: str, position: int, names: Iterable[str]) -> dict[str, pl.DataFrame]:
         """The named tables of *kind* a done slice wrote; a name it did not write is absent."""
@@ -317,7 +317,7 @@ class Sweep:
     #: The data the sweep was cut from, uncut and keyed as the file declares
     #: it, as its archive holds it; ``None`` where no archive holds this
     #: sweep. A source an EachLabel axis cuts holds the axis column first.
-    #: Each is held as [`Result.sources`][specsolve._answer.result.Result.sources]
+    #: Each is stored as [`Result.sources`][specsolve._answer.result.Result.sources]
     #: holds one: a path into a directory archive, a table for a ``.zip`` and
     #: for a read, a path for a scan.
     sources: Mapping[str, Source] | None = None
@@ -381,7 +381,7 @@ class Sweep:
             reasons = read_reasons(on_disk.directory)
         else:
             slices = {
-                kind: {name: pl.concat(held).pipe(collected).lazy() for name, held in named.items()}
+                kind: {name: pl.concat(slices).pipe(collected).lazy() for name, slices in named.items()}
                 for kind, named in tables.items()
             }
         return cls(
@@ -437,9 +437,9 @@ class Sweep:
         rename = {} if self._stitch is not None else {self.key_name: column}
         given: dict[str, dict[str, pl.DataFrame]] = {}
         for kind in ('primal', *(sorted(BASES) if 'basis' in self._outputs else ())):
-            held, _ = self._answerable(kind, per_window=False)
-            if held:
-                given[kind] = {name: self.scan(name, kind).rename(rename).pipe(collected) for name in held}
+            answered, _ = self._answerable(kind, per_window=False)
+            if answered:
+                given[kind] = {name: self.scan(name, kind).rename(rename).pipe(collected) for name in answered}
         return given
 
     def _refuse_per_window_without_windows(self) -> None:
@@ -461,13 +461,13 @@ class Sweep:
         self._refuse_an_unrequested_kind(kind, name)
         if per_window:
             self._refuse_per_window_without_windows()
-        held = self._slices.get(kind, {})
-        table = held.get(name)
+        slices = self._slices.get(kind, {})
+        table = slices.get(name)
         if table is None:
             absent = named_reasons(self._reasons, kind).get(name) or _whole_kind_absent(
-                kind, held, self._reasons, self.records
+                kind, slices, self._reasons, self.records
             )
-            raise SpecsolveError(absent or _nothing_to_read(ENTRIES[kind], name, held, self.records))
+            raise SpecsolveError(absent or _nothing_to_read(ENTRIES[kind], name, slices, self.records))
         return self._answered(table, per_window=per_window)
 
     def _answered[F: (pl.DataFrame, pl.LazyFrame)](self, table: F, *, per_window: bool) -> F:
@@ -703,7 +703,7 @@ class Sweep:
         """One name's answer as a tidy `pandas.DataFrame`; [`scan`][]'s arguments.
 
         The name is resolved before pandas is imported, so a sweep that never
-        held *name* says so on any install.
+        answered *name* says so on any install.
         """
         return tidy_to_pandas(self._table(name, kind, per_window=per_window))
 
@@ -735,8 +735,8 @@ class Sweep:
                 message names each name it left out, and why — or as
                 [`primal`][] raises.
         """
-        held = names or self._names_held(kind, per_window=per_window)
-        return tidy_to_dataset(held, lambda name: self.to_dataarray(name, kind, per_window=per_window))
+        answered = names or self._names_answered(kind, per_window=per_window)
+        return tidy_to_dataset(answered, lambda name: self.to_dataarray(name, kind, per_window=per_window))
 
     def _tables_by_slice(
         self, kinds: Sequence[str] = KINDS
@@ -765,7 +765,7 @@ class Sweep:
             for name, table in self._slices.get(kind, {}).items()
         }
 
-    def _names_held(self, kind: str, *, per_window: bool) -> tuple[str, ...]:
+    def _names_answered(self, kind: str, *, per_window: bool) -> tuple[str, ...]:
         """Every name of *kind* there is an answer for, sorted; none at all is refused.
 
         Per window, every name the windows hold. A live sweep leaves out what
@@ -775,34 +775,36 @@ class Sweep:
         self._refuse_an_unrequested_kind(kind, 'anything')
         if per_window:
             self._refuse_per_window_without_windows()
-        held, left_out = self._answerable(kind, per_window=per_window)
-        if not held:
-            absent = _whole_kind_absent(kind, held, self._reasons, self.records) or _none_answered(
+        answered, left_out = self._answerable(kind, per_window=per_window)
+        if not answered:
+            absent = _whole_kind_absent(kind, answered, self._reasons, self.records) or _none_answered(
                 ENTRIES[kind], left_out
             )
-            raise SpecsolveError(absent or _nothing_to_read(ENTRIES[kind], 'anything', held, self.records))
-        return tuple(sorted(held))
+            raise SpecsolveError(absent or _nothing_to_read(ENTRIES[kind], 'anything', answered, self.records))
+        return tuple(sorted(answered))
 
     def _answerable(self, kind: str, *, per_window: bool) -> tuple[dict[str, object], dict[str, str]]:
         """Every name of *kind* there is an answer for, and why each name left out of the answer is."""
         left_out = named_reasons(self._reasons, kind)
-        held: dict[str, object] = {}
+        answered: dict[str, object] = {}
         for name, table in self._slices.get(kind, {}).items():
             if not per_window and (why := self._unstitchable(table)):
                 left_out[name] = why
             else:
-                held[name] = table
-        return held, left_out
+                answered[name] = table
+        return answered, left_out
 
     def __len__(self) -> int:
         return self.records.height
 
 
-def _whole_kind_absent(kind: str, held: Mapping[str, object], reasons: Reasons, records: pl.DataFrame) -> str | None:
+def _whole_kind_absent(
+    kind: str, answered: Mapping[str, object], reasons: Reasons, records: pl.DataFrame
+) -> str | None:
     """Why no slice holds *kind*: the reason a slice gave, or [`NO_BASIS`][] where slices solved and none ended on a basis."""
     if (why := whole_kind_reason(reasons, kind)) is not None:
         return why
-    if kind in BASES and not held and records['has_primal'].any():
+    if kind in BASES and not answered and records['has_primal'].any():
         return NO_BASIS
     return None
 
@@ -814,15 +816,15 @@ def _none_answered(kind: str, left_out: Mapping[str, str]) -> str | None:
     return f'no {kind} of this sweep has an answer, and each one says why:\n{bulleted(dict(sorted(left_out.items())))}'
 
 
-def _nothing_to_read(kind: str, name: str, held: Mapping[str, object], records: pl.DataFrame) -> str:
+def _nothing_to_read(kind: str, name: str, answered: Mapping[str, object], records: pl.DataFrame) -> str:
     """The message for *name* having no table, whether undeclared or produced by no slice.
 
     A sweep with no table of a kind solved nothing only where no slice left
     values: a spec that declares no expression leaves none however it solved.
     """
     conditions = ', '.join(sorted(set(records['termination_condition'].to_list())))
-    if held:
-        listed = ', '.join(repr(k) for k in sorted(held))
+    if answered:
+        listed = ', '.join(repr(k) for k in sorted(answered))
         return (
             f'no {kind} {name!r} in this sweep — it holds {listed}. '
             f'If the spec declares it, no slice produced one: all {records.height} terminated {conditions}.'

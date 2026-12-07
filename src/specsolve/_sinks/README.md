@@ -22,15 +22,15 @@ holds no solver of its own, which is the whole reason it is allowed to exist
 beside the leaves: it cannot carry an optional dependency across the fence
 below, and sharing through it is what stops one leaf importing the other.
 
-The split is by who can answer. `loaded(held, name, …)` is the whole of
-**reuse or load again**: it keeps a held solver exactly when it is the named
+The split is by who can answer. `loaded(current, name, …)` is the whole of
+**reuse or load again**: it keeps a loaded solver exactly when it is the named
 class whose recorded digest and options match the new tables — and then pushes
 the new numbers onto it — closing and replacing it otherwise. The base records
 that evidence at the load; a subclass owns **the handoff**:
 
 | | |
 |---|---|
-| `loaded(held, name, …)` | reuse or load again — the whole of that decision |
+| `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start_from_basis(basis)` / `start_from_values(values)` | `_start_from_basis` / `_start_from_values`, plus the refusal of either that does not span the model |
 | `Solver.push(tables)` | only after `loaded` matched the digest: `_change_coefficients` for the coefficients that changed, then `_push` |

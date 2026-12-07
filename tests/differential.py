@@ -122,7 +122,7 @@ def differential(
 def at_a_point(
     spec: str | Path | dict[str, Any], sources: Mapping[str, Any]
 ) -> Iterator[Callable[[str | Mapping[str, Any]], pl.DataFrame]]:
-    """Both lanes with every variable held at one chosen point; yield a reader that asserts they agree.
+    """Both lanes with every variable fixed at one chosen point; yield a reader that asserts they agree.
 
     No solver runs. Each variable takes a seeded value at every coordinate it
     exists at, the linopy lane reads it as ``.solution`` and the relational

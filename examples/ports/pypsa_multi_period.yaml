@@ -53,7 +53,7 @@ parameters:
 variables:
   p:
     description: >-
-      output of a generator in a snapshot, held at zero in the snapshots whose
+      output of a generator in a snapshot, forced to zero in the snapshots whose
       period the generator does not exist in
     dims: [snapshot, generator]
     bounds:

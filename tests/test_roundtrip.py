@@ -1,4 +1,4 @@
-"""``Spec.to_yaml`` gives back the same model — held over the whole corpus.
+"""``Spec.to_yaml`` gives back the same model — checked over the whole corpus.
 
 A field gaining a default, a validator normalising a value, an alias, a dict
 that stops preserving order: each turns the dumped file into a *different*

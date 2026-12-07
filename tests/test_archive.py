@@ -235,7 +235,7 @@ class TestAnArchivedSolution:
             scanned.primal('p')
 
     def test_a_scanned_answer_reads_its_tables_at_the_call_that_asks(self, dispatch_archived):
-        """A scan returns what the file holds at the read; a read, what it held at the read."""
+        """A scan returns what the file holds at the read; a read, what it had at the read."""
         dispatch_result, saved = dispatch_archived
         loaded = sps.read_archive(saved)
         scanned = sps.scan_archive(saved)
@@ -245,7 +245,7 @@ class TestAnArchivedSolution:
         assert scanned.primal('p')['value'].to_list() == (was['value'] * 2).to_list(), (
             'the scan reads the file it finds'
         )
-        assert loaded.primal('p').equals(was), 'and the answer read whole is what the file held at the read'
+        assert loaded.primal('p').equals(was), 'and the answer read whole is what the file had at the read'
 
     def test_read_back_is_in_index_order_and_stays_there(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
         """A read states its order: row-major over the dimensions sorted by name, each in its data's label order."""

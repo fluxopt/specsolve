@@ -79,7 +79,7 @@ class TestWhatADeclaredDtypeTakes:
             assert model.metrics().columns == 2, 'one column per label'
 
     def test_an_empty_labels_table_takes_the_declared_dtype(self):
-        """No label is held, so an empty table, even one polars typed `Null`, reads as the declared type."""
+        """No label is given, so an empty table, even one polars typed `Null`, reads as the declared type."""
         spec = _spec('int') | {'parameters': {'cap': {'dims': ['d'], 'missing': 'absent'}}}
         sources = {'d': pl.DataFrame({'d': []}), 'cap': pl.DataFrame(schema={'d': pl.Int64, 'value': pl.Float64})}
         tables = sps.tidy(spec, sources)

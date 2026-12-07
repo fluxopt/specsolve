@@ -110,7 +110,7 @@ class TestTheStepsOfAHandoff:
 
 class TestTheStepsOfATidy:
     def test_a_tidy_logs_the_read_and_each_source_held_to_its_shape_in_order(self):
-        """The paths read at once, each dimension, relation and parameter held to its shape, then the check over them all."""
+        """The paths read at once, each dimension, relation and parameter shaped, then the check over them all."""
         with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
             steps = _tidy_steps(model)
             tidy = model.timings().filter(phase='tidy').get_column('seconds').sum()
@@ -127,7 +127,7 @@ class TestTheStepsOfATidy:
         assert tidy == pytest.approx(whole, rel=1e-12), 'and the tidy still adds up'
 
     def test_an_attach_logs_each_table_encoded_and_checked_then_what_the_model_makes_of_it(self):
-        """Each relation and parameter encoded and held to its content, then the fill, the specializing and the assumptions."""
+        """Each relation and parameter encoded and checked for its content, then the fill, the specializing and the assumptions."""
         with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
             steps = _attach_steps(model)
             attach = model.timings().filter(phase='attach').get_column('seconds').sum()

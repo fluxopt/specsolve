@@ -105,7 +105,7 @@ answers compared with each other.
   four modules that test the repository itself and so read what they check.
 - **A claim about every output, or every shape of answer, is one test over the
   list.** `OUTPUT_KINDS` names the tables an output carries and
-  `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: held, pooled,
+  `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: in memory, pooled,
   archived as it went, read and scanned. `test_outputs.py` runs both, so a new
   output or a new shape is covered by being listed, and a reader's own module
   keeps only what is particular to that reader.
