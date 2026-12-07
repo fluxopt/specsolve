@@ -264,22 +264,29 @@ def carried_columns(kind: Kind) -> list[str]:
 
 @dataclass(frozen=True)
 class ExpressionTerms:
-    """An expression as the terms it adds up, each kind apart."""
+    """An expression as the terms it adds up."""
 
-    linear: tuple[Term, ...]
-    constant: tuple[Term, ...]
-    quadratic: tuple[Term, ...] = ()
+    every: tuple[Term, ...] = ()
+    """Every term, of whatever kind, in the order the expression adds them."""
 
     @property
-    def every(self) -> tuple[Term, ...]:
-        """Every term: the linear ones, then the quadratic, then the constant."""
-        return self.linear + self.quadratic + self.constant
+    def linear(self) -> tuple[Term, ...]:
+        """The terms that carry one variable."""
+        return tuple(p for p in self.every if p.kind == 'linear')
+
+    @property
+    def quadratic(self) -> tuple[Term, ...]:
+        """The terms that carry a product of two variables."""
+        return tuple(p for p in self.every if p.kind == 'quadratic')
+
+    @property
+    def constant(self) -> tuple[Term, ...]:
+        """The terms that carry no variable."""
+        return tuple(p for p in self.every if p.kind == 'constant')
 
     def __add__(self, other: ExpressionTerms) -> ExpressionTerms:
         """The terms of the two expressions added."""
-        return ExpressionTerms(
-            self.linear + other.linear, self.constant + other.constant, self.quadratic + other.quadratic
-        )
+        return ExpressionTerms(self.every + other.every)
 
     def __neg__(self) -> ExpressionTerms:
         """The terms of the expression negated."""
@@ -402,15 +409,11 @@ def map_terms(
     terms: ExpressionTerms,
     rewrite: Callable[[Term], Term],
 ) -> ExpressionTerms:
-    """Apply *rewrite* to every term, keeping the kinds apart.
+    """Apply *rewrite* to every term.
 
     A rewrite sees one term at a time; a node needing them together is global and refused at load.
     """
-    return ExpressionTerms(
-        tuple(rewrite(p) for p in terms.linear),
-        tuple(rewrite(p) for p in terms.constant),
-        tuple(rewrite(p) for p in terms.quadratic),
-    )
+    return ExpressionTerms(tuple(rewrite(p) for p in terms.every))
 
 
 def both_regions(a: program.Mask | None, b: program.Mask | None) -> program.Mask | None:

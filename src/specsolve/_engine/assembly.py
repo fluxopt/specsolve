@@ -297,7 +297,7 @@ class Assembly:
         held, c = self.constraints[name], self.program.constraints[name]
         terms = self._terms(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
-        read = ExpressionTerms(terms.linear if scaled else (), terms.constant)
+        read = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
         share, coefficients, _ = self._shares(name, c, held, read)
         at = rows.get_column(ROW)
         lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')

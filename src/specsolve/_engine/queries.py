@@ -370,7 +370,7 @@ class QueryBuilder:
         """
         if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
             return terms
-        return replace(terms, constant=tuple(replace(p, body=_totalled(p)) for p in terms.constant))
+        return map_terms(terms, lambda p: replace(p, body=_totalled(p)) if p.kind == 'constant' else p)
 
     def _added_up(
         self, terms: ExpressionTerms, operand: program.Expression, *, absent: Literal['zero', 'spreads']
@@ -397,12 +397,12 @@ class QueryBuilder:
         if len(constant) == 1 and constant[0].region is None:
             if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
                 return terms
-            return ExpressionTerms((), (replace(constant[0], body=_totalled(constant[0])),))
+            return ExpressionTerms((replace(constant[0], body=_totalled(constant[0])),))
         dims, presences = self.scope.spanned(constant), presences_of(constant)
         carrier = where_present(self.scope.product(dims), presences)
         added = self.summed_onto(constant, carrier, absent='gap' if self.solution is not None else absent)
         parameters = frozenset[str]().union(*(p.parameters for p in constant))
-        return ExpressionTerms((), (Term(dims, added, 'constant', presences=tuple(presences), parameters=parameters),))
+        return ExpressionTerms((Term(dims, added, 'constant', presences=tuple(presences), parameters=parameters),))
 
     def summed_onto(
         self, terms: Sequence[Term], carrier: pl.LazyFrame, *, absent: Literal['zero', 'gap', 'spreads']
@@ -576,18 +576,18 @@ class _ExpressionWalk:
         builder, context = self.builder, self.context
         if isinstance(e, program.Constant):
             table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
-            return ExpressionTerms((), (Term((), _held(positional.constant_term(float(e.value)), table), 'constant'),))
+            return ExpressionTerms((Term((), _held(positional.constant_term(float(e.value)), table), 'constant'),))
         if isinstance(e, program.ParameterReference):
-            return ExpressionTerms((), (builder._parameter_term(e.name),))
+            return ExpressionTerms((builder._parameter_term(e.name),))
         if isinstance(e, program.VariableReference):
             if builder.solution is None:
-                return ExpressionTerms((builder._variable_term(e.name),), ())
-            return ExpressionTerms((), (builder._solved_term(e.name),))
+                return ExpressionTerms((builder._variable_term(e.name),))
+            return ExpressionTerms((builder._solved_term(e.name),))
         if isinstance(e, program.Dual):
             assert builder.solution is not None, (
                 f'in {context}: a dual reached a build — the language keeps one out of the math'
             )
-            return ExpressionTerms((), (builder._dual_term(e.constraint),))
+            return ExpressionTerms((builder._dual_term(e.constraint),))
         if isinstance(e, program.Negate):
             return -self.terms(e.operand)
         if isinstance(e, program.Add):
@@ -669,7 +669,7 @@ class _ExpressionWalk:
             for x in a.constant
             for c in b.constant
         )
-        return ExpressionTerms(linear, constant, quadratic)
+        return ExpressionTerms(linear + quadratic + constant)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
@@ -689,7 +689,7 @@ class _ExpressionWalk:
         linear = tuple(times_constant(t, inv, t.kind, divide=True) for t in a.linear)
         quadratic = tuple(times_constant(q, inv, 'quadratic', divide=True) for q in a.quadratic)
         constant = tuple(times_constant(x, inv, 'constant', divide=True) for x in a.constant)
-        return ExpressionTerms(linear, constant, quadratic)
+        return ExpressionTerms(linear + quadratic + constant)
 
     def _power(self, e: program.Power) -> ExpressionTerms:
         """``a ** b``, where neither side carries a variable; each side is added up first."""
@@ -699,7 +699,7 @@ class _ExpressionWalk:
             f'in {self.context}: a power over variables reached the query builder'
         )
         assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
-        return ExpressionTerms((), (to_the_power(a.constant[0], b.constant[0]),))
+        return ExpressionTerms((to_the_power(a.constant[0], b.constant[0]),))
 
     def _shaped(
         self,
@@ -738,7 +738,7 @@ class _ExpressionWalk:
         term: a term would carry its region's claim, which a pullback
         cannot follow, and be owed at every row it lands on.
         """
-        return sum((self._region(r) for r in e.regions if not _zero(r.value)), start=ExpressionTerms((), ()))
+        return sum((self._region(r) for r in e.regions if not _zero(r.value)), start=ExpressionTerms())
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept only where that region applies.
@@ -753,7 +753,7 @@ class _ExpressionWalk:
         on = tuple(d for d in self.scope.program.dimensions if d in r.when.dims)
         truth = admitted(self.scope, on, r.when) if on else None
         if truth is not None and not truth.height and self.builder.builds:
-            return ExpressionTerms((), ())
+            return ExpressionTerms()
         claimed = truth.lazy() if truth is not None else None
         return map_terms(self.terms(r.value), lambda p: self._kept(p, r.when, on, claimed))
 
