@@ -121,7 +121,7 @@ def _joined(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPat
 def _sided(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
     """The model as written, and how each constraint's constant was read, in file order."""
     read: list[str] = []
-    by_position, by_join = positional.constant_sum, coverage.rhs_query
+    by_position, by_join = positional.constant_sum, coverage.constant_query
 
     def spied_position(*args):
         read.append(BY_POSITION)
@@ -133,7 +133,7 @@ def _sided(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatc
 
     with monkeypatch.context() as patched:
         patched.setattr(positional, 'constant_sum', spied_position)
-        patched.setattr(coverage, 'rhs_query', spied_join)
+        patched.setattr(coverage, 'constant_query', spied_join)
         sps.write(spec, sources, path)
     return path.read_text(), read
 
@@ -266,7 +266,7 @@ class TestTheModelIsTheOneTheJoinsBuild:
             ),
         ],
     )
-    def test_a_right_hand_side_read_by_position_is_the_one_the_joins_build(
+    def test_a_constant_read_by_position_is_the_one_the_joins_build(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, constraint: dict, how: str
     ) -> None:
         spec = {**SPEC, 'constraints': {'row': constraint}}
