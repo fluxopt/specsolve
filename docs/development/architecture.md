@@ -167,10 +167,10 @@ flowchart TB
 
     subgraph BUILD["build · build, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variables</b> · one lap per wave · <b>sos</b> · one lap per set · <b>constraints</b> · one lap · <b>objective</b><br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py, steps.py</i>"]
+        ENTRIES["<b>variables</b> · one lap per batch · <b>sos</b> · one lap per set · <b>constraints</b> · one lap · <b>objective</b><br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
-        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept<br/>then <b>variable</b> · <b>constraint</b> · one lap per entry read again"]
+        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept<br/>then <b>variables</b> · <b>constraints</b> · one lap per entry read again, the entry named"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -427,7 +427,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_start.py` | what a solve starts from: `Start`, read against a build and cut for a sweep's slices |
 | `_archive_layout.py` | what an archive holds |
 | `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
-| `_collect.py` | how polars materialises a lazy table |
+| `_collect.py` | how polars materialises a lazy table, and the generators that ask for their tables so many entries share one collect |
 | `_parquet.py` | every parquet file, through polars, or pyarrow where polars has none |
 | `_names.py` | the columns specsolve writes beside a spec's own |
 | `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension with what turns a label into its position, and the one row-major rule |
@@ -443,7 +443,6 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/assumptions.py` | a spec's `assumptions:` and a curve's conditions, checked against the attached data |
 | `_engine/specialize.py` | what the data decides about a program before an entry is built: the conditions it settles, and the program rewritten with them |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, and the splice that keeps a build's indices |
-| `_engine/steps.py` | a build step that asks for its tables, so the steps of many entries share one collect |
 | `_engine/coverage.py` | is the data there where an entry reads it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
@@ -564,7 +563,7 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Constant side**
 : What a constraint compares its variables to, with every constant moved
-  to the right: the `rhs` of a row (`coverage.constant_side`).
+  to the right: the `rhs` of a row (`coverage.rhs_query`).
 
 **Solver index**
 : The position of one column or row in the solver: a column index for a
@@ -578,7 +577,7 @@ The names the code uses for its own parts. The names a caller meets are in
   presence, keyed by the dimensions the entry's condition reads. An entry
   built at every coordinate of its dimensions is dense and has none. A term
   placed on a dense entry computes its index from its own coordinate, and a
-  term placed on any other entry joins the index table (`Indexed`).
+  term placed on any other entry joins the index table (`Placement`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares

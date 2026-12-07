@@ -60,7 +60,7 @@ from specsolve.errors import SpecsolveError
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from specsolve._engine.indices import Indexed
+    from specsolve._engine.indices import Placement
 
 
 def _totalled(p: Term) -> pl.LazyFrame:
@@ -73,7 +73,7 @@ def _totalled(p: Term) -> pl.LazyFrame:
 
 
 def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
-    """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims.
+    """*terms* with every table they read collected in one collect: their own, their presences' and those presences' claims.
 
     A table two places share is collected once and stays shared. A presence
     keeps its [`identity`][specsolve._engine.terms.Presence.identity], which
@@ -134,7 +134,7 @@ class Solution:
 
     primal: pl.Series
     dual: pl.Series | None
-    constraints: Mapping[str, Indexed]
+    constraints: Mapping[str, Placement]
     no_duals: str | None
 
 
@@ -164,10 +164,10 @@ class QueryBuilder:
 
     def bounds(self, table: pl.LazyFrame, variable: str, v: program.Variable) -> pl.LazyFrame:
         """*table* with ``lb``/``ub`` columns for the variable *variable* declares as *v*."""
-        carrier, held = Carrier(table), self.scope.variables[variable]
+        carrier, placement = Carrier(table), self.scope.variables[variable]
 
         def attach_bound(f: pl.LazyFrame, alias: str, name: str) -> pl.LazyFrame:
-            aligned = self._aligned_bound(f, name, held, alias)
+            aligned = self._aligned_bound(f, name, placement, alias)
             if aligned is not None:
                 return aligned
             subject = f"bound parameter '{name}' of variable '{variable}'"
@@ -192,23 +192,25 @@ class QueryBuilder:
         lower, upper = bound(v.lower, -math.inf), bound(v.upper, math.inf)
         return carrier.table.with_columns(lower.alias('lb'), upper.alias('ub'))
 
-    def _aligned_bound(self, table: pl.LazyFrame, parameter: str, held: Indexed, alias: str) -> pl.LazyFrame | None:
-        """*table*, the index table of the variable *held*, with *parameter* attached by position, or ``None`` to join.
+    def _aligned_bound(
+        self, table: pl.LazyFrame, parameter: str, placement: Placement, alias: str
+    ) -> pl.LazyFrame | None:
+        """*table*, the index table of the variable placed as *placement*, with *parameter* attached by position, or ``None`` to join.
 
         Position lines up only for a dense parameter over the dimensions of a
         dense variable, in order. Height stands in for the parameter's density because
         duplicates are refused by [`tidy_sources`][specsolve._sources.tidy_sources].
         """
         entry = self.scope.program.parameters[parameter]
-        if not held.dense or tuple(entry.dims) != held.dims or not held.dims:
+        if not placement.dense or tuple(entry.dims) != placement.dims or not placement.dims:
             return None
 
-        expected = held.height
+        expected = placement.height
         values = self.scope.attached.parameters[parameter]
         if values.select(pl.len()).pipe(collected).item() != expected:
             return None
 
-        position = self.scope.row_major(held.dims, self.scope.position_of)
+        position = self.scope.attached.positions(placement.dims).of(self.scope.position_of)
         pairs = values.select(position.alias('__at__'), pl.col(VALUE)).pipe(collected)
         return table.with_columns(pl.Series(alias, _scattered(pairs['__at__'], pairs[VALUE], expected)))
 
@@ -285,15 +287,17 @@ class QueryBuilder:
 
     def _variable_term(self, name: str) -> Term:
         """A variable as a linear term with unit coefficients."""
-        held = self.scope.variables[name]
-        table = held.table.select(*held.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        return Term(held.dims, table, 'linear', presences=self._variable_presences(name)).as_variable(name, 1.0)
+        placement = self.scope.variables[name]
+        table = placement.table.select(*placement.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
+        return Term(placement.dims, table, 'linear', presences=self._variable_presences(name)).as_signed_variable(
+            name, 1.0
+        )
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
 
         That one is keyed by the dimensions the variable's condition reads
-        ([`Indexed`][specsolve._engine.indices.Indexed]). Keyed by all of
+        ([`Placement`][specsolve._engine.indices.Placement]). Keyed by all of
         them, a ``cases:`` region over fewer would widen it to their full
         product.
         """
@@ -309,11 +313,11 @@ class QueryBuilder:
         because a nonlinear read such as ``0.5 ** x`` tells a value from no row.
         """
         assert self.solution is not None
-        held, entry = self.scope.variables[name], self.scope.program.variables[name]
-        dims = held.dims
+        placement, entry = self.scope.variables[name], self.scope.program.variables[name]
+        dims = placement.dims
         keys = dims or (UNIT,)
-        rows = held.table.select(*keys).with_columns(held.share(self.solution.primal).alias(CONSTANT))
-        if not held.dense and not isinstance(entry.missing, str):
+        rows = placement.table.select(*keys).with_columns(placement.share(self.solution.primal).alias(CONSTANT))
+        if not placement.dense and not isinstance(entry.missing, str):
             everywhere = self.scope.product(dims).select(*keys)
             rows = join_on(everywhere, rows, keys, 'left').with_columns(
                 pl.col(CONSTANT).fill_null(float(entry.missing))
@@ -331,9 +335,11 @@ class QueryBuilder:
         if solution.dual is None:
             assert solution.no_duals is not None, 'a solve without duals says why'
             raise SpecsolveError(solution.no_duals)
-        held = solution.constraints[name]
-        table = held.valued(solution.dual.alias(CONSTANT))
-        return Term(held.dims, table, 'constant', presences=() if held.present is None else (held.present,))
+        placement = solution.constraints[name]
+        table = placement.valued(solution.dual.alias(CONSTANT))
+        return Term(
+            placement.dims, table, 'constant', presences=() if placement.present is None else (placement.present,)
+        )
 
     def _read_divisor(self, divisor: Term) -> Term:
         """*divisor* absent wherever it is zero, which is how a reported quotient reads a zero divisor.
@@ -451,7 +457,7 @@ class QueryBuilder:
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
         summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)
-        return self._empty_sums(summed if p.bare is None else summed.as_variable(*p.bare))
+        return self._empty_sums(summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable))
 
     def _group_term(self, p: Term, columns: program.JoinColumns, context: str) -> Term:
         """Relabel the dimensions the join drops to the ones it adds, through its relation.
@@ -469,7 +475,7 @@ class QueryBuilder:
     def _empty_sums(self, p: Term) -> Term:
         """Reduced *p* with a zero row at every coordinate of its dimensions that no label lands in.
 
-        An empty sum is zero, not a gap, and [`coverage.constant_side`][]
+        An empty sum is zero, not a gap, and [`coverage.rhs_query`][]
         cannot tell the two apart, so the zero is written here: a dimension
         with no labels, a group its relation maps no label to, a window of
         width zero or over no row, and a label a ``cases:`` region leaves out

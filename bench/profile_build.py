@@ -1,7 +1,10 @@
 """Attribute build wall time to the queries that spend it.
 
-Wraps ``LazyFrame.collect`` and tags every collection with the build step that
-issued it, so the output is a ranked list of queries.
+Wraps ``LazyFrame.collect`` and ``pl.collect_all`` and tags every collection
+with the build step that issued it, so the output is a ranked list of queries.
+A build step is a lap of the build, as ``Model.timings()`` names it, or the
+attach, so the entries built at once share one step, and a collect of several
+plans splits its time evenly among them.
 
     pixi run -e bench python -m bench.profile_build dispatch l
     pixi run -e bench python -m bench.profile_build transport m
@@ -20,12 +23,10 @@ from typing import Any
 from bench import cases as bench_cases
 
 #: What a collection is attributed to, as ``(module path, owner or None, name)``
-#: — a method on the class that owns it, or a module-level function.
+#: — a method on the class that owns it, or a module-level function. A build
+#: lap's step names it, and anything else the function's own name.
 STEPS = (
-    ('specsolve._engine.assembly', 'Assembly', '_build_variable'),
-    ('specsolve._engine.assembly', 'Assembly', '_build_constraint'),
-    ('specsolve._engine.assembly', 'Assembly', '_build_objective'),
-    ('specsolve._engine.indices', None, 'table'),
+    ('specsolve._engine.assembly', 'Assembly', '_timed'),
     ('specsolve._engine.attaching', None, 'attach'),
 )
 
@@ -40,20 +41,32 @@ def _instrument(timings: dict[Any, list[float]], phase: dict[str, str]) -> None:
 
     import polars as pl
 
-    original_collect = pl.LazyFrame.collect
+    original_collect, original_collect_all = pl.LazyFrame.collect, pl.collect_all
+
+    def tallied(plans, elapsed):
+        for plan in plans:
+            key = (phase['now'], ' '.join(plan.explain(optimized=False).split())[:88])
+            tally = timings.setdefault(key, [0.0, 0])
+            tally[0] += elapsed / len(plans)
+            tally[1] += 1
 
     def collect(self, *args, **kwargs):
         started = time.perf_counter()
         try:
             return original_collect(self, *args, **kwargs)
         finally:
-            elapsed = time.perf_counter() - started
-            key = (phase['now'], ' '.join(self.explain(optimized=False).split())[:88])
-            tally = timings.setdefault(key, [0.0, 0])
-            tally[0] += elapsed
-            tally[1] += 1
+            tallied([self], time.perf_counter() - started)
+
+    def collect_all(plans, *args, **kwargs):
+        plans, started = list(plans), time.perf_counter()
+        try:
+            return original_collect_all(plans, *args, **kwargs)
+        finally:
+            if plans:
+                tallied(plans, time.perf_counter() - started)
 
     pl.LazyFrame.collect = collect
+    pl.collect_all = collect_all
 
     for module_path, class_name, name in STEPS:
         module = importlib.import_module(module_path)
@@ -62,7 +75,8 @@ def _instrument(timings: dict[Any, list[float]], phase: dict[str, str]) -> None:
 
         def wrap(step, label):
             def wrapper(*args, **kwargs):
-                previous, phase['now'] = phase['now'], label
+                lap = args[1] if label is None else label
+                previous, phase['now'] = phase['now'], lap
                 try:
                     return step(*args, **kwargs)
                 finally:
@@ -70,7 +84,8 @@ def _instrument(timings: dict[Any, list[float]], phase: dict[str, str]) -> None:
 
             return wrapper
 
-        setattr(owner, name, wrap(original_step, f'{class_name}.{name}' if class_name else name))
+        label = None if name == '_timed' else f'{class_name}.{name}' if class_name else name
+        setattr(owner, name, wrap(original_step, label))
 
 
 def main() -> None:

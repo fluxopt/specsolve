@@ -45,7 +45,7 @@ class TestTheLapsOfABuildAndItsRuns:
             build = model.timings().filter(phase='build', run=1)
         assert build.select('step', 'entry').rows() == [
             ('splice', None),
-            ('constraint', 'balance'),
+            ('constraints', 'balance'),
             ('sink_tables', None),
         ], 'the splice, the one entry the load feeds, then the sink tables'
 

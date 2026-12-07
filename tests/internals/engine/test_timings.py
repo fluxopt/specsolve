@@ -8,9 +8,9 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve import _clock, _encoding, _sources
+from specsolve import _clock, _collect, _encoding, _sources
 from specsolve._answer.records import PHASES
-from specsolve._engine import assembly, attaching, readback, steps
+from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
@@ -147,7 +147,7 @@ class TestTheLapsOfABuildAndItsRuns:
             took = model.timings().filter(phase='build', run=0).tail(3)
         assert took.select('step', 'entry').rows() == [
             ('splice', None),
-            ('constraint', 'balance'),
+            ('constraints', 'balance'),
             ('sink_tables', None),
         ], 'the coefficients are read again within the one constraint they scale'
         rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
@@ -253,7 +253,7 @@ class TestTheLapsOfABuildAndItsRuns:
             sps.build(TIMINGS_SPEC, TIMINGS_DATA)
         assert filled == [first], 'the entry before the one that failed is filled before the failure is raised'
 
-    def test_a_polars_error_in_a_shared_pass_reaches_the_entry_that_asked(self, monkeypatch):
+    def test_a_polars_error_in_a_shared_collect_reaches_the_entry_that_asked(self, monkeypatch):
         """`cap` finishes first, yet a table `balance` asks for and polars cannot collect raises from `balance` (#2308)."""
         real, raised = assembly.Assembly._rhs_and_coefficients, []
 
@@ -261,7 +261,7 @@ class TestTheLapsOfABuildAndItsRuns:
             share = yield from real(self, name, *entry)
             if name == 'balance':
                 try:
-                    yield from steps.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')))
+                    yield from _collect.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')))
                 except pl.exceptions.ColumnNotFoundError:
                     raised.append(name)
                     raise

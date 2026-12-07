@@ -27,7 +27,7 @@ def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
     expression, bounds, table, narrowed = (
         queries_module.QueryBuilder.expression,
         queries_module.QueryBuilder.bounds,
-        indices.table_steps,
+        indices.table,
         _assumptions.narrowed,
     )
 
@@ -50,7 +50,7 @@ def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
 
     monkeypatch.setattr(queries_module.QueryBuilder, 'expression', spied_expression)
     monkeypatch.setattr(queries_module.QueryBuilder, 'bounds', spied_bounds)
-    monkeypatch.setattr(indices, 'table_steps', spied_table)
+    monkeypatch.setattr(indices, 'table', spied_table)
     monkeypatch.setattr(_assumptions, 'narrowed', spied_narrowed)
     sps.build(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES).close()
     return seen
@@ -90,14 +90,14 @@ COUNTED_SOURCES = {
 
 def _indexed_wheres(monkeypatch: pytest.MonkeyPatch, spec: dict) -> tuple[int, int, list]:
     """The model's columns and rows, and every `where` the build indexed over its entry's product."""
-    table, indexed = indices.table_steps, []
+    table, indexed = indices.table, []
 
     def spied_table(scope, dims, where, *args, **kwargs):
         if where is not None:
             indexed.append(where)
         return (yield from table(scope, dims, where, *args, **kwargs))
 
-    monkeypatch.setattr(indices, 'table_steps', spied_table)
+    monkeypatch.setattr(indices, 'table', spied_table)
     with sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES) as model:
         metrics = model.metrics()
         return metrics.columns, metrics.rows, indexed
@@ -127,14 +127,14 @@ class TestAnEntryThatHoldsNoRow:
 
     def test_a_constraint_without_a_where_is_indexed_only_inside_its_presences(self, monkeypatch):
         """A sparse absence narrows such a constraint, which indexed before its presences would hold its product."""
-        table, unnarrowed = indices.table_steps, []
+        table, unnarrowed = indices.table, []
 
         def spied_table(scope, dims, where, index, start, presences=(), **kwargs):
             if index == ROW and where is None and not presences:
                 unnarrowed.append(tuple(dims))
             return (yield from table(scope, dims, where, index, start, presences, **kwargs))
 
-        monkeypatch.setattr(indices, 'table_steps', spied_table)
+        monkeypatch.setattr(indices, 'table', spied_table)
         with sps.build(SPARSE_SPEC, SPARSE_SOURCES) as model:
             assert model.metrics().rows == 1, '`limit` has one row, so `capped` keeps one'
         assert not unnarrowed, (
@@ -276,14 +276,14 @@ class TestAWhereTheDataSettles:
         sources = EMPTY_ENTRIES_EVERYWHERE_SOURCES | {
             'active': EMPTY_ENTRIES_EVERYWHERE_SOURCES['active'].with_columns(value=pl.Series(active))
         }
-        table, indexed = indices.table_steps, []
+        table, indexed = indices.table, []
 
         def spied_table(scope, dims, where, *args, **kwargs):
             if where is not None:
                 indexed.append(tuple(sorted(where.dims)))
             return (yield from table(scope, dims, where, *args, **kwargs))
 
-        monkeypatch.setattr(indices, 'table_steps', spied_table)
+        monkeypatch.setattr(indices, 'table', spied_table)
         with sps.build(spec, sources) as model:
             assert model.metrics().rows == rows, f'`{where}` admits {rows} of the 6 rows of `probe`'
         assert indexed == read, f'`probe` was indexed over {indexed}, where what is left of `{where}` reads {read}'

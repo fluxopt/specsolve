@@ -57,8 +57,8 @@ def refuse_undefined_coefficients(nulls: int, non_finite: int, subject: str, *ex
         _refuse_undefined(nulls, non_finite, program.parameters_of(*divisors_of(*expressions)), subject)
 
 
-def null_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[str]) -> list[pl.LazyFrame]:
-    """The queries [`refuse_null_constants`][] reads, one per table; none where nothing divides.
+def undefined_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[str]) -> list[pl.LazyFrame]:
+    """The queries [`refuse_undefined_constants`][] reads, one per table; none where nothing divides.
 
     *tables* are constant terms, narrowed by the caller to the coordinates
     the entry builds.
@@ -68,13 +68,13 @@ def null_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[st
     cval = pl.col(CONSTANT)
     return [
         table.select(
-            cval.null_count().alias('null'), cval.cast(pl.Float64).is_finite().not_().sum().alias('non_finite')
+            cval.null_count().alias('#null'), cval.cast(pl.Float64).is_finite().not_().sum().alias('#non_finite')
         )
         for table in tables
     ]
 
 
-def refuse_null_constants(
+def refuse_undefined_constants(
     counts: Sequence[pl.DataFrame],
     divisors: Collection[str],
     subject: str,
@@ -83,15 +83,15 @@ def refuse_null_constants(
     """A null value in a constant term means a divisor had no value where the model divided.
 
     One that is not finite has no number to build either. *counts* are
-    [`null_constant_counts`][], read before
+    [`undefined_constant_counts`][], read before
     [`constant_scalar`][terms.constant_scalar] sums the term, which reads a
     null as zero. *message* words it for the position.
 
     Raises:
         DataError: Naming *divisors* and the count of undefined values.
     """
-    undefined = sum(int(count.item(0, 'null')) for count in counts)
-    non_finite = sum(int(count.item(0, 'non_finite')) for count in counts)
+    undefined = sum(int(count.item(0, '#null')) for count in counts)
+    non_finite = sum(int(count.item(0, '#non_finite')) for count in counts)
     _refuse_undefined(undefined, non_finite, divisors, subject, message)
 
 
@@ -111,7 +111,7 @@ def _refuse_undefined(
 
 
 def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyFrame]:
-    """Each constant term cut to the rows built, for [`refuse_null_constants`][].
+    """Each constant term cut to the rows built, for [`refuse_undefined_constants`][].
 
     A term that lost the row's dimensions to a reduction is asked whole, but only
     if the entry builds a row at all.
@@ -124,7 +124,7 @@ def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyF
     ]
 
 
-def constant_side(
+def rhs_query(
     scope: Scope,
     rows: pl.LazyFrame,
     terms: Sequence[Term],
@@ -134,7 +134,7 @@ def constant_side(
 
     *terms* are the constant terms of ``lhs - rhs``, so the right-hand side is
     their sum, negated. A coordinate a term has no row for contributes zero, and the coverage
-    check rides on the same pass: [`refuse_uncovered`][] reads the gap
+    check rides on the same collect: [`refuse_uncovered`][] reads the gap
     columns. Only a term with a parameter under it is owed: one whose
     parameters all stand beside a variable is a coefficient, and its zero is
     not a bound. A term with a parameter that declares a ``missing:`` value is
@@ -175,7 +175,7 @@ def constant_side(
 
 
 def refuse_uncovered(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]], subject: str) -> pl.DataFrame:
-    """[`constant_side`][]'s rows, collected, without their gap columns.
+    """[`rhs_query`][]'s rows, collected, without their gap columns.
 
     Raises:
         DataError: A constant term with no value at a row it is owed.

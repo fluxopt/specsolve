@@ -18,7 +18,8 @@ from mathspec.program import (
 
 import specsolve as sps
 from specsolve import _api as api
-from specsolve._engine import assembly, queries, readback, steps
+from specsolve import _collect
+from specsolve._engine import assembly, queries, readback
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS, solver
@@ -977,9 +978,9 @@ class TestTheRowStarts:
         assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'
 
 
-class TestStepsAnsweredTogether:
+class TestCollectsAnsweredInOneCollect:
     def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
-        """One pass answers every group, and each answer goes back to the group and the place it was asked in."""
+        """One collect answers every group, and each answer goes back to the group and the place it was asked in."""
         passes = []
         original = pl.collect_all
 
@@ -988,16 +989,16 @@ class TestStepsAnsweredTogether:
             return original(tables, **kwargs)
 
         monkeypatch.setattr(pl, 'collect_all', recording)
-        ones, none, pair = steps.run(
-            steps.ask_groups([pl.LazyFrame({'a': [1]})], [], [pl.LazyFrame({'b': [2]}), pl.LazyFrame({'c': [3]})])
+        ones, none, pair = _collect.run(
+            _collect.ask_groups([pl.LazyFrame({'a': [1]})], [], [pl.LazyFrame({'b': [2]}), pl.LazyFrame({'c': [3]})])
         )
-        assert passes == [3], 'the three tables of the three groups are collected in one pass'
+        assert passes == [3], 'the three tables of the three groups are collected in one collect'
         assert [table.columns for table in ones] == [['a']], 'the first group holds its one table'
         assert not none, 'a group that asked for nothing holds nothing'
         assert [table.columns for table in pair] == [['b'], ['c']], 'the last group holds its two, in the order asked'
 
-    def test_a_stage_hands_back_what_finished_before_its_first_failure(self):
-        """The second of three steps raises: the first's result comes back with the error, and the third never runs."""
+    def test_attempted_hands_back_what_finished_before_its_first_failure(self):
+        """The second of three generators raises: the first's result comes back with the error, and the third never runs."""
         ran = []
 
         def step(name: str, fails: bool = False):
@@ -1007,25 +1008,7 @@ class TestStepsAnsweredTogether:
                 raise RuntimeError(f'{name} fails')
             return got.columns
 
-        results, failed = steps.attempted([step('a'), step('b', fails=True), step('c')])
-        assert results == [['a']], 'only the step before the failure hands back a result'
+        results, failed = _collect.attempted([step('a'), step('b', fails=True), step('c')])
+        assert results == [['a']], 'only the generator before the failure hands back a result'
         assert str(failed) == 'b fails'
-        assert ran == ['a', 'b', 'c'], 'every step starts, since the failure comes a round later'
-
-    @pytest.mark.parametrize(
-        ('fails', 'raised'),
-        [
-            pytest.param(False, 'the stage before failed', id='no-step-raises'),
-            pytest.param(True, 'a step fails', id='a-step-raises'),
-        ],
-    )
-    def test_the_failure_of_the_stage_before_is_raised_unless_a_step_raises_first(self, fails, raised):
-        """A step of the later stage belongs to an earlier entry than the one that failed before, so its error wins."""
-
-        def step():
-            yield [pl.LazyFrame({'a': [1]})]
-            if fails:
-                raise RuntimeError('a step fails')
-
-        with pytest.raises(RuntimeError, match=raised):
-            steps.together([step()], then_raise=RuntimeError('the stage before failed'))
+        assert ran == ['a', 'b', 'c'], 'every generator starts, since the failure comes a collect later'
