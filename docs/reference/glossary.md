@@ -83,9 +83,10 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 : An entry the solution must hold: one row of the model per coordinate.
 
 **Constant**
-: What a constraint compares its variables to: its terms with no variable,
-  usually written on the right-hand side, such as `demand` in
-  `p + import >= demand`. A constant written on the left moves to the right.
+: The terms of a constraint with no variable in them, usually written as its
+  right-hand side, such as `demand` in `p + import >= demand`. A constant may
+  differ from one coordinate to the next: no variable changes it, and that is
+  all the word says.
 
 **Relation**
 : A named map between dimensions, such as the bus each generator sits on. Its
