@@ -131,10 +131,10 @@ class BuiltModel:
     """One build's product: the sink tables, and what reads a solve of them back."""
 
     attached: AttachedSources
-    #: One index table per entry ([`Indexed`][specsolve._engine.indices.Indexed]),
+    #: One placement per entry ([`Placement`][specsolve._engine.indices.Placement]),
     #: in build order, one map per index space: a variable and a constraint may share a name.
-    variables: dict[str, indices.Indexed]
-    constraints: dict[str, indices.Indexed]
+    variables: dict[str, indices.Placement]
+    constraints: dict[str, indices.Placement]
     tables: sinks.SinkTables
 
     @property
@@ -169,8 +169,8 @@ class Assembly:
         self.lap = lap
         self.attached = attached
         self.measured = measured
-        self.variables: dict[str, indices.Indexed] = {}
-        self.constraints: dict[str, indices.Indexed] = {}
+        self.variables: dict[str, indices.Placement] = {}
+        self.constraints: dict[str, indices.Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
         self.builder = QueryBuilder(self.scope, builds=True, shared=shared_expressions(self.program))
         self.n_cols = 0
@@ -281,7 +281,7 @@ class Assembly:
     def _spliced_bounds(self, cols: pl.DataFrame, name: str) -> pl.DataFrame:
         """*cols* with the share of variable *name* read again off the data attached now."""
         placement = self.variables[name]
-        share = self._columns(name, self.program.variables[name], placement.table)
+        share = self._bounds(name, self.program.variables[name], placement)
         return _spliced(cols, placement.start, placement.start + placement.height, share)
 
     def _spliced_constraint(
@@ -348,32 +348,44 @@ class Assembly:
     # ------------------------------------------------------------------
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """One variable's index table, and its share of ``cols``.
+        """One variable's share of ``cols``: its columns found and assigned, then their bounds read off the data.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
-        position is its solver column index. The bounds are collected in memory:
-        they are parameters looked up onto column indices already in memory, and polars
-        2.0's streaming engine runs that ordered join 4.6 to 5.5 times slower
-        than its in-memory one on the nodal benchmark at sizes m and l (#1857).
+        position is its solver column index.
         """
-        start = self.n_cols
-        if is_empty(v, self.attached):
-            indexed = self._empty_table(v.dims, COL)
-        else:
-            indexed = indices.table(self.scope, v.dims, v.where, COL, start)
-        self.n_cols = start + indexed.height
-        self.variables[name] = indices.indexed(self.scope, ('variable', name), v.dims, v.where, indexed, start)
-        if not indexed.height:
-            return _stack([], _COLS)
-        return self._columns(name, v, indexed.lazy())
+        index = self._column_index(v)
+        placement = self._assigned_columns(name, v, index)
+        return self._bounds(name, v, placement)
 
-    def _columns(self, name: str, v: program.Variable, table: pl.LazyFrame) -> pl.DataFrame:
-        """The share of ``cols`` for the variable indexed by *table*, its bounds read off the data attached now."""
+    def _column_index(self, v: program.Variable) -> pl.DataFrame:
+        """The coordinates *v* is built at, each with its column, counted from the next free one."""
+        if is_empty(v, self.attached):
+            return self._empty_table(v.dims, COL)
+        return indices.table(self.scope, v.dims, v.where, COL, self.n_cols)
+
+    def _assigned_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
+        """The columns *index* lists, assigned to variable *name*: an entry built later finds it there, and the next free column moves past them."""
+        placement = self.variables[name] = indices.placement(
+            self.scope, ('variable', name), v.dims, v.where, index, self.n_cols
+        )
+        self.n_cols += placement.height
+        return placement
+
+    def _bounds(self, name: str, v: program.Variable, placement: indices.Placement) -> pl.DataFrame:
+        """Variable *name*'s share of ``cols``, one row per column of *placement*: its bounds read off the data attached now, and its domain.
+
+        The bounds are collected in memory: they are parameters looked up onto
+        column indices already in memory, and polars 2.0's streaming engine
+        runs that ordered join 4.6 to 5.5 times slower than its in-memory one
+        on the nodal benchmark at sizes m and l (#1857).
+        """
+        if not placement.height:
+            return _stack([], _COLS)
         lb, ub = pl.col('lb').cast(pl.Float64), pl.col('ub').cast(pl.Float64)
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
         with in_memory():
-            bounds = self.builder.bounds(table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
+            bounds = self.builder.bounds(placement.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
             bounded = indices.in_position_order(bounds.pipe(collected), COL)
         _record(self.measured.bounds, name, bounded, 'lb', 'ub')
         return bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
@@ -436,7 +448,7 @@ class Assembly:
         if presences and (omitted := self._admitted_rows(c) - indexed.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         self.n_rows = start + indexed.height
-        placement = self.constraints[name] = indices.indexed(
+        placement = self.constraints[name] = indices.placement(
             self.scope, ('constraint', name), c.dims, c.where, indexed, start
         )
 
@@ -474,7 +486,7 @@ class Assembly:
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self.constraints[name] = indices.indexed(
+        self.constraints[name] = indices.placement(
             self.scope, ('constraint', name), c.dims, c.where, self._empty_table(c.dims, ROW), start
         )
         return _stack([], _ROWS), None, None
@@ -495,7 +507,7 @@ class Assembly:
         return linear, quadratic, constant
 
     def _linear_share(
-        self, name: str, c: program.Constraint, placement: indices.Indexed, linear: list[tuple[Term, float]]
+        self, name: str, c: program.Constraint, placement: indices.Placement, linear: list[tuple[Term, float]]
     ) -> pl.DataFrame:
         """*c*'s *linear* terms placed on the rows *placement* indexes, as [`_matrix_share`][] returns them.
 
@@ -573,7 +585,7 @@ class Assembly:
         )
         return indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
-    def _placed(self, placement: indices.Indexed, p: Term) -> pl.LazyFrame:
+    def _placed(self, placement: indices.Placement, p: Term) -> pl.LazyFrame:
         """*p*'s nonzero coefficients beside the row of *placement* each lands on.
 
         A term over every dimension of a dense constraint computes its row
@@ -595,7 +607,7 @@ class Assembly:
 
     def _quadratic_share(
         self,
-        placement: indices.Indexed,
+        placement: indices.Placement,
         quadratic: list[tuple[Term, float]],
         name: str,
         c: program.Constraint,

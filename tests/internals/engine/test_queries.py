@@ -12,7 +12,7 @@ from mathspec import program
 
 from specsolve._attached import AttachedSources, Dimension
 from specsolve._engine.conditions import narrowed
-from specsolve._engine.indices import Indexed, admitted
+from specsolve._engine.indices import Placement, admitted
 from specsolve._engine.queries import QueryBuilder, Solution, shared_expressions
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
@@ -72,7 +72,7 @@ PARAMETERS = {
     'available': pl.LazyFrame(schema={'generator': pl.String, 'value': pl.Float64}),
 }
 VARIABLES = {
-    'p': Indexed(
+    'p': Placement(
         ('snapshot', 'generator'),
         pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, COL: pl.Int64}),
         0,
@@ -254,7 +254,7 @@ def _wholly_conditioned() -> QueryBuilder:
     where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
     nowhere = pl.LazyFrame(schema={'generator': pl.String})
-    held = Indexed(
+    held = Placement(
         ('generator',),
         nowhere.with_columns(pl.lit(0, dtype=pl.Int64).alias(COL)),
         0,
@@ -268,7 +268,7 @@ def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
     """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
     where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
-    held = Indexed(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, None)
+    held = Placement(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, None)
     solution = Solution(pl.Series([1.0, 2.0, 3.0]), None, {}, 'the probe solved nothing')
     return QueryBuilder(Scope(masked, attached(), {'r': held}), solution)
 
@@ -335,7 +335,7 @@ class TestShapeOperators:
         )
         total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
         terms = QueryBuilder(
-            Scope(declared(), data, {'p': Indexed(('snapshot', 'generator'), coordinates, 0, 72, None)})
+            Scope(declared(), data, {'p': Placement(('snapshot', 'generator'), coordinates, 0, 72, None)})
         ).expression(program.Multiply(P, total, dims=P.dims), 'test')
         rows = terms.linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'

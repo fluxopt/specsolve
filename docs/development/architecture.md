@@ -583,7 +583,7 @@ The names the code uses for its own parts. The names a caller meets are in
   presence, keyed by the dimensions the entry's condition reads. An entry
   built at every coordinate of its dimensions is dense and has none. A term
   placed on a dense entry computes its index from its own coordinate, and a
-  term placed on any other entry joins the index table (`Indexed`).
+  term placed on any other entry joins the index table (`Placement`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares
@@ -642,6 +642,10 @@ The names the code uses for its own parts. The names a caller meets are in
   expression (`of`), and every position listed in another dimension order
   (`grid`). `AttachedSources.positions` gives it for any dimensions the data
   declares.
+
+**Placement**
+: Where one entry sits in the solver's vector: its index table and the
+  contiguous run of solver indices it takes (`Placement`, `indices.py`).
 
 **Read by position** and **read by join**
 : Two ways to line data up with a table. Read by join, it is keyed by its

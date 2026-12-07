@@ -21,11 +21,11 @@ from specsolve._names import POSITION, VALUE
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._engine.indices import Indexed
+    from specsolve._engine.indices import Placement
     from specsolve._engine.scope import Scope
 
 
-def bound(scope: Scope, parameter: str, placement: Indexed) -> pl.Series | None:
+def bound(scope: Scope, parameter: str, placement: Placement) -> pl.Series | None:
     """Bound *parameter* row for row with the index table of the variable placed at *placement*, or ``None`` to join.
 
     A variable built at every coordinate lists them in position order, so a

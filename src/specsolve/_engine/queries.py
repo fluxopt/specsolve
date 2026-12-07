@@ -61,7 +61,7 @@ from specsolve.errors import SpecsolveError
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from specsolve._engine.indices import Indexed
+    from specsolve._engine.indices import Placement
 
 
 def _totalled(p: Term) -> pl.LazyFrame:
@@ -135,7 +135,7 @@ class Solution:
 
     primal: pl.Series
     dual: pl.Series | None
-    constraints: Mapping[str, Indexed]
+    constraints: Mapping[str, Placement]
     no_duals: str | None
 
 
@@ -287,7 +287,7 @@ class QueryBuilder:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
 
         That one is keyed by the dimensions the variable's condition reads
-        ([`Indexed`][specsolve._engine.indices.Indexed]). Keyed by all of
+        ([`Placement`][specsolve._engine.indices.Placement]). Keyed by all of
         them, a ``cases:`` region over fewer would widen it to their full
         product.
         """

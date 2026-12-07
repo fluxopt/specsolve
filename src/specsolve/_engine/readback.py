@@ -97,18 +97,18 @@ def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -
 
 def _members(
     attached: AttachedSources,
-    indexed: Mapping[str, indices.Indexed],
+    placements: Mapping[str, indices.Placement],
     found: pl.DataFrame,
     index: str,
     carried: Sequence[str],
 ) -> dict[str, pl.DataFrame]:
-    """``(dims…, *carried)`` per entry of *indexed* owning a solver index in *found*, in entry and index order.
+    """``(dims…, *carried)`` per entry of *placements* owning a solver index in *found*, in entry and index order.
 
     An entry owns a contiguous run of solver indices, so its share is a range test.
     """
     found = found.with_columns(pl.col(index).cast(pl.Int64))
     out = {}
-    for name, placement in indexed.items():
+    for name, placement in placements.items():
         mine = found.filter((pl.col(index) >= placement.start) & (pl.col(index) < placement.start + placement.height))
         if not mine.height:
             continue
@@ -220,14 +220,14 @@ def file_names(model: BuiltModel) -> Names:
     )
 
 
-def _entry_names(indexed: Mapping[str, indices.Indexed], kind: str) -> pl.Series:
+def _entry_names(placements: Mapping[str, indices.Placement], kind: str) -> pl.Series:
     """One kind's names in solver order: each entry's index table, spelled and concatenated.
 
     The build keeps its entries in the order it numbered them, and each table
     arrives in index order, so the concatenation is in solver order.
     """
     names = []
-    for name, placement in indexed.items():
+    for name, placement in placements.items():
         dims = placement.dims
         cleaned = [pl.col(d).cast(pl.String).str.replace_all(_UNSAFE_IN_A_NAME, '_') for d in dims]
         if cleaned:
@@ -254,7 +254,7 @@ def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...],
     )
 
 
-def laid_out(attached: AttachedSources, placement: indices.Indexed, values: pl.Series) -> pl.LazyFrame:
+def laid_out(attached: AttachedSources, placement: indices.Placement, values: pl.Series) -> pl.LazyFrame:
     """One entry's coordinates in index order, beside its share of *values*.
 
     Dimension columns leave as ``String`` ([`_as_strings`][]).
@@ -319,7 +319,7 @@ def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSou
 
 
 def reordered(
-    attached: AttachedSources, indexed: Mapping[str, indices.Indexed], tables: Mapping[str, pl.DataFrame]
+    attached: AttachedSources, placements: Mapping[str, indices.Placement], tables: Mapping[str, pl.DataFrame]
 ) -> pl.Series:
     """A saved solution's value tables back as the positional vector — the inverse of [`laid_out`][].
 
@@ -330,13 +330,13 @@ def reordered(
         SpecsolveError: An entry whose saved table misses a coordinate the
             rebuilt model holds — the table is not this model's answer.
     """
-    in_start_order = sorted((placement.start, name) for name, placement in indexed.items())
-    aligned = [_aligned(attached, name, indexed[name], tables.get(name)) for _, name in in_start_order]
+    in_start_order = sorted((placement.start, name) for name, placement in placements.items())
+    aligned = [_aligned(attached, name, placements[name], tables.get(name)) for _, name in in_start_order]
     return pl.concat(aligned) if aligned else pl.Series(_SOLUTION, [], dtype=pl.Float64)
 
 
 def _aligned(
-    attached: AttachedSources, name: str, placement: indices.Indexed, stored: pl.DataFrame | None
+    attached: AttachedSources, name: str, placement: indices.Placement, stored: pl.DataFrame | None
 ) -> pl.Series:
     """One entry's saved values in its index order — its slice of the vector.
 
@@ -491,11 +491,11 @@ def _refuse_nothing_placed(placed: int) -> None:
 def _place(
     into: np.ndarray,
     attached: AttachedSources,
-    indexed: Mapping[str, indices.Indexed],
+    placements: Mapping[str, indices.Placement],
     previous: Mapping[str, pl.LazyFrame],
     value: pl.Expr,
 ) -> int:
-    """*value* off each table of *previous*, written into *into* at the solver index of the same coordinate in *indexed*; how many landed.
+    """*value* off each table of *previous*, written into *into* at the solver index of the same coordinate in *placements*; how many landed.
 
     The join casts every dimension to a string on both sides, so a table typed
     otherwise than the read-back still matches: ``3`` and ``'3'`` are one
@@ -504,7 +504,7 @@ def _place(
     """
     positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
     placed = 0
-    for name, placement in indexed.items():
+    for name, placement in placements.items():
         dims = list(placement.dims)
         before = previous.get(name)
         if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
