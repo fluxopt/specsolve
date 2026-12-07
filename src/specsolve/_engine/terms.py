@@ -13,6 +13,7 @@ constant term        ``dims…``, ``CONSTANT``
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, NoReturn, assert_never
 
@@ -86,8 +87,8 @@ class Presence:
         names what it is [`of`][specsolve._engine.terms.Presence] only where its
         table holds that and nothing else.
         """
-        held = self.of if self.of is not None else id(self.table)
-        return (held, self.keys, tuple(u.identity for u in self.unclaimed))
+        owner = self.of if self.of is not None else id(self.table)
+        return (owner, self.keys, tuple(u.identity for u in self.unclaimed))
 
     def narrow(self, table: pl.LazyFrame) -> pl.LazyFrame:
         """Keep only the rows of *table*, which holds every join column, that this presence admits.
@@ -105,16 +106,16 @@ class Presence:
                 return table.join(self.table.select(keys), on=keys, how='semi')
             return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
         assert keys, 'a presence a region relaxed has a key'
-        held = '__held__'
+        present = '__in presence__'
         flags = [f'__claimed {i}__' for i in range(len(self.unclaimed))]
         marked = table.join(
-            self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(held)), on=keys, how='left'
+            self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(present)), on=keys, how='left'
         )
         for flag, u in zip(flags, self.unclaimed, strict=True):
             claimed = u.table.select(*u.keys).with_columns(pl.lit(value=True).alias(flag))
             marked = marked.join(claimed, on=list(u.keys), how='left')
-        admitted = pl.col(held).is_not_null() | pl.any_horizontal(pl.col(f).is_null() for f in flags)
-        return marked.filter(admitted).drop(held, *flags)
+        admitted = pl.col(present).is_not_null() | pl.any_horizontal(pl.col(f).is_null() for f in flags)
+        return marked.filter(admitted).drop(present, *flags)
 
     def written_out(self, scope: Scope) -> Presence:
         """This presence as one table over its join columns, each region's complement written out.
@@ -165,10 +166,35 @@ class Term:
     A linear or quadratic term carries none, since a sparse coefficient is a zero, and a divisor has its own check.
     """
 
+    _signed_variable: tuple[pl.LazyFrame, str, float] | None = None
+
     @property
     def value_column(self) -> str:
         """``COEFF`` where a variable is under it, ``CONSTANT`` otherwise."""
         return value_column(self.kind)
+
+    @property
+    def signed_variable(self) -> tuple[str, float] | None:
+        """The variable this term is and its sign at every coordinate, 1 or -1, else ``None``.
+
+        The term is one variable alone, negated or summed over some of its
+        dimensions. It is known beside the table it had then
+        ([`as_signed_variable`][]): scaled, shifted or otherwise rewritten it
+        holds another table, so it stops being one without being told.
+        """
+        if self._signed_variable is None or self._signed_variable[0] is not self.table:
+            return None
+        return self._signed_variable[1:]
+
+    def as_signed_variable(self, name: str, sign: float) -> Term:
+        """This term known as variable *name* at *sign* everywhere, for as long as it holds its table."""
+        return replace(self, _signed_variable=(self.table, name, sign))
+
+    def __neg__(self) -> Term:
+        """This term negated; a signed variable stays one, at the opposite sign."""
+        negated = replace(self, table=self.table.with_columns(-pl.col(self.value_column)))
+        signed = self.signed_variable
+        return negated if signed is None else negated.as_signed_variable(signed[0], -signed[1])
 
     @property
     def carried(self) -> list[str]:
@@ -227,11 +253,37 @@ def carried_columns(kind: Kind) -> list[str]:
 
 @dataclass(frozen=True)
 class ExpressionTerms:
-    """An expression as the terms it adds up, each kind apart."""
+    """An expression as the terms it adds up."""
 
-    linear: tuple[Term, ...]
-    constant: tuple[Term, ...]
-    quadratic: tuple[Term, ...] = ()
+    every: tuple[Term, ...] = ()
+    """Every term, of whatever kind, in the order the expression adds them."""
+
+    @property
+    def linear(self) -> tuple[Term, ...]:
+        """The terms that carry one variable."""
+        return tuple(p for p in self.every if p.kind == 'linear')
+
+    @property
+    def quadratic(self) -> tuple[Term, ...]:
+        """The terms that carry a product of two variables."""
+        return tuple(p for p in self.every if p.kind == 'quadratic')
+
+    @property
+    def constant(self) -> tuple[Term, ...]:
+        """The terms that carry no variable."""
+        return tuple(p for p in self.every if p.kind == 'constant')
+
+    def __add__(self, other: ExpressionTerms) -> ExpressionTerms:
+        """The terms of the two expressions added."""
+        return ExpressionTerms(self.every + other.every)
+
+    def __neg__(self) -> ExpressionTerms:
+        """The terms of the expression negated."""
+        return map_terms(self, operator.neg)
+
+    def __sub__(self, other: ExpressionTerms) -> ExpressionTerms:
+        """The terms of this expression minus *other*."""
+        return self + -other
 
 
 def constant_scalar(p: Term) -> pl.LazyFrame:
@@ -318,18 +370,18 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     other terms carry: a second semi join removes no row and still costs a
     pass over every row the first left.
     """
-    absent = [(p, x) for p in (*terms.linear, *terms.quadratic, *terms.constant) for x in p.presences]
+    absent = [(p, x) for p in terms.every for x in p.presences]
     if not absent:
         return terms
 
     def narrow(p: Term) -> Term:
         table, dims = p.table, p.dims
-        held = {x.identity for x in p.presences}
+        seen = {x.identity for x in p.presences}
         for source, presence in absent:
             identity = presence.identity
-            if source is p or identity in held:
+            if source is p or identity in seen:
                 continue
-            held.add(identity)
+            seen.add(identity)
             missing = [d for d in presence.join_columns if d not in dims]
             if any(d in along for d in missing):
                 continue
@@ -346,15 +398,11 @@ def map_terms(
     terms: ExpressionTerms,
     rewrite: Callable[[Term], Term],
 ) -> ExpressionTerms:
-    """Apply *rewrite* to every term, keeping the kinds apart.
+    """Apply *rewrite* to every term.
 
     A rewrite sees one term at a time; a node needing them together is global and refused at load.
     """
-    return ExpressionTerms(
-        tuple(rewrite(p) for p in terms.linear),
-        tuple(rewrite(p) for p in terms.constant),
-        tuple(rewrite(p) for p in terms.quadratic),
-    )
+    return ExpressionTerms(tuple(rewrite(p) for p in terms.every))
 
 
 def both_regions(a: program.Mask | None, b: program.Mask | None) -> program.Mask | None:
@@ -369,10 +417,6 @@ def region_over(region: program.Mask | None, dims: Sequence[str]) -> program.Mas
     return region if region is not None and set(region.dims) <= set(dims) else None
 
 
-def negate(p: Term) -> Term:
-    return replace(p, table=p.table.with_columns(-pl.col(p.value_column)))
-
-
 def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[pl.LazyFrame, tuple[str, ...]]:
     """*a*'s table joined to *right*, *b*'s table with its value renamed, and the dimensions out, *a*'s first.
 
@@ -382,7 +426,7 @@ def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[p
     return joined, a.dims + tuple(d for d in b.dims if d not in a.dims)
 
 
-def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
+def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
     The right-hand value is renamed first: a suffix collision on ``CONSTANT`` would
@@ -399,9 +443,8 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
 
     value, rhs = pl.col(a.value_column), pl.col(_RHS)
     combined = value / rhs if divide else value * rhs
-    out = value_column(kind)
-    table = joined.with_columns(combined.alias(out)).select(*out_dims, *carried_columns(kind))
-    if kind != 'constant':
+    table = joined.with_columns(combined.alias(a.value_column)).select(*out_dims, *a.carried)
+    if a.kind != 'constant':
         parameters = frozenset[str]()
     elif divide:
         parameters = a.parameters
@@ -411,7 +454,6 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
         a,
         dims=out_dims,
         table=table,
-        kind=kind,
         presences=a.presences + c.presences,
         region=both_regions(a.region, c.region),
         parameters=parameters,

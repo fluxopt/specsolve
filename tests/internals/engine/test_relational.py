@@ -16,10 +16,12 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import assembly, indices, queries, readback
-from specsolve._engine.assembly import Assembly, _collapsed, _sorted
+from specsolve._attached import Positions
+from specsolve._engine import coverage, indices, queries, readback
+from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
+from specsolve._engine.terms import Term
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
@@ -60,6 +62,52 @@ class TestWhatBindRefusesAndWhatItTakes:
         del sources['cost']
         with pytest.raises(DataError, match="no data provided for parameter 'cost'"):
             tidy_sources(relational_dispatch_program(), sources)
+
+
+#: `south` has no generator, so the sum that caps its imports is empty there.
+EMPTY_GROUP_SPEC = {
+    'dimensions': {'generator': {}, 'bus': {'dtype': 'str'}},
+    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
+    'parameters': {'capacity': {'dims': ['generator']}},
+    'variables': {'imports': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
+    'constraints': {
+        'import_limit': {'dims': ['bus'], 'expression': 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}
+    },
+    'objective': {'sense': 'maximize', 'expression': 'sum(imports, over=bus)'},
+}
+EMPTY_GROUP_SOURCES = {
+    'bus': ['north', 'south'],
+    'generator': pl.DataFrame({'generator': ['g1', 'g2']}),
+    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
+    'capacity': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [3.0, 4.0]}),
+}
+
+
+class TestTheConstantSideOfAConstraint:
+    def test_a_constant_term_with_no_value_at_a_row_it_is_owed_is_refused(self, monkeypatch):
+        """With the zero of an empty sum left unwritten, `south` has a row and no cap, which is refused rather than read as `imports <= 0`."""
+        with sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES) as model:
+            assert model.metrics().rows == 2, 'the empty sum is a zero, so `south` keeps its row'
+        monkeypatch.setattr(QueryBuilder, '_empty_sums', lambda self, p: p)
+        with pytest.raises(
+            DataError, match="constraint 'import_limit': parameter 'capacity' covers 1 fewer coordinates"
+        ):
+            sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES)
+
+    def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
+        """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
+        i = [0, 1, 2]
+        rhs_query = coverage.rhs_query
+
+        def backwards(*args):
+            query, gaps = rhs_query(*args)
+            return query.sort(ROW, descending=True), gaps
+
+        with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
+            monkeypatch.setattr(coverage, 'rhs_query', backwards)
+            model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
+            rows = model._built.tables.rows
+        assert rows.select(ROW, 'rhs').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], 'each row beside its own new value'
 
 
 #: `on` gates the variable `x`, the constraint `limit` and the region of `used` that `floor` reads.
@@ -527,6 +575,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param([], 'sum(x) <= 1', None, id='summed-over-every-dimension'),
             pytest.param(['c', 'a', 'b'], 'x <= 1', None, id='not-summed'),
             pytest.param(['b', 'c'], '1 <= sum(x, over=a)', None, id='on-the-right'),
+            pytest.param(['b', 'c'], '-sum(x, over=a) >= -1', None, id='negated'),
             pytest.param(['b', 'c'], 'sum(x, over=a) + sum(x, over=a) <= 1', None, id='twice'),
             pytest.param(['b', 'c'], 'sum(x, over=[a, b]) <= cap', None, id='a-term-over-fewer-dimensions'),
             pytest.param(['b', 'c'], 'sum(x, over=a) <= 1', 'open', id='a-condition-on-the-rows'),
@@ -574,7 +623,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix
 
         computed = matrix()
-        monkeypatch.setattr(QueryBuilder, 'bare_variable', lambda self, p: None)
+        monkeypatch.setattr(Term, 'signed_variable', property(lambda self: None))
         joined = matrix()
 
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
@@ -600,7 +649,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix, model._built.tables.qmatrix
 
         computed = coefficients()
-        monkeypatch.setattr(indices.Indexed, 'dense', property(lambda self: False))
+        monkeypatch.setattr(indices.Placement, 'dense', property(lambda self: False))
         joined = coefficients()
 
         for part, by_coordinate, by_join in zip(('linear', 'quadratic'), computed, joined, strict=True):
@@ -615,10 +664,19 @@ class TestWhatReachesTheSolverAsACoefficient:
             pytest.param(('a',), True, 40, id='a-condition-on-what-the-sum-removes'),
         ],
     )
+    @pytest.mark.parametrize(
+        'expression',
+        [
+            pytest.param('sum(x, over=a) <= 1', id='on-the-left'),
+            pytest.param('1 >= sum(x, over=a)', id='on-the-right'),
+            pytest.param('-sum(x, over=a) >= -1', id='negated'),
+            pytest.param('sum(-x, over=a) >= -1', id='negated-under-the-sum'),
+        ],
+    )
     def test_a_sum_of_a_bare_variable_is_computed_not_joined_and_sorted(
-        self, reads: tuple[str, ...], removes: bool, expected: int, monkeypatch: pytest.MonkeyPatch
+        self, expression: str, reads: tuple[str, ...], removes: bool, expected: int, monkeypatch: pytest.MonkeyPatch
     ):
-        """`sum(x, over=a)` on every `(b, c)` is computed in row order, so it skips the step that joins and sorts terms."""
+        """`sum(x, over=a)` on every `(b, c)`, on either side or under a minus, is computed in row order, so it skips the step that joins and sorts terms."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
         spec = {
             'dimensions': {d: {'dtype': 'int'} for d in sizes},
@@ -626,7 +684,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             'variables': {
                 'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
             },
-            'constraints': {'c': {'dims': ['b', 'c'], 'expression': 'sum(x, over=a) <= 1'}},
+            'constraints': {'c': {'dims': ['b', 'c'], 'expression': expression}},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
         sources = {d: list(range(n)) for d, n in sizes.items()}
@@ -635,14 +693,14 @@ class TestWhatReachesTheSolverAsACoefficient:
             sources['live'] = pl.DataFrame(
                 {d: range(sizes[d]), 'value': [not removes or v != 1 for v in range(sizes[d])]}
             )
-        stacked: list[str] = []
-        share = Assembly._matrix_share
+        stacked: list[int] = []
+        query = Assembly._linear_query
 
-        def recording(self: Assembly, tables: list[pl.LazyFrame], name: str, *expressions: object) -> pl.DataFrame:
-            stacked.append(name)
-            return share(self, tables, name, *expressions)
+        def recording(self: Assembly, held: indices.Placement, linear: list) -> pl.LazyFrame | None:
+            stacked.append(len(linear))
+            return query(self, held, linear)
 
-        monkeypatch.setattr(Assembly, '_matrix_share', recording)
+        monkeypatch.setattr(Assembly, '_linear_query', recording)
         with sps.build(spec, sources) as model:
             assert model._built.tables.matrix.height == expected, 'one coefficient for each column of x'
 
@@ -658,13 +716,13 @@ class TestWhatReachesTheSolverAsACoefficient:
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
         listed: list[tuple[str, ...]] = []
-        grid = assembly._row_major_grid
+        grid = Positions.grid
 
-        def recording(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
+        def recording(self: Positions, order: tuple[str, ...]) -> np.ndarray:
             listed.append(order)
-            return grid(order, dims, sizes)
+            return grid(self, order)
 
-        monkeypatch.setattr(assembly, '_row_major_grid', recording)
+        monkeypatch.setattr(Positions, 'grid', recording)
         with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': []}) as model:
             assert model._built.constraints['c'].height == 3, 'a row for each `a`, with nothing on it'
             assert model._built.tables.matrix.height == 0, 'x has no column, so no coefficient'
@@ -1153,9 +1211,9 @@ class TestAttachingAnIndexToADimension:
         share = pl.DataFrame(
             {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
         )
-        assert _sorted(share, (ROW, COL_L, COL_R)).equals(share.sort(ROW, COL_L, COL_R)), (
-            'the share comes back in (row, col_l, col_r) order'
-        )
+        keys = (ROW, COL_L, COL_R)
+        ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
+        assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
 
 
 def _share(keys: tuple[str, ...], cells: list[tuple[int, ...]], coefficients: list[float]) -> pl.DataFrame:
@@ -1211,6 +1269,31 @@ class TestCollapsingAShare:
         summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(COEFF).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
-        share = _collapsed(stacked, keys, 'share', (), ordered=True)
+        facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
+
+        share, _ = _collapsed_share(stacked, facts, keys)
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
+
+    def test_objective_terms_that_cancel_on_a_column_leave_no_coefficient(self):
+        """`a` and `b` are equal at two coordinates, so `x` sums to zero there and holds no row of the objective."""
+        i = [0, 1, 2]
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'parameters': {'a': {'dims': ['i']}, 'b': {'dims': ['i']}},
+            'variables': {
+                'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}},
+                'y': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}},
+            },
+            'objective': {'sense': 'minimize', 'expression': 'sum(a * x) - sum(b * x) + sum(y)'},
+        }
+        sources = {
+            'i': i,
+            'a': pl.DataFrame({'i': i, 'value': [2.0, 3.0, 4.0]}),
+            'b': pl.DataFrame({'i': i, 'value': [2.0, 3.0, 1.0]}),
+        }
+        with sps.build(spec, sources) as model:
+            objective = model._built.tables.obj
+        assert sorted(objective.rows()) == [(2, 3.0), (3, 1.0), (4, 1.0), (5, 1.0)], (
+            '`x` at i=2 costs 4 - 1 and each `y` costs 1; `x` at i=0 and i=1 has no row'
+        )

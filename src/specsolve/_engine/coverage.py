@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 import polars as pl
 from mathspec import program
 
-from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.terms import constant_scalar
@@ -33,7 +32,7 @@ from specsolve._sinks.tables import SENSE
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from specsolve._engine.scope import Scope
     from specsolve._engine.terms import Term
@@ -58,36 +57,41 @@ def refuse_undefined_coefficients(nulls: int, non_finite: int, subject: str, *ex
         _refuse_undefined(nulls, non_finite, program.parameters_of(*divisors_of(*expressions)), subject)
 
 
-def refuse_null_constants(
-    tables: Sequence[pl.LazyFrame],
+def undefined_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[str]) -> list[pl.LazyFrame]:
+    """The queries [`refuse_undefined_constants`][] reads, one per table; none where nothing divides.
+
+    *tables* are constant terms, narrowed by the caller to the coordinates
+    the entry builds.
+    """
+    if not divisors:
+        return []
+    cval = pl.col(CONSTANT)
+    return [
+        table.select(
+            cval.null_count().alias('#null'), cval.cast(pl.Float64).is_finite().not_().sum().alias('#non_finite')
+        )
+        for table in tables
+    ]
+
+
+def refuse_undefined_constants(
+    counts: Sequence[pl.DataFrame],
     divisors: Collection[str],
     subject: str,
     message: Callable[[str, int], str] = sparse_divisor_message,
 ) -> None:
     """A null value in a constant term means a divisor had no value where the model divided.
 
-    One that is not finite has no number to build either.
-
-    Asked before [`constant_scalar`][terms.constant_scalar] sums the term,
-    which reads a null as zero. *tables* are narrowed by the caller to the
-    coordinates the entry builds. *message* words it for the position.
+    One that is not finite has no number to build either. *counts* are
+    [`undefined_constant_counts`][], read before
+    [`constant_scalar`][terms.constant_scalar] sums the term, which reads a
+    null as zero. *message* words it for the position.
 
     Raises:
         DataError: Naming *divisors* and the count of undefined values.
     """
-    if not divisors:
-        return
-    cval = pl.col(CONSTANT)
-    counts = collected_all(
-        [
-            table.select(
-                cval.null_count().alias('null'), cval.cast(pl.Float64).is_finite().not_().sum().alias('non_finite')
-            )
-            for table in tables
-        ]
-    )
-    undefined = sum(int(count.item(0, 'null')) for count in counts)
-    non_finite = sum(int(count.item(0, 'non_finite')) for count in counts)
+    undefined = sum(int(count.item(0, '#null')) for count in counts)
+    non_finite = sum(int(count.item(0, '#non_finite')) for count in counts)
     _refuse_undefined(undefined, non_finite, divisors, subject, message)
 
 
@@ -107,7 +111,7 @@ def _refuse_undefined(
 
 
 def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyFrame]:
-    """Each constant term cut to the rows built, for [`refuse_null_constants`][].
+    """Each constant term cut to the rows built, for [`refuse_undefined_constants`][].
 
     A term that lost the row's dimensions to a reduction is asked whole, but only
     if the entry builds a row at all.
@@ -120,36 +124,36 @@ def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyF
     ]
 
 
-def constant_side(
+def rhs_query(
     scope: Scope,
     rows: pl.LazyFrame,
-    terms: Sequence[tuple[Term, float]],
+    terms: Sequence[Term],
     c: program.Constraint,
-    subject: str,
-) -> pl.DataFrame:
-    """One constraint's rows as ``(row, sense, rhs)``, every constant term covering the rows it is given.
+) -> tuple[pl.LazyFrame, dict[str, frozenset[str]]]:
+    """One constraint's rows as ``(row, sense, rhs)``, and a gap column per constant term that is owed its rows.
 
-    A coordinate a term has no row for contributes zero, and the coverage
-    check rides on the same pass. Only a term with a parameter under it is
-    owed: one whose parameters all stand beside a variable is a coefficient,
-    and its zero is not a bound. A term with a parameter that declares a
-    ``missing:`` value is not owed either: a missing row of it is that value,
-    and where the value is 0 the term is 0. A term built under a ``cases:``
-    region is owed only inside it. A gap a reduction summed away leaves the
-    sum one term fewer, as it is for a ``missing: 0`` row anywhere inside a
-    sum.
+    *terms* are the constant terms of ``lhs - rhs``, so the right-hand side is
+    their sum, negated. A coordinate a term has no row for contributes zero, and the coverage
+    check rides on the same collect: [`refuse_uncovered`][] reads the gap
+    columns. Only a term with a parameter under it is owed: one whose
+    parameters all stand beside a variable is a coefficient, and its zero is
+    not a bound. A term with a parameter that declares a ``missing:`` value is
+    not owed either: a missing row of it is that value, and where the value is
+    0 the term is 0. A term built under a ``cases:`` region is owed only inside
+    it. A gap a reduction summed away leaves the sum one term fewer, as it is
+    for a ``missing: 0`` row anywhere inside a sum.
 
-    Raises:
-        DataError: A constant term with no value at a row it is owed.
+    Returns:
+        The query, and each gap column with the parameters it is owed.
     """
     accumulated = pl.lit(0.0, dtype=pl.Float64)
     gaps: dict[str, frozenset[str]] = {}
     carrier = rows
-    for i, (p, sign) in enumerate(terms):
+    for i, p in enumerate(terms):
         column = f'__const {i}__'
         aggregated = constant_scalar(p).rename({CONSTANT: column})
         carrier = join_on(carrier, aggregated, p.dims, 'left')
-        accumulated = accumulated + sign * pl.col(column).fill_null(0.0)
+        accumulated = accumulated - pl.col(column).fill_null(0.0)
         if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):
             continue
         gap = pl.col(column).is_null()
@@ -166,7 +170,16 @@ def constant_side(
         pl.lit(c.sense, dtype=SENSE).alias('sense'),
         accumulated.cast(pl.Float64).alias('rhs'),
         *gaps,
-    ).pipe(collected)
+    )
+    return built, gaps
+
+
+def refuse_uncovered(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]], subject: str) -> pl.DataFrame:
+    """[`rhs_query`][]'s rows, collected, without their gap columns.
+
+    Raises:
+        DataError: A constant term with no value at a row it is owed.
+    """
     if not gaps:
         return built
     owed = [parameters for column, parameters in gaps.items() if built.get_column(column).any()]

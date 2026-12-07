@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class Indexed:
-    """One entry's index table, and the contiguous run of solver indices it owns.
+class Placement:
+    """Where one entry sits in the solver's vector: its index table, and the contiguous run of solver indices it owns.
 
     Attributes:
         dims: The entry's dimensions, in the order it declares them.
@@ -90,7 +90,7 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
             scope.admitted[key] = _spread(scope, dims, condition_dims, admitted(scope, condition_dims, condition))
         else:
             keys, position = dims or (UNIT,), '#position'
-            kept = narrowed(scope, dims, condition).select(*keys, _row_major(scope, dims).alias(position))
+            kept = narrowed(scope, dims, condition).select(*keys, _position(scope, dims).alias(position))
             scope.admitted[key] = in_position_order(kept.pipe(collected), position).select(*keys).rechunk()
     return scope.admitted[key]
 
@@ -131,11 +131,11 @@ def table(
         kept = table(scope, condition_dims, condition, position, 0, presences).select(*condition_dims)
         return _numbered(_spread(scope, dims, condition_dims, kept), dims, index, start)
     if condition is None and not presences:
-        numbers = pl.lit(start, dtype=pl.Int64) + _row_major(scope, dims)
+        numbers = pl.lit(start, dtype=pl.Int64) + _position(scope, dims)
         numbered = scope.product(dims).select(*keys, numbers.alias(index)).pipe(collected)
         return in_position_order(numbered, index).with_columns(pl.col(index).set_sorted()).rechunk()
     if condition is None:
-        placed = scope.product(dims).select(*keys, _row_major(scope, dims).alias(position))
+        placed = scope.product(dims).select(*keys, _position(scope, dims).alias(position))
     else:
         kept = admitted(scope, dims, condition)
         if not presences:
@@ -145,15 +145,15 @@ def table(
     return _numbered(in_position_order(surviving, position), dims, index, start)
 
 
-def indexed(
+def placement(
     scope: Scope,
     of: tuple[str, object],
     dims: tuple[str, ...],
     condition: program.Mask | None,
     table: pl.DataFrame,
     start: int,
-) -> Indexed:
-    """Entry *of*'s [`Indexed`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
+) -> Placement:
+    """Entry *of*'s [`Placement`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
 
     Its presence is the coordinates *condition* admits over the dimensions it
     reads ([`admitted`][], read already), where those crossed with the other
@@ -165,15 +165,15 @@ def indexed(
     """
     height = table.height
     if height == scope.attached.product_size(dims):
-        return Indexed(dims, table.lazy(), start, height, None)
+        return Placement(dims, table.lazy(), start, height, None)
     condition_dims = _condition_dims(dims, condition)
     if condition_dims and len(condition_dims) < len(dims):
         assert condition is not None
         kept = admitted(scope, condition_dims, condition)
         if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in condition_dims)) == height:
-            return Indexed(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
+            return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
     coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
-    return Indexed(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
+    return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
@@ -205,7 +205,7 @@ def _spread(
     """Every coordinate of *dims* whose *condition_dims* coordinates are among *survivors*, in row-major order, each column in one chunk."""
     position = '#position'
     placed = _in_index_order(scope, dims, condition_dims, survivors).select(
-        *dims, _row_major(scope, dims).alias(position)
+        *dims, _position(scope, dims).alias(position)
     )
     return in_position_order(placed.pipe(collected), position).select(*dims).rechunk()
 
@@ -239,9 +239,9 @@ def _in_index_order(
     return out
 
 
-def _row_major(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
-    """[`Scope.row_major`][] over a product table, which carries its positions."""
-    return scope.row_major(dims, lambda d: pl.col(position_column(d)))
+def _position(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
+    """Each coordinate's [position][specsolve._attached.Positions] over a product table, which carries its dimensions' positions."""
+    return scope.attached.positions(dims).of(lambda d: pl.col(position_column(d)))
 
 
 def in_position_order(materialised: pl.DataFrame, position: str) -> pl.DataFrame:

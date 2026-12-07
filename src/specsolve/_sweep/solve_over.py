@@ -349,8 +349,8 @@ def _archived_sources(
         return dict(attach_sources(program, sources)[0])
     tidied, _ = attach_sources(program, one_slice)
     cut = {name: _uncut(program, axis, name, t) for name, t in sources_with_column(sources, axis.dim).items()}
-    held = {**tidied, **cut}
-    return {name: held[name] for name in sources}
+    tables = {**tidied, **cut}
+    return {name: tables[name] for name in sources}
 
 
 def _uncut(program: Program, axis: Axis, name: str, table: pl.LazyFrame) -> pl.LazyFrame:
