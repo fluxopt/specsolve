@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class Indexed:
-    """One entry's index table, and the contiguous run of solver indices it owns.
+class Placement:
+    """Where one entry sits in the solver's vector: its index table, and the contiguous run of solver indices it owns.
 
     Attributes:
         dims: The entry's dimensions, in the order it declares them.
@@ -145,15 +145,15 @@ def table(
     return _numbered(in_position_order(surviving, position), dims, index, start)
 
 
-def indexed(
+def placement(
     scope: Scope,
     of: tuple[str, object],
     dims: tuple[str, ...],
     condition: program.Mask | None,
     table: pl.DataFrame,
     start: int,
-) -> Indexed:
-    """Entry *of*'s [`Indexed`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
+) -> Placement:
+    """Entry *of*'s [`Placement`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
 
     Its presence is the coordinates *condition* admits over the dimensions it
     reads ([`admitted`][], read already), where those crossed with the other
@@ -165,15 +165,15 @@ def indexed(
     """
     height = table.height
     if height == scope.attached.product_size(dims):
-        return Indexed(dims, table.lazy(), start, height, None)
+        return Placement(dims, table.lazy(), start, height, None)
     read = _read(dims, condition)
     if read and len(read) < len(dims):
         assert condition is not None
         kept = admitted(scope, read, condition)
         if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in read)) == height:
-            return Indexed(dims, table.lazy(), start, height, Presence(kept.lazy(), read, of=of))
+            return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), read, of=of))
     coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
-    return Indexed(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
+    return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:

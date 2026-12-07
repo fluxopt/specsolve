@@ -166,7 +166,7 @@ class Term:
     A linear or quadratic term carries none, since a sparse coefficient is a zero, and a divisor has its own check.
     """
 
-    _bare: tuple[pl.LazyFrame, str, float] | None = None
+    _signed_variable: tuple[pl.LazyFrame, str, float] | None = None
 
     @property
     def value_column(self) -> str:
@@ -174,26 +174,27 @@ class Term:
         return value_column(self.kind)
 
     @property
-    def bare(self) -> tuple[str, float] | None:
-        """The variable this term is and the coefficient it has at every coordinate, 1 or -1, else ``None``.
+    def signed_variable(self) -> tuple[str, float] | None:
+        """The variable this term is and its sign at every coordinate, 1 or -1, else ``None``.
 
-        The term is one variable bare, negated or summed over some of its
+        The term is one variable alone, negated or summed over some of its
         dimensions. It is known beside the table it held then
-        ([`as_variable`][]): scaled, shifted or otherwise rewritten it holds
-        another table, so it stops being bare without being told.
+        ([`as_signed_variable`][]): scaled, shifted or otherwise rewritten it
+        holds another table, so it stops being one without being told.
         """
-        if self._bare is None or self._bare[0] is not self.table:
+        if self._signed_variable is None or self._signed_variable[0] is not self.table:
             return None
-        return self._bare[1:]
+        return self._signed_variable[1:]
 
-    def as_variable(self, name: str, coefficient: float) -> Term:
-        """This term known as variable *name* at *coefficient* everywhere, for as long as it holds its table."""
-        return replace(self, _bare=(self.table, name, coefficient))
+    def as_signed_variable(self, name: str, sign: float) -> Term:
+        """This term known as variable *name* at *sign* everywhere, for as long as it holds its table."""
+        return replace(self, _signed_variable=(self.table, name, sign))
 
     def __neg__(self) -> Term:
-        """This term negated; a bare variable stays one, at the opposite coefficient."""
+        """This term negated; a signed variable stays one, at the opposite sign."""
         negated = replace(self, table=self.table.with_columns(-pl.col(self.value_column)))
-        return negated if self.bare is None else negated.as_variable(self.bare[0], -self.bare[1])
+        signed = self.signed_variable
+        return negated if signed is None else negated.as_signed_variable(signed[0], -signed[1])
 
     @property
     def carried(self) -> list[str]:

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from polars._typing import JoinStrategy, MaintainOrderJoin
 
     from specsolve._attached import AttachedSources
-    from specsolve._engine.indices import Indexed
+    from specsolve._engine.indices import Placement
     from specsolve._engine.terms import Term
 
 
@@ -75,7 +75,7 @@ class Scope:
 
     program: program.Program
     attached: AttachedSources
-    variables: Mapping[str, Indexed]
+    variables: Mapping[str, Placement]
     admitted: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
     )

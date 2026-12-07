@@ -79,14 +79,14 @@ def collected(table: pl.LazyFrame) -> pl.DataFrame:
 
 
 def collected_all(tables: Iterable[pl.LazyFrame]) -> list[pl.DataFrame]:
-    """Every one of *tables*, as [`collected`][] would, in one pass that shares their common work."""
+    """Every one of *tables*, as [`collected`][] would, in one collect that shares their common work."""
     return pl.collect_all(tables, engine=_engine(), optimizations=_AS_WRITTEN)
 
 
 def collected_groups(*groups: Iterable[pl.LazyFrame]) -> list[list[pl.DataFrame]]:
-    """Every table of *groups* in the one pass of [`collected_all`][], handed back group by group as asked.
+    """Every table of *groups* in the one collect of [`collected_all`][], handed back group by group as asked.
 
-    A caller that reads several kinds of table off one pass names each kind
+    A caller that reads several kinds of table off one collect names each kind
     where it unpacks, with no position to count.
     """
     asked = [list(group) for group in groups]

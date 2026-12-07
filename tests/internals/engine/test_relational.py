@@ -93,17 +93,17 @@ class TestTheConstantSideOfAConstraint:
         ):
             sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES)
 
-    def test_a_constant_side_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
+    def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
         """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
         i = [0, 1, 2]
-        constant_side = coverage.constant_side
+        rhs_query = coverage.rhs_query
 
         def backwards(*args):
-            query, gaps = constant_side(*args)
+            query, gaps = rhs_query(*args)
             return query.sort(ROW, descending=True), gaps
 
         with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
-            monkeypatch.setattr(coverage, 'constant_side', backwards)
+            monkeypatch.setattr(coverage, 'rhs_query', backwards)
             model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
             rows = model._built.tables.rows
         assert rows.select(ROW, 'rhs').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], 'each row beside its own new value'
@@ -622,7 +622,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix
 
         computed = matrix()
-        monkeypatch.setattr(Term, 'bare', property(lambda self: None))
+        monkeypatch.setattr(Term, 'signed_variable', property(lambda self: None))
         joined = matrix()
 
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
@@ -648,7 +648,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix, model._built.tables.qmatrix
 
         computed = coefficients()
-        monkeypatch.setattr(indices.Indexed, 'dense', property(lambda self: False))
+        monkeypatch.setattr(indices.Placement, 'dense', property(lambda self: False))
         joined = coefficients()
 
         for part, by_coordinate, by_join in zip(('linear', 'quadratic'), computed, joined, strict=True):
@@ -695,7 +695,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         stacked: list[int] = []
         query = Assembly._linear_query
 
-        def recording(self: Assembly, held: indices.Indexed, linear: list) -> pl.LazyFrame | None:
+        def recording(self: Assembly, held: indices.Placement, linear: list) -> pl.LazyFrame | None:
             stacked.append(len(linear))
             return query(self, held, linear)
 
