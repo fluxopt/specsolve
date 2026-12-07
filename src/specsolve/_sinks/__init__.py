@@ -87,29 +87,29 @@ def solver(name: str) -> type[Solver]:
 
 
 def loaded(
-    held: Solver | None,
+    current: Solver | None,
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
 ) -> Solver:
-    """The solver to run *tables* on — *held* where it may keep what it holds.
+    """The solver to run *tables* on — *current* where it may keep what it holds.
 
-    *held* is kept exactly when it is the named class holding a model that
+    *current* is kept exactly when it is the named class holding a model that
     differs from this one in nothing but numbers — same
     [`structure`][specsolve._sinks.tables.SinkTables.structure], same options — and
     then the new numbers are pushed onto it. Otherwise it is closed, after
     *name* is resolved, and it is closed too when the push raises.
     """
     wanted = solver(name)
-    if held is not None:
-        if type(held) is wanted and held.keeps(tables, solver_options):
+    if current is not None:
+        if type(current) is wanted and current.keeps(tables, solver_options):
             try:
-                held.push(tables)
+                current.push(tables)
             except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
-                held.close()
+                current.close()
                 raise
-            return held
-        held.close()
+            return current
+        current.close()
     return wanted(tables, solver_options)
 
 

@@ -178,10 +178,10 @@ flowchart TB
 
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
-        DIGEST["<b>digest</b> · in an update, before the build, where a solver is held<br/>the loaded model kept as a digest, and its build let go"]
+        DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _start.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
-        LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the one held"]
+        LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
     end
@@ -216,10 +216,10 @@ flowchart TB
     RESULT -.->|"Model.update"| READ
 
     classDef value stroke:#4a5fc1,stroke-width:1.5px
-    classDef held stroke:#4a5fc1,stroke-width:3.5px
+    classDef kept stroke:#4a5fc1,stroke-width:3.5px
     classDef data stroke:#b7791f,stroke-width:1.5px
     class PROGRAM,ATTACHED,VECTORS,RESULT value
-    class TABLES,BUILT,SOLVER held
+    class TABLES,BUILT,SOLVER kept
     class SPECFILE,DATA,LPFILE,DISK data
 ```
 
@@ -422,8 +422,8 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_api.py` | the functions that take a spec, and `Model`, which holds a build and its solver and runs the lifecycle |
 | `_clock.py` | the clock a model's life is timed on: its laps, its runs, and the solves each run took |
 | `_inputs.py` | `SpecLike` and `Source`, what every function takes, and a caller's table read through the Arrow PyCapsule protocol |
-| `_sources.py` | `tidy_sources`: caller data into tidy tables, each held to its shape |
-| `_encoding.py` | `encoded`: the tidy tables in their dimensions' own types, each held to its labels and coordinates |
+| `_sources.py` | `tidy_sources`: caller data into tidy tables, each shaped |
+| `_encoding.py` | `encoded`: the tidy tables in their dimensions' own types, each checked against its labels and coordinates |
 | `_start.py` | what a solve starts from: `Start`, read against a build and cut for a sweep's slices |
 | `_archive_layout.py` | what an archive holds |
 | `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
@@ -524,7 +524,7 @@ The names the code uses for its own parts. The names a caller meets are in
   assumptions and the build both (`_attached.py`).
 
 **Shape** and **content**
-: The two halves of what a source is held to. Its shape is its columns, their
+: The two halves of what a source is checked against. Its shape is its columns, their
   types and no null, asked of the table as it arrived. Its content is that its
   labels are its dimensions', that no coordinate has two rows and that none
   lacks one where the spec refuses that, asked once the labels are encoded.
@@ -628,6 +628,51 @@ The names the code uses for its own parts. The names a caller meets are in
 **Carry** and **the wire**
 : One slice's answer copied into the next slice's data; how a slice's sources
   cross to a worker (`_sweep/solve_over.py`).
+
+**Positions**
+: The product of some dimensions, each coordinate at its row-major position,
+  the last dimension running fastest (`Positions`, `_attached.py`). It is the
+  one home of that arithmetic: each coordinate's position as a polars
+  expression (`of`), and every position listed in another dimension order
+  (`grid`). `AttachedSources.positions` gives it for any dimensions the data
+  declares.
+
+**Placement**
+: Where one entry sits in the solver's vector: its index table and the
+  contiguous run of solver indices it takes (`Placement`, `indices.py`). A
+  constraint is built in three steps, each named for what it returns: its row
+  index, its placement, then its right-hand side and coefficients.
+
+**Signed variable**
+: A term that is one variable alone, negated or summed over some of its
+  dimensions, at sign 1 or -1 (`Term.signed_variable`, `terms.py`). It is known
+  beside the table it had when it was made, so a term rewritten any other way
+  stops being one.
+
+**Collects**
+: A build step written as a generator: it yields the polars plans it needs and
+  is sent them back collected (`Collects`, `_collect.py`). `run` answers one on
+  its own, and `attempted` answers many in one `collect_all`, so every
+  constraint of a build is collected at once.
+
+**Batch**
+: Variables that build in one collect: the variables in build order, cut
+  before one whose `where` names a variable of the batch (`_batches`,
+  `assembly.py`).
+
+### Words the code does not use
+
+Each word on the left is a retired name for a part of the code.
+`tests/test_words.py` refuses it as it refuses the words in
+[the glossary's table](../reference/glossary.md#words-this-project-does-not-use).
+
+| Not | Write |
+| --- | --- |
+| `wave` | batch, for variables built in one collect |
+| `null constant`, `null constants` | undefined constant, for a value that is null or not finite |
+| `positional term`, `positional terms` | a term read by position |
+| `join path` | read by join |
+| `parameter column`, `parameter columns` | a parameter read by position |
 
 ## Extension checklists
 

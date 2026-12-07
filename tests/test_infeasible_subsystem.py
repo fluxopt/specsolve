@@ -106,7 +106,7 @@ class TestWhatTheSubsystemNames:
         ], 'constraints first, then bounds, each at its coordinate'
 
     def test_the_last_solve_is_the_one_explained(self, solver_name: str) -> None:
-        """New numbers pushed onto the held solver move the conflict, and the subsystem moves with it."""
+        """New numbers pushed onto the loaded solver move the conflict, and the subsystem moves with it."""
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             model.solve(solver_name)
             model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [200.0, 60.0]})})

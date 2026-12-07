@@ -110,7 +110,7 @@ def write_archive(
     Args:
         out: Where to write; its parent is made if it does not exist. Its
             name without ``.zip`` is the ``specsolve_run`` every table carries.
-        spec: The spec as written, held as ``spec.yaml``.
+        spec: The spec as written, stored as ``spec.yaml``.
         tables: The tidy table each source stands for, keyed as the file
             declares, each written as ``sources/<key>.parquet``.
         answer: Lays the answer out in the directory it is given, writing
@@ -240,16 +240,16 @@ def _refuse_other_inputs(
         SpecsolveError: A spec, an axis or a source that differs, each named.
     """
     differ = [SPEC_MEMBER] if (tree / SPEC_MEMBER).read_text() != spec.to_yaml() else []
-    held_axis, asked_axis = json.loads((tree / AXIS_MEMBER).read_text()), json.loads(json.dumps(axis))
-    if held_axis != asked_axis:
-        differ.append(f'{AXIS_MEMBER} (holding {held_axis}, and this call asks for {asked_axis})')
-    held = {member.stem: member for member in (tree / SOURCES_DIR).glob('*.parquet')}
+    stored_axis, asked_axis = json.loads((tree / AXIS_MEMBER).read_text()), json.loads(json.dumps(axis))
+    if stored_axis != asked_axis:
+        differ.append(f'{AXIS_MEMBER} (holding {stored_axis}, and this call asks for {asked_axis})')
+    stored = {member.stem: member for member in (tree / SOURCES_DIR).glob('*.parquet')}
     differ += [
         f'{SOURCES_DIR}/{name}.parquet'
-        for name in sorted(held.keys() | tables.keys())
-        if name not in held
+        for name in sorted(stored.keys() | tables.keys())
+        if name not in stored
         or name not in tables
-        or not parquet.read(held[name]).drop(RUN, strict=False).equals(tables[name].lazy().pipe(collected))
+        or not parquet.read(stored[name]).drop(RUN, strict=False).equals(tables[name].lazy().pipe(collected))
     ]
     if differ:
         raise SpecsolveError(
@@ -274,14 +274,14 @@ _CATALOG_SCHEMA = {
 
 def _answered_under(under: str) -> dict[str, list[str]]:
     """The directories under *under* that hold an answer, per kind of entry, each output beside its core kind."""
-    held = {'variable': [f'{under}/primal'], 'constraint': [f'{under}/dual'], 'expression': [f'{under}/expression']}
+    stored = {'variable': [f'{under}/primal'], 'constraint': [f'{under}/dual'], 'expression': [f'{under}/expression']}
     for kind, carried in OUTPUT_KINDS.items():
-        held[carried.per].append(f'{under}/{kind}')
-    return held
+        stored[carried.per].append(f'{under}/{kind}')
+    return stored
 
 
 #: The directories that hold one file per name of each kind.
-_HELD_UNDER = MappingProxyType(
+_STORED_UNDER = MappingProxyType(
     {
         'dimension': [SOURCES_DIR],
         'relation': [SOURCES_DIR],
@@ -299,7 +299,7 @@ def _write_catalogs(program: Program, tree: Path, run: str, axis: Mapping[str, o
     """``catalog.parquet`` for what *tree* holds, with a row for ``answer/horizon.parquet`` where a sweep cut windows."""
     horizon = f'{ANSWER_DIR}/{HORIZON_FILE}'
     extra = [(horizon, 'horizon', 'window', _HORIZON)] if (tree / horizon).is_file() else []
-    write_whole(_catalog(program, tree, run, _HELD_UNDER, _axis_dims(tree, axis), extra), tree / CATALOG_MEMBER)
+    write_whole(_catalog(program, tree, run, _STORED_UNDER, _axis_dims(tree, axis), extra), tree / CATALOG_MEMBER)
 
 
 def _axis_dims(tree: Path, axis: Mapping[str, object] | None) -> dict[str, str]:
@@ -318,11 +318,11 @@ def _catalog(
     program: Program,
     tree: Path,
     run: str,
-    held_under: Mapping[str, Sequence[str]],
+    stored_under: Mapping[str, Sequence[str]],
     axis_dims: Mapping[str, str],
     extra: Sequence[tuple[str, str, str, str]] = (),
 ) -> pl.DataFrame:
-    """What each file of *tree* under *held_under* holds, one row per column of labels as the file is written.
+    """What each file of *tree* under *stored_under* holds, one row per column of labels as the file is written.
 
     ``path`` and ``column`` are the key, because a constraint may share its
     name with a parameter. A column's dimension is the one the spec declares
@@ -333,8 +333,8 @@ def _catalog(
     named = {name: name for name in program.dimensions}
     rows: list[tuple[object, ...]] = []
     for name, kind, description, dtype, columns in _declared_files(program):
-        for directory in held_under.get(kind, []):
-            if (path := _held(tree, directory, name)) is not None:
+        for directory in stored_under.get(kind, []):
+            if (path := _stored(tree, directory, name)) is not None:
                 head = (run, path, name, kind, description, dtype)
                 rows.extend(_rows(head, tree / path, {**named, **axis_dims, **dict(columns)}))
     for path, name, kind, description in extra:
@@ -342,22 +342,22 @@ def _catalog(
     return pl.DataFrame(rows, schema=_CATALOG_SCHEMA, orient='row').sort('path', 'column')
 
 
-def _rows(head: tuple[object, ...], held: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
-    """*head* once per column of labels *held* is written with, and once with no column where it has none."""
-    labels = [column for column in _columns(held) if column != VALUE and not column.startswith(RESERVED_PREFIX)]
+def _rows(head: tuple[object, ...], path: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
+    """*head* once per column of labels *path* is written with, and once with no column where it has none."""
+    labels = [column for column in _columns(path) if column != VALUE and not column.startswith(RESERVED_PREFIX)]
     return [(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)]
 
 
-def _columns(held: Path) -> list[str]:
-    """The columns of *held*, or of its first slice where it is a directory of them."""
-    return parquet.columns(min(held.glob('*.parquet')) if held.is_dir() else held)
+def _columns(path: Path) -> list[str]:
+    """The columns of *path*, or of its first slice where it is a directory of them."""
+    return parquet.columns(min(path.glob('*.parquet')) if path.is_dir() else path)
 
 
-def _held(tree: Path, directory: str, name: str) -> str | None:
+def _stored(tree: Path, directory: str, name: str) -> str | None:
     """*name*'s path under *directory* of *tree*: one file, a sweep's directory of slices, or ``None``."""
-    for held in (f'{name}.parquet', name):
-        if (tree / directory / held).exists():
-            return f'{directory}/{held}'
+    for member in (f'{name}.parquet', name):
+        if (tree / directory / member).exists():
+            return f'{directory}/{member}'
     return None
 
 
@@ -431,25 +431,25 @@ def opened(path: str | Path, into: str | Path | None) -> Path:
         zipfile.BadZipFile: A file that is not a zip archive.
     """
     parquet.require('reading an archive')
-    held = Path(path)
-    if held.is_dir():
+    archive = Path(path)
+    if archive.is_dir():
         if into is not None:
             raise LayoutError(
-                f'{str(held)!r} is a directory archive, so it is read where it lies and into= has nothing to '
+                f'{str(archive)!r} is a directory archive, so it is read where it lies and into= has nothing to '
                 f'do. Drop into=; it is for unpacking a .zip.'
             )
         _refuse_stray_or_missing_members(
-            held, (file.relative_to(held).as_posix() for file in held.rglob('*') if file.is_file())
+            archive, (file.relative_to(archive).as_posix() for file in archive.rglob('*') if file.is_file())
         )
-        return held
+        return archive
     if into is None:
         raise LayoutError(
-            f'{str(held)!r} is one file, so reading it needs somewhere to unpack: pass into=. A directory '
+            f'{str(archive)!r} is one file, so reading it needs somewhere to unpack: pass into=. A directory '
             f'archive is read where it lies and needs none.'
         )
-    with zipfile.ZipFile(held) as archive:
-        _refuse_stray_or_missing_members(held, (name for name in archive.namelist() if not name.endswith('/')))
-        archive.extractall(into)
+    with zipfile.ZipFile(archive) as zipped:
+        _refuse_stray_or_missing_members(archive, (name for name in zipped.namelist() if not name.endswith('/')))
+        zipped.extractall(into)
     return Path(into)
 
 

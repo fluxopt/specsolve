@@ -201,7 +201,7 @@ cases:
     expect: {primal: {f: {loop: 30.0, ring_b: 20.0}}}
   - &agrees
     id: a-relation-where-agrees-with-the-oracle/the-two-ring-lines-survive
-    why: A wrong condition still solves, so the lanes are held to one objective on which rows survive (#553).
+    why: A wrong condition still solves, so the lanes must reach one objective on which rows survive (#553).
     spec: *network
     patch: {variables.f.where: send != recv}
     sources: *network_data
@@ -317,25 +317,25 @@ cases:
       period_of: {snapshot: [0, 1], period: [1, 1]}
     call: solve
     expect: {objective: 3.0, primal: {x: {0: 1.0, 1: 2.0, 2: 0.0}}}
-  - &held
-    id: a-supplied-relation-is-held-to-what-a-map-is/named-after-itself-not-its-target
+  - &map_rules
+    id: a-supplied-relation-must-be-what-a-map-is/named-after-itself-not-its-target
     why: A supplied map is single-valued, keyed by labels that exist, and spelled as the pair of columns it declares.
     spec: *generators
     sources: {<<: *generators_data, gen_bus: {generator: [g1], gen_bus: [north]}}
     call: solve
     expect: {raises: DataError, says: "must carry a column per column it declares, ['generator', 'bus']"}
-  - <<: *held
-    id: a-supplied-relation-is-held-to-what-a-map-is/no-key-column
+  - <<: *map_rules
+    id: a-supplied-relation-must-be-what-a-map-is/no-key-column
     sources: {<<: *generators_data, gen_bus: {bus: [north]}}
-  - <<: *held
-    id: a-supplied-relation-is-held-to-what-a-map-is/mapped-twice
+  - <<: *map_rules
+    id: a-supplied-relation-must-be-what-a-map-is/mapped-twice
     sources: {<<: *generators_data, gen_bus: {generator: [g1, g1], bus: [north, south]}}
     expect: {raises: DataError, says: 'maps 1 key(s) more than once: generator=g1'}
-  - <<: *held
-    id: a-supplied-relation-is-held-to-what-a-map-is/key-is-not-a-label
+  - <<: *map_rules
+    id: a-supplied-relation-must-be-what-a-map-is/key-is-not-a-label
     sources: {<<: *generators_data, gen_bus: {generator: [g9], bus: [north]}}
     expect: {raises: DataError, says: "relation 'gen_bus' has value(s) in 'generator' that are not 'generator' labels: 'g9'"}
-  - <<: *held
+  - <<: *map_rules
     id: a-supplied-relation-is-refused-the-same-way-on-both-lanes
     why: The checks live in tidy_sources, which both lanes read data through, so one defect is one sentence.
     sources: {<<: *generators_data, gen_bus: {generator: [g1, g1], bus: [north, south]}}

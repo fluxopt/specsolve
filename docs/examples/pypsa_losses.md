@@ -1,4 +1,4 @@
-# PyPSA transmission losses — a quadratic curve, held up by its own tangents
+# PyPSA transmission losses — a quadratic curve, bounded below by its own tangents
 
 The loss on a line is `r · s²`. PyPSA approximates it from below with a fan of tangents.
 
@@ -57,7 +57,7 @@ PyPSA transmission losses, tangent form: the quadratic loss on a line, underesti
 | Symbol | Meaning |
 |---|---|
 | $`f`$ | `f` over $`\mathcal{L} \times \mathcal{T}`$ — flow on a line, signed towards its `to` bus — unbounded here, because the rating covers the flow and its loss and so is a row rather than a bound |
-| $`\mathit{loss}`$ | `loss` over $`\mathcal{L} \times \mathcal{T}`$, $`0`$ where the mask leaves it out — the energy a line dissipates carrying its flow — pushed down by the objective and held up by the tangents, so it settles on the approximated curve rather than needing an equality of its own. A line with no resistance dissipates nothing, which is a loss of zero rather than a quantity with no value, so the balances and ratings that name it keep their rows. |
+| $`\mathit{loss}`$ | `loss` over $`\mathcal{L} \times \mathcal{T}`$, $`0`$ where the mask leaves it out — the energy a line dissipates carrying its flow — pushed down by the objective and bounded below by the tangents, so it settles on the approximated curve rather than needing an equality of its own. A line with no resistance dissipates nothing, which is a loss of zero rather than a quantity with no value, so the balances and ratings that name it keep their rows. |
 | $`p`$ | `p` over $`\mathcal{G} \times \mathcal{T}`$ — output of a generator in a snapshot |
 
 #### Variable domains
@@ -219,7 +219,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
       loss:
         description: >-
           the energy a line dissipates carrying its flow — pushed down by the
-          objective and held up by the tangents, so it settles on the approximated
+          objective and bounded below by the tangents, so it settles on the approximated
           curve rather than needing an equality of its own. A line with no
           resistance dissipates nothing, which is a loss of zero rather than a
           quantity with no value, so the balances and ratings that name it keep

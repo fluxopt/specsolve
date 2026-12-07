@@ -67,13 +67,13 @@ def tidy_sources(
     are the tables [`tidy`][specsolve._api.tidy] returns and an archive holds
     under ``sources/``. A dimension's labels are of its declared ``dtype``,
     ``str`` unless declared, and so is every column over it. Two types are
-    converted: a ``str`` dimension's labels are held as ``String`` whatever
-    encoding they arrived in, and a datetime is held in microseconds, a date
+    converted: a ``str`` dimension's labels are stored as ``String`` whatever
+    encoding they arrived in, and a datetime is stored in microseconds, a date
     under ``datetime`` as the microsecond its day starts on. A table with no
     rows reads each column over a dimension in that dimension's label type.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    Each table is held to its shape here: its columns, their types, no null.
+    Each table is shaped here: its columns, their types, no null.
     Whether its labels are its dimensions' and its coordinates each have one
     row is [`encoded`][specsolve._encoding.encoded]'s to ask, and whether the
     data holds the spec's ``assumptions:`` is
@@ -218,7 +218,7 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     Raises:
         DataError: A table with no column named after the dimension, labels
             no table can be made of, a null label, labels of another type than
-            the dimension declares, or a label held twice.
+            the dimension declares, or a label given twice.
     """
     given = as_table(source, (dim,))
     table = given if given is not None else _labels_from_sequence(dim, source, dtype)
@@ -433,7 +433,7 @@ def _typed_as_labels(
 ) -> pl.DataFrame:
     """*table* with each label column, ``(column, dimension)`` in *columns*, of a type its dimension's labels compare with.
 
-    A column is held to the dtype its labels are declared ([`_HOLDS`][]), so
+    A column is shaped to the dtype its labels are declared ([`_HOLDS`][]), so
     every later check and join meets one type on both sides. An empty column
     holds no label to misread, and takes the labels' type. A dimension whose
     labels are not read yet is checked when they are.
@@ -679,7 +679,7 @@ def checked_parameter(
     labels_by_dimension: Mapping[str, pl.Series],
     kind: str = 'parameter',
 ) -> pl.DataFrame:
-    """*table* held to what its entry claims, collected once.
+    """*table* shaped to what its entry claims, collected once.
 
     *labels_by_dimension* holds the labels of each dimension read so far,
     read once for every table checked against them.

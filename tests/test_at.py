@@ -128,11 +128,11 @@ class TestTheModelsAPullbackMakesSayable:
         }
         with sps.solve(spec, sources) as result:
             assert result.objective == pytest.approx(13.0), (
-                'the slow unit runs and is held up its own three hours; 11.0 would mean the window read nothing'
+                'the slow unit runs and stays up its own three hours; 11.0 would mean the window read nothing'
             )
             on = result.primal('on').filter(pl.col('value') > 0.5)
             assert on.height == 3, 'exactly the three snapshots its own minimum up time forces'
-            assert set(on['unit']) == {'slow'}, 'and it is the slow unit that is held, not the fast one'
+            assert set(on['unit']) == {'slow'}, 'and it is the slow unit that stays up, not the fast one'
 
 
 class TestWhereAPullbackHasNothingToRead:

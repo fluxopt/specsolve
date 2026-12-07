@@ -1,8 +1,10 @@
 """One word per meaning: the words the glossary does not use stay out of specsolve's prose.
 
-The table that ends ``docs/reference/glossary.md`` lists each word this project
-does not use and the word to write instead; this module reads it from there, so
-the glossary is the one home of both.
+Two tables list each word this project does not use and the word to write
+instead: the one that ends ``docs/reference/glossary.md``, for the words a
+caller meets, and the one under ARCHITECTURE's Internal names, for the code's
+own parts. This module reads them from there, so those pages are the one home
+of both.
 
 Prose is a docstring, a comment or a string literal in ``src/`` and ``tests/``,
 the ``why:`` and ``xfail:`` of a case under ``tests/frozen/``,
@@ -10,28 +12,42 @@ and the text of a page under ``docs/`` or at the top of the tree, outside code
 spans, code fences, link targets and generated blocks. A word is matched whole,
 in any letter case, and so is its plural.
 
+A name is one ``src/`` defines: a class, a function, a parameter, a variable or
+attribute it assigns, or an exception it catches ``as``. A word is matched as one
+of its parts, split at ``_`` and where a capital starts a word, so ``slot_index``,
+``SlotIndex`` and ``LPSlot`` all use ``slot``.
+
 A word with no other meaning here is refused outright. A word that keeps a second,
-legitimate meaning, such as a dtype *declaration*, is held by a ratchet:
+legitimate meaning, such as a dtype *declaration*, is capped by a ratchet:
 its ceiling is the count left in the tree, so a new use fails until a reviewer
 lowers it with the count.
 """
 
 from __future__ import annotations
 
+import ast
 import io
 import re
 import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GLOSSARY = ROOT / 'docs' / 'reference' / 'glossary.md'
+
+#: Each page with a table of words not used, and the heading above it.
+TABLES = (
+    (ROOT / 'docs' / 'reference' / 'glossary.md', '## Words this project does not use'),
+    (ROOT / 'docs' / 'development' / 'architecture.md', '### Words the code does not use'),
+)
 
 
 def _instead() -> dict[str, str]:
-    """``{word: what to write}`` off the glossary's table of words not used, plurals included."""
-    section = GLOSSARY.read_text().split('## Words this project does not use', 1)[1]
-    rows = re.findall(r'^\| (`.+?) \| (.+?) \|$', section, re.MULTILINE)
-    assert rows, 'the glossary ends with its table of words this project does not use'
+    """``{word: what to write}`` off each table of words not used, plurals included."""
+    rows = []
+    for page, heading in TABLES:
+        section = re.split(r'^#{2,3} ', page.read_text().split(heading, 1)[1], flags=re.MULTILINE)[0]
+        found = re.findall(r'^\| (`.+?) \| (.+?) \|$', section, re.MULTILINE)
+        assert found, f'{page.name} has its table of words not used under {heading!r}'
+        rows += found
     instead = {}
     for words, write in rows:
         for word in re.findall(r'`([^`]+)`', words):
@@ -54,6 +70,16 @@ CEILING = {
     'lowered': 1,
     'lowers': 2,
 }
+
+#: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
+NAME_CEILING = {
+    'frame': 4,
+    'owned': 3,
+    'slots': 3,
+}
+
+#: Words a name keeps: ``dims`` is mathspec's own attribute and key.
+NAMES_KEPT = frozenset({'dim', 'dims'})
 
 #: Pages that are generated, or that quote the retired words to retire them.
 SKIPPED = ('CHANGELOG.md', 'docs/examples/pypsa_ladder', '.claude/', 'tests/test_words.py')
@@ -128,6 +154,37 @@ def _uses() -> dict[str, list[str]]:
     return uses
 
 
+def _defined(tree: ast.AST) -> list[tuple[int, str]]:
+    """``(line, name)`` for each name *tree* defines; a name it only reads was chosen by polars or mathspec."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found.append((node.lineno, node.name))
+        elif isinstance(node, ast.arg):
+            found.append((node.lineno, node.arg))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            found.append((node.lineno, node.id))
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            found.append((node.lineno, node.attr))
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            found.append((node.lineno, node.name))
+    return found
+
+
+def _name_uses() -> dict[str, list[str]]:
+    """Every retired word in a name ``src/`` defines, as ``path:line name`` per word."""
+    retired = {word: f'_{word.replace(" ", "_")}_' for word in INSTEAD if word not in NAMES_KEPT}
+    uses: dict[str, list[str]] = {}
+    for path in sorted((ROOT / 'src').rglob('*.py')):
+        where = path.relative_to(ROOT).as_posix()
+        for number, name in _defined(ast.parse(path.read_text())):
+            parts = '_' + re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_', name).lower().strip('_') + '_'
+            for word, padded in retired.items():
+                if padded in parts:
+                    uses.setdefault(word, []).append(f'{where}:{number} {name}')
+    return uses
+
+
 class TestOneWordPerMeaning:
     def test_a_retired_word_is_not_written_where_its_replacement_is_meant(self) -> None:
         """A word over its ceiling is a new use; the message names the word to write instead."""
@@ -145,5 +202,26 @@ class TestOneWordPerMeaning:
             word: (ceiling, counts.get(word, 0)) for word, ceiling in CEILING.items() if counts.get(word, 0) != ceiling
         }
         assert not stale, 'set each ceiling to the count the tree holds: ' + ', '.join(
+            f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
+        )
+
+    def test_a_name_does_not_use_a_retired_word(self) -> None:
+        """A name over its word's ceiling is a new use; the message names the word to write instead."""
+        uses = _name_uses()
+        over = {word: found for word, found in uses.items() if len(found) > NAME_CEILING.get(word, 0)}
+        assert not over, 'a name uses a word the glossary does not use — name it with the replacement:\n' + '\n'.join(
+            f'  {word!r} → {INSTEAD[word]} ({len(found)} uses, ceiling {NAME_CEILING.get(word, 0)}): {", ".join(found)}'
+            for word, found in sorted(over.items())
+        )
+
+    def test_each_name_ceiling_is_the_count_left_in_the_tree(self) -> None:
+        """Below its ceiling a word left headroom for a new name, so the ceiling comes down with the count."""
+        counts = {word: len(found) for word, found in _name_uses().items()}
+        stale = {
+            word: (ceiling, counts.get(word, 0))
+            for word, ceiling in NAME_CEILING.items()
+            if counts.get(word, 0) != ceiling
+        }
+        assert not stale, 'set each name ceiling to the count the tree holds: ' + ', '.join(
             f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
         )

@@ -140,7 +140,7 @@ def _differences_from_highs(model: Model, got: sps.types.Result, expected: sps.t
 def _differences(model: Model, solver_name: str) -> dict[str, Difference]:
     """Every field of *solver_name*'s answer to *model* that is not what it has to be.
 
-    HiGHS is held to what the model states and to the ray, and is not compared with itself. Neither is a solver
+    HiGHS is checked against what the model states and to the ray, and is not compared with itself. Neither is a solver
     compared with it on a model HiGHS refuses and that names no ``reference`` for it to answer instead.
     """
     with _solved(_spec_for(model, solver_name), model, solver_name) as got:

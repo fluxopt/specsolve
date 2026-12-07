@@ -358,9 +358,7 @@ class TestWhatAReducedCostIs:
         assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), (
             f"{solver_name}'s own reduced costs agree with the computed ones"
         )
-        assert computed[2] != pytest.approx(0.0, abs=REDUCED_COST_RTOL), (
-            'c is held at its floor, so its bound has a price'
-        )
+        assert computed[2] != pytest.approx(0.0, abs=REDUCED_COST_RTOL), 'c sits at its floor, so its bound has a price'
 
 
 # --- sink capabilities ---

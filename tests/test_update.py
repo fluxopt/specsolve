@@ -201,7 +201,7 @@ class TestWhenTheSolverIsLoadedAgain:
 
     @pytest.mark.parametrize('rung', RUNGS)
     def test_only_a_update_that_moves_a_solver_index_loads_the_solver_again(self, dispatch_yaml, rung, solver_name):
-        """The fast path is taken exactly when the structure held."""
+        """The fast path is taken exactly when the structure stayed the same."""
         spec, given = _case(rung, dispatch_yaml)
         with sps.build(spec, given) as model:
             model.solve(solver_name=solver_name)
