@@ -108,14 +108,14 @@ class TestTheLapsOfABuildAndItsRuns:
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             added = [0.0]
             monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-            real = assembly.Assembly._shares
+            real = assembly.Assembly._rhs_and_coefficients
 
             def slow(self, name, *args):
                 if name == 'balance':
                     added[0] += 10.0
                 return real(self, name, *args)
 
-            monkeypatch.setattr(assembly.Assembly, '_shares', slow)
+            monkeypatch.setattr(assembly.Assembly, '_rhs_and_coefficients', slow)
             model.update(NUMBERS)
             took = model.timings().filter(phase='build', run=0).tail(3)
         rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())

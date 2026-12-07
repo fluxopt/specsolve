@@ -424,7 +424,7 @@ class TestAChangeOfNumbersAlone:
     def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
         """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
         read: list[str] = []
-        terms, columns = assembly.Assembly._terms, assembly.Assembly._columns
+        terms, columns = assembly.Assembly._lhs_minus_rhs, assembly.Assembly._bounds
 
         def spied_terms(self, name, *args, **kwargs):
             read.append(name)
@@ -435,8 +435,8 @@ class TestAChangeOfNumbersAlone:
             return columns(self, name, *args, **kwargs)
 
         with sps.build(IDLE, _idle_data(1.0, 5.0)) as model, sps.build(IDLE, _idle_data(0.5, 9.0)) as reference:
-            monkeypatch.setattr(assembly.Assembly, '_terms', spied_terms)
-            monkeypatch.setattr(assembly.Assembly, '_columns', spied_columns)
+            monkeypatch.setattr(assembly.Assembly, '_lhs_minus_rhs', spied_terms)
+            monkeypatch.setattr(assembly.Assembly, '_bounds', spied_columns)
             model.update({'floor': _idle_data(0.5, 9.0)['floor'], 'ceiling': _idle_data(0.5, 9.0)['ceiling']})
             _same_tables(model._built.tables, reference._built.tables, 'floor and ceiling')
         assert not {'idle', 'unmet'} & set(read), f'the splice read {sorted(set(read))}, which hold no index'
