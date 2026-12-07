@@ -54,13 +54,16 @@ def parameter_values(scope: Scope, name: str) -> pl.Series:
     """
     dims = tuple(scope.program.parameters[name].dims)
     size = scope.attached.product_size(dims)
-    position = scope.attached.positions(dims).of(scope.position_of).alias(POSITION)
-    table = scope.attached.parameters[name].select(position, pl.col(VALUE).cast(pl.Float64)).pipe(collected)
-    at, values = table.get_column(POSITION), table.get_column(VALUE)
-    if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
+    table = (
+        scope.attached.parameters[name]
+        .select(scope.attached.positions(dims).of(scope.position_of).alias(POSITION), pl.col(VALUE).cast(pl.Float64))
+        .pipe(collected)
+    )
+    position, values = table.get_column(POSITION), table.get_column(VALUE)
+    if position.len() == size and (position == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
         return values
-    placed = pl.repeat(None, size, dtype=pl.Float64, eager=True).scatter(at, values)
-    if at.len() != size or placed.null_count():
+    placed = pl.repeat(None, size, dtype=pl.Float64, eager=True).scatter(position, values)
+    if position.len() != size or placed.null_count():
         msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
         raise SpecsolveError(msg)
     return placed
