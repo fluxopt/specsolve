@@ -621,14 +621,14 @@ class Assembly:
             return None
         name, coefficient = bare
         held = self.variables[name]
-        read = () if held.present is None else held.present.keys
+        keyed = () if held.present is None else held.present.keys
         over = tuple(d for d in held.dims if d not in c.dims)
-        first = held.dims.index(read[0]) if read else 0
-        if not held.height or not set(read) <= set(over) or held.dims[first : first + len(read)] != read:
+        first = held.dims.index(keyed[0]) if keyed else 0
+        if not held.height or not set(keyed) <= set(over) or held.dims[first : first + len(keyed)] != keyed:
             return None
         sizes = {d: self.attached.dimensions[d].size for d in held.dims}
-        kept = held.height // math.prod(sizes[d] for d in held.dims if d not in read)
-        sizes |= dict.fromkeys(read[1:], 1) | dict.fromkeys(read[:1], kept)
+        kept = held.height // math.prod(sizes[d] for d in held.dims if d not in keyed)
+        sizes |= dict.fromkeys(keyed[1:], 1) | dict.fromkeys(keyed[:1], kept)
         return pl.DataFrame(
             {
                 ROW: np.repeat(
@@ -919,8 +919,8 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
             return
         seen.add(name)
         where = variables[name].where
-        for read in [n for n in variables if where is not None and n in where.names_read]:
-            place(read)
+        for earlier in [n for n in variables if where is not None and n in where.names_read]:
+            place(earlier)
         order.append(name)
 
     for name in variables:
