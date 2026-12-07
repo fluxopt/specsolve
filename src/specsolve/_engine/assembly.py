@@ -17,6 +17,7 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
+from specsolve._attached import Positions
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import coverage, indices, positional
 from specsolve._engine.positional import PositionalTerm
@@ -133,10 +134,10 @@ class BuiltModel:
     """One build's product: the sink tables, and what reads a solve of them back."""
 
     attached: AttachedSources
-    #: One index table per entry ([`Indexed`][specsolve._engine.indices.Indexed]),
+    #: One placement per entry ([`Placement`][specsolve._engine.indices.Placement]),
     #: in build order, one map per index space: a variable and a constraint may share a name.
-    variables: dict[str, indices.Indexed]
-    constraints: dict[str, indices.Indexed]
+    variables: dict[str, indices.Placement]
+    constraints: dict[str, indices.Placement]
     tables: sinks.SinkTables
 
     @property
@@ -171,8 +172,8 @@ class Assembly:
         self.lap = lap
         self.attached = attached
         self.measured = measured
-        self.variables: dict[str, indices.Indexed] = {}
-        self.constraints: dict[str, indices.Indexed] = {}
+        self.variables: dict[str, indices.Placement] = {}
+        self.constraints: dict[str, indices.Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
         self.builder = QueryBuilder(self.scope, builds=True, shared=shared_expressions(self.program))
         self.n_cols = 0
@@ -282,9 +283,9 @@ class Assembly:
 
     def _spliced_bounds(self, cols: pl.DataFrame, name: str) -> pl.DataFrame:
         """*cols* with the share of variable *name* read again off the data attached now."""
-        held = self.variables[name]
-        share = self._bounds(name, self.program.variables[name], held)
-        return _spliced(cols, held.start, held.start + held.height, share)
+        placement = self.variables[name]
+        share = self._bounds(name, self.program.variables[name], placement)
+        return _spliced(cols, placement.start, placement.start + placement.height, share)
 
     def _spliced_constraint(
         self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
@@ -294,16 +295,18 @@ class Assembly:
         Its coefficients are read again only where *changed* scales a variable
         in it.
         """
-        held, c = self.constraints[name], self.program.constraints[name]
+        placement, c = self.constraints[name], self.program.constraints[name]
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
         affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = self._rhs_and_coefficients(name, c, held, affected)
+        share, coefficients, _ = self._rhs_and_coefficients(name, c, placement, affected)
         at = rows.get_column(ROW)
-        lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')
+        lo, hi = at.search_sorted(placement.start, 'left'), at.search_sorted(placement.start + placement.height, 'left')
         rows = _spliced(rows, lo, hi, share)
         if coefficients is not None:
-            matrix, starts = _respliced(matrix, starts, held.start, held.start + held.height, coefficients)
+            matrix, starts = _respliced(
+                matrix, starts, placement.start, placement.start + placement.height, coefficients
+            )
         return rows, matrix, starts
 
     def _timed(
@@ -341,8 +344,8 @@ class Assembly:
         position is its solver column index.
         """
         index = self._column_index(v)
-        columns = self._assigned_columns(name, v, index)
-        return self._bounds(name, v, columns)
+        placement = self._assigned_columns(name, v, index)
+        return self._bounds(name, v, placement)
 
     def _column_index(self, v: program.Variable) -> pl.DataFrame:
         """The coordinates *v* is built at, each with its column, counted from the next free one."""
@@ -350,32 +353,32 @@ class Assembly:
             return self._empty_table(v.dims, COL)
         return indices.table(self.scope, v.dims, v.where, COL, self.n_cols)
 
-    def _assigned_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Indexed:
+    def _assigned_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
         """The columns *index* lists, assigned to variable *name*: an entry built later finds it there, and the next free column moves past them."""
-        held = self.variables[name] = indices.indexed(
+        placement = self.variables[name] = indices.placement(
             self.scope, ('variable', name), v.dims, v.where, index, self.n_cols
         )
-        self.n_cols += held.height
-        return held
+        self.n_cols += placement.height
+        return placement
 
-    def _bounds(self, name: str, v: program.Variable, columns: indices.Indexed) -> pl.DataFrame:
-        """Variable *name*'s share of ``cols``, one row per column of *columns*: its bounds read off the data attached now, and its domain.
+    def _bounds(self, name: str, v: program.Variable, placement: indices.Placement) -> pl.DataFrame:
+        """Variable *name*'s share of ``cols``, one row per column of *placement*: its bounds read off the data attached now, and its domain.
 
         The bounds are collected in memory: they are parameters looked up onto
         column indices already in memory, and polars 2.0's streaming engine
         runs that ordered join 4.6 to 5.5 times slower than its in-memory one
         on the nodal benchmark at sizes m and l (#1857).
         """
-        if not columns.height:
+        if not placement.height:
             return _stack([], _COLS)
         lb, ub = pl.col('lb').cast(pl.Float64), pl.col('ub').cast(pl.Float64)
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
         with in_memory():
-            bounds = self.builder.bounds(columns.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
+            bounds = self.builder.bounds(placement.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
             bounded = indices.in_position_order(bounds.pipe(collected), COL)
-        sides = bounded.select(_magnitude_sides(('lb', 'ub'))).row(0, named=True)
-        _record(self.measured.bounds, name, _magnitudes(sides))
+        answer = bounded.select(_ask_magnitudes(('lb', 'ub'))).row(0, named=True)
+        _record(self.measured.bounds, name, _magnitudes(answer))
         return bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
@@ -387,17 +390,17 @@ class Assembly:
         ascending in weight, so a sink reads a set's edges off the neighbouring
         row.
         """
-        held = self.variables[s.variable]
+        placement = self.variables[s.variable]
         along = self.attached.dimensions[s.along].size
         stride = self.attached.product_size(v.dims[v.dims.index(s.along) + 1 :])
         span = along * stride
 
-        if held.dense:
-            table = pl.select(pl.int_range(held.height, dtype=pl.Int64).alias('#position')).lazy()
-            place, col = pl.col('#position'), (pl.col('#position') + held.start)
+        if placement.dense:
+            table = pl.select(pl.int_range(placement.height, dtype=pl.Int64).alias('#position')).lazy()
+            place, col = pl.col('#position'), (pl.col('#position') + placement.start)
         else:
-            table = held.table
-            place, col = self.scope.row_major(v.dims, self.scope.position_of), pl.col(COL)
+            table = placement.table
+            place, col = self.attached.positions(v.dims).of(self.scope.position_of), pl.col(COL)
         placed = table.select(
             ((place // span) * stride + place % stride).alias('#set position'),
             ((place // stride) % along + 1).cast(_DTYPES['weight']).alias('weight'),
@@ -406,7 +409,7 @@ class Assembly:
 
         position = pl.col('#set position')
         grouped = placed if placed.get_column('#set position').is_sorted() else placed.sort('#set position', 'weight')
-        contiguous = position if held.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
+        contiguous = position if placement.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
         built = grouped.select(
             (contiguous + self.n_sets).cast(_DTYPES['set']).alias('set'),
             pl.lit(s.sos_type, dtype=_DTYPES['type']).alias('type'),
@@ -428,8 +431,8 @@ class Assembly:
             return self._without_a_row(name, c)
         terms = self._lhs_minus_rhs(name, c)
         index = self._row_index(name, c, presences_of(terms.every))
-        rows = self._assigned_rows(name, c, index)
-        return self._rhs_and_coefficients(name, c, rows, terms)
+        placement = self._assigned_rows(name, c, index)
+        return self._rhs_and_coefficients(name, c, placement, terms)
 
     def _row_index(self, name: str, c: program.Constraint, presences: Sequence[Presence]) -> pl.DataFrame:
         """The coordinates *c* is built at, each with its row, counted from the next free one.
@@ -444,13 +447,13 @@ class Assembly:
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         return index
 
-    def _assigned_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Indexed:
+    def _assigned_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Placement:
         """The rows *index* lists, assigned to constraint *name*: a read of the solution finds it there, and the next free row moves past them."""
-        held = self.constraints[name] = indices.indexed(
+        placement = self.constraints[name] = indices.placement(
             self.scope, ('constraint', name), c.dims, c.where, index, self.n_rows
         )
-        self.n_rows += held.height
-        return held
+        self.n_rows += placement.height
+        return placement
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """What an empty entry gets in place of its index table: its columns, no rows.
@@ -486,13 +489,13 @@ class Assembly:
         return lhs - rhs
 
     def _rhs_and_coefficients(
-        self, name: str, c: program.Constraint, held: indices.Indexed, terms: ExpressionTerms
+        self, name: str, c: program.Constraint, placement: indices.Placement, terms: ExpressionTerms
     ) -> _ConstraintShare:
         """Constraint *name*'s ``rows``, its share of the matrix and its quadratic share, read off the data attached now.
 
         *terms* are those of ``lhs - rhs`` ([`_lhs_minus_rhs`][]), and a share is read
         only for the kinds handed over: an update that leaves the coefficients
-        alone hands over no linear term. The queries are planned, collected in one pass, then checked: the
+        alone hands over no linear term. The queries are planned, gathered into one collect, then checked: the
         [`coverage`][] checks run in the index table's order, before an
         aggregate can hide a gap. The rows leave in row order, which the joins
         of the constant side do not keep: sorted here, one entry at a time,
@@ -505,78 +508,84 @@ class Assembly:
         linear = terms.linear
         subject = f"constraint '{name}'"
         divisors = program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs))
-        counted = coverage.null_constant_counts(coverage.narrowed_to_rows(held.table, terms.constant), divisors)
-        rows_query, gaps = self._constant_side(c, held, terms.constant)
-        computed = self._computed_coefficients(c, held.start, linear[0]) if held.dense and len(linear) == 1 else None
-        linear_query, known = (None, dict[str, bool]()) if computed is not None else self._linear_query(held, linear)
+        counted = coverage.undefined_constant_counts(
+            coverage.narrowed_to_rows(placement.table, terms.constant), divisors
+        )
+        rows_query, gaps = self._rhs(c, placement, terms.constant)
+        computed = (
+            self._computed_coefficients(c, placement.start, linear[0]) if placement.dense and len(linear) == 1 else None
+        )
+        linear_query, known = (
+            (None, dict[str, bool]()) if computed is not None else self._linear_query(placement, linear)
+        )
         queries = (
             ((ROW, COL), linear_query),
-            ((ROW, COL_L, COL_R), self._quadratic_query(held, terms.quadratic)),
+            ((ROW, COL_L, COL_R), self._quadratic_query(placement, terms.quadratic)),
         )
         asked = {keys: query for keys, query in queries if query is not None}
         constants, (built,), stacked = collected_groups(counted, [rows_query], asked.values())
-        coverage.refuse_null_constants(constants, divisors, subject)
+        coverage.refuse_undefined_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
-        (sides,), answers = collected_groups(
-            [rows.lazy().select(_magnitude_sides(('rhs',)))],
+        (answer,), answers = collected_groups(
+            [rows.lazy().select(_ask_magnitudes(('rhs',)))],
             [
                 _share_facts(share.lazy(), keys, **(known if keys == (ROW, COL) else {}))
                 for keys, share in zip(asked, stacked, strict=True)
             ],
         )
-        _record(self.measured.rhs, name, _magnitudes(sides.row(0, named=True)))
+        _record(self.measured.rhs, name, _magnitudes(answer.row(0, named=True)))
         if not linear and not terms.quadratic:
             return rows, None, None
         collapsed = {}
         for keys, share, answer in zip(asked, stacked, answers, strict=True):
             facts = answer.row(0, named=True)
-            coverage.refuse_undefined_coefficients(facts['#nulls'], facts['#inf'], subject, c.lhs, c.rhs)
+            coverage.refuse_undefined_coefficients(facts['#null'], facts['#non_finite'], subject, c.lhs, c.rhs)
             collapsed[keys] = _collapsed_share(share, facts, keys)
-        matrix, spread = collapsed.get((ROW, COL), (_stack([], _MATRIX), None))
+        matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], _MATRIX), None))
         if computed is not None:
-            matrix, spread = computed, (1.0, 1.0)
+            matrix, magnitudes = computed, (1.0, 1.0)
         if linear:
-            _record(self.measured.coefficients, name, spread)
+            _record(self.measured.coefficients, name, magnitudes)
         return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if terms.quadratic else None
 
-    def _at_positions(self, held: indices.Indexed) -> tuple[pl.LazyFrame, positional.Positions]:
-        """The rows *held* indexes as ``(ROW, POSITION)``, in row order, and how a term held by position is read there.
+    def _at_positions(self, placement: indices.Placement) -> tuple[pl.LazyFrame, Positions]:
+        """The rows *placement* indexes as ``(ROW, POSITION)``, in row order, and how a term read by position is read there.
 
         The one table every read by position of an entry runs on: its
         coefficients ([`_linear_query`][]) and its constant side
-        ([`_constant_side`][]). A row's position is its place in the product
+        ([`_rhs`][]). A row's position is its place in the product
         of the entry's dimensions, which an entry built at every coordinate
         counts from its first row.
         """
-        dims = held.dims
-        position = pl.col(ROW) - held.start if held.dense else self.scope.row_major(dims, self.scope.position_of)
-        coordinates = held.table.select(ROW, position.alias(POSITION))
-        return coordinates, positional.Positions(dims, self.attached.dimensions)
+        positions = self.attached.positions(placement.dims)
+        position = pl.col(ROW) - placement.start if placement.dense else positions.of(self.scope.position_of)
+        coordinates = placement.table.select(ROW, position.alias(POSITION))
+        return coordinates, positions
 
-    def _constant_side(
-        self, c: program.Constraint, held: indices.Indexed, constant: Sequence[Term]
+    def _rhs(
+        self, c: program.Constraint, placement: indices.Placement, constant: Sequence[Term]
     ) -> tuple[pl.LazyFrame, dict[str, frozenset[str]]]:
-        """The rows *held* indexes as ``(row, sense, rhs)``, and the gap columns [`refuse_uncovered`][specsolve._engine.coverage.refuse_uncovered] reads.
+        """The rows *placement* indexes as ``(row, sense, rhs)``, and the gap columns [`refuse_uncovered`][specsolve._engine.coverage.refuse_uncovered] reads.
 
         *constant* are the constant terms of ``lhs - rhs``, so the right-hand
-        side is their sum, negated. Terms all held by position have a value
+        side is their sum, negated. Terms all read by position have a value
         at every row, so they are summed at the rows' positions with no join
         and no row is owed one. Any other term is joined
-        ([`constant_side`][specsolve._engine.coverage.constant_side]).
+        ([`rhs_query`][specsolve._engine.coverage.rhs_query]).
         """
-        by_position = _held_by_position(constant)
+        by_position = _read_by_position(constant)
         if by_position is None:
-            return coverage.constant_side(self.scope, held.table, constant, c)
-        coordinates, at = self._at_positions(held)
+            return coverage.rhs_query(self.scope, placement.table, constant, c)
+        coordinates, at = self._at_positions(placement)
         rhs = pl.lit(0.0, dtype=pl.Float64) - positional.constant_sum(by_position, at)
         return coordinates.select(ROW, pl.lit(c.sense, dtype=SENSE).alias('sense'), rhs.alias('rhs')), {}
 
     def _linear_query(
-        self, held: indices.Indexed, linear: Sequence[Term]
+        self, placement: indices.Placement, linear: Sequence[Term]
     ) -> tuple[pl.LazyFrame | None, dict[str, bool]]:
-        """*linear* placed on the rows *held* indexes as ``(row, col, coeff)``, and what [`_share_facts`][] is told of it unread.
+        """*linear* placed on the rows *placement* indexes as ``(row, col, coeff)``, and what [`_share_facts`][] is told of it unread.
 
-        No query without a term. Terms all held by position are read at the
+        No query without a term. Terms all read by position are read at the
         rows' positions: the rows run in position order and each lists its
         terms in column order, so the share is in key order with no sort, and
         two coefficients share a row and a column only where two terms end
@@ -587,13 +596,13 @@ class Assembly:
         """
         if not linear:
             return None, {}
-        by_position = _held_by_position(linear)
+        by_position = _read_by_position(linear)
         if by_position is not None:
             distinct = len({body.last_column for body in by_position}) == len(by_position)
-            placed = positional.coefficients(by_position, *self._at_positions(held))
+            placed = positional.coefficients(by_position, *self._at_positions(placement))
             return placed, {'in_order': True, 'distinct': distinct}
         tables = [
-            self._placed(held, p).select(
+            self._placed(placement, p).select(
                 ROW,
                 pl.col(COL).cast(_DTYPES[COL]).alias(COL),
                 pl.col(COEFF).cast(pl.Float64),
@@ -605,46 +614,47 @@ class Assembly:
     def _computed_coefficients(self, c: program.Constraint, start: int, p: Term) -> pl.DataFrame | None:
         """The coefficients of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
 
-        ``None`` unless *p* is a bare variable or a sum of one
-        ([`Term.bare`][specsolve._engine.terms.Term.bare])
+        ``None`` unless *p* is a signed variable or a sum of one
+        ([`Term.signed_variable`][specsolve._engine.terms.Term.signed_variable])
         that has *c*'s dimensions, the variable has a column, and it is built at every
         coordinate or its presence is keyed only by dimensions the sum removes,
         next to each other. Then a coefficient's row and
         column are both row-major positions, so they are listed in *c*'s row
-        order ([`_row_major_grid`][]): no join finds them, no sort orders
+        order ([`Positions.grid`][specsolve._attached.Positions.grid]): no join finds them, no sort orders
         them, and no two land on one row and column. The coordinates a
         condition keeps are one digit of a column's position: they are counted
         on the first dimension the condition reads, and its others count as one.
         """
-        bare = p.bare
-        if bare is None or set(p.dims) != set(c.dims):
+        signed = p.signed_variable
+        if signed is None or set(p.dims) != set(c.dims):
             return None
-        name, coefficient = bare
-        held = self.variables[name]
-        condition_dims = () if held.present is None else held.present.keys
-        over = tuple(d for d in held.dims if d not in c.dims)
-        first = held.dims.index(condition_dims[0]) if condition_dims else 0
+        name, sign = signed
+        placement = self.variables[name]
+        condition_dims = () if placement.present is None else placement.present.keys
+        over = tuple(d for d in placement.dims if d not in c.dims)
+        first = placement.dims.index(condition_dims[0]) if condition_dims else 0
         if (
-            not held.height
+            not placement.height
             or not set(condition_dims) <= set(over)
-            or held.dims[first : first + len(condition_dims)] != condition_dims
+            or placement.dims[first : first + len(condition_dims)] != condition_dims
         ):
             return None
-        sizes = {d: self.attached.dimensions[d].size for d in held.dims}
-        kept = held.height // math.prod(sizes[d] for d in held.dims if d not in condition_dims)
+        sizes = {d: self.attached.dimensions[d].size for d in placement.dims}
+        kept = placement.height // math.prod(sizes[d] for d in placement.dims if d not in condition_dims)
         sizes |= dict.fromkeys(condition_dims[1:], 1) | dict.fromkeys(condition_dims[:1], kept)
         return pl.DataFrame(
             {
                 ROW: np.repeat(
                     np.arange(start, start + math.prod(sizes[d] for d in c.dims)), math.prod(sizes[d] for d in over)
                 ),
-                COL: held.start + _row_major_grid((*c.dims, *over), held.dims, sizes),
-                COEFF: np.full(held.height, coefficient),
+                COL: placement.start
+                + Positions(placement.dims, tuple(sizes[d] for d in placement.dims)).grid((*c.dims, *over)),
+                COEFF: np.full(placement.height, sign),
             }
         )
 
-    def _placed(self, held: indices.Indexed, p: Term) -> pl.LazyFrame:
-        """*p*'s nonzero coefficients beside the row of *held* each lands on.
+    def _placed(self, placement: indices.Placement, p: Term) -> pl.LazyFrame:
+        """*p*'s nonzero coefficients beside the row of *placement* each lands on.
 
         A term over every dimension of a dense constraint computes its row
         from its own coordinate: the row-major position, which is how
@@ -656,13 +666,15 @@ class Assembly:
         its coordinate.
         """
         terms = _without_zeros(p.table)
-        if held.dense and set(p.dims) == set(held.dims):
-            row = pl.lit(held.start, dtype=pl.Int64) + self.scope.row_major(held.dims, self.scope.position_of)
+        if placement.dense and set(p.dims) == set(placement.dims):
+            row = pl.lit(placement.start, dtype=pl.Int64) + self.attached.positions(placement.dims).of(
+                self.scope.position_of
+            )
             return terms.with_columns(row.alias(ROW))
-        return join_on(held.table, terms, p.dims, 'inner')
+        return join_on(placement.table, terms, p.dims, 'inner')
 
-    def _quadratic_query(self, held: indices.Indexed, quadratic: Sequence[Term]) -> pl.LazyFrame | None:
-        """*quadratic* placed on the rows *held* indexes as ``(row, col_l, col_r, coeff)``, stacked; ``None`` without a term.
+    def _quadratic_query(self, placement: indices.Placement, quadratic: Sequence[Term]) -> pl.LazyFrame | None:
+        """*quadratic* placed on the rows *placement* indexes as ``(row, col_l, col_r, coeff)``, stacked; ``None`` without a term.
 
         Pairs are ordered by column index, for [`_build_objective`][]'s
         reason: one row per unordered pair.
@@ -670,7 +682,7 @@ class Assembly:
         if not quadratic:
             return None
         tables = [
-            self._placed(held, p).select(
+            self._placed(placement, p).select(
                 ROW,
                 *_ordered_pair(),
                 pl.col(COEFF).cast(pl.Float64),
@@ -696,7 +708,7 @@ class Assembly:
                 f'variable-free term of an objective that carries any'
             )
         divisors = program.parameters_of(*coverage.divisors_of(o.expression))
-        counted = coverage.null_constant_counts([p.table for p in terms.constant], divisors)
+        counted = coverage.undefined_constant_counts([p.table for p in terms.constant], divisors)
         sums = [p.table.select(pl.col(CONSTANT).sum()) for p in terms.constant]
         parts = (
             (
@@ -713,13 +725,13 @@ class Assembly:
         )
         asked = {keys: pl.concat(tables) for keys, tables in parts if tables}
         constants, totals, stacked = collected_groups(counted, sums, asked.values())
-        coverage.refuse_null_constants(constants, divisors, 'objective')
+        coverage.refuse_undefined_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
         answers = collected_all(_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True))
         collapsed = {}
         for keys, share, answer in zip(asked, stacked, answers, strict=True):
             facts = answer.row(0, named=True)
-            coverage.refuse_undefined_coefficients(facts['#nulls'], facts['#inf'], 'objective', o.expression)
+            coverage.refuse_undefined_coefficients(facts['#null'], facts['#non_finite'], 'objective', o.expression)
             collapsed[keys] = _collapsed_share(share, facts, keys, space=self.n_cols if keys == (COL,) else None)
         linear, self.measured.objective_range = collapsed.get((COL,), (_stack([], _OBJ), None))
         quad, _ = collapsed.get((COL_L, COL_R), (_stack([], _QUAD), None))
@@ -869,7 +881,7 @@ def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, 
     return new.select(pl.len()).pipe(collected).item() == 0
 
 
-def _held_by_position(terms: Sequence[Term]) -> list[PositionalTerm] | None:
+def _read_by_position(terms: Sequence[Term]) -> list[PositionalTerm] | None:
     """*terms* as the bodies an entry reads at its rows' positions, or ``None`` where one of them is a table to join."""
     bodies = [p.body for p in terms if isinstance(p.body, PositionalTerm)]
     return bodies if len(bodies) == len(terms) else None
@@ -882,11 +894,11 @@ def _in_build_order(
     return {name: ranges[name] for name in built if name in ranges}
 
 
-def _record(ranges: dict[str, tuple[float, float]], name: str, found: tuple[float, float] | None) -> None:
-    """Keep *found* under *name* as its magnitude range, and no range where *found* is ``None``."""
+def _record(ranges: dict[str, tuple[float, float]], name: str, magnitudes: tuple[float, float] | None) -> None:
+    """Keep *magnitudes* under *name* as its magnitude range, and no range where *magnitudes* is ``None``."""
     ranges.pop(name, None)
-    if found is not None:
-        ranges[name] = found
+    if magnitudes is not None:
+        ranges[name] = magnitudes
 
 
 def _spliced(table: pl.DataFrame, lo: int, hi: int, share: pl.DataFrame) -> pl.DataFrame:
@@ -957,23 +969,6 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
 
 
-def _row_major_grid(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
-    """Each coordinate's row-major position over *dims*, the coordinates listed row-major over *order*, the same dimensions.
-
-    An outer sum of one range per dimension, in 32-bit integers as a column
-    index is: a position computed from a coordinate's number divides once per
-    dimension, which costs several times the sum.
-    """
-    stride: dict[str, int] = {}
-    product = 1
-    for d in reversed(dims):
-        stride[d], product = product, product * sizes[d]
-    grid = np.zeros((), dtype=np.int32)
-    for d in order:
-        grid = grid[..., None] + np.arange(sizes[d], dtype=np.int32) * stride[d]
-    return grid.ravel()
-
-
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     """*terms* without the rows whose coefficient is exactly zero, before they are placed on their rows.
 
@@ -985,56 +980,56 @@ def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     return terms.filter(pl.col(COEFF).ne_missing(0.0))
 
 
-def _magnitude_sides(columns: tuple[str, ...]) -> list[pl.Expr]:
+def _ask_magnitudes(columns: tuple[str, ...]) -> list[pl.Expr]:
     """The four extremes [`_magnitudes`][] reads, per column.
 
-    Expressions rather than a query, so they ride on whichever pass reads the table.
+    Expressions rather than a query, so they ride on whichever collect reads the table.
     """
-    sides: list[pl.Expr] = []
+    asked: list[pl.Expr] = []
     for i, column in enumerate(columns):
         value = pl.col(column)
         finite, up, down = value.is_finite(), value > 0, value < 0
-        sides += [
+        asked += [
             value.filter(finite & up).min().alias(f'#low+{i}'),
             value.filter(finite & up).max().alias(f'#high+{i}'),
             value.filter(finite & down).max().alias(f'#low-{i}'),
             value.filter(finite & down).min().alias(f'#high-{i}'),
         ]
-    return sides
+    return asked
 
 
-def _magnitudes(answered: Mapping[str, float | None]) -> tuple[float, float] | None:
-    """The smallest and largest magnitude among [`_magnitude_sides`][]'s answers, or ``None`` where none has one.
+def _magnitudes(answer: Mapping[str, float | None]) -> tuple[float, float] | None:
+    """The smallest and largest magnitude among [`_ask_magnitudes`][]'s answers, or ``None`` where none has one.
 
     Zero and infinity are dropped, as in the ``Bound`` and ``RHS`` lines a solver prints.
     """
-    lows = [abs(bound) for name, bound in answered.items() if name.startswith('#low') and bound is not None]
-    highs = [abs(bound) for name, bound in answered.items() if name.startswith('#high') and bound is not None]
+    lows = [abs(bound) for name, bound in answer.items() if name.startswith('#low') and bound is not None]
+    highs = [abs(bound) for name, bound in answer.items() if name.startswith('#high') and bound is not None]
     return (min(lows), max(highs)) if lows else None
 
 
 def _share_facts(
     share: pl.LazyFrame, keys: tuple[str, ...], *, in_order: bool = False, distinct: bool = False
 ) -> pl.LazyFrame:
-    """One row read off *share* in one pass: what [`_collapsed_share`][] and the coverage check decide on.
+    """One row read off *share* in one collect: what [`_collapsed_share`][] and the coverage check decide on.
 
-    ``#nulls`` and ``#inf``, the undefined coefficients
+    ``#null`` and ``#non_finite``, the undefined coefficients
     [`refuse_undefined_coefficients`][specsolve._engine.coverage.refuse_undefined_coefficients]
     counts; ``#zero``, whether a coefficient is exactly zero; ``#ordered``,
     whether the rows run in key order; ``#repeated``, whether two neighbours
     share every key; ``#max <key>``, each key's largest value; and
-    [`_magnitude_sides`][] of its coefficients. A share placed *in_order*, or
+    [`_ask_magnitudes`][] of its coefficients. A share placed *in_order*, or
     one whose keys are *distinct*, is taken at its word and not read for it.
     """
     coeff = pl.col(COEFF)
     return share.select(
-        coeff.null_count().alias('#nulls'),
-        coeff.is_finite().not_().sum().alias('#inf'),
+        coeff.null_count().alias('#null'),
+        coeff.is_finite().not_().sum().alias('#non_finite'),
         coeff.eq(0).any().alias('#zero'),
         (pl.lit(True) if in_order else _in_key_order(keys).all()).alias('#ordered'),
         (pl.lit(False) if distinct else _tied(keys).any()).alias('#repeated'),
         *(pl.col(k).max().alias(f'#max {k}') for k in keys),
-        *_magnitude_sides((COEFF,)),
+        *_ask_magnitudes((COEFF,)),
     )
 
 
@@ -1077,8 +1072,8 @@ def _collapsed_share(
     else:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
         share = collected(summed.filter(coeff != 0))
-    sides = collected(share.lazy().select(_magnitude_sides((COEFF,))))
-    return share, _magnitudes(sides.row(0, named=True))
+    answer = collected(share.lazy().select(_ask_magnitudes((COEFF,))))
+    return share, _magnitudes(answer.row(0, named=True))
 
 
 def _summed_in_order(ordered: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:

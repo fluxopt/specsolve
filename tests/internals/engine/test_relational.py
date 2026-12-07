@@ -16,7 +16,8 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import assembly, coverage, indices, queries, readback
+from specsolve._attached import Positions
+from specsolve._engine import coverage, indices, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
@@ -93,17 +94,17 @@ class TestTheConstantSideOfAConstraint:
         ):
             sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES)
 
-    def test_a_constant_side_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
+    def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
         """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
         i = [0, 1, 2]
-        constant_side = coverage.constant_side
+        rhs_query = coverage.rhs_query
 
         def backwards(*args):
-            query, gaps = constant_side(*args)
+            query, gaps = rhs_query(*args)
             return query.sort(ROW, descending=True), gaps
 
         with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
-            monkeypatch.setattr(coverage, 'constant_side', backwards)
+            monkeypatch.setattr(coverage, 'rhs_query', backwards)
             model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
             rows = model._built.tables.rows
         assert rows.select(ROW, 'rhs').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], 'each row beside its own new value'
@@ -355,7 +356,7 @@ class TestTheIndexSpace:
         )
         assert built.height == rows, 'the survivors over the dimensions read, at each coordinate of the rest'
 
-        monkeypatch.setattr(indices, '_read', lambda dims, condition, presences=(): dims)
+        monkeypatch.setattr(indices, '_condition_dims', lambda dims, condition, presences=(): dims)
         assert built.equals(index_table()), 'the index table narrowing the full product gives'
 
     def test_a_constraint_its_terms_narrow_is_present_at_its_own_rows(self):
@@ -622,7 +623,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix
 
         computed = matrix()
-        monkeypatch.setattr(Term, 'bare', property(lambda self: None))
+        monkeypatch.setattr(Term, 'signed_variable', property(lambda self: None))
         joined = matrix()
 
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
@@ -648,7 +649,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix, model._built.tables.qmatrix
 
         computed = coefficients()
-        monkeypatch.setattr(indices.Indexed, 'dense', property(lambda self: False))
+        monkeypatch.setattr(indices.Placement, 'dense', property(lambda self: False))
         joined = coefficients()
 
         for part, by_coordinate, by_join in zip(('linear', 'quadratic'), computed, joined, strict=True):
@@ -695,7 +696,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         stacked: list[int] = []
         query = Assembly._linear_query
 
-        def recording(self: Assembly, held: indices.Indexed, linear: list) -> pl.LazyFrame | None:
+        def recording(self: Assembly, held: indices.Placement, linear: list) -> pl.LazyFrame | None:
             stacked.append(len(linear))
             return query(self, held, linear)
 
@@ -715,13 +716,13 @@ class TestWhatReachesTheSolverAsACoefficient:
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
         listed: list[tuple[str, ...]] = []
-        grid = assembly._row_major_grid
+        grid = Positions.grid
 
-        def recording(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
+        def recording(self: Positions, order: tuple[str, ...]) -> np.ndarray:
             listed.append(order)
-            return grid(order, dims, sizes)
+            return grid(self, order)
 
-        monkeypatch.setattr(assembly, '_row_major_grid', recording)
+        monkeypatch.setattr(Positions, 'grid', recording)
         with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': []}) as model:
             assert model._built.constraints['c'].height == 3, 'a row for each `a`, with nothing on it'
             assert model._built.tables.matrix.height == 0, 'x has no column, so no coefficient'

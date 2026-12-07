@@ -1,7 +1,7 @@
 """The data a program is built against, as the engine reads it: each dimension's labels and positions, and the tables encoded against them.
 
 A label's position is its row among its dimension's labels, and a coordinate's
-is its row in the product of its dimensions, row-major ([`row_major`][]). A
+is its row in the product of its dimensions, row-major ([`Positions`][]). A
 solver index, a bound's position, a set's position and the check that no
 coordinate has two rows all read that one rule, so two builds of one model
 agree on every index.
@@ -24,24 +24,62 @@ import polars as pl
 from specsolve._names import LABEL, POSITION
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from mathspec import program
 
 
-def row_major(
-    sizes: Iterable[int], positions: Iterable[pl.Expr], dtype: type[pl.Int64 | pl.UInt64] = pl.Int64
-) -> pl.Expr:
-    """A coordinate's position in the product of its dimensions, from each label's position in its own.
+@dataclass(frozen=True)
+class Positions:
+    """The product of *dims*, each coordinate at its row-major position.
 
-    Contiguous over the full product, the last dimension running fastest.
-    *sizes* and *positions* run over the dimensions in the order they are
-    declared.
+    The positions are contiguous over the full product, the last dimension
+    running fastest. *sizes* are the dimensions' label counts, in the order of
+    *dims*.
     """
-    position: pl.Expr = pl.lit(0, dtype=dtype)
-    for size, of_label in zip(sizes, positions, strict=True):
-        position = position * size + of_label
-    return position.cast(dtype)
+
+    dims: tuple[str, ...]
+    sizes: tuple[int, ...]
+
+    @property
+    def size(self) -> int:
+        """How many coordinates the product holds."""
+        return math.prod(self.sizes)
+
+    def of(self, position: Callable[[str], pl.Expr]) -> pl.Expr:
+        """Each coordinate's position, from *position*, which reads a dimension's own position off the table in hand."""
+        combined: pl.Expr = pl.lit(0, dtype=pl.Int64)
+        for dim, size in zip(self.dims, self.sizes, strict=True):
+            combined = combined * size + position(dim)
+        return combined.cast(pl.Int64)
+
+    def within(self, dims: tuple[str, ...]) -> pl.Expr:
+        """Each row's position in the product of *dims*, some of these dimensions in any order, read off its ``POSITION`` here."""
+        if dims == self.dims:
+            return pl.col(POSITION)
+        return Positions(dims, tuple(self.sizes[self.dims.index(d)] for d in dims)).of(self.along)
+
+    def along(self, dim: str) -> pl.Expr:
+        """Each row's position along *dim*, one of these dimensions, read off its ``POSITION`` here."""
+        i = self.dims.index(dim)
+        return (pl.col(POSITION) // math.prod(self.sizes[i + 1 :])) % self.sizes[i]
+
+    def grid(self, order: tuple[str, ...]) -> np.ndarray:
+        """Every coordinate's position, the coordinates listed row-major over *order*, the same dimensions.
+
+        An outer sum of one range per dimension, in 32-bit integers as a column
+        index is: a position computed from a coordinate's number divides once per
+        dimension, which costs several times the sum.
+        """
+        stride: dict[str, int] = {}
+        product = 1
+        for dim, size in zip(reversed(self.dims), reversed(self.sizes), strict=True):
+            stride[dim], product = product, product * size
+        sizes = dict(zip(self.dims, self.sizes, strict=True))
+        grid = np.zeros((), dtype=np.int32)
+        for dim in order:
+            grid = grid[..., None] + np.arange(sizes[dim], dtype=np.int32) * stride[dim]
+        return grid.ravel()
 
 
 @dataclass(frozen=True, eq=False)
@@ -159,6 +197,10 @@ class AttachedSources:
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
+
+    def positions(self, dims: tuple[str, ...]) -> Positions:
+        """The product of *dims*, each coordinate at its row-major position."""
+        return Positions(dims, tuple(self.dimensions[d].size for d in dims))
 
     def product_size(self, dims: Iterable[str]) -> int:
         """How many coordinates the product of *dims* holds: one for each combination of their labels."""

@@ -582,7 +582,7 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Constant side**
 : What a constraint compares its variables to, with every constant moved
-  to the right: the `rhs` of a row (`coverage.constant_side`).
+  to the right: the `rhs` of a row (`coverage.rhs_query`).
 
 **Solver index**
 : The position of one column or row in the solver: a column index for a
@@ -596,7 +596,7 @@ The names the code uses for its own parts. The names a caller meets are in
   presence, keyed by the dimensions the entry's condition reads. An entry
   built at every coordinate of its dimensions is dense and has none. A term
   placed on a dense entry computes its index from its own coordinate, and a
-  term placed on any other entry joins the index table (`Indexed`).
+  term placed on any other entry joins the index table (`Placement`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares

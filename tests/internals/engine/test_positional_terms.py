@@ -123,7 +123,7 @@ def _joined(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPat
 def _sided(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
     """The model as written, and how each constraint's right-hand side was read, in file order."""
     read: list[str] = []
-    by_position, by_join = positional.constant_sum, coverage.constant_side
+    by_position, by_join = positional.constant_sum, coverage.rhs_query
 
     def spied_position(*args):
         read.append(BY_POSITION)
@@ -135,7 +135,7 @@ def _sided(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatc
 
     with monkeypatch.context() as patched:
         patched.setattr(positional, 'constant_sum', spied_position)
-        patched.setattr(coverage, 'constant_side', spied_join)
+        patched.setattr(coverage, 'rhs_query', spied_join)
         sps.write(spec, sources, path)
     return path.read_text(), read
 
@@ -404,7 +404,7 @@ class TestWhatAReadByPositionRefuses:
         values = positional.parameter_term(Scope(program, data, {}), 'a')
         assert values is not None, 'a table of three rows over three labels is taken for whole'
         with pytest.raises(SpecsolveError, match='does not cover'):
-            values(positional.Positions(('i',), {'i': i}))
+            values(data.positions(('i',)))
 
     def test_a_term_given_a_presence_its_body_does_not_hold_keeps_only_the_rows_it_admits(
         self, monkeypatch: pytest.MonkeyPatch

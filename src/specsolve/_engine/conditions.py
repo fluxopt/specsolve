@@ -194,12 +194,12 @@ class _ConditionWalk:
         shape = self.scope.program.relations[relation]
         roles = shape.key or shape.roles
         assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
-        read = pl.col(column) if column is not None else pl.lit(value=True)
+        value = pl.col(column) if column is not None else pl.lit(value=True)
         return self.carrier.once(
             f'__where relation {relation}.{column or ""}__',
             lambda f, alias: f.join(
                 self.scope.attached.relations[relation].select(
-                    *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), read.alias(alias)
+                    *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), value.alias(alias)
                 ),
                 on=list(dims),
                 how='left',
@@ -350,8 +350,8 @@ def _joined(scope: Scope, p: program.JoinedCondition, alias: str) -> pl.LazyFram
     """
     dims = scope.in_dimension_order(p.operand.dims)
     admitted = narrowed(scope, dims, p.operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
-    read, _ = walk_join(admitted, mapping(scope.attached.relations, p.columns), p.columns, dims, [alias])
-    return read
+    traded, _ = walk_join(admitted, mapping(scope.attached.relations, p.columns), p.columns, dims, [alias])
+    return traded
 
 
 def _certain_names(mask: program.Mask) -> frozenset[str]:

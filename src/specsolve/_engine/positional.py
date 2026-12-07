@@ -3,7 +3,7 @@
 The join path keys a term by its dimension columns, so every alignment hashes
 them. Where the data has a row at every coordinate, a coordinate's position,
 its row-major index in the product of its dimensions
-([`Scope.row_major`][specsolve._engine.scope.Scope.row_major]), is the key,
+([`Positions`][specsolve._attached.Positions]), is the key,
 and an alignment is an index. A [`PositionMap`][] holds a value at every
 position, and a [`PositionalTerm`][] is a term read through such maps. It
 always carries the table the join path would read, so an operator without a
@@ -20,7 +20,6 @@ and a term over one such leaf is a table from there on.
 
 from __future__ import annotations
 
-import math
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -31,9 +30,9 @@ from specsolve._names import COEFF, COL, POSITION, ROW, VALUE
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
-    from specsolve._attached import Dimension
+    from specsolve._attached import Positions
     from specsolve._engine.scope import Scope
 
     #: A term's columns at each of the [`Positions`][], ``-1`` where its variable has none.
@@ -49,33 +48,6 @@ READ_BY_POSITION_FROM = 100_000
 #: The most positions a [`PositionMap`][] that holds a variable's columns may
 #: span per column, where the variable's ``where:`` narrows it.
 POSITIONS_PER_ENTRY = 16
-
-
-class Positions:
-    """A table of coordinates of the product of *dims*, each given as its ``POSITION`` there.
-
-    It holds no row: it is how such a table is read. A term over some of the
-    dimensions reads them through [`of`][Positions.of].
-    """
-
-    def __init__(self, dims: tuple[str, ...], dimensions: Mapping[str, Dimension]) -> None:
-        self.dims = dims
-        self._dimensions = dimensions
-
-    def of(self, dims: tuple[str, ...]) -> pl.Expr:
-        """Each coordinate's position in the product of *dims*, which are among this one's, in the order given."""
-        if dims == self.dims:
-            return pl.col(POSITION)
-        position: pl.Expr = pl.lit(0, dtype=pl.Int64)
-        for d in dims:
-            position = position * self._dimensions[d].size + self.along(d)
-        return position
-
-    def along(self, dim: str) -> pl.Expr:
-        """Each coordinate's position along *dim*, one of this one's dimensions."""
-        after = self.dims[self.dims.index(dim) + 1 :]
-        stride = math.prod(self._dimensions[d].size for d in after)
-        return (pl.col(POSITION) // stride) % self._dimensions[dim].size
 
 
 class PositionMap:
@@ -181,7 +153,7 @@ def parameter_term(scope: Scope, name: str) -> ValuesAt | None:
     if not is_complete(scope, name):
         return None
     dims = scope.program.parameters[name].dims
-    return lambda at: parameter_values(scope, name).at(at.of(dims))
+    return lambda at: parameter_values(scope, name).at(at.within(dims))
 
 
 def variable_term(scope: Scope, name: str) -> ColumnsAt | None:
@@ -196,12 +168,12 @@ def variable_term(scope: Scope, name: str) -> ColumnsAt | None:
     dims = held.dims
     if held.dense:
         numbering = PositionMap.numbering(dims, held.start)
-        return lambda at: numbering.at(at.of(dims))
+        return lambda at: numbering.at(at.within(dims))
     if not held.height:
         return lambda at: pl.lit(-1, dtype=pl.Int32)
     if scope.attached.product_size(dims) > POSITIONS_PER_ENTRY * held.height:
         return None
-    return lambda at: _cached(scope, ('variable', name), _variable_columns).at(at.of(dims))
+    return lambda at: _cached(scope, ('variable', name), _variable_columns).at(at.within(dims))
 
 
 def one(at: Positions) -> pl.Expr:
@@ -290,7 +262,7 @@ def _parameter_column(scope: Scope, name: str) -> PositionMap:
     """
     dims = scope.program.parameters[name].dims
     size = scope.attached.product_size(dims)
-    position = scope.row_major(dims, scope.position_of).alias(POSITION)
+    position = scope.attached.positions(dims).of(scope.position_of).alias(POSITION)
     held = scope.attached.parameters[name].select(position, VALUE).pipe(collected)
     at, column = held.get_column(POSITION), held.get_column(VALUE)
     if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
@@ -306,7 +278,7 @@ def _parameter_column(scope: Scope, name: str) -> PositionMap:
 def _variable_columns(scope: Scope, name: str) -> PositionMap:
     """Variable *name*'s column at each position of its dimensions, ``-1`` where it has none."""
     dims = scope.program.variables[name].dims
-    position = scope.row_major(dims, scope.position_of)
+    position = scope.attached.positions(dims).of(scope.position_of)
     held = scope.variables[name].table.select(position.alias(POSITION), pl.col(COL).cast(pl.Int32)).pipe(collected)
     return PositionMap.scattered(
         dims, scope.attached.product_size(dims), held.get_column(POSITION), held.get_column(COL), fill=-1
