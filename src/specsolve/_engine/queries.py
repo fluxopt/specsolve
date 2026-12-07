@@ -326,7 +326,7 @@ class QueryBuilder:
             assert solution.no_duals is not None, 'a solve without duals says why'
             raise SpecsolveError(solution.no_duals)
         placement = solution.constraints[name]
-        table = placement.valued(solution.dual.alias(CONSTANT))
+        table = placement.laid_out(solution.dual.alias(CONSTANT))
         return Term(
             placement.dims, table, 'constant', presences=() if placement.present is None else (placement.present,)
         )
