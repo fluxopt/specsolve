@@ -254,9 +254,9 @@ def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...],
     )
 
 
-def laid_out(attached: AttachedSources, placement: indices.Placement, values: pl.Series) -> pl.LazyFrame:
-    """*values* [laid out][specsolve._engine.indices.Placement.laid_out] on *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
-    return _as_strings(placement.laid_out(values), attached, placement.dims)
+def by_coordinate(attached: AttachedSources, placement: indices.Placement, values: pl.Series) -> pl.LazyFrame:
+    """*values* [by coordinate][specsolve._engine.indices.Placement.by_coordinate] of *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
+    return _as_strings(placement.by_coordinate(values), attached, placement.dims)
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:
@@ -318,7 +318,7 @@ def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSou
 def reordered(
     attached: AttachedSources, placements: Mapping[str, indices.Placement], tables: Mapping[str, pl.DataFrame]
 ) -> pl.Series:
-    """A saved solution's value tables back as the positional vector — the inverse of [`laid_out`][].
+    """A saved solution's value tables back as the positional vector — the inverse of [`by_coordinate`][].
 
     A rebuild over the same spec and sources numbers the solver indices identically
     (docs/development/architecture.md, "The relational lane").
@@ -505,7 +505,7 @@ def _place(
         before = previous.get(name)
         if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
             continue
-        here = laid_out(attached, placement, positions).select(
+        here = by_coordinate(attached, placement, positions).select(
             *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(_INDEX_ORDER)
         )
         given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
@@ -547,7 +547,7 @@ def result(
     expression_node: ExpressionNode | None,
     outputs: frozenset[Output] = frozenset(),
 ) -> Result:
-    """*answer*'s vectors laid out against *model*, as a [`Result`][].
+    """*answer*'s vectors by coordinate of *model*, as a [`Result`][].
 
     Takes the answer rather than the solver, so that a benchmark can time
     reading one back without a solve; every vector must span this build.
@@ -635,18 +635,18 @@ def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, p
 
 
 def _statuses(codes: np.ndarray) -> pl.Series:
-    """Basis status codes as the series a table is laid out from."""
+    """Basis status codes as the series [`by_coordinate`][] reads a table from."""
     return pl.Series(VALUE, BASIS_STATUSES, dtype=BASIS).gather(codes)
 
 
 def _per_constraint(model: BuiltModel, values: pl.Series) -> dict[str, pl.LazyFrame]:
     """A vector over the rows as one table per constraint."""
-    return {name: laid_out(model.attached, model.constraints[name], values) for name in model.program.constraints}
+    return {name: by_coordinate(model.attached, model.constraints[name], values) for name in model.program.constraints}
 
 
 def _per_variable(model: BuiltModel, values: pl.Series) -> dict[str, pl.LazyFrame]:
     """A vector over the columns as one table per variable."""
-    return {name: laid_out(model.attached, model.variables[name], values) for name in model.program.variables}
+    return {name: by_coordinate(model.attached, model.variables[name], values) for name in model.program.variables}
 
 
 def _expressions(

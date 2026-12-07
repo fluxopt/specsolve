@@ -2226,7 +2226,7 @@ def test_the_long_table_carries_each_phase_as_its_own_metric() -> None:
     'case_name', [pytest.param(n, id=n) for n in sorted(CASES) if any(s.label == 'xs' for s in CASES[n].ladder)]
 )
 def test_an_answer_reads_back_without_a_solve(case_name: str, into: str) -> None:
-    """`test_read`'s synthetic answer is one the engine lays out, every case's smallest rung, both ways.
+    """`test_read`'s synthetic answer is one the engine sets by coordinate, every case's smallest rung, both ways.
 
     A mixed-integer case is answered without duals, and a reader that asked for
     them would raise.

@@ -195,7 +195,7 @@ flowchart TB
     RUN --> VECTORS(["the solver's vectors and status"])
 
     subgraph READBACK["readback · Model.solve"]
-        LAYOUT["result, _engine/readback.py<br/>each vector laid out by coordinate"]
+        LAYOUT["result, _engine/readback.py<br/>each vector by coordinate"]
     end
     VECTORS --> LAYOUT
     LAYOUT --> RESULT(["Result over an Answer<br/>record · metrics · tables · reasons"])
@@ -666,10 +666,11 @@ The names the code uses for its own parts. The names a caller meets are in
   before one whose `where` names a variable of the batch (`_batches`,
   `assembly.py`).
 
-**Laid out**
+**By coordinate**
 : A solver vector's share for one entry, each value beside its coordinate in
   index order: how a solution becomes the entry's table
-  (`Placement.laid_out`, and `readback.laid_out` with its labels as strings).
+  (`Placement.by_coordinate`, and `readback.by_coordinate` with its labels as
+  strings). Read by position is the same values keyed by position instead.
 
 **Read by position** and **read by join**
 : Two ways to line data up with a table. Read by join, it is keyed by its
