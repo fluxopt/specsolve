@@ -217,7 +217,7 @@ def _signed_text(value: pl.Expr) -> pl.Expr:
 class TestEveryNumberIsWrittenExactly:
     @pytest.mark.parametrize('value', AWKWARD, ids=repr)
     def test_plain_cast_round_trips(self, value: float) -> None:
-        """``number`` — how bounds and right-hand sides are written."""
+        """``number`` — how bounds and constants are written."""
         (text,) = _rendered(number, [value])
         assert lp_text_bits(float(text)) == lp_text_bits(value)
 

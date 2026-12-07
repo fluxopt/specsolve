@@ -36,7 +36,7 @@ def _terms(row: ConstraintRow) -> list[tuple[str, str, float]]:
 _HOUR = datetime.datetime(2026, 1, 1, 1)
 
 
-#: A coefficient and a right-hand side that ``%g``'s six significant digits
+#: A coefficient and a constant that ``%g``'s six significant digits
 #: cannot tell apart from their neighbours, and a scalar entry — the
 #: cases where the *rendering* is what makes a row readable or not.
 PRECISE: dict[str, Any] = {
@@ -56,19 +56,19 @@ PRECISE_DATA = {
 
 
 class TestWhatARowSays:
-    def test_a_row_is_its_terms_its_comparison_and_its_right_hand_side(self) -> None:
-        """The whole shape, on a row whose right-hand side only the data knows."""
+    def test_a_row_is_its_terms_its_comparison_and_its_constant(self) -> None:
+        """The whole shape, on a row whose constant only the data knows."""
         with sps.build(DISPATCH_SPEC, DATA) as model:
             row = model.row('balance', snapshot=2)
 
         assert _terms(row) == [('p', 'generator=wind, snapshot=2', 1.0), ('p', 'generator=gas, snapshot=2', 1.0)]
-        assert (row.sense, row.rhs) == ('==', 100.0), 'the right-hand side is the bound value, not the parameter name'
+        assert (row.sense, row.constant) == ('==', 100.0), 'the constant is the bound value, not the parameter name'
 
     def test_it_answers_on_a_model_that_was_never_solved(self) -> None:
         """A model too wrong to solve is the one whose rows need reading, so no solve is required."""
         with sps.build(DISPATCH_SPEC, DATA) as model:
             assert model.metrics().solves == 0, 'nothing has been solved, and the row still reads'
-            assert model.row('balance', snapshot=0).rhs == 80.0
+            assert model.row('balance', snapshot=0).constant == 80.0
 
     def test_a_row_spanning_two_entries_names_both(self) -> None:
         """``p <= p_max * u`` puts a term from each of two variables in one row, ``u``'s coefficient from the data."""
@@ -78,7 +78,7 @@ class TestWhatARowSays:
         assert _terms(row) == [('p', 'g=gas, t=1', 1.0), ('u', 'g=gas, t=1', -200.0)], (
             'p - p_max*u <= 0, with p_max the bound value for gas'
         )
-        assert (row.sense, row.rhs) == ('<=', 0.0)
+        assert (row.sense, row.constant) == ('<=', 0.0)
 
     def test_the_coefficient_is_the_one_data_produced_not_the_one_declared(self) -> None:
         """The claim `typeset` cannot make: the file says ``p_max``, the row says 40."""
@@ -98,9 +98,9 @@ class TestWhatARowSays:
     def test_a_update_moves_what_the_row_says(self) -> None:
         """The row is read off the current build, not the one that was first bound."""
         with sps.build(DISPATCH_SPEC, DATA) as model:
-            assert model.row('balance', snapshot=0).rhs == 80.0
+            assert model.row('balance', snapshot=0).constant == 80.0
             moved = {**DATA, 'load': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [7.0, 7.0, 7.0, 7.0]})}
-            assert model.update(moved).row('balance', snapshot=0).rhs == 7.0
+            assert model.update(moved).row('balance', snapshot=0).constant == 7.0
 
     def test_a_coefficient_the_data_made_zero_leaves_no_term(self) -> None:
         """A zero coefficient is pruned, not printed as ``+0``: the third way a built row is shorter than its file."""

@@ -14,7 +14,7 @@ xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress
 
 
 #: A model whose optimum leaves a row slack; every model in ``tests.models`` binds every constraint, so
-#: ``rhs - slack`` and ``rhs`` agree there.
+#: ``constant - slack`` and ``constant`` agree there.
 SLACK = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
     'parameters': {'cap': {'dims': ['t']}, 'price': {'dims': ['t']}},
@@ -31,8 +31,8 @@ SLACK_DATA = {
 
 
 class TestWhatXpressTakesAndAnswers:
-    def test_activity_is_the_row_value_and_not_its_right_hand_side(self) -> None:
-        """Xpress reports a slack, which the sink takes off the right-hand side; both rows here are slack by a cap."""
+    def test_activity_is_the_row_value_and_not_its_constant(self) -> None:
+        """Xpress reports a slack, which the sink takes off the constant; both rows here are slack by a cap."""
         with sps.solve(SLACK, SLACK_DATA, solver_name='xpress', outputs={'activity'}) as result:
             assert result.activity('lim')['value'].to_list() == pytest.approx([0.0, 0.0]), (
                 'activity is the row value at the solution, not the bound it was compared against'

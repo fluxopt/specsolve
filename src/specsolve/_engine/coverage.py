@@ -130,7 +130,7 @@ def constant_query(
     terms: Sequence[Term],
     c: program.Constraint,
 ) -> tuple[pl.LazyFrame, dict[str, frozenset[str]]]:
-    """One constraint's rows as ``(row, sense, rhs)``, and a gap column per constant term that is owed its rows.
+    """One constraint's rows as ``(row, sense, constant)``, and a gap column per constant term that is owed its rows.
 
     *terms* are the constant terms of ``lhs - rhs``, so the constraint's constant is
     their sum, negated. A coordinate a term has no row for contributes zero, and the coverage
@@ -168,7 +168,7 @@ def constant_query(
     built = carrier.select(
         ROW,
         pl.lit(c.sense, dtype=SENSE).alias('sense'),
-        accumulated.cast(pl.Float64).alias('rhs'),
+        accumulated.cast(pl.Float64).alias('constant'),
         *gaps,
     )
     return built, gaps

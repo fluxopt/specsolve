@@ -257,5 +257,5 @@ it by name.
 ## What it exercises
 
 `shift` along a dimension, and the acyclic boundary it carries. Also parameter
-arithmetic on a constraint's right-hand side (`ramp_limit_up * p_nom`), kept
+arithmetic in a constraint's constant (`ramp_limit_up * p_nom`), kept
 as arithmetic so the file states what PyPSA states.

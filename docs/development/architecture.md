@@ -264,7 +264,7 @@ flowchart TB
     subgraph BUILDS["build"]
         direction TB
         NUMBERS{{"do the changed sources change numbers alone,<br/>at the coordinates they had?"}}
-        SPLICED["spliced into the standing build<br/>its indices kept, and only the bounds, right-hand sides, costs<br/>and linear coefficients those numbers feed read again<br/><b>splice</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
+        SPLICED["spliced into the standing build<br/>its indices kept, and only the bounds, constants, costs<br/>and linear coefficients those numbers feed read again<br/><b>splice</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
         WHOLE["built whole<br/>every step, as a first build takes them"]
         NUMBERS -->|yes| SPLICED
         NUMBERS -->|no| WHOLE
@@ -275,7 +275,7 @@ flowchart TB
     subgraph HANDS["handoff, at the next solve"]
         direction TB
         SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
-        PUSHED["<b>push</b><br/>the new bounds, costs, right-hand sides<br/>and linear coefficients onto the loaded solver"]
+        PUSHED["<b>push</b><br/>the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
@@ -290,7 +290,7 @@ flowchart TB
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
 **What the changed parameters feed decides the second**
-(`assembly.numbers_only`): each must be read for a bound, a right-hand side, a
+(`assembly.numbers_only`): each must be read for a bound, a constant, a
 cost or a linear constraint's coefficient only, by no condition the data
 settled, and attached at exactly the coordinates it had.
 `assembly.spliced_model` then builds from the standing build, a coefficient
@@ -398,7 +398,7 @@ attached to it row for row. Every other read is a join.
 
 **Solver indices are contiguous `0..n-1`, row-major over the coordinate product, absent coordinates skipped.**
 So `COL` is the solver column, `ROW` is the solver row, and a build is
-the same from run to run. `update` puts new bounds, costs and right-hand sides
+the same from run to run. `update` puts new bounds, costs and constants
 onto a loaded solver by position. A loaded solver takes a linear row's changed
 coefficients in place. Where an update changes only bounds, costs, right-hand
 sides or a linear constraint's coefficients, at the coordinates they had, the
@@ -514,10 +514,10 @@ The names the code uses for its own parts. The names a caller meets are in
   hold the program it makes.
 
 **Splice** and **push**
-: An update that changes only bounds, costs, right-hand sides and linear
+: An update that changes only bounds, costs, constants and linear
   coefficients splices them into the standing build's sink tables, in place
   of a build (`Assembly.splice`). A loaded solver takes the
-  new bounds, costs, right-hand sides and a linear row's coefficients pushed,
+  new bounds, costs, constants and a linear row's coefficients pushed,
   in place of a reload.
 
 **Attached sources**
@@ -569,7 +569,7 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Constant**
 : What a constraint compares its variables to: its constant terms, moved to
-  the right, as the `rhs` of a row (`coverage.constant_query`).
+  the right, one number per row (`coverage.constant_query`).
 
 **Solver index**
 : The position of one column or row in the solver: a column index for a
@@ -681,7 +681,10 @@ Each word on the left is a retired name for a part of the code.
 | `join path` | read by join |
 | `parameter column`, `parameter columns` | a parameter read by position |
 | `laid out`, `lays out` | by coordinate, for a vector's values beside their coordinates |
-| `constant side`, `constant sides` | constant, for what a constraint compares its variables to |
+| `constant side`, `constant sides`, `right-hand side`, `right-hand sides` | constant, for what a constraint compares its variables to |
+| `left-hand side`, `left-hand sides` | the row's terms; activity, for their value at the solution |
+| `lhs` | the row's terms; `lhs` only for a constraint's left side as written |
+| `rhs` | constant, for a row's number; `rhs` only for a constraint's right side as written |
 
 ## Extension checklists
 

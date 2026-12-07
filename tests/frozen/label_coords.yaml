@@ -261,7 +261,7 @@ cases:
     id: two-relations-into-different-label-sets-cannot-be-compared/two-targets-of-different-dtypes
     patch: {dimensions.zone: {dtype: str}, variables.f.where: send != voltage}
   - id: a-relation-comparison-is-checked-against-its-dtype
-    why: voltage is an int, so a quoted right-hand side is refused rather than matching nothing (#460).
+    why: voltage is an int, so a quoted label on the right is refused rather than matching nothing (#460).
     spec: *network
     patch: {variables.f.where: voltage == 'high'}
     call: check

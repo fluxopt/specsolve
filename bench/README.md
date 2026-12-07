@@ -315,7 +315,7 @@ against each other. Publish a whole ladder or none of it.
 
 **The two matrix arms build one matrix, not two.** Each case writes it once in
 `bench/models/<case>/matrix.py`, which hands back an `Lp` — bounds, objective,
-CSR, a sense per row, right-hand side — and the arm pushes that into its own
+CSR, a sense and a constant per row — and the arm pushes that into its own
 solver's bulk API. A second copy per arm is the copy that drifts, and it would
 take a published floor down with it.
 
@@ -695,7 +695,7 @@ and nonzero counts against specsolve's — on every bare `pytest bench`.
 
 `test_window` prices what `model.update(x).solve()` costs before the solver
 runs — the rebuild, the digest a loaded solver is checked against, and then
-either a push of bounds, costs and right-hand sides or a load from scratch.
+either a push of bounds, costs and constants or a load from scratch.
 Which of those two an update takes is decided by the data, so the test is
 parametrized by what the window moves:
 

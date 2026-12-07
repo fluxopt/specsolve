@@ -60,7 +60,7 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
         f.write(b'RHS\n')
         if tables.objective_constant:
             f.write(f'    rhs obj {-tables.objective_constant!r}\n'.encode())
-        append_lines(_rhs_lines(tables, names), f)
+        append_lines(_constant_lines(tables, names), f)
 
         f.write(b'BOUNDS\n')
         _write_bounds(tables, f, names)
@@ -91,10 +91,10 @@ def _row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     )
 
 
-def _rhs_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
-    """Each row's right-hand side, in row order."""
+def _constant_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
+    """Each row's constant, in row order."""
     return tables.rows.lazy().select(
-        pl.concat_str(pl.lit('    rhs '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col('rhs')))
+        pl.concat_str(pl.lit('    rhs '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col('constant')))
     )
 
 

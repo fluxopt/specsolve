@@ -53,7 +53,7 @@ _ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]
 _COLS = ('lb', 'ub', 'vtype')
 _OBJ = (COL, COEFF)
 _QUAD = (COL_L, COL_R, COEFF)
-_ROWS = (ROW, 'sense', 'rhs')
+_ROWS = (ROW, 'sense', 'constant')
 _MATRIX = (ROW, COL, COEFF)
 _QMATRIX = (ROW, COL_L, COL_R, COEFF)
 _SOS = ('set', 'type', COL, 'weight')
@@ -63,7 +63,7 @@ _SOS = ('set', 'type', COL, 'weight')
 #: coordinate product, which can pass 2^31.
 _DTYPES = {
     COL: pl.Int32, ROW: pl.Int64,
-    'lb': pl.Float64, 'ub': pl.Float64, 'rhs': pl.Float64, COEFF: pl.Float64,
+    'lb': pl.Float64, 'ub': pl.Float64, 'constant': pl.Float64, COEFF: pl.Float64,
     'sense': SENSE, 'vtype': pl.Enum(get_args(program.VariableDomain)),
     'set': pl.Int32, 'type': pl.UInt8, 'weight': pl.Int32,
     COL_L: pl.Int32, COL_R: pl.Int32,
@@ -88,9 +88,9 @@ class Measured:
     coefficients: dict[str, tuple[float, float]] = field(default_factory=dict)
     #: ``name -> (smallest, largest)`` bound magnitude, per variable.
     bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
-    #: ``name -> (smallest, largest)`` right-hand-side magnitude, per
+    #: ``name -> (smallest, largest)`` constant magnitude, per
     #: constraint, over the rows that survived.
-    rhs: dict[str, tuple[float, float]] = field(default_factory=dict)
+    constant: dict[str, tuple[float, float]] = field(default_factory=dict)
     objective_range: tuple[float, float] | None = None
     columns: int = 0
     rows: int = 0
@@ -102,7 +102,7 @@ class Measured:
             omissions=_per_name('constraint', self.omitted, rows_not_built=pl.UInt32),
             coefficient_range=_per_name('constraint', self.coefficients, smallest=pl.Float64, largest=pl.Float64),
             bound_range=_per_name('variable', self.bounds, smallest=pl.Float64, largest=pl.Float64),
-            rhs_range=_per_name('constraint', self.rhs, smallest=pl.Float64, largest=pl.Float64),
+            constant_range=_per_name('constraint', self.constant, smallest=pl.Float64, largest=pl.Float64),
             sparse_parameters=_per_name(
                 'parameter',
                 {name: (reach, rows, reach - rows) for name, (reach, rows) in self.sparse.items()},
@@ -265,7 +265,7 @@ class Assembly:
         measured.nonzeros = matrix.height
         measured.bounds = _in_build_order(measured.bounds, self.variables)
         measured.coefficients = _in_build_order(measured.coefficients, self.constraints)
-        measured.rhs = _in_build_order(measured.rhs, self.constraints)
+        measured.constant = _in_build_order(measured.constant, self.constraints)
         spliced = replace(
             tables,
             cols=cols,
@@ -523,10 +523,10 @@ class Assembly:
         coverage.refuse_undefined_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
         (constant_facts,), facts_tables = collected_groups(
-            [rows.lazy().select(_magnitude_facts(('rhs',)))],
+            [rows.lazy().select(_magnitude_facts(('constant',)))],
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
         )
-        _record(self.measured.rhs, name, _magnitudes(constant_facts.row(0, named=True)))
+        _record(self.measured.constant, name, _magnitudes(constant_facts.row(0, named=True)))
         if not linear and not terms.quadratic:
             return rows, None, None
         collapsed = {}

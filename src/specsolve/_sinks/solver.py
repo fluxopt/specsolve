@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 #: A basis status in the one vocabulary every solver's is read into, each at
-#: the index that is its code. A row's bound is its right-hand side, so a
+#: the index that is its code. A row's bound is its constant, so a
 #: binding ``<=`` row is ``at_upper``, a binding ``>=`` row ``at_lower``, and
 #: a nonbasic ``==`` row, like a nonbasic variable whose bounds are equal,
 #: ``fixed``. ``superbasic`` is nonbasic between its bounds.
@@ -81,9 +81,9 @@ class SolveAnswer:
     objective: float
     primal: pl.Series | None
     #: Each row's shadow price: the rate at which the objective rises as the
-    #: row's right-hand side rises.
+    #: row's constant rises.
     dual: pl.Series | None
-    #: Each row's left-hand side at the solution.
+    #: The value of each row's terms at the solution.
     activity: pl.Series | None
     #: A weight per row certifying that the constraints cannot all hold, in
     #: the sign convention of [`Solver._dual_ray`][].
@@ -193,7 +193,7 @@ class Solver(ABC):
         return bool(_unchanged(tables.matrix[COEFF].to_numpy()[tail:], self._coefficients[tail:]).all())
 
     def push(self, tables: SinkTables) -> None:
-        """*tables*' bounds, costs, right-hand sides and changed coefficients onto the loaded model.
+        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model.
 
         Called only after [`keeps`][] said yes. A coefficient within 1e-12
         relative of the one loaded stays: a coefficient summed over rows in
@@ -237,7 +237,7 @@ class Solver(ABC):
 
     @abstractmethod
     def _push(self, tables: SinkTables) -> None:
-        """*tables*'s bounds, costs and right-hand sides onto the loaded model. Called by [`push`][], after the coefficients."""
+        """*tables*'s bounds, costs and constants onto the loaded model. Called by [`push`][], after the coefficients."""
 
     @abstractmethod
     def _change_coefficients(
@@ -375,7 +375,7 @@ class Solver(ABC):
 
     @abstractmethod
     def _activity(self) -> pl.Series:
-        """Each row's left-hand side at the solution, in row order."""
+        """The value of each row's terms at the solution, in row order."""
 
     @abstractmethod
     def _dual_bound(self, tables: SinkTables) -> float | None:

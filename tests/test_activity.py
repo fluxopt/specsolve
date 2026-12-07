@@ -1,4 +1,4 @@
-"""Activity: a constraint row's left-hand side, read back after a solve, at a mixed-integer incumbent too.
+"""Activity: the value of a constraint row's terms, read back after a solve, at a mixed-integer incumbent too.
 
 The value is the solver's own, so a CSR recomputation agreeing with it checks matrix, handoff, solve and read-back.
 """
@@ -17,7 +17,7 @@ from tests.oracle import pd  # through the guard: a bare import would beat it
 
 class TestWhatAnActivityIs:
     def test_activity_matches_the_linopy_lane(self, dispatch_yaml, dispatch_inputs):
-        """The linopy lane has no accessor, so its half is lhs evaluated at the solution."""
+        """The linopy lane has no accessor, so its half is ``lhs`` evaluated at the solution."""
         data = dispatch_inputs
         with differential(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as run:
             oracle = run.model.constraints['power_balance'].lhs.solution
@@ -26,12 +26,12 @@ class TestWhatAnActivityIs:
             assert actual == pytest.approx(expected.to_numpy(), rel=ACTIVITY_RTOL)
 
     def test_equality_row_activity_equals_rhs(self, dispatch_yaml, dispatch_table_inputs):
-        """On an `==` row activity equals the rhs up to solver tolerance, by construction."""
+        """On an `==` row activity equals the constant up to solver tolerance, by construction."""
         data = dispatch_table_inputs
         with sps.solve(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as sol:
             got = sol.activity('power_balance').sort('snapshot')['value'].to_numpy()
             assert got == pytest.approx(data['load'].sort('snapshot')['value'].to_numpy(), rel=ACTIVITY_RTOL), (
-                'an == row holds at the solution, so its activity is its rhs — a residual check, not a bug'
+                'an == row holds at the solution, so its activity is its constant — a residual check, not a bug'
             )
 
             with pytest.raises(KeyError, match='unknown constraint'):

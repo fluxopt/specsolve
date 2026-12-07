@@ -551,7 +551,7 @@ class Sweep:
         return self._named('dual', name, per_window=per_window).pipe(collected)
 
     def activity(self, name: str, *, per_window: bool = False) -> pl.DataFrame:
-        """One constraint's left-hand side at every slice's solution.
+        """The value of one constraint's terms at every slice's solution.
 
         [`primal`][]'s shape and arguments, and carried only where the sweep
         was asked for it with ``outputs={'activity'}``. In the answer of an

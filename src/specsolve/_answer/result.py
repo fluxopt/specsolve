@@ -132,21 +132,21 @@ class ConstraintRow:
             coordinate as one string, ``t=1, g=gas``, in its variable's
             dimension order.
         sense: ``<=``, ``>=`` or ``==``.
-        rhs: What the left-hand side is compared against.
+        constant: What the row's terms are compared against.
     """
 
     name: str
     coordinate: Mapping[str, object]
     terms: pl.DataFrame
     sense: str
-    rhs: float
+    constant: float
 
     #: How many terms a line spells out before it summarises instead.
     display_terms = 12
 
     def __str__(self) -> str:
         """The row as one line: ``balance[snapshot=1]: +1 p[…] +50 p[…] >= 60``."""
-        return f'{_named_at(self.name, self.coordinate)}: {self._body()} {self.sense} {_number(self.rhs)}'
+        return f'{_named_at(self.name, self.coordinate)}: {self._body()} {self.sense} {_number(self.constant)}'
 
     #: The line, not the field-by-field dataclass dump.
     __repr__ = __str__
@@ -188,7 +188,7 @@ class InfeasibleSubsystem:
     per member, constraints first.
 
     Attributes:
-        constraints: ``(dims…, sense, rhs)`` per constraint with a row in it,
+        constraints: ``(dims…, sense, constant)`` per constraint with a row in it,
             in entry order, its rows in index order.
         bounds: ``(dims…, bound, value)`` per variable with a bound in it,
             in entry order. ``bound`` is ``lower`` or ``upper``.
@@ -200,7 +200,7 @@ class InfeasibleSubsystem:
     def __str__(self) -> str:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
-            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} {member["sense"]} {_number(member["rhs"])}'
+            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} {member["sense"]} {_number(member["constant"])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
@@ -258,8 +258,8 @@ class Diagnostics:
     bound_range: pl.DataFrame
 
     #: ``(constraint, smallest, largest)`` — the same for each constraint's
-    #: right-hand sides, over the rows that survived.
-    rhs_range: pl.DataFrame
+    #: constants, over the rows that survived.
+    constant_range: pl.DataFrame
 
     #: The same pair for the objective's coefficients, or ``None`` where the
     #: spec declares no objective and where every term of one cancelled.
@@ -538,7 +538,7 @@ class Result:
 
         [`dual`][]'s shape and order, and the row's own sign on every sink.
         Where every column is bounded only below, by zero, the proof is
-        ``Σ weight * right-hand side > 0``.
+        ``Σ weight * constant > 0``.
 
         ``highs`` always produces a certificate; ``gurobi`` needs
         ``{'InfUnbdInfo': 1}`` and ``xpress`` needs ``{'presolve': 0}`` in
@@ -559,7 +559,7 @@ class Result:
         return _named(self._dual_rays, name, 'constraint').pipe(collected)
 
     def activity(self, name: str) -> pl.DataFrame:
-        """The left-hand side of constraint *name* at the solution — ``(dims…, value)``, [`dual`][]'s shape and order.
+        """The value of constraint *name*'s terms at the solution — ``(dims…, value)``, [`dual`][]'s shape and order.
 
         The solver's own number, not a recomputation, and readable whenever
         there is a solution, a mixed-integer one included. Carried only where
@@ -577,8 +577,8 @@ class Result:
         """How far constraint *name* is from binding at the solution — ``(dims…, value)``, [`dual`][]'s shape and order.
 
         Non-negative wherever the row holds, whichever side a term is written
-        on: ``rhs - lhs`` for ``<=``, ``lhs - rhs`` for ``>=``, and
-        ``-|rhs - lhs|`` for ``==``, which holds only at zero. A binding row
+        on: ``constant - activity`` for ``<=``, ``activity - constant`` for ``>=``, and
+        ``-|constant - activity|`` for ``==``, which holds only at zero. A binding row
         reads zero, and a violated one, such as at an incumbent within the
         solver's tolerance, reads below zero by how much. Computed from
         [`activity`][], so readable wherever it is, and carried only where
@@ -612,7 +612,7 @@ class Result:
     def constraint_basis(self, name: str) -> pl.DataFrame:
         """The basis status of each row of constraint *name* where the solve ended — ``(dims…, value)``, [`dual`][]'s shape and order.
 
-        In [`variable_basis`][]'s words, with the right-hand side as the
+        In [`variable_basis`][]'s words, with the constant as the
         row's bound: a binding ``<=`` row is ``at_upper``, a binding ``>=``
         row ``at_lower``, a binding ``==`` row ``fixed``, and a row that is
         not binding ``basic``. Carried only where the solve was asked for it

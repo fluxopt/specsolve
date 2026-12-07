@@ -253,10 +253,10 @@ class TestTheMagnitudeRanges:
 
         assert reported == ['capped'], '`free` is lower: 0 with no upper, so it has no finite bound and no row'
 
-    def test_the_rhs_range_is_read_per_constraint_like_the_coefficients(self):
+    def test_the_constant_range_is_read_per_constraint_like_the_coefficients(self):
         """The fourth range a solver prints, and the last one answerable per entry."""
         with sps.build(BOUNDS, BOUNDS_SOURCES) as model:
-            seen = model.diagnostics().rhs_range
+            seen = model.diagnostics().constant_range
 
         assert seen.to_dicts() == [
             {'constraint': 'large_rhs', 'smallest': 250000.0, 'largest': 250000.0},
@@ -273,7 +273,7 @@ class TestTheMagnitudeRanges:
 
         assert ratio(seen.coefficient_range) == 1.0, 'every coefficient in this model is 1'
         assert ratio(seen.bound_range) == pytest.approx(2e7), 'the bounds are the fault, and only this field says so'
-        assert ratio(seen.rhs_range) == 1.0, 'each constraint has one right-hand side, so none spreads'
+        assert ratio(seen.constant_range) == 1.0, 'each constraint has one constant, so none spreads'
         assert seen.objective_range == (1.0, 2.0), 'costs are a separate axis with a separate repair'
 
     def test_a_model_with_no_objective_has_no_objective_range(self):

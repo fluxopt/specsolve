@@ -43,10 +43,10 @@ class ColumnVectors:
 
 @dataclass(frozen=True)
 class RowVectors:
-    """A sense code and a right-hand side, each as long as the model has rows."""
+    """A sense code and a constant, each as long as the model has rows."""
 
     sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
-    rhs: Floats
+    constant: Floats
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ SENSE = pl.Enum(list(SENSE_CODES))
 class SinkTables:
     r"""The built model, as a sink sees it.
 
-    ``cols`` (lb, ub, vtype), ``obj`` (col, coeff), ``rows`` (row, sense, rhs)
+    ``cols`` (lb, ub, vtype), ``obj`` (col, coeff), ``rows`` (row, sense, constant)
     and ``matrix`` in CSR: ``(col, coeff)`` in row-major order, with
     ``row_starts[r] : row_starts[r + 1]`` the half-open span row ``r`` owns.
     The objective constant lives outside the tables, having no column to
@@ -196,21 +196,21 @@ class SinkTables:
 
         It stops at the sense, a [`SENSE_CODES`][] byte, because that is where
         the solvers part — HiGHS wants ``lower``/``upper``, the others a
-        comparison and right-hand side. A row with no coefficient gets a comparison
+        comparison and constant. A row with no coefficient gets a comparison
         nothing can fail (``>=`` against ``-infinity``) rather than the
         ``== 0`` that would be an equality the model never stated.
         """
         sided = self.rows.select(
             ROW,
             pl.col('sense').to_physical().cast(pl.UInt8).alias('op'),
-            'rhs',
+            'constant',
         )
         if sided.height == self.row_count:
-            return RowVectors(sense=sided['op'].to_numpy(), rhs=sided['rhs'].to_numpy())
+            return RowVectors(sense=sided['op'].to_numpy(), constant=sided['constant'].to_numpy())
         at = sided[ROW].to_numpy()
         return RowVectors(
             sense=_scattered(self.row_count, at, sided['op'].to_numpy(), SENSE_CODES['>=']),
-            rhs=_scattered(self.row_count, at, sided['rhs'].to_numpy(), -infinity),
+            constant=_scattered(self.row_count, at, sided['constant'].to_numpy(), -infinity),
         )
 
     @cached_property
@@ -226,7 +226,7 @@ class SinkTables:
         The counts, which column each coefficient sits in, each row's comparison,
         each column's type, every SOS member, the quadratic objective's
         pattern and each quadratic *constraint* whole — coefficients and
-        right-hand side — do not, so a model whose digest moved is loaded
+        constant — do not, so a model whose digest moved is loaded
         again. A quadratic objective coefficient that merely changed is pushed.
 
         Every vector read has an order contract, so two builds of one model
@@ -241,7 +241,7 @@ class SinkTables:
             self.qmatrix[COL_L].to_numpy(),
             self.qmatrix[COL_R].to_numpy(),
             self.qmatrix[COEFF].to_numpy(),
-            self.rows.filter(pl.col(ROW) >= self.linear_row_count)['rhs'].to_numpy(),
+            self.rows.filter(pl.col(ROW) >= self.linear_row_count)['constant'].to_numpy(),
             self.rows['sense'].to_physical().to_numpy(),
             self.matrix[COL].to_numpy(),
             self.row_starts,
