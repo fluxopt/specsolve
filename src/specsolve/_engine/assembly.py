@@ -430,7 +430,7 @@ class Assembly:
             return self._without_a_row(name, c)
         terms = self._lhs_minus_rhs(name, c)
         index = self._row_index(name, c, presences_of(terms.every))
-        placement = self._assigned_rows(name, c, index)
+        placement = self._row_placement(name, c, index)
         return self._rhs_and_coefficients(name, c, placement, terms)
 
     def _row_index(self, name: str, c: program.Constraint, presences: Sequence[Presence]) -> pl.DataFrame:
@@ -446,7 +446,7 @@ class Assembly:
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         return index
 
-    def _assigned_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Placement:
+    def _row_placement(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Placement:
         """The rows *index* lists, assigned to constraint *name*: a read of the solution finds it there, and the next free row moves past them."""
         placement = self.constraints[name] = indices.placement(
             self.scope, ('constraint', name), c.dims, c.where, index, self.n_rows
@@ -477,7 +477,7 @@ class Assembly:
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self._assigned_rows(name, c, self._empty_table(c.dims, ROW))
+        self._row_placement(name, c, self._empty_table(c.dims, ROW))
         return _stack([], _ROWS), None, None
 
     def _lhs_minus_rhs(self, name: str, c: program.Constraint) -> ExpressionTerms:
