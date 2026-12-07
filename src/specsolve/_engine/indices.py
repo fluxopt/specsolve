@@ -58,7 +58,7 @@ class Placement:
         """This entry's share of a solver vector — a slice, never a join."""
         return values.slice(self.start, self.height)
 
-    def laid_out(self, values: pl.Series) -> pl.LazyFrame:
+    def by_coordinate(self, values: pl.Series) -> pl.LazyFrame:
         """``(dims…, values.name)``: each coordinate beside its [`share`][] of *values*, in index order.
 
         Projected after the share is attached, never ``select(*dims)`` first:
@@ -120,7 +120,7 @@ def table(
     Returns:
         ``(dims…, index)`` in that column order and in index order; the next
         free index is ``start`` plus its height, each column in one chunk, so
-        a table laid out against it is written as one parquet row group
+        a table of values by coordinate on it is written as one parquet row group
         rather than one per chunk the cross join left. With no dimensions it is
         ``([`UNIT`][], index)``, the column a reader keys a scalar on, since selecting
         nothing drops the empty product's one row.
