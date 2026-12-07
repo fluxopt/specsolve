@@ -282,7 +282,7 @@ class Assembly:
     def _spliced_bounds(self, cols: pl.DataFrame, name: str) -> pl.DataFrame:
         """*cols* with the share of variable *name* read again off the data attached now."""
         held = self.variables[name]
-        share = self._columns(name, self.program.variables[name], held.table)
+        share = self._bounds(name, self.program.variables[name], held)
         return _spliced(cols, held.start, held.start + held.height, share)
 
     def _spliced_constraint(
@@ -294,10 +294,10 @@ class Assembly:
         in it.
         """
         held, c = self.constraints[name], self.program.constraints[name]
-        terms = self._terms(name, c)
+        terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
         read = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = self._shares(name, c, held, read)
+        share, coefficients, _ = self._rhs_and_coefficients(name, c, held, read)
         at = rows.get_column(ROW)
         lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')
         rows = _spliced(rows, lo, hi, share)
@@ -334,43 +334,44 @@ class Assembly:
     # ------------------------------------------------------------------
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """One variable indexed, numbered and filled: its index table, and its share of ``cols``.
+        """One variable's share of ``cols``: its columns found and claimed, then their bounds read.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
         position is its solver column index.
         """
-        held = self._number_variable(name, v, self._index_variable(v))
-        if not held.height:
-            return _stack([], _COLS)
-        return self._columns(name, v, held.table)
+        index = self._column_index(v)
+        columns = self._claimed_columns(name, v, index)
+        return self._bounds(name, v, columns)
 
-    def _index_variable(self, v: program.Variable) -> pl.DataFrame:
+    def _column_index(self, v: program.Variable) -> pl.DataFrame:
         """The coordinates *v* is built at, each with its column, counted from the next free one."""
         if is_empty(v, self.attached):
             return self._empty_table(v.dims, COL)
         return indices.table(self.scope, v.dims, v.where, COL, self.n_cols)
 
-    def _number_variable(self, name: str, v: program.Variable, indexed: pl.DataFrame) -> indices.Indexed:
-        """Variable *name* held over *indexed*, where an entry built later reads it; the next free column moves past it."""
+    def _claimed_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Indexed:
+        """The columns *index* lists, claimed for variable *name*: an entry built later reads it there, and the next free column moves past them."""
         held = self.variables[name] = indices.indexed(
-            self.scope, ('variable', name), v.dims, v.where, indexed, self.n_cols
+            self.scope, ('variable', name), v.dims, v.where, index, self.n_cols
         )
         self.n_cols += held.height
         return held
 
-    def _columns(self, name: str, v: program.Variable, table: pl.LazyFrame) -> pl.DataFrame:
-        """The share of ``cols`` for the variable indexed by *table*, its bounds read off the data attached now.
+    def _bounds(self, name: str, v: program.Variable, columns: indices.Indexed) -> pl.DataFrame:
+        """Variable *name*'s share of ``cols``, one row per column of *columns*: its bounds read off the data attached now, and its domain.
 
         The bounds are collected in memory: they are parameters looked up onto
         column indices already in memory, and polars 2.0's streaming engine
         runs that ordered join 4.6 to 5.5 times slower than its in-memory one
         on the nodal benchmark at sizes m and l (#1857).
         """
+        if not columns.height:
+            return _stack([], _COLS)
         lb, ub = pl.col('lb').cast(pl.Float64), pl.col('ub').cast(pl.Float64)
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
         with in_memory():
-            bounds = self.builder.bounds(table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
+            bounds = self.builder.bounds(columns.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
             bounded = indices.in_position_order(bounds.pipe(collected), COL)
         sides = bounded.select(_magnitude_sides(('lb', 'ub'))).row(0, named=True)
         _record(self.measured.bounds, name, _magnitudes(sides))
@@ -416,7 +417,7 @@ class Assembly:
         return built
 
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """One constraint indexed, numbered and filled: its ``rows``, its share of the matrix, and its quadratic share.
+        """One constraint's ``rows``, its share of the matrix and its quadratic share: its rows found and claimed, then read.
 
         Every row absence leaves is built, a row with no variable term too:
         ``0 >= 10`` is infeasible. A constraint whose ``where`` admits no row
@@ -424,12 +425,12 @@ class Assembly:
         """
         if is_empty(c, self.attached) or not self._admitted_rows(c):
             return self._without_a_row(name, c)
-        terms = self._terms(name, c)
-        indexed = self._index_constraint(name, c, presences_of(terms.every))
-        held = self._number_constraint(name, c, indexed)
-        return self._shares(name, c, held, terms)
+        terms = self._lhs_minus_rhs(name, c)
+        index = self._row_index(name, c, presences_of(terms.every))
+        rows = self._claimed_rows(name, c, index)
+        return self._rhs_and_coefficients(name, c, rows, terms)
 
-    def _index_constraint(self, name: str, c: program.Constraint, presences: Sequence[Presence]) -> pl.DataFrame:
+    def _row_index(self, name: str, c: program.Constraint, presences: Sequence[Presence]) -> pl.DataFrame:
         """The coordinates *c* is built at, each with its row, counted from the next free one.
 
         A constraint without a ``where`` is indexed only once *presences*, the
@@ -437,15 +438,15 @@ class Assembly:
         full product of its dimensions. The rows they take are counted under
         *name* as omitted.
         """
-        indexed = indices.table(self.scope, c.dims, c.where, ROW, self.n_rows, presences)
-        if presences and (omitted := self._admitted_rows(c) - indexed.height):
+        index = indices.table(self.scope, c.dims, c.where, ROW, self.n_rows, presences)
+        if presences and (omitted := self._admitted_rows(c) - index.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
-        return indexed
+        return index
 
-    def _number_constraint(self, name: str, c: program.Constraint, indexed: pl.DataFrame) -> indices.Indexed:
-        """Constraint *name* held over *indexed*, where a read finds it; the next free row moves past it."""
+    def _claimed_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Indexed:
+        """The rows *index* lists, claimed for constraint *name*: a read finds it there, and the next free row moves past them."""
         held = self.constraints[name] = indices.indexed(
-            self.scope, ('constraint', name), c.dims, c.where, indexed, self.n_rows
+            self.scope, ('constraint', name), c.dims, c.where, index, self.n_rows
         )
         self.n_rows += held.height
         return held
@@ -473,22 +474,22 @@ class Assembly:
         change nothing but the cost: each query planned costs a fixed
         time that an entry without a row never earns back.
         """
-        self._number_constraint(name, c, self._empty_table(c.dims, ROW))
+        self._claimed_rows(name, c, self._empty_table(c.dims, ROW))
         return _stack([], _ROWS), None, None
 
-    def _terms(self, name: str, c: program.Constraint) -> ExpressionTerms:
+    def _lhs_minus_rhs(self, name: str, c: program.Constraint) -> ExpressionTerms:
         """*c* as the terms of ``lhs - rhs``, which its sense compares with zero."""
         admits = declares_quadratic(c)
         lhs = self.builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
         rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
         return lhs - rhs
 
-    def _shares(
+    def _rhs_and_coefficients(
         self, name: str, c: program.Constraint, held: indices.Indexed, terms: ExpressionTerms
     ) -> _ConstraintShare:
         """Constraint *name*'s ``rows``, its share of the matrix and its quadratic share, read off the data attached now.
 
-        *terms* are those of ``lhs - rhs`` ([`_terms`][]), and a share is read
+        *terms* are those of ``lhs - rhs`` ([`_lhs_minus_rhs`][]), and a share is read
         only for the kinds handed over: an update that leaves the coefficients
         alone hands over no linear term. The queries are planned, collected in one pass, then checked: the
         [`coverage`][] checks run in the index table's order, before an
