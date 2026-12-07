@@ -22,12 +22,12 @@ from specsolve._engine import coverage, indices, steps
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty, specialized_on
-from specsolve._engine.terms import Term, presences_of
+from specsolve._engine.terms import ExpressionTerms, Term, map_terms, presences_of
 from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
 from specsolve._sinks.tables import SENSE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from mathspec.program import Program
     from polars._typing import PolarsDataType
@@ -46,26 +46,6 @@ _Args = ParamSpec('_Args')
 
 #: One constraint's ``rows``, its share of the matrix, and its quadratic share.
 _ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]
-
-#: One constraint's linear, quadratic and constant terms, each with its sign.
-_Terms = tuple[list[tuple[Term, float]], list[tuple[Term, float]], list[tuple[Term, float]]]
-
-
-@dataclass(frozen=True)
-class _IndexedConstraint:
-    """One constraint with its rows numbered and its terms planned: what [`Assembly._shares`][specsolve._engine.assembly.Assembly._shares] fills.
-
-    The terms are signed as [`Assembly._terms`][specsolve._engine.assembly.Assembly._terms]
-    signs them. A share is read only for the terms handed over, so an update
-    that leaves the coefficients alone hands over no linear term.
-    """
-
-    name: str
-    constraint: program.Constraint
-    held: indices.Indexed
-    linear: list[tuple[Term, float]]
-    quadratic: list[tuple[Term, float]]
-    constant: list[tuple[Term, float]]
 
 
 #: The tables a sink reads, as schemas.
@@ -332,10 +312,10 @@ class Assembly:
         in it.
         """
         held, c = self.constraints[name], self.program.constraints[name]
-        linear, _, constant = self._terms(name, c)
+        terms = self._terms(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
-        entry = _IndexedConstraint(name, c, held, linear if scaled else [], [], constant)
-        share, coefficients, _ = steps.run(self._shares(entry))
+        read = ExpressionTerms(terms.linear if scaled else (), terms.constant)
+        share, coefficients, _ = steps.run(self._shares(name, c, held, read))
         at = rows.get_column(ROW)
         lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')
         rows = _spliced(rows, lo, hi, share)
@@ -473,7 +453,7 @@ class Assembly:
         ]
         return steps.together([self._fill_constraint(*entry) for entry in numbered], then_raise=failed)
 
-    def _index_constraint(self, name: str, c: program.Constraint) -> Steps[tuple[pl.DataFrame, _Terms | None]]:
+    def _index_constraint(self, name: str, c: program.Constraint) -> Steps[tuple[pl.DataFrame, ExpressionTerms | None]]:
         """The coordinates *c* is built at, each with its row, counted from zero, and the terms that narrow them.
 
         A constraint without a ``where`` is indexed only once the presences of
@@ -487,7 +467,7 @@ class Assembly:
         if is_empty(c, self.attached) or not self._admitted_rows(c):
             return self._empty_table(c.dims, ROW), None
         terms = self._terms(name, c)
-        presences = presences_of([p for part in terms for p, _ in part])
+        presences = presences_of([*terms.linear, *terms.quadratic, *terms.constant])
         indexed = yield from indices.table_steps(self.scope, c.dims, c.where, ROW, 0, presences)
         if presences and (omitted := self._admitted_rows(c) - indexed.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
@@ -505,7 +485,7 @@ class Assembly:
         return held
 
     def _fill_constraint(
-        self, name: str, c: program.Constraint, held: indices.Indexed, terms: _Terms | None
+        self, name: str, c: program.Constraint, held: indices.Indexed, terms: ExpressionTerms | None
     ) -> Steps[_ConstraintShare]:
         """Constraint *name*'s ``rows``, its share of the matrix, and its quadratic share.
 
@@ -514,7 +494,7 @@ class Assembly:
         """
         if terms is None:
             return _stack([], _ROWS), None, None
-        return (yield from self._shares(_IndexedConstraint(name, c, held, *terms)))
+        return (yield from self._shares(name, c, held, terms))
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """What an empty entry gets in place of its index table: its columns, no rows.
@@ -532,23 +512,21 @@ class Assembly:
             return self.attached.product_size(c.dims)
         return indices.admitted(self.scope, c.dims, c.where).height
 
-    def _terms(self, name: str, c: program.Constraint) -> _Terms:
-        """*c* as its linear, quadratic and constant terms, each signed for ``lhs - rhs``.
-
-        A linear or a quadratic term keeps the side it was written on; a constant term moves to the right.
-        """
+    def _terms(self, name: str, c: program.Constraint) -> ExpressionTerms:
+        """*c* as the terms of ``lhs - rhs``, which its sense compares with zero."""
         admits = declares_quadratic(c)
         lhs = self.builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
         rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
-        linear = [(p, 1.0) for p in lhs.linear] + [(p, -1.0) for p in rhs.linear]
-        quadratic = [(p, 1.0) for p in lhs.quadratic] + [(p, -1.0) for p in rhs.quadratic]
-        constant = [(p, 1.0) for p in rhs.constant] + [(p, -1.0) for p in lhs.constant]
-        return linear, quadratic, constant
+        return lhs + map_terms(rhs, self.builder.negated)
 
-    def _shares(self, entry: _IndexedConstraint) -> Steps[_ConstraintShare]:
-        """*entry*'s ``rows``, its share of the matrix and its quadratic share, read off the data attached now.
+    def _shares(
+        self, name: str, c: program.Constraint, held: indices.Indexed, terms: ExpressionTerms
+    ) -> Steps[_ConstraintShare]:
+        """Constraint *name*'s ``rows``, its share of the matrix and its quadratic share, read off the data attached now.
 
-        Its queries are planned, asked for in one round, then checked: the
+        *terms* are those of ``lhs - rhs`` ([`_terms`][]), and a share is read
+        only for the kinds handed over: an update that leaves the coefficients
+        alone hands over no linear term. The queries are planned, asked for in one round, then checked: the
         [`coverage`][] checks run in the index table's order, before an
         aggregate can hide a gap. The rows leave in row order, which the joins
         of the constant side do not keep: sorted here, one entry at a time,
@@ -558,17 +536,15 @@ class Assembly:
         none. Both shares are ``None`` for a constraint handed neither a
         linear nor a quadratic term.
         """
-        name, c, held, linear = entry.name, entry.constraint, entry.held, entry.linear
+        linear = terms.linear
         subject = f"constraint '{name}'"
         divisors = program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs))
-        counted = coverage.null_constant_counts(
-            coverage.narrowed_to_rows(held.table, [p for p, _ in entry.constant]), divisors
-        )
-        rows_query, gaps = coverage.constant_side(self.scope, held.table, entry.constant, c)
-        computed = self._computed_coefficients(c, held.start, *linear[0]) if held.dense and len(linear) == 1 else None
+        counted = coverage.null_constant_counts(coverage.narrowed_to_rows(held.table, terms.constant), divisors)
+        rows_query, gaps = coverage.constant_side(self.scope, held.table, terms.constant, c)
+        computed = self._computed_coefficients(c, held.start, linear[0]) if held.dense and len(linear) == 1 else None
         queries = (
             ((ROW, COL), None if computed is not None else self._linear_query(held, linear)),
-            ((ROW, COL_L, COL_R), self._quadratic_query(held, entry.quadratic)),
+            ((ROW, COL_L, COL_R), self._quadratic_query(held, terms.quadratic)),
         )
         asked = {keys: query for keys, query in queries if query is not None}
         constants, (built,), stacked = yield from steps.ask_groups(counted, [rows_query], asked.values())
@@ -579,7 +555,7 @@ class Assembly:
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
         )
         _record(self.measured.rhs, name, _magnitudes(sides.row(0, named=True)))
-        if not linear and not entry.quadratic:
+        if not linear and not terms.quadratic:
             return rows, None, None
         collapsed = {}
         for keys, share, answer in zip(asked, stacked, read, strict=True):
@@ -591,9 +567,9 @@ class Assembly:
             matrix, spread = computed, (1.0, 1.0)
         if linear:
             _record(self.measured.coefficients, name, spread)
-        return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if entry.quadratic else None
+        return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if terms.quadratic else None
 
-    def _linear_query(self, held: indices.Indexed, linear: list[tuple[Term, float]]) -> pl.LazyFrame | None:
+    def _linear_query(self, held: indices.Indexed, linear: Sequence[Term]) -> pl.LazyFrame | None:
         """*linear* placed on the rows *held* indexes as ``(row, col, coeff)``, stacked; ``None`` without a term.
 
         The stack is sorted in its query, on one integer ordered as
@@ -606,13 +582,13 @@ class Assembly:
             self._placed(held, p).select(
                 ROW,
                 pl.col(COL).cast(_DTYPES[COL]).alias(COL),
-                (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
+                pl.col(COEFF).cast(pl.Float64),
             )
-            for p, sign in linear
+            for p in linear
         ]
         return pl.concat(tables).sort(pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64))
 
-    def _computed_coefficients(self, c: program.Constraint, start: int, p: Term, sign: float) -> pl.DataFrame | None:
+    def _computed_coefficients(self, c: program.Constraint, start: int, p: Term) -> pl.DataFrame | None:
         """The coefficients of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
 
         ``None`` unless *p* is a bare variable or a sum of one
@@ -626,9 +602,10 @@ class Assembly:
         condition keeps are one digit of a column's position: they are counted
         on the first dimension the condition reads, and its others count as one.
         """
-        name = self.builder.bare_variable(p)
-        if name is None or set(p.dims) != set(c.dims):
+        bare = self.builder.bare_variable(p)
+        if bare is None or set(p.dims) != set(c.dims):
             return None
+        name, coefficient = bare
         held = self.variables[name]
         read = () if held.present is None else held.present.keys
         over = tuple(d for d in held.dims if d not in c.dims)
@@ -644,7 +621,7 @@ class Assembly:
                     np.arange(start, start + math.prod(sizes[d] for d in c.dims)), math.prod(sizes[d] for d in over)
                 ),
                 COL: held.start + _row_major_grid((*c.dims, *over), held.dims, sizes),
-                COEFF: np.full(held.height, sign),
+                COEFF: np.full(held.height, coefficient),
             }
         )
 
@@ -666,7 +643,7 @@ class Assembly:
             return terms.with_columns(row.alias(ROW))
         return join_on(held.table, terms, p.dims, 'inner')
 
-    def _quadratic_query(self, held: indices.Indexed, quadratic: list[tuple[Term, float]]) -> pl.LazyFrame | None:
+    def _quadratic_query(self, held: indices.Indexed, quadratic: Sequence[Term]) -> pl.LazyFrame | None:
         """*quadratic* placed on the rows *held* indexes as ``(row, col_l, col_r, coeff)``, stacked; ``None`` without a term.
 
         Pairs are ordered by column index, for [`_build_objective`][]'s
@@ -678,9 +655,9 @@ class Assembly:
             self._placed(held, p).select(
                 ROW,
                 *_ordered_pair(),
-                (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
+                pl.col(COEFF).cast(pl.Float64),
             )
-            for p, sign in quadratic
+            for p in quadratic
         ]
         return pl.concat(tables)
 

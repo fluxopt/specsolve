@@ -127,12 +127,13 @@ def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyF
 def constant_side(
     scope: Scope,
     rows: pl.LazyFrame,
-    terms: Sequence[tuple[Term, float]],
+    terms: Sequence[Term],
     c: program.Constraint,
 ) -> tuple[pl.LazyFrame, dict[str, frozenset[str]]]:
     """One constraint's rows as ``(row, sense, rhs)``, and a gap column per constant term that is owed its rows.
 
-    A coordinate a term has no row for contributes zero, and the coverage
+    *terms* are the constant terms of ``lhs - rhs``, so the right-hand side is
+    their sum, negated. A coordinate a term has no row for contributes zero, and the coverage
     check rides on the same pass: [`refuse_uncovered`][] reads the gap
     columns. Only a term with a parameter under it is owed: one whose
     parameters all stand beside a variable is a coefficient, and its zero is
@@ -148,11 +149,11 @@ def constant_side(
     accumulated = pl.lit(0.0, dtype=pl.Float64)
     gaps: dict[str, frozenset[str]] = {}
     carrier = rows
-    for i, (p, sign) in enumerate(terms):
+    for i, p in enumerate(terms):
         column = f'__const {i}__'
         aggregated = constant_scalar(p).rename({CONSTANT: column})
         carrier = join_on(carrier, aggregated, p.dims, 'left')
-        accumulated = accumulated + sign * pl.col(column).fill_null(0.0)
+        accumulated = accumulated - pl.col(column).fill_null(0.0)
         if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):
             continue
         gap = pl.col(column).is_null()

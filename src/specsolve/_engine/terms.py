@@ -233,6 +233,12 @@ class ExpressionTerms:
     constant: tuple[Term, ...]
     quadratic: tuple[Term, ...] = ()
 
+    def __add__(self, other: ExpressionTerms) -> ExpressionTerms:
+        """The terms of the two expressions added."""
+        return ExpressionTerms(
+            self.linear + other.linear, self.constant + other.constant, self.quadratic + other.quadratic
+        )
+
 
 def constant_scalar(p: Term) -> pl.LazyFrame:
     """The constant term summed per coordinate: ``(dims…, CONSTANT)``."""
