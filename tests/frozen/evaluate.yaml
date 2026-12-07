@@ -62,6 +62,16 @@ cases:
     sources: {<<: *three_hours, weight: {generator: [wind, gas], value: [2.0, 0.0]}}
     call: {evaluate: cost / weight}
     expect: {value: {wind: 0.5}}
+  - id: an-infinite-value-under-a-quotient-is-refused-by-name
+    why: An infinite cost over a weight that has a value is no number to report, so the read names the divisor and is not answered with inf.
+    spec: *dispatched
+    patch: {parameters.weight: {dims: [generator]}}
+    sources:
+      <<: *three_hours
+      cost: {generator: [wind, gas], value: [1.0, .inf]}
+      weight: {generator: [wind, gas], value: [2.0, 4.0]}
+    call: {evaluate: cost / weight}
+    expect: {raises: DataError, says: "1 value(s) are not finite where the model divides by 'weight'"}
   - &whole
     <<: *reads
     id: an-operand-that-is-a-sum-is-taken-whole/a-base
