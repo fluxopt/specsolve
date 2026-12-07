@@ -655,6 +655,11 @@ The names the code uses for its own parts. The names a caller meets are in
   beside the table it had when it was made, so a term rewritten any other way
   stops being one.
 
+**Laid out**
+: A solver vector's share for one entry, each value beside its coordinate in
+  index order: how a solution becomes the entry's table
+  (`Placement.laid_out`, and `readback.laid_out` with its labels as strings).
+
 **Read by position** and **read by join**
 : Two ways to line data up with a table. Read by join, it is keyed by its
   dimension columns and joined on them. Read by position, it is keyed by each
