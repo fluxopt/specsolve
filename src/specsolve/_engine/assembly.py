@@ -732,10 +732,8 @@ def sparse_parameters(attached: AttachedSources) -> dict[str, tuple[int, int]]:
     for name, p in attached.program.parameters.items():
         if not p.dims:
             continue
-        coordinates = attached.product_size(p.dims)
-        rows = attached.parameter_rows[name]
-        if rows < coordinates:
-            sparse[name] = (coordinates, rows)
+        if not attached.is_dense(name):
+            sparse[name] = (attached.product_size(p.dims), attached.parameter_rows[name])
     return sparse
 
 
