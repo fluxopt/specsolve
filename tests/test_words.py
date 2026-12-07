@@ -1,8 +1,10 @@
 """One word per meaning: the words the glossary does not use stay out of specsolve's prose.
 
-The table that ends ``docs/reference/glossary.md`` lists each word this project
-does not use and the word to write instead; this module reads it from there, so
-the glossary is the one home of both.
+Two tables list each word this project does not use and the word to write
+instead: the one that ends ``docs/reference/glossary.md``, for the words a
+caller meets, and the one under ARCHITECTURE's Internal names, for the code's
+own parts. This module reads them from there, so those pages are the one home
+of both.
 
 Prose is a docstring, a comment or a string literal in ``src/`` and ``tests/``,
 the ``why:`` and ``xfail:`` of a case under ``tests/frozen/``,
@@ -32,14 +34,22 @@ import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GLOSSARY = ROOT / 'docs' / 'reference' / 'glossary.md'
+
+#: Each page with a table of words not used, and the heading above it.
+TABLES = (
+    (ROOT / 'docs' / 'reference' / 'glossary.md', '## Words this project does not use'),
+    (ROOT / 'docs' / 'development' / 'architecture.md', '### Words the code does not use'),
+)
 
 
 def _instead() -> dict[str, str]:
-    """``{word: what to write}`` off the glossary's table of words not used, plurals included."""
-    section = GLOSSARY.read_text().split('## Words this project does not use', 1)[1]
-    rows = re.findall(r'^\| (`.+?) \| (.+?) \|$', section, re.MULTILINE)
-    assert rows, 'the glossary ends with its table of words this project does not use'
+    """``{word: what to write}`` off each table of words not used, plurals included."""
+    rows = []
+    for page, heading in TABLES:
+        section = re.split(r'^#{2,3} ', page.read_text().split(heading, 1)[1], flags=re.MULTILINE)[0]
+        found = re.findall(r'^\| (`.+?) \| (.+?) \|$', section, re.MULTILINE)
+        assert found, f'{page.name} has its table of words not used under {heading!r}'
+        rows += found
     instead = {}
     for words, write in rows:
         for word in re.findall(r'`([^`]+)`', words):

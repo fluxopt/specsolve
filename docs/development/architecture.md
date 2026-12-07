@@ -629,6 +629,19 @@ The names the code uses for its own parts. The names a caller meets are in
 : One slice's answer copied into the next slice's data; how a slice's sources
   cross to a worker (`_sweep/solve_over.py`).
 
+### Words the code does not use
+
+Each word on the left is a retired name for a part of the code.
+`tests/test_words.py` refuses it as it refuses the words in
+[the glossary's table](../reference/glossary.md#words-this-project-does-not-use).
+
+| Not | Write |
+| --- | --- |
+| `wave` | batch, for variables built in one collect |
+| `positional term`, `positional terms` | a term read by position |
+| `join path` | read by join |
+| `parameter column`, `parameter columns` | a parameter read by position |
+
 ## Extension checklists
 
 **Add a macro or named expression:** edit YAML.
