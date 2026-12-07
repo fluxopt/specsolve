@@ -108,17 +108,17 @@ def _members(
     """
     found = found.with_columns(pl.col(index).cast(pl.Int64))
     out = {}
-    for name, held in indexed.items():
-        mine = found.filter((pl.col(index) >= held.start) & (pl.col(index) < held.start + held.height))
+    for name, placement in indexed.items():
+        mine = found.filter((pl.col(index) >= placement.start) & (pl.col(index) < placement.start + placement.height))
         if not mine.height:
             continue
         table = (
-            held.table.with_columns(pl.col(index).cast(pl.Int64))
+            placement.table.with_columns(pl.col(index).cast(pl.Int64))
             .join(mine.lazy(), on=index)
             .sort(index, *carried)
-            .select(*held.dims, *carried)
+            .select(*placement.dims, *carried)
         )
-        out[name] = _as_strings(table, attached, held.dims).pipe(collected)
+        out[name] = _as_strings(table, attached, placement.dims).pipe(collected)
     return out
 
 
@@ -170,14 +170,14 @@ def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
     """
     wanted = coefficients[COL].to_numpy()
     named = []
-    for variable, held in model.variables.items():
-        inside = wanted[(wanted >= held.start) & (wanted < held.start + held.height)]
+    for variable, placement in model.variables.items():
+        inside = wanted[(wanted >= placement.start) & (wanted < placement.start + placement.height)]
         if not inside.size:
             continue
-        at = pl.Series('#position', inside - held.start, dtype=pl.UInt32)
-        picked = held.table.select(pl.col(COL), *(pl.col(d) for d in held.dims)).select(pl.all().gather(at))
-        schema = held.table.collect_schema()
-        rendered = coordinate_expr({d: schema[d] for d in held.dims})
+        at = pl.Series('#position', inside - placement.start, dtype=pl.UInt32)
+        picked = placement.table.select(pl.col(COL), *(pl.col(d) for d in placement.dims)).select(pl.all().gather(at))
+        schema = placement.table.collect_schema()
+        rendered = coordinate_expr({d: schema[d] for d in placement.dims})
         named.append(
             picked.select(
                 pl.col(COL).alias(COL),
@@ -227,14 +227,14 @@ def _entry_names(indexed: Mapping[str, indices.Indexed], kind: str) -> pl.Series
     arrives in index order, so the concatenation is in solver order.
     """
     names = []
-    for name, held in indexed.items():
-        dims = held.dims
+    for name, placement in indexed.items():
+        dims = placement.dims
         cleaned = [pl.col(d).cast(pl.String).str.replace_all(_UNSAFE_IN_A_NAME, '_') for d in dims]
         if cleaned:
             spelled = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
-            frame = held.table.select(*dims, spelled.alias('#name')).pipe(collected)
+            frame = placement.table.select(*dims, spelled.alias('#name')).pipe(collected)
         else:
-            frame = pl.DataFrame({'#name': [f'{name}()'] * held.height}, schema={'#name': pl.String})
+            frame = pl.DataFrame({'#name': [f'{name}()'] * placement.height}, schema={'#name': pl.String})
         _refuse_a_shared_name(frame, name, dims, kind)
         names.append(frame.get_column('#name'))
     return pl.concat(names) if names else pl.Series('#name', [], dtype=pl.String)
@@ -254,12 +254,12 @@ def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...],
     )
 
 
-def laid_out(attached: AttachedSources, held: indices.Indexed, values: pl.Series) -> pl.LazyFrame:
+def laid_out(attached: AttachedSources, placement: indices.Indexed, values: pl.Series) -> pl.LazyFrame:
     """One entry's coordinates in index order, beside its share of *values*.
 
     Dimension columns leave as ``String`` ([`_as_strings`][]).
     """
-    return _as_strings(held.valued(values), attached, held.dims)
+    return _as_strings(placement.valued(values), attached, placement.dims)
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:
@@ -330,28 +330,30 @@ def reordered(
         SpecsolveError: An entry whose saved table misses a coordinate the
             rebuilt model holds — the table is not this model's answer.
     """
-    in_start_order = sorted((held.start, name) for name, held in indexed.items())
+    in_start_order = sorted((placement.start, name) for name, placement in indexed.items())
     aligned = [_aligned(attached, name, indexed[name], tables.get(name)) for _, name in in_start_order]
     return pl.concat(aligned) if aligned else pl.Series(_SOLUTION, [], dtype=pl.Float64)
 
 
-def _aligned(attached: AttachedSources, name: str, held: indices.Indexed, stored: pl.DataFrame | None) -> pl.Series:
+def _aligned(
+    attached: AttachedSources, name: str, placement: indices.Indexed, stored: pl.DataFrame | None
+) -> pl.Series:
     """One entry's saved values in its index order — its slice of the vector.
 
     An entry the rebuild leaves wholly absent has an empty slice, so a
     missing *stored* is no error there.
     """
-    if held.height == 0:
+    if placement.height == 0:
         return pl.Series(_SOLUTION, [], dtype=pl.Float64)
     if stored is None:
         raise SpecsolveError(
             f"the saved answer holds no '{name}' table, but this model builds it, so it is not this model's "
             f'answer. Re-solve rather than read.'
         )
-    dims = held.dims
+    dims = placement.dims
     if not dims:
         return stored[VALUE].rename(_SOLUTION)
-    order = _as_strings(held.table.select(*dims).pipe(collected), attached, dims).with_row_index(_INDEX_ORDER)
+    order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(_INDEX_ORDER)
     joined = order.join(stored, on=list(dims), how='left').sort(_INDEX_ORDER)
     if joined[VALUE].null_count():
         raise SpecsolveError(
@@ -403,7 +405,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     dims = builder.scope.spanned(terms)
     carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
-    coverage.refuse_null_constants(
+    coverage.refuse_undefined_constants(
         [_gaps(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)],
         program.parameters_of(*coverage.divisors_of(expr)),
         context,
@@ -502,12 +504,12 @@ def _place(
     """
     positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
     placed = 0
-    for name, held in indexed.items():
-        dims = list(held.dims)
+    for name, placement in indexed.items():
+        dims = list(placement.dims)
         before = previous.get(name)
         if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
             continue
-        here = laid_out(attached, held, positions).select(
+        here = laid_out(attached, placement, positions).select(
             *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(_INDEX_ORDER)
         )
         given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)

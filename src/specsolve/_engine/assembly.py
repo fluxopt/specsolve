@@ -279,9 +279,9 @@ class Assembly:
 
     def _spliced_bounds(self, cols: pl.DataFrame, name: str) -> pl.DataFrame:
         """*cols* with the share of variable *name* read again off the data attached now."""
-        held = self.variables[name]
-        share = self._columns(name, self.program.variables[name], held.table)
-        return _spliced(cols, held.start, held.start + held.height, share)
+        placement = self.variables[name]
+        share = self._columns(name, self.program.variables[name], placement.table)
+        return _spliced(cols, placement.start, placement.start + placement.height, share)
 
     def _spliced_constraint(
         self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
@@ -291,16 +291,18 @@ class Assembly:
         Its coefficients are read again only where *changed* scales a variable
         in it.
         """
-        held, c = self.constraints[name], self.program.constraints[name]
+        placement, c = self.constraints[name], self.program.constraints[name]
         linear, _, constant = self._terms(name, c)
-        share = self._constant_side(name, c, held.table, constant)
+        share = self._constant_side(name, c, placement.table, constant)
         _record(self.measured.rhs, name, share, 'rhs')
         at = rows.get_column(ROW)
-        lo, hi = at.search_sorted(held.start, 'left'), at.search_sorted(held.start + held.height, 'left')
+        lo, hi = at.search_sorted(placement.start, 'left'), at.search_sorted(placement.start + placement.height, 'left')
         rows = _spliced(rows, lo, hi, share)
         if _coefficient_parameters(c) & set(changed):
-            coefficients = self._linear_share(name, c, held, linear)
-            matrix, starts = _respliced(matrix, starts, held.start, held.start + held.height, coefficients)
+            coefficients = self._linear_share(name, c, placement, linear)
+            matrix, starts = _respliced(
+                matrix, starts, placement.start, placement.start + placement.height, coefficients
+            )
             _record(self.measured.coefficients, name, coefficients, COEFF)
         return rows, matrix, starts
 
@@ -384,16 +386,16 @@ class Assembly:
         ascending in weight, so a sink reads a set's edges off the neighbouring
         row.
         """
-        held = self.variables[s.variable]
+        placement = self.variables[s.variable]
         along = self.attached.dimensions[s.along].size
         stride = self.attached.product_size(v.dims[v.dims.index(s.along) + 1 :])
         span = along * stride
 
-        if held.dense:
-            table = pl.select(pl.int_range(held.height, dtype=pl.Int64).alias('#position')).lazy()
-            place, col = pl.col('#position'), (pl.col('#position') + held.start)
+        if placement.dense:
+            table = pl.select(pl.int_range(placement.height, dtype=pl.Int64).alias('#position')).lazy()
+            place, col = pl.col('#position'), (pl.col('#position') + placement.start)
         else:
-            table = held.table
+            table = placement.table
             place, col = self.scope.row_major(v.dims, self.scope.position_of), pl.col(COL)
         placed = table.select(
             ((place // span) * stride + place % stride).alias('#set position'),
@@ -403,7 +405,7 @@ class Assembly:
 
         position = pl.col('#set position')
         grouped = placed if placed.get_column('#set position').is_sorted() else placed.sort('#set position', 'weight')
-        contiguous = position if held.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
+        contiguous = position if placement.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
         built = grouped.select(
             (contiguous + self.n_sets).cast(_DTYPES['set']).alias('set'),
             pl.lit(s.sos_type, dtype=_DTYPES['type']).alias('type'),
@@ -433,18 +435,18 @@ class Assembly:
         if presences and (omitted := self._admitted_rows(c) - indexed.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         self.n_rows = start + indexed.height
-        held = self.constraints[name] = indices.indexed(
+        placement = self.constraints[name] = indices.indexed(
             self.scope, ('constraint', name), c.dims, c.where, indexed, start
         )
 
-        rows = self._constant_side(name, c, held.table, constant)
+        rows = self._constant_side(name, c, placement.table, constant)
         _record(self.measured.rhs, name, rows, 'rhs')
 
         if not linear and not quadratic:
             return rows, None, None
 
-        matrix = self._linear_share(name, c, held, linear)
-        qmatrix = self._quadratic_share(held, quadratic, name, c)
+        matrix = self._linear_share(name, c, placement, linear)
+        qmatrix = self._quadratic_share(placement, quadratic, name, c)
         _record(self.measured.coefficients, name, matrix, COEFF)
         return rows, matrix, qmatrix
 
@@ -492,23 +494,23 @@ class Assembly:
         return linear, quadratic, constant
 
     def _linear_share(
-        self, name: str, c: program.Constraint, held: indices.Indexed, linear: list[tuple[Term, float]]
+        self, name: str, c: program.Constraint, placement: indices.Indexed, linear: list[tuple[Term, float]]
     ) -> pl.DataFrame:
-        """*c*'s *linear* terms placed on the rows *held* indexes, as [`_matrix_share`][] returns them.
+        """*c*'s *linear* terms placed on the rows *placement* indexes, as [`_matrix_share`][] returns them.
 
         A constraint built at every coordinate whose one term is a variable
         or a sum of one computes its coefficients ([`_computed_coefficients`][]).
         """
         if not linear:
             return _stack([], _MATRIX)
-        if held.dense and len(linear) == 1:
-            share = self._computed_coefficients(c, held.start, *linear[0])
+        if placement.dense and len(linear) == 1:
+            share = self._computed_coefficients(c, placement.start, *linear[0])
             if share is not None:
                 return share
         tables = []
         for p, sign in linear:
             tables.append(
-                self._placed(held, p).select(
+                self._placed(placement, p).select(
                     ROW,
                     pl.col(COL).cast(_DTYPES[COL]).alias(COL),
                     (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
@@ -533,22 +535,22 @@ class Assembly:
         name = self.builder.bare_variable(p)
         if name is None or set(p.dims) != set(c.dims):
             return None
-        held = self.variables[name]
-        read = () if held.present is None else held.present.keys
-        over = tuple(d for d in held.dims if d not in c.dims)
-        first = held.dims.index(read[0]) if read else 0
-        if not held.height or not set(read) <= set(over) or held.dims[first : first + len(read)] != read:
+        placement = self.variables[name]
+        read = () if placement.present is None else placement.present.keys
+        over = tuple(d for d in placement.dims if d not in c.dims)
+        first = placement.dims.index(read[0]) if read else 0
+        if not placement.height or not set(read) <= set(over) or placement.dims[first : first + len(read)] != read:
             return None
-        sizes = {d: self.attached.dimensions[d].size for d in held.dims}
-        kept = held.height // math.prod(sizes[d] for d in held.dims if d not in read)
+        sizes = {d: self.attached.dimensions[d].size for d in placement.dims}
+        kept = placement.height // math.prod(sizes[d] for d in placement.dims if d not in read)
         sizes |= dict.fromkeys(read[1:], 1) | dict.fromkeys(read[:1], kept)
         return pl.DataFrame(
             {
                 ROW: np.repeat(
                     np.arange(start, start + math.prod(sizes[d] for d in c.dims)), math.prod(sizes[d] for d in over)
                 ),
-                COL: held.start + _row_major_grid((*c.dims, *over), held.dims, sizes),
-                COEFF: np.full(held.height, sign),
+                COL: placement.start + _row_major_grid((*c.dims, *over), placement.dims, sizes),
+                COEFF: np.full(placement.height, sign),
             }
         )
 
@@ -562,15 +564,15 @@ class Assembly:
         rows needs no sort.
         """
         subject = f"constraint '{name}'"
-        coverage.refuse_null_constants(
+        coverage.refuse_undefined_constants(
             coverage.narrowed_to_rows(table, [p for p, _ in constant]),
             program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs)),
             subject,
         )
         return indices.in_position_order(coverage.constant_side(self.scope, table, constant, c, subject), ROW)
 
-    def _placed(self, held: indices.Indexed, p: Term) -> pl.LazyFrame:
-        """*p*'s nonzero coefficients beside the row of *held* each lands on.
+    def _placed(self, placement: indices.Indexed, p: Term) -> pl.LazyFrame:
+        """*p*'s nonzero coefficients beside the row of *placement* each lands on.
 
         A term over every dimension of a dense constraint computes its row
         from its own coordinate: the row-major position, which is how
@@ -582,14 +584,14 @@ class Assembly:
         its coordinate.
         """
         terms = _without_zeros(p.table)
-        if held.dense and set(p.dims) == set(held.dims):
-            row = pl.lit(held.start, dtype=pl.Int64) + self.scope.row_major(held.dims, self.scope.position_of)
+        if placement.dense and set(p.dims) == set(placement.dims):
+            row = pl.lit(placement.start, dtype=pl.Int64) + self.scope.row_major(placement.dims, self.scope.position_of)
             return terms.with_columns(row.alias(ROW))
-        return join_on(held.table, terms, p.dims, 'inner')
+        return join_on(placement.table, terms, p.dims, 'inner')
 
     def _quadratic_share(
         self,
-        held: indices.Indexed,
+        placement: indices.Indexed,
         quadratic: list[tuple[Term, float]],
         name: str,
         c: program.Constraint,
@@ -602,7 +604,7 @@ class Assembly:
         if not quadratic:
             return None
         tables = [
-            self._placed(held, p).select(
+            self._placed(placement, p).select(
                 ROW,
                 *_ordered_pair(),
                 (sign * pl.col(COEFF)).cast(pl.Float64).alias(COEFF),
@@ -619,7 +621,7 @@ class Assembly:
         scatter keeps only the last write.
         """
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
-        coverage.refuse_null_constants(
+        coverage.refuse_undefined_constants(
             [p.table for p in terms.constant], program.parameters_of(*coverage.divisors_of(o.expression)), 'objective'
         )
         constant = 0.0
