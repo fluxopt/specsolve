@@ -359,7 +359,7 @@ class Assembly:
         entries = [(name, self.program.variables[name]) for name in names]
         indexes, failed = attempted([self._column_index(v) for _, v in entries])
         assigned = [
-            (name, v, self._assigned_columns(name, v, index))
+            (name, v, self._column_placement(name, v, index))
             for (name, v), index in zip(entries, indexes, strict=False)
         ]
         shares, failed_later = attempted([self._bounds(*entry) for entry in assigned])
@@ -373,7 +373,7 @@ class Assembly:
             return self._empty_table(v.dims, COL)
         return (yield from indices.table(self.scope, v.dims, v.where, COL, 0))
 
-    def _assigned_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
+    def _column_placement(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
         """The columns *index* lists, counted from the next free one and assigned to variable *name*.
 
         An entry built later finds it there, and the next free column moves past them.
@@ -452,7 +452,7 @@ class Assembly:
         ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
         indexes, failed = attempted([self._row_index(name, c) for name, c in ordered])
         assigned = [
-            (name, c, self._assigned_rows(name, c, index), terms)
+            (name, c, self._row_placement(name, c, index), terms)
             for (name, c), (index, terms) in zip(ordered, indexes, strict=False)
         ]
         shares, failed_later = attempted([self._rhs_and_coefficients(*entry) for entry in assigned])
@@ -480,7 +480,7 @@ class Assembly:
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         return index, terms
 
-    def _assigned_rows(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Placement:
+    def _row_placement(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Placement:
         """The rows *index* lists, counted from the next free one and assigned to constraint *name*.
 
         A read of the solution finds it there, and the next free row moves past them.
