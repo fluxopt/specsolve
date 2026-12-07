@@ -343,7 +343,7 @@ class Assembly:
         position is its solver column index.
         """
         index = self._column_index(v)
-        placement = self._assigned_columns(name, v, index)
+        placement = self._column_placement(name, v, index)
         return self._bounds(name, v, placement)
 
     def _column_index(self, v: program.Variable) -> pl.DataFrame:
@@ -352,7 +352,7 @@ class Assembly:
             return self._empty_table(v.dims, COL)
         return indices.table(self.scope, v.dims, v.where, COL, self.n_cols)
 
-    def _assigned_columns(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
+    def _column_placement(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
         """The columns *index* lists, assigned to variable *name*: an entry built later finds it there, and the next free column moves past them."""
         placement = self.variables[name] = indices.placement(
             self.scope, ('variable', name), v.dims, v.where, index, self.n_cols
