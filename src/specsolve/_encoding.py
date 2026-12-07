@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 from mathspec.program import Parameter
 
-from specsolve._attached import AttachedSources, Dimension, label_product, row_major
+from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
@@ -260,10 +260,10 @@ def _coordinate_positions(
         return None
     if any(table.schema[d] != dimensions[d].dtype for d in dims):
         return None
-    if math.prod(dimensions[d].size for d in dims) >= 2**63:
+    positions = Positions(dims, tuple(dimensions[d].size for d in dims))
+    if positions.size >= 2**63:
         return None
-    sizes = (dimensions[d].size for d in dims)
-    return table.select(row_major(sizes, (dimensions[d].position(pl.col(d)) for d in dims))).to_series()
+    return table.select(positions.of(lambda d: dimensions[d].position(pl.col(d)))).to_series()
 
 
 def _refuse_a_missing_row(kind: str, name: str, rows: pl.DataFrame, columns: Mapping[str, Dimension]) -> None:

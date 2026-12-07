@@ -85,12 +85,12 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
     """
     key = (condition, dims)
     if key not in scope.admitted:
-        read = _read(dims, condition)
-        if read and len(read) < len(dims):
-            scope.admitted[key] = _spread(scope, dims, read, admitted(scope, read, condition))
+        condition_dims = _condition_dims(dims, condition)
+        if condition_dims and len(condition_dims) < len(dims):
+            scope.admitted[key] = _spread(scope, dims, condition_dims, admitted(scope, condition_dims, condition))
         else:
             keys, position = dims or (UNIT,), '#position'
-            kept = narrowed(scope, dims, condition).select(*keys, _row_major(scope, dims).alias(position))
+            kept = narrowed(scope, dims, condition).select(*keys, _position(scope, dims).alias(position))
             scope.admitted[key] = in_position_order(kept.pipe(collected), position).select(*keys).rechunk()
     return scope.admitted[key]
 
@@ -126,16 +126,16 @@ def table(
         nothing drops the empty product's one row.
     """
     keys, position = dims or (UNIT,), '#position'
-    read = _read(dims, condition, presences)
-    if presences and read and len(read) < len(dims):
-        kept = table(scope, read, condition, position, 0, presences).select(*read)
-        return _numbered(_spread(scope, dims, read, kept), dims, index, start)
+    condition_dims = _condition_dims(dims, condition, presences)
+    if presences and condition_dims and len(condition_dims) < len(dims):
+        kept = table(scope, condition_dims, condition, position, 0, presences).select(*condition_dims)
+        return _numbered(_spread(scope, dims, condition_dims, kept), dims, index, start)
     if condition is None and not presences:
-        numbers = pl.lit(start, dtype=pl.Int64) + _row_major(scope, dims)
+        numbers = pl.lit(start, dtype=pl.Int64) + _position(scope, dims)
         numbered = scope.product(dims).select(*keys, numbers.alias(index)).pipe(collected)
         return in_position_order(numbered, index).with_columns(pl.col(index).set_sorted()).rechunk()
     if condition is None:
-        placed = scope.product(dims).select(*keys, _row_major(scope, dims).alias(position))
+        placed = scope.product(dims).select(*keys, _position(scope, dims).alias(position))
     else:
         kept = admitted(scope, dims, condition)
         if not presences:
@@ -166,12 +166,12 @@ def placement(
     height = table.height
     if height == scope.attached.product_size(dims):
         return Placement(dims, table.lazy(), start, height, None)
-    read = _read(dims, condition)
-    if read and len(read) < len(dims):
+    condition_dims = _condition_dims(dims, condition)
+    if condition_dims and len(condition_dims) < len(dims):
         assert condition is not None
-        kept = admitted(scope, read, condition)
-        if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in read)) == height:
-            return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), read, of=of))
+        kept = admitted(scope, condition_dims, condition)
+        if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in condition_dims)) == height:
+            return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
     coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
     return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
@@ -191,51 +191,57 @@ def nothing(scope: Scope, dims: tuple[str, ...], index: str) -> pl.DataFrame:
     return pl.DataFrame(schema=schema | {index: pl.Int64})
 
 
-def _read(dims: tuple[str, ...], condition: program.Mask | None, presences: Sequence[Presence] = ()) -> tuple[str, ...]:
+def _condition_dims(
+    dims: tuple[str, ...], condition: program.Mask | None, presences: Sequence[Presence] = ()
+) -> tuple[str, ...]:
     """The dimensions of *dims* that *condition* or one of *presences* reads: an entry's rows differ along no other."""
     reads = {d for x in presences for d in x.join_columns} | set(condition.dims if condition is not None else ())
     return tuple(d for d in dims if d in reads)
 
 
-def _spread(scope: Scope, dims: tuple[str, ...], read: tuple[str, ...], survivors: pl.DataFrame) -> pl.DataFrame:
-    """Every coordinate of *dims* whose *read* coordinates are among *survivors*, in row-major order, each column in one chunk."""
+def _spread(
+    scope: Scope, dims: tuple[str, ...], condition_dims: tuple[str, ...], survivors: pl.DataFrame
+) -> pl.DataFrame:
+    """Every coordinate of *dims* whose *condition_dims* coordinates are among *survivors*, in row-major order, each column in one chunk."""
     position = '#position'
-    placed = _in_index_order(scope, dims, read, survivors).select(*dims, _row_major(scope, dims).alias(position))
+    placed = _in_index_order(scope, dims, condition_dims, survivors).select(
+        *dims, _position(scope, dims).alias(position)
+    )
     return in_position_order(placed.pipe(collected), position).select(*dims).rechunk()
 
 
 def _in_index_order(
-    scope: Scope, dims: tuple[str, ...], read: tuple[str, ...], survivors: pl.DataFrame
+    scope: Scope, dims: tuple[str, ...], condition_dims: tuple[str, ...], survivors: pl.DataFrame
 ) -> pl.LazyFrame:
-    """Every row of *dims* whose *read* coordinates are among *survivors*, with its positions, in row-major order.
+    """Every row of *dims* whose *condition_dims* coordinates are among *survivors*, with its positions, in row-major order.
 
     *survivors* is distinct and in row-major order. Built one run of
-    consecutive read or free dimensions at a time: a free run is crossed with
-    its product, and a read run joined with the survivors' distinct
-    coordinates up to it, on the read dimensions before it. Each join keeps
+    consecutive condition or free dimensions at a time: a free run is crossed
+    with its product, and a condition run joined with the survivors' distinct
+    coordinates up to it, on the condition dimensions before it. Each join keeps
     its left side's order, then its right's; left to polars, a cross join
     loops over its larger side outermost, so the order would follow the sizes.
     """
     out: pl.LazyFrame | None = None
     seen: tuple[str, ...] = ()
-    for is_read, dimensions in itertools.groupby(dims, key=lambda d: d in read):
+    for in_condition, dimensions in itertools.groupby(dims, key=lambda d: d in condition_dims):
         run = tuple(dimensions)
-        on = seen if is_read else ()
-        if is_read:
+        on = seen if in_condition else ()
+        if in_condition:
             seen = (*seen, *run)
             part = survivors.lazy().select(*seen, *(scope.position_of(d).alias(position_column(d)) for d in run))
-            if seen != read:
+            if seen != condition_dims:
                 part = part.unique(maintain_order=True)
         else:
             part = scope.product(run)
         out = part if out is None else join_on(out, part, on, 'inner', maintain_order='left_right')
-    assert out is not None, 'a table with a read and a free dimension has a run of each'
+    assert out is not None, 'a table with a condition and a free dimension has a run of each'
     return out
 
 
-def _row_major(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
-    """[`Scope.row_major`][] over a product table, which carries its positions."""
-    return scope.row_major(dims, lambda d: pl.col(position_column(d)))
+def _position(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
+    """Each coordinate's [position][specsolve._attached.Positions] over a product table, which carries its dimensions' positions."""
+    return scope.attached.positions(dims).of(lambda d: pl.col(position_column(d)))
 
 
 def in_position_order(materialised: pl.DataFrame, position: str) -> pl.DataFrame:
