@@ -35,7 +35,7 @@ that evidence at the load; a subclass owns **the handoff**:
 | `Solver.start_from_basis(basis)` / `start_from_values(values)` | `_start_from_basis` / `_start_from_values`, plus the refusal of either that does not span the model |
 | `Solver.push(tables)` | only after `loaded` matched the digest: `_change_coefficients` for the coefficients that changed, then `_push` |
 | `_load(tables)` | hand the model over and hold what reads it back |
-| `_push(tables)` | new bounds, costs and right-hand sides |
+| `_push(tables)` | new bounds, costs and constants |
 | `_change_coefficients(rows, cols, values)` | set existing coefficients to new values |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_objective(tables)`, `_primal()`, `_dual()`, `_activity()` | one value each off the last solve |
@@ -88,7 +88,7 @@ solves with HiGHS.
 ## The contract
 
 A sink takes a `SinkTables` and nothing else: the tables `cols`
-(lb, ub, vtype), `obj` (col, coeff), `rows` (row, sense, rhs), `matrix`
+(lb, ub, vtype), `obj` (col, coeff), `rows` (row, sense, constant), `matrix`
 (col, coeff) in CSR with its row starts, `quad` (col_l, col_r, coeff),
 `qmatrix` (row, col_l, col_r, coeff) and `sos` (set, type, col, weight), plus
 the counts it chunks by and the objective's sense and constant — those last

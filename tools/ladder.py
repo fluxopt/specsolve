@@ -405,7 +405,7 @@ def index(stamped: dict) -> str:
         " 1e-6, or inside the range of duals PyPSA's model admits on that row — against the negative where the"
         ' file writes the row negated; an integer model has none |\n'
         '| **linopy lane** | `tests/linopy_lane` | `n.optimize.create_model()` | label for label:'
-        ' coefficients, sense, right-hand side, bounds, integrality, objective terms |\n\n'
+        ' coefficients, sense, constant, bounds, integrality, objective terms |\n\n'
         "Both sides solve one object, the network the rung's script builds — PyPSA directly, specsolve through the"
         " rung's own spec attached to the tables `prep.py` makes of it."
         ' A difference in structure, duals or the linopy lane is allowed only'
@@ -420,7 +420,7 @@ def index(stamped: dict) -> str:
         ' claim is under test. Those names are marked `negated` below; a difference surviving the negation is red.\n\n'
         'A dual that differs is not yet a difference. Where the optimum is degenerate — a unit at its cap exactly'
         ' as the load reaches it — a row has a range of optimal duals, and the two solvers may return different'
-        " ones. The runner moves that row's right-hand side in PyPSA's own model by 0.001 down and up and"
+        " ones. The runner moves that row's constant in PyPSA's own model by 0.001 down and up and"
         " measures the objective's slope on each side; every value between the two slopes is an optimal dual."
         " Ours counts as equal if it lies in that range, and PyPSA's must lie there too, or the run stops. The"
         " count is shown as `inside PyPSA's range`.\n\n"

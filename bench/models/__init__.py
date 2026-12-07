@@ -28,7 +28,7 @@ class Lp(NamedTuple):
         obj: Objective coefficient per column; the sense is always minimise.
         matrix: The constraint matrix, scipy CSR, rows x columns.
         senses: One of `'='` or `'<'` per row.
-        rhs: The right-hand side, one per row.
+        constant: The constant, one per row.
     """
 
     lower: np.ndarray

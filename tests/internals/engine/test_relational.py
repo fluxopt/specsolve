@@ -107,7 +107,9 @@ class TestTheConstantSideOfAConstraint:
             monkeypatch.setattr(coverage, 'constant_query', backwards)
             model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
             rows = model._built.tables.rows
-        assert rows.select(ROW, 'rhs').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], 'each row beside its own new value'
+        assert rows.select(ROW, 'constant').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], (
+            'each row beside its own new value'
+        )
 
 
 #: `on` gates the variable `x`, the constraint `limit` and the region of `used` that `floor` reads.

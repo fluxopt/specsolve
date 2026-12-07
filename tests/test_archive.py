@@ -140,7 +140,7 @@ class TestAnArchivedSolution:
     def test_an_archived_solution_carries_the_activities_it_was_asked_for(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path
     ):
-        """An answer asked for its activities archives each row's left-hand side, and reads it back."""
+        """An answer asked for its activities archives the value of each row's terms, and reads it back."""
         with sps.solve(dispatch_yaml, dispatch_table_inputs, outputs={'activity'}, archive=tmp_path / 'case') as result:
             out = tmp_path / 'case' / 'answer'
             constraints = set(sps.check(dispatch_yaml).constraints)

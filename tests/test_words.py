@@ -67,14 +67,18 @@ CEILING = {
     'declarations': 1,
     'dim': 1,
     'dims': 2,
+    'lhs': 2,
     'lowered': 1,
     'lowers': 2,
+    'rhs': 5,
 }
 
 #: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
 NAME_CEILING = {
     'frame': 4,
+    'lhs': 2,
     'owned': 3,
+    'rhs': 2,
     'slots': 3,
 }
 

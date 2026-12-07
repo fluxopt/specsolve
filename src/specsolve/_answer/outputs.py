@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 #: What an answer carries only where the solve asked for it with ``outputs=``,
 #: beside the primal, the duals and the declared expressions it always
-#: carries. ``activity`` is each constraint's left-hand side at the solution,
+#: carries. ``activity`` is the value of each constraint row's terms at the solution,
 #: ``reduced_cost`` each variable's reduced cost, ``slack`` each
 #: constraint's distance to binding, and ``basis`` the basis status the solve
 #: ended on, of each variable and each constraint.

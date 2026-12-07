@@ -153,7 +153,7 @@ class _Built:
             ('cols', 'ub'),
             ('quad', 'coeff'),
             ('rows', 'row'),
-            ('rows', 'rhs'),
+            ('rows', 'constant'),
         )
         return {
             'structure': np.frombuffer(tables.structure, dtype=np.uint8),

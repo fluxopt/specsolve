@@ -160,7 +160,7 @@ class Gurobi(Solver):
         cols = tables.dense_columns(gurobipy.GRB.INFINITY)
         for attribute, values in (('LB', cols.lb), ('UB', cols.ub), ('Obj', cols.cost)):
             self._m.setAttr(attribute, values)
-        self._m.setAttr('RHS', tables.dense_rows(gurobipy.GRB.INFINITY).rhs[: self._m.NumConstrs])
+        self._m.setAttr('RHS', tables.dense_rows(gurobipy.GRB.INFINITY).constant[: self._m.NumConstrs])
         self._m.ObjCon = tables.objective_constant
         if tables.quad.height:
             _set_quadratic(self._m, tables, cols.cost)
@@ -229,9 +229,9 @@ class Gurobi(Solver):
         return solver_vector(np.concatenate(values))
 
     def _activity(self) -> pl.Series:
-        r"""``rhs - Slack`` for every sense, since Gurobi exposes only the slack.
+        r"""``constant - Slack`` for every sense, since Gurobi exposes only the slack.
 
-        ``QCSlack`` covers a quadratic row's whole left-hand side,
+        ``QCSlack`` covers all of a quadratic row's terms,
         :math:`x^\top Q x + a^\top x`.
         """
         import numpy as np
@@ -343,7 +343,7 @@ def _loaded(tables: SinkTables, environment: Any, gurobipy: Any) -> Any:
         vtype=np.where(cols.integral, 'I', 'C') if cols.integral.any() else None,
         constr_csc=(matrix.data, matrix.indices, matrix.indptr),
         sense=_spelled(gurobipy).astype('S1')[rows.sense[: linear.height]],
-        rhs=rows.rhs[: linear.height],
+        rhs=rows.constant[: linear.height],
         qobj_coo=(quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
     )
     m.update()
@@ -382,7 +382,7 @@ def _add_quadratic_rows(m: Any, columns: list[Any], tables: SinkTables, rows: Ro
             quadratic,
             coefficients[COEFF].to_numpy() if linear else None,
             spelling[rows.sense[row]],
-            float(rows.rhs[row]),
+            float(rows.constant[row]),
             on,
             on,
             linear or None,

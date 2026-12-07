@@ -1,6 +1,6 @@
 """Slack: how far each constraint is from binding, non-negative wherever it holds.
 
-Computed from the activity and the right-hand side; the oracle is arithmetic by hand on rows written both ways round.
+Computed from the activity and the constant; the oracle is arithmetic by hand on rows written both ways round.
 """
 
 from __future__ import annotations
