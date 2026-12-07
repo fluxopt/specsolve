@@ -20,6 +20,7 @@ from specsolve._engine import assembly, coverage, indices, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
+from specsolve._engine.terms import Term
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
@@ -621,7 +622,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix
 
         computed = matrix()
-        monkeypatch.setattr(QueryBuilder, 'bare_variable', lambda self, p: None)
+        monkeypatch.setattr(Term, 'bare', property(lambda self: None))
         joined = matrix()
 
         assert joined.height, 'the constraint placed no coefficient, so the comparison holds nothing'
