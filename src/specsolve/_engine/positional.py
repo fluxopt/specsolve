@@ -248,14 +248,17 @@ def parameter_values(scope: Scope, name: str) -> pl.Series:
         return kept[name]
     dims = tuple(scope.program.parameters[name].dims)
     size = scope.attached.product_size(dims)
-    position = scope.attached.positions(dims).of(scope.position_of).alias(POSITION)
-    table = scope.attached.parameters[name].select(position, VALUE).pipe(collected)
-    at, values = table.get_column(POSITION), table.get_column(VALUE)
-    if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
+    table = (
+        scope.attached.parameters[name]
+        .select(scope.attached.positions(dims).of(scope.position_of).alias(POSITION), VALUE)
+        .pipe(collected)
+    )
+    position, values = table.get_column(POSITION), table.get_column(VALUE)
+    if position.len() == size and (position == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
         kept[name] = values
         return values
-    placed = _scattered(size, at, values)
-    if at.len() != size or placed.null_count():
+    placed = _scattered(size, position, values)
+    if position.len() != size or placed.null_count():
         msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
         raise SpecsolveError(msg)
     kept[name] = placed
@@ -274,17 +277,17 @@ def _variable_columns(scope: Scope, name: str) -> pl.Series:
     return kept[name]
 
 
-def _scattered(size: int, positions: pl.Series, values: pl.Series, fill: int | None = None) -> pl.Series:
-    """*values* at *positions* of *size* positions, *fill* everywhere else.
+def _scattered(size: int, position: pl.Series, values: pl.Series, fill: int | None = None) -> pl.Series:
+    """*values* at each *position* of *size* positions, *fill* everywhere else.
 
     polars 1.33, the floor `pyproject.toml` declares, scatters into a Boolean
     or a String column only at sorted positions, so for a column that is not of
     numbers the positions are sorted first, unless they already are.
     """
-    if not values.dtype.is_numeric() and not positions.is_sorted():
-        order = positions.arg_sort()
-        positions, values = positions.gather(order), values.gather(order)
-    return pl.repeat(fill, size, dtype=values.dtype, eager=True).scatter(positions, values).alias(values.name)
+    if not values.dtype.is_numeric() and not position.is_sorted():
+        order = position.arg_sort()
+        position, values = position.gather(order), values.gather(order)
+    return pl.repeat(fill, size, dtype=values.dtype, eager=True).scatter(position, values).alias(values.name)
 
 
 def _gathered(values: pl.Series, dims: tuple[str, ...], position: pl.Expr) -> pl.Expr:
