@@ -81,7 +81,7 @@ def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
     a collected table changes only for one compared by its table object.
     """
     tables: dict[int, pl.LazyFrame] = {}
-    for p in (*terms.linear, *terms.constant, *terms.quadratic):
+    for p in terms.every:
         tables.setdefault(id(p.table), p.table)
         for x in p.presences:
             tables.setdefault(id(x.table), x.table)
@@ -738,12 +738,7 @@ class _ExpressionWalk:
         term: a term would carry its region's claim, which a pullback
         cannot follow, and be owed at every row it lands on.
         """
-        built = [self._region(r) for r in e.regions if not _zero(r.value)]
-        return ExpressionTerms(
-            tuple(f for c in built for f in c.linear),
-            tuple(f for c in built for f in c.constant),
-            tuple(f for c in built for f in c.quadratic),
-        )
+        return sum((self._region(r) for r in e.regions if not _zero(r.value)), start=ExpressionTerms((), ()))
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept only where that region applies.

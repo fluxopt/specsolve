@@ -270,6 +270,11 @@ class ExpressionTerms:
     constant: tuple[Term, ...]
     quadratic: tuple[Term, ...] = ()
 
+    @property
+    def every(self) -> tuple[Term, ...]:
+        """Every term: the linear ones, then the quadratic, then the constant."""
+        return self.linear + self.quadratic + self.constant
+
     def __add__(self, other: ExpressionTerms) -> ExpressionTerms:
         """The terms of the two expressions added."""
         return ExpressionTerms(
@@ -369,7 +374,7 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
     other terms carry: a second semi join removes no row and still costs a
     pass over every row the first left.
     """
-    absent = [(p, x) for p in (*terms.linear, *terms.quadratic, *terms.constant) for x in p.presences]
+    absent = [(p, x) for p in terms.every for x in p.presences]
     if not absent:
         return terms
 
