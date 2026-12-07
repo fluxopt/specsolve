@@ -55,7 +55,7 @@ A store that cycles inside each season rather than across the modelled period, w
 | Symbol | Meaning |
 |---|---|
 | $`\mathit{release}`$ | `release` over $`\mathcal{T}`$ — energy released in a snapshot |
-| $`\mathit{soc}`$ | `soc` over $`\mathcal{T}`$ — energy held at the end of a snapshot |
+| $`\mathit{soc}`$ | `soc` over $`\mathcal{T}`$ — energy stored at the end of a snapshot |
 
 #### Notation
 
@@ -131,7 +131,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
 
     variables:
       soc:
-        description: energy held at the end of a snapshot
+        description: energy stored at the end of a snapshot
         dims: [snapshot]
         bounds:
           lower: 0

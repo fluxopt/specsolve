@@ -293,7 +293,7 @@ class TestEachStepIsClockedInThePhaseThatNamesIt:
     def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
     ):
-        """An update makes the held solver read its model's digest before the build lets the tables go."""
+        """An update makes the loaded solver read its model's digest before the build lets the tables go."""
         load = dispatch_table_inputs['load']
         halved = {'load': load.with_columns(value=load['value'] * 0.5)}
         out = tmp_path / 'case.zip'

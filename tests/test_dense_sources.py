@@ -1,4 +1,4 @@
-"""A dense parameter table is held to one row per coordinate and real labels, on the path a large table takes.
+"""A dense parameter table must have one row per coordinate and real labels, on the path a large table takes.
 
 PyPSA hands its spec millions of dense rows, checked by position in the product of their dimensions' labels.
 """

@@ -77,7 +77,7 @@ class TestWhatARegionClaimsAndReads:
         linopy_lane = specsolve_linopy.build(path, dict(sources))
         linopy_lane.solve(solver_name='highs', output_flag=False)
 
-        assert relational != relational, 'the relational lane reports no objective — peak is held to step 35'
+        assert relational != relational, 'the relational lane reports no objective — peak is pinned to step 35'
         assert linopy_lane.objective.value != linopy_lane.objective.value, (
             'and the linopy lane reaches the same infeasibility'
         )
@@ -103,7 +103,7 @@ class TestWhatARegionClaimsAndReads:
                 'the linopy lane leaves no ramp row absent either'
             )
             assert run.oracle == pytest.approx(3990.0, rel=RTOL), (
-                'carried is 1 everywhere, so the first position is held to step rather than first_step'
+                'carried is 1 everywhere, so the first position is pinned to step rather than first_step'
             )
 
 

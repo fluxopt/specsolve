@@ -166,7 +166,7 @@ class TestEachLabel:
     @pytest.mark.parametrize(
         'swept',
         [
-            pytest.param(_by_scenario(SWEEP_SHAPES['held']), id='serial'),
+            pytest.param(_by_scenario(SWEEP_SHAPES['in-memory']), id='serial'),
             pytest.param(_by_scenario(SWEEP_SHAPES['threaded']), id='pooled'),
             pytest.param(_rolling, id='rolling'),
             pytest.param(_by_scenario(SWEEP_SHAPES['scanned']), id='scanned-archive'),
@@ -396,7 +396,7 @@ def windowed(coordinates) -> dict:
 
 
 def _in_unit(unit: str, *, nanoseconds: int = 0) -> pl.Series:
-    """``HOURS`` held in *unit*, the first *nanoseconds* past the hour."""
+    """``HOURS`` stored in *unit*, the first *nanoseconds* past the hour."""
     return (
         pl.Series(HOURS).cast(pl.Datetime('ns')) + pl.Series([nanoseconds, *[0] * 5]).cast(pl.Duration('ns'))
     ).dt.cast_time_unit(unit)
@@ -842,7 +842,7 @@ class TestTheSliceKey:
         assert named.primal('soc').columns == ['snapshot', 'value'], 'and the stitched answer carries no key'
 
     def test_an_archive_runs_again_under_the_key_name_the_sweep_ran_with(self, tmp_path):
-        """The key name was an argument of the call, so the axis an archive held ran again keyed by its default."""
+        """The key name was an argument of the call, so the axis an archive stored ran again keyed by its default."""
         axis = sps.EachLabel('scenario', key_name='draw')
         sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), axis, archive=tmp_path / 'study')
         study = sps.read_archive(tmp_path / 'study')

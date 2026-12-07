@@ -29,7 +29,7 @@ models:
     variables:
       level: {dims: [g, t], where: usable > 0, bounds: {lower: 0, upper: 10}}
       take: {dims: [g, t], bounds: {lower: 0, upper: 10}}
-    constraints: {held: {dims: [g, t], expression: 'take <= sum_back(level, along=t, window=width)'}}
+    constraints: {capped: {dims: [g, t], expression: 'take <= sum_back(level, along=t, window=width)'}}
     objective: {sense: maximize, expression: 'sum(sum(take, over=g), over=t) - 1000 * sum(sum(level, over=g), over=t)'}
   - &day_window
     description: A minimum up time that stops at each representative day.
@@ -89,7 +89,7 @@ data:
 cases:
   - &per_entity
     id: a-window-width-may-differ-per-entity/acyclic
-    why: window= names a parameter, so each unit is held on for its own width, and nothing beyond the axis is reached.
+    why: window= names a parameter, so each unit stays on for its own width, and nothing beyond the axis is reached.
     spec: *up_time
     sources: *start_last
     call: both
@@ -120,7 +120,7 @@ cases:
            'slow,0': 0, 'slow,1': 0, 'slow,2': 0, 'slow,3': 0, 'slow,4': 1}
   - <<: *per_entity
     id: a-window-at-the-first-position-is-short-not-empty
-    why: The lags past the start contribute a zero and not an absence, so a start at the first position is held for its window.
+    why: The lags past the start contribute a zero and not an absence, so a start at the first position lasts its window.
     sources:
       <<: *start_last
       must_start:
@@ -245,7 +245,7 @@ cases:
     id: a-window-over-only-absent-coordinates-is-zero-and-its-row-stands
     why: A width of 1 at the absent snapshot is an empty sum, so its row holds take[1] at 0 rather than dropping (#2092).
     spec: tests/frozen/models/narrowed_operand.yaml
-    patch: {constraints.held: {dims: [t], expression: 'take <= sum_back(level, along=t, window=1)'}}
+    patch: {constraints.capped: {dims: [t], expression: 'take <= sum_back(level, along=t, window=1)'}}
     sources: *one_absent
     call: both
     lp: true
@@ -253,11 +253,11 @@ cases:
   - <<: *absent_slot
     id: an-absent-coordinate-the-window-reaches-is-a-zero-rather-than-a-dropped-row/acyclic
     why: Absence stops at a reduction, so a window reaching one live coordinate is a row and every take is capped (#1059, #1060).
-    patch: {constraints.held: {dims: [t], expression: 'take <= sum_back(level, along=t, window=2)'}}
+    patch: {constraints.capped: {dims: [t], expression: 'take <= sum_back(level, along=t, window=2)'}}
   - <<: *absent_slot
     id: an-absent-coordinate-the-window-reaches-is-a-zero-rather-than-a-dropped-row/wrap
     why: Absence stops at a reduction, so a window reaching one live coordinate is a row and every take is capped (#1059, #1060).
-    patch: {constraints.held: {dims: [t], expression: "take <= sum_back(level, along=t, window=2, edge='wrap')"}}
+    patch: {constraints.capped: {dims: [t], expression: "take <= sum_back(level, along=t, window=2, edge='wrap')"}}
   - id: a-per-entity-window-over-only-absent-coordinates-keeps-that-entitys-row
     why: narrow's window at the absent snapshot reaches that coordinate alone, an empty sum, and its row holds take at 0 (#2092).
     spec: *per_entity_window

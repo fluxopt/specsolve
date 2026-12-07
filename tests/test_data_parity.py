@@ -305,7 +305,7 @@ TEMPORAL_BOUND_SPEC = {
 
 
 def _instants(unit: str, time_zone: str | None = None, *, nanoseconds: int = 0) -> pl.Series:
-    """Two instants a day apart, held in *unit*, the first *nanoseconds* past midnight."""
+    """Two instants a day apart, stored in *unit*, the first *nanoseconds* past midnight."""
     import datetime
 
     midnight = pl.Series([datetime.datetime(2030, 1, 1), datetime.datetime(2030, 1, 2)]).cast(pl.Datetime('ns'))

@@ -126,7 +126,7 @@ DELAYED = {
             'otherwise': 'p',
         }
     },
-    'constraints': {'held': {'dims': ['t', 'g'], 'expression': 'arrival <= 0.5'}},
+    'constraints': {'capped': {'dims': ['t', 'g'], 'expression': 'arrival <= 0.5'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
 }
 
@@ -141,7 +141,7 @@ class TestWhatABuildSkips:
     @pytest.mark.parametrize(
         ('delay', 'terms', 'objective', 'reads'),
         [
-            pytest.param([0, 0], 1, 4.0, 'every p is held to 0.5', id='a-region-that-claims-no-unit-builds-no-term'),
+            pytest.param([0, 0], 1, 4.0, 'every p is capped at 0.5', id='a-region-that-claims-no-unit-builds-no-term'),
             pytest.param(
                 [1, 0],
                 2,
@@ -162,19 +162,19 @@ class TestWhatABuildSkips:
 
         def spied(self, e, what, **kwargs):
             terms = expression(self, e, what, **kwargs)
-            if what == "constraint 'held' lhs":
+            if what == "constraint 'capped' lhs":
                 built.append(len(terms.linear))
             return terms
 
         monkeypatch.setattr(queries_module.QueryBuilder, 'expression', spied)
         with differential(DELAYED, _delayed_sources(delay)) as run:
             assert run.oracle == pytest.approx(objective, rel=RTOL), reads
-        assert built == [terms], f'`held` builds {terms} term(s): one per region that claims a unit'
+        assert built == [terms], f'`capped` builds {terms} term(s): one per region that claims a unit'
 
     @pytest.mark.parametrize(
         ('delay', 'objective', 'reads'),
         [
-            pytest.param([0, 0], 4.0, 'no unit is delayed, so every p is held to 0.5', id='settled-false'),
+            pytest.param([0, 0], 4.0, 'no unit is delayed, so every p is capped at 0.5', id='settled-false'),
             pytest.param(
                 [1, 1], 5.0, 'every unit reads p one step late, so each last p is free up to 1', id='settled-true'
             ),
@@ -214,8 +214,8 @@ class TestWhatABuildSkips:
 
         monkeypatch.setattr(assembly_module.Assembly, '__init__', spied)
         sps.build(DELAYED, _delayed_sources(delay)).close()
-        held = programs[0].constraints['held']
-        left = [e for e in program.walk(held.lhs, held.rhs) if isinstance(e, program.Cases)]
+        capped = programs[0].constraints['capped']
+        left = [e for e in program.walk(capped.lhs, capped.rhs) if isinstance(e, program.Cases)]
         assert not left, f'the build reads {left}, where the data settled every region of it'
 
 

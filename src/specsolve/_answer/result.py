@@ -446,7 +446,7 @@ class Result:
         return replace(self, _answer=replace(self._answer, metrics=metrics))
 
     def _unclosed(self, what: str) -> Tables:
-        """Every table held, by kind, or why nothing here can be read: this result was closed."""
+        """Every table collected, by kind, or why nothing here can be read: this result was closed."""
         if self._expressions is None:
             raise SpecsolveError(
                 f'cannot read {what}: this result was closed, and closing releases its values and its '
@@ -537,7 +537,7 @@ class Result:
         built from.
 
         [`dual`][]'s shape and order, and the row's own sign on every sink.
-        Where every column is held only by a lower bound of zero, the proof is
+        Where every column is bounded only below, by zero, the proof is
         ``Σ weight * right-hand side > 0``.
 
         ``highs`` always produces a certificate; ``gurobi`` needs
@@ -692,9 +692,9 @@ class Result:
                 read.
         """
         self._readable('primal', 'an expression')
-        return self._held_expressions().value(expression)
+        return self._open_expressions().value(expression)
 
-    def _held_expressions(self) -> Expressions:
+    def _open_expressions(self) -> Expressions:
         """The expression readers of a result that is not closed, which every caller has checked."""
         assert self._expressions is not None, 'close() releases the expression readers together with the tables'
         return self._expressions
@@ -716,7 +716,7 @@ class Result:
         if checked_kind(kind) != 'expression':
             return tuple(self._carried(kind))
         self._readable('primal', 'the expressions')
-        return tuple(self._held_expressions().declared)
+        return tuple(self._open_expressions().declared)
 
     def to_pandas(self, name: str, kind: str = 'primal') -> pd.DataFrame:
         """One name's values as a tidy `pandas.DataFrame`.
@@ -768,16 +768,16 @@ class Result:
         Raises:
             SpecsolveError: This result was closed.
         """
-        held = self._unclosed('the solution')
+        tables = self._unclosed('the solution')
         expressions: dict[str, pl.LazyFrame] = {}
         absent: dict[str, str] = {}
-        for name, reader in self._held_expressions().declared.items():
+        for name, reader in self._open_expressions().declared.items():
             try:
                 expressions[name] = reader().lazy()
             except SpecsolveError as why:
                 absent[name] = str(why)
         reasons = {**self._answer.reasons, **({'expression': absent} if absent else {})}
-        return replace(self._answer, tables={**held, 'expression': expressions}, reasons=reasons)
+        return replace(self._answer, tables={**tables, 'expression': expressions}, reasons=reasons)
 
     def close(self) -> None:
         """Release this result's tables, and its hold on the build's index tables, early. Optional.
