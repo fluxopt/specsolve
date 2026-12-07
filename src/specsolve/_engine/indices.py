@@ -59,7 +59,7 @@ class Placement:
         """This entry's share of a solver vector — a slice, never a join."""
         return values.slice(self.start, self.height)
 
-    def valued(self, values: pl.Series) -> pl.LazyFrame:
+    def laid_out(self, values: pl.Series) -> pl.LazyFrame:
         """``(dims…, values.name)``: each coordinate beside its [`share`][] of *values*, in index order.
 
         Projected after the share is attached, never ``select(*dims)`` first:

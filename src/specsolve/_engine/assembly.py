@@ -316,7 +316,7 @@ class Assembly:
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
         affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = run(self._rhs_and_coefficients(name, c, placement, affected))
+        share, coefficients, _ = run(self._constant_and_coefficients(name, c, placement, affected))
         at = rows.get_column(ROW)
         lo, hi = at.search_sorted(placement.start, 'left'), at.search_sorted(placement.start + placement.height, 'left')
         rows = _spliced(rows, lo, hi, share)
@@ -397,8 +397,8 @@ class Assembly:
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
         bounds = self.builder.bounds(placement.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
         bounded = indices.in_position_order((yield from ask(bounds)), COL)
-        answer = yield from ask(bounded.lazy().select(_ask_magnitudes(('lb', 'ub'))))
-        _record(self.measured.bounds, name, _magnitudes(answer.row(0, named=True)))
+        facts = (yield from ask(bounded.lazy().select(_magnitude_facts(('lb', 'ub'))))).row(0, named=True)
+        _record(self.measured.bounds, name, _magnitudes(facts))
         return bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
@@ -441,7 +441,7 @@ class Assembly:
         return built
 
     def _build_constraints(self) -> list[_ConstraintShare]:
-        """Every constraint's rows found at once and assigned in build order, then their right-hand sides and coefficients read off the data at once.
+        """Every constraint's rows found at once and assigned in build order, then their constants and coefficients read off the data at once.
 
         Quadratic constraints build last, so their rows are a contiguous tail
         a sink takes as a slice; the sort is stable, so file order survives in
@@ -455,7 +455,7 @@ class Assembly:
             (name, c, self._row_placement(name, c, index), terms)
             for (name, c), (index, terms) in zip(ordered, indexes, strict=False)
         ]
-        shares, failed_later = attempted([self._rhs_and_coefficients(*entry) for entry in assigned])
+        shares, failed_later = attempted([self._constant_and_coefficients(*entry) for entry in assigned])
         if (error := failed_later or failed) is not None:
             raise error
         return shares
@@ -514,7 +514,7 @@ class Assembly:
         rhs = self.builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
         return lhs - rhs
 
-    def _rhs_and_coefficients(
+    def _constant_and_coefficients(
         self, name: str, c: program.Constraint, placement: indices.Placement, terms: ExpressionTerms | None
     ) -> Collects[_ConstraintShare]:
         """Constraint *name*'s ``rows``, its share of the matrix and its quadratic share, read off the data attached now.
@@ -524,7 +524,7 @@ class Assembly:
         alone hands over no linear term. The queries are planned, asked for in one collect, then checked: the
         [`coverage`][] checks run in the index table's order, before an
         aggregate can hide a gap. The rows leave in row order, which the joins
-        of the constant side do not keep: sorted here, one entry at a time,
+        of the constant do not keep: sorted here, one entry at a time,
         the stack of every entry's rows needs no sort. A constraint built at
         every coordinate whose one linear term is a variable or a sum of one
         computes its coefficients ([`_computed_coefficients`][]) and asks for
@@ -541,7 +541,7 @@ class Assembly:
         counted = coverage.undefined_constant_counts(
             coverage.narrowed_to_rows(placement.table, terms.constant), divisors
         )
-        rows_query, gaps = coverage.rhs_query(self.scope, placement.table, terms.constant, c)
+        rows_query, gaps = coverage.constant_query(self.scope, placement.table, terms.constant, c)
         computed = (
             self._computed_coefficients(c, placement.start, linear[0]) if placement.dense and len(linear) == 1 else None
         )
@@ -553,16 +553,16 @@ class Assembly:
         constants, (built,), stacked = yield from ask_groups(counted, [rows_query], asked.values())
         coverage.refuse_undefined_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
-        (answer,), answers = yield from ask_groups(
-            [rows.lazy().select(_ask_magnitudes(('rhs',)))],
+        (constant_facts,), facts_tables = yield from ask_groups(
+            [rows.lazy().select(_magnitude_facts(('rhs',)))],
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
         )
-        _record(self.measured.rhs, name, _magnitudes(answer.row(0, named=True)))
+        _record(self.measured.rhs, name, _magnitudes(constant_facts.row(0, named=True)))
         if not linear and not terms.quadratic:
             return rows, None, None
         collapsed = {}
-        for keys, share, answer in zip(asked, stacked, answers, strict=True):
-            facts = answer.row(0, named=True)
+        for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
+            facts = facts_table.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#null'], facts['#non_finite'], subject, c.lhs, c.rhs)
             collapsed[keys] = yield from _collapsed_share(share, facts, keys)
         matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], _MATRIX), None))
@@ -707,12 +707,12 @@ class Assembly:
         constants, totals, stacked = yield from ask_groups(counted, sums, asked.values())
         coverage.refuse_undefined_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
-        answers = yield from ask_all(
+        facts_tables = yield from ask_all(
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)]
         )
         collapsed = {}
-        for keys, share, answer in zip(asked, stacked, answers, strict=True):
-            facts = answer.row(0, named=True)
+        for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
+            facts = facts_table.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#null'], facts['#non_finite'], 'objective', o.expression)
             collapsed[keys] = yield from _collapsed_share(
                 share, facts, keys, space=self.n_cols if keys == (COL,) else None
@@ -868,13 +868,13 @@ def _in_build_order[V](measured: dict[str, V], built: Mapping[str, object]) -> d
     return {name: measured[name] for name in built if name in measured}
 
 
-def _counted_from(indexed: pl.DataFrame, index: str, start: int) -> pl.DataFrame:
-    """*indexed*, its *index* counted from zero, counted from *start* instead.
+def _counted_from(table: pl.DataFrame, index: str, start: int) -> pl.DataFrame:
+    """*table*, its *index* counted from zero, counted from *start* instead.
 
     Entries indexed at once learn where they start only once the entries
     before them are counted, so each is indexed from zero and moved here.
     """
-    return indexed.with_columns((pl.col(index) + start).set_sorted()) if start else indexed
+    return table.with_columns((pl.col(index) + start).set_sorted()) if start else table
 
 
 def _record(ranges: dict[str, tuple[float, float]], name: str, magnitudes: tuple[float, float] | None) -> None:
@@ -978,7 +978,7 @@ def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     return terms.filter(pl.col(COEFF).ne_missing(0.0))
 
 
-def _ask_magnitudes(columns: tuple[str, ...]) -> list[pl.Expr]:
+def _magnitude_facts(columns: tuple[str, ...]) -> list[pl.Expr]:
     """The four extremes [`_magnitudes`][] reads, per column.
 
     Expressions rather than a query, so they ride on whichever collect reads the table.
@@ -996,13 +996,13 @@ def _ask_magnitudes(columns: tuple[str, ...]) -> list[pl.Expr]:
     return asked
 
 
-def _magnitudes(answer: Mapping[str, float | None]) -> tuple[float, float] | None:
-    """The smallest and largest magnitude among [`_ask_magnitudes`][]'s answers, or ``None`` where none has one.
+def _magnitudes(facts: Mapping[str, float | None]) -> tuple[float, float] | None:
+    """The smallest and largest magnitude among the facts [`_magnitude_facts`][] asks for, or ``None`` where none has one.
 
     Zero and infinity are dropped, as in the ``Bound`` and ``RHS`` lines a solver prints.
     """
-    lows = [abs(bound) for name, bound in answer.items() if name.startswith('#low') and bound is not None]
-    highs = [abs(bound) for name, bound in answer.items() if name.startswith('#high') and bound is not None]
+    lows = [abs(bound) for name, bound in facts.items() if name.startswith('#low') and bound is not None]
+    highs = [abs(bound) for name, bound in facts.items() if name.startswith('#high') and bound is not None]
     return (min(lows), max(highs)) if lows else None
 
 
@@ -1014,7 +1014,7 @@ def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
     counts; ``#zero``, whether a coefficient is exactly zero; ``#ordered``,
     whether the rows run in key order; ``#repeated``, whether two neighbours
     share every key; ``#max <key>``, each key's largest value; and
-    [`_ask_magnitudes`][] of its coefficients.
+    [`_magnitude_facts`][] of its coefficients.
     """
     coeff = pl.col(COEFF)
     return share.select(
@@ -1024,7 +1024,7 @@ def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
         _in_key_order(keys).all().alias('#ordered'),
         _tied(keys).any().alias('#repeated'),
         *(pl.col(k).max().alias(f'#max {k}') for k in keys),
-        *_ask_magnitudes((COEFF,)),
+        *_magnitude_facts((COEFF,)),
     )
 
 
@@ -1067,8 +1067,8 @@ def _collapsed_share(
     else:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
         share = yield from ask(summed.filter(coeff != 0))
-    answer = yield from ask(share.lazy().select(_ask_magnitudes((COEFF,))))
-    return share, _magnitudes(answer.row(0, named=True))
+    facts = (yield from ask(share.lazy().select(_magnitude_facts((COEFF,))))).row(0, named=True)
+    return share, _magnitudes(facts)
 
 
 def _summed_in_order(ordered: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFrame:

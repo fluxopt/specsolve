@@ -255,11 +255,8 @@ def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...],
 
 
 def laid_out(attached: AttachedSources, placement: indices.Placement, values: pl.Series) -> pl.LazyFrame:
-    """One entry's coordinates in index order, beside its share of *values*.
-
-    Dimension columns leave as ``String`` ([`_as_strings`][]).
-    """
-    return _as_strings(placement.valued(values), attached, placement.dims)
+    """*values* [laid out][specsolve._engine.indices.Placement.laid_out] on *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
+    return _as_strings(placement.laid_out(values), attached, placement.dims)
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:

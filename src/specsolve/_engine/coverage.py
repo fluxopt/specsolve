@@ -124,7 +124,7 @@ def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyF
     ]
 
 
-def rhs_query(
+def constant_query(
     scope: Scope,
     rows: pl.LazyFrame,
     terms: Sequence[Term],
@@ -132,7 +132,7 @@ def rhs_query(
 ) -> tuple[pl.LazyFrame, dict[str, frozenset[str]]]:
     """One constraint's rows as ``(row, sense, rhs)``, and a gap column per constant term that is owed its rows.
 
-    *terms* are the constant terms of ``lhs - rhs``, so the right-hand side is
+    *terms* are the constant terms of ``lhs - rhs``, so the constraint's constant is
     their sum, negated. A coordinate a term has no row for contributes zero, and the coverage
     check rides on the same collect: [`refuse_uncovered`][] reads the gap
     columns. Only a term with a parameter under it is owed: one whose
@@ -175,7 +175,7 @@ def rhs_query(
 
 
 def refuse_uncovered(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]], subject: str) -> pl.DataFrame:
-    """[`rhs_query`][]'s rows, collected, without their gap columns.
+    """[`constant_query`][]'s rows, collected, without their gap columns.
 
     Raises:
         DataError: A constant term with no value at a row it is owed.

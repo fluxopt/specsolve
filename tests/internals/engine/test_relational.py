@@ -98,14 +98,14 @@ class TestTheConstantSideOfAConstraint:
     def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
         """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
         i = [0, 1, 2]
-        rhs_query = coverage.rhs_query
+        constant_query = coverage.constant_query
 
         def backwards(*args):
-            query, gaps = rhs_query(*args)
+            query, gaps = constant_query(*args)
             return query.sort(ROW, descending=True), gaps
 
         with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
-            monkeypatch.setattr(coverage, 'rhs_query', backwards)
+            monkeypatch.setattr(coverage, 'constant_query', backwards)
             model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
             rows = model._built.tables.rows
         assert rows.select(ROW, 'rhs').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], 'each row beside its own new value'

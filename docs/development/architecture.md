@@ -567,9 +567,9 @@ The names the code uses for its own parts. The names a caller meets are in
   value (`coverage.py`). The optimality gap of a solve is the other use of
   the word, and is written out in full.
 
-**Constant side**
-: What a constraint compares its variables to, with every constant moved
-  to the right: the `rhs` of a row (`coverage.rhs_query`).
+**Constant**
+: What a constraint compares its variables to: its constant terms, moved to
+  the right, as the `rhs` of a row (`coverage.constant_query`).
 
 **Solver index**
 : The position of one column or row in the solver: a column index for a
@@ -647,7 +647,7 @@ The names the code uses for its own parts. The names a caller meets are in
 : Where one entry sits in the solver's vector: its index table and the
   contiguous run of solver indices it takes (`Placement`, `indices.py`). A
   constraint is built in three steps, each named for what it returns: its row
-  index, its placement, then its right-hand side and coefficients.
+  index, its placement, then its constant and coefficients.
 
 **Signed variable**
 : A term that is one variable alone, negated or summed over some of its
@@ -665,6 +665,11 @@ The names the code uses for its own parts. The names a caller meets are in
 : Variables that build in one collect: the variables in build order, cut
   before one whose `where` names a variable of the batch (`_batches`,
   `assembly.py`).
+
+**Laid out**
+: A solver vector's share for one entry, each value beside its coordinate in
+  index order: how a solution becomes the entry's table
+  (`Placement.laid_out`, and `readback.laid_out` with its labels as strings).
 
 **Read by position** and **read by join**
 : Two ways to line data up with a table. Read by join, it is keyed by its
