@@ -206,11 +206,11 @@ class AttachedSources:
         """How many coordinates the product of *dims* holds: one for each combination of their labels."""
         return math.prod(self.dimensions[d].size for d in dims)
 
-    def covers(self, parameter: str, dims: tuple[str, ...]) -> bool:
-        """Whether *parameter*, declared over *dims*, has a row at every coordinate of them.
+    def is_dense(self, parameter: str) -> bool:
+        """Whether *parameter* has a row at every coordinate of the dimensions it declares.
 
         [`encoded`][specsolve._encoding.encoded] refuses a repeated coordinate
         and a label its dimension lacks, so a table as tall as the product of
         its dimensions has one row at each.
         """
-        return self.parameter_rows[parameter] == self.product_size(dims)
+        return self.parameter_rows[parameter] == self.product_size(self.program.parameters[parameter].dims)

@@ -20,7 +20,6 @@ from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import coverage, indices, positional
-from specsolve._engine.positional import PositionalTerm
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty, specialized_on
@@ -36,6 +35,7 @@ if TYPE_CHECKING:
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
+    from specsolve._engine.positional import Positional
     from specsolve._engine.terms import Presence
     from specsolve._sinks.tables import Ints
 
@@ -598,7 +598,7 @@ class Assembly:
             return None, {}
         by_position = _read_by_position(linear)
         if by_position is not None:
-            distinct = len({body.last_column for body in by_position}) == len(by_position)
+            distinct = len({p.last_column for p in by_position}) == len(by_position)
             placed = positional.coefficients(by_position, *self._at_positions(placement))
             return placed, {'in_order': True, 'distinct': distinct}
         tables = [
@@ -881,10 +881,10 @@ def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, 
     return new.select(pl.len()).pipe(collected).item() == 0
 
 
-def _read_by_position(terms: Sequence[Term]) -> list[PositionalTerm] | None:
-    """*terms* as the bodies an entry reads at its rows' positions, or ``None`` where one of them is a table to join."""
-    bodies = [p.body for p in terms if isinstance(p.body, PositionalTerm)]
-    return bodies if len(bodies) == len(terms) else None
+def _read_by_position(terms: Sequence[Term]) -> list[Positional] | None:
+    """*terms* as an entry reads them at its rows' positions, or ``None`` where one of them is read by join."""
+    by_position = [p.positional for p in terms if p.positional is not None]
+    return by_position if len(by_position) == len(terms) else None
 
 
 def _in_build_order(

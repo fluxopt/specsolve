@@ -1,26 +1,28 @@
 """Data read by position instead of joined, where it has a value at every coordinate of its dimensions.
 
-The join path keys a term by its dimension columns, so every alignment hashes
+A read by join keys a term by its dimension columns, so every alignment hashes
 them. Where the data has a row at every coordinate, a coordinate's position,
 its row-major index in the product of its dimensions
 ([`Positions`][specsolve._attached.Positions]), is the key,
 and an alignment is an index. A [`PositionMap`][] holds a value at every
-position, and a [`PositionalTerm`][] is a term read through such maps. It
-always carries the table the join path would read, so an operator without a
-positional arm takes the table and nothing is written twice to be right.
+position, and a [`Positional`][] reads a term through such maps. A term
+read by position still carries the table a read by join takes
+([`Term.positional`][specsolve._engine.terms.Term.positional]), so an
+operator without a by-position arm takes the table and nothing is written
+twice to be right.
 
 A read by position is a polars expression over a table of positions, so it
 runs in the query that places it, on the engine and the memory every other
 table of the build uses.
 
-Only a leaf decides: [`parameter_term`][], [`variable_term`][] and
-[`constant_term`][] answer ``None`` where the data is short of a coordinate,
-and a term over one such leaf is a table from there on.
+Only a leaf decides: [`parameter_at`][] and [`columns_at`][] answer ``None``
+where the data is short of a coordinate, and a term over one such leaf is
+read by join from there on.
 """
 
 from __future__ import annotations
 
-from functools import cached_property
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -35,10 +37,9 @@ if TYPE_CHECKING:
     from specsolve._attached import Positions
     from specsolve._engine.scope import Scope
 
-    #: A term's columns at each of the [`Positions`][], ``-1`` where its variable has none.
-    type ColumnsAt = Callable[[Positions], pl.Expr]
-    #: A term's values at each of the [`Positions`][].
-    type ValuesAt = Callable[[Positions], pl.Expr]
+    #: A term read on a table of [`Positions`][]: its values, or the columns under
+    #: it, ``-1`` where its variable has none.
+    type ReadAt = Callable[[Positions], pl.Expr]
 
 #: The fewest coordinates a parameter spans for a ``where`` or a bound to read
 #: it by position. The read is a query of its own, where a join rides in one
@@ -94,122 +95,103 @@ class PositionMap:
         return pl.lit(self.held).gather(position) if self.dims else pl.lit(self.held).first()
 
 
-class PositionalTerm:
-    """A term held by position: a value at every coordinate of its dimensions.
+@dataclass(frozen=True)
+class Positional:
+    """A term read by position: a value at every coordinate of its dimensions.
 
-    ``values`` is the expression that reads it on a table of [`Positions`][]
-    over dimensions that include its own, and ``columns`` the one that reads
-    the column under it, ``None`` for a constant term. ``last_column`` is the
-    last column its variable can hold. ``table`` is the same term as the join
-    path reads it, formed the first time something asks.
+    ``value_at`` reads it on a table of [`Positions`][] over dimensions that
+    include its own, and ``columns_at`` reads the column under it, ``None`` for
+    a constant term. ``last_column`` is the last column its variable can hold.
     """
 
-    def __init__(
-        self,
-        values: ValuesAt,
-        as_table: Callable[[], pl.LazyFrame],
-        columns: ColumnsAt | None = None,
-        last_column: int = -1,
-    ) -> None:
-        self.values = values
-        self.columns = columns
-        self.last_column = last_column
-        self._as_table = as_table
-
-    @cached_property
-    def table(self) -> pl.LazyFrame:
-        """The term as ``(dims…, column-index columns, value)``, one row per coordinate it holds."""
-        return self._as_table()
+    value_at: ReadAt
+    columns_at: ReadAt | None = None
+    last_column: int = -1
 
 
-def constant_term(value: float) -> ValuesAt | None:
+def constant_at(value: float) -> ReadAt:
     """A literal number at every coordinate."""
-    return lambda at: pl.lit(value, dtype=pl.Float64)
-
-
-def is_complete(scope: Scope, name: str) -> bool:
-    """Whether parameter *name* has a row at every position: it [covers][specsolve._attached.AttachedSources.covers] its dimensions."""
-    return scope.attached.covers(name, scope.program.parameters[name].dims)
+    return lambda positions: pl.lit(value, dtype=pl.Float64)
 
 
 def reads_by_position(scope: Scope, name: str) -> bool:
-    """Whether parameter *name* [`is_complete`][] and spans [`READ_BY_POSITION_FROM`][] coordinates or more."""
+    """Whether parameter *name* [is dense][specsolve._attached.AttachedSources.is_dense] and spans [`READ_BY_POSITION_FROM`][] coordinates or more."""
     dims = scope.program.parameters[name].dims
-    return is_complete(scope, name) and scope.attached.product_size(dims) >= READ_BY_POSITION_FROM
+    return scope.attached.is_dense(name) and scope.attached.product_size(dims) >= READ_BY_POSITION_FROM
 
 
-def parameter_column(scope: Scope, name: str) -> PositionMap:
-    """Parameter *name*'s values as they were attached, at each position; it [`is_complete`][]."""
-    return _cached(scope, ('column', name), _parameter_column)
+def parameter_map(scope: Scope, name: str) -> PositionMap:
+    """Parameter *name*'s values as they were attached, at each position; it [is dense][specsolve._attached.AttachedSources.is_dense]."""
+    return _cached(scope, ('column', name), _parameter_map)
 
 
 def parameter_values(scope: Scope, name: str) -> PositionMap:
-    """[`parameter_column`][] as the numbers a term reads, held once per build."""
-    return _cached(scope, ('values', name), lambda scope, name: _as_float(parameter_column(scope, name)))
+    """[`parameter_map`][] as the numbers a term reads, kept once per build."""
+    return _cached(scope, ('values', name), lambda scope, name: _as_float(parameter_map(scope, name)))
 
 
-def parameter_term(scope: Scope, name: str) -> ValuesAt | None:
+def parameter_at(scope: Scope, name: str) -> ReadAt | None:
     """Parameter *name* by position, or ``None`` where it is short of a row."""
-    if not is_complete(scope, name):
+    if not scope.attached.is_dense(name):
         return None
     dims = scope.program.parameters[name].dims
-    return lambda at: parameter_values(scope, name).at(at.within(dims))
+    return lambda positions: parameter_values(scope, name).at(positions.within(dims))
 
 
-def variable_term(scope: Scope, name: str) -> ColumnsAt | None:
-    """Variable *name*'s columns by position, or ``None`` where position is not worth holding.
+def columns_at(scope: Scope, name: str) -> ReadAt | None:
+    """Variable *name*'s columns by position, or ``None`` where position is not worth keeping.
 
     A variable built at every coordinate has its start plus its position as
-    its column, so nothing is held. Any other holds an integer per coordinate
+    its column, so nothing is kept. Any other keeps an integer per coordinate
     of its dimensions, which is refused past [`POSITIONS_PER_ENTRY`][] per
     column it has; one with no column has none anywhere.
     """
-    held = scope.variables[name]
-    dims = held.dims
-    if held.dense:
-        numbering = PositionMap.numbering(dims, held.start)
-        return lambda at: numbering.at(at.within(dims))
-    if not held.height:
-        return lambda at: pl.lit(-1, dtype=pl.Int32)
-    if scope.attached.product_size(dims) > POSITIONS_PER_ENTRY * held.height:
+    placement = scope.variables[name]
+    dims = placement.dims
+    if placement.dense:
+        numbering = PositionMap.numbering(dims, placement.start)
+        return lambda positions: numbering.at(positions.within(dims))
+    if not placement.height:
+        return lambda positions: pl.lit(-1, dtype=pl.Int32)
+    if scope.attached.product_size(dims) > POSITIONS_PER_ENTRY * placement.height:
         return None
-    return lambda at: _cached(scope, ('variable', name), _variable_columns).at(at.within(dims))
+    return lambda positions: _cached(scope, ('variable', name), _variable_columns).at(positions.within(dims))
 
 
-def one(at: Positions) -> pl.Expr:
+def one(positions: Positions) -> pl.Expr:
     """The coefficient a variable stands at before anything multiplies it."""
     return pl.lit(1.0, dtype=pl.Float64)
 
 
-def negated(body: PositionalTerm, as_table: Callable[[], pl.LazyFrame]) -> PositionalTerm:
-    """``-body``, *as_table* being the same on the join path."""
-    return PositionalTerm(lambda at: -body.values(at), as_table, body.columns, body.last_column)
+def negated(p: Positional) -> Positional:
+    """``-p``."""
+    return Positional(lambda positions: -p.value_at(positions), p.columns_at, p.last_column)
 
 
-def product(a: PositionalTerm, c: PositionalTerm, as_table: Callable[[], pl.LazyFrame]) -> PositionalTerm:
-    """``a * c`` where *c* is a constant term, *as_table* being the same on the join path.
+def product(a: Positional, c: Positional) -> Positional:
+    """``a * c`` where *c* is a constant term.
 
     Each factor reads the coordinate along its own dimensions, which is the
-    broadcast the join makes by matching the dimensions the two share.
+    broadcast a join makes by matching the dimensions the two share.
     """
-    return PositionalTerm(lambda at: a.values(at) * c.values(at), as_table, a.columns, a.last_column)
+    return Positional(lambda positions: a.value_at(positions) * c.value_at(positions), a.columns_at, a.last_column)
 
 
-def coefficients(terms: Sequence[PositionalTerm], coordinates: pl.LazyFrame, at: Positions) -> pl.LazyFrame:
+def coefficients(terms: Sequence[Positional], coordinates: pl.LazyFrame, positions: Positions) -> pl.LazyFrame:
     """The coefficients of *terms* on the rows *coordinates* lists as ``(ROW, POSITION)``.
 
     Returns:
         ``(ROW, COL, COEFF)`` as a query, in ``(ROW, COL)`` order where
-        *coordinates* is in ``ROW`` order. *at* describes the positions. A
+        *coordinates* is in ``ROW`` order. *positions* describes them. A
         term whose variable has no column at a coordinate holds no
         coefficient there. Within a row the terms are laid out by
         ``last_column``, which is column order for terms over different
         variables: each row's coefficients are a list, one entry per term,
         exploded in place, so no sort runs and no tie is left to a merge.
     """
-    laid_out = sorted(terms, key=lambda body: body.last_column)
-    columns = [_columns_of(body, at).cast(pl.Int32) for body in laid_out]
-    values = [body.values(at).cast(pl.Float64) for body in laid_out]
+    laid_out = sorted(terms, key=lambda p: p.last_column)
+    columns = [_columns_of(p, positions).cast(pl.Int32) for p in laid_out]
+    values = [p.value_at(positions).cast(pl.Float64) for p in laid_out]
     if len(laid_out) == 1:
         placed = coordinates.select(ROW, columns[0].alias(COL), values[0].alias(COEFF))
     else:
@@ -219,21 +201,21 @@ def coefficients(terms: Sequence[PositionalTerm], coordinates: pl.LazyFrame, at:
     return placed.filter(pl.col(COL) >= 0)
 
 
-def constant_sum(terms: Sequence[PositionalTerm], at: Positions) -> pl.Expr:
-    """The sum of *terms*, each a constant, on a table of the coordinates *at* describes.
+def constant_sum(terms: Sequence[Positional], positions: Positions) -> pl.Expr:
+    """The sum of *terms*, each a constant, on a table of the coordinates *positions* describes.
 
     Every term has a value at every coordinate, so the sum is owed nothing: no
     coordinate is a gap for a coverage check to find.
     """
     total: pl.Expr = pl.lit(0.0, dtype=pl.Float64)
-    for body in terms:
-        total = total + body.values(at)
+    for p in terms:
+        total = total + p.value_at(positions)
     return total
 
 
-def _columns_of(body: PositionalTerm, at: Positions) -> pl.Expr:
-    assert body.columns is not None, 'a term placed on a row carries a variable'
-    return body.columns(at)
+def _columns_of(p: Positional, positions: Positions) -> pl.Expr:
+    assert p.columns_at is not None, 'a term placed on a row carries a variable'
+    return p.columns_at(positions)
 
 
 def _as_float(column: PositionMap) -> PositionMap:
@@ -248,7 +230,7 @@ def _cached(scope: Scope, key: tuple[str, str], read: Callable[[Scope, str], Pos
     return scope.positional_cache[key]
 
 
-def _parameter_column(scope: Scope, name: str) -> PositionMap:
+def _parameter_map(scope: Scope, name: str) -> PositionMap:
     """Parameter *name*'s value column at each position, the table having a row at every coordinate.
 
     A table whose rows already stand in position order is read as it is, with

@@ -1,7 +1,7 @@
 """A constraint whose terms are read by position is the model the joins build.
 
 Where a parameter has a row at every coordinate and a variable a column at
-most of them, a term is held by position (`_engine/positional.py`) and a constraint
+most of them, a term is read by position (`_engine/positional.py`) and a constraint
 places it on its rows by index. Each case here is built both ways and the
 written models compared, and each says which way the constraint found its coefficients.
 """
@@ -112,11 +112,11 @@ def _built(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def _joined(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    """The model as the join path writes it, no leaf being held by position."""
+    """The model as a read by join writes it, no leaf being read by position."""
     with monkeypatch.context() as patched:
         nothing_by_position(patched.setattr)
         text, placed = _built(spec, sources, path, monkeypatch)
-    assert BY_POSITION not in placed, 'with no leaf held by position, no constraint is placed by it'
+    assert BY_POSITION not in placed, 'with no leaf read by position, no constraint is placed by it'
     return text
 
 
@@ -401,15 +401,15 @@ class TestWhatAReadByPositionRefuses:
             parameter_rows={'a': 3},
             program=program,
         )
-        values = positional.parameter_term(Scope(program, data, {}), 'a')
+        values = positional.parameter_at(Scope(program, data, {}), 'a')
         assert values is not None, 'a table of three rows over three labels is taken for whole'
         with pytest.raises(SpecsolveError, match='does not cover'):
             values(data.positions(('i',)))
 
-    def test_a_term_given_a_presence_its_body_does_not_hold_keeps_only_the_rows_it_admits(
+    def test_a_term_given_a_presence_its_reading_by_position_does_not_hold_keeps_only_the_rows_it_admits(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The rows are indexed from the terms' presences before a body is read, so a body that says less than its term places nothing on a row the presence removes; `x` is given a presence at the first two labels only."""
+        """The rows are indexed from the terms' presences before a body is read, so a reading by position that says less than its term places nothing on a row the presence removes; `x` is given a presence at the first two labels only."""
         variable_term = QueryBuilder._variable_term
 
         def narrowed(self, name: str) -> Term:
@@ -431,6 +431,6 @@ class TestWhatAReadByPositionRefuses:
         monkeypatch.setattr(positional, 'coefficients', spied)
         with sps.build(spec, SOURCES) as model:
             metrics = model.metrics()
-        assert placed == [BY_POSITION], f'the term was placed by {placed}, and its body is still held by position'
+        assert placed == [BY_POSITION], f'the term was placed by {placed}, and it is still read by position'
         assert metrics.rows == 2, f'the presence admits two rows, and {metrics.rows} were built'
         assert metrics.nonzeros == 2, f'two rows hold one coefficient each, and {metrics.nonzeros} were placed'

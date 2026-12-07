@@ -90,7 +90,7 @@ class Scope:
         entry = self.program.parameters[parameter]
         if entry.missing != 'absent':
             return False
-        return not self.attached.covers(parameter, entry.dims)
+        return not self.attached.is_dense(parameter)
 
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
         """Cross join of the dimension tables: labels and positions, nothing else.
@@ -138,7 +138,7 @@ class Scope:
         reads = how in ('left', 'inner') and positional.reads_by_position(self, parameter)
         position = self.position(entry.dims) if reads else None
         if position is not None:
-            return table.with_columns(positional.parameter_column(self, parameter).at(position).alias(alias))
+            return table.with_columns(positional.parameter_map(self, parameter).at(position).alias(alias))
         values = self.attached.parameters[parameter].rename({VALUE: alias})
         if not entry.dims and how == 'left':
             null = pl.LazyFrame({alias: [None]}, schema={alias: values.collect_schema()[alias]})

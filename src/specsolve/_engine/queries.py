@@ -30,7 +30,7 @@ from specsolve._engine import positional
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
 from specsolve._engine.indices import admitted
-from specsolve._engine.positional import PositionalTerm
+from specsolve._engine.positional import Positional
 from specsolve._engine.relations import landed, mapping, walk_join
 from specsolve._engine.scope import UNIT, Scope, missing_value
 from specsolve._engine.shifts import shift_keys, translate_term, window_term
@@ -94,7 +94,7 @@ def _held_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
         return replace(x, table=held[id(x.table)], unclaimed=unclaimed)
 
     return map_terms(
-        terms, lambda p: replace(p, body=held[id(p.table)], presences=tuple(presence(x) for x in p.presences))
+        terms, lambda p: replace(p, table=held[id(p.table)], presences=tuple(presence(x) for x in p.presences))
     )
 
 
@@ -123,11 +123,6 @@ def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
     stacked = Term(dims, pl.concat([p.table.select(*dims, CONSTANT) for p in terms]), 'constant')
     parameters = frozenset[str]().union(*(p.parameters for p in terms))
     return (Term(dims, _totalled(stacked), 'constant', parameters=parameters),)
-
-
-def _held(values: positional.ValuesAt | None, table: pl.LazyFrame) -> pl.LazyFrame | PositionalTerm:
-    """A constant leaf's body: read by position where *values* reads it there, *table* otherwise."""
-    return table if values is None else PositionalTerm(values, lambda: table)
 
 
 @dataclass(frozen=True)
@@ -209,7 +204,7 @@ class QueryBuilder:
         entry = self.scope.program.parameters[parameter]
         if not placement.dense or tuple(entry.dims) != placement.dims or not placement.dims:
             return None
-        if not positional.is_complete(self.scope, parameter):
+        if not self.scope.attached.is_dense(parameter):
             return None
         column = positional.parameter_values(self.scope, parameter).held
         assert column is not None, 'a parameter is held, never numbered'
@@ -247,8 +242,9 @@ class QueryBuilder:
             keys = self._sparse_along(name, dims, present) if dims else dims
             rows = present if keys == dims else present.select(*keys).unique()
             presences = (Presence(rows, keys, of=('parameter', name)),)
-        take = None if presences else positional.parameter_term(self.scope, name)
-        return Term(dims, _held(take, table), 'constant', presences=presences, parameters=frozenset({name}))
+        term = Term(dims, table, 'constant', presences=presences, parameters=frozenset({name}))
+        value_at = None if presences else positional.parameter_at(self.scope, name)
+        return term if value_at is None else term.read_by_position(Positional(value_at))
 
     def _sparse_along(self, name: str, dims: tuple[str, ...], present: pl.LazyFrame) -> tuple[str, ...]:
         """The dimensions of parameter *name* its rows leave a gap along, so its presence is keyed by those alone.
@@ -291,15 +287,12 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         placement = self.scope.variables[name]
         table = placement.table.select(*placement.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        columns = positional.variable_term(self.scope, name)
-        body = (
-            table
-            if columns is None
-            else PositionalTerm(positional.one, lambda: table, columns, placement.start + placement.height - 1)
-        )
-        return Term(placement.dims, body, 'linear', presences=self._variable_presences(name)).as_signed_variable(
-            name, 1.0
-        )
+        term = Term(placement.dims, table, 'linear', presences=self._variable_presences(name))
+        columns_at = positional.columns_at(self.scope, name)
+        if columns_at is not None:
+            last_column = placement.start + placement.height - 1
+            term = term.read_by_position(Positional(positional.one, columns_at, last_column))
+        return term.as_signed_variable(name, 1.0)
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
@@ -376,7 +369,7 @@ class QueryBuilder:
         """
         if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
             return terms
-        return map_terms(terms, lambda p: replace(p, body=_totalled(p)) if p.kind == 'constant' else p)
+        return map_terms(terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' else p)
 
     def _added_up(
         self, terms: ExpressionTerms, operand: program.Expression, *, absent: Literal['zero', 'spreads']
@@ -403,7 +396,7 @@ class QueryBuilder:
         if len(constant) == 1 and constant[0].region is None:
             if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
                 return terms
-            return ExpressionTerms((replace(constant[0], body=_totalled(constant[0])),))
+            return ExpressionTerms((replace(constant[0], table=_totalled(constant[0])),))
         dims, presences = self.scope.spanned(constant), presences_of(constant)
         carrier = where_present(self.scope.product(dims), presences)
         added = self.summed_onto(constant, carrier, absent='gap' if self.solution is not None else absent)
@@ -500,14 +493,14 @@ class QueryBuilder:
             return p
         if not p.dims:
             zero = pl.LazyFrame({CONSTANT: [0.0]}, schema={CONSTANT: pl.Float64})
-            return replace(p, body=pl.concat([p.table.select(*p.carried), zero.select(*p.carried)]))
+            return replace(p, table=pl.concat([p.table.select(*p.carried), zero.select(*p.carried)]))
         first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(LABEL).alias(p.dims[0]))
         universe = self.scope.spread(first, p.dims[1:])
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
         for x in p.presences:
             empty = x.narrow(empty)
         zeros = empty.with_columns(pl.lit(0.0, dtype=pl.Float64).alias(CONSTANT)).select(*p.dims, *p.carried)
-        return replace(p, body=pl.concat([p.table.select(*p.dims, *p.carried), zeros]))
+        return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros]))
 
     def _at_term(self, p: Term, a: program.JoinColumns, context: str) -> Term:
         """Spread the dropped dimensions back out over the added ones — the adjoint of a group.
@@ -582,7 +575,8 @@ class _ExpressionWalk:
         builder, context = self.builder, self.context
         if isinstance(e, program.Constant):
             table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
-            return ExpressionTerms((Term((), _held(positional.constant_term(float(e.value)), table), 'constant'),))
+            term = Term((), table, 'constant').read_by_position(Positional(positional.constant_at(float(e.value))))
+            return ExpressionTerms((term,))
         if isinstance(e, program.ParameterReference):
             return ExpressionTerms((builder._parameter_term(e.name),))
         if isinstance(e, program.VariableReference):
@@ -770,11 +764,11 @@ class _ExpressionWalk:
         if claimed is None:
             carrier, condition = query_condition(self.scope, p.table, when, p.dims)
             table = carrier.filter(falsy_if_null(condition)).select(*p.dims, *p.carried)
-            return replace(p, body=table, presences=presences, region=region)
+            return replace(p, table=table, presences=presences, region=region)
         shared = tuple(d for d in p.dims if d in on)
         out_dims = p.dims + tuple(d for d in on if d not in p.dims)
         table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
-        return replace(p, dims=out_dims, body=table, presences=presences, region=region)
+        return replace(p, dims=out_dims, table=table, presences=presences, region=region)
 
     def _relaxed(self, x: Presence, when: program.Mask, on: tuple[str, ...], claimed: pl.LazyFrame | None) -> Presence:
         """A region's presence, silent about the coordinates the region does not claim.

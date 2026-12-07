@@ -67,14 +67,14 @@ SOURCES = {
 def _written(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
     """The model as written, and the parameters read by position on the way, each once, sorted."""
     read: set[str] = set()
-    column = positional.parameter_column
+    column = positional.parameter_map
 
     def spied(scope, name: str) -> positional.PositionMap:
         read.add(name)
         return column(scope, name)
 
     with monkeypatch.context() as patched:
-        patched.setattr(positional, 'parameter_column', spied)
+        patched.setattr(positional, 'parameter_map', spied)
         sps.write(spec, sources, path)
     return path.read_text(), sorted(read)
 

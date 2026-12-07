@@ -391,14 +391,14 @@ under the `specsolve_` prefix a dimension cannot take. Parameters are
 `(dims…, value)`. A variable's index table is `(dims…, COL)`. A linear expression is `(dims…, COL, COEFF)` plus a
 constant term. An absent coordinate is a missing row, and broadcasting is a join.
 
-**A term over data with a row at every coordinate is also held by position**
+**A term over data with a row at every coordinate is also read by position**
 (`positional.py`). A coordinate's row-major position is then the key, and an
 alignment is an index rather than a join. Such a term still carries its tidy
-table, so an operator with no positional arm reads the table and the term is a
-table from there on. Negation, a product with a constant term, a constraint's
-share of the matrix and its right-hand side have a positional arm. A
-constraint takes the share's only when every linear term it holds is held by
-position, and the right-hand side's only when every constant term is. Its
+table, so an operator with no by-position arm reads the table and the term is
+read by join from there on. Negation, a product with a constant term, a
+constraint's share of the matrix and its right-hand side have a by-position
+arm. A constraint takes the share's only when every linear term it holds is
+read by position, and the right-hand side's only when every constant term is. Its
 rows are indexed first, as any constraint's are, and either arm reads its
 terms at those rows' positions. A constraint built at every coordinate whose one term is a
 variable, or a sum of one, lists its coefficients with no query at all, before
