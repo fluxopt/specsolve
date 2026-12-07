@@ -338,10 +338,7 @@ class Assembly:
         """One variable indexed, numbered and filled: its index table, and its share of ``cols``.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
-        position is its solver column index. The bounds are collected in memory:
-        they are parameters looked up onto column indices already in memory, and polars
-        2.0's streaming engine runs that ordered join 4.6 to 5.5 times slower
-        than its in-memory one on the nodal benchmark at sizes m and l (#1857).
+        position is its solver column index.
         """
         held = self._number_variable(name, v, self._index_variable(v))
         if not held.height:
@@ -363,7 +360,13 @@ class Assembly:
         return held
 
     def _columns(self, name: str, v: program.Variable, table: pl.LazyFrame) -> pl.DataFrame:
-        """The share of ``cols`` for the variable indexed by *table*, its bounds read off the data attached now."""
+        """The share of ``cols`` for the variable indexed by *table*, its bounds read off the data attached now.
+
+        The bounds are collected in memory: they are parameters looked up onto
+        column indices already in memory, and polars 2.0's streaming engine
+        runs that ordered join 4.6 to 5.5 times slower than its in-memory one
+        on the nodal benchmark at sizes m and l (#1857).
+        """
         lb, ub = pl.col('lb').cast(pl.Float64), pl.col('ub').cast(pl.Float64)
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())

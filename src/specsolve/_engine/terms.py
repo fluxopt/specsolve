@@ -437,7 +437,7 @@ def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[p
     return joined, a.dims + tuple(d for d in b.dims if d not in a.dims)
 
 
-def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
+def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
     The right-hand value is renamed first: a suffix collision on ``CONSTANT`` would
@@ -457,15 +457,14 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
                 joined = presence.narrow(joined)
         value, rhs = pl.col(a.value_column), pl.col(_RHS)
         combined = value / rhs if divide else value * rhs
-        out = value_column(kind)
-        return joined.with_columns(combined.alias(out)).select(*out_dims, *carried_columns(kind))
+        return joined.with_columns(combined.alias(a.value_column)).select(*out_dims, *a.carried)
 
     body: pl.LazyFrame | PositionalTerm
     if not divide and isinstance(a.body, PositionalTerm) and isinstance(c.body, PositionalTerm):
         body = positional.product(a.body, c.body, tidy)
     else:
         body = tidy()
-    if kind != 'constant':
+    if a.kind != 'constant':
         parameters = frozenset[str]()
     elif divide:
         parameters = a.parameters
@@ -475,7 +474,6 @@ def times_constant(a: Term, c: Term, kind: Kind, divide: bool = False) -> Term:
         a,
         dims=out_dims,
         body=body,
-        kind=kind,
         presences=a.presences + c.presences,
         region=both_regions(a.region, c.region),
         parameters=parameters,
