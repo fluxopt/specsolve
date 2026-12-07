@@ -131,7 +131,7 @@ class Scope:
         """
         entry = self.program.parameters[parameter]
         assert not set(entry.dims) - set(table_dims), f'{subject} has dimensions outside {list(table_dims)}'
-        by_position = positional.parameter_on(self, table, parameter, alias, how)
+        by_position = positional.parameter_on(self, table, parameter, alias)
         if by_position is not None:
             return by_position
         values = self.attached.parameters[parameter].rename({VALUE: alias})

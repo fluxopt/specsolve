@@ -195,7 +195,7 @@ flowchart TB
     RUN --> VECTORS(["the solver's vectors and status"])
 
     subgraph READBACK["readback · Model.solve"]
-        LAYOUT["result, _engine/readback.py<br/>each vector laid out by coordinate"]
+        LAYOUT["result, _engine/readback.py<br/>each vector by coordinate"]
     end
     VECTORS --> LAYOUT
     LAYOUT --> RESULT(["Result over an Answer<br/>record · metrics · tables · reasons"])
@@ -396,9 +396,9 @@ constant term. An absent coordinate is a missing row, and broadcasting is a join
 alignment is an index rather than a join. Such a term still carries its tidy
 table, so an operator with no by-position arm reads the table and the term is
 read by join from there on. Negation, a product with a constant term, a
-constraint's share of the matrix and its right-hand side have a by-position
+constraint's share of the matrix and its constant have a by-position
 arm. A constraint takes the share's only when every linear term it holds is
-read by position, and the right-hand side's only when every constant term is. Its
+read by position, and the constant's only when every constant term is. Its
 rows are indexed first, as any constraint's are, and either arm reads its
 terms at those rows' positions. A constraint built at every coordinate whose one term is a
 variable, or a sum of one, lists its coefficients with no query at all, before
@@ -582,9 +582,9 @@ The names the code uses for its own parts. The names a caller meets are in
   value (`coverage.py`). The optimality gap of a solve is the other use of
   the word, and is written out in full.
 
-**Constant side**
-: What a constraint compares its variables to, with every constant moved
-  to the right: the `rhs` of a row (`coverage.rhs_query`).
+**Constant**
+: What a constraint compares its variables to: its constant terms, moved to
+  the right, as the `rhs` of a row (`coverage.constant_query`).
 
 **Solver index**
 : The position of one column or row in the solver: a column index for a
@@ -680,7 +680,7 @@ The names the code uses for its own parts. The names a caller meets are in
 : Where one entry sits in the solver's vector: its index table and the
   contiguous run of solver indices it takes (`Placement`, `indices.py`). A
   constraint is built in three steps, each named for what it returns: its row
-  index, its placement, then its right-hand side and coefficients.
+  index, its placement, then its constant and coefficients.
 
 **Signed variable**
 : A term that is one variable alone, negated or summed over some of its
@@ -698,6 +698,12 @@ The names the code uses for its own parts. The names a caller meets are in
 : Variables that build in one collect: the variables in build order, cut
   before one whose `where` names a variable of the batch (`_batches`,
   `assembly.py`).
+
+**By coordinate**
+: A solver vector's share for one entry, each value beside its coordinate in
+  index order: how a solution becomes the entry's table
+  (`Placement.by_coordinate`, and `readback.by_coordinate` with its labels as
+  strings). Read by position is the same values keyed by position instead.
 
 ### Words the code does not use
 

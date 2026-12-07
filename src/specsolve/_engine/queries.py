@@ -320,7 +320,7 @@ class QueryBuilder:
             assert solution.no_duals is not None, 'a solve without duals says why'
             raise SpecsolveError(solution.no_duals)
         placement = solution.constraints[name]
-        table = placement.valued(solution.dual.alias(CONSTANT))
+        table = placement.by_coordinate(solution.dual.alias(CONSTANT))
         return Term(
             placement.dims, table, 'constant', presences=() if placement.present is None else (placement.present,)
         )
@@ -459,7 +459,7 @@ class QueryBuilder:
     def _empty_sums(self, p: Term) -> Term:
         """Reduced *p* with a zero row at every coordinate of its dimensions that no label lands in.
 
-        An empty sum is zero, not a gap, and [`coverage.rhs_query`][]
+        An empty sum is zero, not a gap, and [`coverage.constant_query`][]
         cannot tell the two apart, so the zero is written here: a dimension
         with no labels, a group its relation maps no label to, a window of
         width zero or over no row, and a label a ``cases:`` region leaves out

@@ -12,7 +12,7 @@ Everything read by position is decided and read here. The data is a
 build. Each reader answers ``None`` where the data does not allow it, and the
 caller joins: [`bound`][] for a variable's bound, [`parameter_on`][] for a
 parameter a ``where`` reads, [`parameter_at`][] and [`columns_at`][] for the
-leaves of a term, and [`every`][] for the terms of a constraint.
+leaves of a term, and [`all_by_position`][] for the terms of a constraint.
 
 A term read by position still carries the table a read by join takes
 ([`Term.positional`][specsolve._engine.terms.Term.positional]), so an operator
@@ -35,8 +35,6 @@ from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-
-    from polars._typing import JoinStrategy
 
     from specsolve._attached import Positions
     from specsolve._engine.indices import Placement
@@ -101,10 +99,8 @@ def bound(scope: Scope, parameter: str, placement: Placement) -> pl.Series | Non
     return parameter_values(scope, parameter)
 
 
-def parameter_on(
-    scope: Scope, table: pl.LazyFrame, parameter: str, alias: str, how: JoinStrategy
-) -> pl.LazyFrame | None:
-    """*table* with *parameter* read at each row's position as *alias*, or ``None`` to join it *how*.
+def parameter_on(scope: Scope, table: pl.LazyFrame, parameter: str, alias: str) -> pl.LazyFrame | None:
+    """*table* with *parameter* read at each row's position as *alias*, or ``None`` to join it.
 
     A parameter with a row at every coordinate has a value at each row, which
     is what a left or an inner join of it finds. It is read so from
@@ -114,7 +110,7 @@ def parameter_on(
     which is the join this stands in for.
     """
     dims = tuple(scope.program.parameters[parameter].dims)
-    if how not in ('left', 'inner') or not scope.attached.is_dense(parameter):
+    if not scope.attached.is_dense(parameter):
         return None
     if scope.attached.product_size(dims) < READ_BY_POSITION_FROM:
         return None
@@ -151,7 +147,7 @@ def columns_at(scope: Scope, name: str) -> ReadAt | None:
     return lambda positions: _gathered(_variable_columns(scope, name), dims, positions.within(dims))
 
 
-def every(terms: Sequence[Term]) -> list[Positional] | None:
+def all_by_position(terms: Sequence[Term]) -> list[Positional] | None:
     """*terms* as a constraint reads them at its rows' positions, or ``None`` where one of them is read by join."""
     by_position = [t.positional for t in terms if t.positional is not None]
     return by_position if len(by_position) == len(terms) else None
@@ -193,15 +189,15 @@ def coefficients(terms: Sequence[Positional], coordinates: pl.LazyFrame, positio
         ``(ROW, COL, COEFF)`` as a query, in ``(ROW, COL)`` order where
         *coordinates* is in ``ROW`` order. *positions* describes them. A
         term whose variable has no column at a coordinate holds no
-        coefficient there. Within a row the terms are laid out by
+        coefficient there. Within a row the terms are ordered by
         ``last_column``, which is column order for terms over different
         variables: each row's coefficients are a list, one entry per term,
         exploded in place, so no sort runs and no tie is left to a merge.
     """
-    laid_out = sorted(terms, key=lambda p: p.last_column)
-    columns = [_columns_of(p, positions).cast(pl.Int32) for p in laid_out]
-    values = [p.value_at(positions).cast(pl.Float64) for p in laid_out]
-    if len(laid_out) == 1:
+    in_column_order = sorted(terms, key=lambda p: p.last_column)
+    columns = [_columns_of(p, positions).cast(pl.Int32) for p in in_column_order]
+    values = [p.value_at(positions).cast(pl.Float64) for p in in_column_order]
+    if len(in_column_order) == 1:
         placed = coordinates.select(ROW, columns[0].alias(COL), values[0].alias(COEFF))
     else:
         placed = coordinates.select(

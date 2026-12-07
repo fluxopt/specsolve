@@ -119,7 +119,7 @@ def _joined(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def _sided(spec: dict, sources: dict, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[str]]:
-    """The model as written, and how each constraint's right-hand side was read, in file order."""
+    """The model as written, and how each constraint's constant was read, in file order."""
     read: list[str] = []
     by_position, by_join = positional.constant_sum, coverage.rhs_query
 
@@ -271,9 +271,9 @@ class TestTheModelIsTheOneTheJoinsBuild:
     ) -> None:
         spec = {**SPEC, 'constraints': {'row': constraint}}
         text, read = _sided(spec, SOURCES, tmp_path / 'built.lp', monkeypatch)
-        assert read == [how], f'the right-hand side was read by {read}, and this shape is read by {how}'
+        assert read == [how], f'the constant was read by {read}, and this shape is read by {how}'
         assert text == _joined(spec, SOURCES, tmp_path / 'joined.lp', monkeypatch), (
-            'reading the right-hand side by position changed the written model'
+            'reading the constant by position changed the written model'
         )
 
     def test_a_table_whose_rows_are_out_of_order_is_read_at_the_right_coordinates(
