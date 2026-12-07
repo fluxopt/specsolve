@@ -15,13 +15,11 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._attached import AttachedSources, Dimension
 from specsolve._engine import assembly, coverage, positional
 from specsolve._engine.queries import QueryBuilder
-from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Presence, Term
 from specsolve._names import COL, ROW
-from specsolve.errors import DataError, SpecsolveError
+from specsolve.errors import DataError
 from tests.conftest import nothing_by_position
 
 if TYPE_CHECKING:
@@ -382,29 +380,6 @@ class TestWhatAReadByPositionRefuses:
             with pytest.raises(DataError, match="constraint 'row'") as by_join:
                 sps.build(spec, sources)
         assert str(by_position.value) == str(by_join.value)
-
-    def test_a_table_as_tall_as_its_product_that_misses_a_coordinate_is_not_read_as_whole(self) -> None:
-        """`encoded` refuses a repeated coordinate, so only a caller of the engine can hold one; unchecked, the gap would read as whatever stood in the array there."""
-        program = sps.check(
-            {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'parameters': {'a': {'dims': ['i']}},
-                'variables': {'x': {'dims': ['i']}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(a * x)'},
-            }
-        )
-        i = Dimension.of('i', pl.Series('i', [0, 1, 2]))
-        data = AttachedSources(
-            parameters={'a': pl.LazyFrame({'i': [0, 0, 2], 'value': [1.0, 2.0, 3.0]})},
-            dimensions={'i': i},
-            relations={},
-            parameter_rows={'a': 3},
-            program=program,
-        )
-        values = positional.parameter_at(Scope(program, data, {}), 'a')
-        assert values is not None, 'a table of three rows over three labels is taken for whole'
-        with pytest.raises(SpecsolveError, match='does not cover'):
-            values(data.positions(('i',)))
 
     def test_a_term_given_a_presence_its_reading_by_position_does_not_hold_keeps_only_the_rows_it_admits(
         self, monkeypatch: pytest.MonkeyPatch

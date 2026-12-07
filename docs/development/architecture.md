@@ -402,11 +402,13 @@ read by position, and the right-hand side's only when every constant term is. It
 rows are indexed first, as any constraint's are, and either arm reads its
 terms at those rows' positions. A constraint built at every coordinate whose one term is a
 variable, or a sum of one, lists its coefficients with no query at all, before
-either. A `where` and a bound read such a parameter at each row's position as
-well, from 100,000 coordinates up and where the row's labels are their own
-positions (`Scope.parameter_join`).
-Every such read is a polars expression over a table of positions, so it runs
-on the threads and the memory the rest of the build uses.
+either. A bound over a variable built at every coordinate, over the same
+dimensions in the same order, is attached to its index table row for row. A
+`where` reads such a parameter at each row's position from 100,000 coordinates
+up, where the row's labels are their own positions. Every such read is a polars
+expression over a table of positions, so it runs on the threads and the memory
+the rest of the build uses. `positional.py` decides each of them and holds the
+data they read, once per build (`ByPosition`, on the `Scope`).
 `pixi run test-by-join` builds the whole suite with nothing read by position.
 
 **Solver indices are contiguous `0..n-1`, row-major over the coordinate product, absent coordinates skipped.**
@@ -450,13 +452,13 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_names.py` | the columns specsolve writes beside a spec's own |
 | `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension with what turns a label into its position, and the one row-major rule |
 | `_messages.py` | a wording two modules raise |
-| `_engine/scope.py` | the program, its attached data, the variables' index tables built so far and the coordinates each condition admits |
+| `_engine/scope.py` | the program, its attached data, the variables' index tables built so far, the coordinates each condition admits and what is read by position |
 | `_engine/queries.py` | program → lazy queries |
+| `_engine/positional.py` | data read by position instead of joined, where it has a row at every coordinate of its dimensions |
 | `_engine/relations.py` | a relation's table as a walk reads it |
 | `_engine/shifts.py` | `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant |
-| `_engine/positional.py` | data read by position instead of joined, where it has a value at every coordinate of its dimensions |
 | `_engine/indices.py` | which coordinates a condition admits, and which solver index each gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assumptions.py` | a spec's `assumptions:` and a curve's conditions, checked against the attached data |
@@ -658,10 +660,10 @@ The names the code uses for its own parts. The names a caller meets are in
   `AttachedSources.positions` gives it for any dimensions the data declares.
 
 **Read by position** and **read by join**
-: Two ways to line a term up with a table. Read by join, it is keyed by its
+: Two ways to line data up with a table. Read by join, it is keyed by its
   dimension columns and joined on them. Read by position, it is keyed by each
-  coordinate's position in `Positions`, and an alignment is an index; only data
-  with a row at every coordinate is read so (`positional.py`).
+  coordinate's row-major position, and the alignment is an index; only
+  dense data is read so (`positional.py`).
 
 **Positional**
 : A term read by position: an expression of its value, and of the column
@@ -669,10 +671,10 @@ The names the code uses for its own parts. The names a caller meets are in
   carries one beside its table, and loses it once an operator with no
   by-position arm rewrites the table.
 
-**Position map**
-: A value at every position of a product, one column one value per position
-  long (`PositionMap`, `positional.py`). A parameter read by position, and the
-  columns of a variable not built at every coordinate, are each one.
+**By position**
+: What a build reads by position, read once and kept on the `Scope`: each
+  parameter's values and each variable's columns, one per position of its
+  dimensions (`ByPosition`, `positional.py`).
 
 **Placement**
 : Where one entry sits in the solver's vector: its index table and the

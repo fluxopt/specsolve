@@ -80,10 +80,8 @@ class Scope:
         default_factory=dict, compare=False, repr=False
     )
     """The coordinates each condition admits over each tuple of dimensions, kept by [`indices.admitted`][specsolve._engine.indices.admitted]."""
-    positional_cache: dict[tuple[str, str], positional.PositionMap] = field(
-        default_factory=dict, compare=False, repr=False
-    )
-    """Each map read by position, by what it holds and its name, kept by [`positional`][specsolve._engine.positional]."""
+    by_position: positional.ByPosition = field(default_factory=positional.ByPosition, compare=False, repr=False)
+    """What the build reads by position, kept by [`positional`][specsolve._engine.positional]."""
 
     def absent(self, parameter: str) -> bool:
         """Whether *parameter* declares ``missing: absent`` and the data is short of a row, so a read of it carries a presence."""
@@ -127,34 +125,20 @@ class Scope:
         A parameter over a dimension *table* lacks would be reduced over it, so
         that is refused, naming *subject*. A left join of a parameter over no
         dimensions keeps every row of *table*, reading null where the parameter
-        has no row, which a cross join with its empty table would not. A
-        parameter with a row at every coordinate, and enough of them to be
-        [read by position][specsolve._engine.positional.reads_by_position], is read at
-        each row's [`position`][Scope.position] instead, which is what a left
-        or an inner join of it finds.
+        has no row, which a cross join with its empty table would not. Where
+        [`parameter_on`][specsolve._engine.positional.parameter_on] can, the
+        parameter is read at each row's position instead.
         """
         entry = self.program.parameters[parameter]
         assert not set(entry.dims) - set(table_dims), f'{subject} has dimensions outside {list(table_dims)}'
-        reads = how in ('left', 'inner') and positional.reads_by_position(self, parameter)
-        position = self.position(entry.dims) if reads else None
-        if position is not None:
-            return table.with_columns(positional.parameter_map(self, parameter).at(position).alias(alias))
+        by_position = positional.parameter_on(self, table, parameter, alias, how)
+        if by_position is not None:
+            return by_position
         values = self.attached.parameters[parameter].rename({VALUE: alias})
         if not entry.dims and how == 'left':
             null = pl.LazyFrame({alias: [None]}, schema={alias: values.collect_schema()[alias]})
             values = pl.concat([values, null]).head(1)
         return join_on(table, values, entry.dims, how, maintain_order)
-
-    def position(self, dims: tuple[str, ...]) -> pl.Expr | None:
-        """A table row's row-major position over *dims* ([`Positions`][specsolve._attached.Positions]), read off its dimension columns alone.
-
-        ``None`` where a dimension's labels are neither an ``Enum`` nor a run of
-        consecutive integers: their positions are then a lookup per row, which
-        is the join this is offered in place of.
-        """
-        if not all(self.attached.dimensions[d].positioned for d in dims):
-            return None
-        return self.attached.positions(dims).of(self.position_of)
 
     def position_of(self, dim: str) -> pl.Expr:
         """A *dim* value column as that dimension's position.

@@ -168,9 +168,9 @@ class QueryBuilder:
         carrier, placement = Carrier(table), self.scope.variables[variable]
 
         def attach_bound(f: pl.LazyFrame, alias: str, name: str) -> pl.LazyFrame:
-            aligned = self._aligned_bound(f, name, placement, alias)
-            if aligned is not None:
-                return aligned
+            values = positional.bound(self.scope, name, placement)
+            if values is not None:
+                return f.with_columns(values.alias(alias))
             subject = f"bound parameter '{name}' of variable '{variable}'"
             return self.scope.parameter_join(f, name, v.dims, alias, subject, maintain_order='left')
 
@@ -192,21 +192,6 @@ class QueryBuilder:
 
         lower, upper = bound(v.lower, -math.inf), bound(v.upper, math.inf)
         return carrier.table.with_columns(lower.alias('lb'), upper.alias('ub'))
-
-    def _aligned_bound(
-        self, table: pl.LazyFrame, parameter: str, placement: Placement, alias: str
-    ) -> pl.LazyFrame | None:
-        """*table*, the index table of the variable placed as *placement*, with *parameter* attached by position, or ``None`` to join.
-
-        Position lines up only for a parameter that covers the dimensions of a
-        dense variable, declared in their order.
-        """
-        entry = self.scope.program.parameters[parameter]
-        if not placement.dense or tuple(entry.dims) != placement.dims or not placement.dims:
-            return None
-        if not self.scope.attached.is_dense(parameter):
-            return None
-        return table.with_columns(positional.parameter_values(self.scope, parameter).values.alias(alias))
 
     # ------------------------------------------------------------------
     # expressions → terms

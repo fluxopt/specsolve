@@ -147,12 +147,11 @@ def pytest_configure(config: pytest.Config) -> None:
 def nothing_by_position(put: Callable[[object, str, object], None] = setattr) -> None:
     """Every read by position switched off. *put* sets an attribute: a test passes ``monkeypatch.setattr`` to have it undone."""
     from specsolve._engine import positional
-    from specsolve._engine.queries import QueryBuilder
     from specsolve._engine.terms import Term
 
     put(Term, 'read_by_position', lambda self, by_position: self)
-    put(positional, 'reads_by_position', lambda *args: False)
-    put(QueryBuilder, '_aligned_bound', lambda *args: None)
+    put(positional, 'bound', lambda *args: None)
+    put(positional, 'parameter_on', lambda *args: None)
 
 
 @pytest.fixture

@@ -36,7 +36,6 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._collect import Collects
-    from specsolve._engine.positional import Positional
     from specsolve._sinks.tables import Ints
 
 
@@ -604,7 +603,7 @@ class Assembly:
         and no row is owed one. Any other term is joined
         ([`rhs_query`][specsolve._engine.coverage.rhs_query]).
         """
-        by_position = _read_by_position(constant)
+        by_position = positional.every(constant)
         if by_position is None:
             return coverage.rhs_query(self.scope, placement.table, constant, c)
         coordinates, at = self._at_positions(placement)
@@ -627,7 +626,7 @@ class Assembly:
         """
         if not linear:
             return None, {}
-        by_position = _read_by_position(linear)
+        by_position = positional.every(linear)
         if by_position is not None:
             distinct = len({p.last_column for p in by_position}) == len(by_position)
             placed = positional.coefficients(by_position, *self._at_positions(placement))
@@ -783,10 +782,8 @@ def sparse_parameters(attached: AttachedSources) -> dict[str, tuple[int, int]]:
     for name, p in attached.program.parameters.items():
         if not p.dims:
             continue
-        coordinates = attached.product_size(p.dims)
-        rows = attached.parameter_rows[name]
-        if rows < coordinates:
-            sparse[name] = (coordinates, rows)
+        if not attached.is_dense(name):
+            sparse[name] = (attached.product_size(p.dims), attached.parameter_rows[name])
     return sparse
 
 
@@ -914,12 +911,6 @@ def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, 
         return True
     new = now.parameters[name].select(*dims).join(before.parameters[name].select(*dims), on=list(dims), how='anti')
     return new.select(pl.len()).pipe(collected).item() == 0
-
-
-def _read_by_position(terms: Sequence[Term]) -> list[Positional] | None:
-    """*terms* as an entry reads them at its rows' positions, or ``None`` where one of them is read by join."""
-    by_position = [p.positional for p in terms if p.positional is not None]
-    return by_position if len(by_position) == len(terms) else None
 
 
 def _in_build_order[V](measured: dict[str, V], built: Mapping[str, object]) -> dict[str, V]:
