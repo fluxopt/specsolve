@@ -294,7 +294,7 @@ class TestWhatIsHeldByPositionAndWhatIsNot:
     def test_terms_that_name_a_later_variable_first_are_placed_in_column_order(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """`late` is declared after `x`, so in file order its coefficient would lead each row; the share is told to be in order and is not read for it."""
+        """`x` holds the columns after `late`'s, so in file order its coefficient would lead each row; the share is told to be in order and is not read for it."""
         shares = []
         by_position = positional.coefficients
 
@@ -304,8 +304,10 @@ class TestWhatIsHeldByPositionAndWhatIsNot:
             return placed
 
         monkeypatch.setattr(positional, 'coefficients', spied)
-        spec = {**SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'late - a * x <= 10'}}}
-        sps.build(spec, SOURCES).close()
+        spec = {**SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'a * x - late <= 10'}}}
+        with sps.build(spec, SOURCES) as model:
+            starts = {name: model._built.variables[name].start for name in ('x', 'late')}
+        assert starts['late'] < starts['x'], f'`late` is numbered before `x`, which this test is about: {starts}'
         (share,) = shares
         assert share.height == 80, f'40 rows hold two coefficients each, and {share.height} were placed'
         assert share.equals(share.sort(ROW, COL)), 'the two terms of a row left out of column order'
