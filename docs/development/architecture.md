@@ -29,7 +29,7 @@ flowchart TB
 
     SPEC -->|"the entries to attach against"| SRC
     SRC["<b>_sources.py</b> — flat<br/>data → the tidy tables, by name<br/><i>tidy_sources, the one function both lanes read data through</i>"]
-    SRC --> ENC["<b>_encoding.py</b> — flat<br/>the tidy tables in their dimensions' own types<br/><i>labels known, no coordinate twice, no row refused missing</i>"]
+    SRC --> ENC["<b>_sources.encoded</b> — flat<br/>the tidy tables in their dimensions' own types<br/><i>labels known, no coordinate twice, no row refused missing</i>"]
 
     PROGRAM -->|"outside the program:<br/>LanguageError naming the construct"| ERR["load error<br/>(no fallback)"]
     PROGRAM -->|"the program"| QUERIES
@@ -42,11 +42,10 @@ flowchart TB
         subgraph ENG["_engine/ — what the contract around it is written against"]
             direction TB
             QUERIES["queries.py<br/>program → lazy queries · reads nothing"] --> ENGINE
-            ATTACH["attaching.py<br/>fill · specialize · assumptions<br/>→ AttachedSources, frozen"] --> SPECIALIZE["specialize.py<br/>what the data already settles"]
-            SPECIALIZE --> ENGINE["assembly.py + indices.py<br/>every entry into the sink tables"]
+            ATTACH["attaching.py<br/>fill · specialize · assumptions<br/>→ AttachedSources, frozen"] --> ENGINE["assembly.py + conditions.py<br/>every entry into the sink tables"]
         end
         ENG --> TABLES["_sinks/tables.py, the sink tables<br/>cols · obj · quad · rows · matrix · qmatrix · sos"]
-        TABLES --> LPS["_sinks/, a writer<br/>a file, chosen by suffix<br/>lp_file · mps_file"]
+        TABLES --> LPS["_sinks/writers.py<br/>a file, chosen by suffix<br/>.lp · .mps"]
         TABLES --> DIRECT["_sinks/, a solver<br/>the matrix in one call → the solver, chosen by name<br/>highs (ships) · gurobi · xpress (extras)"]
         DIRECT --> SOL["_answer/result.py<br/>joined by label, never dense"]
     end
@@ -86,16 +85,16 @@ flowchart TB
 - **Data reaches a build through one function, in seven steps.**
   `_api.attach_sources` reads a caller's sources and returns them twice: as
   the tidy tables, and as a build reads them. `tidy_sources` reads each
-  source and holds it to its shape. `_encoding.encoded` turns each label into
+  source and holds it to its shape. `_sources.encoded` turns each label into
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
   refuses to lack one. `attaching.attach` fills the missing rows a divisor or
-  a power reads, specializes the program to what the data decides
-  (`_engine/specialize.py`), and checks the spec's assumptions
-  (`_engine/assumptions.py`). The first two need only what the
+  a power reads, specializes the program to what the data decides, and
+  checks the spec's assumptions, all in `_engine/attaching.py`. The first
+  two need only what the
   spec declares and sit outside the engine. The last needs the program's
   expressions and conditions. The linopy lane calls `attach_sources` too.
-- **One function decides what either lane builds.** `_inputs.as_program`, which
+- **One function decides what either lane builds.** `_sources.as_program`, which
   every verb compiles a spec through, returns a `Program` or raises
   `LanguageError`. `DataError` is what a source failed to supply. A spec the language accepts and this lane cannot build raises
   `SpecsolveError`, naming the rewrite.
@@ -130,7 +129,7 @@ flowchart TB
     DATA[("sources<br/>parquet paths · tables · sequences")]
 
     subgraph LOAD["load · Model.__init__"]
-        READSPEC["read, checked and compiled by mathspec<br/><i>as_spec and as_program, _inputs.py</i>"]
+        READSPEC["read, checked and compiled by mathspec<br/><i>as_spec and as_program, _sources.py</i>"]
     end
     SPECFILE --> READSPEC
     READSPEC --> PROGRAM(["Spec and Program"])
@@ -147,7 +146,7 @@ flowchart TB
 
     subgraph ATTACH["attach · attach_sources, _api.py"]
         direction TB
-        subgraph ENC["encoded, _encoding.py"]
+        subgraph ENC["encoded, _sources.py"]
             direction TB
             ENCODE["<b>encode</b> · per relation and parameter<br/>each column into its dimension's type"]
             CONTENT["<b>content</b> · per relation and parameter<br/>every label known, no coordinate twice, no refused gap"]
@@ -156,8 +155,8 @@ flowchart TB
         subgraph ATT["attach, _engine/attaching.py"]
             direction TB
             FILL["<b>fill</b><br/>the missing rows a divisor or a power reads"]
-            SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>specialize.py</i>"]
-            ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>assumptions.py</i>"]
+            SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>attaching.py</i>"]
+            ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>attaching.py</i>"]
             FILL --> SPECIALIZE --> ASSUMPTIONS
         end
         CONTENT --> FILL
@@ -167,7 +166,7 @@ flowchart TB
 
     subgraph BUILD["build · build, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variable</b> · <b>sos</b> · <b>constraint</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
+        ENTRIES["<b>variable</b> · <b>sos</b> · <b>constraint</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
@@ -179,8 +178,8 @@ flowchart TB
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
         DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
-        MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _start.py</i>"]
-        CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
+        MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _sources.py</i>"]
+        CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/tables.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
@@ -201,12 +200,12 @@ flowchart TB
     LAYOUT --> RESULT(["Result over an Answer<br/>record · metrics · tables · reasons"])
 
     subgraph WRITE["write · Model.write"]
-        WRITER["a writer, chosen by suffix<br/><i>_sinks/: lp_file, mps_file</i>"]
+        WRITER["a writer, chosen by suffix<br/><i>_sinks/writers.py</i>"]
     end
     BUILT --> WRITER
     WRITER --> LPFILE[("an LP or MPS file")]
 
-    subgraph ARCHIVE["archive · Model._archive"]
+    subgraph ARCHIVE["archive · Model._solve"]
         PACK["the spec, the tidy tables and the answer written<br/>the metrics row last<br/><i>_archive_layout.py, _answer/layout.py</i>"]
     end
     RESULT --> PACK
@@ -286,7 +285,7 @@ flowchart TB
     class TOUCHED,NUMBERS,SAME fork
 ```
 
-**What an update is passed decides the first fork** (`_api._unchanged`): a
+**What an update is passed decides the first fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
 **What the changed parameters feed decides the second**
@@ -328,7 +327,7 @@ the dependency claims.*
    `_engine/` is functions over frozen values: `attach`, `build` and the
    read-back. `Model` holds the build, the solver and the clock between calls.
 3. **One language, two builds, and linopy only in the linopy lane.** Both pass
-   `_inputs.as_program`, and nothing under `src/` imports linopy. The three files
+   `_sources.as_program`, and nothing under `src/` imports linopy. The three files
    that build on one side only are in
    [Verification](verification.md#the-same-language-but-not-every-build).
 4. **A YAML file is self-contained.** No Python-side state may change what a
@@ -378,7 +377,7 @@ terminal `SUM(coeff) GROUP BY row, col` at assembly.
 
 ## The relational lane
 
-**The spine is one module per box**: `attaching.py`, `specialize.py`,
+**The spine is one module per box**: `attaching.py`,
 `queries.py`, `assembly.py`, `_sinks/`, and `readback.py`, which lays a
 solve's vectors out as a `Result`. `scope.py` sits under them all. `Model`
 (`_api.py`) runs the lifecycle over them.
@@ -391,7 +390,7 @@ under the `specsolve_` prefix a dimension cannot take. Parameters are
 `(dims…, value)`. A variable's index table is `(dims…, COL)`. A linear expression is `(dims…, COL, COEFF)` plus a
 constant term. An absent coordinate is a missing row, and broadcasting is a join.
 
-**A bound with a row at every coordinate is read by position** (`positional.py`).
+**A bound with a row at every coordinate is read by position** (`AttachedSources.dense_values`).
 A variable built at every coordinate lists them in its index table in position
 order, so a bound over the same dimensions, in the same order and dense, is
 attached to it row for row. Every other read is a join.
@@ -409,12 +408,12 @@ engine keeps the indices and reads again only the entries they feed
 integer are a column type, `sos:` is a table of its own, and `Spec.expand` writes
 a formulation out.
 
-**A table is the boundary in both directions.** `_inputs.py` reads a caller's
+**A table is the boundary in both directions.** `_sources.py` reads a caller's
 table through the Arrow PyCapsule protocol, and a `Result` hands back polars.
 
 **Sinks read the sink tables** (`SinkTables`): `cols`, `obj`, `rows` and the
 matrix in CSR, with `quad`, `qmatrix` and `sos` where a model has them. A sink
-declares what it can ingest (`_sinks/capabilities.py`). A solver is chosen by
+declares what it can ingest (`Capabilities`, `_sinks/tables.py`). A solver is chosen by
 name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 
 ## Module map
@@ -424,44 +423,31 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `mathspec` (a dependency) | the whole language |
 | `types.py` | public: every type a call returns |
 | `errors.py` | public: the error tree |
-| `_api.py` | the functions that take a spec, and `Model`, which holds a build and its solver and runs the lifecycle |
+| `_api.py` | the functions that take a spec, `Model`, which holds a build and its solver and runs the lifecycle, and `Start` |
 | `_clock.py` | the clock a model's life is timed on: its laps, its runs, and the solves each run took |
-| `_inputs.py` | `SpecLike` and `Source`, what every function takes, and a caller's table read through the Arrow PyCapsule protocol |
-| `_sources.py` | `tidy_sources`: caller data into tidy tables, each shaped |
-| `_encoding.py` | `encoded`: the tidy tables in their dimensions' own types, each checked against its labels and coordinates |
-| `_start.py` | what a solve starts from: `Start`, read against a build and cut for a sweep's slices |
-| `_archive_layout.py` | what an archive holds |
+| `_sources.py` | what every function takes (`SpecLike`, `Source`), the compile (`as_program`), a caller's data read into tidy tables (`tidy_sources`), encoded and checked (`encoded`), and a start read against a build |
+| `_archive_layout.py` | what an archive holds, and the writing of one |
 | `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
 | `_collect.py` | how polars materialises a lazy table |
 | `_parquet.py` | every parquet file, through polars, or pyarrow where polars has none |
 | `_names.py` | the columns specsolve writes beside a spec's own |
-| `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension with what turns a label into its position, and the one row-major rule |
+| `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension, `Positions`, and the dense values read by position |
 | `_messages.py` | a wording two modules raise |
-| `_engine/scope.py` | the program, its attached data, the variables' index tables built so far and the coordinates each condition admits |
-| `_engine/queries.py` | program → lazy queries |
-| `_engine/positional.py` | data read by position instead of joined, where it has a row at every coordinate of its dimensions |
-| `_engine/relations.py` | a relation's table as a walk reads it |
-| `_engine/shifts.py` | `shift` and `sum_back` |
-| `_engine/conditions.py` | a `where:` condition as a boolean query |
-| `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant |
-| `_engine/indices.py` | which coordinates a condition admits, and which solver index each gets |
+| `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
+| `_engine/queries.py` | program → lazy queries, as terms |
+| `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, and where each is present |
+| `_engine/relations.py` | a relation's table as a walk reads it, and `shift` and `sum_back` |
+| `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
-| `_engine/assumptions.py` | a spec's `assumptions:` and a curve's conditions, checked against the attached data |
-| `_engine/specialize.py` | what the data decides about a program before an entry is built: the conditions it settles, and the program rewritten with them |
-| `_engine/assembly.py` | one build: every entry into its share of the sink tables, and the splice that keeps a build's indices |
-| `_engine/coverage.py` | is the data there where an entry reads it |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
-| `_sinks/tables.py` | what every sink reads |
-| `_sinks/capabilities.py` | what a sink can ingest |
+| `_sinks/tables.py` | what every sink reads, and what each sink can ingest |
 | `_sinks/` | how a built model leaves: a solver by name, a writer by suffix ([README](https://github.com/fluxopt/specsolve/blob/main/src/specsolve/_sinks/README.md)) |
-| `_answer/` | one solve's answer as plain data, `Answer`: its record, its metrics, its tables and why a table is not there |
-| `_answer/outputs.py` | what an answer carries: the kinds of table, and the outputs a solve is asked for |
+| `_answer/` | one solve's answer as plain data, `Answer`: its record, its metrics, its tables, why a table is not there, the outputs a solve is asked for, and the solve status on two axes |
 | `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one |
-| `_answer/status.py` | solve outcome on two axes |
 | `_answer/layout.py` | an answer on disk, written and read back, and the `ANSWER_LAYOUT` stamp |
 | `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |
-| `_sweep/axes.py` | how a sweep cuts its sources, what each slice is built from, and the stitch back |
-| `_sweep/solve_over.py` | a sweep's driver: one plan per slice, folded |
+| `_sweep/solve_over.py` | a sweep's driver: the axes, the slices they cut, one plan per slice, folded |
 | `_sweep/sweep.py` | `Sweep`, and its answer as an archive holds it, written slice by slice and read back |
 
 **The lane imports nothing else from the package but `errors.py` and
@@ -479,193 +465,114 @@ The names the code uses for its own parts. The names a caller meets are in
   the linopy lane under `tests/linopy_lane/`, which builds a `linopy.Model`
   and is what every build is checked against.
 
-**`tidy_sources`**
-: `_sources.tidy_sources`, the one function both lanes read data through.
-
-**Compile**
-: Turn a spec into its `Program`, through `_inputs.as_program`, the one
-  function every verb compiles a spec through.
-
-**Compiled program** and **specialized program**
-: The compiled program is what a spec compiles to, before any data. The
-  specialized program is that program rewritten with what the data settled,
-  and it is the one a build reads: `AttachedSources.program`.
-
-**Walk**
-: Read a table through a relation, which trades the dimensions the relation
-  joins on for the ones it adds (`relations.walk_join`). It is mathspec's
-  word. `program.walk` is the other use: one pass over the nodes of an
-  expression or a condition.
-
-**Query builder**
-: `QueryBuilder` (`queries.py`): turns a program's expressions into polars lazy
-  queries, as an expression's linear, quadratic and constant terms
-  (`ExpressionTerms`).
-
-**Atom**
-: One leaf of a condition, as mathspec's `Mask.atoms` gives them: a comparison,
-  a defined test, a relation read. A `where:` joins its atoms with `AND`, `OR`
-  and `NOT`.
-
-**Specialize**
-: Rewrite the program with what the data [settled](../reference/glossary.md#how-it-runs):
-  a settled atom becomes its literal, and an entry it empties holds no row
-  (`specialize.py`). It is a step of the attach, and the attached sources
-  hold the program it makes.
-
-**Splice** and **push**
-: An update that changes only bounds, costs, constants and linear
-  coefficients splices them into the standing build's sink tables, in place
-  of a build (`Assembly.splice`). A loaded solver takes the
-  new bounds, costs, constants and a linear row's coefficients pushed,
-  in place of a reload.
+**Compile** and **specialize**
+: Compile turns a spec into its `Program`, through `_sources.as_program`,
+  the one function every verb compiles a spec through. Specialize rewrites
+  that program with what the data
+  [settled](../reference/glossary.md#how-it-runs): each atom of a condition,
+  a comparison or a defined test, that holds everywhere or nowhere becomes its
+  literal, and an entry it empties holds no row (`attaching.specialized`). The
+  attached sources hold the specialized program, and a build reads it.
 
 **Attached sources**
-: The tidy tables as every query reads them: a `Dimension` per dimension, a
-  column of string labels as an `Enum` in the labels' order. That `Enum`
-  stays inside the build: `readback` returns the column as a `String`
-  ([the type of a label](../reference/data.md#the-type-of-a-label)). They
-  also hold
-  each settled atom of a `where` or a `cases:` region, read once for the
-  assumptions and the build both (`_attached.py`).
+: The caller's data as every query reads it (`AttachedSources`,
+  `_attached.py`). `tidy_sources` checks each source's shape: its columns,
+  their types and no null. `encoded` checks its content: its labels are its
+  dimensions', no coordinate has two rows, and none lacks one where the spec
+  refuses that. A column of string labels is an `Enum` in the labels' order
+  inside the build, and `readback` returns it as a `String`
+  ([the type of a label](../reference/data.md#the-type-of-a-label)).
 
-**Shape** and **content**
-: The two halves of what a source is checked against. Its shape is its columns, their
-  types and no null, asked of the table as it arrived. Its content is that its
-  labels are its dimensions', that no coordinate has two rows and that none
-  lacks one where the spec refuses that, asked once the labels are encoded.
+**Positions**
+: The product of some dimensions, each coordinate at its row-major position,
+  the last dimension running fastest (`Positions`, `_attached.py`). It is the
+  one home of that arithmetic. Data is read by join, keyed by its dimension
+  columns, or by position, keyed by that position, where it is dense
+  (`AttachedSources.dense_values`).
+
+**Query builder** and **walk**
+: `QueryBuilder` (`queries.py`) turns a program's expressions into polars
+  lazy queries, as an expression's terms (`ExpressionTerms`). A walk reads a
+  table through a relation, which trades the dimensions the relation joins on
+  for the ones it adds (`relations.walk_join`); it is mathspec's word.
 
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
   quadratic or constant; where the variable under it exists; the part of a
-  `cases:` block it covers. A presence is the coordinates of a few key
-  dimensions that something exists at, and it stands for every coordinate of
-  the other dimensions. Where an entry is built, which rows a
-  `missing: absent` parameter has and what a `cases:` region claims are each
-  a presence (`terms.py`).
-
-**Carrier**
-: A table of one row per coordinate that values are joined onto: a
-  condition's leaves, or the constant terms of a row (`conditions.Carrier`).
-
-**Product**
-: Every coordinate of some dimensions: one row for each combination of
-  their labels (`Scope.product`, `AttachedSources.product_size`).
-
-**Narrow**
-: Cut a table to the coordinates a condition or a presence admits.
+  `cases:` block it covers (`terms.py`). A presence is the coordinates of a
+  few key dimensions that something exists at, and it stands for every
+  coordinate of the other dimensions.
 
 **Admitted coordinates**
 : The coordinates of some dimensions that a condition admits, read off the
-  data once per build. An entry's index table, its presence and a `cases:`
-  region under one condition are all built from the one table
-  (`indices.admitted`).
+  data once per build (`conditions.admitted`). An entry's index table, its
+  presence and a `cases:` region under one condition are all cut to that one
+  table.
 
-**Gap**
-: A coordinate a table has no row for, or a row with no value. A gap in a
-  divisor or a bound is refused, and a gap `missing:` covers reads as that
-  value (`coverage.py`). The optimality gap of a solve is the other use of
-  the word, and is written out in full.
+**Placement**
+: Where one entry sits in the solver's vectors (`Placement`,
+  `conditions.py`): its index table, which gives the solver index of each
+  coordinate the entry is built at, and the contiguous run of indices it
+  takes, its share of a solver vector. A solver index is the position of a
+  column or a row in the solver, never a label. An entry built at every
+  coordinate of its dimensions is dense, and a term placed on it computes its
+  index from its own coordinate; any other joins the index table.
 
-**Constant**
-: What a constraint compares its variables to: its constant terms, moved to
-  the right, one number per row (`coverage.constant_query`).
+**Gap** and **constant**
+: A gap is a coordinate a table has no row for, or a row with no value. A gap
+  in a divisor or a bound is refused, and a gap `missing:` covers reads as
+  that value. The constant is what a constraint compares its variables to: its
+  constant terms, moved to the right, one number per row
+  (`assembly.constant_query`). The optimality gap of a solve is the other use
+  of the word, and is written out in full.
 
-**Solver index**
-: The position of one column or row in the solver: a column index for a
-  variable at a coordinate, a row index for a constraint at one
-  (`indices.py`). A label is a dimension's member, never a solver index.
+**Build** and **standing build**
+: A build turns the attached sources into the sink tables (`Assembly`,
+  `assembly.py`), and a `BuiltModel` freezes it. The standing build is the
+  `BuiltModel` an update starts from.
 
-**Index table** and **share**
-: An entry's index table gives the solver index of each coordinate the
-  entry is built at. An entry's indices are one contiguous run, so its
-  share of a solver vector is that run. An index table holds its entry's
-  presence, keyed by the dimensions the entry's condition reads. An entry
-  built at every coordinate of its dimensions is dense and has none. A term
-  placed on a dense entry computes its index from its own coordinate, and a
-  term placed on any other entry joins the index table (`Placement`).
-
-**Assembly** and **standing build**
-: An `Assembly` is one build in progress: the index tables and the shares
-  of the sink tables built so far, which a `BuiltModel` freezes
-  (`assembly.py`). The standing build is the `BuiltModel` an update starts
-  from.
+**Splice**, **push** and **structure digest**
+: An update that changes only bounds, costs, constants and linear
+  coefficients splices them into the standing build's sink tables, in place
+  of a build (`Assembly.splice`). A loaded solver takes the same numbers
+  pushed, in place of a reload, while the structure digest holds: a digest of
+  everything a re-solve may not change, with each quadratic constraint's
+  linear part within 1e-12 relative of the one it holds (`Solver.keeps`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the
-  column and row vectors, the matrix a chunk at a time (`tables.py`).
+  column and row vectors, the matrix a chunk at a time (`SinkTables`,
+  `tables.py`).
 
-**Collect engine**
-: Which polars engine materialises a table. A build within `IN_MEMORY_REACH`
-  columns and rows uses the in-memory engine (`collect.py`).
-
-**Parquet backend**
-: Which library reads and writes a parquet file: polars, or pyarrow where
-  polars has none, as in the browser (`parquet.py`).
-
-**Structure digest**
-: A digest of everything a re-solve may not change. A loaded solver keeps its
-  model while the digest holds and a quadratic constraint's linear part is
-  within 1e-12 relative of the one it holds, and takes a linear row's changed
-  coefficients in place (`tables.py`, `solver.py`).
-
-**Answer**
+**Answer** and **kind**
 : What one solve answered, as plain data: its record, its metrics, its tables
   by kind and name, and the reason a table is not there (`Answer`,
-  `_answer/`). A `Result` reads one, a sweep keeps one per slice, and an
-  archive's `answer/` holds one.
-
-**Kind**
-: One table family of an answer: `primal`, `dual`, `expression`, and each
-  output `outputs=` asked for (`OUTPUT_KINDS`).
+  `_answer/`). A kind is one table family of an answer: `primal`, `dual`,
+  `expression`, and each output `outputs=` asked for (`ENTRIES`). A `Result`
+  reads an answer, a sweep keeps one per slice, and an archive's `answer/`
+  holds one.
 
 **Run stamp**
 : The `specsolve_run` column an archive adds to every table. Names that start
   with `specsolve_` are reserved.
 
-**Slice** and **stitch**
-: One model of a sweep; windowed tables put back over the dimension they cut
-  (`_sweep/axes.py`).
-
-**Slice files**
-: A sweep's answer on disk, one file per slice and name, written into its
-  archive as the fold goes (`SliceFiles`, `_sweep/sweep.py`).
+**Slice**, **horizon table** and **slice files**
+: A slice is one model of a sweep (`Slice`, `_sweep/solve_over.py`). A
+  window's horizon table names the labels each slice keeps, so a windowed
+  table is put back over the dimension it cut. Slice files are a sweep's
+  answer on disk, one file per slice and name, written as the fold goes
+  (`SliceFiles`, `_sweep/sweep.py`).
 
 **Carry** and **the wire**
 : One slice's answer copied into the next slice's data; how a slice's sources
   cross to a worker (`_sweep/solve_over.py`).
 
-**Positions**
-: The product of some dimensions, each coordinate at its row-major position,
-  the last dimension running fastest (`Positions`, `_attached.py`). It is the
-  one home of that arithmetic: each coordinate's position as a polars
-  expression (`of`), and every position listed in another dimension order
-  (`grid`). `AttachedSources.positions` gives it for any dimensions the data
-  declares.
-
-**Placement**
-: Where one entry sits in the solver's vector: its index table and the
-  contiguous run of solver indices it takes (`Placement`, `indices.py`). A
-  constraint is built in three steps, each named for what it returns: its row
-  index, its placement, then its constant and coefficients.
-
-**Signed variable**
-: A term that is one variable alone, negated or summed over some of its
-  dimensions, at sign 1 or -1 (`Term.signed_variable`, `terms.py`). It is known
-  beside the table it had when it was made, so a term rewritten any other way
-  stops being one.
-
-**By coordinate**
-: A solver vector's share for one entry, each value beside its coordinate in
-  index order: how a solution becomes the entry's table
-  (`Placement.by_coordinate`, and `readback.by_coordinate` with its labels as
-  strings). Read by position is the same values keyed by position instead.
-
-**Read by position** and **read by join**
-: Two ways to line data up with a table. Read by join, it is keyed by its
-  dimension columns and joined on them. Read by position, it is keyed by each
-  coordinate's row-major position, and the alignment is an index; only
-  dense data is read so (`positional.py`).
+**Collect engine** and **parquet backend**
+: Which polars engine materialises a table: a build within
+  `assembly.IN_MEMORY_REACH`
+  columns and rows uses the in-memory engine (`_collect.py`). Which library
+  reads and writes a parquet file: polars, or pyarrow where polars has none, as
+  in the browser (`_parquet.py`).
 
 ### Words the code does not use
 

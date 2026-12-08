@@ -65,7 +65,7 @@ A **genuine rebuild** loads a fresh solver, which starts cold.
 column and per row in `BASIS_STATUSES`, one vocabulary for every member, so a
 basis HiGHS read warms Gurobi. It is positional, and the engine is what makes
 it fit: `solve(start=)` lays an earlier answer's basis onto the new build by
-coordinate (`readback.matched_basis`), so a cutting-plane master that gained a
+coordinate (`readback.matched_start`), so a cutting-plane master that gained a
 *row* starts from every row it kept. `start(values)` hands values over the same
 way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.
