@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
     from specsolve._attached import Dimension
     from specsolve._inputs import Label, Source
-    from specsolve._sweep.axes import Axis, Slice
+    from specsolve._sweep.solve_over import Axis, Slice
 
 
 class Start(TypedDict, total=False):

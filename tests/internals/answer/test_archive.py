@@ -203,13 +203,13 @@ class TestAnArchiveLandsWhole:
     ) -> None:
         """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
         staged: list[Path] = []
-        catalogs = archive_layout._write_catalogs
+        catalogs = archive_layout._write_catalog
 
         def watched(*args, **kwargs):
             staged.extend(p.relative_to(tmp_path) for p in tmp_path.rglob('*') if p.is_file())
             return catalogs(*args, **kwargs)
 
-        monkeypatch.setattr(archive_layout, '_write_catalogs', watched)
+        monkeypatch.setattr(archive_layout, '_write_catalog', watched)
         archive(dispatch_yaml, dispatch_table_inputs, tmp_path / 'study')
         (out,) = tmp_path.iterdir()
         assert out.stem == 'study', 'and nothing staged is left beside the archive'
