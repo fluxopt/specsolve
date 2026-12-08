@@ -12,7 +12,9 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR, primal_by_coordinate, relation
+from specsolve.errors import DataError
+from tests.conftest import EXAMPLES_DIR, override, primal_by_coordinate, raw_of, relation
+from tests.oracle import specsolve_linopy
 
 
 class TestTheTeachingModel:
@@ -34,3 +36,22 @@ class TestTheTeachingModel:
             'winter sells at its best price and hands summer nothing; summer sells 6 early and closes on 6'
         )
         assert '74.0' in Path('docs/examples/seasons.md').read_text(), 'the page quotes another optimum'
+
+
+class TestTheBoundaryOfEachGroup:
+    def test_a_group_shorter_than_the_position_is_refused_on_both_lanes(self):
+        """Position 2 exists in the three-snapshot period and not in the two-snapshot one, which would go unseeded."""
+        spec = override(
+            raw_of(Path('tests/frozen/models/position_of_dim_pinned.yaml')),
+            **{'constraints.pin.where': 'position(snapshot, within=period_of[period]) == 2'},
+        )
+        snapshots = [10, 11, 20, 21, 22, 99]
+        sources = {
+            'snapshot': pl.DataFrame({'snapshot': snapshots}),
+            'period_of': relation('snapshot', 'period', snapshots[:5], [0, 0, 1, 1, 1]),
+            'period': pl.DataFrame({'period': [0, 1]}),
+            'price': pl.DataFrame({'snapshot': snapshots, 'value': [1.0] * 6}),
+        }
+        for build in (sps.build, specsolve_linopy.build):
+            with pytest.raises(DataError, match='1 of them are shorter than that'):
+                build(spec, sources)

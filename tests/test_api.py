@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import polars as pl
@@ -103,8 +103,10 @@ class TestTheVerbs:
         runs = sps.solve_over(spec, one_draw, sps.EachLabel('draw'))
         assert runs.records['objective'].to_list() == pytest.approx([expected], rel=1e-9), 'and a sweep of one slice'
 
-    def test_every_refusal_is_one_catchable_tree_and_no_list_or_registry_is_offered(self, dispatch_yaml: Path) -> None:
-        """One ``except`` covers the package; a list of models and a registry are not offered."""
+    def test_every_refusal_is_one_catchable_tree_and_no_list_or_registry_is_offered(
+        self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, Any]
+    ) -> None:
+        """One ``except`` covers the package; a list of models, an unknown solver and a registry are not offered."""
         for cls in (sps.errors.LanguageError, sps.errors.DataError):
             assert issubclass(cls, sps.errors.SpecsolveError)
         for cls in (sps.errors.SchemaError, sps.errors.DimensionError):
@@ -114,6 +116,8 @@ class TestTheVerbs:
 
         with pytest.raises(sps.errors.LanguageError, match='Merge the entries'):
             sps.check([dispatch_yaml, dispatch_yaml])
+        with pytest.raises(sps.errors.SpecsolveError, match='unknown solver'):
+            sps.solve(dispatch_yaml, dispatch_table_inputs, solver_name='cplex')
         assert set(SOLVERS) == {'highs', 'gurobi', 'xpress'}, 'the set of solvers is closed, with no fallback'
         assert not hasattr(sps, 'register'), 'the operator set is closed, so both lanes accept the same language'
 

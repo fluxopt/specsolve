@@ -139,10 +139,11 @@ class TestTheFileIsTheModel:
         assert solve_written_file(named) == pytest.approx(direct.objective), 'naming changed the model'
         assert _rows_by_name(named) == expected, 'a row name labels another row, or its terms'
 
+    @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
     @pytest.mark.parametrize('sos_type', [1, 2])
-    def test_a_set_survives_the_mps_file(self, sos_type: int, tmp_path: Path) -> None:
+    def test_a_set_survives_the_file(self, sos_type: int, suffix: str, tmp_path: Path) -> None:
         """SOS against the enumerated optimum, read by Gurobi since HiGHS refuses the section."""
-        path = sps.write(sos_spec(sos_type), SOS_DATA, tmp_path / 'model.mps', names=True)
+        path = sps.write(sos_spec(sos_type), SOS_DATA, tmp_path / f'model{suffix}', names=True)
         assert _gurobi_objective(path) == pytest.approx(sos_best(sos_type)), 'the sets restrict wrongly'
 
     def test_a_named_quadratic_constraint_reaches_the_numbered_optimum_under_its_own_name(self, tmp_path: Path) -> None:

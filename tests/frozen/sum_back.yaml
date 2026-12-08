@@ -93,6 +93,13 @@ cases:
     patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=0) <= on'}
     call: check
     expect: {raises: LanguageError, says: must be a whole number of at least 1}
+  - id: a-partitioned-window-wraps-inside-its-own-group
+    why: edge='wrap' closes on the group's size and not the axis's, so the start reaches every hour of its own day and no other.
+    spec: *day_window
+    patch: {constraints.stays_up_inside_its_day.expression: "sum_back(started, along=t, window=3, within=day_of[day], edge='wrap') <= on"}
+    sources: *two_days
+    call: both
+    expect: {objective: 3.0}
   - id: an-hour-the-relation-places-in-no-day-reaches-nothing
     why: An hour in no group reaches nothing, not even itself, so its window row has no terms and is not built.
     spec: *day_window

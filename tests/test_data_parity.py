@@ -16,16 +16,19 @@ import pytest
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUTS
 from specsolve.errors import DataError
-from tests.conftest import raw_of
+from tests.conftest import override, raw_of
 from tests.differential import both_lanes_refuse, differential
 from tests.models import (
+    DATA_PARITY_MAP,
     DATA_PARITY_P_MAX,
+    DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_SPEC,
+    data_parity_tidy,
     data_parity_written,
     dense_sources_dense,
     dense_sources_sources,
 )
-from tests.oracle import pd
+from tests.oracle import pd, specsolve_linopy
 
 
 class TestADenseTable:
@@ -40,6 +43,11 @@ class TestADenseTable:
                 id='a-row-twice-under-a-column-of-another-dtype',
             ),
             pytest.param(
+                pl.concat([dense_sources_dense(), dense_sources_dense().tail(1)]),
+                'more than one row for a coordinate',
+                id='a-row-twice',
+            ),
+            pytest.param(
                 dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
                 "dimension 't' that are not labels of it: 999",
                 id='a-label-outside-an-integer-dimension',
@@ -50,6 +58,85 @@ class TestADenseTable:
         """PyPSA hands its spec millions of dense rows, checked by position in the product of their labels."""
         with pytest.raises(DataError, match=refusal):
             sps.build(DENSE_SOURCES_SPEC, dense_sources_sources(cap))
+
+
+class TestADimensionlessParameterWithNoRow:
+    def test_a_dimensionless_parameter_with_no_row_is_refused_unless_missing_says_what_it_is(self):
+        """With no `missing:` the one coordinate needs its row; under `missing: 0` `z`, which needs it, is not built."""
+        spec = {
+            'dimensions': {'f': {'dtype': 'str'}},
+            'parameters': {'omega': {'dims': [], 'missing': 0}},
+            'variables': {
+                'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 10}},
+                'z': {'dims': [], 'where': 'omega', 'bounds': {'lower': 0, 'upper': 5}},
+            },
+            'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=f) <= 4'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        sources = {'f': ['a', 'b'], 'omega': pl.DataFrame({'value': []}, schema={'value': pl.Float64})}
+        refused = override(spec, **{'parameters.omega': {'dims': []}})
+        both_lanes_refuse(refused, sources, match="parameter 'omega' is declared with no dimensions")
+        with differential(spec, sources) as run:
+            assert run.oracle == pytest.approx(4.0), 'the x sum to their cap of 4'
+            assert run.relational.metrics().columns == 2, 'the two x and no z'
+
+
+class TestTheShapeOfASource:
+    @pytest.mark.parametrize(
+        ('spec', 'sources', 'refusal', 'named'),
+        [
+            pytest.param(
+                DATA_PARITY_RELATION_SPEC,
+                {
+                    **DATA_PARITY_P_MAX,
+                    **DATA_PARITY_MAP,
+                    'g': data_parity_tidy(g=['w', 's']),
+                    'b': data_parity_tidy(b=['n', 'e']),
+                },
+                None,
+                None,
+                id='labels-as-a-table-under-the-dimensions-own-key',
+            ),
+            pytest.param(
+                DATA_PARITY_RELATION_SPEC,
+                {
+                    'p_max': pd.Series(
+                        [5.0, 5.0], index=pd.MultiIndex.from_tuples([('w', 0), ('s', 0)], names=['g', 'k'])
+                    ),
+                    **DATA_PARITY_MAP,
+                    'g': data_parity_tidy(g=['w', 's']),
+                    'b': data_parity_tidy(b=['n', 'e']),
+                },
+                'MultiIndex is not a source',
+                "['g', 'value']",
+                id='a-multi-indexed-series-restates-and-can-contradict-the-dimensions',
+            ),
+            pytest.param(
+                {
+                    'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
+                    'parameters': {'p_max': {'dims': ['g', 'b']}},
+                    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
+                    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+                },
+                {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))},
+                'runs along one dimension',
+                "['b', 'g', 'value']",
+                id='a-series-shallower-than-the-declared-dimensions',
+            ),
+        ],
+    )
+    def test_a_source_is_refused_on_both_lanes_unless_it_is_tidy(self, tmp_path, spec, sources, refusal, named):
+        """A refusal names the tidy table the caller should pass, its columns sorted by name."""
+        path = data_parity_written(tmp_path, spec)
+        if refusal is None:
+            with sps.solve(path, sources) as relational:
+                assert relational.is_ok
+            built = specsolve_linopy.build(path, sources)
+            assert set(built.variables['x'].coords['g'].to_numpy()) == {'w', 's'}, (
+                'the linopy lane read the same labels'
+            )
+            return
+        assert named in both_lanes_refuse(path, sources, match=refusal), 'the refusal names the table to pass'
 
 
 #: A relation whose target is a temporal dimension.

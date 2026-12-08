@@ -198,6 +198,7 @@ class TestResuming:
         ('there', 'refusal'),
         [
             pytest.param('a file of its own', 'already holds something', id='a-file-of-the-callers'),
+            pytest.param('a single solve', 'already holds something', id='a-single-solve'),
             pytest.param('another sweep', 'holds a sweep keyed by', id='another-sweep'),
         ],
     )
@@ -209,6 +210,9 @@ class TestResuming:
         if there == 'a file of its own':
             out.mkdir()
             (out / 'mine.txt').write_text('not an archive')
+        elif there == 'a single solve':
+            out.mkdir()
+            sps.solve(dispatch_yaml, dispatch_table_inputs, archive=out).close()
         else:
             _archiving(out)
         before = _the_files_under(out)

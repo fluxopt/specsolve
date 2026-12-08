@@ -225,6 +225,8 @@ class TestRowOrderCarriesNoMeaning:
     @pytest.mark.parametrize(('name', 'above_the_limit', 'seed'), [
         pytest.param('pypsa_storage', False, 0, id='shuffled'),
         pytest.param('pypsa_storage', True, None, id='above-the-limit'),
+        pytest.param('osemosys_utopia', False, 0, id='a-sum-in-no-fixed-order-shuffled', marks=pytest.mark.xfail(
+            reason='a cost or a constant summed over rows in no fixed order differs in its last bit (#1898)')),
         pytest.param('osemosys_utopia', True, None, id='a-sum-in-no-fixed-order-above-the-limit', marks=pytest.mark.xfail(
             AUTO_STREAMS, reason='a cost or a constant summed over rows in no fixed order differs in its last bit (#1898)',
             strict=True)),

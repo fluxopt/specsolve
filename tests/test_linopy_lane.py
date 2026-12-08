@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 import specsolve as sps
 from specsolve.errors import DataError
+from tests.conftest import expanded
 from tests.differential import differential
-from tests.oracle import xr
+from tests.oracle import pd, specsolve_linopy, xr
+from tests.piecewise_models import curve_table
 
 SCALAR_GATE = {
     'dimensions': {'i': {'dtype': 'int'}},
@@ -26,6 +30,73 @@ TERMS_ON_THE_RIGHT = {
     'constraints': {'limit': {'dims': ['g'], 'expression': 'cap >= p'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
 }
+
+EXPRESSION_YAML = """
+dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
+parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, load: {dims: [snapshot]}}
+variables:
+  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
+expressions:
+  total_gen: sum(p, over=generator)
+  spend: sum(p * cost, over=generator)
+  squared: sum(p * p, over=generator)
+  price: dual(balance)
+constraints:
+  balance: {dims: [snapshot], expression: total_gen == load}
+objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator), over=snapshot)'}
+"""
+
+#: Distinct costs and no load at a capacity make the primal and the duals unique, so `price` compares lane to lane.
+EXPRESSION_DATA = {
+    'snapshot': [0, 1, 2],
+    'generator': ['g1', 'g2'],
+    'p_max': pd.Series({'g1': 100.0, 'g2': 100.0}),
+    'cost': pd.Series({'g1': 10.0, 'g2': 20.0}),
+    'load': pd.Series({0: 50.0, 1: 120.0, 2: 80.0}),
+}
+
+#: `p` absent where `p_max` is zero and declared `missing: 0`, and an entry only a nonlinear read tells from an affine one.
+ZERO_ABSENCE_YAML = EXPRESSION_YAML.replace('p_max}}', 'p_max}, where: p_max > 0, missing: 0}').replace(
+    '  price:', '  grown: sum(0.5 ** p, over=generator)\n  price:'
+)
+
+#: A curve whose `where:` reads `bp_x`, ragged on purpose: hydro states two breakpoints where the axis has four.
+NARROWED_CURVE_YAML = """
+dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}, bp: {dtype: int, ordered: true}}
+parameters:
+  p_max: {dims: [generator]}
+  load: {dims: [snapshot]}
+  bp_x: {dims: [generator, bp], missing: absent}
+  bp_y: {dims: [generator, bp], missing: absent}
+variables:
+  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
+  op_cost: {dims: [snapshot, generator], bounds: {lower: 0}}
+piecewise:
+  cost_curve:
+    along: bp
+    dims: [snapshot, generator]
+    where: bp_x
+    links:
+      p: [p, bp_x]
+      op_cost: [op_cost, bp_y, ">="]
+    method: convex
+expressions:
+  spend: sum(op_cost, over=generator)
+constraints:
+  balance: {dims: [snapshot], expression: 'sum(p, over=generator) == load'}
+objective: {sense: minimize, expression: 'sum(sum(op_cost, over=generator), over=snapshot)'}
+"""
+
+#: `x` is bounded above by `ub`, which has a row at `a` alone.
+
+
+def _curve(**points: list[float]):
+    """A breakpoint table from each generator's breakpoints in order."""
+    return curve_table({(g, i): v for g, values in points.items() for i, v in enumerate(values)})
+
+
+def _by_snapshot(table) -> dict[int, float]:
+    return {int(k): float(v) for k, v in zip(table['snapshot'], table['value'], strict=True)}
 
 
 class TestBothLanesReadTheSameModel:
@@ -51,3 +122,58 @@ class TestBothLanesReadTheSameModel:
         spec = {**TERMS_ON_THE_RIGHT, 'constraints': {}}
         with pytest.raises(DataError, match=r'an xarray\.DataArray is not a source'):
             sps.build(spec, {'g': ['a'], 'cap': xr.DataArray([1.0], dims=['g'], coords={'g': ['a']})})
+
+    @pytest.mark.parametrize(
+        ('text', 'data', 'name', 'each'),
+        [
+            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'total_gen', None, id='referenced-by-a-constraint'),
+            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'spend', None, id='declared-but-never-referenced'),
+            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'squared', None, id='degree-two-the-math-never-reads'),
+            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'price', None, id='reading-a-dual'),
+            pytest.param(
+                ZERO_ABSENCE_YAML,
+                {**EXPRESSION_DATA, 'p_max': pd.Series({'g1': 200.0, 'g2': 0.0})},
+                'grown',
+                1.0,
+                id='an-absent-slot-declared-zero-under-a-nonlinear-read',
+            ),
+            pytest.param(
+                NARROWED_CURVE_YAML,
+                {
+                    'snapshot': [0],
+                    'generator': ['hydro', 'gas'],
+                    'bp': [0, 1, 2, 3],
+                    'p_max': pd.Series({'hydro': 40.0, 'gas': 80.0}),
+                    'load': pd.Series([50.0], index=pd.RangeIndex(1, name='snapshot')),
+                    'bp_x': _curve(hydro=[0.0, 40.0], gas=[0.0, 20.0, 50.0, 80.0]),
+                    'bp_y': _curve(hydro=[0.0, 200.0], gas=[0.0, 150.0, 450.0, 900.0]),
+                },
+                'spend',
+                None,
+                id='over-a-narrowed-curve',
+            ),
+        ],
+    )
+    def test_both_lanes_read_one_value_of_a_named_expression(self, tmp_path, text, data, name, each):
+        """`result.evaluate(name)` and the lane's `evaluate` read one value (#562); `0.5 ** p` reads 1 at a zero."""
+        path = tmp_path / 'expressions.yaml'
+        path.write_text(text)
+        spec = expanded(path) if 'piecewise' in text else path
+        with differential(path, data) as run:
+            got = _by_snapshot(run.result.evaluate(name))
+            theirs = specsolve_linopy.evaluate(run.model, spec, name, dict(data)).to_series()
+            want = {int(k): float(v) for k, v in theirs.items()}
+            assert got == pytest.approx(want), f"the two lanes disagree about named expression '{name}'"
+            if each is not None:
+                assert all(v == pytest.approx(each) for v in want.values()), f'each snapshot reads {each}'
+
+
+class TestAModelWithNoObjective:
+    def test_both_lanes_build_it_and_the_file_writes_an_empty_objective(self, tmp_path: Path) -> None:
+        """The constraint is the whole model, so it binds; the answer is a point at the zero the sink was handed (#845)."""
+        spec = Path('tests/frozen/models/objective_feasibility.yaml')
+        sources = {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}, 'need': 90.0}
+        assert 'meet' in specsolve_linopy.build(spec, sources).constraints, 'the linopy lane built the same file'
+        with sps.solve(spec, sources) as result:
+            assert result.primal('x')['value'].sum() == pytest.approx(90.0), 'the constraint binds'
+        assert 'obj:\n\ns.t.' in sps.write(spec, sources, tmp_path / 'f.lp').read_text(), 'an empty objective section'
