@@ -170,7 +170,7 @@ class _ConditionWalk:
         )
 
     def _join_group_offset(self, p: program.DimensionPosition) -> str:
-        """One column: the row's position minus its own group's target position, joined once per target."""
+        """One column: the row's position minus its own group's target position, joined once per grouping and target."""
         assert p.partition is not None, 'an ungrouped position counts along the whole dimension and asks for no table'
         grouping = Grouping.of(self.scope.attached, p.partition)
         for dim in grouping.keys:
@@ -179,7 +179,7 @@ class _ConditionWalk:
         target = pl.lit(p.position) if p.position >= 0 else pl.col(GROUP_SIZE) + p.position
         offset = pl.col(GROUP_RANK) - target
         return self.carrier.once(
-            f'__where position {p.name} by {p.partition.name} at {p.position}__',
+            f'__where position {p.name} by {p.partition.name}{list(p.partition.grouped)} at {p.position}__',
             lambda f, alias: f.join(
                 grouping.table.select(pl.col(LABEL).alias(p.name), *grouping.joined, offset.alias(alias)),
                 on=list(grouping.keys),
