@@ -124,7 +124,7 @@ OUTPUT_KIND_PARAMS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in 
 
 class TestTheRequest:
     def test_every_output_carries_a_kind_and_every_kind_has_its_output(self) -> None:
-        assert set(OUTPUT_KINDS.values()) == set(OUTPUTS), (
+        assert {carried.output for carried in OUTPUT_KINDS.values()} == set(OUTPUTS), (
             'an output that carries no kind would be asked for and hold nothing'
         )
         assert ('primal', 'dual', 'expression', *OUTPUT_KINDS) == tuple(ENTRIES), (
@@ -223,7 +223,7 @@ class TestEveryShapeAnAnswerTakes:
     def test_an_output_not_asked_for_is_refused_by_name(self, answered, kind: str, read, tmp_path: Path) -> None:
         """Every kind of table, read every way off every shape of answer, names the output that carries it."""
         answer = answered(NO_OUTPUTS, tmp_path)
-        asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind]}'}}")
+        asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind].output}'}}")
         with pytest.raises(sps.errors.SpecsolveError, match=asked):
             read(answer, kind)
 

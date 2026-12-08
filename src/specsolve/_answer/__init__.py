@@ -33,33 +33,41 @@ Output = Literal['activity', 'reduced_cost', 'slack', 'basis']
 
 OUTPUTS: tuple[Output, ...] = get_args(Output)
 
+
+@dataclass(frozen=True)
+class OutputKind:
+    """A kind of table an [`Output`][] carries."""
+
+    #: The output that asks for it.
+    output: Output
+    #: What it holds one table per.
+    per: Literal['variable', 'constraint']
+
+
+#: Each kind of table the outputs carry, named after its reader: ``basis``
+#: carries two, every other output one, of its own name.
+OUTPUT_KINDS: Mapping[str, OutputKind] = MappingProxyType(
+    {
+        'activity': OutputKind('activity', 'constraint'),
+        'reduced_cost': OutputKind('reduced_cost', 'variable'),
+        'slack': OutputKind('slack', 'constraint'),
+        'variable_basis': OutputKind('basis', 'variable'),
+        'constraint_basis': OutputKind('basis', 'constraint'),
+    }
+)
+
 #: Each kind of table an answer can hold, named after its reader, and what it holds one table per.
 ENTRIES: Mapping[str, str] = MappingProxyType(
     {
         'primal': 'variable',
         'dual': 'constraint',
         'expression': 'named expression',
-        'activity': 'constraint',
-        'reduced_cost': 'variable',
-        'slack': 'constraint',
-        'variable_basis': 'variable',
-        'constraint_basis': 'constraint',
-    }
-)
-
-#: The kinds after the first three, each with the output that asks for it.
-OUTPUT_KINDS: Mapping[str, Output] = MappingProxyType(
-    {
-        'activity': 'activity',
-        'reduced_cost': 'reduced_cost',
-        'slack': 'slack',
-        'variable_basis': 'basis',
-        'constraint_basis': 'basis',
+        **{kind: carried.per for kind, carried in OUTPUT_KINDS.items()},
     }
 )
 
 #: The kinds ``basis`` carries, which exist only where the solve ended on a basis.
-BASES = frozenset(kind for kind, output in OUTPUT_KINDS.items() if output == 'basis')
+BASES = frozenset(kind for kind, carried in OUTPUT_KINDS.items() if carried.output == 'basis')
 
 NO_BASIS = (
     'the solve ended on no basis, so there is no basis status to read. Only an LP solved by simplex, or by '
@@ -85,7 +93,7 @@ STATUS_TO_TERMINATION_CONDITIONS: dict[str, frozenset[str]] = {
 
 def kinds_of(outputs: Collection[Output]) -> tuple[str, ...]:
     """Each of the [`OUTPUT_KINDS`][] *outputs* carry."""
-    return tuple(kind for kind, output in OUTPUT_KINDS.items() if output in outputs)
+    return tuple(kind for kind, carried in OUTPUT_KINDS.items() if carried.output in outputs)
 
 
 def checked_kind(kind: str) -> str:
@@ -100,7 +108,7 @@ def not_requested_message(kind: str, name: str) -> str:
     return (
         f"cannot read the {kind.replace('_', ' ')} of '{name}': the solve was not asked for it, so this "
         f'answer does not carry it. An answer carries the primal, the duals and the declared expressions, '
-        f"and anything else only on request. Solve again with outputs={{'{OUTPUT_KINDS[kind]}'}}."
+        f"and anything else only on request. Solve again with outputs={{'{OUTPUT_KINDS[kind].output}'}}."
     )
 
 

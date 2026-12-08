@@ -230,7 +230,7 @@ class Sweep:
 
     def _kind(self, kind: str, name: str, *, per_window: bool) -> Mapping[str, pl.LazyFrame]:
         """The tables of *kind*, refused for an output not asked for, or ``per_window`` without windows."""
-        if kind in OUTPUT_KINDS and OUTPUT_KINDS[kind] not in self._outputs:
+        if kind in OUTPUT_KINDS and OUTPUT_KINDS[kind].output not in self._outputs:
             raise SpecsolveError(not_requested_message(kind, name))
         if per_window and self._stitch is None:
             raise SpecsolveError(
