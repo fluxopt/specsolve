@@ -23,7 +23,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES, Capabilities
+from specsolve._sinks.tables import ALL_CAPABILITIES, SENSE_CODES, Capabilities
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -90,11 +90,7 @@ class Gurobi(Solver):
     #: The only sink with no quadratic exclusion, as
     #: ``tests/test_gurobi_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
-    capabilities = Capabilities(
-        supports=frozenset(
-            {'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective', 'quadratic_constraint'}
-        )
-    )
+    capabilities = Capabilities(supports=frozenset(ALL_CAPABILITIES))
 
     def _load(self, tables: SinkTables) -> tuple[Any, Any]:
         """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].

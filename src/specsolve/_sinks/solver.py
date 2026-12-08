@@ -200,7 +200,8 @@ class Solver(ABC):
         changed = np.flatnonzero(~unchanged)
         rows = np.searchsorted(tables.row_starts, changed, side='right') - 1
         self._push(tables, rows, tables.matrix[COL].to_numpy()[changed], new[changed])
-        self._coefficients = np.where(unchanged, self._coefficients, new)
+        if changed.size:
+            self._coefficients = np.where(unchanged, self._coefficients, new)
 
     @classmethod
     def imported(cls) -> Any:

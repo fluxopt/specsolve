@@ -179,8 +179,8 @@ class Highs(Solver):
         import numpy as np
 
         h = self.handle
-        pushed = pl.Series(values)
-        _warn_dropped(h, pushed, pushed, 'constraint')
+        if len(values):
+            _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
         for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
             _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
 

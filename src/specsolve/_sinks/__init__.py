@@ -16,7 +16,7 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import Solver
-from specsolve._sinks.tables import Capabilities, SinkTables, required, spelled
+from specsolve._sinks.tables import ALL_CAPABILITIES, Capabilities, SinkTables, required, spelled
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
 from specsolve.errors import SpecsolveError
@@ -48,14 +48,7 @@ class Writer:
 #: (HiGHS's refuses two). The MPS writer writes no quadratic section, so a
 #: quadratic model is refused rather than written without its quadratic part.
 WRITERS: Mapping[str, Writer] = {
-    '.lp': Writer(
-        write_lp_file,
-        Capabilities(
-            supports=frozenset(
-                {'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective', 'quadratic_constraint'}
-            )
-        ),
-    ),
+    '.lp': Writer(write_lp_file, Capabilities(supports=frozenset(ALL_CAPABILITIES))),
     '.mps': Writer(write_mps_file, Capabilities(supports=frozenset({'integrality', 'sos'}))),
 }
 

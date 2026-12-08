@@ -253,16 +253,13 @@ def required(tables: SinkTables, /) -> frozenset[Capability]:
     data prices at zero, an integer variable no column is built for, or a set
     with no members asks for nothing. Convexity never appears.
     """
-    needed: set[Capability] = set()
-    if (tables.cols['vtype'] != 'continuous').any():
-        needed.add('integrality')
-    if tables.quad.height:
-        needed.add('quadratic_objective')
-    if tables.qmatrix.height:
-        needed.add('quadratic_constraint')
-    if tables.sos.height:
-        needed.add('sos')
-    return frozenset(needed)
+    built: dict[Capability, object] = {
+        'integrality': (tables.cols['vtype'] != 'continuous').any(),
+        'quadratic_objective': tables.quad.height,
+        'quadratic_constraint': tables.qmatrix.height,
+        'sos': tables.sos.height,
+    }
+    return frozenset(capability for capability, present in built.items() if present)
 
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's
