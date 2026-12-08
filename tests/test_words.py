@@ -79,7 +79,6 @@ NAME_CEILING = {
     'lhs': 2,
     'owned': 3,
     'rhs': 2,
-    'slots': 2,
 }
 
 #: Words a name keeps: ``dims`` is mathspec's own attribute and key.

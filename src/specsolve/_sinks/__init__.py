@@ -107,7 +107,8 @@ def refusal(tables: SinkTables, name: str) -> str | None:
 
     *name* is a solver name or a suffix, in either case, and the refusal
     names the construct, the sink and the sinks that do take it, without
-    importing one. What the model needs is read off what was built: a square
+    importing one; the LP writer takes every construct, so there is always
+    one. What the model needs is read off what was built: a square
     the data prices at zero, an integer variable no column is built for, or a
     set with no members asks for nothing. Convexity never appears: the
     coefficients' signs decide it, and the sink that meets a nonconvex
@@ -126,7 +127,7 @@ def refusal(tables: SinkTables, name: str) -> str | None:
     if (refused := _refused(name, needed)) is None:
         return None
     takers = sorted(other for other in (*SOLVERS, *WRITERS) if other != name and _refused(other, needed) is None)
-    instead = f'Sinks that do take it: {", ".join(takers)}.' if takers else 'No sink this build has takes it.'
+    instead = f'Sinks that do take it: {", ".join(takers)}.'
     constructs, together = refused
     spelled = ', '.join(CAPABILITIES[c] for c in constructs)
     if together:

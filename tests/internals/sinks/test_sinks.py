@@ -381,13 +381,17 @@ class TestWhatADescriptorAnswers:
         assert 'quadratic_constraint' not in HIGHS_SHAPED.supports
 
     def test_missing_names_only_what_is_required_and_absent(self, monkeypatch):
-        assert _refused_by(HIGHS_SHAPED, {'sos', 'quadratic_objective'}, monkeypatch) == (['sos'], False)
-        assert _refused_by(HIGHS_SHAPED, {'quadratic_constraint'}, monkeypatch) == (['quadratic_constraint'], False)
+        assert _refused_by(HIGHS_SHAPED, {'sos', 'quadratic_objective'}, monkeypatch) == (['sos'], False), (
+            'the supported half of the requirement is not named'
+        )
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_constraint'}, monkeypatch) == (['quadratic_constraint'], False), (
+            'an absent capability is named on its own'
+        )
 
     def test_missing_reads_in_vocabulary_order_not_the_callers(self, monkeypatch):
         """A refusal naming two capabilities reads the same whichever order the requirements were collected in."""
         ordered = ['nonconvex_quadratic_objective', 'quadratic_constraint']
-        assert _refused_by(EMPTY, ordered, monkeypatch) == (ordered, False)
+        assert _refused_by(EMPTY, ordered, monkeypatch) == (ordered, False), 'both are named, in vocabulary order'
         assert _refused_by(EMPTY, ordered[::-1], monkeypatch) == (ordered, False), (
             'the caller collected them the other way round'
         )
@@ -399,7 +403,7 @@ class TestWhatADescriptorAnswers:
         assert _refused_by(HIGHS_SHAPED, {'quadratic_objective', 'integrality'}, monkeypatch) == (
             ['integrality', 'quadratic_objective'],
             True,
-        )
+        ), 'the pair is refused together, not either half'
 
     def test_an_exclusion_fires_inside_a_larger_requirement(self, monkeypatch):
         """A model needing a third thing as well is still the refused pair, once the third is taken."""
@@ -407,7 +411,7 @@ class TestWhatADescriptorAnswers:
         assert _refused_by(everything, {'quadratic_objective', 'integrality', 'sos'}, monkeypatch) == (
             ['integrality', 'quadratic_objective'],
             True,
-        )
+        ), 'the third requirement does not hide the refused pair'
 
     def test_nothing_is_excluded_where_no_exclusion_is_declared(self, monkeypatch):
         assert _refused_by(HIGHS_SHAPED, set(), monkeypatch) is None

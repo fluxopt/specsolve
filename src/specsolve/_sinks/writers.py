@@ -106,7 +106,7 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
 def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFrame:
     """Every constraint line for rows ``[lo, hi)``, as in ``c7: +1 x0 + [ 2 x0 * x1 ] >= 4``, as one sorted table.
 
-    A row's slots hold its header, placeholder, each term at its column index,
+    A row's keys hold its header, placeholder, each term at its column index,
     bracket, each pair at its place in ``qmatrix``, and sense. A termless
     linear row gets the ``+0 x0`` a parser needs. The terms are sorted although
     they arrive sorted, so the union sort merges runs rather than permuting
@@ -114,7 +114,7 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
     bracket by two.
     """
     width, tail = tables.cols.height, tables.linear_row_count
-    slots = width + tables.qmatrix.height + 4
+    stride = width + tables.qmatrix.height + 4
     rows = tables.rows.lazy().filter(pl.col(ROW).is_between(lo, hi, closed='left'))
     linear, quadratic = rows.filter(pl.col(ROW) < tail), rows.filter(pl.col(ROW) >= tail)
     matrix = tables.matrix_chunk(lo, hi).lazy()
@@ -127,7 +127,7 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
     return _in_key_order(
         ROW,
         lo,
-        slots,
+        stride,
         [
             (rows, 0, pl.concat_str(names.row(pl.col(ROW)), pl.lit(':'))),
             (
@@ -138,8 +138,8 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
             (matrix.sort(ROW, COL), pl.col(COL).cast(pl.Int64) + 2, _term(pl.col(COEFF), pl.col(COL), names)),
             (quadratic, width + 2, pl.lit('+ [')),
             (pairs, pl.col('at').cast(pl.Int64) + width + 3, _pair(pl.col(COEFF), names)),
-            (linear, slots - 1, footer),
-            (quadratic, slots - 1, pl.concat_str(pl.lit('] '), footer)),
+            (linear, stride - 1, footer),
+            (quadratic, stride - 1, pl.concat_str(pl.lit('] '), footer)),
         ],
     )
 
@@ -228,12 +228,12 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
 def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
     """Every ``COLUMNS`` line for columns ``[lo, hi)``, as one sorted table.
 
-    A column's slots hold the integer marker, its objective coefficient, each
+    A column's keys hold the integer marker, its objective coefficient, each
     coefficient at its row index, and the closing marker. Every column gets an
     objective line, coefficient or not: a column MPS never names is a column
     the reader does not have.
     """
-    slots = tables.row_count + 3
+    stride = tables.row_count + 3
     columns = (
         tables.cols.lazy().slice(lo, hi - lo).with_row_index(COL, offset=lo).with_columns(pl.col(COL).cast(pl.Int32))
     )
@@ -242,7 +242,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
     return _in_key_order(
         COL,
         lo,
-        slots,
+        stride,
         [
             (integral, 0, pl.lit("    MARKER 'MARKER' 'INTORG'")),
             (
@@ -255,21 +255,21 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
                 pl.col(ROW).cast(pl.Int64) + 2,
                 pl.concat_str(name, pl.lit(' '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col(COEFF))),
             ),
-            (integral, slots - 1, pl.lit("    MARKER 'MARKER' 'INTEND'")),
+            (integral, stride - 1, pl.lit("    MARKER 'MARKER' 'INTEND'")),
         ],
     )
 
 
 def _in_key_order(
-    index: str, lo: int, slots: int, parts: list[tuple[pl.LazyFrame, pl.Expr | int, pl.Expr]]
+    index: str, lo: int, stride: int, parts: list[tuple[pl.LazyFrame, pl.Expr | int, pl.Expr]]
 ) -> pl.LazyFrame:
-    """The lines of *parts*, each ``(table, within, line)``, in one table sorted by ``(index - lo) * slots + within``.
+    """The lines of *parts*, each ``(table, within, line)``, in one table sorted by ``(index - lo) * stride + within``.
 
     One sort fixes both the order of the units and the order within one, and
     the key, relative to a chunk's first unit, is bounded by a chunk's height.
     """
     keyed = [
-        table.select(((pl.col(index).cast(pl.Int64) - lo) * slots + within).alias('key'), line.alias('line'))
+        table.select(((pl.col(index).cast(pl.Int64) - lo) * stride + within).alias('key'), line.alias('line'))
         for table, within, line in parts
     ]
     return pl.concat(keyed).sort('key').select('line')
