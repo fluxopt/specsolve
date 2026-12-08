@@ -14,10 +14,10 @@ import pytest
 import specsolve as sps
 from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._answer.records import _column_types
+from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
 from specsolve._sinks.solver import SolveAnswer, Solver
-from specsolve._sinks.tables import Capabilities
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.types import Metrics, Record
 from tests.models import LP, MIP

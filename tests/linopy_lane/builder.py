@@ -26,8 +26,8 @@ import xarray as xr
 from mathspec import program
 
 from specsolve._messages import negative_window_message, non_finite_message
-from specsolve._sinks import tables as sink_tables
-from specsolve._sinks.tables import Capabilities, Capability
+from specsolve._sinks import capabilities as sink_capabilities
+from specsolve._sinks.capabilities import Capabilities, Capability
 from specsolve.errors import DataError, SpecsolveError
 from tests.linopy_lane import absence
 from tests.linopy_lane._notes import note
@@ -186,8 +186,8 @@ def _declared(p: program.Program) -> frozenset[Capability]:
 def _refuse_what_the_lane_cannot_build(p: program.Program) -> None:
     """Refuse a construct the language accepts and this lane cannot build, before linopy is asked."""
     declared = _declared(p)
-    if missing := [c for c in sink_tables.CAPABILITIES if c in declared and c not in CAPABILITIES.supports]:
-        spelled = ', '.join(sink_tables.CAPABILITIES[c] for c in missing)
+    if missing := [c for c in sink_capabilities.CAPABILITIES if c in declared and c not in CAPABILITIES.supports]:
+        spelled = ', '.join(sink_capabilities.CAPABILITIES[c] for c in missing)
         raise OracleCannotBuildError(
             f'the linopy lane cannot build {spelled}, and no reformulation of it is exact. '
             f'The language accepts it and specsolve builds it, so this is a limit of the lane rather '

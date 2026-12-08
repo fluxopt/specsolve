@@ -1,17 +1,14 @@
-"""What every sink reads, and what a sink can ingest of it.
+"""What every sink reads.
 
 The tables and the projections more than one sink needs, so two sinks cannot
-disagree about the model they loaded. A sink declares what it can ingest in
-one [`Capabilities`][], as shipped rather than as its library could, so a
-construct it cannot take is a refusal naming both rather than a ``kError``
-from inside a library. Nothing is rewritten at the handoff.
+disagree about the model they loaded.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 import polars as pl
 from mathspec import program
@@ -37,28 +34,6 @@ SENSE_CODES: Mapping[program.ConstraintSense, int] = {
 
 #: The dtype of ``rows.sense``, each category's index its [`SENSE_CODES`][] code.
 SENSE = pl.Enum(list(SENSE_CODES))
-
-#: What a model may need a sink to have.
-Capability = Literal[
-    'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective', 'quadratic_constraint'
-]
-
-#: Every capability, in the order a refusal names them, as it reads in a sentence.
-CAPABILITIES: Mapping[Capability, str] = {
-    'integrality': 'binary or integer variables',
-    'sos': 'special-ordered sets (`sos:`)',
-    'quadratic_objective': 'a quadratic objective',
-    'nonconvex_quadratic_objective': 'a nonconvex quadratic objective',
-    'quadratic_constraint': 'a quadratic constraint',
-}
-
-
-@dataclass(frozen=True)
-class Capabilities:
-    """The capabilities one sink takes, and the sets of them it takes separately and refuses together."""
-
-    supports: frozenset[Capability]
-    excludes: tuple[frozenset[Capability], ...] = ()
 
 
 @dataclass(frozen=True)

@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from specsolve._messages import unknown_name_message
+from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, required
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import Solver
-from specsolve._sinks.tables import CAPABILITIES, Capabilities, SinkTables
+from specsolve._sinks.tables import SinkTables
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
 from specsolve.errors import SpecsolveError
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
-    from specsolve._sinks.tables import Capability
+    from specsolve._sinks.capabilities import Capability
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -108,22 +109,12 @@ def refusal(tables: SinkTables, name: str) -> str | None:
     *name* is a solver name or a suffix, in either case, and the refusal
     names the construct, the sink and the sinks that do take it, without
     importing one; the LP writer takes every construct, so there is always
-    one. What the model needs is read off what was built: a square
-    the data prices at zero, an integer variable no column is built for, or a
-    set with no members asks for nothing. Convexity never appears: the
-    coefficients' signs decide it, and the sink that meets a nonconvex
-    objective at solve time names the sinks that take one.
+    one. What the model needs is [`required`][] of what was built.
 
     Raises:
         SpecsolveError: A name belonging to neither family.
     """
-    built: dict[Capability, object] = {
-        'integrality': (tables.cols['vtype'] != 'continuous').any(),
-        'quadratic_objective': tables.quad.height,
-        'quadratic_constraint': tables.qmatrix.height,
-        'sos': tables.sos.height,
-    }
-    needed = frozenset(capability for capability, present in built.items() if present)
+    needed = required(tables)
     if (refused := _refused(name, needed)) is None:
         return None
     takers = sorted(other for other in (*SOLVERS, *WRITERS) if other != name and _refused(other, needed) is None)
@@ -148,20 +139,9 @@ def refusal(tables: SinkTables, name: str) -> str | None:
 
 
 def _refused(name: str, needed: frozenset[Capability]) -> tuple[list[Capability], bool] | None:
-    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``: the one home for what "takes" means.
-
-    What it cannot take at all comes in [`CAPABILITIES`][] order, whatever
-    order *needed* was collected in; failing that, the first set in
-    ``excludes`` that *needed* holds whole.
-    """
+    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``."""
     if name in SOLVERS:
-        table = SOLVERS[name].capabilities
-    elif name.lower() in WRITERS:
-        table = WRITERS[name.lower()].capabilities
-    else:
-        raise SpecsolveError(unknown_name_message('sink', name, (*SOLVERS, *WRITERS)))
-    if missing := [c for c in CAPABILITIES if c in needed and c not in table.supports]:
-        return missing, False
-    if pair := next((pair for pair in table.excludes if pair <= needed), None):
-        return sorted(pair), True
-    return None
+        return SOLVERS[name].capabilities.refused(needed)
+    if name.lower() in WRITERS:
+        return WRITERS[name.lower()].capabilities.refused(needed)
+    raise SpecsolveError(unknown_name_message('sink', name, (*SOLVERS, *WRITERS)))

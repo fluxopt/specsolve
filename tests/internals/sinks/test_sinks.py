@@ -16,8 +16,9 @@ from mathspec import program
 import specsolve as sps
 from specsolve import _sinks as sinks
 from specsolve._sinks import SOLVERS, writers
+from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Capability
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.tables import CAPABILITIES, Capabilities, Capability, ranges
+from specsolve._sinks.tables import ranges
 from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.conftest import (

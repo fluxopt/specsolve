@@ -179,7 +179,7 @@ flowchart TB
         direction TB
         DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
-        CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/tables.py</i>"]
+        CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
@@ -413,7 +413,7 @@ table through the Arrow PyCapsule protocol, and a `Result` hands back polars.
 
 **Sinks read the sink tables** (`SinkTables`): `cols`, `obj`, `rows` and the
 matrix in CSR, with `quad`, `qmatrix` and `sos` where a model has them. A sink
-declares what it can ingest (`Capabilities`, `_sinks/tables.py`). A solver is chosen by
+declares what it can ingest (`Capabilities`, `_sinks/capabilities.py`). A solver is chosen by
 name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 
 ## Module map
@@ -443,7 +443,8 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
-| `_sinks/tables.py` | what every sink reads, and what each sink can ingest |
+| `_sinks/tables.py` | what every sink reads |
+| `_sinks/capabilities.py` | what a sink can ingest |
 | `_sinks/` | how a built model leaves: a solver by name, a writer by suffix ([README](https://github.com/fluxopt/specsolve/blob/main/src/specsolve/_sinks/README.md)) |
 | `_answer/` | one solve's answer as plain data, `Answer`: its record, its metrics, its tables, why a table is not there, the outputs a solve is asked for, and the solve status on two axes |
 | `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one |

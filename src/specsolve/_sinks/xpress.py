@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
 from specsolve._names import COEFF, COL
+from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
     AT_UPPER,
@@ -22,7 +23,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES, Capabilities
+from specsolve._sinks.tables import SENSE_CODES
 
 if TYPE_CHECKING:
     import numpy as np

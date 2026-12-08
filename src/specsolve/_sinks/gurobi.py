@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
     AT_UPPER,
@@ -20,7 +21,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import CAPABILITIES, SENSE_CODES, Capabilities
+from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:

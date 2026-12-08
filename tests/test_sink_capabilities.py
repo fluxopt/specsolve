@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from specsolve._sinks import SOLVERS, WRITERS
-from specsolve._sinks.tables import CAPABILITIES
+from specsolve._sinks.capabilities import CAPABILITIES
 
 
 class TestWhatEachSinkDeclares:

@@ -12,6 +12,7 @@ import polars as pl
 from specsolve._answer import SolveStatus
 from specsolve._collect import collected
 from specsolve._names import COEFF, COL, COL_L, COL_R
+from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
     AT_UPPER,
@@ -23,7 +24,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES, Capabilities
+from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:

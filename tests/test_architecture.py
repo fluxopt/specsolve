@@ -255,7 +255,9 @@ class TestWhatMayImportWhat:
         """The fence that keeps an optional dependency optional."""
         offenders = {}
         for family, members in _families().items():
-            shareable = {f'specsolve._sinks.{name}' for name in ('tables', *FAMILY_SHARED.get(family, ()))}
+            shareable = {
+                f'specsolve._sinks.{name}' for name in ('tables', 'capabilities', *FAMILY_SHARED.get(family, ()))
+            }
             for member in sorted(members | set(FAMILY_SHARED.get(family, ()))):
                 reached = {
                     name
@@ -265,7 +267,7 @@ class TestWhatMayImportWhat:
                 if reached:
                     offenders[member] = sorted(reached)
         assert not offenders, (
-            f"sink modules reaching a sibling: {offenders} — a sink reads tables.py, its family's shared "
+            f"sink modules reaching a sibling: {offenders} — a sink reads tables.py, capabilities.py, its family's shared "
             f'module and its own dependency; anything else shared belongs on one of those two'
         )
 
@@ -575,7 +577,7 @@ class TestTheSinksAndTheSharedFunctions:
         from specsolve._sinks import SOLVERS, WRITERS, Solver
 
         families = _families()
-        shared = {'__init__', 'tables', *(name for names in FAMILY_SHARED.values() for name in names)}
+        shared = {'__init__', 'tables', 'capabilities', *(name for names in FAMILY_SHARED.values() for name in names)}
         held = families['solvers'] | families['writers']
         on_disk = {path.stem for path in SINKS.glob('*.py')} - shared
         assert held == on_disk, f'sink modules and registry keys disagree: {sorted(held ^ on_disk)}'
@@ -599,7 +601,7 @@ class TestTheSinksAndTheSharedFunctions:
         """Both families answer the capability axis, in one vocabulary."""
 
         from specsolve._sinks import SOLVERS, WRITERS
-        from specsolve._sinks.tables import CAPABILITIES, Capabilities
+        from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
 
         described = {f'solver {name}': held.capabilities for name, held in SOLVERS.items()}
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}

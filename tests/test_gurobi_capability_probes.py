@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
 
 from specsolve._sinks import SOLVERS  # noqa: E402 — after the guard, or a bare install fails at import
-from specsolve._sinks.tables import CAPABILITIES  # noqa: E402
+from specsolve._sinks.capabilities import CAPABILITIES  # noqa: E402
 
 TABLE = 'docs/about/benchmarks.md, "Sink capabilities"'
 

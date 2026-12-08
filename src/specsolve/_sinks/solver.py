@@ -20,7 +20,8 @@ if TYPE_CHECKING:
     import numpy as np
 
     from specsolve._answer import SolveStatus
-    from specsolve._sinks.tables import Capabilities, Ints, SinkTables
+    from specsolve._sinks.capabilities import Capabilities
+    from specsolve._sinks.tables import Ints, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read

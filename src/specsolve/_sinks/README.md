@@ -185,7 +185,7 @@ no name in the public API.
 
 ## What a sink can ingest
 
-`Capabilities` in `tables.py` is the second axis of [the
+`capabilities.py` is the second axis of [the
 ceiling](https://mathspec.readthedocs.io/en/latest/about/what-counts-as-language/#what-each-tool-decides-for-itself) —
 what a sink takes, as against what the language may say — and the module's
 docstring is where each rule is argued. One descriptor per sink: a `ClassVar`
