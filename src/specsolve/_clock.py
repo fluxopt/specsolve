@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from array import array
 from collections.abc import Callable
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Literal
 
@@ -47,6 +48,14 @@ def untimed(phase: Phase, step: Step | None, entry: str | None) -> None:
     """A lap no clock takes, for a step run outside a model."""
 
 
+@dataclass
+class _RunCounts:
+    """One run's solves, and the solver instances they took."""
+
+    solves: int = 0
+    instances: int = 0
+
+
 class Clock:
     """Every lap of one model's life, stored as columns so a long-lived model's log stays small.
 
@@ -62,8 +71,7 @@ class Clock:
         self._codes = array('I')
         self._seconds = array('d')
         self._totals: list[dict[str, float]] = []
-        #: Per run, its solves and the solver instances they took.
-        self._counts: list[list[int]] = [[0, 0]]
+        self._counts: list[_RunCounts] = [_RunCounts()]
         self._mark = perf_counter()
 
     def start(self) -> None:
@@ -85,12 +93,12 @@ class Clock:
     def count_a_solve(self, *, reloaded: bool) -> None:
         """Count one solve toward this run, and one solver instance where it was *reloaded*."""
         counts = self._counts[-1]
-        counts[0] += 1
-        counts[1] += int(reloaded)
+        counts.solves += 1
+        counts.instances += int(reloaded)
 
     def next_run(self) -> None:
         """End the run: a result has been handed back."""
-        self._counts.append([0, 0])
+        self._counts.append(_RunCounts())
 
     @property
     def run(self) -> int:
@@ -101,12 +109,25 @@ class Clock:
         """The build's sizes, with the counters and clocks over the whole life or over *run* alone."""
         if run is None:
             clocks = {phase: math.fsum(totals[phase] for totals in self._totals) for phase in PHASES}
-            solves, instances = sum(c[0] for c in self._counts), sum(c[1] for c in self._counts)
+            counts = _RunCounts(sum(c.solves for c in self._counts), sum(c.instances for c in self._counts))
         else:
-            clocks, (solves, instances) = self._totals[run], self._counts[run]
-        sizes = (columns, rows, nonzeros, solves, instances)
-        seconds = (clocks[phase] for phase in PHASES)
-        return Metrics(*sizes, *seconds)  # pyrefly: ignore[bad-argument-type] — the nine clocks, in field order
+            clocks, counts = self._totals[run], self._counts[run]
+        return Metrics(
+            columns=columns,
+            rows=rows,
+            nonzeros=nonzeros,
+            solves=counts.solves,
+            solver_instances=counts.instances,
+            load_seconds=clocks['load'],
+            tidy_seconds=clocks['tidy'],
+            attach_seconds=clocks['attach'],
+            build_seconds=clocks['build'],
+            handoff_seconds=clocks['handoff'],
+            solve_seconds=clocks['solve'],
+            readback_seconds=clocks['readback'],
+            write_seconds=clocks['write'],
+            archive_seconds=clocks['archive'],
+        )
 
     def timings(self) -> pl.DataFrame:
         """Every lap as a row ``(run, phase, step, entry, seconds)``, in the order they ran."""

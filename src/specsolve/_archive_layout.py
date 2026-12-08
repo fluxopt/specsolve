@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import zipfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,7 +30,7 @@ from specsolve._names import RESERVED_PREFIX, RUN, VALUE
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Mapping
+    from collections.abc import Callable, Generator, Mapping
 
     from mathspec.program import Program
     from mathspec.spec import Spec
@@ -266,6 +267,17 @@ def carried_sources(
     return {name: out / 'sources' / f'{name}.parquet' for name in tables}
 
 
+@dataclass(frozen=True)
+class _Cataloged:
+    """What the catalog says of one file: the name and kind it is written for, and the dimension of each column the spec declares."""
+
+    name: str
+    kind: str
+    description: str | None
+    dtype: str | None
+    dims: Mapping[str, str]
+
+
 def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[str, str]) -> None:
     """``catalog.parquet``: what each file of *tree* holds, one row per column of labels as the file is written.
 
@@ -278,11 +290,14 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     under = {kind: ['sources'] for kind in ('dimension', 'relation', 'parameter')}
     for kind, entry in ENTRIES.items():
         under.setdefault(entry.removeprefix('named '), []).append(f'answer/{kind}')
-    declared: list[tuple[str, str, str | None, str | None, Iterable[tuple[str, str]]]] = [
-        *((name, 'dimension', d.description, d.dtype, [(name, name)]) for name, d in program.dimensions.items()),
-        *((name, 'relation', r.description, None, r.columns) for name, r in program.relations.items()),
+    declared = [
         *(
-            (name, 'parameter', p.description, p.dtype, [(d, d) for d in p.dims])
+            _Cataloged(name, 'dimension', d.description, d.dtype, {name: name})
+            for name, d in program.dimensions.items()
+        ),
+        *(_Cataloged(name, 'relation', r.description, None, dict(r.columns)) for name, r in program.relations.items()),
+        *(
+            _Cataloged(name, 'parameter', p.description, p.dtype, {d: d for d in p.dims})
             for name, p in program.parameters.items()
         ),
     ]
@@ -292,27 +307,28 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
         ('expression', program.expressions),
     ):
         declared += [
-            (name, kind, entry.description, None, [(d, d) for d in entry.dims]) for name, entry in entries.items()
+            _Cataloged(name, kind, entry.description, None, {d: d for d in entry.dims})
+            for name, entry in entries.items()
         ]
-    files = [
-        (path, name, kind, description, dtype, dict(columns))
-        for name, kind, description, dtype, columns in declared
-        for directory in under[kind]
-        for path in (f'{directory}/{name}.parquet', f'{directory}/{name}')
+    files = {
+        path: entry
+        for entry in declared
+        for directory in under[entry.kind]
+        for path in (f'{directory}/{entry.name}.parquet', f'{directory}/{entry.name}')
         if (tree / path).exists()
-    ]
+    }
     horizon = 'answer/horizon.parquet'
     if (tree / horizon).is_file():
         why = "the labels of the windowed dimension in each window's horizon, by window"
-        files.append((horizon, 'horizon', 'window', why, None, {}))
+        files[horizon] = _Cataloged('horizon', 'window', why, None, {})
     named = {name: name for name in program.dimensions}
     rows: list[tuple[object, ...]] = []
-    for path, name, kind, description, dtype, columns in files:
+    for path, entry in files.items():
         file = tree / path
         written = parquet.scan(min(file.glob('*.parquet')) if file.is_dir() else file).collect_schema().names()
         labels = [column for column in written if column != VALUE and not column.startswith(RESERVED_PREFIX)]
-        dims = {**named, **axis_dims, **columns}
-        head = (run, path, name, kind, description, dtype)
+        dims = {**named, **axis_dims, **entry.dims}
+        head = (run, path, entry.name, entry.kind, entry.description, entry.dtype)
         rows.extend([(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)])
     schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
     write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / 'catalog.parquet')

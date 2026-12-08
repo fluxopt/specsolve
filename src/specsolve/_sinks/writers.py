@@ -129,17 +129,17 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
         lo,
         stride,
         [
-            (rows, 0, pl.concat_str(names.row(pl.col(ROW)), pl.lit(':'))),
-            (
+            _Lines(rows, 0, pl.concat_str(names.row(pl.col(ROW)), pl.lit(':'))),
+            _Lines(
                 linear.join(matrix.select(ROW), on=ROW, how='anti'),
                 1,
                 pl.concat_str(pl.lit('+0 '), names.column(pl.lit(0))),
             ),
-            (matrix.sort(ROW, COL), pl.col(COL).cast(pl.Int64) + 2, _term(pl.col(COEFF), pl.col(COL), names)),
-            (quadratic, width + 2, pl.lit('+ [')),
-            (pairs, pl.col('at').cast(pl.Int64) + width + 3, _pair(pl.col(COEFF), names)),
-            (linear, stride - 1, footer),
-            (quadratic, stride - 1, pl.concat_str(pl.lit('] '), footer)),
+            _Lines(matrix.sort(ROW, COL), pl.col(COL).cast(pl.Int64) + 2, _term(pl.col(COEFF), pl.col(COL), names)),
+            _Lines(quadratic, width + 2, pl.lit('+ [')),
+            _Lines(pairs, pl.col('at').cast(pl.Int64) + width + 3, _pair(pl.col(COEFF), names)),
+            _Lines(linear, stride - 1, footer),
+            _Lines(quadratic, stride - 1, pl.concat_str(pl.lit('] '), footer)),
         ],
     )
 
@@ -220,7 +220,7 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
             headers = members.group_by('set', maintain_order=True).agg(pl.col('type').first(), pl.col('ord').min())
             header = pl.concat_str(pl.lit(' S'), digits(pl.col('type')), pl.lit(' s'), digits(pl.col('set')))
             member = pl.concat_str(pl.lit('    '), names.column(pl.col(COL)), pl.lit(' '), digits(pl.col('weight')))
-            append_lines(_in_key_order('ord', 0, 2, [(headers, 0, header), (members, 1, member)]), f)
+            append_lines(_in_key_order('ord', 0, 2, [_Lines(headers, 0, header), _Lines(members, 1, member)]), f)
 
         f.write(b'ENDATA\n')
 
@@ -244,33 +244,42 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
         lo,
         stride,
         [
-            (integral, 0, pl.lit("    MARKER 'MARKER' 'INTORG'")),
-            (
+            _Lines(integral, 0, pl.lit("    MARKER 'MARKER' 'INTORG'")),
+            _Lines(
                 columns.join(tables.obj.lazy(), on=COL, how='left'),
                 1,
                 pl.concat_str(name, pl.lit(' obj '), number(pl.col(COEFF).fill_null(0.0))),
             ),
-            (
+            _Lines(
                 coefficients.lazy(),
                 pl.col(ROW).cast(pl.Int64) + 2,
                 pl.concat_str(name, pl.lit(' '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col(COEFF))),
             ),
-            (integral, stride - 1, pl.lit("    MARKER 'MARKER' 'INTEND'")),
+            _Lines(integral, stride - 1, pl.lit("    MARKER 'MARKER' 'INTEND'")),
         ],
     )
 
 
-def _in_key_order(
-    index: str, lo: int, stride: int, parts: list[tuple[pl.LazyFrame, pl.Expr | int, pl.Expr]]
-) -> pl.LazyFrame:
-    """The lines of *parts*, each ``(table, within, line)``, in one table sorted by ``(index - lo) * stride + within``.
+@dataclass(frozen=True)
+class _Lines:
+    """One kind of line a unit of a file holds: a line per row of *table*, at *within* inside its unit."""
+
+    table: pl.LazyFrame
+    within: pl.Expr | int
+    line: pl.Expr
+
+
+def _in_key_order(index: str, lo: int, stride: int, parts: list[_Lines]) -> pl.LazyFrame:
+    """The lines of *parts* in one table sorted by ``(index - lo) * stride + within``.
 
     One sort fixes both the order of the units and the order within one, and
     the key, relative to a chunk's first unit, is bounded by a chunk's height.
     """
     keyed = [
-        table.select(((pl.col(index).cast(pl.Int64) - lo) * stride + within).alias('key'), line.alias('line'))
-        for table, within, line in parts
+        part.table.select(
+            ((pl.col(index).cast(pl.Int64) - lo) * stride + part.within).alias('key'), part.line.alias('line')
+        )
+        for part in parts
     ]
     return pl.concat(keyed).sort('key').select('line')
 
