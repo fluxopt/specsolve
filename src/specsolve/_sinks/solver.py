@@ -1,7 +1,4 @@
-"""What every solver sink is: a loaded model that takes an update's numbers and re-solves warm.
-
-This module imports no solver.
-"""
+"""What every solver sink is: a loaded model that takes new numbers and re-solves warm. Imports no solver."""
 
 from __future__ import annotations
 
@@ -27,10 +24,10 @@ if TYPE_CHECKING:
 
 
 #: A basis status in the one vocabulary every solver's is read into, each at
-#: the index that is its code. A row's bound is its constant, so a
-#: binding ``<=`` row is ``at_upper``, a binding ``>=`` row ``at_lower``, and
-#: a nonbasic ``==`` row, like a nonbasic variable whose bounds are equal,
-#: ``fixed``. ``superbasic`` is nonbasic between its bounds.
+#: the index that is its code. A row's bound is its constant, so a binding
+#: ``<=`` row is ``at_upper``, a binding ``>=`` row ``at_lower``, and a
+#: nonbasic ``==`` row, like a column whose bounds are equal, ``fixed``.
+#: ``superbasic`` is nonbasic between its bounds.
 BASIS_STATUSES = ('basic', 'at_lower', 'at_upper', 'fixed', 'superbasic')
 BASIC, AT_LOWER, AT_UPPER, FIXED, SUPERBASIC = range(len(BASIS_STATUSES))
 
@@ -40,7 +37,7 @@ BASIS = pl.Enum(BASIS_STATUSES)
 
 @dataclass(frozen=True)
 class Basis:
-    """Where the solve ended: a [`BASIS_STATUSES`][] code per column and per row, in index order."""
+    """A [`BASIS_STATUSES`][] code per column and per row, in index order."""
 
     columns: np.ndarray[tuple[int], np.dtype[np.int8]]
     rows: np.ndarray[tuple[int], np.dtype[np.int8]]
@@ -48,96 +45,60 @@ class Basis:
 
 @dataclass(frozen=True)
 class SolveAnswer:
-    """What a solve concluded, and the vectors it left.
-
-    [`Solver.run`][] builds every solve's answer, and asks a member only for
-    what these rules let one hold, so they hold for every solver:
+    """What a solve concluded, and the vectors it left, under rules [`Solver.run`][] holds for every member.
 
     - A solve that left no primal (``status.is_readable`` false) has a ``nan``
-      objective and no primal, dual, activity or basis.
-    - A discrete model, one with an integer column or a set
-      ([`is_discrete`][specsolve._sinks.tables.SinkTables.is_discrete]), has no
-      dual and no basis. Gurobi hands back an empty dual vector for one with no
-      rows, and Xpress a trivial basis after branching on a set.
+      objective and no vector and no basis.
+    - A discrete model
+      ([`is_discrete`][specsolve._sinks.tables.SinkTables.is_discrete]) has
+      no dual and no basis: Gurobi hands back an empty dual vector for one
+      with no rows, and Xpress a trivial basis after branching on a set.
     - A ``dual_ray`` comes only after an infeasible solve.
     - A ``dual_bound`` comes only from a search that proved one, after an
-      ``ok`` solve, and only a finite one. After an infeasible or unbounded
-      stop HiGHS reports ``0.0`` and Xpress ``-1e40``, which bound nothing.
-      Whether a search ran is the library's fact: Gurobi searches a
-      continuous model that is not convex.
+      ``ok`` solve, and only a finite one: after an infeasible or unbounded
+      stop HiGHS reports ``0.0`` and Xpress ``-1e40``.
 
-    Each member holds the rest, which depend on its library:
-    ``tests/test_solve_status.py`` pins the termination conditions to linopy's
-    table, and ``tests/test_dual_ray.py`` the sign of a ray. The objective
-    constant is in ``objective`` and ``dual_bound``, and a dual has the sign
-    [`Result.dual`][specsolve._answer.result.Result.dual] states.
+    ``objective`` and ``dual_bound`` hold the objective constant. A dual has
+    the sign [`Result.dual`][specsolve._answer.result.Result.dual] states,
+    and a ray the sign of [`Solver._dual_ray`][].
     """
 
     status: SolveStatus
     objective: float
     primal: pl.Series | None
-    #: Each row's shadow price: the rate at which the objective rises as the
-    #: row's constant rises.
     dual: pl.Series | None
-    #: The value of each row's terms at the solution.
     activity: pl.Series | None
-    #: A weight per row certifying that the constraints cannot all hold, in
-    #: the sign convention of [`Solver._dual_ray`][].
     dual_ray: pl.Series | None = None
-    #: The basis the solve ended on.
     basis: Basis | None = None
-    #: The bound the solver proved on the optimum, with the objective constant
-    #: in it as in ``objective``.
     dual_bound: float | None = None
 
 
-@dataclass(frozen=True)
-class InfeasibleSubsystemIndices:
-    """An irreducible infeasible subsystem, in the solver's own row and column indices."""
-
-    rows: Ints
-    #: The columns whose lower bound is in it.
-    lower: Ints
-    #: The columns whose upper bound is in it.
-    upper: Ints
-
-
 class Solver(ABC):
-    """One solver, holding one model. Subclassed once per member of ``SOLVERS``.
+    """One solver holding one model, subclassed once per member of ``SOLVERS``.
 
-    A driver gets one from [`loaded`][specsolve._sinks.loaded],
-    then runs and closes it::
-
-        solver = loaded(current, name, tables, options)
-        solver.run(tables)  # …repeatedly
-        solver.close()
-
-    A member implements the underscored methods below; each is called only
-    where its docstring says, so it never tests the status or the model.
+    A driver gets one from [`loaded`][specsolve._sinks.loaded], runs it and
+    closes it. The base calls each abstract method only where its docstring
+    says, so a member never tests the status or the model.
     """
 
     #: What a caller names this member by, and its key in ``SOLVERS``.
     name: ClassVar[str]
 
-    #: The packages this member imports lazily, all needed for it to run.
+    #: The packages this member imports lazily, all needed for it to run; the first is its own library.
     requires: ClassVar[tuple[str, ...]]
 
-    #: What this member can ingest
-    #: ([`refusal`][specsolve._sinks.refusal] acts on it).
     capabilities: ClassVar[Capabilities]
 
     #: What to tell a caller when [`is_available`][] says no.
     unavailable_message: ClassVar[str]
 
-    #: What a start of values does for an LP on this member, when it gives
-    #: every column a value and when it leaves some out: ``used``,
-    #: ``no_gain`` where the member takes them and no gain from them is known,
-    #: so the solve warns, or ``refused`` where it cannot take them.
+    #: What a start of values does for an LP, given for every column or for
+    #: some: ``used``, ``no_gain`` where the member takes them and no gain is
+    #: known, so the solve warns, or ``refused``.
     lp_values: ClassVar[Mapping[Literal['complete', 'partial'], Literal['used', 'no_gain', 'refused']]]
 
-    #: What makes this member leave a [`_dual_ray`][] on an infeasible solve
-    #: that left none, as the clause a refusal ends on. ``None`` where no
-    #: option does.
+    #: The clause a refusal ends on: what makes this member leave a
+    #: [`_dual_ray`][] on an infeasible solve. ``None`` where no option does.
     dual_ray_advice: ClassVar[str | None] = None
 
     #: Option names, casefolded, whose value an answer records: the ones that
@@ -146,24 +107,18 @@ class Solver(ABC):
     recorded_options: ClassVar[frozenset[str]]
 
     handle: Any
-    """The native object the load handed back, or ``None`` once closed.
-
-    This holder keeps it: [`close`][] releases it, not the caller.
-    """
+    """The native object the load handed back, released by [`close`][] and ``None`` after it."""
 
     def __init__(self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None) -> None:
         self._options = dict(solver_options or {})
         self.handle, release = self._load(tables)
         self._release: Callable[[], object] | None = release
-        #: The loaded tables, until [`structure`][] replaces them with their digest.
         self._tables: SinkTables | None = tables
         self._structure: bytes | None = None
-        #: The matrix's coefficients the loaded model holds, in matrix order, for [`keeps`][] and [`push`][].
         self._coefficients = tables.matrix[COEFF].to_numpy()
         self._column_count = tables.column_count
         self._row_count = tables.row_count
-        #: Whether the loaded model is discrete: every rule that depends on it
-        #: reads this, never the solver's own attribute.
+        #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
 
     def structure(self) -> bytes:
@@ -175,11 +130,11 @@ class Solver(ABC):
         return self._structure
 
     def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
-        """Whether this loaded solver may keep its load and take *tables* by value.
+        """Whether this solver may keep its load and take *tables* by value.
 
-        The same options and [`structure`][], and every coefficient of a
-        quadratic constraint's linear part as loaded: a sink loads that row
-        whole, so only a linear row takes a coefficient in place ([`push`][]).
+        The same options and [`structure`][], and each quadratic constraint's
+        linear coefficients as loaded: a sink loads that row whole, so only a
+        linear row takes a coefficient in place.
         """
         if self._options != dict(solver_options or {}) or self.structure() != tables.structure:
             return False
@@ -187,12 +142,7 @@ class Solver(ABC):
         return bool(_unchanged(tables.matrix[COEFF].to_numpy()[tail:], self._coefficients[tail:]).all())
 
     def push(self, tables: SinkTables) -> None:
-        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model.
-
-        Called only after [`keeps`][] said yes. A coefficient within 1e-12
-        relative of the one loaded stays: a coefficient summed over rows in
-        another order moves in its last bits.
-        """
+        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""
         import numpy as np
 
         new = tables.matrix[COEFF].to_numpy()
@@ -202,19 +152,6 @@ class Solver(ABC):
         self._push(tables, rows, tables.matrix[COL].to_numpy()[changed], new[changed])
         if changed.size:
             self._coefficients = np.where(unchanged, self._coefficients, new)
-
-    @classmethod
-    def imported(cls) -> Any:
-        """Every package in [`requires`][], imported. Returns the first, the member's own library.
-
-        Raises:
-            ModuleNotFoundError: With [`unavailable_message`][], if any is missing.
-        """
-        try:
-            modules = [__import__(package) for package in cls.requires]
-        except ModuleNotFoundError as exc:
-            raise ModuleNotFoundError(cls.unavailable_message) from exc
-        return modules[0]
 
     @classmethod
     def is_available(cls) -> bool:
@@ -237,9 +174,9 @@ class Solver(ABC):
     def start_from_values(self, values: np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
         """Start the next [`run`][] from *values*, one per column and NaN where none is given.
 
-        A mixed-integer model takes them as a starting incumbent, completing
-        what is missing and repairing what is infeasible as far as it can; an
-        LP as [`lp_values`][] says.
+        A mixed-integer model takes them as a starting incumbent, which the
+        solver completes and repairs as far as it can; an LP as
+        [`lp_values`][] says.
 
         Raises:
             SpecsolveError: Values that do not span the loaded model.
@@ -250,18 +187,20 @@ class Solver(ABC):
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
         """Solve what is loaded and read it back, with the [`Basis`][] it ended on where *basis* asks.
 
-        Asks the member only for what the answer may carry, so every rule
-        [`SolveAnswer`][] states holds whatever the library returns.
+        Asks the member only for what [`SolveAnswer`][]'s rules let the answer carry.
 
         Raises:
             SpecsolveError: A solver vector that does not span the model.
         """
         status = self._solve(tables)
-        readable, continuous = status.is_readable, not self._is_discrete
-        objective, primal, activity = self._solution(tables) if readable else (float('nan'), None, None)
-        dual = self._dual() if readable and continuous else None
+        continuous = not self._is_discrete
+        if status.is_readable:
+            objective, primal, activity, dual, read = self._solution(
+                tables, dual=continuous, basis=basis and continuous
+            )
+        else:
+            objective, primal, activity, dual, read = float('nan'), None, None, None, None
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
-        read = self._basis() if basis and readable and continuous else None
         bound = self._dual_bound(tables) if status.is_ok else None
         columns, rows = read or (None, None)
         for what, values, expected in (
@@ -273,19 +212,22 @@ class Solver(ABC):
             ('row basis', rows, tables.row_count),
         ):
             self._spans(what, values, expected)
+        primal, dual, activity, ray = (
+            None if values is None else pl.Series(VALUE, values, dtype=pl.Float64)
+            for values in (primal, dual, activity, ray)
+        )
         return SolveAnswer(
             status,
             objective,
-            primal=_series(primal),
-            dual=_series(dual),
-            activity=_series(activity),
-            dual_ray=_series(ray),
+            primal,
+            dual,
+            activity,
+            dual_ray=ray,
             basis=None if read is None else seated(tables, *read),
             dual_bound=bound if bound is not None and math.isfinite(bound) else None,
         )
 
     def _spans(self, what: str, values: Sized | None, expected: int) -> None:
-        """Refuse *values* that do not span the model. ``None`` passes."""
         if values is not None and len(values) != expected:
             raise SpecsolveError(
                 f'{self.name} has {len(values)} {what} values for a model with {expected}. A solver vector is '
@@ -294,11 +236,10 @@ class Solver(ABC):
             )
 
     def close(self) -> None:
-        """Release the loaded model, and anything outside this process with it.
+        """Release the loaded model, and anything outside this process with it. Idempotent.
 
-        Idempotent. Afterwards [`handle`][] is ``None``. A holder dropped
-        without closing releases the same: the native object is collected with
-        it, or [`_load`][] hands back a finalizer.
+        A solver dropped without closing releases the same: the native object
+        is collected with it, or [`_load`][] hands back a finalizer.
         """
         if self._release is not None:
             self._release()
@@ -316,82 +257,67 @@ class Solver(ABC):
         """Hand *tables* to the solver: the native handle, and what [`close`][] calls to release it.
 
         A member whose library does not release on collection hands back a
-        ``weakref.finalize`` on this holder over the native objects, innermost
-        first, rather than over the holder itself.
+        ``weakref.finalize`` on this solver over the native objects, never over
+        the solver itself.
         """
 
     @abstractmethod
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
-        """*tables*'s bounds, costs and constants onto the loaded model, and each ``(rows[i], cols[i])`` coefficient, one that exists, set to ``values[i]``."""
+        """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
 
     @abstractmethod
     def _start_from_basis(self, basis: Basis) -> None:
-        """Set *basis* on the loaded model in the solver's own statuses. [`start_from_basis`][] has checked its spans."""
+        """Set *basis*, whose spans are checked, on the loaded model in the solver's own statuses."""
 
     @abstractmethod
     def _start_from_values(self, values: np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
-        """Hand the values *values* gives to the solver to start from. [`start_from_values`][] has checked their span."""
+        """Hand the values *values* gives, whose span is checked, to the solver to start from."""
 
     @abstractmethod
     def _solve(self, tables: SinkTables) -> SolveStatus:
         """Solve what is loaded and say how it ended, reading nothing back."""
 
     @abstractmethod
-    def _solution(self, tables: SinkTables) -> tuple[float, Any, Any]:
-        """The objective with the model's constant in it, then each column's value and each row's terms' value.
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+        """The objective with the model's constant in it, each column's value, each row's terms' value, the dual and the basis.
 
-        Called only after a solve that left a primal.
-        """
-
-    @abstractmethod
-    def _dual(self) -> Any:
-        """Each row's shadow price in row order, signed as [`Result.dual`][specsolve._answer.result.Result.dual] states.
-
-        Called only after a solve that left a primal, on a model that is not
-        discrete. ``None`` where the solve left none, as a run stopped short
-        of a simplex basis does.
-        """
-
-    @abstractmethod
-    def _basis(self) -> tuple[Any, Any] | None:
-        """The basis the last [`run`][] ended on as [`BASIS_STATUSES`][] codes, columns then rows.
-
-        Called only where a basis is asked for, the run left a primal and the
-        model is not discrete. ``None`` where it ended at no vertex: an
-        interior-point run without crossover. A nonbasic row may carry any
+        Called only after a solve that left a primal. The dual is read only
+        where *dual* asks, each row's shadow price signed as
+        [`Result.dual`][specsolve._answer.result.Result.dual] states, and
+        ``None`` where the solve left none. The basis is read only where
+        *basis* asks, as [`BASIS_STATUSES`][] codes ``(columns, rows)``, and
+        ``None`` where the run ended at no vertex. A nonbasic row may carry any
         nonbasic code, and a column at equal bounds either bound's:
-        [`seated`][] reads both off the model.
+        [`seated`][] reads both off the model. Neither is asked of a discrete
+        model.
         """
 
     @abstractmethod
     def _dual_bound(self, tables: SinkTables) -> float | None:
-        """The bound the solver proved on the optimum, with the objective constant in it as in the objective.
+        """The bound the solver's search proved on the optimum, with the objective constant in it.
 
         Called after an ``ok`` solve, with a solution or stopped at a limit
-        before one. ``None`` where no search ran, which the member reads off
-        its library; [`run`][] drops an infinite or ``nan`` one.
+        before one. ``None`` where no search ran, which is the library's to
+        say.
         """
 
     @abstractmethod
     def _dual_ray(self) -> Any:
-        """A weight per row certifying that this infeasible model has no solution, or ``None`` where the solver has none.
+        """A weight per row certifying that this infeasible model has no solution, or ``None``.
 
         Called only after an infeasible solve. A row's weight carries the sign
-        the row is written with, HiGHS's and Xpress's convention. A member whose
-        solver signs the other way negates what it reads.
+        the row is written with, HiGHS's and Xpress's convention.
         """
 
     @abstractmethod
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
-        """The rows and bounds that cannot hold together, read only after an infeasible solve.
+    def infeasible_subsystem(self) -> tuple[Ints, Ints, Ints] | None:
+        """The rows and bounds that cannot hold together, after an infeasible solve, or ``None`` where none was proved.
 
-        Integrality, and any constraint that is neither a row nor a bound, is
-        left out.
-
-        Returns:
-            The subsystem, or ``None`` where the solver did not prove one.
+        Solver indices: the rows, the columns whose lower bound is in it, and
+        those whose upper bound is. Integrality, and any constraint that is
+        neither a row nor a bound, is left out.
         """
 
     @abstractmethod
@@ -402,11 +328,11 @@ class Solver(ABC):
 def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
     """*columns* and *rows*, [`BASIS_STATUSES`][] codes, with each nonbasic one at a bound *tables* has.
 
-    A member reads only basic or not, and which bound a column sits at, and a
+    A member reads only basic or not and which bound a column sits at, and a
     basis carried from another model may name a bound this one lacks. So a
     column keeps its side where that bound is finite, else takes the other,
     else is ``superbasic`` (free, at zero), and is ``fixed`` where its bounds
-    are equal. A row's bound follows from its sense, since each row has one.
+    are equal. A row's bound follows from its sense.
     """
     import numpy as np
 
@@ -422,25 +348,16 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
 
 
 def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
-    """``table[value]`` for each of *values*: a solver's basis statuses as [`BASIS_STATUSES`][] codes, or back.
-
-    *table* is indexed by every value from 0 up, so a mapping that leaves one
-    out raises ``KeyError``.
-    """
+    """``table[value]`` for each of *values*; a mapping that leaves out a value from 0 up raises ``KeyError``."""
     import numpy as np
 
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
 
 
-def _series(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
-    """One quantity a solver produced, in its own index, as the series the read-back slices an entry's share from."""
-    return None if values is None else pl.Series(VALUE, values, dtype=pl.Float64)
-
-
 def _unchanged(
     new: np.ndarray[tuple[int], np.dtype[np.float64]], previous: np.ndarray[tuple[int], np.dtype[np.float64]]
 ) -> np.ndarray[tuple[int], np.dtype[np.bool_]]:
-    """Which of *new* is within 1e-12 relative of the coefficient *previous* in its place."""
+    """Which of *new* is within 1e-12 relative of *previous*: a coefficient summed over rows in another order moves in its last bits."""
     import numpy as np
 
     return np.isclose(new, previous, rtol=1e-12, atol=0.0)

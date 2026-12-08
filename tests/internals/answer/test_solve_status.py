@@ -165,10 +165,6 @@ class _Answering(Solver):
     def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
         pass
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray]:
-        self.asked.append('basis')
-        return np.zeros(self._column_count, dtype=np.int8), np.zeros(self._row_count, dtype=np.int8)
-
     def _start_from_basis(self, basis: Basis) -> None:
         pass
 
@@ -178,12 +174,19 @@ class _Answering(Solver):
     def _solve(self, tables: SinkTables) -> SolveStatus:
         return self._status
 
-    def _solution(self, tables: SinkTables) -> tuple[float, pl.Series, pl.Series]:
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
         self.asked.append('solution')
-        return 0.0, self._zeros('primal', self._column_count), self._zeros('activity', self._row_count)
-
-    def _dual(self) -> pl.Series:
-        return self._zeros('dual', self._row_count)
+        statuses = None
+        if basis:
+            self.asked.append('basis')
+            statuses = np.zeros(self._column_count, dtype=np.int8), np.zeros(self._row_count, dtype=np.int8)
+        return (
+            0.0,
+            self._zeros('primal', self._column_count),
+            self._zeros('activity', self._row_count),
+            self._zeros('dual', self._row_count) if dual else None,
+            statuses,
+        )
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         self.asked.append('dual_bound')

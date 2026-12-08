@@ -1,11 +1,8 @@
-"""The ``gurobi`` solver, loading the model straight into gurobipy.
-
-``gurobipy`` and ``scipy`` are imported inside the functions, so importing
-this module needs neither.
-"""
+"""The ``gurobi`` solver, loading the model straight into gurobipy."""
 
 from __future__ import annotations
 
+import contextlib
 import weakref
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -19,7 +16,6 @@ from specsolve._sinks.solver import (
     FIXED,
     SUPERBASIC,
     Basis,
-    InfeasibleSubsystemIndices,
     Solver,
     recoded,
 )
@@ -56,10 +52,7 @@ _CONDITION_OF_GUROBI_STATUS = {
 
 
 class Gurobi(Solver):
-    """Gurobi, holding one model at ``.handle``, a `gurobipy.Model`.
-
-    ``close``, or leaving a ``with``, releases the model and its environment.
-    """
+    """Gurobi, holding one model at ``.handle``, a `gurobipy.Model`, and its environment."""
 
     name = 'gurobi'
     requires = ('gurobipy', 'scipy.sparse')
@@ -87,8 +80,7 @@ class Gurobi(Solver):
         'the certificate at all'
     )
 
-    #: The only sink with no quadratic exclusion, as
-    #: ``tests/test_gurobi_capability_probes.py`` measures.
+    #: No quadratic exclusion, as ``tests/test_gurobi_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(supports=frozenset(ALL_CAPABILITIES))
 
@@ -96,17 +88,12 @@ class Gurobi(Solver):
         """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].
 
         Options go on the environment, since a licence parameter such as
-        ``WLSAccessID`` can only be set before an environment starts. ``OutputFlag``
-        leads so a caller can put the log back. A load that raises disposes
-        what it started before the error leaves.
-
-        ``loadModel`` reads the matrix by column, so the linear rows' CSR is
-        transposed here. Its ``qobj_coo`` takes each pair's coefficient whole, as
-        [`quad`][specsolve._sinks.tables.SinkTables.quad] holds it. The
-        senses go in as bytes, which ``loadModel`` would otherwise convert one
-        character at a time.
+        ``WLSAccessID`` can only be set before one starts; ``OutputFlag`` leads
+        so a caller can put the log back. A load that raises disposes what it
+        started. ``loadModel`` reads the matrix by column, and takes the senses
+        as bytes, which it would otherwise convert one character at a time.
         """
-        gurobipy = self.imported()
+        import gurobipy
         import numpy as np
         import scipy.sparse
 
@@ -151,11 +138,9 @@ class Gurobi(Solver):
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
-        """Whole vectors, one call each, and ``chgCoeff`` per coefficient, all applied by one ``update``.
+        """Whole vectors, one call each, and ``chgCoeff`` per coefficient, applied by one ``update``.
 
-        A row here is a linear constraint, so its index is its ``Constr``'s:
-        [`keeps`][specsolve._sinks.solver.Solver.keeps] reloads a model whose
-        quadratic constraint changed.
+        A row here is linear, so its index is its ``Constr``'s.
         """
         import gurobipy
 
@@ -172,18 +157,6 @@ class Gurobi(Solver):
         if tables.quad.height:
             _set_quadratic(m, tables, cost)
         m.update()
-
-    def _basis(self) -> tuple[Any, Any] | None:
-        """``VBasis`` and ``CBasis``, which Gurobi refuses where it holds no basis; each status is ``0`` or below, so negated it indexes."""
-        import gurobipy
-        import numpy as np
-
-        try:
-            columns = np.asarray(self.handle.getAttr('VBasis'), dtype=np.int64)
-            rows = np.asarray(self.handle.getAttr('CBasis'), dtype=np.int64)
-        except (AttributeError, gurobipy.GurobiError):
-            return None
-        return recoded(-columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), recoded(-rows, (BASIC, AT_LOWER))
 
     def _start_from_basis(self, basis: Basis) -> None:
         """``VBasis`` and ``CBasis``; a row is ``0`` basic or ``-1`` not, whichever bound it is at."""
@@ -202,11 +175,9 @@ class Gurobi(Solver):
         self.handle.update()
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
-        """``optimize``, with ``SolCount`` deciding whether a primal exists.
+        """``optimize``, translating one ``GurobiError``: a caller's ``QCPDual`` on a nonconvex quadratic constraint.
 
-        The one ``GurobiError`` translated is a caller's ``QCPDual`` on a
-        nonconvex quadratic constraint. The wording is Gurobi's own name for
-        the status, read off ``GRB.Status`` so an unlisted one is named too.
+        The wording is read off ``GRB.Status``, so an unlisted status is named too.
         """
         import gurobipy
 
@@ -232,36 +203,38 @@ class Gurobi(Solver):
             has_primal=m.SolCount > 0,
         )
 
-    def _solution(self, tables: SinkTables) -> tuple[float, Any, Any]:
-        r"""``ObjVal``, which holds the constant through ``ObjCon``, ``X``, and ``constant - Slack`` for every row.
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+        r"""``ObjVal``, holding the constant through ``ObjCon``, ``X``, ``constant - Slack`` per row, ``Pi`` and ``QCPi``, ``VBasis`` and ``CBasis``.
 
-        Gurobi exposes only a row's slack; ``QCSlack`` covers all of a
-        quadratic row's terms, :math:`x^\top Q x + a^\top x`.
+        ``QCSlack`` covers all of a quadratic row's terms,
+        :math:`x^\top Q x + a^\top x`. Gurobi refuses ``QCPi`` unless
+        ``solver_options={'QCPDual': 1}``, and a basis where it holds none,
+        which reads as ``None``. A basis status is ``0`` or below, so negated
+        it indexes.
         """
+        import gurobipy
         import numpy as np
 
-        m = self.handle
+        m, refused = self.handle, (AttributeError, gurobipy.GurobiError)
         linear = np.subtract(m.getAttr('RHS'), m.getAttr('Slack'))
         quadratic = np.subtract(m.getAttr('QCRHS'), m.getAttr('QCSlack'))
-        return m.ObjVal, m.getAttr('X'), np.concatenate([linear, quadratic])
-
-    def _dual(self) -> Any:
-        """``Pi`` and ``QCPi``, or ``None`` where Gurobi refuses one, as it does ``QCPi`` unless ``solver_options={'QCPDual': 1}``."""
-        import gurobipy
-
-        try:
-            return self.handle.getAttr('Pi') + self.handle.getAttr('QCPi')
-        except (AttributeError, gurobipy.GurobiError):
-            return None
+        prices = statuses = None
+        if dual:
+            with contextlib.suppress(*refused):
+                prices = m.getAttr('Pi') + m.getAttr('QCPi')
+        if basis:
+            with contextlib.suppress(*refused):
+                columns = -np.asarray(m.getAttr('VBasis'), dtype=np.int64)
+                rows = -np.asarray(m.getAttr('CBasis'), dtype=np.int64)
+                statuses = recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), recoded(rows, (BASIC, AT_LOWER))
+        return m.ObjVal, m.getAttr('X'), np.concatenate([linear, quadratic]), prices, statuses
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
-        """``ObjBound``, which holds the constant through ``ObjCon``, where Gurobi's branch-and-bound ran.
+        """``ObjBound``, holding the constant through ``ObjCon``, where branch-and-bound ran.
 
         It ran exactly where ``MIPGap`` can be read: on a discrete model, and on
-        a continuous one that is not convex. An LP's ``ObjBound`` is its
-        objective, which no search proved. Not ``IsMIP``: gurobipy 13.0.3 sets
-        it on a continuous model that is not convex, and 14.0.0 leaves it at 0
-        there.
+        a continuous one that is not convex. Not ``IsMIP``: gurobipy 13.0.3 sets
+        it on a continuous model that is not convex, and 14.0.0 does not.
         """
         try:
             self.handle.getAttr('MIPGap')
@@ -270,11 +243,7 @@ class Gurobi(Solver):
         return self.handle.ObjBound
 
     def _dual_ray(self) -> Any:
-        """``FarkasDual``, negated to the contract's sign, or ``None``.
-
-        Gurobi computes it only under ``solver_options={'InfUnbdInfo': 1}``,
-        and never for a model with a quadratic row.
-        """
+        """``FarkasDual``, negated; Gurobi computes it only under ``InfUnbdInfo``, and never with a quadratic row."""
         import gurobipy
         import numpy as np
 
@@ -285,12 +254,8 @@ class Gurobi(Solver):
         except (AttributeError, gurobipy.GurobiError):
             return None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
-        """``computeIIS``, kept only where Gurobi reports it minimal.
-
-        A search a limit stops leaves a set that is not, or nothing readable.
-        The quadratic rows follow the linear ones.
-        """
+    def infeasible_subsystem(self) -> tuple[Ints, Ints, Ints] | None:
+        """``computeIIS``, kept only where Gurobi reports it minimal, which a search a limit stops is not."""
         import gurobipy
         import numpy as np
 
@@ -301,7 +266,7 @@ class Gurobi(Solver):
                 return None
         except (AttributeError, gurobipy.GurobiError):
             return None
-        return InfeasibleSubsystemIndices(
+        return (
             np.flatnonzero(m.getAttr('IISConstr') + m.getAttr('IISQConstr')),
             np.flatnonzero(m.getAttr('IISLB')),
             np.flatnonzero(m.getAttr('IISUB')),
@@ -313,19 +278,16 @@ class Gurobi(Solver):
 
 
 def _released(m: Any, environment: Any) -> None:
-    """Dispose the model, then its environment, which Gurobi keeps alive while a model on it lives."""
+    """Dispose the model, then the environment Gurobi keeps alive while a model on it lives."""
     m.dispose()
     environment.dispose()
 
 
 def _completed(m: Any, tables: SinkTables, gurobipy: Any) -> None:
-    """What ``loadModel`` cannot take, over the model's own ``Var`` list, which costs a large linear model more than its load.
+    """Each set and each quadratic constraint, over the ``Var`` list, which costs a large linear model more than its load.
 
-    Each special-ordered set is one ``addSOS`` call. Each quadratic constraint
-    is one ``addMQConstr`` call over only the columns it holds, its quadratic
-    coefficients unhalved, as [`_set_quadratic`][] takes them, and its linear
-    ones from the matrix at the same row index: a matrix or vector as wide as
-    the model would cost each row time in the column count.
+    A quadratic constraint goes over only the columns it holds: a matrix as
+    wide as the model would cost each row time in the column count.
     """
     import numpy as np
     import scipy.sparse
@@ -360,12 +322,7 @@ def _completed(m: Any, tables: SinkTables, gurobipy: Any) -> None:
 
 
 def _set_quadratic(m: Any, tables: SinkTables, cost: Any) -> None:
-    r"""The objective's quadratic part, as the matrix Gurobi reads.
-
-    ``setMObjective`` takes :math:`Q` in :math:`x^\top Q x` unhalved, so
-    [`quad`][specsolve._sinks.tables.SinkTables.quad] goes in as it
-    stands. It sets the whole objective, so *cost* is passed again.
-    """
+    """The objective's quadratic part through ``setMObjective``, which sets the whole objective, so *cost* goes again."""
     import scipy.sparse
 
     quad = tables.quad
@@ -377,7 +334,7 @@ def _set_quadratic(m: Any, tables: SinkTables, cost: Any) -> None:
 
 
 def _spelling(gurobipy: Any) -> Any:
-    """The [`SENSE_CODES`][] as the characters ``GRB`` spells them, indexed by code."""
+    """The ``GRB`` character of each [`SENSE_CODES`][] code, indexed by code."""
     import numpy as np
 
     names = {'<=': 'LESS_EQUAL', '>=': 'GREATER_EQUAL', '==': 'EQUAL'}

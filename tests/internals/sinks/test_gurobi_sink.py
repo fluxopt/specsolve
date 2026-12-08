@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import builtins
 import gc
+import importlib.util
 from typing import Any
 
 import polars as pl
@@ -159,15 +159,13 @@ class TestOptionsLoadingAndDisposal:
             loaded[0].getAttr('NumVars')
 
     def test_the_missing_extra_is_named(self) -> None:
-        """A caller without gurobipy is told both halves of the extra, since the absent one is as often scipy."""
-        real_import = builtins.__import__
+        """A caller without scipy is told both halves of the extra, since the absent one is as often scipy as gurobipy."""
+        real_find_spec = importlib.util.find_spec
 
-        def refuse(name: str, *args: Any, **kwargs: Any) -> Any:
-            if name in {'gurobipy', 'scipy.sparse'}:
-                raise ModuleNotFoundError(f'No module named {name!r}')
-            return real_import(name, *args, **kwargs)
+        def absent(name: str, *args: Any, **kwargs: Any) -> Any:
+            return None if name == 'scipy' else real_find_spec(name, *args, **kwargs)
 
         with sps.build(*LP.inputs) as model, pytest.MonkeyPatch.context() as patch:
-            patch.setattr(builtins, '__import__', refuse)
+            patch.setattr(importlib.util, 'find_spec', absent)
             with pytest.raises(ModuleNotFoundError, match=r'\[gurobi\] extra \(gurobipy, scipy\)'):
                 model.solve(solver_name='gurobi')

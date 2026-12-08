@@ -38,8 +38,8 @@ if TYPE_CHECKING:
     from specsolve._answer import Output, SolveStatus
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.solver import SolveAnswer
+    from specsolve._sinks.tables import Ints, SinkTables
 
 #: How an expression the caller writes is compiled to a program node. ``None``
 #: wherever one stands for a build with no spec as written to compile it
@@ -71,20 +71,21 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     )
 
 
-def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
+def infeasible_subsystem(model: BuiltModel, found: tuple[Ints, Ints, Ints]) -> InfeasibleSubsystem:
     """*found*'s solver indices as the entries and coordinates that built them.
 
     A row carries its sense and constant, a bound its side and value,
     read off the sink tables the solver was given.
     """
-    rows = pl.DataFrame({ROW: found.rows}).join(
+    at_rows, lower, upper = found
+    rows = pl.DataFrame({ROW: at_rows}).join(
         model.tables.rows.select(pl.col(ROW).cast(pl.Int64), pl.col('sense').cast(pl.String), 'constant'), on=ROW
     )
     columns = model.tables.cols
     bounds = pl.concat(
         [
             pl.DataFrame({COL: at, VALUE: columns[column].gather(at)}).select(COL, pl.lit(side).alias('bound'), VALUE)
-            for side, column, at in (('lower', 'lb', found.lower), ('upper', 'ub', found.upper))
+            for side, column, at in (('lower', 'lb', lower), ('upper', 'ub', upper))
         ]
     )
     return InfeasibleSubsystem(
