@@ -388,9 +388,11 @@ class Assembly:
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
         position is its solver column index. Whoever drives it collects
         [`in_memory`][]: the bounds are parameters looked up onto column
-        indices already in memory, and polars 2.0's streaming engine ran that
-        ordered join 4.6 to 5.5 times slower than its in-memory one, on the
-        nodal benchmark at sizes m and l (#1857).
+        indices already in memory. Read alone, polars 2.0's streaming engine
+        ran that ordered join 4.6 to 5.5 times slower than its in-memory one,
+        on the nodal benchmark at sizes m and l (#1857); with eight variables
+        of 200,000 columns read at once, their step ran 1.2 to 1.8 times
+        slower (#2308).
         """
         if not placement.height:
             return _stack([], _COLS)
