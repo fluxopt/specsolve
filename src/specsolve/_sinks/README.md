@@ -34,18 +34,17 @@ that evidence at the load; a member owns **the handoff**:
 |---|---|
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
-| `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model |
+| `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.push(tables)` | only after `keeps` matched the digest: the coefficients that changed, then `_push` |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: the handle, and what releases it |
 | `_push(tables, rows, cols, values)` | new bounds, costs and constants, and existing coefficients set to new values |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
-| `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete` |
+| `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
 | `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `_dual_ray()` | after an infeasible solve: the certificate, or `None` |
 | `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
-| `forget()` | discard the work the last solve did, keeping the model loaded |
 
 The first five are the family's and identical for everyone; the rest are a
 member's, and are its own library's shape. A member hands back the library's
@@ -55,9 +54,9 @@ returned — an engine hands over a `SinkTables` and is given an answer.
 
 So a model rebuilt with new numbers (`model.update`) has them pushed onto what
 the solver already holds. A solve carries the solver on by default;
-`start=None` or an answer given calls `forget()`, so the run begins as if the
-model were new. A member with nothing to discard implements `forget()` as a no-op.
-`forget()` rather than a reload, because keeping the solver skips the handoff,
+`start=None` or an answer given calls `start(None)`, so the run begins as if
+the model were new. A member with nothing to discard takes `None` as a no-op.
+`start(None)` rather than a reload, because keeping the solver skips the handoff,
 while carrying its progress wins or loses by model.
 
 A **genuine rebuild** loads a fresh solver, which starts cold.
@@ -152,9 +151,9 @@ places it bites are worth naming because neither is a choice:
 - **The objective's constant.** HiGHS and Gurobi have an attribute for it;
   Xpress spells it as the objective coefficient of column `-1`, *negated*.
 - **Discarding a solve.** `Model.reset()` on Gurobi keeps the model and drops
-  the solution, which is exactly `forget()`. `problem.reset()` on Xpress
+  the solution, which is exactly `start(None)`. `problem.reset()` on Xpress
   clears the problem itself, so there it is what `close()` calls, and
-  `forget()` is the `keepbasis` control instead.
+  `start(None)` is the `keepbasis` control instead.
 
 ## Adding one
 

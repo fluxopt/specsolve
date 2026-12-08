@@ -47,7 +47,7 @@ class TestWhatXpressTakesAndAnswers:
 
 class TestStartingOptionsAndLoading:
     def test_forgetting_makes_the_next_solve_start_cold(self) -> None:
-        """A re-solve that kept the basis does no simplex work, and one after ``forget()`` does the first one's."""
+        """A re-solve that kept the basis does no simplex work, and one after ``start(None)`` does the first one's."""
         tables = _tables(*BUSY_DISPATCH.inputs)
         session = Xpress(tables)
         try:
@@ -58,10 +58,10 @@ class TestStartingOptionsAndLoading:
             session.run(tables)
             assert int(session.handle.attributes.simplexiter) == 0, 'a re-solve that kept the basis has nothing to do'
 
-            session.forget()
+            session.start(None)
             session.run(tables)
             assert int(session.handle.attributes.simplexiter) == cold, (
-                'forget() must send the next solve back to scratch'
+                'start(None) must send the next solve back to scratch'
             )
         finally:
             session.close()

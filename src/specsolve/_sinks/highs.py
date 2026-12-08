@@ -103,11 +103,9 @@ class Highs(Solver):
             )
         inf = highspy.kHighsInf
         h = highspy.Highs()
-        h.setOptionValue('output_flag', False)
-        strategy = highspy.IisStrategy
-        h.setOptionValue('iis_strategy', int(strategy.kIisStrategyFromLp) | int(strategy.kIisStrategyIrreducible))
-        h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
-        for option, value in self._options.items():
+        strategy = int(highspy.IisStrategy.kIisStrategyFromLp) | int(highspy.IisStrategy.kIisStrategyIrreducible)
+        leading = {'output_flag': False, 'iis_strategy': strategy, 'small_matrix_value': _SMALLEST_MATRIX_VALUE}
+        for option, value in {**leading, **self._options}.items():
             h.setOptionValue(option, value)
         _warn_dropped(h, tables.matrix[COEFF], tables.matrix[COEFF], 'constraint')
 
@@ -177,7 +175,7 @@ class Highs(Solver):
         _pass_hessian(h, tables)
 
     def _start(self, given: Any) -> None:
-        """``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``, or ``setSolution`` in its sparse form, which completes the columns it is not given.
+        """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
 
         highspy takes a basis only as a list of ``HighsBasisStatus`` members.
         """
@@ -185,6 +183,9 @@ class Highs(Solver):
         import numpy as np
 
         h = self.handle
+        if given is None:
+            h.clearSolver()
+            return
         if not isinstance(given, Basis):
             at = np.flatnonzero(~np.isnan(given)).astype(np.int32)
             _accepted(h, h.setSolution(len(at), at, given[at]), 'the starting values')
@@ -264,10 +265,6 @@ class Highs(Solver):
             columns[np.isin(sides, [int(bound.kIisBoundStatusUpper), int(bound.kIisBoundStatusBoxed)])],
         )
 
-    def forget(self) -> None:
-        """``clearSolver``: the basis and the solution go, the model stays."""
-        self.handle.clearSolver()
-
 
 def _pass_hessian(h: Any, tables: SinkTables) -> None:
     r"""The objective's quadratic part as ``passHessian`` reads it: :math:`Q` in :math:`\frac12 x^\top Q x`, lower triangle, CSC.
@@ -287,17 +284,11 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     _warn_dropped(h, pl.Series(values), tables.quad[COEFF], 'quadratic objective')
 
     order = np.lexsort((lower, upper))
-    starts = np.zeros(tables.column_count + 1, dtype=np.int32)
-    np.add.at(starts, upper + 1, 1)
+    starts = np.concatenate(([0], np.cumsum(np.bincount(upper, minlength=tables.column_count)))).astype(np.int32)
     _accepted(
         h,
         h.passHessian(
-            tables.column_count,
-            len(order),
-            int(highspy.HessianFormat.kTriangular),
-            np.cumsum(starts, out=starts),
-            lower[order],
-            values[order],
+            tables.column_count, len(order), int(highspy.HessianFormat.kTriangular), starts, lower[order], values[order]
         ),
         'the quadratic objective',
     )

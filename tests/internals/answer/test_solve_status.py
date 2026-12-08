@@ -195,9 +195,6 @@ class _Answering(Solver):
     def infeasible_subsystem(self) -> None:
         return None
 
-    def forget(self) -> None:
-        pass
-
 
 def _answered(case: Model, status: SolveStatus, bound: float = 90.0) -> SolveAnswer:
     """What `Solver.run` hands back from `_Answering` over *case*, with a basis asked for."""

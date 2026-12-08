@@ -489,7 +489,7 @@ class Model:
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
-            self._solver.forget()
+            self._solver.start(None)
         if matched is not None:
             self._solver.start(matched)
         lap('handoff', 'start')

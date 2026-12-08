@@ -39,7 +39,7 @@ class TestWhatGurobiTakesAndAnswers:
         def refused(*args: Any) -> None:
             raise AssertionError('a push into a linear model rebuilt the objective')
 
-        monkeypatch.setattr(gurobi_sink, '_set_quadratic', refused)
+        monkeypatch.setattr(gurobipy.Model, 'setMObjective', refused)
         with sps.build(*LP.inputs) as model:
             model.solve(solver_name='gurobi').close()
             model.update(LP.sources)

@@ -107,7 +107,8 @@ def refusal(tables: SinkTables, name: str) -> str | None:
 
     *name* is a solver name or a suffix, in either case, and the refusal
     names the construct, the sink and the sinks that do take it, without
-    importing one. What the model needs is read off what was built: a square
+    importing one; the LP writer takes every construct, so there is always
+    one. What the model needs is read off what was built: a square
     the data prices at zero, an integer variable no column is built for, or a
     set with no members asks for nothing. Convexity never appears: the
     coefficients' signs decide it, and the sink that meets a nonconvex
@@ -126,7 +127,7 @@ def refusal(tables: SinkTables, name: str) -> str | None:
     if (refused := _refused(name, needed)) is None:
         return None
     takers = sorted(other for other in (*SOLVERS, *WRITERS) if other != name and _refused(other, needed) is None)
-    instead = f'Sinks that do take it: {", ".join(takers)}.' if takers else 'No sink this build has takes it.'
+    instead = f'Sinks that do take it: {", ".join(takers)}.'
     constructs, together = refused
     spelled = ', '.join(CAPABILITIES[c] for c in constructs)
     if together:
@@ -147,15 +148,20 @@ def refusal(tables: SinkTables, name: str) -> str | None:
 
 
 def _refused(name: str, needed: frozenset[Capability]) -> tuple[list[Capability], bool] | None:
-    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``: the one home for what "takes" means."""
+    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``: the one home for what "takes" means.
+
+    What it cannot take at all comes in [`CAPABILITIES`][] order, whatever
+    order *needed* was collected in; failing that, the first set in
+    ``excludes`` that *needed* holds whole.
+    """
     if name in SOLVERS:
         table = SOLVERS[name].capabilities
     elif name.lower() in WRITERS:
         table = WRITERS[name.lower()].capabilities
     else:
         raise SpecsolveError(unknown_name_message('sink', name, (*SOLVERS, *WRITERS)))
-    if missing := table.missing(needed):
+    if missing := [c for c in CAPABILITIES if c in needed and c not in table.supports]:
         return missing, False
-    if pair := table.excluded(needed):
+    if pair := next((pair for pair in table.excludes if pair <= needed), None):
         return sorted(pair), True
     return None
