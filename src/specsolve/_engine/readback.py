@@ -176,7 +176,7 @@ def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
 
 
 def file_names(model: BuiltModel) -> Names:
-    """Every column and row named by its entry at its coordinate, ``p(2030,wind)``.
+    """Every column and row named by its entry at its coordinate, ``p(2030,wind)``, in solver order.
 
     A label keeps the characters both LP and MPS readers take back and writes
     each other one as ``_``, so ``2030-01-01`` becomes ``2030_01_01``. An
@@ -187,42 +187,29 @@ def file_names(model: BuiltModel) -> Names:
         SpecsolveError: Two coordinates of one entry write as one name,
             which a reader would take for one column or refuse as a duplicate row.
     """
-    return Names(
-        columns=_entry_names(model.variables, 'variable'),
-        rows=_entry_names(model.constraints, 'constraint'),
-    )
-
-
-def _entry_names(placements: Mapping[str, conditions.Placement], kind: str) -> pl.Series:
-    """One kind's names in solver order: the entries are in build order, each index table in index order.
-
-    A label keeps only what LP reads back; ``(``, ``)`` and ``,`` are the name's own.
-    """
     names = []
-    for name, placement in placements.items():
-        dims = placement.dims
-        cleaned = [pl.col(d).cast(pl.String).str.replace_all(r"""[^\w!"#$%&'.;?@`{|}~]""", '_') for d in dims]
-        if cleaned:
-            spelled = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
-            frame = placement.table.select(*dims, spelled.alias('#name')).pipe(collected)
-        else:
-            frame = pl.DataFrame({'#name': [f'{name}()'] * placement.height}, schema={'#name': pl.String})
-        shared = frame.filter(pl.col('#name').is_duplicated())
-        if shared.height:
-            first = shared.filter(pl.col('#name') == shared.item(0, '#name')).head(2)
-            a, b = (tuple(first.row(i, named=True)[d] for d in dims) for i in range(2))
-            raise SpecsolveError(
-                f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, '#name')!r}. "
-                'A name keeps letters, digits and !"#$%&\'.;?@`{|}~ from a label and writes any other character '
-                'as _. Relabel one of the two, or write the file without names.'
-            )
-        names.append(frame.get_column('#name'))
-    return pl.concat(names) if names else pl.Series('#name', [], dtype=pl.String)
-
-
-def by_coordinate(attached: AttachedSources, placement: conditions.Placement, values: pl.Series) -> pl.LazyFrame:
-    """*values* [by coordinate][specsolve._engine.conditions.Placement.by_coordinate] of *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
-    return _as_strings(placement.by_coordinate(values), attached, placement.dims)
+    for kind, placements in (('variable', model.variables), ('constraint', model.constraints)):
+        spelled = []
+        for name, placement in placements.items():
+            dims = placement.dims
+            cleaned = [pl.col(d).cast(pl.String).str.replace_all(r"""[^\w!"#$%&'.;?@`{|}~]""", '_') for d in dims]
+            if cleaned:
+                text = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
+                frame = placement.table.select(*dims, text.alias('#name')).pipe(collected)
+            else:
+                frame = pl.DataFrame({'#name': [f'{name}()'] * placement.height}, schema={'#name': pl.String})
+            shared = frame.filter(pl.col('#name').is_duplicated())
+            if shared.height:
+                first = shared.filter(pl.col('#name') == shared.item(0, '#name')).head(2)
+                a, b = (tuple(first.row(i, named=True)[d] for d in dims) for i in range(2))
+                raise SpecsolveError(
+                    f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, '#name')!r}. "
+                    'A name keeps letters, digits and !"#$%&\'.;?@`{|}~ from a label and writes any other character '
+                    'as _. Relabel one of the two, or write the file without names.'
+                )
+            spelled.append(frame.get_column('#name'))
+        names.append(pl.concat(spelled) if spelled else pl.Series('#name', [], dtype=pl.String))
+    return Names(columns=names[0], rows=names[1])
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:
@@ -270,7 +257,7 @@ def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSou
 def reordered(
     attached: AttachedSources, placements: Mapping[str, conditions.Placement], tables: Mapping[str, pl.DataFrame]
 ) -> pl.Series:
-    """A saved solution's value tables back as the positional vector — the inverse of [`by_coordinate`][].
+    """A saved solution's value tables back as the positional vector — the inverse of [`_per_entry`][].
 
     A rebuild over the same spec and sources numbers the solver indices
     identically (docs/development/architecture.md, "The relational lane").
@@ -387,12 +374,13 @@ def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: 
         SpecsolveError: No status lands at a coordinate this build holds.
     """
     tables = model.tables
-    status = pl.col(VALUE).cast(BASIS_STATUSES).to_physical()
     placed_columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
-    placed = _place(placed_columns, model.attached, model.variables, columns, status)
     placed_rows = np.full(tables.row_count, BASIC, dtype=np.int8)
-    placed += _place(placed_rows, model.attached, model.constraints, rows, status)
-    _refuse_nothing_placed(placed)
+    _place(
+        pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
+        (placed_columns, model.variables, columns),
+        (placed_rows, model.constraints, rows),
+    )
     return seated(tables, *_counted(placed_columns, placed_rows))
 
 
@@ -403,46 +391,42 @@ def matched_values(model: BuiltModel, values: Mapping[str, pl.LazyFrame]) -> np.
         SpecsolveError: No value lands at a coordinate this build holds.
     """
     out = np.full(model.tables.column_count, np.nan)
-    _refuse_nothing_placed(_place(out, model.attached, model.variables, values, pl.col(VALUE).cast(pl.Float64)))
+    _place(pl.col(VALUE).cast(pl.Float64), (out, model.variables, values))
     return out
 
 
-def _refuse_nothing_placed(placed: int) -> None:
-    """Refuse a start that lands nowhere, which would read as a start taken."""
+def _place(
+    value: pl.Expr,
+    *targets: tuple[np.ndarray, Mapping[str, conditions.Placement], Mapping[str, pl.LazyFrame]],
+) -> None:
+    """*value* off each table of a target's tables, written into its array at the same coordinate's solver index.
+
+    Both sides join as strings, so ``3`` and ``'3'`` are one label. A table
+    whose columns are not its entry's dimensions and ``value`` is skipped.
+
+    Raises:
+        SpecsolveError: Nothing lands, which would read as a start taken.
+    """
+    placed = 0
+    for into, placements, previous in targets:
+        positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
+        for name, placement in placements.items():
+            dims = list(placement.dims)
+            before = previous.get(name)
+            if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
+                continue
+            here = placement.by_coordinate(positions).select(
+                *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias('#order')
+            )
+            given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
+            found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
+            into[found['#order'].to_numpy()] = found[VALUE].to_numpy()
+            placed += found.height
     if not placed:
         raise SpecsolveError(
             'start= gives no value at any coordinate this model holds, so it would start nothing. Name the '
             'entries as the spec declares them, and their coordinates as the readers return them.'
         )
-
-
-def _place(
-    into: np.ndarray,
-    attached: AttachedSources,
-    placements: Mapping[str, conditions.Placement],
-    previous: Mapping[str, pl.LazyFrame],
-    value: pl.Expr,
-) -> int:
-    """*value* off each table of *previous*, written into *into* at the same coordinate's solver index; how many landed.
-
-    Both sides join as strings, so ``3`` and ``'3'`` are one label. A table
-    whose columns are not its entry's dimensions and ``value`` is skipped.
-    """
-    positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
-    placed = 0
-    for name, placement in placements.items():
-        dims = list(placement.dims)
-        before = previous.get(name)
-        if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
-            continue
-        here = by_coordinate(attached, placement, positions).select(
-            *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias('#order')
-        )
-        given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
-        found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
-        into[found['#order'].to_numpy()] = found[VALUE].to_numpy()
-        placed += found.height
-    return placed
 
 
 def _counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -561,7 +545,10 @@ def _per_entry(
 ) -> dict[str, pl.LazyFrame]:
     """A vector over the columns or the rows as one table per entry, in file order, over the index tables a rebuild replaces."""
     placements = getattr(model, entries)
-    return {name: by_coordinate(model.attached, placements[name], values) for name in getattr(model.program, entries)}
+    return {
+        name: _as_strings(placements[name].by_coordinate(values), model.attached, placements[name].dims)
+        for name in getattr(model.program, entries)
+    }
 
 
 def _expressions(

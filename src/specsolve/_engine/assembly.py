@@ -630,16 +630,11 @@ def numbers_only(
     checks ran on those rows.
     """
     structural: set[str] = set(specialized_on(compiled))
-    for entry in (*compiled.variables.values(), *compiled.constraints.values()):
-        if entry.where is not None:
-            structural |= entry.where.names_read
     for c in compiled.constraints.values():
         if declares_quadratic(c):
             structural |= _coefficient_parameters(c)
         for node in program.walk(c.lhs, c.rhs):
-            if isinstance(node, program.Cases):
-                structural.update(*(region.when.names_read for region in node.regions))
-            elif isinstance(node, (program.Translate, program.WindowSum)):
+            if isinstance(node, program.Translate | program.WindowSum):
                 amount = node.offset if isinstance(node, program.Translate) else node.width
                 if isinstance(amount, str):
                     structural.add(amount)
