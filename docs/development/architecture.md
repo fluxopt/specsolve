@@ -658,8 +658,9 @@ The names the code uses for its own parts. The names a caller meets are in
 **Collects**
 : A build step written as a generator: it yields the polars plans it needs and
   is sent them back collected (`Collects`, `_collect.py`). `run` answers one on
-  its own, and `attempted` answers many in one `collect_all`, so every
-  constraint of a build is collected at once.
+  its own, and `attempted` answers many in one `collect_all`, so the
+  constraints of a build are collected together, as many in one collect as
+  keep their rows within `IN_MEMORY_REACH`.
 
 **Batch**
 : Variables that build in one collect: the variables in build order, cut
