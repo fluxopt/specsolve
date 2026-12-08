@@ -1,8 +1,8 @@
 """The scope a query is built in: what each name stands for, and what a dimension means as a coordinate.
 
-``variables`` is the build's own dict, not a copy: a constraint queried after
-a variable is built has to see its table. ``admitted`` fills the same way, so
-a condition an earlier entry read is not read again.
+``variables`` and ``admitted`` are the build's own dicts, not copies: a
+constraint queried after a variable is built sees its table, and a condition
+an earlier entry read is not read again.
 """
 
 from __future__ import annotations
@@ -26,10 +26,7 @@ if TYPE_CHECKING:
 
 
 def missing_value(program: program.Program, name: str) -> float | bool | None:
-    """The value a missing row of the parameter *name* reads as, or ``None`` under ``refused`` or ``absent``.
-
-    ``None`` too for a name that is no parameter, such as a variable a mask tests.
-    """
+    """The value a missing row of *name* reads as; ``None`` under ``refused``, ``absent``, or for a non-parameter."""
     entry = program.parameters.get(name)
     if entry is None or isinstance(entry.missing, str):
         return None
@@ -49,8 +46,7 @@ def join_on(
     return left.join(right, how='cross', maintain_order=maintain_order)
 
 
-#: Carries the single row of the empty coordinate product, since polars cannot
-#: hold a table with one row and no columns.
+#: The one column of the empty coordinate product: polars holds no table with a row and no columns.
 UNIT = '__unit__'
 
 
@@ -61,7 +57,7 @@ def position_column(dim: str) -> str:
 
 @dataclass(frozen=True)
 class Scope:
-    """What a name resolves to here: the program for its entry, the data and the variable tables for its rows."""
+    """What a name resolves to: the program for its entry, the data and the variable tables for its rows."""
 
     program: program.Program
     attached: AttachedSources
@@ -69,24 +65,20 @@ class Scope:
     admitted: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
     )
-    """The coordinates each condition admits over each tuple of dimensions, kept by [`admitted`][specsolve._engine.conditions.admitted]."""
+    """Kept by [`admitted`][specsolve._engine.conditions.admitted]."""
 
     def absent(self, parameter: str) -> bool:
-        """Whether *parameter* declares ``missing: absent`` and the data is short of a row, so a read of it carries a presence."""
+        """Whether *parameter* is ``missing: absent`` and short of a row, so a read of it carries a presence."""
         entry = self.program.parameters[parameter]
         if entry.missing != 'absent':
             return False
         return not self.attached.is_dense(parameter)
 
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
-        """Cross join of the dimension tables: labels and positions, nothing else.
+        """The labels and positions of *dims*, crossed in row-major order; the empty product is one [`UNIT`][] row.
 
-        Each cross join keeps its left side's order, then its right's, so the
-        product arrives row-major, which is index order, on either engine; the
-        streaming engine otherwise picks which side it buffers from the
-        tables' sizes, and the order with it. [`table`][specsolve._engine.conditions.table] verifies it.
-        The empty product is one real row carrying only [`UNIT`][], so a
-        ``where`` on a scalar entry has a row to filter.
+        Each cross join keeps its sides' order: left to itself, the streaming
+        engine picks the side it buffers by size, and the order with it.
         """
         out: pl.LazyFrame | None = None
         for d in dims:
@@ -108,12 +100,10 @@ class Scope:
         how: JoinStrategy = 'left',
         maintain_order: MaintainOrderJoin | None = None,
     ) -> pl.LazyFrame:
-        """Join *parameter* onto *table*, its value column renamed to *alias*.
+        """Join *parameter* onto *table*, its value renamed to *alias*; one over a dimension *table* lacks is refused.
 
-        A parameter over a dimension *table* lacks would be reduced over it, so
-        that is refused, naming *subject*. A left join of a parameter over no
-        dimensions keeps every row of *table*, reading null where the parameter
-        has no row, which a cross join with its empty table would not.
+        A scalar parameter with no row still left-joins as a null, which a
+        cross join with its empty table would not.
         """
         entry = self.program.parameters[parameter]
         assert not set(entry.dims) - set(table_dims), f'{subject} has dimensions outside {list(table_dims)}'
@@ -124,36 +114,26 @@ class Scope:
         return join_on(table, values, entry.dims, how, maintain_order)
 
     def position_of(self, dim: str) -> pl.Expr:
-        """A *dim* value column as that dimension's position.
-
-        Attaching encodes an ``Enum`` in label order, so its physical code is the
-        position, and a run of consecutive integers is its own position less its first.
-        """
+        """The *dim* column as that dimension's positions."""
         return self.attached.dimensions[dim].position(pl.col(dim))
 
-    def widen(self, presence: pl.LazyFrame, have: tuple[str, ...], want: tuple[str, ...]) -> pl.LazyFrame:
-        """*presence* over every dimension in *want*, saying the same thing.
+    def widen(
+        self, table: pl.LazyFrame, have: Sequence[str], want: Sequence[str], carried: Sequence[str] = ()
+    ) -> pl.LazyFrame:
+        """``(want…, carried…)``: *table*, over *have*, repeated at every label of each dimension of *want* it lacks.
 
-        A presence table is silent about the dimensions it omits, which reads as
-        present at all of them.
+        A presence is silent about a dimension it omits, so widened it says the same thing.
         """
-        return self.spread(presence, [d for d in want if d not in have]).select(*want)
-
-    def spread(self, table: pl.LazyFrame, dims: Iterable[str]) -> pl.LazyFrame:
-        """*table* repeated at every label of each of *dims*, which it does not carry."""
-        for d in dims:
-            table = table.join(self.attached.dimensions[d].table.select(pl.col(LABEL).alias(d)), how='cross')
-        return table
+        for d in want:
+            if d not in have:
+                table = table.join(self.attached.dimensions[d].table.select(pl.col(LABEL).alias(d)), how='cross')
+        return table.select(*want, *carried)
 
     def spanned(self, terms: Sequence[Term]) -> tuple[str, ...]:
         """The dimensions *terms* carry between them, in the order the file declares them."""
         return self.in_dimension_order(d for p in terms for d in p.dims)
 
     def in_dimension_order(self, dims: Iterable[str]) -> tuple[str, ...]:
-        """*dims* in the order the file declares them, duplicates dropped.
-
-        Two tables keyed by the same dimensions in two orders would join on a key
-        written twice.
-        """
+        """*dims* in the order the file declares them, each once, so two tables over them join on one key."""
         wanted = set(dims)
         return tuple(d for d in self.program.dimensions if d in wanted)

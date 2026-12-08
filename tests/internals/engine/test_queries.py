@@ -428,15 +428,19 @@ class TestShapeOperators:
             pytest.param(1, 2, id='read by one entry, built at each ask'),
         ],
     )
-    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(self, entries: int, built: int) -> None:
+    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(
+        self, monkeypatch: pytest.MonkeyPatch, entries: int, built: int
+    ) -> None:
         """Each entry runs its own query, so an expression two of them read is collected into memory once; one entry's stays a query its joins push into."""
-        builder, calls = _reading_cost_p(entries), []
+        builder, calls, real = _reading_cost_p(entries), [], QueryBuilder.terms
 
-        def build() -> ExpressionTerms:
-            calls.append(1)
-            return ExpressionTerms()
+        def counted(self: QueryBuilder, e: program.Expression) -> ExpressionTerms:
+            if e is COST_P.body:
+                calls.append(1)
+            return real(self, e)
 
-        first, second = builder._shared_terms('cost_p', build), builder._shared_terms('cost_p', build)
+        monkeypatch.setattr(QueryBuilder, 'terms', counted)
+        first, second = builder.terms(COST_P), builder.terms(COST_P)
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 

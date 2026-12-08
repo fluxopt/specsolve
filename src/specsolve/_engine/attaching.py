@@ -1,11 +1,8 @@
 """What a model makes of its data before an entry is built: missing rows filled, the program specialized, assumptions checked.
 
-[`encoded`][specsolve._sources.encoded] has put every table in its
-dimensions' types and shaped it to what the spec declares; [`attach`][] is what
-needs the program's expressions and conditions. Its result is the one way data
-reaches a build or a read. Every decision the data makes about the program
-before a build lives here, so a build's shortcuts are one list rather than a
-check in each place that takes one.
+[`attach`][]'s result is the one way data reaches a build or a read, so every
+decision the data makes about the program lives here rather than in each
+place that takes a shortcut.
 """
 
 from __future__ import annotations
@@ -22,7 +19,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
 from specsolve._engine.scope import Scope, position_column
-from specsolve._messages import coordinate_text, negative_window_message
+from specsolve._messages import coordinate_text
 from specsolve._names import VALUE
 from specsolve.errors import DataError
 
@@ -36,24 +33,14 @@ if TYPE_CHECKING:
 def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) -> AttachedSources:
     """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions checked.
 
-    A parameter that declares a value for a missing row has it written in, in
-    label order, so a sum over it adds its terms in the same order at every
-    build. A ``missing: 0`` parameter is left sparse unless a divisor or a
-    power reads it ([`filled_parameters`][]): every term and bound reads a
-    sparse zero as no contribution. One [`encoded`][specsolve._sources.encoded]
-    kept from an earlier attach is whole already, and keeps the coordinates the
-    data gave it. Every atom of a ``where`` is then read once
-    ([`settle`][specsolve._engine.conditions.settle]), for the assumptions and
-    the build both, and the program is rewritten with what that settled
-    ([`specialized`][]): the result holds that program, which is the one a
-    build reads. The assumptions are checked last, against *program* as it is
-    written.
-
-    Args:
-        program: The compiled spec.
-        data: Its sources, as [`encoded`][specsolve._sources.encoded] returns them.
-        lap: Ends a lap of ``attach`` after each step: ``fill``,
-            ``specialize`` and ``assumptions``.
+    A missing value is written in, in label order, so a sum adds its terms in
+    one order at every build; a ``missing: 0`` parameter stays sparse unless
+    a divisor or a power reads it ([`filled_parameters`][]). Each atom of a
+    ``where`` is read once ([`settle`][specsolve._engine.conditions.settle])
+    for the assumptions and the build both, and the result holds the program
+    [`specialized`][] to it. The assumptions are checked against *program*
+    as written. *lap* ends a lap after ``fill``, ``specialize`` and
+    ``assumptions``.
 
     Raises:
         DataError: An ``assumptions:`` entry the data does not hold.
@@ -85,12 +72,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
 
 
 def filled_parameters(compiled: program.Program) -> frozenset[str]:
-    """The parameters read under a divisor or a power anywhere in *compiled*.
-
-    A ``missing: 0`` row of one is filled rather than left sparse: under a
-    divisor it is the number divided by, as in ``x / (1 + d)``, and under a
-    power it is a base or an exponent, as in ``g ** d``, which reads 1 there.
-    """
+    """The parameters read under a divisor or a power, where a missing 0 is a number: ``x / (1 + d)``, ``g ** d``."""
     named = tuple(e.expression for e in compiled.expressions.values())
     nodes = program.walk(*compiled.roots, *named)
     under = [
@@ -104,15 +86,11 @@ def filled_parameters(compiled: program.Program) -> frozenset[str]:
 def check_assumptions(program: program.Program, attached: AttachedSources) -> None:
     """Refuse *attached* data that does not hold what *program* assumes of it.
 
-    A condition is read as a ``where:`` is, so it agrees with the rows that are
-    built. An assumption whose ``where`` the data settles false, or that spans
-    a dimension without a label, has no coordinate to fail at and is not read.
-    The failing rows are sorted by position, so the coordinate named is the
-    first in dimension order on every build.
+    A condition is read as a ``where:`` is, so it agrees with the rows built.
 
     Raises:
-        DataError: An assumption the data does not hold, in the language's own
-            words, with the first coordinate it fails at in dimension order.
+        DataError: An assumption the data does not hold, naming the first
+            coordinate it fails at in dimension order.
     """
     scope = Scope(program, attached, {})
     for name, assumption in program.assumptions.items():
@@ -130,43 +108,20 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
             raise DataError(f'{assumption_message(name, assumption)}' + (f'\n  Not so at {at}' if at else ''))
 
 
-def refuse_a_negative_window(attached: AttachedSources, name: str) -> None:
-    """Refuse parameter *name*, the window of a ``sum_back``, where a row holds a negative width.
-
-    Raises:
-        DataError: Naming *name* and each negative width it holds.
-    """
-    negative = attached.parameters[name].filter(pl.col(VALUE) < 0).select(pl.col(VALUE).unique().sort()).pipe(collected)
-    if negative.height:
-        raise DataError(negative_window_message(name, negative[VALUE].to_list()))
-
-
 def specialized_on(compiled: program.Program) -> frozenset[str]:
-    """The parameters whose data [`specialized`][] rewrites *compiled* by: a change of one can change the program built.
-
-    They are the names every condition it settles reads. An update of one of
-    them, numbers alone included, builds again rather than reading the old
-    program's entries again.
-    """
+    """The parameters [`specialized`][] rewrites *compiled* by, so an update of one builds again."""
     return frozenset(name for condition in _conditions(compiled) for name in condition.names_read)
 
 
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:
     """*compiled* with each ``where`` and ``cases:`` region it builds rows from specialized to the atoms *attached* settled.
 
-    A variable's or constraint's ``where`` the data settles true is dropped, so
-    the entry takes the path of one without a ``where``: dense labels, and
-    terms placed on their rows without a join. One it settles false is kept as
-    that literal, for [`is_empty`][] to skip. A region it settles false is
-    dropped from its ``cases:``, and one left alone holding true stands for its
-    ``cases:``: a build places a term on its rows by the term's own
-    dimensions, and a sum spreads a term along what it sums, so the region's
-    dimensions are not needed to place it.
-
-    Assumptions keep their ``where`` as written, since a refusal quotes it;
-    [`rules_out`][] answers for them. The ``expressions`` stay as written too:
-    a read takes its dimensions from its terms, and a region may be the only
-    one over a dimension.
+    A ``where`` settled true is dropped, so the entry takes the dense path;
+    one settled false stays, for [`is_empty`][]. A region settled false
+    leaves its ``cases:``, and one left alone holding true stands for it. An
+    assumption keeps its ``where`` for its refusal to quote ([`rules_out`][]),
+    and a named expression stays as written, since a read takes its
+    dimensions from its terms.
     """
     settled = attached.settled
     if not settled:
@@ -202,12 +157,12 @@ def rules_out(where: program.Mask | None, attached: AttachedSources) -> bool:
 
 
 def is_empty(entry: program.Variable | program.Constraint, attached: AttachedSources) -> bool:
-    """Whether *entry* holds nothing whatever its terms: it spans a dimension without a label, or its ``where`` is ruled out."""
+    """Whether *entry* holds nothing: a dimension without a label, or a ``where`` ruled out."""
     return any(not attached.dimensions[d].size for d in entry.dims) or rules_out(entry.where, attached)
 
 
 def _conditions(compiled: program.Program) -> list[program.Mask]:
-    """Every condition the data can settle: each ``where``, and each ``cases:`` region the rows and bounds read."""
+    """Every ``where``, and every ``cases:`` region the rows and bounds read."""
     entries = [*compiled.variables.values(), *compiled.constraints.values(), *compiled.assumptions.values()]
     bounds = [b for v in compiled.variables.values() for b in (v.lower, v.upper) if b is not None]
     regions = [
@@ -240,7 +195,7 @@ def _substituted(node: program.Condition, settled: Mapping[program.Condition, bo
 
 
 def _regions_specialized(e: program.Expression, settled: Mapping[program.Condition, bool]) -> program.Expression:
-    """*e* with each ``cases:`` region specialized as [`specialized`][] says, a named expression rewritten where it is read."""
+    """*e* with each ``cases:`` region specialized, a named expression where it is read."""
 
     def f(child: program.Expression) -> program.Expression:
         return _regions_specialized(child, settled)

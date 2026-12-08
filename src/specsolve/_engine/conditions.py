@@ -1,10 +1,6 @@
 """A ``where:`` condition as a query, and the contiguous solver indices of the coordinates it admits.
 
-The program's condition nodes in; a boolean expression out, with the table
-the walk joined the condition's parameters onto. [`narrowed`][] is the product
-an entry is built over, cut by its condition, and [`table`][] numbers what
-survives. ``COL`` is the solver's column index and ``ROW`` its row index, so
-two builds of one model must agree on every solver index
+Two builds of one model must agree on every solver index
 (docs/development/architecture.md, "The relational lane"). A missing row
 reads as false everywhere a condition reads it.
 """
@@ -38,9 +34,8 @@ if TYPE_CHECKING:
 def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) -> pl.LazyFrame:
     """The coordinate product over *dims* where *where* holds, with the positions a caller sorts by.
 
-    A joining condition that reads only some of *dims*, and none outside them, is
-    evaluated over their product and semi-joined; every other shape filters the
-    full product, so an error names all of its dimensions. Both keep row order.
+    A joining condition over some of *dims* is evaluated over their product
+    and semi-joined; any other filters the full product.
     """
     out = scope.product(dims)
     if where is None:
@@ -58,7 +53,7 @@ def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) ->
 
 
 def passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison) -> pl.LazyFrame:
-    """How many rows of *atom*'s parameter it holds at, as a table of one value; a missing row reads as false."""
+    """How many rows of *atom*'s parameter it holds at, as one value."""
     keys = tuple(atom.dims)
     if not keys:
         joined, condition = query_condition(scope, scope.product(()), program.Mask(atom), keys)
@@ -69,16 +64,13 @@ def passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComp
 
 
 def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Condition, bool]:
-    """Each atom of *conditions* that the data settles: ``True`` where it holds everywhere, ``False`` where nowhere.
+    """Each atom of *conditions* the data settles: ``True`` where it holds everywhere, ``False`` where nowhere.
 
-    An atom the data leaves partial is not in the answer. Each atom is read
-    once over its parameter's own table, all in one batch and in memory: a
-    model gates hundreds of entries on the same few flags, and reading a flag
-    per entry over the product of its dimensions was most of the cost of the
-    entries that build nothing. A coordinate without a row of the parameter
-    reads its missing value, which passes the atom or fails it everywhere at
-    once. A parameter with no row, and a count along a dimension without a
-    label, settle without a query: such a count is zero.
+    Each atom is read once over its parameter's own table, all in one batch
+    in memory: a model gates hundreds of entries on a few flags, and a read
+    per entry over its product was most of the cost of the entries that build
+    nothing. A missing row reads its missing value, which passes or fails at
+    every such coordinate at once.
     """
     attached = scope.attached
     out: dict[program.Condition, bool] = {}
@@ -106,21 +98,18 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
 
 
 def _parameter_alias(parameter: str) -> str:
-    """The column a parameter's value is read from once it is joined onto a walk's table."""
+    """The column a parameter's value is joined onto a walk's table under."""
     return f'__where {parameter}__'
 
 
 def query_condition(
     scope: Scope, table: pl.LazyFrame, mask: program.Mask, dims: tuple[str, ...], carried: tuple[str, ...] = ()
 ) -> tuple[pl.LazyFrame, pl.Expr]:
-    """The table with the condition's parameters joined, and the boolean expression.
+    """*table* with the condition's leaves joined on, and the condition as a boolean expression.
 
-    A parameter in *carried* is not joined: *table* already holds its value
-    under its alias, one value per row. A parameter or variable on the
-    condition's ``AND`` spine whose absence alone makes it false is inner- or
-    semi-joined rather than left-joined; under ``OR`` or ``NOT`` an absent
-    value can still leave it true. No join maintains order: the code that
-    reads the table verifies it ([`in_position_order`][]).
+    *table* already holds the parameters in *carried*. A name on the ``AND``
+    spine whose absence alone makes the mask false is inner- or semi-joined.
+    No join maintains order: its reader verifies it ([`in_position_order`][]).
     """
     atoms = (program.ParameterComparison, program.ParameterDefined, program.VariableDefined)
     names = {a.name for a in mask.conjuncts if isinstance(a, atoms)}
@@ -132,12 +121,10 @@ def query_condition(
 
 @dataclass
 class _ConditionWalk:
-    """One call of [`query_condition`][]: the table its leaves join onto, and what every join reads.
+    """One call of [`query_condition`][]: each leaf joins what it compares onto *table* once, under an alias.
 
-    Each leaf joins what it compares onto *table* once, under an alias kept in
-    *joined*, and returns the column to compare. *certain* are the names the
-    condition is false without; *serial* numbers the aliases of leaves that
-    reduce a table, since two can reduce the same one to different answers.
+    *certain* are the names the condition is false without; *serial* numbers
+    the leaves that reduce a table, since two can reduce one differently.
     """
 
     scope: Scope
@@ -162,11 +149,10 @@ class _ConditionWalk:
         )
 
     def _assert_inside(self, reading: str, dimension: str) -> None:
-        """A condition reading a dimension outside *dims* — refused at load, asserted here."""
         assert dimension in self.dims, f'where-comparison on {reading} is outside the dimensions {list(self.dims)}'
 
     def _join_relation(self, relation: str, dims: tuple[str, ...], column: str | None) -> str:
-        """*relation* read at *dims* — one value column, or with ``None`` whether a row is there at all."""
+        """*relation* read at *dims*: its *column*, or under ``None`` whether it has a row."""
         for dim in dims:
             self._assert_inside(f"relation '{relation}' reading dimension '{dim}'", dim)
         shape = self.scope.program.relations[relation]
@@ -185,14 +171,14 @@ class _ConditionWalk:
         )
 
     def _join_reduction(self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]) -> str:
-        """A table a leaf reduces its own product to, joined onto the walk's by *on*, under a numbered alias."""
+        """The table a leaf reduces its own product to, joined on by *on*."""
         for dimension in on:
             self._assert_inside(f'where {label}', dimension)
         alias = f'__where {label} {next(self.serial)}__'
         return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
     def _holding(self, operand: program.Mask, dims: tuple[str, ...], alias: str) -> pl.LazyFrame:
-        """Where *operand* holds over *dims*, as ``(dims…, alias)`` true; elsewhere no row, which reads as false."""
+        """``(dims…, alias)``, true where *operand* holds and no row elsewhere."""
         return narrowed(self.scope, dims, operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
 
     def walk(self, p: program.Condition) -> pl.Expr:
@@ -213,8 +199,16 @@ class _ConditionWalk:
         if isinstance(p, program.CountComparison):
             if not scope.attached.dimensions[p.over].size:
                 return _COMPARED[p.op](pl.lit(0), pl.lit(p.value))
-            keys = scope.in_dimension_order(p.dims)
-            alias = self._join_reduction('count', lambda a: _counted(scope, p, a), keys)
+            dims = scope.in_dimension_order(p.condition.dims)
+            keys = [d for d in dims if d != p.over]
+            surviving = narrowed(scope, dims, p.condition)
+            alias = self._join_reduction(
+                'count',
+                lambda a: (
+                    surviving.group_by(keys).agg(pl.len().alias(a)) if keys else surviving.select(pl.len().alias(a))
+                ),
+                scope.in_dimension_order(p.dims),
+            )
             return _COMPARED[p.op](pl.col(alias).fill_null(0), pl.lit(p.value))
         if isinstance(p, program.TranslatedCondition):
             on = scope.in_dimension_order(p.dims)
@@ -295,10 +289,9 @@ class _ConditionWalk:
     def _compare_position(self, p: program.DimensionPosition) -> pl.Expr:
         """``position(d)`` compared, counted from 0 along the dimension or inside each group of its partition.
 
-        A position counted from the end resolves against the dimension's size
-        or each group's. One no coordinate occupies is refused: a boundary
-        clause that seeds no row leaves the recurrence unanchored. A coordinate
-        in no group is not in the grouping's table, so it is never counted short.
+        A position counted from the end resolves against the size of the
+        dimension or of each group, and one no coordinate occupies is refused:
+        a boundary clause that seeds no row leaves the recurrence unanchored.
 
         Raises:
             DataError: A position outside the dimension, or outside some group.
@@ -343,10 +336,10 @@ class _ConditionWalk:
 
 
 def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple[str, ...]]:
-    """One side of a comparison of expressions as ``(dims…, CONSTANT)``, and the dimensions it is keyed by.
+    """One side of a comparison of expressions as ``(dims…, CONSTANT)``, and its dimensions.
 
-    Read by the query builder, so it cannot drift from the rows. Its terms are
-    added so that a null spreads, which the comparison reads as false.
+    Read by the query builder, so it cannot drift from the rows; a null
+    spreads, which the comparison reads as false.
     """
     # in-function: the query builder imports this module
     from specsolve._engine.queries import QueryBuilder
@@ -361,25 +354,10 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
     return added.select(*dims, CONSTANT), dims
 
 
-def _counted(scope: Scope, p: program.CountComparison, alias: str) -> pl.LazyFrame:
-    """How many coordinates along ``over`` the condition admits, per coordinate of the rest.
-
-    A coordinate no row survives at is missing, which the walk reads as zero.
-    """
-    dims = scope.in_dimension_order(p.condition.dims)
-    keys = [d for d in dims if d != p.over]
-    surviving = narrowed(scope, dims, p.condition)
-    if not keys:
-        return surviving.select(pl.len().alias(alias))
-    return surviving.group_by(keys).agg(pl.len().alias(alias))
-
-
 def _false_without_a_row(mask: program.Mask, name: str, scope: Scope) -> bool:
-    """Whether the mask is false at a coordinate where *name* has no row, so a join may drop that coordinate.
+    """Whether *mask* is false where *name* has no row, so a join may drop that coordinate.
 
-    A name with no fill value reads null there. One with a value reads it, and
-    the mask is still false where a conjunct on the name is false at that value,
-    as ``installed > 0`` is under ``missing: 0``.
+    A missing value can still fail a conjunct, as ``installed > 0`` does under ``missing: 0``.
     """
     fill = missing_value(scope.program, name)
     if fill is None:
@@ -395,7 +373,6 @@ def _false_without_a_row(mask: program.Mask, name: str, scope: Scope) -> bool:
     )
 
 
-#: The comparison operators, evaluated column against column.
 _COMPARED: dict[program.ComparisonOperator, Callable[[pl.Expr, pl.Expr], pl.Expr]] = {
     '==': lambda left, right: left == right,
     '!=': lambda left, right: left != right,
@@ -417,15 +394,12 @@ class Placement:
 
     Attributes:
         dims: The entry's dimensions, in the order it declares them.
-        table: ``(dims…, index)`` in index order, one row per coordinate the
-            entry is built at; ``([`UNIT`][], index)`` for an entry over no
-            dimensions.
+        table: ``(dims…, index)`` in index order, ``([`UNIT`][], index)`` over
+            no dimensions.
         start: The first solver index of the run.
         height: How many indices the run holds.
-        present: Where the entry is built, or ``None`` at every coordinate of
-            its dimensions. Keyed by as few dimensions as say it, the
-            coordinates in row-major order: the entry holds each of them at
-            every coordinate of its other dimensions.
+        present: Where the entry is built, keyed by as few dimensions as say
+            it, or ``None`` at every coordinate.
     """
 
     dims: tuple[str, ...]
@@ -436,33 +410,25 @@ class Placement:
 
     @property
     def dense(self) -> bool:
-        """Whether the entry is built at every coordinate, so a coordinate's index is ``start`` plus its row-major position."""
+        """Whether the entry is built at every coordinate, so its index is ``start`` plus its row-major position."""
         return self.present is None
 
     def by_coordinate(self, values: pl.Series) -> pl.LazyFrame:
         """``(dims…, values.name)``: each coordinate beside its share of the solver vector *values*, in index order.
 
-        Projected after the share is attached, never ``select(*dims)`` first:
-        with no dimensions that keeps no column, and polars gives a table with
-        no columns no rows, so a scalar's one value would be lost. A share of the
-        wrong length raises rather than padding with nulls.
+        Projected after the share is attached: with no dimensions,
+        ``select(*dims)`` first would keep no column, and so no row.
         """
         share = values.slice(self.start, self.height)
         return self.table.with_columns(share).select(*self.dims, values.name)
 
 
 def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl.DataFrame:
-    """The coordinates of *dims* that *condition* admits, in row-major order, read once per scope.
+    """``(dims…)`` or ``(UNIT)``: the coordinates *condition* admits, row-major, read once per scope.
 
-    Every reader of one condition over one tuple of dimensions is handed the
-    same table: an entry's index, a variable's presence and a ``cases:``
-    region's claim. A condition that leaves some of the dimensions free is read
-    over the ones it reads alone, and its survivors crossed with the free ones
-    in order ([`_spread`][]): the full product is never built to be filtered.
-
-    Returns:
-        ``(dims…)``, or ``([`UNIT`][])`` over no dimensions, each column in
-        one chunk.
+    A condition that leaves some dimensions free is read over the ones it
+    reads, its survivors crossed with the rest ([`_spread`][]): the full
+    product is never built to be filtered.
     """
     key = (condition, dims)
     if key not in scope.admitted:
@@ -484,23 +450,15 @@ def table(
     start: int,
     presences: Sequence[Presence] = (),
 ) -> pl.DataFrame:
-    """The coordinates of *dims* that *condition* admits and every one of *presences* holds, with a contiguous *index* from *start*.
+    """The coordinates of *dims* that *condition* and every one of *presences* admit, with a contiguous *index* from *start*.
 
-    The index is row-major over the dimensions' positions, so it is the
-    solver's own index with no remapping. *presences* are the variable
-    presences that narrow a constraint's rows; which rows they remove is
-    unknown until data is read, so the survivors are put back in order by the
-    number they had before. Where *condition* and *presences* together read
-    only some of the dimensions, the survivors are found over those and
-    crossed with the others in order: the full product is never built to be
-    narrowed.
+    The index is row-major, so it is the solver's own. The survivors of
+    *presences* are put back in order by the number they had before. As in
+    [`admitted`][], the full product is never built to be narrowed.
 
     Returns:
-        ``(dims…, index)`` in index order, each column in one chunk, so a
-        table of values by coordinate on it is written as one parquet row
-        group. With no dimensions it is ``([`UNIT`][], index)``, the column a
-        reader keys a scalar on, since selecting nothing drops the empty
-        product's one row.
+        ``(dims…, index)`` in index order, ``([`UNIT`][], index)`` over no
+        dimensions, each column in one chunk so it writes as one row group.
     """
     keys, position = dims or (UNIT,), '#position'
     condition_dims = _condition_dims(dims, condition, presences)
@@ -530,15 +488,12 @@ def placement(
     table: pl.DataFrame,
     start: int,
 ) -> Placement:
-    """Entry *of*'s [`Placement`][] over *table*, which [`table`][] built for it from *start* under *condition*.
+    """Entry *of*'s [`Placement`][] over *table*, which [`table`][] built from *start* under *condition*.
 
-    Its presence is the coordinates *condition* admits over the dimensions it
-    reads ([`admitted`][], read already), where those crossed with the other
-    dimensions are all the entry holds. An entry that a presence narrowed
-    further, or whose condition reads every dimension, is keyed by them all.
-    A scalar's marker is its [`UNIT`][] column renamed, never a ``pl.lit()``:
-    a select of literals alone is length 1, so an absent scalar would come
-    back present.
+    Its presence is keyed by the dimensions *condition* reads where that says
+    all the entry holds, and by all of them otherwise. A scalar's marker is
+    its [`UNIT`][] column renamed: a select of a literal alone is one row, so
+    an absent scalar would come back present.
     """
     height = table.height
     if height == scope.attached.product_size(dims):
@@ -554,7 +509,7 @@ def placement(
 
 
 def nothing(attached: AttachedSources, dims: tuple[str, ...], index: str) -> pl.DataFrame:
-    """[`table`][]'s answer for an entry that holds no row, read without a query: no row, in its columns and dtypes."""
+    """[`table`][]'s answer for an entry that holds no row, without a query."""
     schema = {d: attached.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
     return pl.DataFrame(schema=schema | {index: pl.Int64})
 
@@ -567,7 +522,7 @@ def in_position_order(materialised: pl.DataFrame, position: str) -> pl.DataFrame
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
-    """*ordered*'s coordinates with *index* numbering its rows from *start*, each column in one chunk."""
+    """*ordered*'s coordinates numbered from *start* as *index*."""
     numbers = pl.int_range(start, start + pl.len(), dtype=pl.Int64).set_sorted().alias(index)
     return ordered.select(*(dims or (UNIT,)), numbers).rechunk()
 
@@ -575,7 +530,7 @@ def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: i
 def _condition_dims(
     dims: tuple[str, ...], condition: program.Mask | None, presences: Sequence[Presence] = ()
 ) -> tuple[str, ...]:
-    """The dimensions of *dims* that *condition* or one of *presences* reads: an entry's rows differ along no other."""
+    """The dimensions of *dims* that *condition* or one of *presences* reads."""
     reads = {d for x in presences for d in x.join_columns} | set(condition.dims if condition is not None else ())
     return tuple(d for d in dims if d in reads)
 
@@ -583,15 +538,11 @@ def _condition_dims(
 def _spread(
     scope: Scope, dims: tuple[str, ...], condition_dims: tuple[str, ...], survivors: pl.DataFrame
 ) -> pl.DataFrame:
-    """Every coordinate of *dims* whose *condition_dims* coordinates are among *survivors*, in row-major order.
+    """Every coordinate of *dims* whose *condition_dims* part is among the row-major *survivors*, row-major.
 
-    *survivors* is distinct and in row-major order. Built one run of
-    consecutive condition or free dimensions at a time: a free run is crossed
-    with its product, and a condition run joined with the survivors' distinct
-    coordinates up to it, on the condition dimensions before it. Each join
-    keeps its left side's order, then its right's; left to polars, a cross
-    join loops over its larger side outermost, so the order would follow the
-    sizes.
+    Built a run of condition or free dimensions at a time, each join keeping
+    its sides' order: left to polars, a cross join loops over its larger side
+    outermost.
     """
     out: pl.LazyFrame | None = None
     seen: tuple[str, ...] = ()
@@ -612,5 +563,5 @@ def _spread(
 
 
 def _position(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
-    """Each coordinate's [position][specsolve._attached.Positions] over a product table, which carries its dimensions' positions."""
+    """Each coordinate's [position][specsolve._attached.Positions] off a product table's position columns."""
     return scope.attached.positions(dims).of(lambda d: pl.col(position_column(d)))
