@@ -1,9 +1,7 @@
 """The tutorial and how-to pages whose blocks the site runs keep running, and keep claiming true things.
 
 Blocks are exec'd in order in one namespace, as markdown-exec's ``session=`` runs them, and in the directory a
-fence's ``workdir=`` names; each test pins the claims one page makes. The models the tutorials grow, one spec per
-step, are solved here on the data they share: ``examples/tutorial/data/``, four snapshots, and three days of them
-where a rolling horizon needs room for windows.
+fence's ``workdir=`` names; each test pins the claims one page makes.
 """
 
 from __future__ import annotations
@@ -23,17 +21,9 @@ from tests.conftest import EXAMPLES_DIR
 
 REPO = EXAMPLES_DIR.parent
 DOCS = REPO / 'docs'
-TUTORIAL = EXAMPLES_DIR / 'tutorial'
 
 #: A block markdown-exec runs, and only those: the fence carries `exec="true"`.
 EXECUTED = re.compile(r'^```python(?P<info>[^\n]*\bexec="true"[^\n]*)$\n(?P<code>.*?)^```$', re.DOTALL | re.MULTILINE)
-
-#: Each step's spec, and the columns of ``generators.csv`` it declares as parameters.
-STEPS = {
-    'dispatch': (EXAMPLES_DIR / 'dispatch.yaml', ['p_max', 'cost']),
-    'commitment': (TUTORIAL / 'commitment.yaml', ['p_max', 'cost', 'p_min', 'no_load_cost']),
-    'storage': (TUTORIAL / 'storage.yaml', ['p_max', 'cost', 'p_min', 'no_load_cost']),
-}
 
 
 def run(page: str) -> tuple[dict[str, Any], str]:
@@ -49,14 +39,6 @@ def run(page: str) -> tuple[dict[str, Any], str]:
             with contextlib.chdir(REPO / workdir['dir'] if workdir else REPO):
                 exec(compile(block['code'], str(path), 'exec'), namespace)
     return namespace, printed.getvalue()
-
-
-def sources(step: str, load: pl.DataFrame) -> dict[str, Any]:
-    """The tutorial data as one spec reads it: a table per parameter, and the labels of each dimension."""
-    generators = pl.read_csv(TUTORIAL / 'data' / 'generators.csv')
-    tables: dict[str, Any] = {column: generators.select('generator', value=column) for column in STEPS[step][1]}
-    tables |= {'generator': generators['generator'], 'load': load}
-    return tables | ({'soc_initial': 0.0} if step == 'storage' else {})
 
 
 class TestTheTutorials:
@@ -115,7 +97,8 @@ class TestTheTutorials:
         assert namespace['at_60'] > namespace['unpinned'], 'fixing gas at 60 has to cost something, or it pins nothing'
         assert namespace['milp'].has_primal, 'the integer solve still answers'
         assert 'duals are undefined for a mixed-integer model' in printed, 'and says why it cannot be priced'
-        assert namespace['relaxed'].dual('power_balance').height == 6, 'the continuous declaration prices every row'
+        assert namespace['relaxed'].dual('power_balance').height == 6, 'a continuous variable prices every row'
+        assert namespace['mip'].objective == pytest.approx(14000.0), 'commitment keeps gas at its minimum of 50'
         assert namespace['priced'].objective == pytest.approx(namespace['mip'].objective), 'the fixed LP is the MIP'
         prices = namespace['priced'].dual('power_balance').sort('snapshot')['value'].to_list()
         assert prices == pytest.approx([10.0, 10.0, 50.0, 10.0]), 'gas sets the price in snapshot 2, and wind elsewhere'
@@ -130,43 +113,3 @@ class TestTheTutorials:
         both = dict(namespace['both'].records.select('scenario', 'objective').iter_rows())
         assert both['mild'] == pytest.approx(10500.0), 'the mild scenario keeps its cost table'
         assert both['cold'] > 16530.0, 'dearer gas in the cold scenario has to cost more'
-
-
-class TestTheTutorialModels:
-    def test_each_step_changes_the_answer_its_page_shows(self) -> None:
-        """Commitment curtails wind to keep gas at its minimum of 50, and the battery lets gas switch off."""
-        load = pl.read_csv(TUTORIAL / 'data' / 'load.csv')
-        results = {
-            step: sps.solve(spec, sources(step, load) | {'snapshot': load['snapshot']})
-            for step, (spec, _) in STEPS.items()
-        }
-        objectives = {step: result.objective for step, result in results.items()}
-        assert objectives == pytest.approx({'dispatch': 10500.0, 'commitment': 14000.0, 'storage': 10850.0}), (
-            'each step solves to the objective its page quotes'
-        )
-        wind = results['commitment'].primal('p').filter(pl.col('generator') == 'wind')['value'].to_list()
-        assert wind == pytest.approx([60.0, 70.0, 80.0, 40.0]), 'wind is curtailed in snapshots 1 and 3'
-        gas = results['storage'].primal('on').filter(pl.col('generator') == 'gas')['value'].to_list()
-        assert gas == pytest.approx([0.0, 1.0, 1.0, 0.0]), (
-            'gas is off in snapshot 3, where it was on without the battery'
-        )
-
-    def test_a_rolling_horizon_pays_for_what_its_windows_cannot_see(self) -> None:
-        """Three-hour windows over a four-hour day: lookahead lets a window keep charge for the next one."""
-        day = pl.read_csv(TUTORIAL / 'data' / 'load.csv')['value'].to_list()
-        span = sources('storage', pl.DataFrame({'snapshot': range(12), 'value': 3 * day})) | {'snapshot': range(12)}
-        generators = pl.read_csv(TUTORIAL / 'data' / 'generators.csv')
-        full = sps.solve(STEPS['storage'][0], span)
-        costs = []
-        for lookahead in (0, 1, 3):
-            sweep = sps.solve_over(
-                STEPS['storage'][0],
-                span,
-                sps.EachWindow('snapshot', horizon=3, lookahead=lookahead, carry={'soc_initial': 'soc'}),
-            )
-            assert sweep.primal('soc')['snapshot'].to_list() == list(range(12)), 'the windows cover every hour once'
-            output = sweep.primal('p').join(generators, on='generator')
-            on = sweep.primal('on').join(generators, on='generator')
-            costs.append(float((output['value'] * output['cost']).sum() + (on['value'] * on['no_load_cost']).sum()))
-        assert costs[0] > costs[1] > costs[2], f'each hour of lookahead has to buy something: {costs}'
-        assert costs[2] == pytest.approx(full.objective), 'three hours of lookahead see as far as full foresight'

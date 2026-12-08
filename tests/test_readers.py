@@ -159,7 +159,9 @@ class TestWhereThereIsNoneToRead:
     def test_a_solve_that_left_no_values_refuses_every_reader_in_the_solvers_wording(self, solver_name: str) -> None:
         """HiGHS returns a full-length vector of zeros whatever the status, so handing it back would read as an answer."""
         with sps.solve(*INFEASIBLE.inputs, solver_name, outputs={'activity', 'reduced_cost'}) as result:
-            assert (result.status, result.termination_condition) == ('warning', 'infeasible')
+            assert (result.status, result.termination_condition) == ('warning', 'infeasible'), (
+                "an infeasible stop is a warning, in the solver's wording"
+            )
             assert not result.is_ok, 'an infeasible stop is not ok'
             assert not result.has_primal, 'and left no values'
             assert result.objective != result.objective, 'nan, not 0.0'
@@ -330,7 +332,7 @@ class TestWhatARowSays:
             row = model.row('commit', t=1, g='gas')
             wind = model.row('commit', t=0, g='wind').terms
         assert _terms(row) == [('p', 'g=gas, t=1', 1.0), ('u', 'g=gas, t=1', -200.0)], 'p - p_max*u <= 0'
-        assert (row.sense, row.constant) == ('<=', 0.0)
+        assert (row.sense, row.constant) == ('<=', 0.0), 'the bound row reads p - p_max*u <= 0'
         assert dict(zip(wind['variable'], wind['coefficient'], strict=True))['u'] == -40.0, "wind's own bound"
         assert repr(row) == str(row) == 'commit[g=gas, t=1]: +1 p[g=gas, t=1] -200 u[g=gas, t=1] <= 0', 'one line'
         assert str(by_name) == str(row), 'one row, one spelling, whatever order its coordinate was given in'

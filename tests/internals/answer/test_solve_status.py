@@ -170,7 +170,9 @@ class TestWhatAnAnswerKeepsOfTheSearch:
         pytest.importorskip(LIBRARY[solver_name])
         with sps.solve(*model, solver_name, solver_options=options) as result:
             record = result.record
-        assert (record.termination_condition, record.dual_bound, record.optimality_gap) == (termination, None, None)
+        assert (record.termination_condition, record.dual_bound, record.optimality_gap) == (termination, None, None), (
+            'a run with no search proves no bound and no gap'
+        )
         assert record.objective == pytest.approx(objective), 'the objective reached, or none where there is none'
 
     def test_a_search_stopped_before_a_solution_keeps_its_bound_and_no_gap(self) -> None:
@@ -180,6 +182,8 @@ class TestWhatAnAnswerKeepsOfTheSearch:
             assert result.is_ok, "linopy's rollup says a run stopped by a limit was not an error"
             with pytest.raises(NoSolutionError, match='terminated_by_limit'):
                 result.primal('x')
-        assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False)
+        assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False), (
+            'a limit stops the search before any solution'
+        )
         assert record.dual_bound is not None, 'the search proved a bound'
         assert record.optimality_gap is None, 'no objective to measure it against'

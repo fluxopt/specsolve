@@ -1,4 +1,4 @@
-"""Every condition the language resolves is held to both lanes somewhere, and a row the data leaves with no variable.
+"""Every condition the language resolves is checked on both lanes somewhere, and a row the data leaves with no variable.
 
 A datetime boundary, a bool condition, the empty coordinate and a dimension with no labels are in
 ``frozen/resolution_parity.yaml``, and a relation shape both lanes build in ``frozen/conditioned_relations.yaml``.

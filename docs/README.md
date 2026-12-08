@@ -27,8 +27,6 @@ catalogue is read off the nav. The YAML and Python on the model pages, and the
 model `README.md` lends [index.md](index.md), are asserted against the files
 that run.
 
-**What stays hand-written, and what checks it.** A model page opens with a
-summary sentence, which the catalogue quotes. On six pages it also gives the
-math as that field writes it, and `tests/test_models_gallery.py` requires
-each to use only symbols the generator can reach, or to name why it deviates.
-A page in neither list fails.
+**What stays hand-written.** A model page opens with a summary sentence,
+which the catalogue quotes. Some pages also give the math as that field writes
+it, in reader notation, above the generated block.

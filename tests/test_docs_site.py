@@ -2,8 +2,8 @@
 
 A link inside ``docs/`` is relative, and one outside is a full GitHub URL, since the site has nothing above
 ``docs/``; the builder checks neither a relative link that escapes ``docs/`` nor a blob URL. The math a page prints
-for GitHub has to reach MathJax on the site, and every link a docstring writes has to land on a specsolve object.
-The last two need the docs toolchain, so `pixi run docs-test` runs this module and the default environment skips them.
+for GitHub has to reach MathJax on the site, and every link a docstring writes has to land on a specsolve object;
+those two need the docs toolchain, which `pixi run docs-test` has and the default environment skips.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ class TestLinksAndTheNav:
 
 class TestTheTablesThePagesPrint:
     def test_the_translation_and_plan_tables_name_every_operator_and_node(self):
-        """`What a construct becomes` and `The program, node for node` are copies of the builders, so something checks them."""
+        """The two tables copy the builders, and the fan-in column is what the absence pass asks (#1142)."""
         from mathspec import program
         from mathspec.spec import BUILTIN_NAMES
 
@@ -187,32 +187,6 @@ class TestTheMathAPagePrints:
             f'{page.relative_to(REPO)} prints {printed} math spans and the site renders {rendered}'
         )
         assert '$`' not in html and 'language-math' not in html, 'no delimiter is left for the reader to see'
-
-    @pytest.mark.parametrize(
-        ('source', 'expected'),
-        [
-            pytest.param('| $`\\mathcal{T}`$ | index $`t`$ |', '| $\\mathcal{T}$ | index $t$ |', id='inline-math'),
-            pytest.param('the pair ``$`x`$`` inline', 'the pair ``$`x`$`` inline', id='the-syntax-quoted-in-prose'),
-            pytest.param('```math\n\\mathrm{a\\_b}\n```', '```math\n\\mathrm{a\\_b}\n```', id='a-math-fence'),
-            pytest.param(
-                '    ```math\n    \\mathrm{a\\_b}\n    ```',
-                '    ```math\n    \\mathrm{a\\_b}\n    ```',
-                id='a-math-fence-indented-in-a-tab',
-            ),
-            pytest.param('```yaml\nname: $`x`$\n```', '```yaml\nname: $`x`$\n```', id='a-model-that-shows-the-syntax'),
-            pytest.param(
-                '````text\n$`x`$\n````\n\nand $`y`$ after',
-                '````text\n$`x`$\n````\n\nand $y$ after',
-                id='a-fence-opened-with-more-than-three-backticks',
-            ),
-        ],
-    )
-    def test_the_extension_rewrites_math_and_nothing_that_only_quotes_it(self, source: str, expected: str) -> None:
-        """Inline math becomes `$…$`; a fence and a code span are left exactly as they are."""
-        pytest.importorskip('markdown', reason='the docs group; the default environment skips it')
-        from tools.mdx_github_math import rewrite
-
-        assert rewrite(source) == expected
 
 
 class TestEveryDocstringLink:

@@ -4,8 +4,7 @@ The tables of words not used end ``docs/reference/glossary.md`` and stand under 
 and this module reads them there. Prose is a docstring, comment or string in ``src/`` and ``tests/``, a case's
 ``why:`` and ``xfail:``, and a page under ``docs/`` or at the top of the tree, outside code and generated blocks;
 a word matches whole, in any case, plural included. A name is one ``src/`` defines, split at ``_`` and capitals,
-so ``slot_index``, ``SlotIndex`` and ``LPSlot`` all use ``slot``. A word with a second, legitimate meaning is
-capped by a ratchet at the count left in the tree.
+so ``slot_index``, ``SlotIndex`` and ``LPSlot`` all use ``slot``.
 """
 
 from __future__ import annotations
@@ -47,12 +46,26 @@ def _instead() -> dict[str, str]:
 #: Word → what to write instead, as the glossary's table gives it.
 INSTEAD = _instead()
 
-#: Uses left in another sense, such as a dtype declaration.
-#: A ratchet: lower it in the PR that lowers the count.
-CEILING = {'declaration': 5, 'declarations': 1, 'dim': 1, 'dims': 2, 'lhs': 2, 'lowered': 1, 'lowers': 2, 'rhs': 5}
-
-#: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
-NAME_CEILING = {'frame': 4, 'lhs': 2, 'owned': 3, 'rhs': 2, 'slots': 3}
+#: Files that keep a word in another sense: a dtype declaration, a constraint's sides, the MPS keyword ``rhs``.
+KEPT = {
+    'docs/examples/pypsa_linearized_uc.md': {'declaration'},
+    'docs/examples/pypsa_min_up_down.md': {'declaration'},
+    'docs/examples/pypsa_spill.md': {'declaration'},
+    'src/specsolve/_engine/assembly.py': {'lhs', 'rhs', 'owned'},
+    'src/specsolve/_engine/queries.py': {'frame'},
+    'src/specsolve/_engine/readback.py': {'frame'},
+    'src/specsolve/_sinks/lp_file.py': {'slots'},
+    'src/specsolve/_sinks/mps_file.py': {'rhs', 'owned', 'slots'},
+    'src/specsolve/_sinks/tables.py': {'owned'},
+    'src/specsolve/_sinks/text.py': {'slots'},
+    'src/specsolve/_sources.py': {'declaration'},
+    'tests/frozen/missing.yaml': {'declarations'},
+    'tests/fuzz/run.py': {'lhs', 'rhs'},
+    'tests/internals/engine/test_queries.py': {'dim'},
+    'tests/test_expression_reader.py': {'dims'},
+    'tests/test_readers.py': {'lowers'},
+    'tests/test_written_files.py': {'rhs'},
+}
 
 #: Words a name keeps: ``dims`` is mathspec's own attribute and key.
 NAMES_KEPT = frozenset({'dim', 'dims'})
@@ -162,23 +175,12 @@ def _name_uses() -> dict[str, list[str]]:
 
 
 class TestOneWordPerMeaning:
-    @pytest.mark.parametrize(
-        ('uses', 'ceilings'),
-        [
-            pytest.param(_uses, CEILING, id='in-prose'),
-            pytest.param(_name_uses, NAME_CEILING, id='in-a-name-src-defines'),
-        ],
-    )
-    def test_a_retired_word_stays_at_its_ceiling(self, uses, ceilings) -> None:
-        """Over its ceiling a word has a new use; under it, the ceiling comes down with the count."""
-        found = uses()
-        over = {word: where for word, where in found.items() if len(where) > ceilings.get(word, 0)}
-        assert not over, 'a word the glossary does not use — write its replacement:\n' + '\n'.join(
-            f'  {word!r} → {INSTEAD[word]} ({len(where)} uses, ceiling {ceilings.get(word, 0)}): {", ".join(where)}'
-            for word, where in sorted(over.items())
+    @pytest.mark.parametrize('uses', [_uses, _name_uses], ids=['in-prose', 'in-a-name-src-defines'])
+    def test_a_retired_word_is_written_as_its_replacement(self, uses) -> None:
+        found = sorted(
+            f'  {word!r} → {INSTEAD[word]}: {where}'
+            for word, wheres in uses().items()
+            for where in wheres
+            if word not in KEPT.get(where.split(':')[0], ())
         )
-        stale = {word: (ceiling, len(found.get(word, []))) for word, ceiling in ceilings.items()}
-        stale = {word: counts for word, counts in stale.items() if counts[0] != counts[1]}
-        assert not stale, 'set each ceiling to the count the tree holds: ' + ', '.join(
-            f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
-        )
+        assert not found, 'a word the glossary does not use — write its replacement:\n' + '\n'.join(found)

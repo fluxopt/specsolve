@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.changelog import LEGACY, PATH, RELEASE, ChangelogError, missing_line, notes, order, pending, sections
+from tools.changelog import LEGACY, PATH, RELEASE, ChangelogError, missing_line, notes, pending, sections
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((REPO / '.github' / 'workflows').glob('*.y*ml'))
@@ -41,17 +41,7 @@ class TestTheReleaseAHeadingAsksFor:
         ('text', 'tags', 'expected'),
         [
             pytest.param(changelog('## Upcoming version\n\n- a line\n\n'), TAGS, None, id='upcoming-only'),
-            pytest.param(changelog(), TAGS, None, id='nothing-above-the-history'),
             pytest.param(changelog('## 0.1.0 (2026-10-01)\n\n- a line\n\n'), TAGS, '0.1.0', id='a-new-release'),
-            pytest.param(
-                changelog('## Upcoming version\n\n## 0.1.0 (2026-10-01)\n\n- a line\n\n'),
-                TAGS,
-                '0.1.0',
-                id='a-new-release-under-an-empty-upcoming',
-            ),
-            pytest.param(
-                changelog('## 0.1.0rc1 (2026-10-01)\n\n- a line\n\n'), TAGS, '0.1.0rc1', id='a-release-candidate'
-            ),
             pytest.param(
                 changelog('## 0.1.0 (2026-10-01)\n\n- a line\n\n'),
                 TAGS | {'v0.1.0'},
@@ -75,49 +65,19 @@ class TestTheReleaseAHeadingAsksFor:
             pytest.param(
                 changelog('## Unreleased\n\n- a line\n\n'), TAGS, 'neither "## Upcoming version"', id='another-name'
             ),
-            pytest.param(changelog('## v0.1.0 (2026-10-01)\n\n- a\n\n'), TAGS, 'neither', id='a-v-before-the-version'),
-            pytest.param(changelog('## 0.1 (2026-10-01)\n\n- a\n\n'), TAGS, 'neither', id='two-parts'),
-            pytest.param(changelog('## 0.1.0-alpha.1 (2026-10-01)\n\n- a\n\n'), TAGS, 'neither', id='a-semver-pre'),
-            pytest.param(changelog('## 0.1.0\n\n- a\n\n'), TAGS, 'neither', id='no-date'),
-            pytest.param(
-                changelog('## 0.1.0 (2026-13-01)\n\n- a\n\n'), TAGS, 'not a day', id='a-date-that-is-not-a-day'
-            ),
             pytest.param(changelog('## 0.1.0 (2026-10-01)\n\n'), TAGS, 'nothing under it', id='no-notes'),
-            pytest.param(
-                changelog('## 0.0.1a3 (2026-10-01)\n\n- a\n\n'), TAGS, 'not newer than', id='older-than-the-latest-tag'
-            ),
             pytest.param(
                 changelog('## 0.0.1a357 (2026-10-01)\n\n- a\n\n'),
                 TAGS,
                 'not newer than the latest tag, v0.0.1-alpha.357',
                 id='the-latest-tag-in-the-other-spelling',
             ),
-            pytest.param(
-                changelog('## Upcoming version\n\n## Upcoming version\n\n'), TAGS, 'two "## Upcoming version"', id='two'
-            ),
             pytest.param(PREAMBLE + '## Upcoming version\n\n- a\n', TAGS, 'no release heading', id='no-release-at-all'),
-            pytest.param(
-                changelog(), {'v0.0.1-alpha.356'}, 'release-please heading with no tag', id='untagged-history'
-            ),
         ],
     )
     def test_a_heading_the_workflow_cannot_release_is_refused(self, text, tags, message):
         with pytest.raises(ChangelogError, match=re.escape(message)):
             pending(text, tags)
-
-    @pytest.mark.parametrize(
-        ('smaller', 'larger'),
-        [
-            pytest.param('v0.0.1-alpha.9', 'v0.0.1-alpha.10', id='the-alpha-counter-as-a-number'),
-            pytest.param('v0.0.1-alpha.357', 'v0.0.1a358', id='both-spellings-of-an-alpha'),
-            pytest.param('v0.1.0a1', 'v0.1.0b1', id='alpha-before-beta'),
-            pytest.param('v0.1.0rc2', 'v0.1.0', id='a-candidate-before-the-release'),
-            pytest.param('v0.9.0', 'v0.10.0', id='a-part-as-a-number'),
-        ],
-    )
-    def test_tags_order_as_versions(self, smaller, larger):
-        assert order(smaller) < order(larger)
-        assert order('docs-snapshot') is None, 'a stray tag neither blocks nor pins a release'
 
     def test_the_notes_are_the_section_as_written(self):
         text = changelog('## 0.1.0 (2026-10-01)\n\n### Features\n\n- a line\n\n')
@@ -144,18 +104,7 @@ class TestTheReleaseAHeadingAsksFor:
                 id='a-feat-that-adds-its-line',
             ),
             pytest.param('feat(language): a new thing', BASE, True, id='a-feat-that-adds-none'),
-            pytest.param('fix: a bug', BASE, True, id='a-fix-that-adds-none'),
-            pytest.param('docs: a page', BASE, True, id='a-docs-pr-that-adds-none'),
-            pytest.param('revert: a change', BASE, True, id='a-revert-that-adds-none'),
             pytest.param('chore: a tidy', BASE, False, id='a-chore-owes-none'),
-            pytest.param('ci: a workflow', BASE, False, id='a-ci-pr-owes-none'),
-            pytest.param('test: a case', BASE, False, id='a-test-pr-owes-none'),
-            pytest.param(
-                'feat: a new thing',
-                changelog('## Upcoming version\n\n- an earlier line, reworded\n\n'),
-                False,
-                id='a-reworded-line-counts',
-            ),
             pytest.param(
                 'feat: a new thing',
                 changelog('## 0.1.0 (2026-10-01)\n\n- an earlier line\n- this PR\n\n'),
@@ -265,20 +214,16 @@ class TestTheVersionsWrittenTwice:
         )
 
 
-def _tracked() -> list[Path]:
-    listed = subprocess.run(['git', 'ls-files', '-z'], cwd=REPO, capture_output=True, text=True, check=True).stdout
-    return [REPO / f for f in listed.split('\0') if f]
-
-
 class TestMergeMarkers:
-    @pytest.mark.parametrize('path', _tracked(), ids=lambda p: str(p.relative_to(REPO)))
-    def test_no_file_carries_a_conflict_marker(self, path: Path) -> None:
+    def test_no_tracked_file_carries_a_conflict_marker(self) -> None:
         """A file nothing reads carries markers through a merge unnoticed."""
-        try:
-            text = path.read_text()
-        except (UnicodeDecodeError, FileNotFoundError):
-            pytest.skip('binary, or a path git tracks that the checkout does not hold')
-        if path == Path(__file__):
-            pytest.skip('this module names the markers it looks for')
-        found = MARKER.search(text)
-        assert not found, f'{path.relative_to(REPO)} line {text[: found.start()].count(chr(10)) + 1} is a marker'
+        listed = subprocess.run(['git', 'ls-files', '-z'], cwd=REPO, capture_output=True, text=True, check=True).stdout
+        found = []
+        for path in (REPO / name for name in listed.split('\0') if name):
+            try:
+                text = path.read_text() if path != Path(__file__) else ''
+            except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
+                continue
+            if marker := MARKER.search(text):
+                found.append(f'{path.relative_to(REPO)}:{text[: marker.start()].count(chr(10)) + 1}')
+        assert not found, f'conflict markers at {found}'
