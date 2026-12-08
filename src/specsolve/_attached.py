@@ -69,7 +69,7 @@ class Dimension:
     name: str
     #: The labels in arrival order; ``String`` ones as an ``Enum``, so a physical code is a position.
     labels: pl.Series
-    #: The cast of column [`name`][] into [`dtype`][], null off the labels, or ``None`` where
+    #: The cast of column [`name`][] into the labels' type, null off the labels, or ``None`` where
     #: none is needed. Shared, as a cast to an ``Enum`` of many labels costs a fixed time per expression.
     encoding: pl.Expr | None
 
@@ -86,11 +86,6 @@ class Dimension:
         """How many labels the dimension has."""
         return self.labels.len()
 
-    @property
-    def dtype(self) -> pl.DataType:
-        """The type an encoded column of this dimension holds."""
-        return self.labels.dtype
-
     @cached_property
     def first(self) -> int | None:
         """The first label of consecutive ascending integers, so a label less it is its position, else ``None``."""
@@ -105,7 +100,7 @@ class Dimension:
         return pl.LazyFrame({LABEL: self.labels, POSITION: pl.int_range(self.size, dtype=pl.Int64, eager=True)})
 
     def encoded(self, column: str) -> pl.Expr | None:
-        """The cast of the column called *column* into [`dtype`][], or ``None`` where it arrives in it."""
+        """The cast of the column called *column* into the labels' type, or ``None`` where it arrives in it."""
         if self.encoding is None:
             return None
         return self.encoding if column == self.name else pl.col(column).cast(self.labels.dtype, strict=False)
@@ -140,7 +135,7 @@ def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
 
 @dataclass(frozen=True)
 class AttachedSources:
-    """The data a program is built against, every column over a dimension in its [`dtype`][specsolve._attached.Dimension.dtype].
+    """The data a program is built against, every column over a dimension in the type of its [`labels`][specsolve._attached.Dimension.labels].
 
     ``parameters`` are tidy ``(dims…, value)``, a ``float`` one in ``Float64``;
     ``relations`` hold no row for a key that maps nowhere. ``given`` holds the
