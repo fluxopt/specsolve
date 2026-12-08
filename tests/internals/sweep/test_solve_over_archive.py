@@ -277,6 +277,20 @@ class TestResuming:
                 read.evaluate('price')
 
 
+#: Two draws chained by a carry that switches a variable off: `p` exists only while `seed` is positive.
+SWITCHED_OFF = {
+    'dimensions': {'g': {'dtype': 'str'}},
+    'parameters': {'seed': {'dims': []}, 'demand': {'dims': []}},
+    'variables': {
+        'state': {'dims': [], 'bounds': {'lower': 0, 'upper': 0}},
+        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}, 'where': 'seed > 0'},
+        'q': {'dims': [], 'bounds': {'lower': 0, 'upper': 100}},
+    },
+    'constraints': {'meet': {'dims': [], 'expression': 'q >= demand'}},
+    'objective': {'sense': 'minimize', 'expression': 'q + state + sum(p)'},
+}
+
+
 class TestBuildSlice:
     @pytest.mark.parametrize(
         ('over', 'without', 'key', 'refusal'),
@@ -340,6 +354,20 @@ class TestBuildSlice:
         )
         with pytest.raises(sps.errors.SpecsolveError, match=re.escape(never_ran)):
             sps.build_slice(WINDOW, stopped, SOLVE_OVER_ARCHIVE_CARRIED, 9, sweep=ran)
+
+    def test_an_archived_sweep_rebuilds_each_slice_with_the_carry_it_was_solved_with(self, tmp_path):
+        """The first draw leaves `seed` at 0 so the second builds no `p`, which a rebuild from the first seed wanted."""
+        sources = {
+            'g': ['a', 'b'],
+            'seed': pl.DataFrame({'value': [1.0]}),
+            'demand': pl.DataFrame({'draw': [1, 2], 'value': [3.0, 4.0]}),
+        }
+        axis = sps.EachLabel('draw', carry={'seed': 'state'})
+        live = sps.solve_over(SWITCHED_OFF, sources, axis, archive=tmp_path / 'study')
+        assert live.primal('p')['draw'].unique().to_list() == [1], 'the second draw builds no p'
+
+        read = sps.read_archive(tmp_path / 'study').evaluate('state + q').sort('draw')
+        assert read['value'].to_list() == [3.0, 4.0], 'each draw read against the model it was solved as'
 
 
 class TestEvaluateAcrossASweep:
