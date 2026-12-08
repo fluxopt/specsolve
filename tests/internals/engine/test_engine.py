@@ -994,39 +994,3 @@ class TestCollectsAnsweredInOneCollect:
         assert [table.columns for table in ones] == [['a']], 'the first group holds its one table'
         assert not none, 'a group that asked for nothing holds nothing'
         assert [table.columns for table in pair] == [['b'], ['c']], 'the last group holds its two, in the order asked'
-
-    def test_attempted_hands_back_what_finished_before_its_first_failure(self):
-        """The second of three generators raises: the first's result comes back with the error, and the third never runs."""
-        ran = []
-
-        def step(name: str, fails: bool = False):
-            ran.append(name)
-            (got,) = yield [pl.LazyFrame({name: [1]})]
-            if fails:
-                raise RuntimeError(f'{name} fails')
-            return got.columns
-
-        results, failed = _collect.attempted([step('a'), step('b', fails=True), step('c')])
-        assert results == [['a']], 'only the generator before the failure hands back a result'
-        assert str(failed) == 'b fails'
-        assert ran == ['a', 'b', 'c'], 'every generator starts, since the failure comes a collect later'
-
-    def test_attempted_collects_nothing_for_a_generator_after_the_one_whose_collect_raised(self, monkeypatch):
-        """A collect polars refuses runs again one generator at a time, and stops at the one that asked for what it refused (#2308)."""
-        collects, original = [], pl.collect_all
-
-        def recording(tables, **kwargs):
-            collects.append([name for table in tables for name in table.collect_schema().names()])
-            return original(tables, **kwargs)
-
-        def step(name: str, digits: str):
-            (got,) = yield [pl.LazyFrame({name: [digits]}).select(pl.col(name).str.to_integer())]
-            return got.columns
-
-        monkeypatch.setattr(pl, 'collect_all', recording)
-        results, failed = _collect.attempted([step('a', '1'), step('b', 'x'), step('c', '3')])
-        assert results == [['a']], 'only the generator before the refusal hands back a result'
-        assert isinstance(failed, pl.exceptions.PolarsError), f'polars refused `x` as an integer, not {failed!r}'
-        assert collects == [['a', 'b', 'c'], ['a'], ['b']], (
-            'all three at once, then one at a time up to the one polars refused'
-        )

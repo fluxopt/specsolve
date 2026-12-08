@@ -126,13 +126,13 @@ class TestTheConstraintsOfOneCollect:
 
         def recording(generators):
             before = len(read)
-            answered = attempted(generators)
+            answered = run_all(generators)
             sizes.append(len(read) - before)
             return answered
 
-        attempted, sizes = assembly.attempted, []
+        run_all, sizes = assembly.run_all, []
         monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', counted)
-        monkeypatch.setattr(assembly, 'attempted', recording)
+        monkeypatch.setattr(assembly, 'run_all', recording)
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             assert model.metrics().rows == 6, 'two constraints of three rows each'
         assert [size for size in sizes if size] == shares, f'the constraints read per collect at a reach of {reach}'
