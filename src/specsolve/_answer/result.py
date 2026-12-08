@@ -1,7 +1,7 @@
 """What a caller reads back — a solve's [`Result`][], a build's [`Diagnostics`][].
 
 A [`Result`][] reads one [`Answer`][specsolve._answer.Answer]: one finished
-table per entry, its values already by the build's coordinates.
+table per entry, each value already beside its coordinate.
 ``archive=`` writes one to disk, and [`read_result`][] reads it back out of an
 archive's ``answer/``.
 """
