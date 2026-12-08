@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -178,20 +179,15 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
     tables = answer._readable('primal', 'the solution')
     dual_tables = answer._readable('dual', 'the duals')
     no_duals = whole_kind_reason(answer._answer.reasons, 'dual')
-    built: list[Callable[[str | Mapping[str, object]], pl.DataFrame]] = []
 
-    def evaluate_once_built(written: str | Mapping[str, object]) -> pl.DataFrame:
-        if not built:
-            primals = {name: table.pipe(collected) for name, table in tables.items()}
-            duals = (
-                {name: table.pipe(collected) for name, table in dual_tables.items()}
-                if no_duals is None and dual_tables
-                else None
-            )
-            built.append(build(spec, sources)._evaluator(primals, duals, no_duals))
-        return built[0](written)
+    @cache
+    def evaluator() -> Callable[[str | Mapping[str, object]], pl.DataFrame]:
+        """The rebuilt model's evaluator, built at the first undeclared expression and kept."""
+        primals = {name: table.pipe(collected) for name, table in tables.items()}
+        duals = {name: table.pipe(collected) for name, table in dual_tables.items()} if no_duals is None else None
+        return build(spec, sources)._evaluator(primals, duals or None, no_duals)
 
-    return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=evaluate_once_built))
+    return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=lambda written: evaluator()(written)))
 
 
 def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:

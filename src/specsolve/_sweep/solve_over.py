@@ -11,7 +11,7 @@ import io
 import warnings
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
-from concurrent.futures import Executor, ThreadPoolExecutor
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import datetime
@@ -24,7 +24,7 @@ import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
 from specsolve import _parquet as parquet
-from specsolve._answer import merged_reasons
+from specsolve._answer import Answer, merged_reasons
 from specsolve._answer.layout import read_reasons
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._api import SolveOptions, attach_sources, build, check, slice_starts
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from mathspec.program import Program
     from mathspec.spec import Spec
 
-    from specsolve._answer import Answer, Output, Reasons
+    from specsolve._answer import Output, Reasons
     from specsolve._answer.result import Result
     from specsolve._api import Model, Start
     from specsolve._sources import Label, Source, SpecLike
@@ -255,6 +255,13 @@ class EachWindow:
         from the program's separability; a reach the data decides is resolved
         from the parameter's least value. An ``int`` horizon repeats, the last
         window taking what is left; a sequence that stops short is refused.
+
+        A mapping or a sequence is spread over all of *dim*'s labels first, so
+        a window cuts the table a single solve attaches. The strangers, rows
+        holding a null or a label *dim* lacks, are kept by every window, for
+        attach to refuse as it does for one solve; so is a table short of a
+        column it is cut on. A label finer than a microsecond is refused, since
+        the cast that matches it to the labels would round it onto another.
         """
         dim = self.dim
         if dim not in program.dimensions:
@@ -301,7 +308,24 @@ class EachWindow:
                 f"'{dim}' has {len(labels)} — the last {len(labels) - sum(horizons)} would be solved by no window. "
                 f'List a horizon for them, or pass an int to repeat one size to the end.'
             )
-        tables = _tables_over(program, sources, dim, labels)
+        listed = {dim: pl.DataFrame({dim: labels})}
+        found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
+        for name, parameter in program.parameters.items():
+            if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
+                found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
+        for name, relation in program.relations.items():
+            columns = tuple(role for role, over in relation.columns if over == dim)
+            if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
+                found[name] = (table, columns, 'relation')
+        tables: dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]] = {}
+        for name, (table, columns, kind) in found.items():
+            schema = table.collect_schema()
+            if set(columns) <= set(schema.names()):
+                if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
+                    in_microseconds(table.select(finer).unique().pipe(collected), f"{kind} '{name}'")
+                shaped = _as_the_labels_hold(table, columns, labels)
+                strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
+                tables[name] = (shaped, columns, shaped.filter(strange).pipe(collected))
         out: list[Slice] = []
         kept: list[dict[str, object]] = []
         start = 0
@@ -388,39 +412,6 @@ def _cut(dim: str, labels: Sequence[Label], squeeze: bool, table: pl.LazyFrame) 
     """*table*'s rows at *labels* along its *dim* column, the column dropped where *squeeze*."""
     kept = _as_the_labels_hold(table, [dim], labels).filter(pl.col(dim).is_in(labels))
     return kept.drop(dim) if squeeze else kept
-
-
-def _tables_over(
-    program: Program, sources: Mapping[str, Source], dim: str, labels: Sequence[Label]
-) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]]:
-    """Each source a window cuts, by name: its table, its columns that hold labels of *dim*, and its strangers.
-
-    A mapping or a sequence is spread over all of *dim*'s labels first, so a
-    window cuts the table a single solve attaches. The strangers, rows holding
-    a null or a label *dim* lacks, are kept by every window, for attach to
-    refuse as it does for one solve; so is a table short of a column it is cut
-    on. A label finer than a microsecond is refused, since the cast that
-    matches it to the labels would round it onto another.
-    """
-    listed = {dim: pl.DataFrame({dim: labels})}
-    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
-    for name, parameter in program.parameters.items():
-        if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
-            found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
-    for name, relation in program.relations.items():
-        columns = tuple(role for role, over in relation.columns if over == dim)
-        if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
-            found[name] = (table, columns, 'relation')
-    out = {}
-    for name, (table, columns, kind) in found.items():
-        schema = table.collect_schema()
-        if set(columns) <= set(schema.names()):
-            if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
-                in_microseconds(table.select(finer).unique().pipe(collected), f"{kind} '{name}'")
-            shaped = _as_the_labels_hold(table, columns, labels)
-            strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
-            out[name] = (shaped, columns, shaped.filter(strange).pipe(collected))
-    return out
 
 
 def _as_the_labels_hold(table: pl.LazyFrame, columns: Sequence[str], labels: Sequence[Label]) -> pl.LazyFrame:
@@ -871,26 +862,18 @@ def _pooled(
     """
     crosses = not isinstance(executor, ThreadPoolExecutor)
     memo: dict[str, tuple[Any, Any]] = {}  # pyrefly: ignore[explicit-any] — a source beside its encoding
-    archived = [None if on_disk is None else on_disk.read_back(position) for position in range(len(slices))]
-    futures = [
-        None
-        if answer is not None
-        else executor.submit(
-            _run_slice,
-            spec,
-            _encode(current.sources, memo) if crosses else dict(current.sources),
-            crosses,
-            options,
-            starts[position],
-        )
-        for position, (current, answer) in enumerate(zip(slices, archived, strict=True))
-    ]
-    for position, (current, answer, future) in enumerate(zip(slices, archived, futures, strict=True)):
-        if future is None:
-            assert answer is not None, 'a slice is skipped only where the archive holds it'
-            yield current.key, answer
+    pending: list[Answer | Future[Answer]] = []
+    for position, current in enumerate(slices):
+        if (archived := None if on_disk is None else on_disk.read_back(position)) is not None:
+            pending.append(archived)
+        else:
+            sources = _encode(current.sources, memo) if crosses else dict(current.sources)
+            pending.append(executor.submit(_run_slice, spec, sources, crosses, options, starts[position]))
+    for position, (current, done) in enumerate(zip(slices, pending, strict=True)):
+        if isinstance(done, Answer):
+            yield current.key, done
             continue
-        answer = future.result()
+        answer = done.result()
         tables = {kind: {name: t.lazy() for name, t in _decode(named).items()} for kind, named in answer.tables.items()}
         answer = replace(answer, tables=tables)
         yield current.key, on_disk.write(position, current.key, answer) if on_disk is not None else answer
@@ -941,23 +924,16 @@ def _encode(
     memo: dict[str, tuple[Any, Any]],  # pyrefly: ignore[explicit-any] — a source beside its encoding
 ) -> dict[str, Any]:  # pyrefly: ignore[explicit-any] — a table crosses as parquet bytes
     """Sources as a worker is handed them: a table as parquet ``bytes``, anything else as itself, *memo* encoding each table once."""
-    out: dict[str, Any] = {}  # pyrefly: ignore[explicit-any] — a table crosses as parquet bytes
     for name, obj in sources.items():
-        if isinstance(obj, (str, Path)):
-            out[name] = obj
+        if name in memo and memo[name][0] is obj:
             continue
-        cached = memo.get(name)
-        if cached is not None and cached[0] is obj:
-            out[name] = cached[1]
-            continue
-        if (table := as_table(obj)) is None:
-            out[name] = obj
+        if (table := None if isinstance(obj, (str, Path)) else as_table(obj)) is None:
+            memo[name] = (obj, obj)
         else:
             buffer = io.BytesIO()
             parquet.write(table.pipe(collected), buffer)
-            out[name] = buffer.getvalue()
-        memo[name] = (obj, out[name])
-    return out
+            memo[name] = (obj, buffer.getvalue())
+    return {name: memo[name][1] for name in sources}
 
 
 def _decode(encoded: Mapping[str, Any]) -> dict[str, Any]:  # pyrefly: ignore[explicit-any] — a table crosses as parquet bytes
