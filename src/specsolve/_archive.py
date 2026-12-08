@@ -33,8 +33,8 @@ from specsolve._archive_layout import (
     opened,
 )
 from specsolve._collect import collected
-from specsolve._inputs import as_program, expression_node
 from specsolve._names import RUN
+from specsolve._sources import as_program, expression_node
 from specsolve._sweep.axes import as_built, axis_from, carry_plan
 from specsolve._sweep.sweep import Sweep, read_sweep_answer, with_key
 from specsolve.errors import LayoutError, SpecsolveError
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer.result import Result
-    from specsolve._inputs import Label, Source, SpecLike
+    from specsolve._sources import Label, Source, SpecLike
     from specsolve._sweep.axes import Axis
 
 __all__ = ['ArchivedInputs', 'read_archive', 'read_inputs', 'scan_archive']

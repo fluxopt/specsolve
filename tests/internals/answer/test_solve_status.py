@@ -12,8 +12,8 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._answer.records import _column_types
-from specsolve._answer.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS

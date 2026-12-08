@@ -49,7 +49,7 @@ def parameter_values(scope: Scope, name: str) -> pl.Series:
 
     Raises:
         SpecsolveError: The table is as tall as the product and still misses
-            a coordinate, which [`encoded`][specsolve._encoding.encoded]'s
+            a coordinate, which [`encoded`][specsolve._sources.encoded]'s
             refusal of a repeated coordinate rules out.
     """
     dims = tuple(scope.program.parameters[name].dims)

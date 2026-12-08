@@ -16,7 +16,19 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from specsolve import _parquet as parquet
-from specsolve._answer import Answer, merged_reasons, named_reasons, whole_kind_reason
+from specsolve._answer import (
+    BASES,
+    ENTRIES,
+    KINDS,
+    NO_BASIS,
+    OUTPUT_KINDS,
+    Answer,
+    checked_kind,
+    merged_reasons,
+    named_reasons,
+    not_requested_message,
+    whole_kind_reason,
+)
 from specsolve._answer.layout import (
     ANSWER_LAYOUT,
     HORIZON_FILE,
@@ -37,15 +49,6 @@ from specsolve._answer.layout import (
     write_reasons,
     write_spec,
 )
-from specsolve._answer.outputs import (
-    BASES,
-    ENTRIES,
-    KINDS,
-    NO_BASIS,
-    OUTPUT_KINDS,
-    checked_kind,
-    not_requested_message,
-)
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
@@ -60,11 +63,10 @@ if TYPE_CHECKING:
     import xarray as xr
     from mathspec.spec import Spec
 
-    from specsolve._answer import Reasons
+    from specsolve._answer import Output, Reasons
     from specsolve._answer.layout import TableWriter
-    from specsolve._answer.outputs import Output
     from specsolve._answer.records import SolverSettings
-    from specsolve._inputs import Label, Source
+    from specsolve._sources import Label, Source
     from specsolve._sweep.axes import Axis
 
 
@@ -332,7 +334,7 @@ class Sweep:
     #: name, or the whole kind, as the duals of a mixed-integer slice.
     _reasons: Reasons = field(repr=False, default_factory=dict)
     _stitch: Stitch | None = field(repr=False, default=None)
-    #: Each [`Output`][specsolve._answer.outputs.Output] the sweep was
+    #: Each [`Output`][specsolve._answer.Output] the sweep was
     #: asked for, and so carries.
     _outputs: frozenset[Output] = field(repr=False, default=frozenset())
     #: What [`evaluate`][] compiles an undeclared expression through; ``None``
@@ -452,8 +454,8 @@ class Sweep:
             )
 
     def _refuse_an_unrequested_kind(self, kind: str, name: str) -> None:
-        """Refuse a kind of the [`OUTPUT_KINDS`][specsolve._answer.outputs.OUTPUT_KINDS] the sweep was not asked for."""
-        if kind in OUTPUT_KINDS and OUTPUT_KINDS[kind].output not in self._outputs:
+        """Refuse a kind of the [`OUTPUT_KINDS`][specsolve._answer.OUTPUT_KINDS] the sweep was not asked for."""
+        if kind in OUTPUT_KINDS and OUTPUT_KINDS[kind] not in self._outputs:
             raise SpecsolveError(not_requested_message(kind, name))
 
     def _named(self, kind: str, name: str, *, per_window: bool) -> pl.LazyFrame:

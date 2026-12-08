@@ -5,7 +5,7 @@ name is refused where it starts with [`RESERVED_PREFIX`][], which covers every
 column specsolve adds under it. A dimension alone is refused where it is
 [`VALUE`][], the one whole name, because only a dimension becomes a column
 beside it: a parameter or a variable called ``value`` is accepted.
-[`as_program`][specsolve._inputs.as_program] applies both, so
+[`as_program`][specsolve._sources.as_program] applies both, so
 [`check`][specsolve._api.check] and every other verb name the collision before
 any data is read.
 
@@ -69,17 +69,3 @@ def refuse_reserved(name: str, which: str) -> None:
 #: parameter's table and in every table an answer comes back as. Besides the
 #: names under [`RESERVED_PREFIX`][], it is the one name a dimension may not take.
 VALUE = 'value'
-
-
-def refuse_value(name: str, which: str) -> None:
-    """Refuse *name*, which *which* describes, where it is [`VALUE`][] in any letter case.
-
-    Raises:
-        SpecsolveError: A name the ``value`` column would collide with.
-    """
-    if name.casefold() == VALUE:
-        raise SpecsolveError(
-            f'{which} has the name of the column {VALUE!r}, which holds the numbers beside the dimensions '
-            f"in a parameter's table and in every table an answer comes back as. Query engines read column "
-            f'names without case, so the two columns would collide in any letter case. Rename it.'
-        )

@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._answer.outputs import NO_BASIS, OUTPUT_KINDS, OUTPUTS
+from specsolve._answer import ENTRIES, KINDS, NO_BASIS, OUTPUT_KINDS, OUTPUTS
 from specsolve._archive_layout import _with_run
 from specsolve.errors import SpecsolveError
 from tests.conftest import sweep_shapes
@@ -115,14 +115,17 @@ class TestTheBasisOfASweep:
 EVERY: frozenset[Output] = frozenset(OUTPUTS)
 
 #: An entry of the dispatch model for each kind of table an output carries: its one constraint, or its one variable.
-ENTRY = {kind: 'balance' if carried.per == 'constraint' else 'p' for kind, carried in OUTPUT_KINDS.items()}
-KINDS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
+ENTRY = {kind: 'balance' if ENTRIES[kind] == 'constraint' else 'p' for kind in OUTPUT_KINDS}
+OUTPUT_KIND_PARAMS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
 
 
 class TestTheRequest:
     def test_every_output_carries_a_kind_and_every_kind_has_its_output(self) -> None:
-        assert {carried.output for carried in OUTPUT_KINDS.values()} == set(OUTPUTS), (
+        assert set(OUTPUT_KINDS.values()) == set(OUTPUTS), (
             'an output that carries no kind would be asked for and hold nothing'
+        )
+        assert ('primal', 'dual', 'expression', *OUTPUT_KINDS) == KINDS, (
+            'every kind but the three every solve answers with is carried by an output'
         )
 
     @pytest.mark.parametrize(
@@ -172,7 +175,7 @@ def alone() -> dict[str, Result]:
 
 
 class TestEveryShapeAnAnswerTakes:
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize('swept', sweep_shapes())
     def test_a_sweep_reads_each_slice_as_that_slice_solved_alone(
         self, swept, kind: str, alone: dict[str, Result], tmp_path: Path
@@ -193,7 +196,7 @@ class TestEveryShapeAnAnswerTakes:
                 f'the {kind} of slice {key!r} is what that slice reads solved alone'
             )
 
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize(
         'opened', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scanned')]
     )
@@ -205,7 +208,7 @@ class TestEveryShapeAnAnswerTakes:
         )
 
     @pytest.mark.parametrize('answered', [*OUTPUTS_RESULTS, *OUTPUTS_SWEEPS])
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize(
         'read',
         [
@@ -217,7 +220,7 @@ class TestEveryShapeAnAnswerTakes:
     def test_an_output_not_asked_for_is_refused_by_name(self, answered, kind: str, read, tmp_path: Path) -> None:
         """Every kind of table, read every way off every shape of answer, names the output that carries it."""
         answer = answered(NO_OUTPUTS, tmp_path)
-        asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind].output}'}}")
+        asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind]}'}}")
         with pytest.raises(sps.errors.SpecsolveError, match=asked):
             read(answer, kind)
 

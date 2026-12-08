@@ -508,7 +508,7 @@ class TestThePublicApi:
             return {part.strip() for part in annotation.split('|')}
 
         upstream = members(str(inspect.signature(to_spec).parameters['spec'].annotation))
-        ours = members(type_alias_value(PKG / '_inputs.py', 'SpecLike'))
+        ours = members(type_alias_value(PKG / '_sources.py', 'SpecLike'))
         assert upstream == ours and 'Program' not in ours, (
             f'the language takes {sorted(upstream)} and specsolve._inputs.SpecLike takes {sorted(ours)} — '
             f'every shape the language reads a spec from, and not the compiled Program'
@@ -625,20 +625,14 @@ class TestTheSinksAndTheSharedFunctions:
             'the two homes of the dimension dtype vocabulary disagree'
         )
 
-    def test_the_door_accepts_the_declared_parameter_dtype_vocabulary(self):
-        """Every declared dtype has a key in the column table, and ``int`` for ``float`` is the only widening."""
-        from mathspec.program import ParameterDtype
+    def test_the_door_names_the_columns_of_every_declared_dtype(self):
+        """Every dtype a parameter or a dimension declares has a key in the column table, and nothing else has one."""
+        from mathspec.program import DimensionDtype, ParameterDtype
 
-        from specsolve._sources import _COLUMNS, ACCEPTED_VALUE_TYPES
+        from specsolve._sources import _COLUMNS
 
-        declared = set(get_args(ParameterDtype))
+        declared = set(get_args(ParameterDtype)) | set(get_args(DimensionDtype))
         assert set(_COLUMNS) == declared, 'the column table and the language disagree'
-        assert set(ACCEPTED_VALUE_TYPES) == declared, 'the accepted table and the language disagree'
-
-        widened = {name: set(types) - set(_COLUMNS[name]) for name, types in ACCEPTED_VALUE_TYPES.items()}
-        assert widened == {'float': set(_COLUMNS['int']), 'int': set(), 'bool': set(), 'str': set()}, (
-            'int-for-float is the only widening'
-        )
 
     def test_both_lanes_lower_a_spec_through_one_function(self):
         """Neither lane accepts a file the other refuses, which is what ``as_program`` is for."""
@@ -650,9 +644,9 @@ class TestTheSinksAndTheSharedFunctions:
             for node in ast.walk(ast.parse(path.read_text()))
             if isinstance(node, ast.Attribute) and node.attr == 'program' and isinstance(node.value, ast.Call)
         }
-        assert reading == {'_inputs.py'}, (
+        assert reading == {'_sources.py'}, (
             f'a program is read off a freshly opened model in {sorted(reading)}; every lane compiles through '
-            f'inputs.as_program, which is what refuses a spec this package cannot build or write down'
+            f'_sources.as_program, which is what refuses a spec this package cannot build or write down'
         )
 
     def test_every_parquet_file_goes_through_one_module(self):

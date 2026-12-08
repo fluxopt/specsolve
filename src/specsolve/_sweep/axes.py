@@ -21,9 +21,15 @@ import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
-from specsolve._inputs import as_table
 from specsolve._names import VALUE
-from specsolve._sources import declared_dtype_of, dimension_labels, in_microseconds, least_value, parameter_table
+from specsolve._sources import (
+    as_table,
+    declared_dtype_of,
+    dimension_labels,
+    in_microseconds,
+    least_value,
+    parameter_table,
+)
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -31,7 +37,7 @@ if TYPE_CHECKING:
 
     from mathspec.program import Program
 
-    from specsolve._inputs import Label, Source
+    from specsolve._sources import Label, Source
 
 
 #: The key [`EachLabel.to_dict`][] and [`EachWindow.to_dict`][] write an axis's carry under.

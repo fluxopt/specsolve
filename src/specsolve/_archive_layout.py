@@ -23,6 +23,7 @@ import polars as pl
 import polars.selectors as cs
 
 from specsolve import _parquet as parquet
+from specsolve._answer import ENTRIES, OUTPUT_KINDS
 from specsolve._answer.layout import (
     FORMAT_FILE,
     HORIZON_FILE,
@@ -32,10 +33,9 @@ from specsolve._answer.layout import (
     write_format,
     write_whole,
 )
-from specsolve._answer.outputs import OUTPUT_KINDS
 from specsolve._collect import collected
-from specsolve._inputs import as_program
 from specsolve._names import RESERVED_PREFIX, RUN, VALUE
+from specsolve._sources import as_program
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -275,8 +275,8 @@ _CATALOG_SCHEMA = {
 def _answered_under(under: str) -> dict[str, list[str]]:
     """The directories under *under* that hold an answer, per kind of entry, each output beside its core kind."""
     stored = {'variable': [f'{under}/primal'], 'constraint': [f'{under}/dual'], 'expression': [f'{under}/expression']}
-    for kind, carried in OUTPUT_KINDS.items():
-        stored[carried.per].append(f'{under}/{kind}')
+    for kind in OUTPUT_KINDS:
+        stored[ENTRIES[kind]].append(f'{under}/{kind}')
     return stored
 
 

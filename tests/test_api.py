@@ -19,7 +19,7 @@ from mathspec import to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._answer.outputs import OUTPUTS
+from specsolve._answer import OUTPUTS
 from specsolve._sinks import WRITERS
 from tests.conftest import (
     DISPATCH_COST,

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from specsolve._answer.status import SolveStatus
+    from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
     from specsolve._sinks.tables import Ints, SinkTables
 

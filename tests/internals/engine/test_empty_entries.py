@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve import _encoding
+from specsolve import _sources
 from specsolve._engine import assumptions as _assumptions
 from specsolve._engine import conditions, indices, specialize
 from specsolve._engine import queries as queries_module
@@ -208,13 +208,13 @@ class TestAnEntryThatHoldsNoRow:
     def test_a_parameter_table_with_no_row_is_not_checked_for_its_coordinates(self, monkeypatch):
         """`flag` and `on` arrive with no row, so they have no coordinate to refuse, and `cap` over `g` has rows."""
         checked = []
-        real = _encoding._coordinate_positions
+        real = _sources._coordinate_positions
 
         def counted(dims, *args):
             checked.append(dims)
             return real(dims, *args)
 
-        monkeypatch.setattr(_encoding, '_coordinate_positions', counted)
+        monkeypatch.setattr(_sources, '_coordinate_positions', counted)
         sps.build(EMPTY_ENTRIES_TABLED_SPEC, EMPTY_ENTRIES_TABLED_SOURCES).close()
         assert checked == [('g',)], f'the coordinates of tables over {checked} were checked, where only cap has a row'
 
