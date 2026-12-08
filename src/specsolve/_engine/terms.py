@@ -342,13 +342,13 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     report. Both sides' presences travel out: at a read *b* may be a variable
     at its primal.
     """
-    quadratic, held = b.kind == 'linear', '__right operand__'
-    right = b.table.rename({COL: COL_2, COEFF: held} if quadratic else {CONSTANT: held})
+    quadratic, operand = b.kind == 'linear', '__right operand__'
+    right = b.table.rename({COL: COL_2, COEFF: operand} if quadratic else {CONSTANT: operand})
     joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':
         joined = where_present(joined, b.presences)
     dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
-    value, other = pl.col(a.value_column), pl.col(held)
+    value, other = pl.col(a.value_column), pl.col(operand)
     result = {'*': value * other, '/': value / other, '**': value.pow(other)}[op]
     if a.kind != 'constant':
         parameters = frozenset[str]()
