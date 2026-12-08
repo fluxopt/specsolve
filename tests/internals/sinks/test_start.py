@@ -253,13 +253,9 @@ class TestTheStartOfASweep:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from specsolve._sinks.highs import Highs
-
         earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
         tables = {name: earlier.primal(name) for name in WINDOW['variables']}
-        given: list[np.ndarray] = []
-        original = Highs.start
-        monkeypatch.setattr(Highs, 'start', lambda self, values: (given.append(values), original(self, values))[1])
+        given = _warmed(monkeypatch)
         again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start={'primal': tables})
         assert len(given) == len(earlier.keys), 'every window is started'
         assert all(not np.isnan(values).any() for values in given), 'each window takes a value for every hour it covers'
@@ -268,13 +264,19 @@ class TestTheStartOfASweep:
         )
 
 
-def _warmed(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """Every basis HiGHS is warmed from, in order."""
+def _warmed(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every basis or set of values HiGHS is started from, in order."""
     from specsolve._sinks.highs import Highs
 
-    warmed: list[object] = []
+    warmed: list[Any] = []
     original = Highs.start
-    monkeypatch.setattr(Highs, 'start', lambda self, basis: (warmed.append(basis), original(self, basis))[1])
+
+    def start(self: Highs, given: object) -> None:
+        if given is not None:
+            warmed.append(given)
+        original(self, given)
+
+    monkeypatch.setattr(Highs, 'start', start)
     return warmed
 
 
@@ -283,8 +285,14 @@ def _forgotten(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     from specsolve._sinks.highs import Highs
 
     forgotten: list[object] = []
-    original = Highs.forget
-    monkeypatch.setattr(Highs, 'forget', lambda self: (forgotten.append(self), original(self))[1])
+    original = Highs.start
+
+    def start(self: Highs, given: object) -> None:
+        if given is None:
+            forgotten.append(self)
+        original(self, given)
+
+    monkeypatch.setattr(Highs, 'start', start)
     return forgotten
 
 

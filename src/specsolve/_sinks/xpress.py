@@ -128,15 +128,18 @@ class Xpress(Solver):
         p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity)[1])
 
     def _start(self, given: Any) -> None:
-        """``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
+        """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
 
+        ``problem.reset()`` would discard the model with the solve.
         ``loadBasis`` takes rows first, a row's status its slack's: a binding
         ``<=`` row holds its slack at ``0`` and a binding ``>=`` row at ``2``.
         """
         import numpy as np
 
         p = self.handle
-        if isinstance(given, Basis):
+        if given is None:
+            p.controls.keepbasis = 0
+        elif isinstance(given, Basis):
             p.controls.keepbasis = 1
             p.loadBasis(
                 recoded(given.rows, {BASIC: 1, AT_LOWER: 2, AT_UPPER: 0, FIXED: 0, SUPERBASIC: 3}),
@@ -216,7 +219,3 @@ class Xpress(Solver):
             columns[np.isin(sides, ['L', 'F'])],
             columns[np.isin(sides, ['U', 'F'])],
         )
-
-    def forget(self) -> None:
-        """``keepbasis = 0``, which [`_start`][] turns back on: ``problem.reset()`` would clear the model too."""
-        self.handle.controls.keepbasis = 0

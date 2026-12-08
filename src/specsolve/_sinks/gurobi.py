@@ -158,12 +158,14 @@ class Gurobi(Solver):
         m.update()
 
     def _start(self, given: Any) -> None:
-        """``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
+        """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
         import gurobipy
         import numpy as np
 
         m = self.handle
-        if isinstance(given, Basis):
+        if given is None:
+            m.reset()
+        elif isinstance(given, Basis):
             m.setAttr(
                 'VBasis', recoded(given.columns, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -2, FIXED: -1, SUPERBASIC: -3})
             )
@@ -270,10 +272,6 @@ class Gurobi(Solver):
             np.flatnonzero(m.getAttr('IISLB')),
             np.flatnonzero(m.getAttr('IISUB')),
         )
-
-    def forget(self) -> None:
-        """``Model.reset``: the solution and the basis go; the model and its parameters stay."""
-        self.handle.reset()
 
 
 def _completed(m: Any, tables: SinkTables, senses: Any, constant: Any, grb: Any) -> None:

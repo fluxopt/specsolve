@@ -104,8 +104,7 @@ class Solver(ABC):
         self._options = dict(solver_options or {})
         self.handle, release = self._load(tables)
         self._release: Callable[[], object] | None = release
-        self._tables: SinkTables | None = tables
-        self._structure: bytes | None = None
+        self._structure: SinkTables | bytes = tables
         self._coefficients = tables.matrix[COEFF].to_numpy()
         self._column_count = tables.column_count
         self._row_count = tables.row_count
@@ -114,10 +113,8 @@ class Solver(ABC):
 
     def structure(self) -> bytes:
         """The loaded model's digest, read off its tables once, after which the tables are let go."""
-        if self._structure is None:
-            assert self._tables is not None, 'a solver holds the tables it loaded until its digest replaces it'
-            self._structure = self._tables.structure
-            self._tables = None
+        if not isinstance(self._structure, bytes):
+            self._structure = self._structure.structure
         return self._structure
 
     def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
@@ -152,12 +149,13 @@ class Solver(ABC):
         """
         return all(importlib.util.find_spec(package.partition('.')[0]) is not None for package in cls.requires)
 
-    def start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
-        """Start the next [`run`][] from *given*: a [`Basis`][] for an LP, or a value per column, NaN where none is given.
+    def start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
+        """Start the next [`run`][] from *given*: a [`Basis`][] for an LP, a value per column, NaN where none is given, or ``None``.
 
         A mixed-integer model takes values as a starting incumbent, which the
         solver completes and repairs as far as it can; an LP as
-        [`lp_values`][] says.
+        [`lp_values`][] says. ``None`` makes the next run begin as if the
+        loaded model had never been solved.
 
         Raises:
             SpecsolveError: A start that does not span the loaded model.
@@ -253,8 +251,8 @@ class Solver(ABC):
         """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
 
     @abstractmethod
-    def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
-        """Hand *given*, whose span is checked, to the solver: a basis in its own statuses, or the values given."""
+    def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
+        """Hand *given*, whose span is checked, to the solver: a basis in its own statuses, or the values given; ``None`` discards the last solve's work and keeps the model."""
 
     @abstractmethod
     def _solve(self, tables: SinkTables) -> SolveStatus:
@@ -294,10 +292,6 @@ class Solver(ABC):
         those whose upper bound is. Integrality, and any constraint that is
         neither a row nor a bound, is left out.
         """
-
-    @abstractmethod
-    def forget(self) -> None:
-        """Make the next run begin as if the loaded model had never been solved."""
 
 
 def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
