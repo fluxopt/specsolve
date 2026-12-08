@@ -95,8 +95,11 @@ class EachLabel:
             )
         del key_name
         dim = self.dim
-        tables = {name: table for name, obj in sources.items() if (table := as_table(obj)) is not None}
-        carrying = {name: table for name, table in tables.items() if dim in table.collect_schema().names()}
+        carrying = {
+            name: table
+            for name, obj in sources.items()
+            if (table := as_table(obj)) is not None and dim in table.collect_schema().names()
+        }
         if labelled := next((name for name in program.dimensions if name in carrying), None):
             raise DataError(
                 f"the labels table of dimension '{labelled}' carries a '{dim}' column, and EachLabel"
@@ -105,45 +108,8 @@ class EachLabel:
                 f"each slice has in a parameter or a relation over ('{labelled}', '{dim}'), where a missing "
                 f'row already reads as absent.'
             )
-        if not carrying:
-            raise DataError(
-                f"no source carries a '{dim}' column, so there is nothing to slice over. "
-                f'EachLabel names a dimension the data has and the spec does not; a span of consecutive labels '
-                f'of a dimension the spec declares is EachWindow.'
-            )
-        columns = {name: table.collect_schema()[dim] for name, table in carrying.items()}
-        kinds = {
-            name: (f'datetime in {column.time_zone}' if column.time_zone else 'datetime')
-            if isinstance(column, pl.Datetime)
-            else declared_dtype_of(column) or str(column)
-            for name, column in columns.items()
-        }
-        first, kind = next(iter(kinds.items()))
-        if apart := next((name for name, other in kinds.items() if other != kind), None):
-            raise DataError(
-                f"sources '{first}' and '{apart}' carry '{dim}' as {kind} and {kinds[apart]}, and a sweep keys "
-                f"its slices by one type. Cast '{dim}' in one of them to match the other."
-            )
-        unique = {name: table.select(pl.col(dim).unique()).pipe(collected) for name, table in carrying.items()}
-        if unlabelled := next((name for name, labels in unique.items() if labels[dim].null_count()), None):
-            raise DataError(
-                f"source '{unlabelled}' holds a null '{dim}'. A slice is keyed by a label, and a null names none. "
-                f'Drop those rows: polars .drop_nulls({dim!r}), pandas .dropna(subset=[{dim!r}]).'
-            )
-        per_source = {name: set(in_microseconds(labels, f"source '{name}'")[dim]) for name, labels in unique.items()}
-        labels = sorted(set().union(*per_source.values()))
-        for name, mine in per_source.items():
-            if missing := sorted(set(labels) - mine):
-                other = next(o for o, theirs in per_source.items() if missing[0] in theirs)
-                warnings.warn(
-                    f"'{name}' has no rows for {dim} {missing[0]!r}, which '{other}' has, so the slice at "
-                    f"{missing[0]!r} builds '{name}' empty and every row of it reads as absent. Supply the rows "
-                    f'if a value was meant; where the absence is, this is the record of it.',
-                    SpecsolveWarning,
-                    stacklevel=3,
-                )
         out: list[Slice] = []
-        for key in labels:
+        for key in _labels_along(dim, carrying):
             cut = partial(_cut, dim, [key], True)
             out.append(Slice(key, {**sources, **{name: cut(table) for name, table in carrying.items()}}, cut))
         return out, None
@@ -228,17 +194,47 @@ class EachWindow:
     ) -> tuple[list[Slice], pl.DataFrame]:
         """One slice per window, keyed by its first label, and the horizon: ``(key, dim)`` for each window's horizon labels.
 
-        A window the program's rows cannot be whole inside is refused first,
-        from the program's separability; a reach the data decides is resolved
-        from the parameter's least value. An ``int`` horizon repeats, the last
-        window taking what is left; a sequence that stops short is refused.
+        A window the program's rows cannot be whole inside is refused first.
+        An ``int`` horizon repeats, the last window taking what is left; a
+        sequence that stops short is refused.
 
-        A mapping or a sequence is spread over all of *dim*'s labels first, so
-        a window cuts the table a single solve attaches. The strangers, rows
-        holding a null or a label *dim* lacks, are kept by every window, for
-        attach to refuse as it does for one solve; so is a table short of a
-        column it is cut on. A label finer than a microsecond is refused, since
-        the cast that matches it to the labels would round it onto another.
+        A table over *dim* is cut on the columns that hold its labels, and
+        keeps its strangers in every window; a table short of such a column
+        is kept whole, for attach to refuse as it does for one solve.
+        """
+        dim = self.dim
+        self._refuse(program, sources)
+        labels = dimension_labels(program, sources, dim).to_list()
+        horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
+        if sum(horizons) < len(labels):
+            raise DataError(
+                f'horizon keeps {sum(horizons)} label(s) across {len(horizons)} window(s), and '
+                f"'{dim}' has {len(labels)} — the last {len(labels) - sum(horizons)} would be solved by no window. "
+                f'List a horizon for them, or pass an int to repeat one size to the end.'
+            )
+        tables = _tables_over(program, sources, dim, labels)
+        out: list[Slice] = []
+        kept: list[dict[str, object]] = []
+        start = 0
+        for horizon in horizons:
+            if start >= len(labels):
+                break
+            length = min(horizon, len(labels) - start)
+            window = labels[start : start + length + self.lookahead]
+            cut: dict[str, Source] = {dim: window}
+            for name, (table, columns, strangers) in tables.items():
+                inside = table.filter(pl.all_horizontal(pl.col(column).is_in(window) for column in columns))
+                cut[name] = pl.concat([inside, strangers.lazy()]) if strangers.height else inside
+            out.append(Slice(window[0], {**sources, **cut}, partial(_cut, dim, window, False), window[length - 1]))
+            kept.extend({key_name: window[0], dim: label} for label in window[:length])
+            start += length
+        return out, pl.DataFrame(kept)
+
+    def _refuse(self, program: Program, sources: Mapping[str, Source]) -> None:
+        """Refuse a *program* no window can hold whole: *dim* undeclared or unordered, or its rows tied along *dim*.
+
+        Read off the program's separability; a reach the data decides is
+        resolved from the parameter's least value in *sources*.
         """
         dim = self.dim
         if dim not in program.dimensions:
@@ -277,48 +273,6 @@ class EachWindow:
                 f"the model reads {verdict.ahead} ahead along '{dim}' — a row near a window's end would "
                 f'read past it. Raise lookahead to at least {verdict.ahead}.'
             )
-        labels = dimension_labels(program, sources, dim).to_list()
-        horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
-        if sum(horizons) < len(labels):
-            raise DataError(
-                f'horizon keeps {sum(horizons)} label(s) across {len(horizons)} window(s), and '
-                f"'{dim}' has {len(labels)} — the last {len(labels) - sum(horizons)} would be solved by no window. "
-                f'List a horizon for them, or pass an int to repeat one size to the end.'
-            )
-        listed = {dim: pl.DataFrame({dim: labels})}
-        found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
-        for name, parameter in program.parameters.items():
-            if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
-                found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
-        for name, relation in program.relations.items():
-            columns = tuple(role for role, over in relation.columns if over == dim)
-            if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
-                found[name] = (table, columns, 'relation')
-        tables: dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]] = {}
-        for name, (table, columns, kind) in found.items():
-            schema = table.collect_schema()
-            if set(columns) <= set(schema.names()):
-                if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
-                    in_microseconds(table.select(finer).unique().pipe(collected), f"{kind} '{name}'")
-                shaped = _as_the_labels_hold(table, columns, labels)
-                strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
-                tables[name] = (shaped, columns, shaped.filter(strange).pipe(collected))
-        out: list[Slice] = []
-        kept: list[dict[str, object]] = []
-        start = 0
-        for horizon in horizons:
-            if start >= len(labels):
-                break
-            length = min(horizon, len(labels) - start)
-            window = labels[start : start + length + self.lookahead]
-            cut: dict[str, Source] = {dim: window}
-            for name, (table, columns, strangers) in tables.items():
-                inside = table.filter(pl.all_horizontal(pl.col(column).is_in(window) for column in columns))
-                cut[name] = pl.concat([inside, strangers.lazy()]) if strangers.height else inside
-            out.append(Slice(window[0], {**sources, **cut}, partial(_cut, dim, window, False), window[length - 1]))
-            kept.extend({key_name: window[0], dim: label} for label in window[:length])
-            start += length
-        return out, pl.DataFrame(kept)
 
 
 #: An axis that cuts one set of sources into slices.
@@ -397,3 +351,98 @@ def _as_the_labels_hold(table: pl.LazyFrame, columns: Sequence[str], labels: Seq
     if labels and isinstance(labels[0], datetime):
         shaped = shaped.with_columns((cs.by_name(columns) & cs.date()).cast(pl.Datetime('us')))
     return shaped
+
+
+def _labels_along(dim: str, carrying: Mapping[str, pl.LazyFrame]) -> list[Label]:
+    """Every label of *dim* the *carrying* tables hold, sorted by value.
+
+    Refused: no table carrying *dim*, two carrying it as two kinds of column,
+    since a sweep keys its slices by one type, and a null label, which names
+    no slice. A table short of a label another holds is warned of, since that
+    slice builds it empty.
+    """
+    if not carrying:
+        raise DataError(
+            f"no source carries a '{dim}' column, so there is nothing to slice over. "
+            f'EachLabel names a dimension the data has and the spec does not; a span of consecutive labels '
+            f'of a dimension the spec declares is EachWindow.'
+        )
+    kinds = {name: _label_kind(table.collect_schema()[dim]) for name, table in carrying.items()}
+    first, kind = next(iter(kinds.items()))
+    if apart := next((name for name, other in kinds.items() if other != kind), None):
+        raise DataError(
+            f"sources '{first}' and '{apart}' carry '{dim}' as {kind} and {kinds[apart]}, and a sweep keys "
+            f"its slices by one type. Cast '{dim}' in one of them to match the other."
+        )
+    unique = {name: table.select(pl.col(dim).unique()).pipe(collected) for name, table in carrying.items()}
+    if unlabelled := next((name for name, labels in unique.items() if labels[dim].null_count()), None):
+        raise DataError(
+            f"source '{unlabelled}' holds a null '{dim}'. A slice is keyed by a label, and a null names none. "
+            f'Drop those rows: polars .drop_nulls({dim!r}), pandas .dropna(subset=[{dim!r}]).'
+        )
+    per_source = {name: set(in_microseconds(labels, f"source '{name}'")[dim]) for name, labels in unique.items()}
+    labels = sorted(set().union(*per_source.values()))
+    for name, mine in per_source.items():
+        if missing := sorted(set(labels) - mine):
+            other = next(o for o, theirs in per_source.items() if missing[0] in theirs)
+            warnings.warn(
+                f"'{name}' has no rows for {dim} {missing[0]!r}, which '{other}' has, so the slice at "
+                f"{missing[0]!r} builds '{name}' empty and every row of it reads as absent. Supply the rows "
+                f'if a value was meant; where the absence is, this is the record of it.',
+                SpecsolveWarning,
+                stacklevel=4,
+            )
+    return labels
+
+
+def _tables_over(
+    program: Program, sources: Mapping[str, Source], dim: str, labels: Sequence[Label]
+) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]]:
+    """Each source a window cuts, by name: its table typed as *labels* are, the columns that hold them, and its strangers.
+
+    A parameter over *dim* is cut on its *dim* column, and a relation on every
+    column it declares over *dim*. One number is every window's number and is
+    not cut. A mapping or a sequence is spread over all of *labels* first, so a
+    window cuts the table a single solve attaches. A table short of a column it
+    is cut on is left out.
+    """
+    listed = {dim: pl.DataFrame({dim: labels})}
+    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
+    for name, parameter in program.parameters.items():
+        if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
+            found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
+    for name, relation in program.relations.items():
+        columns = tuple(role for role, over in relation.columns if over == dim)
+        if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
+            found[name] = (table, columns, 'relation')
+    tables: dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]] = {}
+    for name, (table, columns, kind) in found.items():
+        if set(columns) <= set(table.collect_schema().names()):
+            shaped, strangers = _with_strangers(table, columns, labels, f"{kind} '{name}'")
+            tables[name] = (shaped, columns, strangers)
+    return tables
+
+
+def _label_kind(column: pl.DataType) -> str:
+    """What a column of labels is, as a refusal names it; the labels of two columns of one kind sort as one list."""
+    if isinstance(column, pl.Datetime):
+        return 'datetime' if column.time_zone is None else f'datetime in {column.time_zone}'
+    return declared_dtype_of(column) or str(column)
+
+
+def _with_strangers(
+    table: pl.LazyFrame, columns: tuple[str, ...], labels: Sequence[Label], owner: str
+) -> tuple[pl.LazyFrame, pl.DataFrame]:
+    """*table* typed as *labels* are, and its strangers: the rows whose *columns* hold a null or a label *labels* lacks.
+
+    The strangers are found once, and every window keeps them, so attach
+    refuses them as it does for one solve. A label finer than a microsecond
+    is refused, naming *owner*, since the cast that matches it to the labels
+    would round it onto another.
+    """
+    schema = table.collect_schema()
+    if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
+        in_microseconds(table.select(finer).unique().pipe(collected), owner)
+    shaped = _as_the_labels_hold(table, columns, labels)
+    strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
+    return shaped, shaped.filter(strange).pipe(collected)
