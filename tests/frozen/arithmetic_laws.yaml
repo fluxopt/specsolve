@@ -242,6 +242,23 @@ cases:
     sources: {f: [a, b], d: {f: [a, b], value: [2.0, .inf]}}
     call: build
     expect: {raises: DataError, says: 'objective: 1 value(s) are not finite: a divisor is zero there'}
+  - id: an-infinite-value-as-a-coefficient-of-a-product-is-refused
+    why: A product of two variables is checked as a single variable is, so an infinite coefficient of x·x is refused by the constraint's name.
+    spec: *divisor
+    patch: {constraints.c.expression: x * x * d <= 10}
+    sources: {f: [a, b], d: {f: [a, b], value: [2.0, .inf]}}
+    call: build
+    expect: {raises: DataError, says: value(s) are not finite, matches: "^constraint 'c'"}
+  - id: a-zero-divisor-under-a-product-in-the-objective-is-refused
+    why: The objective's products of two variables are checked as its single variables are, and the refusal names the divisor.
+    spec: *divisor
+    patch:
+      constraints.c.expression: x <= 10
+      objective.sense: minimize
+      objective.expression: 'sum(x * x / d, over=f)'
+    sources: *zero_d
+    call: build
+    expect: {raises: DataError, says: "objective: 1 value(s) are not finite where the model divides by 'd'"}
   - &zero_on_a_constant_side
     id: a-zero-divisor-on-a-constant-side-is-refused-on-both-lanes/a-constant-over-zero
     why: h / 0 is infinite and 0 / 0 is NaN; neither is a number the row can hold, and the refusal names the constraint (#1892).
