@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hint
 
 import polars as pl
 
-from specsolve._answer import SolveStatus, status_of
+from specsolve._answer import SolveStatus
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -172,7 +172,7 @@ class Record(NamedTuple):
         if reached is not None and dual_bound is not None and reached != 0 and math.isfinite(reached):
             gap = abs(reached - dual_bound) / abs(reached)
         return cls(
-            status=status_of(termination_condition),
+            status=SolveStatus(termination_condition).status,
             termination_condition=termination_condition,
             objective=reached,
             has_primal=has_primal,

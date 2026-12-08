@@ -73,10 +73,6 @@ OUTPUT_KINDS: Mapping[str, Output] = MappingProxyType(
     }
 )
 
-#: The kinds that exist exactly where the duals do. Where a solve left none,
-#: each carries the duals' reason.
-PRICED = frozenset({'dual', 'reduced_cost'})
-
 #: The kinds ``basis`` carries, which exist only where the solve ended on a
 #: basis. Where it did not, each carries [`NO_BASIS`][].
 BASES = frozenset(kind for kind, output in OUTPUT_KINDS.items() if output == 'basis')
@@ -110,11 +106,6 @@ STATUS_TO_TERMINATION_CONDITIONS: dict[str, frozenset[str]] = {
 }
 
 
-def status_of(termination_condition: str) -> str:
-    """The coarse status a termination condition rolls up to."""
-    return next((s for s, held in STATUS_TO_TERMINATION_CONDITIONS.items() if termination_condition in held), 'unknown')
-
-
 def is_output(name: str) -> TypeGuard[Output]:
     """Whether *name* is one of the [`OUTPUTS`][]."""
     return name in OUTPUTS
@@ -146,8 +137,12 @@ def not_requested_message(kind: str, name: str) -> str:
 
 
 def whole_kind_reason(reasons: Reasons, kind: str) -> str | None:
-    """Why *reasons* say no table of *kind* is there: the duals' reason for a kind that exists only where they do."""
-    return reasons.get('dual' if kind in PRICED else kind, {}).get(WHOLE)
+    """Why *reasons* say no table of *kind* is there.
+
+    The reduced costs exist exactly where the duals do, so where a solve left
+    no duals they carry the duals' reason.
+    """
+    return reasons.get('dual' if kind == 'reduced_cost' else kind, {}).get(WHOLE)
 
 
 def named_reasons(reasons: Reasons, kind: str) -> dict[str, str]:
@@ -177,8 +172,11 @@ class SolveStatus:
 
     @property
     def status(self) -> str:
-        """The coarse status, one of ``STATUS_TO_TERMINATION_CONDITIONS``."""
-        return status_of(self.termination_condition)
+        """The coarse status the termination condition rolls up to, one of ``STATUS_TO_TERMINATION_CONDITIONS``."""
+        for status, conditions in STATUS_TO_TERMINATION_CONDITIONS.items():
+            if self.termination_condition in conditions:
+                return status
+        return 'unknown'
 
     @property
     def is_ok(self) -> bool:

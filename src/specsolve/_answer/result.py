@@ -148,6 +148,7 @@ class ConstraintRow:
     __repr__ = __str__
 
     def _body(self) -> str:
+        """The terms, spelled out, or summarised per variable in the row's own term order: ``p: 300 (|coef| 1…50)``."""
         if not self.terms.height:
             return '(no terms)'
         if self.terms.height <= self.display_terms:
@@ -155,10 +156,6 @@ class ConstraintRow:
                 f'{_number(coefficient, sign=True)} {_named_at(variable, coordinate)}'
                 for variable, coordinate, coefficient in self.terms.iter_rows()
             )
-        return f'{self.terms.height} terms — {self._per_variable()}'
-
-    def _per_variable(self) -> str:
-        """``p: 300 (|coef| 1…50)`` per variable, in the row's own term order."""
         import polars as pl
 
         grouped = self.terms.group_by('variable', maintain_order=True).agg(
@@ -166,12 +163,11 @@ class ConstraintRow:
             pl.col('coefficient').abs().min().alias('low'),
             pl.col('coefficient').abs().max().alias('high'),
         )
-        return ', '.join(
-            f'{variable}: {terms} (|coef| {_number(low)})'
-            if low == high
-            else f'{variable}: {terms} (|coef| {_number(low)}…{_number(high)})'
+        per_variable = ', '.join(
+            f'{variable}: {terms} (|coef| {_number(low)}{"" if low == high else f"…{_number(high)}"})'
             for variable, terms, low, high in grouped.iter_rows()
         )
+        return f'{self.terms.height} terms — {per_variable}'
 
 
 @dataclass(frozen=True)

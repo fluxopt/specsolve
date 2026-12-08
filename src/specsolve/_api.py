@@ -1,18 +1,7 @@
-"""The runner: attach data to a YAML spec and execute it.
+"""The runner: the verbs that take a spec, [`Model`][], which holds a build and its solver and runs its lifecycle, and the [`Start`][] a solve begins from.
 
 Five verbs take a spec: ``check``, ``build`` (YAML + sources → a [`Model`][]),
 ``solve``, ``write``, and ``evaluate`` for a spec with no variables.
-
-Example::
-
-    import specsolve as sps
-
-    result = sps.solve(
-        'spec.yaml',
-        {'p_max': 'p_max.parquet', 'load': 'load.parquet', 'snapshot': range(8760)},
-    )
-    result.objective
-    result.primal('p')  # tidy polars.DataFrame (coordinates..., value)
 """
 
 from __future__ import annotations
@@ -463,7 +452,7 @@ class Model:
         if out is not None:
             parquet.require('archive=')
             check_the_target(out)
-        refuse_unknown_start_word(start)
+        refuse_unknown_start(start, self._program)
         read = (
             read_start(start, self._program, self._tidied, self._standing('to start').attached.dimensions)
             if isinstance(start, Mapping)
@@ -1067,12 +1056,10 @@ def read_start(
     [`matched_start`][specsolve._engine.readback.matched_start]'s.
 
     Raises:
-        SpecsolveError: As [`refuse_unknown_start`][] raises, or a basis
-            status outside the five words.
+        SpecsolveError: A basis status outside the five words.
         DataError: A table a parameter over the same dimensions would be refused
             for.
     """
-    refuse_unknown_start(start, program)
     read: dict[str, dict[str, pl.LazyFrame]] = {}
     for reader, tables in cast('Mapping[str, Mapping[str, Source]]', start).items():
         per, declared = _read_by(reader, program)
@@ -1087,25 +1074,19 @@ def read_start(
     return read
 
 
-def refuse_unknown_start_word(start: object) -> None:
-    """Refuse a *start* given as a word other than ``'previous'``.
-
-    Raises:
-        SpecsolveError: Any other string.
-    """
-    if isinstance(start, str) and start != 'previous':
-        raise SpecsolveError(f"start= takes 'previous' as a word, and not {start!r}.")
-
-
-def refuse_unknown_start(start: Start, program: Program) -> None:
-    """Refuse a *start* keyed by no reader [`Start`][] takes, or naming no entry its reader reads.
+def refuse_unknown_start(start: object, program: Program) -> None:
+    """Refuse a *start* word other than ``'previous'``, or tables keyed by no reader [`Start`][] takes or naming no entry its reader reads.
 
     Asked of the names alone, so a sweep asks it before a slice is built.
 
     Raises:
-        SpecsolveError: A key that names no reader, or a name the reader has
-            no entry for.
+        SpecsolveError: Any other word, a key that names no reader, or a name
+            the reader has no entry for.
     """
+    if isinstance(start, str) and start != 'previous':
+        raise SpecsolveError(f"start= takes 'previous' as a word, and not {start!r}.")
+    if not isinstance(start, Mapping):
+        return
     readers = tuple(Start.__annotations__)
     if unknown := sorted(set(start) - set(readers)):
         raise SpecsolveError(
@@ -1158,7 +1139,7 @@ def slice_starts(
         SpecsolveWarning: A slice the cut leaves nothing, which starts from
             nothing.
     """
-    refuse_unknown_start_word(start)
+    refuse_unknown_start(start, program)
     if start is None or isinstance(start, str):
         return [start] * len(slices)
     column = axis.dim
@@ -1172,7 +1153,7 @@ def slice_starts(
     else:
         given = cast('Mapping[str, Mapping[str, Source]]', start)
     tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
-    refuse_unknown_start(cast('Start', given), program)
+    refuse_unknown_start(given, program)
     for reader, named in tables.items():
         for name, (_, table) in named.items():
             if reader != 'primal' and table is not None and VALUE in table.collect_schema().names():

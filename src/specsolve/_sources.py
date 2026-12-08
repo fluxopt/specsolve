@@ -154,18 +154,10 @@ def as_program(spec: SpecLike) -> Program:
 
 
 def expression_node(spec: Spec, expression: str | Mapping[str, object]) -> Expression:
-    """One unnamed expression as a program node, read in *spec*'s namespace.
+    """*expression*, what one ``expressions:`` entry takes, as the node it would compile to declared in *spec*.
 
-    The expression is spliced under ``expressions:`` with a name no section
-    of *spec* declares, so a section added later is covered too.
-
-    Args:
-        spec: The spec whose names the expression may use.
-        expression: What one ``expressions:`` entry takes — a string, or the
-            mapping carrying ``cases:`` with ``dims:`` and ``otherwise:``.
-
-    Returns:
-        The node a declared named expression of *spec* compiles to.
+    It is spliced under ``expressions:`` with a name no section of *spec*
+    declares, so a section added later is covered too.
 
     Raises:
         LanguageError: A construct outside the language, or a name *spec* does
@@ -227,10 +219,14 @@ type Source = (
 def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:
     """One source as a lazy table: a parquet path scanned, or an in-memory table normalised.
 
-    The one place a string is read as a parquet path. *dims* names the column
-    a pandas Series' index becomes, where it has one level and no name: a
-    named level keeps its name, since renaming it would transpose the data
-    when two dimensions share a label space.
+    The one place a string is read as a parquet path. A pandas Series over
+    one of *dims* has its index promoted to a column, named after the
+    dimension where it has no name: a named level keeps its name, since
+    renaming it would transpose the data when two dimensions share a label
+    space. A pandas table is read column by column, without pyarrow: an
+    object array through a list, so numpy's ``nan`` becomes a null rather than
+    a string, and a datetime in a unit polars does not read, such as the
+    seconds ``pd.to_datetime`` gives a date, cast to microseconds first.
 
     Returns:
         The table, or ``None`` where *obj* is not table-shaped.
@@ -248,40 +244,29 @@ def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:
         if isinstance(obj, pd.Series):
             if len(dims) != 1:
                 return None
-            series = obj.rename_axis(dims[0]) if obj.index.name is None else obj
-            return _from_pandas(series.rename(VALUE).reset_index())
+            obj = (obj.rename_axis(dims[0]) if obj.index.name is None else obj).rename(VALUE).reset_index()
         if isinstance(obj, pd.DataFrame):
-            return _from_pandas(obj)
+            columns: dict[str, object] = {}
+            for name in obj.columns:
+                values = obj[name].to_numpy()
+                if values.dtype == object:
+                    kept = [None if v is None or (isinstance(v, float) and v != v) else v for v in values]
+                    columns[name] = pl.Series(name, kept, strict=False)
+                elif values.dtype.kind == 'M' and values.dtype.name not in {
+                    'datetime64[ms]',
+                    'datetime64[us]',
+                    'datetime64[ns]',
+                }:
+                    columns[name] = values.astype('datetime64[us]')
+                else:
+                    columns[name] = values
+            return pl.DataFrame(columns).lazy()
     if isinstance(obj, ArrowTable):
         try:
             return pl.DataFrame(obj).lazy()
         except (TypeError, ValueError, pl.exceptions.PolarsError):
             return None
     return None
-
-
-def _from_pandas(table: pd.DataFrame) -> pl.LazyFrame:
-    """A pandas table, column by column, without pyarrow.
-
-    Object arrays go through a list so numpy's ``nan`` becomes a null rather
-    than a string. A datetime in a unit polars does not read, such as the
-    seconds ``pd.to_datetime`` gives a date, is cast to microseconds first.
-    """
-    columns: dict[str, object] = {}
-    for name in table.columns:
-        values = table[name].to_numpy()
-        if values.dtype == object:
-            missing = [None if v is None or (isinstance(v, float) and v != v) else v for v in values]
-            columns[name] = pl.Series(name, missing, strict=False)
-        elif values.dtype.kind == 'M' and values.dtype.name not in {
-            'datetime64[ms]',
-            'datetime64[us]',
-            'datetime64[ns]',
-        }:
-            columns[name] = values.astype('datetime64[us]')
-        else:
-            columns[name] = values
-    return pl.DataFrame(columns).lazy()
 
 
 # ---------------------------------------------------------------------------
@@ -615,50 +600,44 @@ def in_microseconds(table: pl.DataFrame, owner: str, midnight: Collection[str] =
     )
 
 
-def _over_datetimes(columns: Collection[tuple[str, str]], labels_by_dimension: Mapping[str, pl.Series]) -> list[str]:
-    """The columns of *columns*, ``(column, dimension)`` pairs, whose dimension's labels are datetimes.
-
-    A column follows its dimension's labels rather than its entry: a date
-    beside labels that are dates stays a date.
-    """
-    return [
-        c
-        for c, dim in columns
-        if dim in labels_by_dimension and isinstance(labels_by_dimension[dim].dtype, pl.Datetime)
-    ]
-
-
-def _typed_as_labels(
+def _as_labels(
     owner: str, table: pl.DataFrame, columns: Collection[tuple[str, str]], labels_by_dimension: Mapping[str, pl.Series]
 ) -> pl.DataFrame:
     """*table* with each label column, ``(column, dimension)`` in *columns*, of a type its dimension's labels compare with.
 
-    An empty column holds no label to misread, and takes the labels' type. A
-    dimension whose labels are not read yet is checked when they are.
+    Datetimes are put in microseconds first, and a date becomes a datetime
+    where its dimension's labels are datetimes: a column follows its
+    dimension's labels rather than its entry, so a date beside labels that
+    are dates stays a date. An empty column holds no label to misread, and
+    takes the labels' type. A dimension whose labels are not read yet is
+    checked when they are.
 
     Raises:
-        DataError: A column of a type its dimension's dtype does not hold, or
-            datetimes in another time zone than the labels.
+        DataError: A column of a type its dimension's dtype does not hold, a
+            datetime finer than a microsecond, or datetimes in another time
+            zone than the labels.
     """
+    listed = {c: labels_by_dimension[dim].dtype for c, dim in columns if dim in labels_by_dimension}
+    table = in_microseconds(table, owner, [c for c, dtype in listed.items() if isinstance(dtype, pl.Datetime)])
     casts = []
     for column, dim in columns:
-        if dim not in labels_by_dimension:
+        if column not in listed:
             continue
-        given, listed = table.schema[column], labels_by_dimension[dim].dtype
+        given, labels = table.schema[column], listed[column]
         if table.height == 0 or given == pl.Null:
-            if given != listed:
-                casts.append(pl.col(column).cast(listed))
+            if given != labels:
+                casts.append(pl.col(column).cast(labels))
             continue
-        if declared_dtype_of(given) != declared_dtype_of(listed):
+        if declared_dtype_of(given) != declared_dtype_of(labels):
             raise DataError(
-                f"{owner} holds '{column}' as {given}, and the labels of dimension '{dim}' are {listed}. "
+                f"{owner} holds '{column}' as {given}, and the labels of dimension '{dim}' are {labels}. "
                 f'A label compares only with labels of its own type, so a row of another would match '
                 f'none of them. Convert the column to theirs before attaching it.'
             )
-        if isinstance(given, pl.Datetime) and isinstance(listed, pl.Datetime) and given.time_zone != listed.time_zone:
+        if isinstance(given, pl.Datetime) and isinstance(labels, pl.Datetime) and given.time_zone != labels.time_zone:
             raise DataError(
                 f"{owner} holds '{column}' in {given.time_zone or 'no time zone'}, and the labels of dimension "
-                f"'{dim}' are in {listed.time_zone or 'no time zone'}. Put it on theirs first: polars "
+                f"'{dim}' are in {labels.time_zone or 'no time zone'}. Put it on theirs first: polars "
                 f'.dt.convert_time_zone, or .dt.replace_time_zone for a column without one.'
             )
     return table.with_columns(casts) if casts else table
@@ -692,11 +671,7 @@ def _read_relation(
             f"relation '{name}' must carry a column per column it declares, {roles} (has "
             f'{list(available)}). {keyed}, and every column is over a dimension of its own.'
         )
-    owner = f"relation '{name}'"
-    rows = in_microseconds(
-        table.select(*roles).pipe(collected), owner, _over_datetimes(relation.columns, labels_by_dimension)
-    )
-    rows = _typed_as_labels(owner, rows, relation.columns, labels_by_dimension)
+    rows = _as_labels(f"relation '{name}'", table.select(*roles).pipe(collected), relation.columns, labels_by_dimension)
     nulls = rows.filter(pl.any_horizontal(pl.col(c).is_null() for c in roles))
     if nulls.height:
         columns = [c for c in roles if nulls[c].null_count()]
@@ -846,10 +821,8 @@ def checked_parameter(
             f'(need dimensions {list(p.dims)} plus {VALUE!r}; has {available}). Rename them to '
             f'the declared dimensions, or drop the index names to attach positionally.'
         )
-    owner = f"{kind} '{name}'"
     over = [(d, d) for d in p.dims]
-    checked = in_microseconds(table.select(wanted).pipe(collected), owner, _over_datetimes(over, labels_by_dimension))
-    checked = _typed_as_labels(owner, checked, over, labels_by_dimension)
+    checked = _as_labels(f"{kind} '{name}'", table.select(wanted).pipe(collected), over, labels_by_dimension)
     if not p.dims and (checked.height > 1 or (checked.height == 0 and p.missing == 'refused')):
         raise DataError(
             f"{kind} '{name}' is declared with no dimensions, which means one value "
@@ -963,17 +936,10 @@ def read_values(
 ) -> pl.DataFrame:
     """*obj*, ``(dims…, value)`` of *dtype* over *dims*, read and checked as a parameter's source is.
 
-    For values that are no parameter's, such as a start's. The table comes
-    back as it was read, in the caller's types.
-
-    Args:
-        kind: Whose values they are, as a refusal names them.
-        name: The entry they are for.
-        dims: The dimensions they are over.
-        obj: The caller's object, in any shape a parameter's source takes.
-        tidy: The tidy tables, for each dimension's labels as they arrived.
-        dimensions: The same dimensions as a build holds them.
-        dtype: The declared dtype of the values.
+    For values that are no parameter's, such as a start's: *kind* names whose
+    they are in a refusal, *tidy* holds each dimension's labels as they arrived
+    and *dimensions* the same as a build holds them. The table comes back as it
+    was read, in the caller's types.
 
     Raises:
         DataError: A table a parameter over the same dimensions would be refused for.
