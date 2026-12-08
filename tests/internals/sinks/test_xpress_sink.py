@@ -1,11 +1,16 @@
-"""What only the ``xpress`` sink does: a slack for an activity, a control to forget a solve, a second status axis, from the inside: these tests patch a function or read a private name."""
+"""What only the ``xpress`` sink does: a slack for an activity, a control to forget a solve, a second status axis.
+
+Every test skips without ``xpress``, whose Community licence refuses a model of more than 5000 rows plus columns.
+"""
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
 
+import polars as pl
 import pytest
+import yaml
 
 import specsolve as sps
 from specsolve._sinks.xpress import Xpress, _status_of
@@ -21,6 +26,25 @@ def _tables(spec: Any, sources: Any) -> Any:
 
 
 class TestWhatXpressTakesAndAnswers:
+    def test_activity_is_the_row_value_and_not_its_constant(self) -> None:
+        """Xpress reports a slack, which the sink takes off the constant; both rows here are slack by a cap."""
+        spec = yaml.safe_load("""
+        dimensions: {t: {dtype: int, ordered: true}}
+        parameters: {cap: {dims: [t]}, price: {dims: [t]}}
+        variables: {p: {dims: [t], bounds: {lower: 0, upper: 100}}}
+        constraints: {lim: {dims: [t], expression: p <= cap}}
+        objective: {sense: minimize, expression: 'sum(p * price, over=t) + 0'}
+        """)
+        data = {
+            't': [0, 1],
+            'cap': pl.DataFrame({'t': [0, 1], 'value': [10.0, 20.0]}),
+            'price': pl.DataFrame({'t': [0, 1], 'value': [1.0, 2.0]}),
+        }
+        with sps.solve(spec, data, solver_name='xpress', outputs={'activity'}) as result:
+            assert result.activity('lim')['value'].to_list() == pytest.approx([0.0, 0.0]), (
+                'activity is the row value at the solution, not the bound it was compared against'
+            )
+
     def test_a_set_reaches_the_solver_natively(self) -> None:
         """``sos`` is listed, so the sets reach the solver as sets, by its own count and the enumerated optimum."""
         problem = Xpress(_tables(sos_spec(2), SOS_DATA)).handle
@@ -33,7 +57,7 @@ class TestWhatXpressTakesAndAnswers:
         failed = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=2, solstatus=0)))
         assert failed.termination_condition == 'internal_solver_error'
         assert failed.status == 'error'
-        assert not failed.has_primal
+        assert not failed.has_primal, 'a failed solve leaves no values'
 
         unsolved = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=0, solstatus=0)))
         assert unsolved.termination_condition == 'unknown', 'nothing solved yet is not a solver failure'
@@ -43,49 +67,34 @@ class TestStartingOptionsAndLoading:
     def test_forgetting_makes_the_next_solve_start_cold(self) -> None:
         """A re-solve that kept the basis does no simplex work, and one after ``forget()`` does the first one's."""
         tables = _tables(*BUSY_DISPATCH.inputs)
-        session = Xpress(tables)
-        try:
+        with Xpress(tables) as session:
             session.run(tables)
             cold = int(session._p.attributes.simplexiter)
             assert cold > 0, 'the model must make the simplex work, or this is unobservable'
-
             session.run(tables)
             assert int(session._p.attributes.simplexiter) == 0, 'a re-solve that kept the basis has nothing to do'
-
             session.forget()
             session.run(tables)
             assert int(session._p.attributes.simplexiter) == cold, 'forget() must send the next solve back to scratch'
-        finally:
-            session.close()
 
     def test_a_basis_is_loaded_in_the_row_statuses_xpress_itself_reports(self) -> None:
         """A basis read from Xpress and loaded back is the one Xpress holds, row by row and column by column."""
         tables = _tables(*VERTEX.inputs)
-        first = Xpress(tables)
-        try:
+        with Xpress(tables) as first:
             basis = first.run(tables, basis=True).basis
-            native_rows, native_columns = first._p.getBasis()
-        finally:
-            first.close()
+            native = first._p.getBasis()
         assert basis is not None
-
-        fresh = Xpress(tables)
-        try:
+        with Xpress(tables) as fresh:
             fresh.start_from_basis(basis)
-            loaded_rows, loaded_columns = fresh._p.getBasis()
-        finally:
-            fresh.close()
-        assert list(loaded_rows) == list(native_rows), 'the rows go back in the statuses they were read in'
-        assert list(loaded_columns) == list(native_columns), 'and the columns'
+            loaded = fresh._p.getBasis()
+        assert [list(statuses) for statuses in loaded] == [list(statuses) for statuses in native], (
+            'the rows and the columns go back in the statuses they were read in'
+        )
 
-    def test_solver_options_reach_xpress(self) -> None:
-        """Forwarded verbatim, in the solver's own vocabulary — a control name here."""
-        problem = Xpress(_tables(*LP.inputs), solver_options={'timelimit': 42}).handle
-        assert int(problem.controls.timelimit) == 42, 'the option did not reach the problem'
-
-    def test_constructing_xpress_loads_the_model_and_stops(self) -> None:
-        """The handoff `bench/` measures: a loaded problem, unsolved."""
+    def test_constructing_xpress_loads_the_model_with_its_options_and_stops(self) -> None:
+        """The handoff `bench/` measures: a loaded problem, unsolved, with options forwarded verbatim as controls."""
         tables = _tables(*LP.inputs)
-        problem = Xpress(tables).handle
+        problem = Xpress(tables, solver_options={'timelimit': 42}).handle
         assert (problem.attributes.rows, problem.attributes.cols) == (tables.row_count, tables.column_count)
         assert int(problem.attributes.solvestatus) == 0, 'constructing Xpress loads the model and does not solve it'
+        assert int(problem.controls.timelimit) == 42, 'the option did not reach the problem'

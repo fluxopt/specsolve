@@ -720,7 +720,7 @@ def relational_dispatch_data():
 
 
 # ---------------------------------------------------------------------------
-# update: what tests/test_update.py shares with its tests of the inside
+# update: what tests/internals/sinks/test_update.py uses
 # ---------------------------------------------------------------------------
 
 UPDATE_GENERATORS = ['wind', 'solar', 'gas']

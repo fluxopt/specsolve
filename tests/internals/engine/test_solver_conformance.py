@@ -1,4 +1,12 @@
-"""Every installed solver ends each shared model as the model states, and answers it as HiGHS does, from the inside: these tests patch a function or read a private name."""
+"""Every installed solver ends each shared model as the model states, and answers it as HiGHS does.
+
+Each of ``tests.models.MODELS`` runs on every installed solver that takes it, and is checked against how the model
+states its solve may terminate and whether it leaves values. Every other field is compared with HiGHS's, which always
+ships: exactly, which record columns are null and which kinds the reasons refuse; within a tolerance, the numbers,
+primal values and activity where the model has one optimum; duals and reduced costs only where they are unique; a dual
+ray by the certificate it has to be. A difference that is a bug is in ``DIVERGENCES`` with the answer the solver gives
+and its issue; any other answer fails, and so does an entry that no longer differs, so the table only shrinks.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +21,7 @@ from tests.models import (
     MODELS,
     SOLVER_CONFORMANCE_DIVERGENCES,
     Difference,
+    Divergence,
     Model,
     solver_conformance_unaccepted,
 )
@@ -193,3 +202,18 @@ class TestEverySolverOnEveryModel:
         )
         agreed = sorted(set(declared) - set(found))
         assert not agreed, f'{solver_name} now answers {model} rightly on {agreed}: delete those DIVERGENCES entries'
+
+
+class TestTheDivergenceTable:
+    def test_every_divergence_names_a_model_and_accepts_only_the_answer_it_names(self) -> None:
+        names = {model.name for model in MODELS}
+        stray = sorted(key for key in SOLVER_CONFORMANCE_DIVERGENCES if key[1] not in names)
+        assert not stray, f'these DIVERGENCES entries name no model, so nothing checks them: {stray}'
+
+        declared = {'termination': Divergence('unknown', 2279, 'a bug')}
+        named = solver_conformance_unaccepted({'termination': Difference('unknown', 'the model allows it')}, declared)
+        assert not named, 'the answer an entry names is accepted'
+        another = solver_conformance_unaccepted({'termination': Difference('other', 'the model allows it')}, declared)
+        assert list(another) == ['termination'], 'a declared field that gives another wrong answer is not accepted'
+        undeclared = solver_conformance_unaccepted({'has_primal': Difference(True, 'the model states False')}, declared)
+        assert list(undeclared) == ['has_primal'], 'an entry accepts its own field and no other'
