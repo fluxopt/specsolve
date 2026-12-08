@@ -2206,7 +2206,7 @@ def test_the_specsolve_arm_keeps_the_laps_its_phases_sum(verb: str) -> None:
         summed[lap['phase']] = summed.get(lap['phase'], 0.0) + lap['seconds']
     clocked = {phase: seconds for phase, seconds in counts['phases'].items() if seconds > 0}
     assert summed == pytest.approx(clocked, rel=1e-9), 'the laps of each phase add up to its clock, to rounding'
-    assert {lap['entry'] for lap in counts['laps'] if lap['step'] == 'variable'}, 'a build lap names its entry'
+    assert {lap['entry'] for lap in counts['laps'] if lap['step'] == 'variables'}, 'a build lap names its entry'
     assert json.loads(json.dumps(counts['laps'])) == counts['laps'], 'the laps come back whole from a result file'
 
 

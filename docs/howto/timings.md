@@ -116,7 +116,7 @@ time:
 print(model.timings().filter(phase='build').sort('seconds', descending=True))
 ```
 
-The build's steps follow it: one `variable`, `sos` or `constraint` row per entry,
+The build's steps follow it: one `variables`, `sos` or `constraints` row per entry,
 the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another

@@ -205,13 +205,13 @@ class Assembly:
         for name in variables:
             place(name)
         with in_memory(self.collects_in_memory):
-            cols = [self._timed('variable', name, self._build_variable, name, variables[name]) for name in order]
+            cols = [self._timed('variables', name, self._build_variable, name, variables[name]) for name in order]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [self._timed('constraint', name, self._build_constraint, name, c) for name, c in ordered]
+            built = [self._timed('constraints', name, self._build_constraint, name, c) for name, c in ordered]
             o = self.program.objective
             obj, quad, constant = (
                 (_stack([], 'obj'), _stack([], 'quad'), 0.0)
@@ -259,14 +259,14 @@ class Assembly:
                 placement = self.variables[name]
                 bounds = (b for b in (v.lower, v.upper) if b is not None)
                 if placement.height and program.parameters_of(*bounds) & set(changed):
-                    share = self._timed('variable', name, self._bounds, name, v, placement)
+                    share = self._timed('variables', name, self._bounds, name, v, placement)
                     cols = pl.concat(
                         [cols.slice(0, placement.start), share, cols.slice(placement.start + placement.height)]
                     )
             for name, c in self.program.constraints.items():
                 if self.constraints[name].height and program.parameters_of(c.lhs, c.rhs) & set(changed):
                     rows, matrix, starts = self._timed(
-                        'constraint', name, self._spliced_constraint, rows, matrix, starts, name, changed
+                        'constraints', name, self._spliced_constraint, rows, matrix, starts, name, changed
                     )
             o = self.program.objective
             if o is not None and program.parameters_of(o.expression) & set(changed):

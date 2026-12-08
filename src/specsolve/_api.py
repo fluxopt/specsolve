@@ -705,7 +705,7 @@ class Model:
         the results handed back before the lap: ``0`` up to the first.
         ``step`` says what a lap did inside a phase that has steps, and
         ``entry`` names the entry it built. The build's steps are
-        ``variable``, ``sos`` and ``constraint``, one row per entry; the
+        ``variables``, ``sos`` and ``constraints``, one row per entry; the
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
