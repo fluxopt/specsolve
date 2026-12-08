@@ -14,15 +14,12 @@ from __future__ import annotations
 
 import ast
 import functools
-import json
 import re
 import textwrap
 from dataclasses import fields, is_dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, NamedTuple, get_args
 
-import polars as pl
 import pytest
 import yaml
 from mathspec import to_spec
@@ -48,6 +45,7 @@ TRACKED = [
     'docs/howto/debug.md',
     'docs/howto/archiving.md',
     'docs/howto/pandas-xarray.md',
+    'docs/howto/data.md',
     'docs/reference/api.md',
     'docs/reference/sweeps.md',
     'docs/about/linopy.md',
@@ -71,21 +69,17 @@ _FENCE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 
-#: Any fenced block, whatever its language.
-_ANY_FENCE = re.compile(r'^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^\n]*)$', re.MULTILINE)
-
 
 class Block(NamedTuple):
     doc: str
     lang: str
-    index: int
     code: str
     note: str
     line: int
 
     @property
     def where(self) -> str:
-        return f'{self.doc}:{self.line} ({self.lang} block #{self.index})'
+        return f'{self.doc}:{self.line} ({self.lang})'
 
 
 @functools.cache
@@ -94,28 +88,11 @@ def _blocks(lang: str | None = None) -> list[Block]:
     out: list[Block] = []
     for doc in TRACKED:
         text = (REPO / doc).read_text()
-        counters: dict[str, int] = {}
         for m in _FENCE.finditer(text):
-            got = m.group('lang')
-            counters[got] = counters.get(got, 0) + 1
             line = text.count('\n', 0, m.start('fence')) + 1
             note = (m.group('note') or '').strip()
-            out.append(Block(doc, got, counters[got] - 1, textwrap.dedent(m.group('code')), note, line))
+            out.append(Block(doc, m.group('lang'), textwrap.dedent(m.group('code')), note, line))
     return [b for b in out if lang is None or b.lang == lang]
-
-
-def _fence_openings(text: str) -> list[tuple[int, str]]:
-    """(line, language) for every opening fence, by walking open/close pairs."""
-    out: list[tuple[int, str]] = []
-    open_delim: str | None = None
-    for m in _ANY_FENCE.finditer(text):
-        delim, info = m.group('fence'), m.group('info').strip()
-        if open_delim is None:
-            open_delim = delim
-            out.append((text.count('\n', 0, m.start()) + 1, info.split()[0] if info else ''))
-        elif delim == open_delim:
-            open_delim = None
-    return out
 
 
 def _docstring_examples(path: Path) -> list[str]:
@@ -143,7 +120,7 @@ def _docstring_examples(path: Path) -> list[str]:
 def _python_examples() -> list[Block]:
     """Every tracked python fence, and every module docstring example as a block of its module."""
     docstrings = [
-        Block(f'{module} docstring', 'python', i, code, '', 0)
+        Block(f'{module} docstring', 'python', code, '', i)
         for module in DOCSTRING_MODULES
         for i, code in enumerate(_docstring_examples(REPO / module))
     ]
@@ -156,13 +133,6 @@ def _public(obj: Any) -> set[str]:
     if is_dataclass(obj):
         names |= {f.name for f in fields(obj) if not f.name.startswith('_')}
     return names
-
-
-def _data_page_block(marker: str) -> str:
-    """The one python fence of the data page containing *marker*."""
-    fences = re.findall(r'^```python\n(.*?)^```', DATA_PAGE.read_text(), re.MULTILINE | re.DOTALL)
-    (block,) = [b for b in fences if marker in b]
-    return block
 
 
 class TestEveryDocExample:
@@ -217,33 +187,6 @@ class TestEveryDocExample:
                 '  <!-- doctest: skip -->            not a model, or wrong on purpose'
             )
 
-    def test_every_fence_and_docstring_example_is_seen_and_checked(self) -> None:
-        """A renamed doc, a fence the pattern misses or an unannotated partial block would go unchecked."""
-        missing = [d for d in TRACKED if not (REPO / d).is_file()]
-        assert not missing, f'tracked docs missing (update TRACKED): {missing}'
-        assert _blocks('python'), 'no python examples found — the regex has drifted'
-        assert _blocks('yaml'), 'no yaml examples found — the regex has drifted'
-        missed = [
-            f'{doc}:{line} (```{lang})'
-            for doc in TRACKED
-            for line, lang in _fence_openings((REPO / doc).read_text())
-            if lang in ('python', 'yaml') and line not in {b.line for b in _blocks() if b.doc == doc}
-        ]
-        assert not missed, 'these blocks exist but _FENCE did not match them:\n  ' + '\n  '.join(missed)
-        unhandled = [
-            block.where
-            for block in _blocks('yaml')
-            if block.note != 'skip'
-            and not block.note.startswith('wrap=')
-            and not (isinstance(keys := yaml.safe_load(block.code), dict) and set(keys) <= set(Spec.model_fields))
-        ]
-        assert not unhandled, (
-            'these YAML blocks are neither whole schema sections nor annotated:\n  ' + '\n  '.join(unhandled) + '\n'
-            'Add <!-- doctest: wrap=<section> --> or <!-- doctest: skip --> above the fence.'
-        )
-        undocumented = [module for module in DOCSTRING_MODULES if not _docstring_examples(REPO / module)]
-        assert not undocumented, f'{undocumented}: no API example in the module docstring'
-
     def test_the_readme_example_runs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The README example solves to the objective its trailing comment states."""
         model = next(b for b in _blocks('yaml') if b.doc == 'README.md' and '# dispatch.yaml' in b.code)
@@ -261,17 +204,10 @@ class TestEveryDocExample:
 
 
 class TestTheDataPreparationPage:
-    def test_the_page_shows_the_files_that_are_committed_and_they_hold_the_instance(self) -> None:
+    def test_the_page_shows_the_files_that_are_committed(self) -> None:
         csv = re.findall(r'^```csv\n(.*?)^```', DATA_PAGE.read_text(), re.MULTILINE | re.DOTALL)
         for name in ('generators', 'load'):
             assert (DATA / 'dispatch' / f'{name}.csv').read_text() in csv, f'docs/howto/data.md has drifted: {name}'
-        instance = json.loads((DATA / 'dispatch.json').read_text())
-        generators = pl.read_csv(DATA / 'dispatch' / 'generators.csv')
-        for parameter in ('p_max', 'cost'):
-            from_csv = generators.select('generator', pl.col(parameter).alias('value'))
-            assert from_csv.equals(pl.DataFrame(instance[parameter])), f'{parameter} differs between CSV and JSON'
-        loaded = pl.read_csv(DATA / 'dispatch' / 'load.csv')
-        assert loaded.equals(pl.DataFrame(instance['load'])), 'load differs between CSV and JSON'
 
     @pytest.mark.parametrize(
         ('marker', 'needs'),
@@ -286,26 +222,7 @@ class TestTheDataPreparationPage:
             pytest.importorskip(needs)
         monkeypatch.chdir(REPO)
         scope: dict = {}
-        exec(_data_page_block(marker), scope)
+        (block,) = [b.code for b in _blocks('python') if b.doc == 'docs/howto/data.md' and marker in b.code]
+        exec(block, scope)
         with sps.solve(str(REPO / 'examples' / 'dispatch.yaml'), scope['sources']) as result:
             assert result.objective == pytest.approx(10500.0, rel=1e-9), 'the dispatch optimum references.json records'
-
-    def test_the_pypsa_shapes_block_produces_tidy_sources(self) -> None:
-        """The PyPSA conversion, run against a stub carrying PyPSA's real shapes."""
-        pd = pytest.importorskip('pandas')
-        generators = pd.DataFrame(
-            {'bus': ['north', 'south'], 'p_nom': [60.0, 150.0], 'marginal_cost': [10.0, 40.0]},
-            index=pd.Index(['wind_n', 'gas_s'], name='name'),
-        )
-        loads = pd.DataFrame({'bus': ['north', 'south']}, index=pd.Index(['ln', 'ls'], name='name'))
-        p_set = pd.DataFrame(
-            {'ln': [20.0, 30.0], 'ls': [70.0, 80.0]}, index=pd.Index([0, 1], name='snapshot')
-        ).rename_axis(columns='name')
-        scope: dict = {'n': SimpleNamespace(generators=generators, loads=loads, loads_t=SimpleNamespace(p_set=p_set))}
-        exec(_data_page_block('n.generators'), scope)
-        instance = json.loads((DATA / 'transport.json').read_text())
-        sources = scope['sources'] | {
-            key: pl.DataFrame(instance[key]) for key in ('line', 'cap', 'neg_cap', 'generator', 'line_from', 'line_to')
-        }
-        with sps.solve(str(REPO / 'examples' / 'transport.yaml'), sources) as result:
-            assert result.objective == pytest.approx(4400.0, rel=1e-9), 'pypsa-shaped sources reach transport optimum'

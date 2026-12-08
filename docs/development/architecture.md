@@ -303,9 +303,9 @@ takes the `instance` branch at the handoff.
 **Three modules hold the public API.** `specsolve` holds what a caller calls,
 `specsolve.types` every type a call returns, and `specsolve.errors` what a call
 raises or warns, the language's errors included. Every other module starts
-with an underscore and is internal. `tests/test_architecture.py` pins each
-`__all__` and refuses a new module named without one, and
-[the Python API](../reference/api.md) renders the docstrings.
+with an underscore and is internal. `tests/test_architecture.py` refuses a
+public name outside `__all__` and a new module named without an underscore, and
+[the Python API](../reference/api.md) renders exactly what each `__all__` holds.
 
 **Nothing in the public API constructs math or reaches the program.** The YAML file
 is the model, and Python runs it.
