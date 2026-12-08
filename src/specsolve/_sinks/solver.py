@@ -71,7 +71,7 @@ class SolveAnswer:
       continuous model that is not convex.
 
     Each member holds the rest, which depend on its library:
-    ``tests/test_solve_status.py`` pins the termination conditions to linopy's
+    ``tests/internals/answer/test_solve_status.py`` pins the termination conditions to linopy's
     table, and ``tests/test_dual_ray.py`` the sign of a ray. The objective
     constant is in ``objective`` and ``dual_bound``, and a dual has the sign
     [`Result.dual`][specsolve._answer.result.Result.dual] states.

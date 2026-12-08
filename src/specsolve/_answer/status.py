@@ -1,7 +1,7 @@
 """What a solve returned, on two axes.
 
 Copied spelling for spelling from ``linopy.constants``;
-`tests/test_solve_status.py` asserts the tables still match.
+`tests/internals/answer/test_solve_status.py` asserts the tables still match.
 
 ``termination_condition`` is what the solver said, ``status`` what it means for
 the caller. ``ok`` does not mean optimal: a run stopped at a time limit with an

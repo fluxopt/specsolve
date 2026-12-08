@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
-#: ``Xpress.CONDITION_MAP``; ``tests/test_solve_status.py`` asserts the copy.
+#: ``Xpress.CONDITION_MAP``; ``tests/internals/answer/test_solve_status.py`` asserts the copy.
 #: Keyed by value, since the enum is an optional import.
 _CONDITION_OF_SOL_STATUS = {
     0: 'unknown',
