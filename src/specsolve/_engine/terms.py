@@ -60,9 +60,7 @@ class Presence:
         unclaimed: The regions of a ``cases:`` that relaxed this presence. A
             coordinate outside any of them is present too, whatever *table*
             holds. Each is the presence of what its condition claims, and a
-            condition reads a missing row as false under a negation too
-            ([`falsy_if_null`][specsolve._engine.conditions.falsy_if_null]),
-            so the coordinates outside its table are exactly its complement.
+            condition reads a missing row as false under a negation too, so the coordinates outside its table are exactly its complement.
             A presence with one has a key.
         of: What *table* holds, where that is all it holds: any two presences
             of one variable, constraint, parameter or condition hold the same

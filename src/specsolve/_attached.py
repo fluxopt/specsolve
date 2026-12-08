@@ -21,7 +21,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
-from specsolve._names import LABEL, POSITION
+from specsolve._collect import collected
+from specsolve._names import LABEL, POSITION, VALUE
+from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -168,10 +170,10 @@ class AttachedSources:
     a ``where`` still asks about. ``parameter_rows`` are cached table heights.
     ``settled`` is each atom of a ``where`` that the
     data settles: ``True`` where it holds everywhere, ``False`` where
-    nowhere ([`settle`][specsolve._engine.specialize.settle]). ``program`` is
+    nowhere ([`settle`][specsolve._engine.conditions.settle]). ``program`` is
     the program the data is attached to: as compiled until
     [`attach`][specsolve._engine.attaching.attach] has run, and from then on
-    [`specialized`][specsolve._engine.specialize.specialized] to what the data
+    [`specialized`][specsolve._engine.attaching.specialized] to what the data
     settled, which is the one a build reads.
     """
 
@@ -199,3 +201,29 @@ class AttachedSources:
         its dimensions has one row at each.
         """
         return self.parameter_rows[parameter] == self.product_size(self.program.parameters[parameter].dims)
+
+    def dense_values(self, name: str) -> pl.Series:
+        """Parameter *name*'s values as numbers, one per position of its dimensions, in position order.
+
+        Read by position: *name* has a row at every coordinate
+        ([`is_dense`][]), so a coordinate's position is its key. A table
+        already in position order is read as it is; any other order is
+        scattered into one.
+
+        Raises:
+            SpecsolveError: The table is as tall as the product and still misses
+                a coordinate, which [`encoded`][specsolve._encoding.encoded]'s
+                refusal of a repeated coordinate rules out.
+        """
+        dims = tuple(self.program.parameters[name].dims)
+        size = self.product_size(dims)
+        position = self.positions(dims).of(lambda d: self.dimensions[d].position(pl.col(d)))
+        table = self.parameters[name].select(position.alias(POSITION), pl.col(VALUE).cast(pl.Float64)).pipe(collected)
+        at, values = table.get_column(POSITION), table.get_column(VALUE)
+        if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
+            return values
+        placed = pl.repeat(None, size, dtype=pl.Float64, eager=True).scatter(at, values)
+        if placed.null_count():
+            msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
+            raise SpecsolveError(msg)
+        return placed

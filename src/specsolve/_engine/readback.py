@@ -16,8 +16,13 @@ from specsolve._answer.outputs import kinds_of
 from specsolve._answer.records import Record
 from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
 from specsolve._collect import collected, collected_all
-from specsolve._engine import coverage, indices
-from specsolve._engine.assembly import declares_quadratic
+from specsolve._engine import conditions
+from specsolve._engine.assembly import (
+    declares_quadratic,
+    divisor_parameters,
+    refuse_undefined,
+    undefined_constant_counts,
+)
 from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term, presences_of
@@ -97,7 +102,7 @@ def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -
 
 def _members(
     attached: AttachedSources,
-    placements: Mapping[str, indices.Placement],
+    placements: Mapping[str, conditions.Placement],
     found: pl.DataFrame,
     index: str,
     carried: Sequence[str],
@@ -220,7 +225,7 @@ def file_names(model: BuiltModel) -> Names:
     )
 
 
-def _entry_names(placements: Mapping[str, indices.Placement], kind: str) -> pl.Series:
+def _entry_names(placements: Mapping[str, conditions.Placement], kind: str) -> pl.Series:
     """One kind's names in solver order: each entry's index table, spelled and concatenated.
 
     The build keeps its entries in the order it numbered them, and each table
@@ -254,8 +259,8 @@ def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...],
     )
 
 
-def by_coordinate(attached: AttachedSources, placement: indices.Placement, values: pl.Series) -> pl.LazyFrame:
-    """*values* [by coordinate][specsolve._engine.indices.Placement.by_coordinate] of *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
+def by_coordinate(attached: AttachedSources, placement: conditions.Placement, values: pl.Series) -> pl.LazyFrame:
+    """*values* [by coordinate][specsolve._engine.conditions.Placement.by_coordinate] of *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
     return _as_strings(placement.by_coordinate(values), attached, placement.dims)
 
 
@@ -315,7 +320,7 @@ def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSou
 
 
 def reordered(
-    attached: AttachedSources, placements: Mapping[str, indices.Placement], tables: Mapping[str, pl.DataFrame]
+    attached: AttachedSources, placements: Mapping[str, conditions.Placement], tables: Mapping[str, pl.DataFrame]
 ) -> pl.Series:
     """A saved solution's value tables back as the positional vector — the inverse of [`by_coordinate`][].
 
@@ -332,7 +337,7 @@ def reordered(
 
 
 def _aligned(
-    attached: AttachedSources, name: str, placement: indices.Placement, stored: pl.DataFrame | None
+    attached: AttachedSources, name: str, placement: conditions.Placement, stored: pl.DataFrame | None
 ) -> pl.Series:
     """One entry's saved values in its index order — its slice of the vector.
 
@@ -399,17 +404,17 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     context = f"named expression '{name}'"
     terms = builder.expression(expr, context, reported=True).constant
     dims = builder.scope.spanned(terms)
-    carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
+    carrier = conditions.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
-    divisors = program.parameters_of(*coverage.divisors_of(expr))
-    counted = coverage.undefined_constant_counts(
+    divisors = divisor_parameters(expr)
+    counted = undefined_constant_counts(
         [_gaps(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)], divisors
     )
-    coverage.refuse_undefined_constants(collected_all(counted), divisors, context, reported_divisor_message)
+    refuse_undefined(collected_all(counted), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
     out = added.select(_EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
-    ordered = indices.in_position_order(out, _EXPRESSION_ROW).drop(_EXPRESSION_ROW)
+    ordered = conditions.in_position_order(out, _EXPRESSION_ROW).drop(_EXPRESSION_ROW)
     return _as_strings(ordered, builder.scope.attached, dims)
 
 
@@ -486,7 +491,7 @@ def _refuse_nothing_placed(placed: int) -> None:
 def _place(
     into: np.ndarray,
     attached: AttachedSources,
-    placements: Mapping[str, indices.Placement],
+    placements: Mapping[str, conditions.Placement],
     previous: Mapping[str, pl.LazyFrame],
     value: pl.Expr,
 ) -> int:

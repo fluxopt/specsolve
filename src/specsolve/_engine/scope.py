@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from polars._typing import JoinStrategy, MaintainOrderJoin
 
     from specsolve._attached import AttachedSources
-    from specsolve._engine.indices import Placement
+    from specsolve._engine.conditions import Placement
     from specsolve._engine.terms import Term
 
 
@@ -34,15 +34,6 @@ def missing_value(program: program.Program, name: str) -> float | bool | None:
     if entry is None or isinstance(entry.missing, str):
         return None
     return entry.missing
-
-
-def reads_as_zero(missing: program.ParameterMissing | None) -> bool:
-    """Whether a missing row reads as zero, so a table short of rows is left sparse rather than filled.
-
-    Every term and bound reads a sparse zero row as no contribution, so only a
-    comparison has to see the zero, which [`missing_value`][] gives it.
-    """
-    return not isinstance(missing, str) and missing is not None and missing == 0
 
 
 def join_on(
@@ -78,7 +69,7 @@ class Scope:
     admitted: dict[tuple[program.Mask, tuple[str, ...]], pl.DataFrame] = field(
         default_factory=dict, compare=False, repr=False
     )
-    """The coordinates each condition admits over each tuple of dimensions, kept by [`indices.admitted`][specsolve._engine.indices.admitted]."""
+    """The coordinates each condition admits over each tuple of dimensions, kept by [`admitted`][specsolve._engine.conditions.admitted]."""
 
     def absent(self, parameter: str) -> bool:
         """Whether *parameter* declares ``missing: absent`` and the data is short of a row, so a read of it carries a presence."""
@@ -93,7 +84,7 @@ class Scope:
         Each cross join keeps its left side's order, then its right's, so the
         product arrives row-major, which is index order, on either engine; the
         streaming engine otherwise picks which side it buffers from the
-        tables' sizes, and the order with it. [`indices.table`][] verifies it.
+        tables' sizes, and the order with it. [`table`][specsolve._engine.conditions.table] verifies it.
         The empty product is one real row carrying only [`UNIT`][], so a
         ``where`` on a scalar entry has a row to filter.
         """
