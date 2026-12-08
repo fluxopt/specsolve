@@ -19,15 +19,15 @@ from mathspec.program import parameters_of
 
 from specsolve import _parquet as parquet
 from specsolve._answer import whole_kind_reason
-from specsolve._answer.layout import ANSWER_LAYOUT, other_layout
+from specsolve._answer.layout import ANSWER_LAYOUT, other_layout, read_outputs, read_reasons, stored
 from specsolve._answer.result import read_result
 from specsolve._api import build
 from specsolve._archive_layout import INPUTS_LAYOUT, opened
 from specsolve._collect import collected
 from specsolve._names import RUN
-from specsolve._sources import as_program, expression_node
-from specsolve._sweep.solve_over import as_built, axis_from, carry_plan
-from specsolve._sweep.sweep import Sweep, read_sweep_answer
+from specsolve._sources import expression_node
+from specsolve._sweep.solve_over import as_built, axis_from, cut_slices
+from specsolve._sweep.sweep import Sweep, rekeyed, slice_tables
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -162,7 +162,7 @@ def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
 def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
     """The answer the archive *under* holds, carrying its inputs, an undeclared expression evaluated on a rebuilt model."""
     inputs = _inputs(under, archive, eager=eager)
-    spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
+    spec, sources = inputs.spec, inputs.sources
     saved = under / 'answer'
     if (other := other_layout(saved)) is not None:
         raise LayoutError(
@@ -170,10 +170,8 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
             f'does not read the answer back. The spec and the data are in a layout this package reads: '
             f'sps.read_inputs({str(archive)!r}) returns them, to solve again.'
         )
-    if axis is not None:
-        sweep = read_sweep_answer(saved, eager=eager)
-        evaluate = _sweep_evaluator(sweep, spec, sources, axis)
-        return replace(sweep, spec=spec, sources=sources, axis=axis, _evaluate=evaluate)
+    if inputs.axis is not None:
+        return _read_sweep(saved, inputs, eager=eager)
     answer = replace(read_result(saved, eager=eager), _spec=spec, _sources=sources)
     if not answer.has_primal:
         return answer
@@ -196,50 +194,75 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
     return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=evaluate_once_built))
 
 
-def _sweep_evaluator(
-    sweep: Sweep,
-    spec: Spec,
-    sources: Mapping[str, Source],
-    axis: Axis,
-) -> Callable[[str | Mapping[str, object]], pl.DataFrame]:
-    """One expression at every slice's saved solution, keyed by slice, on each slice's rebuilt model.
+def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
+    """The sweep an archive holds under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
 
-    A slice a carry wrote into is rebuilt from the saved primal of the slice
-    before it: from the seed alone it is another model wherever a ``where``
-    reads the carried parameter.
+    An undeclared expression is valued on each slice's rebuilt model. A slice
+    a carry wrote into is rebuilt from the saved primal of the slice before
+    it: from the seed alone it is another model wherever a ``where`` reads the
+    carried parameter.
     """
-    carried = set(axis.carry)
-    key_name = sweep.key_name
-    key_dtype = sweep.records.schema[key_name]
+    manifest = under / 'sweep.json'
+    if not manifest.is_file():
+        raise LayoutError(
+            f"{str(under)!r} holds no 'sweep.json', so it is not a sweep this package wrote. A single "
+            f'solve writes no manifest.'
+        )
+    found = json.loads(manifest.read_text())
+    keys = parquet.read(under / 'keys.parquet', columns=[found['key_name']]).to_series()
+    rows = {}
+    for file in ('record.parquet', 'metrics.parquet'):
+        apart = stored(under, file, 0).parent
+        if not (files := sorted(apart.glob('*.parquet'))):
+            raise LayoutError(
+                f'{str(under)!r} holds no slice under {apart.name!r}, so it is not a sweep this package wrote, or '
+                f'its first slice never landed. Every record here is written as the fold goes, one file per slice, '
+                f'whether or not a slice produced values.'
+            )
+        rows[file] = rekeyed(pl.concat([parquet.read(path) for path in files]), keys, found['keys'])
+    spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
+    assert axis is not None, 'an archive is read as a sweep only where it carries an axis'
+    tables = slice_tables(under, eager=eager)
+    reasons = read_reasons(under)
+    key_name = keys.name
 
     def evaluate(expression: str | Mapping[str, object]) -> pl.DataFrame:
-        if touched := sorted(set(parameters_of(expression_node(spec, expression))) & carried):
+        if touched := sorted(set(parameters_of(expression_node(spec, expression))) & set(axis.carry)):
             raise SpecsolveError(
                 f'this expression reads {touched}, which the sweep carried from one slice into the next, and a '
                 f"carried value is a previous slice's answer rather than stored data — so it cannot be put back "
                 f'per slice from the archive. Re-run the sweep with sps.solve_over(spec, sources, axis) '
                 f'and evaluate on what comes back, or read a quantity over the sweep that reads no carried parameter.'
             )
-        program = as_program(spec)
+        _, _, _, plan, _, slices, _ = cut_slices(spec, sources, axis)
         solved: dict[Label, dict[str, dict[str, pl.DataFrame]]] = {
-            key: {'primal': {}, 'dual': {}} for key in sweep.keys
+            key: {'primal': {}, 'dual': {}} for key in rows['record.parquet'][key_name]
         }
         for kind in ('primal', 'dual'):
-            for name, table in sweep._slices.get(kind, {}).items():
+            for name, table in tables.get(kind, {}).items():
                 for part in table.pipe(collected).partition_by(key_name, maintain_order=True):
                     solved[part[key_name][0]][kind][name] = part.drop(key_name)
-        slices, _ = axis._slice(program, sources, key_name)
         pieces = []
-        no_duals = whole_kind_reason(sweep._reasons, 'dual')
-        for current in as_built(
-            slices, carry_plan(program, axis, sources), lambda before: solved[before.key]['primal']
-        ):
-            tables = solved.get(current.key, {})
-            if tables.get('primal'):
-                one = build(spec, current.sources)._evaluator(tables['primal'], tables['dual'] or None, no_duals)
-                pieces.append(one(expression).select(pl.lit(current.key, dtype=key_dtype).alias(key_name), pl.all()))
+        no_duals = whole_kind_reason(reasons, 'dual')
+        for current in as_built(slices, plan, lambda before: solved[before.key]['primal']):
+            answered = solved.get(current.key, {})
+            if answered.get('primal'):
+                one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)
+                pieces.append(one(expression).select(pl.lit(current.key, dtype=keys.dtype).alias(key_name), pl.all()))
         if not pieces:
             raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
         return pl.concat(pieces)
 
-    return evaluate
+    return Sweep(
+        key_name=key_name,
+        records=rows['record.parquet'],
+        metrics=rows['metrics.parquet'],
+        spec=spec,
+        sources=sources,
+        axis=axis,
+        _slices=tables,
+        _reasons=reasons,
+        _outputs=read_outputs(under),
+        _horizon=None if found['stitch'] is None else parquet.read(under / 'horizon.parquet').drop(RUN, strict=False),
+        _evaluate=evaluate,
+    )

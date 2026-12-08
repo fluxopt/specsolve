@@ -5,7 +5,6 @@ The caller-facing rules are [sweeps](https://specsolve.readthedocs.io/en/latest/
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -26,9 +25,7 @@ from specsolve._answer import (
     whole_kind_reason,
 )
 from specsolve._answer.layout import (
-    read_outputs,
     read_reasons,
-    read_spec,
     row_of,
     stored,
     write_answer,
@@ -38,7 +35,7 @@ from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
 from specsolve._names import RUN, VALUE
-from specsolve.errors import LayoutError, SpecsolveError
+from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -546,38 +543,6 @@ def _nothing_to_read(
         f'this sweep holds no {entry} tables at all — every one of its {records.height} slices '
         f'terminated {conditions}. The fold ran; the models did not solve. '
         f'sweep.records carries the status of each slice.'
-    )
-
-
-def read_sweep_answer(under: Path, *, eager: bool) -> Sweep:
-    """The sweep an archive holds under *under*, read now where *eager*, else scanned, so *under* has to outlive it."""
-    manifest = under / 'sweep.json'
-    if not manifest.is_file():
-        raise LayoutError(
-            f"{str(under)!r} holds no 'sweep.json', so it is not a sweep this package wrote. A single "
-            f'solve writes no manifest.'
-        )
-    found = json.loads(manifest.read_text())
-    keys = parquet.read(under / 'keys.parquet', columns=[found['key_name']]).to_series()
-    rows = {}
-    for file in ('record.parquet', 'metrics.parquet'):
-        apart = stored(under, file, 0).parent
-        if not (files := sorted(apart.glob('*.parquet'))):
-            raise LayoutError(
-                f'{str(under)!r} holds no slice under {apart.name!r}, so it is not a sweep this package wrote, or '
-                f'its first slice never landed. Every record here is written as the fold goes, one file per slice, '
-                f'whether or not a slice produced values.'
-            )
-        rows[file] = rekeyed(pl.concat([parquet.read(path) for path in files]), keys, found['keys'])
-    return Sweep(
-        key_name=keys.name,
-        records=rows['record.parquet'],
-        metrics=rows['metrics.parquet'],
-        spec=read_spec(under),
-        _slices=slice_tables(under, eager=eager),
-        _reasons=read_reasons(under),
-        _outputs=read_outputs(under),
-        _horizon=None if found['stitch'] is None else parquet.read(under / 'horizon.parquet').drop(RUN, strict=False),
     )
 
 
