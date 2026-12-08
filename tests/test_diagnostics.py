@@ -209,6 +209,21 @@ class TestTheMagnitudeRanges:
         worst = spread.select((pl.col('largest') / pl.col('smallest')).max()).item()
         assert worst == pytest.approx(1e9), 'the conditioning number to compare against what the solver reports'
 
+    def test_a_constraint_that_reads_no_coefficient_off_the_data_is_in_the_coefficient_range(self):
+        """A constraint over one variable alone at every coordinate computes its coefficients, and still reports their range."""
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}},
+            'variables': {'x': {'dims': ['i']}},
+            'constraints': {'c': {'dims': ['i'], 'expression': 'x <= 10'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        with sps.build(spec, {'i': [0, 1]}) as model:
+            spread = model.diagnostics().coefficient_range
+
+        assert spread.to_dicts() == [{'constraint': 'c', 'smallest': 1.0, 'largest': 1.0}], (
+            'every coefficient of `c` is 1, and the constraint has its row in the range'
+        )
+
     def test_the_objective_range_is_read_beside_the_matrix_and_not_in_it(self):
         """Costs and coefficients are different faults, so they are different fields."""
         with sps.build(SCALING, SCALING_SOURCES) as model:
