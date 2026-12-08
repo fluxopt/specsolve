@@ -37,10 +37,10 @@ that evidence at the load; a member owns **the handoff**:
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.push(tables)` | only after `keeps` matched the digest: the coefficients that changed, then `_push` |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
-| `_load(tables)` | hand the model over: the handle, and what releases it |
+| `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, rows, cols, values)` | new bounds, costs and constants, and existing coefficients set to new values |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
-| `_solution(tables, dual=, basis=)` | the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
+| `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
 | `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `_dual_ray()` | after an infeasible solve: the certificate, or `None` |

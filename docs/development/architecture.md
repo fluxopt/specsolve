@@ -552,7 +552,8 @@ The names the code uses for its own parts. The names a caller meets are in
 : What one solve answered, as plain data: its record, its metrics, its tables
   by kind and name, and the reason a table is not there (`Answer`,
   `_answer/`). A kind is one table family of an answer: `primal`, `dual`,
-  `expression`, and each output `outputs=` asked for (`ENTRIES`). A `Result`
+  `expression`, and each output `outputs=` asked for (`ENTRIES`, each output's an
+  `OutputKind` in `OUTPUT_KINDS`). A `Result`
   reads an answer, a sweep keeps one per slice, and an archive's `answer/`
   holds one.
 
@@ -567,13 +568,16 @@ The names the code uses for its own parts. The names a caller meets are in
   answer on disk, one file per slice and name, written as the fold goes
   (`SliceFiles`, `_sweep/sweep.py`).
 
-**Carry** and **the wire**
-: One slice's answer copied into the next slice's data; how a slice's sources
-  cross to a worker (`_sweep/solve_over.py`).
+**Carry**, **stitch** and **the wire**
+: One slice's answer copied into the next slice's data, checked against the
+  program before a slice is cut (`CarryRule`, `_sweep/axes.py`); the way from
+  a windowed sweep's tables back to one answer over the dimension it cut
+  (`Stitch`, `_sweep/axes.py`); how a slice's sources cross to a worker
+  (`_sweep/solve_over.py`).
 
 **Slicing**
 : A sweep's sources sliced along its axis, with the spec, its program, the
-  carry, the keys and the horizon table checked on the way: what a sweep, a
+  carry, the keys and the stitch checked on the way: what a sweep, a
   slice built alone and an archive read back all start from (`Slicing`,
   `_sweep/solve_over.py`).
 
