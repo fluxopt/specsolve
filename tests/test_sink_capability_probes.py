@@ -1,6 +1,6 @@
-"""The sink-capability table in `docs/about/benchmarks.md`, executed against the solver libraries at their own API.
+"""The sink-capability table in `docs/about/benchmarks.md`, executed against HiGHS and Gurobi at their own API.
 
-Every row is a claim about another library, so a failure here is a capability that moved, not a regression.
+Every probe is a claim about another library, so a failure here is a capability that moved, not a regression.
 """
 
 from __future__ import annotations
@@ -11,66 +11,19 @@ import highspy
 import numpy as np
 import pytest
 
-from specsolve._sinks import SOLVERS
+from specsolve._sinks import SOLVERS, WRITERS
+from specsolve._sinks.capabilities import ALL_CAPABILITIES
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Iterator
 
 TABLE = 'docs/about/benchmarks.md, "Sink capabilities"'
 
 #: Minimise ``x0² + x1²`` subject to ``x0 + x1 >= 2``: ``x = (1, 1)``, objective 2.
 CONVEX_OPTIMUM = 2.0
 
-QUADRATIC_LP = """min
 
-obj: + [ 2 x0 ^ 2 + 2 x1 ^ 2 ] / 2
-
-s.t.
-
-c0: +1 x0 +1 x1 >= 2
-
-bounds
-0 <= x0 <= 10
-0 <= x1 <= 10
-
-end
-"""
-
-QUADRATIC_CONSTRAINT_LP = """min
-
-obj: +1 x0 +1 x1
-
-s.t.
-
-qc0: [ +1 x0 * x1 ] >= 4
-
-bounds
-0 <= x0 <= 10
-0 <= x1 <= 10
-
-end
-"""
-
-SOS_LP = """min
-
-obj: +1 x0 +1 x1
-
-s.t.
-
-c0: +1 x0 +1 x1 >= 1
-
-bounds
-0 <= x0 <= 10
-0 <= x1 <= 10
-
-sos
-s0: S1 :: x0:1 x1:2
-
-end
-"""
-
-
-def _highs_qp(curvature: float = 2.0, *, integral: bool = False) -> Any:
+def _highs_qp(curvature: float, *, integral: bool) -> Any:
     """A two-column QP: an LP, plus ``Q = curvature · I`` through the sink's own method."""
     h = highspy.Highs()
     h.setOptionValue('output_flag', False)
@@ -89,107 +42,113 @@ def _highs_qp(curvature: float = 2.0, *, integral: bool = False) -> Any:
     if integral:
         lp.integrality_ = [highspy.HighsVarType.kInteger, highspy.HighsVarType.kInteger]
     assert h.passModel(lp) == highspy.HighsStatus.kOk
-    assert _pass_hessian(h, curvature) == highspy.HighsStatus.kOk, (
-        'passHessian accepts what it is handed; a refusal comes at run(), not here'
-    )
     return h
 
 
-def _pass_hessian(h: Any, curvature: float) -> Any:
-    return h.passHessian(
-        2,
-        2,
-        int(highspy.HessianFormat.kTriangular),
-        np.array([0, 1, 2]),
-        np.array([0, 1]),
-        np.array([curvature, curvature]),
+def _pass_hessian(h: Any, curvature: float) -> None:
+    passed = h.passHessian(
+        2, 2, int(highspy.HessianFormat.kTriangular), np.array([0, 1, 2]), np.array([0, 1]), np.array([curvature] * 2)
     )
+    assert passed == highspy.HighsStatus.kOk, 'passHessian accepts what it is handed; a refusal comes at run()'
 
 
-def _read(text: str, tmp_path: Path) -> tuple[Any, Any]:
-    """A silent HiGHS, and the status its LP reader gave *text*."""
-    path = tmp_path / 'model.lp'
-    path.write_text(text)
-    h = highspy.Highs()
-    h.setOptionValue('output_flag', False)
-    return h, h.readModel(str(path))
+@pytest.fixture
+def gurobi_env() -> Iterator[Any]:
+    """A silent environment per test, since each holds a licence; skips without gurobipy."""
+    gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
+    with gurobipy.Env(params={'OutputFlag': 0}) as env:
+        yield env
 
 
-class TestTheSolver:
-    def test_highs_solves_a_convex_quadratic_objective(self):
-        h = _highs_qp()
-        assert h.run() == highspy.HighsStatus.kOk, f'{TABLE} says HiGHS takes a convex Hessian through passHessian'
-        assert h.getModelStatus() == highspy.HighsModelStatus.kOptimal
-        assert h.getObjectiveValue() == pytest.approx(CONVEX_OPTIMUM)
-
-    def test_highs_refuses_a_nonconvex_hessian(self):
-        h = _highs_qp(curvature=-2.0)
-        assert h.run() == highspy.HighsStatus.kError, (
-            f'{TABLE} says HiGHS refuses a non-PSD Hessian — it printed "Cannot solve non-convex QP '
-            f'problems with HiGHS" when this was measured'
-        )
-
-    def test_highs_refuses_a_hessian_beside_integrality(self):
-        h = _highs_qp(integral=True)
-        assert h.run() == highspy.HighsStatus.kError, (
-            f'{TABLE} says HiGHS refuses a Hessian and integrality together — the conjunction a flat '
-            f'set of features cannot express'
-        )
-
-    def test_highs_has_no_quadratic_constraint_method(self):
+class TestWhatTheLibrariesTake:
+    @pytest.mark.parametrize(
+        ('curvatures', 'integral', 'status', 'objective'),
+        [
+            pytest.param([2.0], False, 'kOk', CONVEX_OPTIMUM, id='a-convex-hessian'),
+            pytest.param([-2.0], False, 'kError', None, id='a-nonconvex-hessian-is-refused'),
+            pytest.param([2.0], True, 'kError', None, id='a-hessian-beside-integrality-is-refused'),
+            pytest.param([2.0, 8.0], False, 'kOk', 4.0 * CONVEX_OPTIMUM, id='a-second-hessian-replaces-the-first'),
+        ],
+    )
+    def test_highs_runs_or_refuses_a_hessian(self, curvatures, integral, status, objective):
+        """A refused pair is what a flat feature set cannot express, a second Hessian replaces, and no row is quadratic."""
+        h = _highs_qp(curvatures[0], integral=integral)
+        for curvature in curvatures:
+            _pass_hessian(h, curvature)
+            ran = h.run()
+        assert ran == getattr(highspy.HighsStatus, status), f'{TABLE} says HiGHS gives {status} here'
+        assert (h.getNumCol(), h.getNumRow()) == (2, 1), 'a passHessian must not disturb the loaded LP'
+        if objective is not None:
+            assert h.getModelStatus() == highspy.HighsModelStatus.kOptimal
+            assert h.getObjectiveValue() == pytest.approx(objective), 'replaced, so 4x the curvature at the optimum'
         named = [name for name in dir(highspy.Highs) if 'quad' in name.lower() or 'qconstr' in name.lower()]
         assert named == [], f'{TABLE} says HiGHS has no quadratic-constraint concept, and {named} contradicts it'
 
-    def test_a_second_hessian_replaces_the_first_and_keeps_the_model(self):
-        """What an update may push: the quadratic part goes over whole, onto the model already loaded."""
-        h = _highs_qp()
-        h.run()
-        assert h.getObjectiveValue() == pytest.approx(CONVEX_OPTIMUM)
-
-        assert _pass_hessian(h, 8.0) == highspy.HighsStatus.kOk
-        assert h.run() == highspy.HighsStatus.kOk
-        assert (h.getNumCol(), h.getNumRow()) == (2, 1), 'a second passHessian must not disturb the loaded LP'
-        assert h.getObjectiveValue() == pytest.approx(4.0 * CONVEX_OPTIMUM), (
-            'replaced rather than accumulated — 4x the curvature at the same optimum. One that '
-            'accumulated would make an update wrong rather than slow.'
-        )
-
-
-class TestTheLpReader:
-    def test_the_highs_lp_reader_takes_a_quadratic_objective_back(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        ('objective', 'row', 'sos', 'status'),
+        [
+            pytest.param('+ [ 2 x0 ^ 2 + 2 x1 ^ 2 ] / 2', 'c0: +1 x0 +1 x1 >= 2', '', 'kOk', id='quadratic-objective'),
+            pytest.param('+1 x0 +1 x1', 'c0: +1 x0 +1 x1 >= 1', 'sos\ns0: S1 :: x0:1 x1:2\n', 'kError', id='sos'),
+            pytest.param('+1 x0 +1 x1', 'qc0: [ +1 x0 * x1 ] >= 4', '', 'kError', id='quadratic-constraint'),
+        ],
+    )
+    def test_the_highs_lp_reader_takes_back_only_a_quadratic_objective(self, objective, row, sos, status, tmp_path):
         """The differential oracle re-solves a written LP, so a section HiGHS cannot parse is one nothing checks."""
-        h, read = _read(QUADRATIC_LP, tmp_path)
-        assert read == highspy.HighsStatus.kOk, (
-            f'{TABLE} says the HiGHS reader takes the LP quadratic-objective section back'
-        )
-        assert h.run() == highspy.HighsStatus.kOk
-        assert h.getObjectiveValue() == pytest.approx(CONVEX_OPTIMUM), (
-            'read back it must be the model the Hessian API loads, or the LP file is a different oracle'
-        )
+        path = tmp_path / 'model.lp'
+        path.write_text(f'min\nobj: {objective}\ns.t.\n{row}\nbounds\n0 <= x0 <= 10\n0 <= x1 <= 10\n{sos}end\n')
+        h = highspy.Highs()
+        h.setOptionValue('output_flag', False)
+        assert h.readModel(str(path)) == getattr(highspy.HighsStatus, status), f'{TABLE} says the reader gives {status}'
+        if status == 'kOk':
+            assert h.run() == highspy.HighsStatus.kOk
+            assert h.getObjectiveValue() == pytest.approx(CONVEX_OPTIMUM), (
+                'read back, it is the model passHessian loads'
+            )
 
-    def test_the_highs_lp_reader_refuses_the_sos_section(self, tmp_path: Path):
-        assert _read(SOS_LP, tmp_path)[1] == highspy.HighsStatus.kError, (
-            f'{TABLE} says the HiGHS reader refuses an sos section. If it takes one now, HiGHS has the '
-            f"concept and its descriptor should list `'sos'`."
-        )
+    @pytest.mark.parametrize(
+        ('square', 'integral', 'product', 'rhs', 'objective'),
+        [
+            pytest.param(1.0, False, False, 2.0, 2.0, id='a-convex-quadratic-objective'),
+            pytest.param(-1.0, False, False, 2.0, -200.0, id='a-nonconvex-one-at-default-parameters'),
+            pytest.param(1.0, True, False, 3.0, 5.0, id='one-beside-integrality'),
+            pytest.param(0.0, False, True, 4.0, 4.0, id='a-quadratic-constraint'),
+            pytest.param(1.0, False, True, 4.0, 8.0, id='a-quadratic-constraint-beside-a-quadratic-objective'),
+        ],
+    )
+    def test_gurobi_solves_each_through_its_bulk_methods(self, gurobi_env, square, integral, product, rhs, objective):
+        """Through `setMObjective` and `addMQConstr`, the bulk methods this package calls, at default parameters."""
+        import gurobipy
 
-    def test_the_highs_lp_reader_refuses_the_quadratic_constraint_section(self, tmp_path: Path):
-        assert _read(QUADRATIC_CONSTRAINT_LP, tmp_path)[1] == highspy.HighsStatus.kError, (
-            f'{TABLE} says the HiGHS reader refuses a quadratic constraint the way it refuses an sos '
-            f'section — it printed "Quadratic constraints not supported by HiGHS" when this was '
-            f'measured. If it takes one now, the `lp_file` column stops being write-only for that row.'
-        )
+        m = gurobipy.Model(env=gurobi_env)
+        x = m.addMVar(2, lb=0, ub=10, vtype=gurobipy.GRB.INTEGER if integral else gurobipy.GRB.CONTINUOUS)
+        if product:
+            m.addMQConstr(np.array([[0.0, 1.0], [0.0, 0.0]]), None, gurobipy.GRB.GREATER_EQUAL, rhs, x, x)
+        else:
+            m.addMConstr(np.array([[1.0, 1.0]]), x, gurobipy.GRB.GREATER_EQUAL, np.array([rhs]))
+        linear = np.ones(2) if square == 0 else None
+        m.setMObjective(square * np.eye(2), linear, 0.0, x, x, sense=gurobipy.GRB.MINIMIZE)
+        m.optimize()
+        assert m.Status == gurobipy.GRB.OPTIMAL, f'{TABLE} says Gurobi solves this natively, got status {m.Status}'
+        assert m.ObjVal == pytest.approx(objective, rel=1e-3), 'a spatial or MIP solve stops on MIPGap, so 1e-3'
+        m.dispose()
 
 
-class TestTheDescriptor:
-    def test_the_highs_descriptor_says_what_these_probes_measured(self):
-        capabilities = SOLVERS['highs'].capabilities
-        assert 'quadratic_objective' in capabilities.supports, 'a convex Hessian solved, above'
-        assert 'nonconvex_quadratic_objective' not in capabilities.supports, 'a non-PSD Hessian was refused, above'
-        assert 'quadratic_constraint' not in capabilities.supports, 'there is no method to call, above'
-        assert 'sos' not in capabilities.supports, (
-            'HiGHS has no set concept — its own LP reader refusing the section is that same fact from the other side'
-        )
-        assert capabilities.excluded(['quadratic_objective', 'integrality']) is not None, (
-            'the pair returned kError above, and a flat set of features cannot say so'
-        )
+class TestWhatEachSinkDeclares:
+    @pytest.mark.parametrize(
+        ('sink', 'supports', 'excludes'),
+        [
+            pytest.param(
+                'highs',
+                {'integrality', 'quadratic_objective'},
+                (frozenset({'quadratic_objective', 'integrality'}),),
+                id='highs-as-probed',
+            ),
+            pytest.param('gurobi', set(ALL_CAPABILITIES), (), id='gurobi-as-probed'),
+            pytest.param('.lp', set(ALL_CAPABILITIES), (), id='the-lp-writer-writes-every-section'),
+        ],
+    )
+    def test_the_shipped_descriptor_says_what_the_probes_measured(self, sink, supports, excludes):
+        """What each sink can ingest as shipped; the LP writer's is the writer's, not what HiGHS reads back."""
+        capabilities = {**SOLVERS, **WRITERS}[sink].capabilities
+        assert capabilities.supports == supports, f'{sink} takes exactly {sorted(supports)}'
+        assert capabilities.excludes == excludes, f'{sink} refuses exactly the combinations {excludes}'

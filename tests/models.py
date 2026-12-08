@@ -1386,7 +1386,7 @@ ROW_READER_COMMITMENT_DATA = {
 
 
 # ---------------------------------------------------------------------------
-# sink_refusal: what tests/test_sink_refusal.py shares with its tests of the inside
+# sink_refusal: what tests/internals/sinks/test_sinks.py uses
 # ---------------------------------------------------------------------------
 
 #: A pure LP: every sink takes it whole.
@@ -1466,7 +1466,7 @@ def solve_over_archive_scenarios(spec: dict = DISPATCH_SPEC, sources: dict | Non
 
 
 # ---------------------------------------------------------------------------
-# solver_conformance: what tests/test_solver_conformance.py shares with its tests of the inside
+# solver_conformance: what tests/internals/engine/test_solver_conformance.py uses
 # ---------------------------------------------------------------------------
 
 
@@ -1525,7 +1525,7 @@ def solver_conformance_unaccepted(
 
 
 # ---------------------------------------------------------------------------
-# start: what tests/test_start.py shares with its tests of the inside
+# start: what tests/internals/sinks/test_start.py uses
 # ---------------------------------------------------------------------------
 
 START_BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
@@ -1606,7 +1606,7 @@ TIMINGS_GROUPED_DATA = {
 
 
 # ---------------------------------------------------------------------------
-# update: what tests/test_update.py shares with its tests of the inside
+# update: what tests/internals/sinks/test_update.py uses
 # ---------------------------------------------------------------------------
 
 #: Which plants may serve which zone, and how well. Every coefficient of
