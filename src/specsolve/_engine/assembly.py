@@ -30,7 +30,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
-from specsolve._collect import collected, collected_all, collected_groups, in_memory
+from specsolve._collect import collected, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty, specialized_on
 from specsolve._engine.queries import QueryBuilder
@@ -355,8 +355,7 @@ class Assembly:
         with in_memory():
             bounds = self.builder.bounds(placement.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
             bounded = conditions.in_position_order(bounds.pipe(collected), COL)
-        facts = bounded.select(_magnitude_facts(('lb', 'ub'))).row(0, named=True)
-        self.measured.bounds[name] = _magnitudes(facts)
+        self.measured.bounds[name] = _magnitude_range(bounded, 'lb', 'ub')
         return bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
@@ -468,20 +467,17 @@ class Assembly:
         computed = (
             self._computed_coefficients(c, placement.start, linear[0]) if placement.dense and len(linear) == 1 else None
         )
-        quadratic_query = (
-            pl.concat(
+        asked = {}
+        if computed is None and (query := self._linear_query(placement, linear)) is not None:
+            asked[ROW, COL] = query
+        if quadratic:
+            stacked = pl.concat(
                 self._placed(placement, p).select(ROW, *_ordered_pair(), pl.col(COEFF).cast(pl.Float64))
                 for p in quadratic
             )
-            if quadratic
-            else None
-        )
-        queries = (
-            ((ROW, COL), None if computed is not None else self._linear_query(placement, linear)),
-            ((ROW, COL_L, COL_R), quadratic_query),
-        )
-        asked = {keys: query for keys, query in queries if query is not None}
-        constants, (built,), stacked = collected_groups(
+            sizes = (placement.start + placement.height, self.n_cols, self.n_cols)
+            asked[ROW, COL_L, COL_R] = _sorted_query(stacked, (ROW, COL_L, COL_R), sizes)
+        constants, (built,), shares = collected_groups(
             undefined_constant_counts(built_rows, divisors), [rows_query], asked.values()
         )
         refuse_undefined(constants, divisors, subject)
@@ -493,17 +489,12 @@ class Assembly:
                 raise DataError(uncovered_constant_message(names, uncovered, subject))
             built = built.drop(list(gaps))
         rows = conditions.in_position_order(built, ROW)
-        (constant_facts,), facts_tables = collected_groups(
-            [rows.lazy().select(_magnitude_facts(('constant',)))],
-            [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
-        )
-        self.measured.constant[name] = _magnitudes(constant_facts.row(0, named=True))
+        self.measured.constant[name] = _magnitude_range(rows, 'constant')
         if not linear and not quadratic:
             return rows, None, None
-        collapsed = {}
-        for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
-            refuse_undefined([facts_table], divisors, subject)
-            collapsed[keys] = _collapsed_share(share, facts_table.row(0, named=True), keys)
+        collapsed = {
+            keys: _collapsed(share, keys, divisors, subject) for keys, share in zip(asked, shares, strict=True)
+        }
         matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], 'matrix'), None))
         if computed is not None:
             matrix, magnitudes = computed, (1.0, 1.0)
@@ -511,10 +502,7 @@ class Assembly:
         return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if quadratic else None
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
-        """*linear* placed on *placement*'s rows as ``(row, col, coeff)``, sorted in its query; ``None`` without a term.
-
-        One integer orders as ``(row, col)`` while the counts multiply under 2^63.
-        """
+        """*linear* placed on *placement*'s rows as ``(row, col, coeff)``, sorted in its query; ``None`` without a term."""
         if not linear:
             return None
         tables = [
@@ -523,7 +511,7 @@ class Assembly:
             )
             for p in linear
         ]
-        return pl.concat(tables).sort(pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64))
+        return _sorted_query(pl.concat(tables), (ROW, COL), (placement.start + placement.height, self.n_cols))
 
     def _computed_coefficients(self, c: program.Constraint, start: int, p: Term) -> pl.DataFrame | None:
         """The coefficients of *c*, whose one term *p* is a signed variable or a sum of one, computed in row order.
@@ -580,8 +568,8 @@ class Assembly:
         """The objective's linear part ``(col, coeff)``, quadratic part ``(col_l, col_r, coeff)`` and constant.
 
         A column's rows are summed here, as the sinks' scatter keeps the last
-        write. A quadratic pair is one row at the coefficient written, not
-        halved, sorted for [`structure`][specsolve._sinks.tables.SinkTables.structure]'s hash.
+        write. Both parts are sorted for [`structure`][specsolve._sinks.tables.SinkTables.structure]'s
+        hash; a quadratic pair is one row at the coefficient written, not halved.
         """
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
         for p in terms.constant:
@@ -592,32 +580,24 @@ class Assembly:
         divisors = divisor_parameters(o.expression)
         counted = undefined_constant_counts([p.table for p in terms.constant], divisors)
         sums = [p.table.select(pl.col(CONSTANT).sum()) for p in terms.constant]
-        parts = (
-            (
-                (COL_L, COL_R),
-                [_without_zeros(p.table).select(*_ordered_pair(), pl.col(COEFF)) for p in terms.quadratic],
-            ),
-            (
-                (COL,),
-                [
-                    _without_zeros(p.table).select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF))
-                    for p in terms.linear
-                ],
-            ),
-        )
-        asked = {keys: pl.concat(tables) for keys, tables in parts if tables}
-        constants, totals, stacked = collected_groups(counted, sums, asked.values())
+        parts = {
+            (COL_L, COL_R): [_without_zeros(p.table).select(*_ordered_pair(), pl.col(COEFF)) for p in terms.quadratic],
+            (COL,): [
+                _without_zeros(p.table).select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF))
+                for p in terms.linear
+            ],
+        }
+        asked = {
+            keys: _sorted_query(pl.concat(tables), keys, (self.n_cols,) * len(keys))
+            for keys, tables in parts.items()
+            if tables
+        }
+        constants, totals, shares = collected_groups(counted, sums, asked.values())
         refuse_undefined(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
-        facts_tables = collected_all(
-            share.lazy().select(_coefficient_facts()) if keys == (COL,) else _share_facts(share.lazy(), keys)
-            for keys, share in zip(asked, stacked, strict=True)
-        )
-        collapsed = {}
-        for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
-            refuse_undefined([facts_table], divisors, 'objective')
-            space = self.n_cols if keys == (COL,) else None
-            collapsed[keys] = _collapsed_share(share, facts_table.row(0, named=True), keys, space=space)
+        collapsed = {
+            keys: _collapsed(share, keys, divisors, 'objective') for keys, share in zip(asked, shares, strict=True)
+        }
         linear, self.measured.objective_range = collapsed.get((COL,), (_stack([], 'obj'), None))
         quad, _ = collapsed.get((COL_L, COL_R), (_stack([], 'quad'), None))
         return linear, quad, constant
@@ -812,112 +792,49 @@ def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     return terms.filter(pl.col(COEFF).ne_missing(0.0))
 
 
-def _magnitude_facts(columns: tuple[str, ...]) -> list[pl.Expr]:
-    """The four extremes [`_magnitudes`][] reads, per column, as expressions that ride on any collect."""
-    asked: list[pl.Expr] = []
-    for i, column in enumerate(columns):
-        value = pl.col(column)
-        finite, up, down = value.is_finite(), value > 0, value < 0
-        asked += [
-            value.filter(finite & up).min().alias(f'#low+{i}'),
-            value.filter(finite & up).max().alias(f'#high+{i}'),
-            value.filter(finite & down).max().alias(f'#low-{i}'),
-            value.filter(finite & down).min().alias(f'#high-{i}'),
-        ]
-    return asked
+def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] | None:
+    """The smallest and largest finite nonzero magnitude in *columns*, as a solver prints them, or ``None``."""
+    values = [pl.col(c).filter(pl.col(c).is_finite() & (pl.col(c) != 0)).abs() for c in columns]
+    smallest, largest = table.select(
+        pl.min_horizontal([v.min() for v in values]).alias('#smallest'),
+        pl.max_horizontal([v.max() for v in values]).alias('#largest'),
+    ).row(0)
+    return None if smallest is None else (smallest, largest)
 
 
-def _magnitudes(facts: Mapping[str, float | None]) -> tuple[float, float] | None:
-    """The smallest and largest finite nonzero magnitude in *facts*, as a solver prints them, or ``None``."""
-    lows = [abs(bound) for name, bound in facts.items() if name.startswith('#low') and bound is not None]
-    highs = [abs(bound) for name, bound in facts.items() if name.startswith('#high') and bound is not None]
-    return (min(lows), max(highs)) if lows else None
+def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], sizes: tuple[int, ...]) -> pl.LazyFrame:
+    """*share* sorted by *keys*, each an index below its size, on one integer where their product fits under 2^63."""
+    order = Positions(keys, sizes)
+    return share.sort(order.of(pl.col)) if order.size < 2**63 else share.sort(*keys)
 
 
-def _coefficient_facts() -> list[pl.Expr]:
-    """A share's ``#null``, ``#non_finite``, ``#zero`` and magnitude facts, in whatever order its rows run."""
+def _collapsed(
+    share: pl.DataFrame, keys: tuple[str, ...], divisors: Collection[str], subject: str
+) -> tuple[pl.DataFrame, tuple[float, float] | None]:
+    """*share*, in key order, with repeats summed and zeros dropped, and its magnitude range.
+
+    A run of tied keys is summed off neighbouring rows: a group-by would hand
+    them back in no order.
+
+    Raises:
+        DataError: A coefficient without a value or not finite ([`refuse_undefined`][]).
+    """
     coeff = pl.col(COEFF)
-    return [
+    tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
+    facts = share.select(
         coeff.null_count().alias('#null'),
         coeff.is_finite().not_().sum().alias('#non_finite'),
         coeff.eq(0).any().alias('#zero'),
-        *_magnitude_facts((COEFF,)),
-    ]
-
-
-def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
-    """[`_coefficient_facts`][] of *share*, ``#ordered``, ``#repeated`` neighbours, and ``#max <key>``, in one row."""
-    return share.select(
-        *_coefficient_facts(),
-        _in_key_order(keys).all().alias('#ordered'),
-        _tied(keys).any().alias('#repeated'),
-        *(pl.col(k).max().alias(f'#max {k}') for k in keys),
+        tied.any().alias('#repeated'),
     )
-
-
-def _collapsed_share(
-    share: pl.DataFrame,
-    facts: Mapping[str, float],
-    keys: tuple[str, ...],
-    *,
-    space: int | None = None,
-) -> tuple[pl.DataFrame, tuple[float, float] | None]:
-    """*share* in key order, repeats summed and zeros dropped, and its magnitude range, asking only what *facts* say changes.
-
-    A run of tied keys is summed off neighbouring rows: a group-by would hand
-    them back in no order. Given *space*, the contiguous indices its one key
-    ranges over, a repeat is probed there rather than found by sorting, and
-    *facts* are [`_coefficient_facts`][] alone.
-    """
-    coeff = pl.col(COEFF)
-    if space is not None:
-        assert len(keys) == 1, 'an unordered probe counts one contiguous integer key'
-        seen = np.zeros(space, dtype=bool)
-        seen[share.get_column(keys[0]).to_numpy()] = True
-        repeated = int(np.count_nonzero(seen)) != share.height
-    else:
-        if not facts['#ordered']:
-            share = collected(_sorted_query(share.lazy(), keys, [int(facts[f'#max {k}']) for k in keys]))
-            facts = collected(_share_facts(share.lazy(), keys)).row(0, named=True)
-        repeated = facts['#repeated']
-    if not repeated:
-        if facts['#zero']:
-            share = collected(share.lazy().filter(coeff != 0))
-        return share, _magnitudes(facts)
-    if space is None:
-        starts = share.select(_tied(keys).not_().fill_null(value=True)).to_series()
+    refuse_undefined([facts], divisors, subject)
+    if facts.item(0, '#repeated'):
+        starts = share.select(tied.not_().fill_null(value=True)).to_series()
         sums = np.add.reduceat(share.get_column(COEFF).to_numpy(), starts.arg_true().to_numpy())
         share = share.select(*keys).filter(starts).with_columns(pl.Series(COEFF, sums, dtype=pl.Float64))
+    if facts.item(0, '#repeated') or facts.item(0, '#zero'):
         share = share.filter(coeff != 0)
-    else:
-        summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
-        share = collected(summed.filter(coeff != 0))
-    facts = collected(share.lazy().select(_magnitude_facts((COEFF,)))).row(0, named=True)
-    return share, _magnitudes(facts)
-
-
-def _tied(keys: tuple[str, ...]) -> pl.Expr:
-    """Whether each row carries the same *keys* as the one before it; null on the first row."""
-    return pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
-
-
-def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], largest: list[int]) -> pl.LazyFrame:
-    """*share* sorted by *keys*, each a non-negative digit in a base one past its *largest*, where one integer holds them."""
-    if math.prod(value + 1 for value in largest) >= 2**63:
-        return share.sort(*keys)
-    position: pl.Expr = pl.lit(0, dtype=pl.Int64)
-    for key, value in zip(keys, largest, strict=True):
-        position = position * (value + 1) + pl.col(key).cast(pl.Int64)
-    return share.sort(position)
-
-
-def _in_key_order(keys: tuple[str, ...]) -> pl.Expr:
-    """Whether each row is at or after the one before it, lexicographically over *keys*."""
-    head, *rest = keys
-    now, before = pl.col(head), pl.col(head).shift(1)
-    if not rest:
-        return now >= before
-    return (now > before) | ((now == before) & _in_key_order(tuple(rest)))
+    return share, _magnitude_range(share, COEFF)
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:
