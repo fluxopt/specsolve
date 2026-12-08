@@ -863,8 +863,9 @@ and Benjamini and Hochberg's step-up over every cell of the run decides which
 p-values pass. That holds the false discovery rate at 5%: of the cells a run
 calls *faster* or *slower*, about one in twenty may be chance, however many
 cells it has. A t-test needs three rounds to estimate their spread, and
-`compare` refuses fewer. Every timed build is warm, and the sides alternate
-ABBA.
+`compare` refuses fewer. Every timed build is warm and starts after a full
+garbage collection, so a pass over earlier cells' garbage is billed to neither
+side. The sides alternate ABBA.
 The first round also saves each side's built model, or a solve's objective. A
 difference beyond the last bits fails the cell as *differs*, so a speed-up that
 changes the model is caught. Floats that differ only within `LAST_BITS` of

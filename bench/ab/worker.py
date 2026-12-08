@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import gc
 import hashlib
 import importlib
 import json
@@ -72,6 +73,10 @@ def _measure(
 ) -> dict[str, Any]:
     """One timed run of *target*, after a run off the clock the first time this process sees it.
 
+    A full collection runs just before the clock starts. Otherwise a pass over
+    every earlier cell's garbage lands in whichever timed run crosses the
+    threshold, and both sides of a cell rarely cross it at the same place.
+
     With *memory* there is no run off the clock. ``ru_maxrss`` never falls, so
     the peak would be of both runs, and higher or lower with the moment the
     first run's garbage was collected.
@@ -81,6 +86,7 @@ def _measure(
         warm.add(target.id)
     if clock:
         clock.reset()
+    gc.collect()
     start = time.perf_counter()
     out = run(target)
     seconds = time.perf_counter() - start
