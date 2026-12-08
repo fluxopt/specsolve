@@ -1,10 +1,6 @@
 """One build: every entry into its share of the sink tables, and the checks that the data is there where it is read.
 
-[`build`][] is the whole of it, and [`spliced_model`][] is an update that
-keeps a build's indices. The variable and constraint index tables fill during
-a build, because an entry built later reads what earlier ones produced.
-
-Elsewhere a missing row of a ``missing: 0`` parameter reads as a zero
+A missing row of a ``missing: 0`` parameter reads as a zero
 coefficient. A divisor and a constant term have no such reading, so each is
 asked at the last moment the gap is still visible:
 
@@ -85,25 +81,23 @@ _DTYPES = {
 
 @dataclass
 class Measured:
-    """What one build measured about itself, and a rebuild replaces wholesale.
+    """What one build measured about itself, written as measured, so a build that raises still reports what it got to.
 
     It outlives ``close()``, so it holds counts and small tables, never a read
-    of the model. Most of it is written as measured, so a build that raises
-    still reports what it got to.
+    of the model. A magnitude range is ``(smallest, largest)``, or ``None``
+    where an entry has none.
     """
 
-    #: ``name -> (coordinates, rows)`` for each parameter attached short of the
-    #: coordinates its dimensions reach.
+    #: ``name -> (coordinates, rows)`` for each parameter attached short of its product.
     sparse: dict[str, tuple[int, int]] = field(default_factory=dict)
     #: ``name -> rows not built``, because every term they had vanished.
     omitted: dict[str, int] = field(default_factory=dict)
-    #: ``name -> (smallest, largest)`` coefficient magnitude, per constraint.
-    coefficients: dict[str, tuple[float, float]] = field(default_factory=dict)
-    #: ``name -> (smallest, largest)`` bound magnitude, per variable.
-    bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
-    #: ``name -> (smallest, largest)`` constant magnitude, per
-    #: constraint, over the rows that survived.
-    constant: dict[str, tuple[float, float]] = field(default_factory=dict)
+    #: Each constraint's coefficient magnitude range.
+    coefficients: dict[str, tuple[float, float] | None] = field(default_factory=dict)
+    #: Each variable's bound magnitude range.
+    bounds: dict[str, tuple[float, float] | None] = field(default_factory=dict)
+    #: Each constraint's constant magnitude range, over the rows built.
+    constant: dict[str, tuple[float, float] | None] = field(default_factory=dict)
     objective_range: tuple[float, float] | None = None
     columns: int = 0
     rows: int = 0
@@ -113,6 +107,7 @@ class Measured:
         """What the build did that the answer does not show, as the tables a caller reads."""
 
         def per_name(kind: str, measured: Mapping[str, object], **columns: PolarsDataType) -> pl.DataFrame:
+            measured = {name: v for name, v in measured.items() if v is not None}
             values = [v if isinstance(v, tuple) else (v,) for v in measured.values()]
             table = {kind: list(measured), **{c: [v[i] for v in values] for i, c in enumerate(columns)}}
             return pl.DataFrame(table, schema={kind: pl.String, **columns})
@@ -139,8 +134,7 @@ class BuiltModel:
     """One build's product: the sink tables, and what reads a solve of them back."""
 
     attached: AttachedSources
-    #: One placement per entry ([`Placement`][specsolve._engine.conditions.Placement]),
-    #: in build order, one map per index space: a variable and a constraint may share a name.
+    #: Each entry's placement in build order, one map per index space: a variable and a constraint may share a name.
     variables: dict[str, Placement]
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
@@ -152,31 +146,24 @@ class BuiltModel:
 
 
 def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
-    """Build every entry of the program *attached* holds into the sink tables.
+    """Build every entry of the program *attached* holds into the sink tables; one that raises returns no model.
 
-    That program is the one [`attach`][specsolve._engine.attaching.attach]
-    specialized to what the data settled, and the model this returns holds it.
-    A build that raises returns no model rather than half of one.
-
-    Args:
-        attached: The data and its program, as [`attach`][specsolve._engine.attaching.attach] returns them.
-        measured: Where the build writes what it measures about itself, as it
-            measures it, so a build that raises still reports what it got to.
-        lap: Ends a lap of ``build`` at each step, one per entry.
+    *measured* takes what the build measures as it goes, and *lap* ends a lap
+    of ``build`` at each step.
     """
     measured.sparse = sparse_parameters(attached)
     return Assembly(attached, measured, lap).run()
 
 
 class Assembly:
-    """One build in progress: the mutable half, discarded once [`run`][] or [`splice`][] has frozen it."""
+    """One build in progress: the mutable half, discarded once [`run`][] or [`splice`][] has frozen it.
+
+    The index tables fill as it goes, because an entry built later reads what
+    earlier ones produced.
+    """
 
     def __init__(self, attached: AttachedSources, measured: Measured, lap: Lap) -> None:
-        """Start a build of the program *attached* holds.
-
-        The builder holds in memory the named expressions the program reads
-        more than once, counted over every entry and nested reads included.
-        """
+        """Start a build of the program *attached* holds, the expressions it reads twice held in memory."""
         self.program = attached.program
         self.lap = lap
         self.attached = attached
@@ -189,26 +176,32 @@ class Assembly:
         self.builder = QueryBuilder(self.scope, builds=True, shared=shared)
         self.n_cols = 0
         self.n_rows = 0
-        #: How many special-ordered sets have been numbered, contiguous ``0..n-1`` across the model.
         self.n_sets = 0
         self._empty_tables = {}
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
 
-        A variable builds after the variables its ``where:`` reads, and in the
-        program's order otherwise. Quadratic constraints build last, so their
-        rows are a contiguous tail a sink takes as a slice; the sort is stable,
-        so file order survives in each half. The matrix and ``rows`` leave in
-        ``(row, col)`` order, as ``SinkTables`` promises its sinks. A build
-        whose [`_reach`][] is at most [`IN_MEMORY_REACH`][] collects
-        [`in_memory`][].
+        A variable builds after the variables its ``where:`` reads, a cycle
+        ending the walk, and in the program's order otherwise. Quadratic
+        constraints build last, so their rows are a contiguous tail a sink
+        takes as a slice. The matrix and ``rows`` leave in ``(row, col)``
+        order, as ``SinkTables`` promises its sinks.
         """
+        variables, seen, order = self.program.variables, set[str](), list[str]()
+
+        def place(name: str) -> None:
+            if name not in seen:
+                seen.add(name)
+                where = variables[name].where
+                for read in [n for n in variables if where is not None and n in where.names_read]:
+                    place(read)
+                order.append(name)
+
+        for name in variables:
+            place(name)
         with in_memory(self._reach() <= IN_MEMORY_REACH):
-            cols = [
-                self._timed('variable', name, self._build_variable, name, self.program.variables[name])
-                for name in _variable_order(self.program.variables)
-            ]
+            cols = [self._timed('variable', name, self._build_variable, name, variables[name]) for name in order]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
@@ -249,12 +242,7 @@ class Assembly:
         return model
 
     def splice(self, standing: BuiltModel, changed: Collection[str]) -> BuiltModel:
-        """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
-
-        The build takes up *standing*'s index tables and counts, and each
-        share read again is spliced over the run of indices its entry owns;
-        [`spliced_model`][] says what that guarantees.
-        """
+        """*standing* with every share that reads *changed* read again and spliced over its entry's run of indices."""
         self.variables.update(standing.variables)
         self.constraints.update(standing.constraints)
         tables = standing.tables
@@ -263,22 +251,16 @@ class Assembly:
         obj, quad, constant = tables.obj, tables.quad, tables.objective_constant
         with in_memory(self._reach() <= IN_MEMORY_REACH):
             self.lap('build', 'splice', None)
-            bounded = _entries_reading(
-                self.program.variables,
-                changed,
-                lambda v: program.parameters_of(*(b for b in (v.lower, v.upper) if b is not None)),
-            )
-            for name in bounded:
+            for name, v in self.program.variables.items():
                 placement = self.variables[name]
-                if placement.height:
-                    share = self._timed('variable', name, self._bounds, name, self.program.variables[name], placement)
+                bounds = (b for b in (v.lower, v.upper) if b is not None)
+                if placement.height and program.parameters_of(*bounds) & set(changed):
+                    share = self._timed('variable', name, self._bounds, name, v, placement)
                     cols = pl.concat(
                         [cols.slice(0, placement.start), share, cols.slice(placement.start + placement.height)]
                     )
-            for name in _entries_reading(
-                self.program.constraints, changed, lambda c: program.parameters_of(c.lhs, c.rhs)
-            ):
-                if self.constraints[name].height:
+            for name, c in self.program.constraints.items():
+                if self.constraints[name].height and program.parameters_of(c.lhs, c.rhs) & set(changed):
                     rows, matrix, starts = self._timed(
                         'constraint', name, self._spliced_constraint, rows, matrix, starts, name, changed
                     )
@@ -286,16 +268,7 @@ class Assembly:
             if o is not None and program.parameters_of(o.expression) & set(changed):
                 obj, quad, constant = self._timed('objective', None, self._build_objective, o)
 
-        measured = self.measured
-        measured.nonzeros = matrix.height
-        for ranges, entries in (
-            (measured.bounds, self.variables),
-            (measured.coefficients, self.constraints),
-            (measured.constant, self.constraints),
-        ):
-            in_order = {name: ranges[name] for name in entries if name in ranges}
-            ranges.clear()
-            ranges.update(in_order)
+        self.measured.nonzeros = matrix.height
         spliced = replace(
             tables,
             cols=cols,
@@ -313,12 +286,10 @@ class Assembly:
     def _spliced_constraint(
         self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
     ) -> tuple[pl.DataFrame, pl.DataFrame, Ints]:
-        """*rows*, *matrix* and its row *starts* with the share of constraint *name* read again.
+        """*rows*, *matrix* and its row *starts* with constraint *name*'s share read again, its coefficients where *changed* scales one.
 
-        Its coefficients are read again only where *changed* scales a variable
-        in it. *share* replaces the CSR rows ``[lo, hi)``, every row of them
-        in ``(ROW, COL)`` order: a coefficient that falls to zero leaves the
-        matrix, so the rows after *hi* move by the difference.
+        A coefficient that falls to zero leaves the matrix, so the rows after
+        the share move by the difference.
         """
         placement, c = self.constraints[name], self.program.constraints[name]
         terms = self._lhs_minus_rhs(name, c)
@@ -339,38 +310,21 @@ class Assembly:
     def _timed[**P, R](
         self, step: Step, entry: str | None, build: Callable[P, R], *args: P.args, **kwargs: P.kwargs
     ) -> R:
-        """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises.
-
-        Each entry collects its own share before it returns, so the seconds are
-        its own and do not move with the order entries build in.
-        """
+        """*build* on *args*, then a lap of *step* of *entry*, even if it raises; each entry collects its own share."""
         try:
             return build(*args, **kwargs)
         finally:
             self.lap('build', step, entry)
 
     def _reach(self) -> int:
-        """The columns or the rows the model would have with no ``where``, whichever is more: known before the build.
-
-        A constraint over dimensions no variable spans has more rows than there are
-        columns, so the rows count too.
-        """
+        """The columns or the rows the model would have with no ``where``, whichever is more, known before the build."""
         return max(
             sum(self.attached.product_size(entry.dims) for entry in entries.values())
             for entries in (self.program.variables, self.program.constraints)
         )
 
-    # ------------------------------------------------------------------
-    # entries
-    # ------------------------------------------------------------------
-
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """One variable's share of ``cols``: its columns found and assigned, then their bounds read off the data.
-
-        An entry built later finds the variable's placement, and the next free
-        column moves past it. The share leaves in index order: ``cols`` carries
-        no ``COL``, so a row's position is its solver column index.
-        """
+        """One variable's share of ``cols``, in index order: ``cols`` carries no ``COL``, so a row's position is its column."""
         if is_empty(v, self.attached):
             index = self._empty_table(v.dims, COL)
         else:
@@ -381,16 +335,14 @@ class Assembly:
         return self._bounds(name, v, placement)
 
     def _bounds(self, name: str, v: program.Variable, placement: Placement) -> pl.DataFrame:
-        """Variable *name*'s share of ``cols``, one row per column of *placement*: its bounds read off the data attached now, and its domain.
+        """Variable *name*'s share of ``cols``: its bounds read off the data attached now, and its domain.
 
-        The bounds are collected in memory: they are parameters looked up onto
-        column indices already in memory, and polars 2.0's streaming engine
-        runs that ordered join 4.6 to 5.5 times slower than its in-memory one
-        on the nodal benchmark at sizes m and l (#1857). HiGHS answers a
-        fractional bound on an integer column as optimal with no feasible
-        values, so an integer column's bound is the nearest whole number
-        within 1e-6, HiGHS's default ``mip_feasibility_tolerance``, and
-        otherwise its rounding into the range.
+        Collected in memory: polars 2.0's streaming engine runs that ordered
+        join 4.6 to 5.5 times slower on the nodal benchmark at sizes m and l
+        (#1857). HiGHS answers a fractional bound on an integer column as
+        optimal with no feasible values, so such a bound is the nearest whole
+        number within 1e-6, HiGHS's ``mip_feasibility_tolerance``, and
+        otherwise rounded into the range.
         """
         if not placement.height:
             return _stack([], 'cols')
@@ -404,17 +356,14 @@ class Assembly:
             bounds = self.builder.bounds(placement.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
             bounded = conditions.in_position_order(bounds.pipe(collected), COL)
         facts = bounded.select(_magnitude_facts(('lb', 'ub'))).row(0, named=True)
-        _record(self.measured.bounds, name, _magnitudes(facts))
+        self.measured.bounds[name] = _magnitudes(facts)
         return bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
-        """One entry's sets as ``(set, type, col, weight)``, over *v*.
+        """One entry's sets as ``(set, type, col, weight)``, grouped by set and ascending in weight.
 
         A set and a weight are the two halves of a coordinate's row-major
-        position, split at the ``along`` dimension; a variable with a condition
-        renumbers the sets contiguously. The table leaves grouped by set and
-        ascending in weight, so a sink reads a set's edges off the neighbouring
-        row.
+        position, split at ``along``; the sets are numbered contiguously.
         """
         placement = self.variables[s.variable]
         along = self.attached.dimensions[s.along].size
@@ -449,15 +398,11 @@ class Assembly:
     def _build_constraint(
         self, name: str, c: program.Constraint
     ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
-        """One constraint's ``rows``, its share of the matrix and its quadratic share: its rows found and placed, then their constants and coefficients read off the data.
+        """One constraint's ``rows``, its share of the matrix and its quadratic share.
 
-        Every row absence leaves is built, a row with no variable term too:
-        ``0 >= 10`` is infeasible. A constraint that holds no row has no query
-        built for its terms: they could only narrow its rows further, and each
-        query planned costs a fixed time such an entry never earns back. One
-        without a ``where`` is indexed only once its terms' presences are
-        known, so a sparse absence never meets the full product of its
-        dimensions; the rows they take are counted as omitted.
+        A row with no variable term is built: ``0 >= 10`` is infeasible. One
+        that holds no row plans no query, a fixed cost it never earns back.
+        The rows its terms' presences take are counted as omitted.
         """
         if is_empty(c, self.attached):
             admitted = 0
@@ -481,11 +426,7 @@ class Assembly:
         return self._constant_and_coefficients(name, c, placement, terms)
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
-        """What an empty entry gets in place of its index table: its columns, no rows.
-
-        One per dimensions and index column, shared, since building it is most
-        of what such an entry costs.
-        """
+        """An empty entry's index table, one shared per dimensions and index: building it is most of such an entry's cost."""
         if (dims, index) not in self._empty_tables:
             self._empty_tables[dims, index] = conditions.nothing(self.attached, dims, index)
         return self._empty_tables[dims, index]
@@ -500,21 +441,13 @@ class Assembly:
     def _constant_and_coefficients(
         self, name: str, c: program.Constraint, placement: Placement, terms: ExpressionTerms
     ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
-        """Constraint *name*'s ``rows``, its share of the matrix and its quadratic share, read off the data attached now.
+        """Constraint *name*'s ``rows``, matrix share and quadratic share, read off *terms* of ``lhs - rhs``.
 
-        *terms* are those of ``lhs - rhs`` ([`_lhs_minus_rhs`][]), and a share
-        is read only for the kinds handed over: an update that leaves the
-        coefficients alone hands over no linear term. The queries are planned,
-        gathered into one collect, then checked, before an aggregate can hide a
-        gap. A constant term is asked of only where the entry builds a row; one
-        that lost the row's dimensions to a reduction is asked whole. The rows
-        leave in row order, which the joins of the constant do not keep:
-        sorted here, one entry at a time, the stack of every entry's rows
-        needs no sort. A constraint built at every coordinate whose one linear
-        term is a variable or a sum of one computes its coefficients
-        ([`_computed_coefficients`][]) and asks for none. Quadratic pairs are
-        ordered by column index, one row per unordered pair. Both shares are
-        ``None`` for a constraint handed neither a linear nor a quadratic term.
+        A share is read only for the kinds of term handed over, so an update
+        that leaves the coefficients alone hands over no linear term; both are
+        ``None`` without one. The queries are gathered into one collect and
+        checked before an aggregate can hide a gap. The rows are sorted here,
+        so the stack of every entry's rows needs no sort.
 
         Raises:
             DataError: A divisor without a value where the model divided, a
@@ -563,7 +496,7 @@ class Assembly:
             [rows.lazy().select(_magnitude_facts(('constant',)))],
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
         )
-        _record(self.measured.constant, name, _magnitudes(constant_facts.row(0, named=True)))
+        self.measured.constant[name] = _magnitudes(constant_facts.row(0, named=True))
         if not linear and not quadratic:
             return rows, None, None
         collapsed = {}
@@ -573,15 +506,13 @@ class Assembly:
         matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], 'matrix'), None))
         if computed is not None:
             matrix, magnitudes = computed, (1.0, 1.0)
-        _record(self.measured.coefficients, name, magnitudes)
+        self.measured.coefficients[name] = magnitudes
         return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if quadratic else None
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
-        """*linear* placed on the rows *placement* indexes as ``(row, col, coeff)``, stacked; ``None`` without a term.
+        """*linear* placed on *placement*'s rows as ``(row, col, coeff)``, sorted in its query; ``None`` without a term.
 
-        The stack is sorted in its query, on one integer ordered as
-        ``(row, col)`` is while the row and column counts multiply under 2^63,
-        so its facts find it in order and it is not asked for again.
+        One integer orders as ``(row, col)`` while the counts multiply under 2^63.
         """
         if not linear:
             return None
@@ -594,18 +525,14 @@ class Assembly:
         return pl.concat(tables).sort(pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64))
 
     def _computed_coefficients(self, c: program.Constraint, start: int, p: Term) -> pl.DataFrame | None:
-        """The coefficients of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
+        """The coefficients of *c*, whose one term *p* is a signed variable or a sum of one, computed in row order.
 
-        ``None`` unless *p* is a signed variable or a sum of one
-        ([`Term.signed_variable`][specsolve._engine.terms.Term.signed_variable])
-        that has *c*'s dimensions, the variable has a column, and it is built at every
-        coordinate or its presence is keyed only by dimensions the sum removes,
-        next to each other. Then a coefficient's row and
-        column are both row-major positions, so they are listed in *c*'s row
-        order ([`Positions.grid`][specsolve._attached.Positions.grid]): no join finds them, no sort orders
-        them, and no two land on one row and column. The coordinates a
-        condition keeps are one digit of a column's position: they are counted
-        on the first dimension the condition reads, and its others count as one.
+        ``None`` unless *p* has *c*'s dimensions and the variable has a column
+        and is dense, or its presence is keyed by adjacent dimensions the sum
+        removes. Then a row and a column are both row-major positions, listed
+        by [`Positions.grid`][specsolve._attached.Positions.grid] with no join
+        and no sort; the kept coordinates count as one digit, on the first
+        dimension the condition reads.
         """
         signed = p.signed_variable
         if signed is None or set(p.dims) != set(c.dims):
@@ -638,14 +565,9 @@ class Assembly:
     def _placed(self, placement: Placement, p: Term) -> pl.LazyFrame:
         """*p*'s nonzero coefficients beside the row of *placement* each lands on.
 
-        A term over every dimension of a dense constraint computes its row
-        from its own coordinate: the row-major position, which is how
-        [`table`][specsolve._engine.conditions.table] numbers a product.
-        [`tidy_sources`][specsolve._sources.tidy_sources] admits no label
-        outside its dimension, so every coordinate the term carries is a row
-        of the constraint, as a join would find. Any other term joins the
-        index table: one over fewer dimensions is on every row that shares
-        its coordinate.
+        A term over every dimension of a dense constraint computes its row as
+        its row-major position, as [`table`][specsolve._engine.conditions.table]
+        numbers it; any other joins the index table.
         """
         terms = _without_zeros(p.table)
         if placement.dense and set(p.dims) == set(placement.dims):
@@ -654,14 +576,11 @@ class Assembly:
         return join_on(placement.table, terms, p.dims, 'inner')
 
     def _build_objective(self, o: program.Objective) -> tuple[pl.DataFrame, pl.DataFrame, float]:
-        """The objective's linear part as ``(col, coeff)``, its quadratic part as ``(col_l, col_r, coeff)`` and its constant.
+        """The objective's linear part ``(col, coeff)``, quadratic part ``(col_l, col_r, coeff)`` and constant.
 
-        Rows landing on one column are summed here, because the sink tables'
-        scatter keeps only the last write; the linear part needs no order.
-        The quadratic part is one row per unordered pair, at the coefficient
-        the file wrote, not halved; each sink converts. It leaves sorted,
-        because [`structure`][specsolve._sinks.tables.SinkTables.structure]
-        hashes it.
+        A column's rows are summed here, as the sinks' scatter keeps the last
+        write. A quadratic pair is one row at the coefficient written, not
+        halved, sorted for [`structure`][specsolve._sinks.tables.SinkTables.structure]'s hash.
         """
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
         for p in terms.constant:
@@ -704,11 +623,7 @@ class Assembly:
 
 
 def sparse_parameters(attached: AttachedSources) -> dict[str, tuple[int, int]]:
-    """Which parameters are attached sparse, and by how much: ``name -> (coordinates, rows)``.
-
-    [`tidy_sources`][specsolve._sources.tidy_sources] refuses duplicates and strangers, so a parameter's height is the
-    number of coordinates it covers.
-    """
+    """``name -> (coordinates, rows)`` for each parameter attached sparse."""
     return {
         name: (attached.product_size(p.dims), attached.parameter_rows[name])
         for name, p in attached.program.parameters.items()
@@ -725,20 +640,13 @@ def numbers_only(
 ) -> bool:
     """Whether *changed* changes only numbers [`spliced_model`][] can read again, so *built* keeps its indices.
 
-    Every name must be a parameter that no build reads for which columns, rows
-    or coefficients exist, nor for a quadratic row, nor one *compiled* is
-    [`specialized_on`][], attached now at exactly the coordinates *built*
-    attached it at. Those a ``where`` reads, or a ``cases`` region's
-    condition, or a shift or a window as its amount, decide which coordinates
-    exist; a coefficient of a quadratic constraint is part of a row a sink
-    takes whole. Every other use is a bound, a constant, a linear coefficient
-    or the objective, which [`spliced_model`][] reads again. Both are asked of
-    *compiled*, the program as written: *built* keeps the program the data
-    specialized, which no longer names a condition the old data settled. A
-    constraint it feeds must have built every row it indexed: its checks ran
-    on rows the stored table no longer holds once a row is dropped.
-    [`tidy_sources`][specsolve._sources.tidy_sources] refuses a repeated
-    coordinate, so equal heights and nothing new is the same set.
+    No name may decide which coordinates exist (a ``where``, a region, a
+    shift's or window's amount, what *compiled* is [`specialized_on`][]) or
+    scale a quadratic row, which a sink takes whole; each is asked of
+    *compiled* as written, since *built*'s program no longer names what the
+    old data settled. Each must be attached at the coordinates *built* had,
+    and a constraint it feeds must have built every row it indexed, as its
+    checks ran on those rows.
     """
     structural: set[str] = set(specialized_on(compiled))
     for entry in (*compiled.variables.values(), *compiled.constraints.values()):
@@ -757,8 +665,10 @@ def numbers_only(
     specialized = built.program
     if not set(changed) <= set(specialized.parameters) or set(changed) & structural:
         return False
-    reading = _entries_reading(specialized.constraints, changed, lambda c: program.parameters_of(c.lhs, c.rhs))
-    if any(name in measured.omitted for name in reading):
+    if any(
+        name in measured.omitted and program.parameters_of(c.lhs, c.rhs) & set(changed)
+        for name, c in specialized.constraints.items()
+    ):
         return False
 
     def same_coordinates(name: str) -> bool:
@@ -783,16 +693,10 @@ def spliced_model(
 ) -> BuiltModel:
     """*built* with every bound, constant, linear coefficient and objective that reads *changed* read again.
 
-    The tables a full build of the same data gives, where [`numbers_only`][]
-    holds: the indices, the quadratic rows and the sets are *built*'s, and each
-    share read again is spliced over the run of indices its entry owns. An
-    entry that owns no index has no share to read, so it is not queried. A
-    constraint's coefficients are read again only where *changed* scales a
-    variable in it. *measured* is *built*'s, updated for what was read. *lap*
-    logs the steps a full build logs, for the entries read again: ``splice``,
-    one ``variable`` or ``constraint`` row per entry, the ``objective``, then
-    ``sink_tables``. No ``matrix`` row: a constraint's coefficients are
-    spliced in within its own row.
+    The tables a full build of the same data gives where [`numbers_only`][]
+    holds. *measured* is *built*'s, updated for what was read. *lap* logs
+    ``splice``, a row per entry read again, the ``objective``, then
+    ``sink_tables``; a constraint's coefficients are spliced within its row.
 
     Raises:
         DataError: A bound, constant, coefficient or objective the new
@@ -812,12 +716,7 @@ def divisor_parameters(*expressions: program.Expression) -> frozenset[str]:
 
 
 def undefined_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[str]) -> list[pl.LazyFrame]:
-    """The ``#null`` and ``#non_finite`` count of each of *tables*, constant terms, for [`refuse_undefined`][]; none where nothing divides.
-
-    A null value in a constant term means a divisor had no value where the
-    model divided. The counts are read before the term is summed, which reads
-    a null as zero.
-    """
+    """The ``#null`` and ``#non_finite`` count of each constant term in *tables*, read before a sum hides a null."""
     if not divisors:
         return []
     value = pl.col(CONSTANT)
@@ -837,11 +736,6 @@ def refuse_undefined(
 ) -> None:
     """Refuse the nulls *counts* hold, each a quotient by one of *divisors* with no value, then the values not finite.
 
-    *counts* are tables of one row that carry ``#null`` and ``#non_finite``,
-    such as [`undefined_constant_counts`][] gives and a share's facts hold,
-    counted before repeated keys are summed. *message* words a null for the
-    position.
-
     Raises:
         DataError: Naming *divisors* and the count of undefined values.
     """
@@ -860,20 +754,11 @@ def constant_query(
     terms: Sequence[Term],
     c: program.Constraint,
 ) -> tuple[pl.LazyFrame, dict[str, frozenset[str]]]:
-    """One constraint's rows as ``(row, sense, constant)``, and a gap column per constant term that is owed its rows.
+    """One constraint's rows as ``(row, sense, constant)``, and each gap column with the parameters it is owed.
 
-    *terms* are the constant terms of ``lhs - rhs``, so the constraint's
-    constant is their sum, negated. A coordinate a term has no row for
-    contributes zero, and the coverage check rides on the same collect. Only a
-    term with a parameter under it is owed: one whose parameters all stand
-    beside a variable is a coefficient, and its zero is not a bound. A term
-    with a parameter that declares a ``missing:`` value is not owed either: a
-    missing row of it is that value. A term built under a ``cases:`` region is
-    owed only inside it. A gap a reduction summed away leaves the sum one term
-    fewer, as it is for a ``missing: 0`` row anywhere inside a sum.
-
-    Returns:
-        The query, and each gap column with the parameters it is owed.
+    The constant is the constant *terms* of ``lhs - rhs`` summed and negated.
+    A term is owed its rows, inside its region, where it carries a parameter
+    with no ``missing:`` value; a gap a reduction summed away is one term fewer.
     """
     accumulated = pl.lit(0.0, dtype=pl.Float64)
     gaps: dict[str, frozenset[str]] = {}
@@ -901,7 +786,7 @@ def constant_query(
 
 
 def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
-    """The parameters that scale a variable in *c*: a factor of a product that carries one, or a divisor of one."""
+    """The parameters that scale a variable in *c*."""
     names: set[str] = set()
     for node in program.walk(c.lhs, c.rhs):
         if isinstance(node, program.Multiply):
@@ -913,45 +798,6 @@ def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
     return frozenset(names)
 
 
-def _entries_reading[D](
-    entries: Mapping[str, D], changed: Collection[str], reads: Callable[[D], frozenset[str]]
-) -> list[str]:
-    """The names of *entries* that *reads* says read a name in *changed*, in the order they are written."""
-    return [name for name, d in entries.items() if reads(d) & set(changed)]
-
-
-def _record(ranges: dict[str, tuple[float, float]], name: str, magnitudes: tuple[float, float] | None) -> None:
-    """Keep *magnitudes* under *name* as its magnitude range, and no range where *magnitudes* is ``None``."""
-    ranges.pop(name, None)
-    if magnitudes is not None:
-        ranges[name] = magnitudes
-
-
-def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
-    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
-
-    A ``where:`` that names a variable reads the coordinates that variable was
-    built at, so it cannot build first. A name is placed once, so a cycle of
-    ``where:`` ends the walk, and the variable it reaches first builds before
-    the one it reads.
-    """
-    seen: set[str] = set()
-    order: list[str] = []
-
-    def place(name: str) -> None:
-        if name in seen:
-            return
-        seen.add(name)
-        where = variables[name].where
-        for dependency in [n for n in variables if where is not None and n in where.names_read]:
-            place(dependency)
-        order.append(name)
-
-    for name in variables:
-        place(name)
-    return order
-
-
 def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
     """A quadratic pair canonicalised by column index, so ``x·y`` and ``y·x`` land in one row."""
     return (
@@ -961,21 +807,12 @@ def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
 
 
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
-    """*terms* without the rows whose coefficient is exactly zero, before they are placed on their rows.
-
-    Those are the coefficients [`_collapsed_share`][] drops after the collect. A null and
-    a NaN are not zero, so the refusals that read them still see them, and an
-    infinite coefficient times a zero is a NaN already. A constraint's rows come
-    from its index, not its terms, so a row whose every term is zero is still built.
-    """
+    """*terms* without an exactly zero coefficient; a null or a NaN stays for the refusals to see."""
     return terms.filter(pl.col(COEFF).ne_missing(0.0))
 
 
 def _magnitude_facts(columns: tuple[str, ...]) -> list[pl.Expr]:
-    """The four extremes [`_magnitudes`][] reads, per column.
-
-    Expressions rather than a query, so they ride on whichever collect reads the table.
-    """
+    """The four extremes [`_magnitudes`][] reads, per column, as expressions that ride on any collect."""
     asked: list[pl.Expr] = []
     for i, column in enumerate(columns):
         value = pl.col(column)
@@ -990,22 +827,14 @@ def _magnitude_facts(columns: tuple[str, ...]) -> list[pl.Expr]:
 
 
 def _magnitudes(facts: Mapping[str, float | None]) -> tuple[float, float] | None:
-    """The smallest and largest magnitude among the facts [`_magnitude_facts`][] asks for, or ``None`` where none has one.
-
-    Zero and infinity are dropped, as in the ``Bound`` and ``RHS`` lines a solver prints.
-    """
+    """The smallest and largest finite nonzero magnitude in *facts*, as a solver prints them, or ``None``."""
     lows = [abs(bound) for name, bound in facts.items() if name.startswith('#low') and bound is not None]
     highs = [abs(bound) for name, bound in facts.items() if name.startswith('#high') and bound is not None]
     return (min(lows), max(highs)) if lows else None
 
 
 def _coefficient_facts() -> list[pl.Expr]:
-    """What a share's coefficients say in whatever order its rows run.
-
-    ``#null`` and ``#non_finite``, the undefined coefficients
-    [`refuse_undefined`][] counts; ``#zero``, whether a coefficient is exactly
-    zero; and [`_magnitude_facts`][] of them.
-    """
+    """A share's ``#null``, ``#non_finite``, ``#zero`` and magnitude facts, in whatever order its rows run."""
     coeff = pl.col(COEFF)
     return [
         coeff.null_count().alias('#null'),
@@ -1016,12 +845,7 @@ def _coefficient_facts() -> list[pl.Expr]:
 
 
 def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
-    """One row read off *share* in one collect: what [`_collapsed_share`][] and the coverage check decide on.
-
-    [`_coefficient_facts`][], and the order of its rows: ``#ordered``,
-    whether they run in key order; ``#repeated``, whether two neighbours
-    share every key; and ``#max <key>``, each key's largest value.
-    """
+    """[`_coefficient_facts`][] of *share*, ``#ordered``, ``#repeated`` neighbours, and ``#max <key>``, in one row."""
     return share.select(
         *_coefficient_facts(),
         _in_key_order(keys).all().alias('#ordered'),
@@ -1037,20 +861,12 @@ def _collapsed_share(
     *,
     space: int | None = None,
 ) -> tuple[pl.DataFrame, tuple[float, float] | None]:
-    """*share* in key order, repeated keys summed and zeros dropped, with polars asked only for what *facts* say changes.
+    """*share* in key order, repeats summed and zeros dropped, and its magnitude range, asking only what *facts* say changes.
 
-    *facts* are [`_share_facts`][] of *share*, or [`_coefficient_facts`][]
-    alone where *space* is given. An unordered share is sorted and read
-    again. A repeat, once in order, sits beside its first, so each run of tied
-    keys is summed off neighbouring rows: a group-by would hash them apart and
-    hand them back in no order, for a second sort to undo. A zero alone is
-    filtered out; a cancelling pair becomes a zero only at the sum, so the
-    zeros are dropped again there. Given *space*, the count of contiguous
-    indices its one key ranges over, the share needs no order: a repeat is
-    probed over that space rather than found by sorting.
-
-    Returns:
-        The collapsed share and the magnitude range of its coefficients.
+    A run of tied keys is summed off neighbouring rows: a group-by would hand
+    them back in no order. Given *space*, the contiguous indices its one key
+    ranges over, a repeat is probed there rather than found by sorting, and
+    *facts* are [`_coefficient_facts`][] alone.
     """
     coeff = pl.col(COEFF)
     if space is not None:
@@ -1085,11 +901,7 @@ def _tied(keys: tuple[str, ...]) -> pl.Expr:
 
 
 def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], largest: list[int]) -> pl.LazyFrame:
-    """*share* sorted by *keys*, on one integer that orders as they do where one can hold them all.
-
-    The keys are solver indices, never negative, so each is a digit in a base
-    one past *largest*, its largest value.
-    """
+    """*share* sorted by *keys*, each a non-negative digit in a base one past its *largest*, where one integer holds them."""
     if math.prod(value + 1 for value in largest) >= 2**63:
         return share.sort(*keys)
     position: pl.Expr = pl.lit(0, dtype=pl.Int64)
@@ -1108,12 +920,7 @@ def _in_key_order(keys: tuple[str, ...]) -> pl.Expr:
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:
-    """Each row's first coefficient in the row-ordered *ordered* — CSR's own index.
-
-    *ordered* must ascend in ``ROW``: a row in two runs silently gets wrong
-    spans. The search runs on one chunk, since polars searches a column of
-    several chunks one chunk at a time.
-    """
+    """Each row's first coefficient in *ordered*, which ascends in ``ROW``, searched as one chunk."""
     rows = ordered.get_column(ROW).cast(pl.Int64).rechunk()
     wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
     return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
