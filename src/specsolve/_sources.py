@@ -24,11 +24,13 @@ from mathspec.errors import did_you_mean
 from mathspec.program import Parameter, Program
 
 from specsolve import _parquet as parquet
+from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import POSITION, VALUE, refuse_reserved
+from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -405,9 +407,8 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     elif labels.height == 0:
         labels = labels.with_columns(pl.col(dim).cast(_DECLARED[dtype]))
     else:
-        own = declared_dtype_of(given) if declared_dtype_of(given) in _DECLARED else None
-        own = own or ('datetime' if given == pl.Date else None)
-        instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own else 'Convert'
+        own = 'datetime' if given == pl.Date else declared_dtype_of(given)
+        instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own in _DECLARED else 'Convert'
         raise DataError(
             f"the labels of dimension '{dim}' are {given}, and the spec declares `dtype: {dtype}`"
             f'{" (`str` unless it says otherwise)" if dtype == "str" else ""}. {instead} the labels to '
@@ -588,7 +589,7 @@ def parameter_table(
         dtype = pl.Boolean if isinstance(obj, bool) else pl.Int64 if isinstance(obj, int) else pl.Float64
         spread = pl.LazyFrame({'__one__': [0]})
         for dim in dims:
-            spread = spread.join(pl.LazyFrame({dim: _labels(name, dim, sources, kind)}), how='cross')
+            spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
         return spread.drop('__one__').with_columns(pl.lit(obj, dtype=dtype).alias(VALUE))
     if isinstance(obj, Collection) and not isinstance(obj, (str, bytes)):
         if len(dims) != 1:
@@ -618,7 +619,7 @@ def parameter_table(
     )
 
 
-def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> list[Label]:
+def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> pl.Series:
     """*dim*'s labels, in label order, for a shape that has none of its own."""
     source = sources.get(dim)
     if source is None:
@@ -628,7 +629,7 @@ def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str)
             f"of '{dim}'. Pass '{dim}': [...] in sources, or pass '{name}' as a table "
             f"carrying its own '{dim}' column."
         )
-    return source[dim].to_list()
+    return source[dim]
 
 
 def least_value(program: Program, sources: Mapping[str, Source], name: str) -> int:
@@ -756,27 +757,42 @@ def encoded(
     )
 
 
-def read_values(
-    kind: str,
-    name: str,
-    dims: Sequence[str],
-    obj: Source,
+def read_start(
+    start: Mapping[str, Mapping[str, Source]],
+    program: Program,
     tidy: Mapping[str, pl.DataFrame],
     dimensions: Mapping[str, Dimension],
-    dtype: str,
-) -> pl.DataFrame:
-    """*obj* read and checked as a parameter's source over *dims* is, for values that are no parameter's, such as a start's.
+) -> dict[str, dict[str, pl.LazyFrame]]:
+    """A ``start=``'s tables, each read and checked as a parameter's source is, over its entry's dimensions.
 
-    The table comes back in the caller's types; *kind* names whose the values
-    are in a refusal.
+    The tables come back in the caller's types, not the dimensions'.
     """
-    declared = Parameter(dims=tuple(dims), dtype=dtype)  # pyrefly: ignore[bad-argument-type] — the two dtypes a start reads
-    shaped = parameter_table(name, declared, obj, tidy, kind)
-    table = checked_parameter(name, declared, shaped, {d: tidy[d][d] for d in dims if d in tidy}, kind)
-    _refuse_unknown_or_repeated_coordinates(
-        name, kind, declared.dims, table, _in_dimension_types(table, [(d, d) for d in dims], dimensions), dimensions
-    )
-    return table
+    read: dict[str, dict[str, pl.LazyFrame]] = {}
+    for reader, tables in start.items():
+        per = ENTRIES[reader]
+        declared = program.constraints if per == 'constraint' else program.variables
+        kind = f'start= under {reader!r} for {per}'
+        read[reader] = {}
+        for name, obj in tables.items():
+            values = Parameter(dims=declared[name].dims, dtype='float' if reader == 'primal' else 'str')
+            shaped = parameter_table(name, values, obj, tidy, kind)
+            table = checked_parameter(name, values, shaped, {d: tidy[d][d] for d in values.dims if d in tidy}, kind)
+            encoded = _in_dimension_types(table, [(d, d) for d in values.dims], dimensions)
+            _refuse_unknown_or_repeated_coordinates(name, kind, values.dims, table, encoded, dimensions)
+            if reader != 'primal':
+                refuse_unknown_statuses(kind, name, table)
+            read[reader][name] = table.lazy()
+    return read
+
+
+def refuse_unknown_statuses(kind: str, name: str, table: pl.DataFrame | pl.LazyFrame) -> None:
+    """Refuse a basis status outside [`BASIS_STATUSES`][]."""
+    statuses = table.lazy().select(pl.col(VALUE).cast(pl.String).unique()).pipe(collected)[VALUE]
+    if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES.categories)):
+        raise SpecsolveError(
+            f"{kind} '{name}' gives the basis status {', '.join(map(repr, unknown))}, and a status is one of "
+            f'{", ".join(map(repr, BASIS_STATUSES.categories))}.'
+        )
 
 
 def _in_dimension_types(

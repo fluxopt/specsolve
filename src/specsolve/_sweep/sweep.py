@@ -14,7 +14,6 @@ from specsolve import _parquet as parquet
 from specsolve._answer import (
     BASES,
     ENTRIES,
-    KINDS,
     NO_BASIS,
     OUTPUT_KINDS,
     Answer,
@@ -74,7 +73,7 @@ class SliceFiles:
         slice read back on resume gives none again.
         """
         answer = answer.sliced(self.keys.name, key)
-        for kind in KINDS:
+        for kind in ENTRIES:
             under = self.directory / kind
             for named in under.iterdir() if under.is_dir() else []:
                 stored(self.directory, f'{kind}/{named.name}.parquet', position).unlink(missing_ok=True)
@@ -117,7 +116,7 @@ def slice_tables(directory: Path, *, eager: bool) -> dict[str, dict[str, pl.Lazy
     the slices the records do.
     """
     out: dict[str, dict[str, pl.LazyFrame]] = {}
-    for kind in KINDS:
+    for kind in ENTRIES:
         under = directory / kind
         for named in sorted(under.iterdir()) if under.is_dir() else []:
             files = [

@@ -104,36 +104,15 @@ class Clock:
             solves, instances = sum(c[0] for c in self._counts), sum(c[1] for c in self._counts)
         else:
             clocks, (solves, instances) = self._totals[run], self._counts[run]
-        return Metrics(
-            columns=columns,
-            rows=rows,
-            nonzeros=nonzeros,
-            solves=solves,
-            solver_instances=instances,
-            load_seconds=clocks['load'],
-            tidy_seconds=clocks['tidy'],
-            attach_seconds=clocks['attach'],
-            build_seconds=clocks['build'],
-            handoff_seconds=clocks['handoff'],
-            solve_seconds=clocks['solve'],
-            readback_seconds=clocks['readback'],
-            write_seconds=clocks['write'],
-            archive_seconds=clocks['archive'],
-        )
+        sizes = (columns, rows, nonzeros, solves, instances)
+        seconds = (clocks[phase] for phase in PHASES)
+        return Metrics(*sizes, *seconds)  # pyrefly: ignore[bad-argument-type] — the nine clocks, in field order
 
     def timings(self) -> pl.DataFrame:
         """Every lap as a row ``(run, phase, step, entry, seconds)``, in the order they ran."""
-        steps = list(self._steps)
-        codes = pl.Series(np.frombuffer(self._codes, dtype=np.uint32).copy())
-        named = {
-            column: pl.Series([step[i] for step in steps], dtype=pl.String).gather(codes)
-            for i, column in enumerate(('phase', 'step', 'entry'))
-        }
-        return pl.DataFrame(
-            {
-                'run': np.frombuffer(self._runs, dtype=np.uint32).copy(),
-                **named,
-                'seconds': np.frombuffer(self._seconds, dtype=np.float64).copy(),
-            },
-            schema={'run': pl.UInt32, 'phase': pl.String, 'step': pl.String, 'entry': pl.String, 'seconds': pl.Float64},
+        steps = pl.DataFrame(
+            list(self._steps), schema=dict.fromkeys(('phase', 'step', 'entry'), pl.String), orient='row'
         )
+        runs = pl.Series('run', np.frombuffer(self._runs, dtype=np.uint32).copy())
+        seconds = pl.Series('seconds', np.frombuffer(self._seconds, dtype=np.float64).copy())
+        return steps[np.frombuffer(self._codes, dtype=np.uint32)].insert_column(0, runs).with_columns(seconds)

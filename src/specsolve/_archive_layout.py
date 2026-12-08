@@ -308,7 +308,7 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     rows: list[tuple[object, ...]] = []
     for path, name, kind, description, dtype, columns in files:
         file = tree / path
-        written = parquet.columns(min(file.glob('*.parquet')) if file.is_dir() else file)
+        written = parquet.scan(min(file.glob('*.parquet')) if file.is_dir() else file).collect_schema().names()
         labels = [column for column in written if column != VALUE and not column.startswith(RESERVED_PREFIX)]
         dims = {**named, **axis_dims, **columns}
         head = (run, path, name, kind, description, dtype)

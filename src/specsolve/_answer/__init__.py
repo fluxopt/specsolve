@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, TypeGuard, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 
 from specsolve._collect import collected
 from specsolve.errors import SpecsolveError
@@ -47,8 +47,6 @@ ENTRIES: Mapping[str, str] = MappingProxyType(
     }
 )
 
-KINDS = tuple(ENTRIES)
-
 #: The kinds after the first three, each with the output that asks for it.
 OUTPUT_KINDS: Mapping[str, Output] = MappingProxyType(
     {
@@ -70,9 +68,6 @@ NO_BASIS = (
     "HiGHS's 'run_crossover', Gurobi's 'Crossover', Xpress's 'crossover' — or with a simplex method."
 )
 
-#: ``{kind: {name: table}}``; a kind carried with nothing in it maps to nothing.
-type Tables = Mapping[str, Mapping[str, pl.LazyFrame]]
-
 #: ``{kind: {name: reason}}``: why a table is not there.
 type Reasons = Mapping[str, Mapping[str, str]]
 
@@ -88,20 +83,15 @@ STATUS_TO_TERMINATION_CONDITIONS: dict[str, frozenset[str]] = {
 }
 
 
-def is_output(name: str) -> TypeGuard[Output]:
-    """Whether *name* is one of the [`OUTPUTS`][]."""
-    return name in OUTPUTS
-
-
 def kinds_of(outputs: Collection[Output]) -> tuple[str, ...]:
     """Each of the [`OUTPUT_KINDS`][] *outputs* carry."""
     return tuple(kind for kind, output in OUTPUT_KINDS.items() if output in outputs)
 
 
 def checked_kind(kind: str) -> str:
-    """*kind*, once it is checked to be one of [`KINDS`][]."""
-    if kind not in KINDS:
-        raise SpecsolveError(f'kind is one of {", ".join(KINDS)}, not {kind!r}')
+    """*kind*, once it is checked to be one of the [`ENTRIES`][]."""
+    if kind not in ENTRIES:
+        raise SpecsolveError(f'kind is one of {", ".join(ENTRIES)}, not {kind!r}')
     return kind
 
 
@@ -168,7 +158,8 @@ class Answer:
     record: Record
     #: ``None`` for an answer no solve produced.
     metrics: Metrics | None = None
-    tables: Tables = field(default_factory=dict)
+    #: ``{kind: {name: table}}``; a kind carried with nothing in it maps to nothing.
+    tables: Mapping[str, Mapping[str, pl.LazyFrame]] = field(default_factory=dict)
     reasons: Reasons = field(default_factory=dict)
     #: What the solver called the outcome, which the record does not hold.
     wording: str = ''
@@ -177,11 +168,6 @@ class Answer:
     def status(self) -> SolveStatus:
         """How the solve ended."""
         return SolveStatus(self.record.termination_condition, self.wording, self.record.has_primal)
-
-    @property
-    def objective(self) -> float:
-        """The objective value, or ``nan`` where the solve reached none."""
-        return float('nan') if self.record.objective is None else self.record.objective
 
     def sliced(self, key_name: str, key: Label) -> Answer:
         """This answer with its record and metrics rows naming the sweep slice they are."""

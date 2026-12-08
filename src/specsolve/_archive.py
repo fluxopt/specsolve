@@ -188,7 +188,7 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
         return build(spec, sources)._evaluator(primals, duals or None, no_duals)
 
     return replace(
-        answer, _expressions=replace(answer._open_expressions(), undeclared=lambda written: evaluator()(written))
+        answer, _expressions=replace(answer._unclosed('the solution'), undeclared=lambda written: evaluator()(written))
     )
 
 

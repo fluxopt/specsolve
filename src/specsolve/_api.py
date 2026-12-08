@@ -26,7 +26,7 @@ from mathspec import advice
 
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
-from specsolve._answer import ENTRIES, OUTPUTS, is_output
+from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._answer.result import Result
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
@@ -38,7 +38,6 @@ from specsolve._engine.assembly import build as build_model
 from specsolve._engine.attaching import attach
 from specsolve._messages import unknown_name_message
 from specsolve._names import VALUE
-from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import (
     as_program,
@@ -46,8 +45,9 @@ from specsolve._sources import (
     as_table,
     encoded,
     expression_node,
-    read_values,
+    read_start,
     refuse_unknown_sources,
+    refuse_unknown_statuses,
     tidy_sources,
 )
 from specsolve._sweep.sweep import Sweep
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Output, SolveStatus
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem
-    from specsolve._attached import AttachedSources, Dimension
+    from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
     from specsolve._sources import Label, Source, SpecLike
@@ -416,14 +416,24 @@ class Model:
         start: Result | Start | Literal['previous'] | None = 'previous',
         archive: str | Path | None = None,
     ) -> Result:
-        """[`solve`][] with its options already checked; starts no clock, so its laps run on from the build or update."""
+        """[`solve`][] with its options already checked; starts no clock, so its laps run on from the build or update.
+
+        An archive's metrics row is written last, so its ``archive_seconds``
+        covers every other member; writing and landing it are in [`timings`][],
+        not in the row.
+        """
         out = None if archive is None else Path(archive)
         if out is not None:
             parquet.require('archive=')
             check_the_target(out)
         refuse_unknown_start(start, self._program)
         read = (
-            read_start(start, self._program, self._tidied, self._standing('to start').attached.dimensions)
+            read_start(
+                cast('Mapping[str, Mapping[str, Source]]', start),
+                self._program,
+                self._tidied,
+                self._standing('to start').attached.dimensions,
+            )
             if isinstance(start, Mapping)
             else start
         )
@@ -438,10 +448,19 @@ class Model:
         )
         answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
-        metrics = self._metrics(self._clock.run)
-        answered = replace(answered, _answer=replace(answered._answer, metrics=metrics))
+        answered = replace(answered, _answer=replace(answered._answer, metrics=self._metrics(self._clock.run)))
         if out is not None:
-            answered = self._archive(out, answered)
+
+            def metrics() -> pl.DataFrame:
+                nonlocal answered
+                self._clock.lap('archive')
+                recorded = self._metrics(self._clock.run)
+                answered = replace(answered, _answer=replace(answered._answer, metrics=recorded))
+                return pl.DataFrame([recorded._asdict()], schema_overrides=METRICS_SCHEMA)
+
+            write_archive(out, self._spec, self._tidied, answer=answered._save, metrics=metrics)
+            answered = replace(answered, _sources=carried_sources(out, self._tidied))
+            self._clock.lap('archive')
         self._clock.next_run()
         return answered
 
@@ -517,30 +536,6 @@ class Model:
         )
         record = answer._answer.record._replace(solved_at=datetime.now(UTC), **provenance._asdict())
         return replace(answer, _spec=self._spec, _answer=replace(answer._answer, record=record))
-
-    def _archive(self, out: Path, answered: Result) -> Result:
-        """Write this model, its sources now and *answered* to *out*; *answered* with the metrics row it recorded.
-
-        The metrics row is written last, so its ``archive_seconds`` covers every
-        other member; writing and landing it are in [`timings`][], not in the row.
-        """
-        recorded = self._metrics(self._clock.run)
-
-        def metrics() -> pl.DataFrame:
-            nonlocal recorded
-            self._clock.lap('archive')
-            recorded = self._metrics(self._clock.run)
-            return pl.DataFrame([recorded._asdict()], schema_overrides=METRICS_SCHEMA)
-
-        tables = self._tidied
-        write_archive(out, self._spec, tables, answer=answered._save, metrics=metrics)
-        landed = replace(
-            answered,
-            _answer=replace(answered._answer, metrics=recorded),
-            _sources=carried_sources(out, tables),
-        )
-        self._clock.lap('archive')
-        return landed
 
     def write(self, path: str | Path, *, names: bool = False) -> None:
         """Write the built model to *path*, in the format its suffix names.
@@ -917,7 +912,7 @@ class SolveOptions:
                 f'Pass a set: outputs={{{outputs!r}}}.'
             )
         asked = frozenset(outputs)
-        if unknown := sorted(name for name in asked if not is_output(name)):
+        if unknown := sorted(asked - set(OUTPUTS)):
             raise SpecsolveError(
                 f'outputs names {", ".join(map(repr, unknown))}, and an answer carries only '
                 f'{", ".join(map(repr, OUTPUTS))} on request. The primal, the duals and the declared '
@@ -928,7 +923,7 @@ class SolveOptions:
             solver_name,
             dict(solver_options or {}) or None,
             tuple(also_record or ()),
-            frozenset(filter(is_output, asked)),
+            frozenset(OUTPUTS).intersection(asked),
         )
 
 
@@ -962,25 +957,6 @@ class Start(TypedDict, total=False):
     constraint_basis: Mapping[str, pl.DataFrame]
 
 
-def read_start(
-    start: Start, program: Program, tidy: Mapping[str, pl.DataFrame], dimensions: Mapping[str, Dimension]
-) -> dict[str, dict[str, pl.LazyFrame]]:
-    """*start*'s tables, each read and checked as a parameter's source is, over its entry's dimensions."""
-    read: dict[str, dict[str, pl.LazyFrame]] = {}
-    for reader, tables in cast('Mapping[str, Mapping[str, Source]]', start).items():
-        per = ENTRIES[reader]
-        declared = program.constraints if per == 'constraint' else program.variables
-        read[reader] = {}
-        for name, obj in tables.items():
-            kind = f'start= under {reader!r} for {per}'
-            dtype = 'float' if reader == 'primal' else 'str'
-            table = read_values(kind, name, declared[name].dims, obj, tidy, dimensions, dtype).lazy()
-            if reader != 'primal':
-                _refuse_unknown_statuses(kind, name, table)
-            read[reader][name] = table
-    return read
-
-
 def refuse_unknown_start(start: object, program: Program) -> None:
     """Refuse a *start* word but ``'previous'``, a key no reader takes, or an entry its reader lacks; asks the names alone."""
     if isinstance(start, str) and start != 'previous':
@@ -1000,16 +976,6 @@ def refuse_unknown_start(start: object, program: Program) -> None:
             raise SpecsolveError(f'start= names under {reader!r} an {unknown_name_message(per, missing, declared)}')
 
 
-def _refuse_unknown_statuses(kind: str, name: str, table: pl.LazyFrame) -> None:
-    """Refuse a basis status outside [`BASIS_STATUSES`][]."""
-    statuses = table.select(pl.col(VALUE).cast(pl.String).unique()).pipe(collected)[VALUE]
-    if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES.categories)):
-        raise SpecsolveError(
-            f"{kind} '{name}' gives the basis status {', '.join(map(repr, unknown))}, and a status is one of "
-            f'{", ".join(map(repr, BASIS_STATUSES.categories))}.'
-        )
-
-
 def slice_starts(
     start: Sweep | Result | Start | Literal['previous'] | None,
     axis: Axis,
@@ -1023,8 +989,8 @@ def slice_starts(
     takes its start as data in memory. A table without the sliced column, or a
     shape that is no table, reaches every slice whole.
     """
-    refuse_unknown_start(start, program)
     if start is None or isinstance(start, str):
+        refuse_unknown_start(start, program)
         return [start] * len(slices)
     column = axis.dim
     if isinstance(start, Result):
@@ -1036,12 +1002,12 @@ def slice_starts(
         given = start._start(column)
     else:
         given = cast('Mapping[str, Mapping[str, Source]]', start)
-    tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
     refuse_unknown_start(given, program)
+    tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
     for reader, named in tables.items():
         for name, (_, table) in named.items():
             if reader != 'primal' and table is not None and VALUE in table.collect_schema().names():
-                _refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
+                refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
     starts: list[Start | None] = []
     empty: list[Label] = []
     for current in slices:

@@ -60,15 +60,6 @@ def read(source: str | Path | Sequence[Path] | BinaryIO, *, columns: Sequence[st
     return pl.concat([_from_arrow(pq.read_table(path, columns=taken)) for path in paths], how='vertical')
 
 
-def columns(path: Path) -> list[str]:
-    """The column names *path* holds, read off its footer alone."""
-    if require('reading parquet') == 'polars':
-        return list(pl.read_parquet_schema(path))
-    import pyarrow.parquet as pq
-
-    return pq.read_schema(path).names
-
-
 def scan(source: str | Path | Sequence[Path]) -> pl.LazyFrame:
     """*source* as a lazy table, read when it is collected; through pyarrow, whole, with nothing pushed down."""
     given = _one_or_many(source)

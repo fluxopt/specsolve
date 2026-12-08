@@ -17,7 +17,7 @@ import polars as pl
 from mathspec import to_spec
 
 from specsolve import _parquet as parquet
-from specsolve._answer import WHOLE, Answer, is_output, kinds_of
+from specsolve._answer import OUTPUTS, WHOLE, Answer, kinds_of
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record, installed_version
 from specsolve._names import RUN
 from specsolve.errors import LayoutError
@@ -54,7 +54,7 @@ def read_outputs(directory: Path) -> frozenset[Output]:
     A name this package has no output for is dropped rather than refused: a
     later specsolve added it, and the rest of the answer is in this layout.
     """
-    return frozenset(name for name in json.loads((directory / 'format.json').read_text())['outputs'] if is_output(name))
+    return frozenset(OUTPUTS).intersection(json.loads((directory / 'format.json').read_text())['outputs'])
 
 
 def other_layout(directory: Path, layout: int = ANSWER_LAYOUT) -> str | None:
