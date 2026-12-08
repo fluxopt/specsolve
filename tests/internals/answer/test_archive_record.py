@@ -12,10 +12,9 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._answer.layout import ANSWER_LAYOUT, METRICS_FILE
+from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._answer.records import Provenance, settings_of
 from specsolve._api import _provenance
-from specsolve._archive_layout import ANSWER_DIR
 from specsolve._names import RUN
 from specsolve.types import Metrics
 from tests.conftest import load_by_scenario
@@ -57,7 +56,7 @@ class TestWhatAnArchiveRecordsOfEachSolve:
             'the sizes, the counters, one clock per phase in the order the phases run, the run that took them, '
             'then the sweep slice, null here'
         )
-        written = pl.read_parquet(tmp_path / 'case' / ANSWER_DIR / METRICS_FILE)
+        written = pl.read_parquet(tmp_path / 'case' / 'answer' / 'metrics.parquet')
         assert written.columns == list(Metrics._fields), "and the file carries the type's columns, in its order"
         assert written.height == 1, 'one solve writes one row'
         assert (taken.solves, taken.solver_instances) == (1, 1), (
@@ -70,7 +69,7 @@ class TestWhatAnArchiveRecordsOfEachSolve:
     ) -> None:
         """A member short of a column is refused by name; the layout stamp does not catch it."""
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case')
-        metrics = tmp_path / 'case' / ANSWER_DIR / METRICS_FILE
+        metrics = tmp_path / 'case' / 'answer' / 'metrics.parquet'
         pl.read_parquet(metrics).drop('write_seconds').write_parquet(metrics)
 
         with pytest.raises(
@@ -132,7 +131,7 @@ class TestTheProvenanceARecordCarries:
     ) -> None:
         """The version is what a later reader names when it refuses a layout it no longer reads."""
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'solution')
-        out = tmp_path / 'solution' / ANSWER_DIR
+        out = tmp_path / 'solution' / 'answer'
 
         assert json.loads((out / 'format.json').read_text()) == {
             'layout': ANSWER_LAYOUT,
