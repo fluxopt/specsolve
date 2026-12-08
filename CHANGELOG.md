@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- docs(benchmarks): a page shows how each December engine PR changes build time ([#2358](https://github.com/fluxopt/specsolve/pull/2358))
+- docs(benchmarks): a page shows how #2342, #2308 and #2300 change build time, model by model ([#2358](https://github.com/fluxopt/specsolve/pull/2358))
 - docs(benchmarks): the benchmarks page shows numbers measured after 0.13.0 ([#2349](https://github.com/fluxopt/specsolve/pull/2349))
 - perf(engine): a constraint with no condition of its own builds faster where its variable's condition leaves rows out ([#2341](https://github.com/fluxopt/specsolve/pull/2341))
 - perf(engine): a constraint that sums a variable over the dimensions the variable's condition reads builds faster ([#2339](https://github.com/fluxopt/specsolve/pull/2339))
