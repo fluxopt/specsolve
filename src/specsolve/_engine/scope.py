@@ -86,7 +86,7 @@ class Scope:
         entry = self.program.parameters[parameter]
         if entry.missing != 'absent':
             return False
-        return self.attached.parameter_rows[parameter] < self.attached.product_size(entry.dims)
+        return not self.attached.is_dense(parameter)
 
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
         """Cross join of the dimension tables: labels and positions, nothing else.
