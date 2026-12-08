@@ -759,7 +759,7 @@ class TestWhenTheSolverIsLoadedAgain:
         ],
     )
     def test_the_digest_moves_where_no_rung_can_reach(self, edited, count):
-        """A type, a comparison and the sense come from the YAML; the counts frame where one hashed vector ends."""
+        """A type, a comparison and the sense come from the YAML; the counts mark where one hashed vector ends."""
         tables = _reach_tables(UPDATE_REACH)
         if count is None:
             moved = _reach_tables(override(UPDATE_REACH, **edited))

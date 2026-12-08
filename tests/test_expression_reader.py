@@ -36,7 +36,9 @@ class TestWhatEvaluateReads:
     def test_a_name_or_an_expression_reads_its_value_at_the_solution(self, result, archive):
         """A declared name and its body are one expression, in either written form, and evaluate archives neither."""
         declared = result.evaluate('total_gen')
-        assert declared.columns == ['snapshot', 'value'], 'an expression table is (dims…, value), dims sorted by name'
+        assert declared.columns == ['snapshot', 'value'], (
+            'an expression table is (dims…, value), dimensions sorted by name'
+        )
         assert dict(zip(declared['snapshot'], declared['value'], strict=True)) == pytest.approx(
             {0: 50.0, 1: 120.0, 2: 80.0}
         ), 'balance pins total_gen to load, so the reader must hand back exactly the load values'

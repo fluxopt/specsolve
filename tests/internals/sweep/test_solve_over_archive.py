@@ -103,7 +103,7 @@ class TestArchivingAsTheFoldGoes:
             assert written.columns == list(row_type._fields), f'{table}: the columns a single solve writes, no key'
             assert written['slice_axis'].unique().to_list() == [runs.key_name], 'the axis the sweep is cut on'
             assert written['slice'].to_list() == [str(key) for key in runs.keys], 'each slice key as text'
-            assert getattr(runs, reader).columns == [runs.key_name, *written.columns], 'what is held is it, keyed'
+            assert getattr(runs, reader).columns == [runs.key_name, *written.columns], 'what is stored is it, keyed'
 
         assert answer_of(runs).equals(answer_of(priced))
         assert runs.primal('soc').equals(priced.primal('soc')), 'a reader answers off the disk as off memory'
