@@ -12,12 +12,13 @@ import yaml as pyyaml
 from mathspec import program as mp
 
 import specsolve as sps
-from specsolve._engine import assembly, queries
+from specsolve._engine import assembly, indices, queries
+from specsolve._engine import assumptions as _assumptions
 from specsolve._names import COEFF, ROW
 from specsolve._sinks.highs import Highs
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.conftest import PORT_REFERENCES, build_program, dispatch_spec_path, expanded, port_sources, port_spec
-from tests.differential import differential
+from tests.differential import RTOL, differential
 from tests.fixtures import raw_of
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import (
@@ -55,7 +56,53 @@ def _written(tmp_path: Path, name: str, spec: dict, sources: dict) -> str:
     return (tmp_path / f'{name}.lp').read_text()
 
 
+def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set]:
+    """What one build queried: constraints, variables' bounds, dimensions indexed, and dimensions of assumptions."""
+    seen: dict[str, set] = {'constraint': set(), 'variable': set(), 'indexed': set(), 'assumption': set()}
+    expression, bounds = queries.QueryBuilder.expression, queries.QueryBuilder.bounds
+    table, narrowed = indices.table, _assumptions.narrowed
+
+    def spied_expression(self, e, what, **kwargs):
+        if what.startswith("constraint '"):
+            seen['constraint'].add(what.split("'")[1])
+        return expression(self, e, what, **kwargs)
+
+    def spied_bounds(self, table, name, v):
+        seen['variable'].add(name)
+        return bounds(self, table, name, v)
+
+    def spied_table(scope, dims, *args, **kwargs):
+        seen['indexed'].add(tuple(dims))
+        return table(scope, dims, *args, **kwargs)
+
+    def spied_narrowed(scope, dims, where):
+        seen['assumption'].update(dims)
+        return narrowed(scope, dims, where)
+
+    monkeypatch.setattr(queries.QueryBuilder, 'expression', spied_expression)
+    monkeypatch.setattr(queries.QueryBuilder, 'bounds', spied_bounds)
+    monkeypatch.setattr(indices, 'table', spied_table)
+    monkeypatch.setattr(_assumptions, 'narrowed', spied_narrowed)
+    sps.build(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES).close()
+    return seen
+
+
 class TestAnEntryThatHoldsNoRow:
+    @pytest.mark.parametrize(('kind', 'name'), [
+        pytest.param('constraint', 'over_nothing', id='a-constraint-over-a-dimension-without-a-label'),
+        pytest.param('constraint', 'admits_nothing', id='a-constraint-whose-where-admits-no-row'),
+        pytest.param('variable', 'y', id='a-variable-over-a-dimension-without-a-label'),
+        pytest.param('indexed', ('e',), id='an-entry-over-a-dimension-without-a-label-is-indexed-without-a-query'),
+        pytest.param('assumption', 'e', id='an-assumption-over-a-dimension-without-a-label'),
+    ])  # fmt: skip
+    def test_an_entry_that_holds_no_row_is_not_queried(self, monkeypatch, kind, name):
+        assert name not in _read(monkeypatch)[kind], f'{name} holds no row, yet the build queried it'
+
+    def test_an_entry_that_holds_a_row_is_still_queried(self, monkeypatch):
+        seen = _read(monkeypatch)
+        assert seen['constraint'] == {'live'}, 'only `live` holds a row, and it has to be queried'
+        assert seen['variable'] == {'x'}, 'only `x` holds a column, and its bounds have to be queried'
+
     @pytest.mark.parametrize(('spec', 'sources', 'without'), [
         pytest.param(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES, EMPTY_ENTRIES_SPEC | {
             'constraints': {'live': EMPTY_ENTRIES_SPEC['constraints']['live']}, 'assumptions': {}},
@@ -139,6 +186,78 @@ class TestTheConstantSideOfAConstraint:
             DataError, match="constraint 'import_limit': parameter 'capacity' covers 1 fewer coordinates"
         ):
             sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES)
+
+
+#: `delayed` claims a unit only where its `delay` is positive, as PyPSA's links
+#: read a port's flow an earlier snapshot only where the port has a delay.
+DELAYED = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {}},
+    'parameters': {'delay': {'dims': ['g'], 'dtype': 'int'}},
+    'variables': {'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 1}}},
+    'expressions': {
+        'arrival': {
+            'dims': ['t', 'g'],
+            'cases': {'delayed': {'when': 'delay > 0', 'expression': 'shift(p, along=t, offset=1, edge=0)'}},
+            'otherwise': 'p',
+        }
+    },
+    'constraints': {'capped': {'dims': ['t', 'g'], 'expression': 'arrival <= 0.5'}},
+    'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
+}
+
+
+def _delayed_sources(delay: list[int]) -> dict[str, Any]:
+    return {'t': [0, 1, 2, 3], 'g': ['a', 'b'], 'delay': pl.DataFrame({'g': ['a', 'b'], 'value': delay})}
+
+
+class TestWhatABuildSkips:
+    """A region that claims no coordinate builds no term, and one the data settles is not read."""
+
+    @pytest.mark.parametrize(('delay', 'terms', 'objective'), [
+        pytest.param([0, 0], 1, 4.0, id='a-region-that-claims-no-unit-builds-no-term'),
+        pytest.param([1, 0], 2, 4.5, id='a-region-that-claims-a-unit-builds-its-term'),
+    ])  # fmt: skip
+    def test_a_region_builds_a_term_only_where_it_claims_a_coordinate(self, monkeypatch, delay, terms, objective):
+        """A region claiming nothing read the full product of its dimensions to cut it away, as most PyPSA links do."""
+        built, expression = [], queries.QueryBuilder.expression
+
+        def spied(self, e, what, **kwargs):
+            found = expression(self, e, what, **kwargs)
+            if what == "constraint 'capped' lhs":
+                built.append(len(found.linear))
+            return found
+
+        monkeypatch.setattr(queries.QueryBuilder, 'expression', spied)
+        with differential(DELAYED, _delayed_sources(delay)) as run:
+            assert run.oracle == pytest.approx(objective, rel=RTOL), 'a delayed unit frees its last p up to 1'
+        assert built == [terms], f'`capped` builds {terms} term(s): one per region that claims a unit'
+
+    @pytest.mark.parametrize(('delay', 'objective'), [
+        pytest.param([0, 0], 4.0, id='settled-false'),
+        pytest.param([1, 1], 5.0, id='settled-true'),
+    ])  # fmt: skip
+    def test_a_region_the_data_settles_is_written_out_without_reading_its_condition(
+        self, monkeypatch, delay, objective
+    ):
+        """`delay > 0` holds at no unit or at every unit, so `specialized` leaves no `cases:` and no region is read."""
+        read, narrowed, programs, init = [], queries.narrowed, [], assembly.Assembly.__init__
+
+        def spied_narrowed(scope, dims, where):
+            read.append(tuple(dims))
+            return narrowed(scope, dims, where)
+
+        def spied_init(self, attached, *args):
+            programs.append(attached.program)
+            init(self, attached, *args)
+
+        monkeypatch.setattr(queries, 'narrowed', spied_narrowed)
+        monkeypatch.setattr(assembly.Assembly, '__init__', spied_init)
+        with differential(DELAYED, _delayed_sources(delay)) as run:
+            assert run.oracle == pytest.approx(objective, rel=RTOL), 'a delayed unit frees its last p up to 1'
+        assert not read, f'a region whose condition the data settles was read over {read}'
+        capped = programs[0].constraints['capped']
+        left = [e for e in mp.walk(capped.lhs, capped.rhs) if isinstance(e, mp.Cases)]
+        assert not left, f'the build reads {left}, where the data settled every region of it'
 
 
 # --- shortcuts ---
