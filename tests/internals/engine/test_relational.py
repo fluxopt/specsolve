@@ -601,7 +601,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix, model._built.tables.qmatrix
 
         computed = coefficients()
-        monkeypatch.setattr(indices.Indexed, 'dense', property(lambda self: False))
+        monkeypatch.setattr(indices.Placement, 'dense', property(lambda self: False))
         joined = coefficients()
 
         for part, by_coordinate, by_join in zip(('linear', 'quadratic'), computed, joined, strict=True):

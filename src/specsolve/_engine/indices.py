@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class Indexed:
-    """One entry's index table, and the contiguous run of solver indices it owns.
+class Placement:
+    """Where one entry sits in the solver's vector: its index table, and the contiguous run of solver indices it owns.
 
     Attributes:
         dims: The entry's dimensions, in the order it declares them.
@@ -58,7 +58,7 @@ class Indexed:
         """This entry's share of a solver vector — a slice, never a join."""
         return values.slice(self.start, self.height)
 
-    def valued(self, values: pl.Series) -> pl.LazyFrame:
+    def by_coordinate(self, values: pl.Series) -> pl.LazyFrame:
         """``(dims…, values.name)``: each coordinate beside its [`share`][] of *values*, in index order.
 
         Projected after the share is attached, never ``select(*dims)`` first:
@@ -120,7 +120,7 @@ def table(
     Returns:
         ``(dims…, index)`` in that column order and in index order; the next
         free index is ``start`` plus its height, each column in one chunk, so
-        a table laid out against it is written as one parquet row group
+        a table of values by coordinate on it is written as one parquet row group
         rather than one per chunk the cross join left. With no dimensions it is
         ``([`UNIT`][], index)``, the column a reader keys a scalar on, since selecting
         nothing drops the empty product's one row.
@@ -145,15 +145,15 @@ def table(
     return _numbered(in_position_order(surviving, position), dims, index, start)
 
 
-def indexed(
+def placement(
     scope: Scope,
     of: tuple[str, object],
     dims: tuple[str, ...],
     condition: program.Mask | None,
     table: pl.DataFrame,
     start: int,
-) -> Indexed:
-    """Entry *of*'s [`Indexed`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
+) -> Placement:
+    """Entry *of*'s [`Placement`][] over *table*, which [`table`][] built for it from *start* under *condition*, or [`nothing`][].
 
     Its presence is the coordinates *condition* admits over the dimensions it
     reads ([`admitted`][], read already), where those crossed with the other
@@ -165,15 +165,15 @@ def indexed(
     """
     height = table.height
     if height == scope.attached.product_size(dims):
-        return Indexed(dims, table.lazy(), start, height, None)
+        return Placement(dims, table.lazy(), start, height, None)
     condition_dims = _condition_dims(dims, condition)
     if condition_dims and len(condition_dims) < len(dims):
         assert condition is not None
         kept = admitted(scope, condition_dims, condition)
         if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in condition_dims)) == height:
-            return Indexed(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
+            return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
     coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
-    return Indexed(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
+    return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:

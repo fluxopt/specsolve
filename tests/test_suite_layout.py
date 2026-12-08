@@ -1,4 +1,4 @@
-"""How the suite is laid out, checked rather than reviewed.
+"""Where each test stands in the suite, checked rather than reviewed.
 
 A model, a helper or a fixture two test modules share lives in
 ``tests/models.py`` or ``tests/conftest.py``. Importing it from the test module

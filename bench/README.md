@@ -740,14 +740,14 @@ runs `pytest bench -k test_sweep`.
 
 ## Reading an answer back
 
-`test_read` prices what a solve costs after the solver returns: the answer laid
-out against the build as a `Result`, with what `solve` attaches to it
+`test_read` prices what a solve costs after the solver returns: the answer by
+coordinate of the build, as a `Result`, with what `solve` attaches to it
 (`Model._with_record_fields`), then every value read back — `frames`
 collects each variable's primal and each constraint's dual and activity,
 `parquet` writes the answer as an archive holds it. The answer is built before the clock rather than
 solved for (`read_setup`): every column and row zero, reported optimal, and no
 duals for a model with an integer variable, which is what a real solve leaves.
-The cost is set by how many values are laid out, not what they are, so no
+The cost is set by how many values are set by coordinate, not what they are, so no
 solver runs and every rung is affordable. It is sink-free and specsolve-only —
 the other libraries read their answer back inside their solve — and its phases
 are `read-frames` and `read-parquet`, rendered by `bench.tidy` alone.

@@ -374,7 +374,7 @@ class TestAZipAndADirectory:
         spread = sorted(
             f.relative_to(tmp_path / 'case').as_posix() for f in (tmp_path / 'case').rglob('*') if f.is_file()
         )
-        assert spread == packed, 'the same members, laid out instead of packed'
+        assert spread == packed, 'the same members, as files instead of packed'
 
         loose = sps.read_archive(tmp_path / 'case')
         unpacked = sps.read_archive(tmp_path / 'case.zip', tmp_path / 'out')

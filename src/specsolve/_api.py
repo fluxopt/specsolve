@@ -562,7 +562,7 @@ class Model:
         solver_options: Mapping[str, object] | None,
         also_record: Sequence[str],
     ) -> Result:
-        """*answer* as [`solve`][] hands it back: the vectors laid out, with what only this model knows of the solve.
+        """*answer* as [`solve`][] hands it back: the vectors by coordinate, with what only this model knows of the solve.
 
         That is the record fields for when the solve ended and its provenance,
         and the spec an archive writes beside them; the read-back fills the

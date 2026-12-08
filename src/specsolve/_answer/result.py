@@ -1,7 +1,7 @@
 """What a caller reads back — a solve's [`Result`][], a build's [`Diagnostics`][].
 
 A [`Result`][] reads one [`Answer`][specsolve._answer.Answer]: one finished
-table per entry, its values already laid out over the build's coordinates.
+table per entry, each value already beside its coordinate.
 ``archive=`` writes one to disk, and [`read_result`][] reads it back out of an
 archive's ``answer/``.
 """
@@ -324,8 +324,8 @@ class Result:
     #: What [`evaluate`][] reads through. ``None`` after [`close`][], which is what
     #: "closed" means.
     _expressions: Expressions | None = field(default_factory=Expressions)
-    #: One ``(dims…, value)`` table per constraint, laid out exactly as the
-    #: duals, carrying the certificate an infeasible solve left.
+    #: One ``(dims…, value)`` table per constraint, by coordinate exactly as the
+    #: duals are, carrying the certificate an infeasible solve left.
     #: Empty on every solve that was not infeasible.
     _dual_rays: Mapping[str, pl.LazyFrame] | None = None
     #: Why there is no certificate — the status, or the solver setting that
@@ -450,7 +450,7 @@ class Result:
         if self._expressions is None:
             raise SpecsolveError(
                 f'cannot read {what}: this result was closed, and closing releases its values and its '
-                f'hold on the coordinates they lay out over. Tables already read stay valid — they are '
+                f'hold on the coordinates they stand at. Tables already read stay valid — they are '
                 f'their own data — so read what you need before close(), or drop the `with` and close '
                 f'when you are done.'
             )

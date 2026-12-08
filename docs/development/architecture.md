@@ -195,7 +195,7 @@ flowchart TB
     RUN --> VECTORS(["the solver's vectors and status"])
 
     subgraph READBACK["readback · Model.solve"]
-        LAYOUT["result, _engine/readback.py<br/>each vector laid out by coordinate"]
+        LAYOUT["result, _engine/readback.py<br/>each vector by coordinate"]
     end
     VECTORS --> LAYOUT
     LAYOUT --> RESULT(["Result over an Answer<br/>record · metrics · tables · reasons"])
@@ -583,7 +583,7 @@ The names the code uses for its own parts. The names a caller meets are in
   presence, keyed by the dimensions the entry's condition reads. An entry
   built at every coordinate of its dimensions is dense and has none. A term
   placed on a dense entry computes its index from its own coordinate, and a
-  term placed on any other entry joins the index table (`Indexed`).
+  term placed on any other entry joins the index table (`Placement`).
 
 **Assembly** and **standing build**
 : An `Assembly` is one build in progress: the index tables and the shares
@@ -643,6 +643,16 @@ The names the code uses for its own parts. The names a caller meets are in
   (`grid`). `AttachedSources.positions` gives it for any dimensions the data
   declares.
 
+**Placement**
+: Where one entry sits in the solver's vector: its index table and the
+  contiguous run of solver indices it takes (`Placement`, `indices.py`).
+
+**By coordinate**
+: A solver vector's share for one entry, each value beside its coordinate in
+  index order: how a solution becomes the entry's table
+  (`Placement.by_coordinate`, and `readback.by_coordinate` with its labels as
+  strings). Read by position is the same values keyed by position instead.
+
 **Read by position** and **read by join**
 : Two ways to line data up with a table. Read by join, it is keyed by its
   dimension columns and joined on them. Read by position, it is keyed by each
@@ -662,6 +672,7 @@ Each word on the left is a retired name for a part of the code.
 | `positional term`, `positional terms` | a term read by position |
 | `join path` | read by join |
 | `parameter column`, `parameter columns` | a parameter read by position |
+| `laid out`, `lays out` | by coordinate, for a vector's values beside their coordinates |
 
 ## Extension checklists
 
