@@ -455,14 +455,15 @@ class QueryBuilder:
         """
         if isinstance(e, program.WindowSum):
             return self._empty_sums(window_term(self.scope, p, e, self.context))
-        if isinstance(e, program.Join):
-            refuse_a_term_without_the_dims(p, e.columns.dropped_dims, self.context, 'at(by=)')
-            return replace(self._remap_term(p, e.columns), presences=self._pulled_back(p, e.columns))
-        if isinstance(e.operand, program.Join) and e.operand.columns.axes:
-            columns = e.operand.columns
-            over = list(columns.dropped_dims)
-            refuse_a_term_without_the_dims(p, over, self.context, f'sum(by=) over {over}')
-            return self._empty_sums(self._remap_term(p, columns))
+        lookup = isinstance(e, program.Join)
+        if lookup or (isinstance(e.operand, program.Join) and e.operand.columns.axes):
+            columns = e.columns if isinstance(e, program.Join) else e.operand.columns
+            operator = 'at(by=)' if lookup else f'sum(by=) over {list(columns.dropped_dims)}'
+            refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, operator)
+            relation = mapping(self.scope.attached.relations, columns)
+            table, dims = walk_join(p.table, relation, columns, p.dims, p.carried)
+            remapped = Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
+            return replace(remapped, presences=self._pulled_back(p, columns)) if lookup else self._empty_sums(remapped)
         over = tuple(axis.dimension for axis in e.over)
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
@@ -514,11 +515,6 @@ class QueryBuilder:
             return Presence(*walk_join(widened, table, a, p.dims))
 
         return tuple(pulled(x) for x in p.presences)
-
-    def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
-        table, dims = walk_join(p.table, mapping(self.scope.attached.relations, columns), columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.

@@ -171,10 +171,6 @@ class _ConditionWalk:
         alias = f'__where {label} {next(self.serial)}__'
         return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
-    def _holding(self, operand: program.Mask, dims: tuple[str, ...], alias: str) -> pl.LazyFrame:
-        """``(dims…, alias)``, true where *operand* holds and no row elsewhere."""
-        return narrowed(self.scope, dims, operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
-
     def walk(self, p: program.Condition) -> pl.Expr:
         """*p* as a boolean column of the walk's table, its leaves joined on as they are reached."""
         scope = self.scope
@@ -212,21 +208,24 @@ class _ConditionWalk:
         if isinstance(p, program.TranslatedCondition):
             on = scope.in_dimension_order(p.dims)
             assert p.along in on, f"a shift along '{p.along}' is read at a table carrying it"
-            grouping = Grouping.of(scope.attached, p.along, None)
+            grouping, held = Grouping.of(scope.attached, p.along, None), narrowed(scope, on, p.operand).select(*on)
+            moved = pl.col(GROUP_RANK) + p.offset
             alias = self._join_reduction(
                 f'shift {p.along}',
-                lambda a: grouping.remap(self._holding(p.operand, on, a), [a], on, moved=pl.col(GROUP_RANK) + p.offset),
+                lambda a: grouping.remap(held.with_columns(pl.lit(value=True).alias(a)), [a], on, moved=moved),
                 on,
             )
             return pl.col(alias).fill_null(value=False)
         if isinstance(p, program.JoinedCondition):
-            on = scope.in_dimension_order(p.dims)
             dims = scope.in_dimension_order(p.operand.dims)
-            relation = mapping(scope.attached.relations, p.columns)
+            relation, held = (
+                mapping(scope.attached.relations, p.columns),
+                narrowed(scope, dims, p.operand).select(*dims),
+            )
             alias = self._join_reduction(
                 f'at {p.columns.name}',
-                lambda a: walk_join(self._holding(p.operand, dims, a), relation, p.columns, dims, [a])[0],
-                on,
+                lambda a: walk_join(held.with_columns(pl.lit(value=True).alias(a)), relation, p.columns, dims, [a])[0],
+                scope.in_dimension_order(p.dims),
             )
             return pl.col(alias).fill_null(value=False)
         if isinstance(p, program.DimensionComparison):

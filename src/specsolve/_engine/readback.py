@@ -48,7 +48,8 @@ type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
 def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> ConstraintRow:
     """One built constraint row, spelled back out. See [`row`][specsolve._api.Model.row].
 
-    A label is cast to its dimension's type, so a wrong type and an unknown
+    Its terms are in the matrix's order, each coordinate one string, as a
+    row's variables may have different dimensions. A label is cast to its dimension's type, so a wrong type and an unknown
     ``Enum`` label fail alike.
 
     Raises:
@@ -89,10 +90,19 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     starts = model.tables.row_starts
     coefficients = model.tables.matrix.slice(int(starts[at]), int(starts[at + 1] - starts[at]))
     stated = model.tables.rows.slice(at, 1)
+    named = [
+        table.select(
+            pl.lit(variable).alias('variable'),
+            coordinate_expr(table.drop(COEFF).schema).alias('coordinate'),
+            pl.col(COEFF).alias('coefficient'),
+        )
+        for variable, table in _members(model.attached, model.variables, coefficients, COL, (COEFF,)).items()
+    ]
+    empty = pl.DataFrame(schema={'variable': pl.String, 'coordinate': pl.String, 'coefficient': pl.Float64})
     return ConstraintRow(
         name=name,
         coordinate=ordered,
-        terms=_named_terms(model, coefficients),
+        terms=pl.concat(named) if named else empty,
         sense=str(stated.item(0, 'sense')),
         constant=float(stated.item(0, 'constant')),
     )
@@ -139,40 +149,6 @@ def _members(
         )
         out[name] = _as_strings(table, attached, placement.dims).pipe(collected)
     return out
-
-
-def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
-    """``(variable, coordinate, coefficient)`` for one row's coefficients, in the matrix's order.
-
-    ``coordinate`` is one string, as a row's variables may have different dimensions.
-    """
-    wanted = coefficients[COL].to_numpy()
-    named = []
-    for variable, placement in model.variables.items():
-        inside = wanted[(wanted >= placement.start) & (wanted < placement.start + placement.height)]
-        if not inside.size:
-            continue
-        at = pl.Series('#position', inside - placement.start, dtype=pl.UInt32)
-        picked = placement.table.select(pl.col(COL), *(pl.col(d) for d in placement.dims)).select(pl.all().gather(at))
-        schema = placement.table.collect_schema()
-        rendered = coordinate_expr({d: schema[d] for d in placement.dims})
-        named.append(
-            picked.select(
-                pl.col(COL).alias(COL),
-                pl.lit(variable).alias('variable'),
-                rendered.alias('coordinate'),
-            ).pipe(collected)
-        )
-    owners = (
-        pl.concat(named)
-        if named
-        else pl.DataFrame(schema={COL: pl.Int64, 'variable': pl.String, 'coordinate': pl.String})
-    )
-    return (
-        coefficients.with_columns(pl.col(COL).cast(pl.Int64))
-        .join(owners.with_columns(pl.col(COL).cast(pl.Int64)), on=COL, how='left', maintain_order='left')
-        .select('variable', 'coordinate', pl.col(COEFF).alias('coefficient'))
-    )
 
 
 def file_names(model: BuiltModel) -> Names:

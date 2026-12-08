@@ -158,7 +158,11 @@ class Assembly:
     """
 
     def __init__(self, attached: AttachedSources, measured: Measured, lap: Lap) -> None:
-        """Start a build of the program *attached* holds, the expressions it reads twice collected into memory."""
+        """Start a build of the program *attached* holds, the expressions it reads twice collected into memory.
+
+        It collects in memory where the columns or the rows the model would
+        have with no ``where``, whichever is more, stay within [`IN_MEMORY_REACH`][].
+        """
         self.program = attached.program
         self.lap = lap
         self.attached = attached
@@ -173,6 +177,11 @@ class Assembly:
         self.n_rows = 0
         self.n_sets = 0
         self._empty_tables = {}
+        reach = max(
+            sum(attached.product_size(entry.dims) for entry in entries.values())
+            for entries in (self.program.variables, self.program.constraints)
+        )
+        self.collects_in_memory = reach <= IN_MEMORY_REACH
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
@@ -195,7 +204,7 @@ class Assembly:
 
         for name in variables:
             place(name)
-        with in_memory(self._reach() <= IN_MEMORY_REACH):
+        with in_memory(self.collects_in_memory):
             cols = [self._timed('variable', name, self._build_variable, name, variables[name]) for name in order]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
@@ -244,7 +253,7 @@ class Assembly:
         self.n_cols, self.n_rows = tables.column_count, tables.row_count
         cols, rows, matrix, starts = tables.cols, tables.rows, tables.matrix, tables.row_starts
         obj, quad, constant = tables.obj, tables.quad, tables.objective_constant
-        with in_memory(self._reach() <= IN_MEMORY_REACH):
+        with in_memory(self.collects_in_memory):
             self.lap('build', 'splice', None)
             for name, v in self.program.variables.items():
                 placement = self.variables[name]
@@ -310,13 +319,6 @@ class Assembly:
             return build(*args, **kwargs)
         finally:
             self.lap('build', step, entry)
-
-    def _reach(self) -> int:
-        """The columns or the rows the model would have with no ``where``, whichever is more, known before the build."""
-        return max(
-            sum(self.attached.product_size(entry.dims) for entry in entries.values())
-            for entries in (self.program.variables, self.program.constraints)
-        )
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
         """One variable's share of ``cols``, in index order: ``cols`` carries no ``COL``, so a row's position is its column."""
