@@ -44,7 +44,7 @@ from specsolve._engine.assembly import build as build_model
 from specsolve._engine.attaching import attach
 from specsolve._inputs import Label, Source, SpecLike, as_program, as_spec, expression_node
 from specsolve._sinks.solver import Basis
-from specsolve._sinks.text import NUMBERED
+from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import refuse_unknown_sources, tidy_sources
 from specsolve._start import read_start, refuse_unknown_start_word
 from specsolve.errors import SpecsolveError, SpecsolveWarning

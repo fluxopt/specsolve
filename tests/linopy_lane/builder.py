@@ -26,7 +26,7 @@ import xarray as xr
 from mathspec import program
 
 from specsolve._messages import negative_window_message, non_finite_message
-from specsolve._sinks.capabilities import Capabilities, Capability, spelled
+from specsolve._sinks.tables import Capabilities, Capability, spelled
 from specsolve.errors import DataError, SpecsolveError
 from tests.linopy_lane import absence
 from tests.linopy_lane._notes import note

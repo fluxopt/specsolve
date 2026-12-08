@@ -255,8 +255,8 @@ class TestWhatMayImportWhat:
         """The fence that keeps an optional dependency optional."""
         offenders = {}
         for family, members in _families().items():
-            shareable = {f'specsolve._sinks.{name}' for name in ('tables', 'capabilities', FAMILY_SHARED[family])}
-            for member in sorted(members | {FAMILY_SHARED[family]}):
+            shareable = {f'specsolve._sinks.{name}' for name in ('tables', *FAMILY_SHARED.get(family, ()))}
+            for member in sorted(members | set(FAMILY_SHARED.get(family, ()))):
                 reached = {
                     name
                     for name in _imported(ast.parse((SINKS / f'{member}.py').read_text()))
@@ -366,8 +366,8 @@ def _api_problems(module: Any, declared: set[str]) -> list[str]:
 
 SINKS = PKG / '_sinks'
 
-#: The one module each sink family shares: the solver lifecycle, the text renderings.
-FAMILY_SHARED = {'solvers': 'solver', 'writers': 'text'}
+#: The module a sink family shares beside its members: the solver lifecycle. Both writers are one module.
+FAMILY_SHARED = {'solvers': ('solver',)}
 
 
 def _families() -> dict[str, set[str]]:
@@ -575,7 +575,7 @@ class TestTheSinksAndTheSharedFunctions:
         from specsolve._sinks import SOLVERS, WRITERS, Solver
 
         families = _families()
-        shared = {'__init__', 'tables', 'capabilities', *FAMILY_SHARED.values()}
+        shared = {'__init__', 'tables', *(name for names in FAMILY_SHARED.values() for name in names)}
         held = families['solvers'] | families['writers']
         on_disk = {path.stem for path in SINKS.glob('*.py')} - shared
         assert held == on_disk, f'sink modules and registry keys disagree: {sorted(held ^ on_disk)}'
@@ -599,7 +599,7 @@ class TestTheSinksAndTheSharedFunctions:
         """Both families answer the capability axis, in one vocabulary."""
 
         from specsolve._sinks import SOLVERS, WRITERS
-        from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
+        from specsolve._sinks.tables import ALL_CAPABILITIES, Capabilities
 
         described = {f'solver {name}': held.capabilities for name, held in SOLVERS.items()}
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}

@@ -595,10 +595,10 @@ class TestAPushThatRaises:
     def test_a_push_that_stops_part_way_drops_the_solver(self, monkeypatch, solver_name):
         """A push that raised after one coefficient left the loaded solver with a stale copy, so the change undone pushed nothing."""
         member = SOLVERS[solver_name]
-        change = member._change_coefficients
+        push = member._push
 
-        def stop_after_one(self, rows, cols, values):
-            change(self, rows[:1], cols[:1], values[:1])
+        def stop_after_one(self, tables, rows, cols, values):
+            push(self, tables, rows[:1], cols[:1], values[:1])
             raise KeyboardInterrupt
 
         with (
@@ -608,7 +608,7 @@ class TestAPushThatRaises:
             model.solve(solver_name)
             doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
             with monkeypatch.context() as patched:
-                patched.setattr(member, '_change_coefficients', stop_after_one)
+                patched.setattr(member, '_push', stop_after_one)
                 with pytest.raises(KeyboardInterrupt):
                     model.update({'eff': doubled}).solve(solver_name)
             got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name).objective
@@ -619,7 +619,7 @@ class TestAPushThatRaises:
         member = SOLVERS[solver_name]
         close, closed = member.close, []
 
-        def interrupted(self, rows, cols, values):
+        def interrupted(self, tables, rows, cols, values):
             raise KeyboardInterrupt
 
         def counted(self):
@@ -630,7 +630,7 @@ class TestAPushThatRaises:
             model.solve(solver_name)
             doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
             with monkeypatch.context() as patched:
-                patched.setattr(member, '_change_coefficients', interrupted)
+                patched.setattr(member, '_push', interrupted)
                 patched.setattr(member, 'close', counted)
                 with pytest.raises(KeyboardInterrupt):
                     model.update({'eff': doubled}).solve(solver_name)

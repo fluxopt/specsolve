@@ -25,7 +25,7 @@ from specsolve._messages import coordinate_expr, reported_divisor_message, unkno
 from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
-from specsolve._sinks.text import Names
+from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -297,11 +297,9 @@ def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
     not depend on which side a term is written on, and ``-|constant - activity|`` for
     ``==``, which holds only at zero.
     """
-    rows = tables.dense_rows(np.inf)
-    gap = rows.constant - activity.to_numpy()
-    slack = np.where(
-        rows.sense == SENSE_CODES['<='], gap, np.where(rows.sense == SENSE_CODES['>='], -gap, -np.abs(gap))
-    )
+    sense, constant = tables.dense_rows(np.inf)
+    gap = constant - activity.to_numpy()
+    slack = np.where(sense == SENSE_CODES['<='], gap, np.where(sense == SENSE_CODES['>='], -gap, -np.abs(gap)))
     return pl.Series(VALUE, slack, dtype=pl.Float64)
 
 

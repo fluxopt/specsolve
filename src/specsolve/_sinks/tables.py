@@ -1,16 +1,26 @@
-"""What every sink reads, and nothing more.
+"""What every sink reads, and what a sink can ingest of it.
 
-The tables, the scalars a writer needs to size its batching, and the
-projections more than one sink needs — the dense column and row vectors, the
-matrix a chunk at a time — so two sinks cannot disagree about the model they
-loaded.
+The tables, the scalars a writer sizes its batching by, and the projections
+more than one sink needs, so two sinks cannot disagree about the model they
+loaded. A sink declares what it can ingest in one [`Capabilities`][], so a
+construct the language says and a sink cannot take is a refusal naming both
+rather than a ``kError`` from inside a library:
+
+- A sink takes a construct or it does not; nothing is rewritten at the
+  handoff.
+- An exclusion is a pair a sink takes separately and refuses together.
+- What a model needs is read off the tables by [`required`][], which never
+  asks for ``nonconvex_quadratic_objective``: the coefficients' signs decide
+  it. A descriptor still records it, the capability probes check it, and the
+  sink that meets one at solve time sends the caller to the sinks that list it.
+- A descriptor describes the sink as shipped, not the library it wraps.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import polars as pl
 from mathspec import program
@@ -18,56 +28,13 @@ from mathspec import program
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 
 if TYPE_CHECKING:
-    import hashlib
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Collection, Iterator, Mapping
 
     import numpy as np
 
-#: The arrays a sink hands a solver. ``numpy.typing.NDArray`` leaves the shape
-#: parameter ``Any``, and nothing here reads a rank, so these name the dtype
-#: and say only that the shape is a tuple of ints.
-type Floats = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
+#: A solver index array. ``numpy.typing.NDArray`` leaves the shape ``Any``,
+#: and nothing here reads a rank, so this names the dtype alone.
 type Ints = np.ndarray[tuple[int, ...], np.dtype[np.int64]]
-type Bools = np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
-
-
-@dataclass(frozen=True)
-class ColumnVectors:
-    """The per-column vectors a solver sink is handed, each as long as the model has columns."""
-
-    lb: Floats
-    ub: Floats
-    cost: Floats
-    integral: Bools
-
-
-@dataclass(frozen=True)
-class RowVectors:
-    """A sense code and a constant, each as long as the model has rows."""
-
-    sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
-    constant: Floats
-
-
-@dataclass(frozen=True)
-class MatrixChunk:
-    """One chunk of rows ``[lo, hi)`` and the coefficients those rows own.
-
-    ``starts`` is the offset of each row's coefficients within the chunk — what a
-    solver's matrix API asks for. A row with no coefficients takes the next row's
-    offset, and so occupies no span.
-    """
-
-    lo: int
-    hi: int
-    coefficients: pl.DataFrame
-    starts: Ints
-
-    @property
-    def height(self) -> int:
-        """How many rows the chunk spans — coefficients or not."""
-        return self.hi - self.lo
-
 
 #: ``sense`` as a number. The vocabulary is the language's; the order is
 #: arbitrary and shared, since a solver indexes its own spelling with these.
@@ -78,6 +45,52 @@ SENSE_CODES: Mapping[program.ConstraintSense, int] = {
 #: The dtype the ``rows`` table holds a comparison in. Built from
 #: [`SENSE_CODES`][] so a category's index *is* its code.
 SENSE = pl.Enum(list(SENSE_CODES))
+
+#: What a model may need a sink to have.
+Capability = Literal[
+    'integrality',
+    'sos',
+    'quadratic_objective',
+    'nonconvex_quadratic_objective',
+    'quadratic_constraint',
+]
+
+ALL_CAPABILITIES: tuple[Capability, ...] = get_args(Capability)
+
+#: How a capability reads in a sentence.
+_SPELLED: Mapping[str, str] = {
+    'integrality': 'binary or integer variables',
+    'sos': 'special-ordered sets (`sos:`)',
+    'quadratic_objective': 'a quadratic objective',
+    'nonconvex_quadratic_objective': 'a nonconvex quadratic objective',
+    'quadratic_constraint': 'a quadratic constraint',
+}
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    """One sink's answer for every capability, and the pairs it refuses.
+
+    Attributes:
+        supports: The capabilities the sink takes; one left out it cannot.
+        excludes: Sets of capabilities it has individually and refuses together.
+    """
+
+    supports: frozenset[Capability]
+    excludes: tuple[frozenset[Capability], ...] = ()
+
+    def missing(self, required: Collection[Capability]) -> list[Capability]:
+        """Those of *required* this sink cannot take at all, in [`ALL_CAPABILITIES`][] order."""
+        return [c for c in ALL_CAPABILITIES if c in required and c not in self.supports]
+
+    def excluded(self, required: Collection[Capability]) -> frozenset[Capability] | None:
+        """The first set in ``excludes`` that *required* contains, or ``None``."""
+        return next((pair for pair in self.excludes if pair <= set(required)), None)
+
+
+def spelled(capabilities: Collection[str]) -> str:
+    """Capabilities as a refusal names them."""
+    return ', '.join(_SPELLED[c] for c in capabilities)
 
 
 @dataclass(frozen=True)
@@ -105,9 +118,8 @@ class SinkTables:
     row of the tail may own no pair, where every one it had summed to zero.
 
     ``sos`` is ``(set, type, col, weight)`` in ``(set, weight)`` order, one row
-    per member. A sink may be unable to ingest it, as it may ``quad`` and
-    ``qmatrix``: each is a *sink capability*, so a sink without it refuses a
-    model that holds a row of that table.
+    per member. ``sos``, ``quad`` and ``qmatrix`` are each a capability, so a
+    sink without it refuses a model that holds a row of that table.
 
     ``cols``, ``rows`` and ``matrix`` arrive in the solver's own order —
     ``cols`` by column, the other two by row — and ``COL`` and ``ROW`` are
@@ -138,26 +150,6 @@ class SinkTables:
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
 
-    def _spans(self, budget: int | None) -> Iterator[tuple[int, int]]:
-        """The row ranges both chunk readers walk; ``budget=None`` is one span.
-
-        Width is the average row, since a reader pays in nonzeros: 100k rows is
-        900k coefficients in one model and 10M in another.
-        """
-        linear = self.linear_row_count
-        if budget is None:
-            return iter([(0, linear)])
-        return ranges(linear, budget, self.matrix.height / max(1, self.row_count))
-
-    def _span(self, lo: int, hi: int) -> pl.DataFrame:
-        """The coefficients rows ``[lo, hi)`` own.
-
-        Both chunk readers slice through here, so the CSR arithmetic and the
-        half-open ``hi`` bound cannot drift between them.
-        """
-        first = int(self.row_starts[lo])
-        return self.matrix.slice(first, int(self.row_starts[hi]) - first)
-
     @cached_property
     def is_discrete(self) -> bool:
         """Whether the model is discrete: a column is integral, or a set restricts one."""
@@ -168,58 +160,47 @@ class SinkTables:
         """How many rows a sink may load as linear constraints: where the quadratic tail starts, or every row."""
         return int(self.qmatrix[ROW][0]) if self.qmatrix.height else self.row_count
 
-    def dense_columns(self, infinity: float) -> ColumnVectors:
-        """The column vectors over the solver's index, ready to hand over unedited.
+    def dense_columns(self, infinity: float) -> tuple[Any, Any, Any, Any]:
+        """``(lb, ub, cost, integral)`` over the solver's column index, each freshly produced.
 
-        *infinity* is the solver's own spelling of an absent bound. A variable
-        in no objective term costs zero. Every vector returned is freshly
-        produced — nothing aliases the built model.
+        *infinity* is the solver's own spelling of an absent bound, and a bound
+        beyond it is one. A variable in no objective term costs zero.
         """
-        prepared = self.cols.select(
-            _finite(pl.col('lb'), infinity).alias('lb'),
-            _finite(pl.col('ub'), infinity).alias('ub'),
-            (pl.col('vtype') != 'continuous').alias('integral'),
-        )
-        return ColumnVectors(
-            lb=prepared['lb'].to_numpy(),
-            ub=prepared['ub'].to_numpy(),
-            cost=self._dense_cost(),
-            integral=prepared['integral'].to_numpy(),
+        import numpy as np
+
+        return (
+            np.clip(self.cols['lb'].to_numpy(), -infinity, infinity),
+            np.clip(self.cols['ub'].to_numpy(), -infinity, infinity),
+            _scattered(self.column_count, self.obj[COL].to_numpy(), self.obj[COEFF].to_numpy(), 0.0),
+            (self.cols['vtype'] != 'continuous').to_numpy(),
         )
 
-    def _dense_cost(self) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
-        """The objective's linear coefficient per column, zero for a column in no term; ``obj`` is sparse and unordered."""
-        return _scattered(self.column_count, self.obj[COL].to_numpy(), self.obj[COEFF].to_numpy(), 0.0)
+    def dense_rows(self, infinity: float) -> tuple[Any, Any]:
+        """``(sense, constant)`` over the solver's row index: a [`SENSE_CODES`][] byte and a number.
 
-    def dense_rows(self, infinity: float) -> RowVectors:
-        """The row half of [`dense_columns`][], so a chunk of rows is a slice rather than a search.
-
-        It stops at the sense, a [`SENSE_CODES`][] byte, because that is where
-        the solvers part — HiGHS wants ``lower``/``upper``, the others a
-        comparison and constant. A row with no coefficient gets a comparison
-        nothing can fail (``>=`` against ``-infinity``) rather than the
-        ``== 0`` that would be an equality the model never stated.
+        The sense is a code because that is where the solvers part — HiGHS
+        wants ``lower``/``upper``, the others a comparison and constant. A row
+        with no coefficient gets a comparison nothing can fail (``>=`` against
+        ``-infinity``) rather than the ``== 0`` that would be an equality the
+        model never stated.
         """
-        sided = self.rows.select(
-            ROW,
-            pl.col('sense').to_physical().cast(pl.UInt8).alias('op'),
-            'constant',
-        )
-        if sided.height == self.row_count:
-            return RowVectors(sense=sided['op'].to_numpy(), constant=sided['constant'].to_numpy())
-        at = sided[ROW].to_numpy()
-        return RowVectors(
-            sense=_scattered(self.row_count, at, sided['op'].to_numpy(), SENSE_CODES['>=']),
-            constant=_scattered(self.row_count, at, sided['constant'].to_numpy(), -infinity),
+        sense = self.rows['sense'].to_physical().cast(pl.UInt8).to_numpy()
+        constant = self.rows['constant'].to_numpy()
+        if self.rows.height == self.row_count:
+            return sense, constant
+        at = self.rows[ROW].to_numpy()
+        return (
+            _scattered(self.row_count, at, sense, SENSE_CODES['>=']),
+            _scattered(self.row_count, at, constant, -infinity),
         )
 
     @cached_property
     def structure(self) -> bytes:
-        """A digest of everything a re-solve may **not** change.
+        """A 16-byte digest of everything a re-solve may **not** change.
 
         The question a loaded solver asks of a rebuilt model: may I keep what
-        I hold and take the new numbers by value? Bounds, costs and right-hand
-        sides go in that way, and so do a linear row's coefficients
+        I hold and take the new numbers by value? Bounds, costs and constants
+        go in that way, and so do a linear row's coefficients
         ([`push`][specsolve._sinks.solver.Solver.push]); a quadratic
         constraint's linear part is the solver's own question
         ([`keeps`][specsolve._sinks.solver.Solver.keeps]).
@@ -232,8 +213,14 @@ class SinkTables:
         Every vector read has an order contract, so two builds of one model
         agree.
         """
-        return _digest(
-            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(),
+        import hashlib
+
+        import numpy as np
+
+        digest = hashlib.blake2b(
+            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
+        )
+        for vector in (
             self.cols['vtype'].to_physical().to_numpy(),
             self.quad[COL_L].to_numpy(),
             self.quad[COL_R].to_numpy(),
@@ -246,76 +233,36 @@ class SinkTables:
             self.matrix[COL].to_numpy(),
             self.row_starts,
             *(self.sos[column].to_numpy() for column in self.sos.columns),
-        ).digest()
-
-    def sets(self) -> Iterator[tuple[int, pl.Series, pl.Series]]:
-        """Each special-ordered set: its type, member columns, and weights, in ``(set, weight)`` order.
-
-        The type is read off the first member, every member carrying the same
-        one. Nothing here is pushed on an update: a set is [`structure`][].
-        """
-        for members in self.sos.partition_by('set', maintain_order=True):
-            yield members.item(0, 'type'), members.get_column(COL), members.get_column('weight')
-
-    def quadratic_rows(self) -> Iterator[tuple[int, pl.DataFrame]]:
-        """Each row from [`linear_row_count`][] on, ascending, and the ``(col_l, col_r, coeff)`` coefficients it owns.
-
-        One row at a time, since every API that takes a quadratic constraint
-        takes one per call. A row of the tail whose every pair summed to zero
-        owns none, and is still a row: ``0 >= 4`` is infeasible.
-        """
-        owned = {
-            int(row): coefficients.select(COL_L, COL_R, COEFF)
-            for (row,), coefficients in self.qmatrix.group_by(ROW, maintain_order=True)
-        }
-        none = self.qmatrix.clear().select(COL_L, COL_R, COEFF)
-        for row in range(self.linear_row_count, self.row_count):
-            yield row, owned.get(row, none)
-
-    def row_chunks(self, budget: int | None) -> Iterator[MatrixChunk]:
-        """Each chunk of rows with the coefficients it owns — every sink's reader.
-
-        A chunk is a ``slice`` by ``row_starts``, so nothing is sorted or
-        searched. A sink that needs the ``ROW`` indices asks
-        [`matrix_chunk`][] with the chunk's own range, so its spans and coefficients
-        cannot disagree.
-        """
-        for lo, hi in self._spans(budget):
-            yield MatrixChunk(lo, hi, self._span(lo, hi), self.row_starts[lo:hi] - self.row_starts[lo])
+        ):
+            digest.update(np.ascontiguousarray(vector).data)
+        return digest.digest()
 
     def matrix_chunk(self, lo: int, hi: int) -> pl.DataFrame:
         """Rows ``[lo, hi)`` of the matrix with their ``ROW`` indices spelled back out of ``row_starts``."""
         import numpy as np
 
         rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(self.row_starts[lo : hi + 1]))
-        return self._span(lo, hi).with_columns(pl.Series(ROW, rows))
+        first = int(self.row_starts[lo])
+        return self.matrix.slice(first, int(self.row_starts[hi]) - first).with_columns(pl.Series(ROW, rows))
 
 
-def _digest(head: bytes, *vectors: np.ndarray) -> hashlib.blake2b:
-    """A 16-byte blake2b over *head* and then each of *vectors*' bytes, in the order given."""
-    import hashlib
+def required(tables: SinkTables, /) -> frozenset[Capability]:
+    """What the built model in *tables* needs a sink to have.
 
-    import numpy as np
-
-    digest = hashlib.blake2b(head, digest_size=16)
-    for vector in vectors:
-        digest.update(np.ascontiguousarray(vector).data)
-    return digest
-
-
-def _finite(value: pl.Expr, infinity: float) -> pl.Expr:
-    """*value* with each infinity as the finite sentinel the asking solver reads as one.
-
-    A ``NaN`` never arrives: [`tidy_sources`][specsolve._sources.tidy_sources] refuses one in a parameter and the schema
-    one written in the file.
+    Read off what was built rather than what the file declares: a square the
+    data prices at zero, an integer variable no column is built for, or a set
+    with no members asks for nothing. Convexity never appears.
     """
-    return (
-        pl.when(value == float('inf'))
-        .then(pl.lit(infinity))
-        .when(value == float('-inf'))
-        .then(pl.lit(-infinity))
-        .otherwise(value)
-    )
+    needed: set[Capability] = set()
+    if (tables.cols['vtype'] != 'continuous').any():
+        needed.add('integrality')
+    if tables.quad.height:
+        needed.add('quadratic_objective')
+    if tables.qmatrix.height:
+        needed.add('quadratic_constraint')
+    if tables.sos.height:
+        needed.add('sos')
+    return frozenset(needed)
 
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's

@@ -185,8 +185,8 @@ INF = np.inf
 def _tables(lb: list[float], ub: list[float], senses: list[str]) -> Any:
     """The two projections [`seated`][] reads, and nothing else."""
     return SimpleNamespace(
-        dense_columns=lambda _: SimpleNamespace(lb=np.asarray(lb), ub=np.asarray(ub)),
-        dense_rows=lambda _: SimpleNamespace(sense=np.asarray([SENSE_CODES[s] for s in senses], dtype=np.int64)),
+        dense_columns=lambda _: (np.asarray(lb), np.asarray(ub), None, None),
+        dense_rows=lambda _: (np.asarray([SENSE_CODES[s] for s in senses], dtype=np.int64), None),
     )
 
 

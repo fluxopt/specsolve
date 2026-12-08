@@ -14,10 +14,10 @@ import pytest
 import specsolve as sps
 from specsolve._answer.records import _column_types
 from specsolve._answer.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
-from specsolve._sinks.capabilities import Capabilities
-from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
+from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
 from specsolve._sinks.solver import Basis, SolveAnswer, Solver
+from specsolve._sinks.tables import Capabilities
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.types import Metrics, Record
 from tests.models import LP, MIP
@@ -25,6 +25,13 @@ from tests.models import LP, MIP
 if TYPE_CHECKING:
     from specsolve._sinks.tables import SinkTables
     from tests.models import Model
+
+#: Where the gurobi sink's status map departs from linopy's, and why.
+_LINOPY_DIVERGENCES = {
+    10: 'SOLUTION_LIMIT stopped early after n incumbents; linopy calls it optimal',
+    16: 'WORK_LIMIT is a limit, not a solver failure; linopy calls it internal_solver_error',
+    17: 'MEM_LIMIT is the resource_interrupt linopy itself maps kMemoryLimit to on HiGHS',
+}
 
 
 class TestLinopyAsTheOracleForTheVocabulary:
@@ -152,13 +159,10 @@ class _Answering(Solver):
         self.asked.append(asked)
         return pl.zeros(length, dtype=pl.Float64, eager=True)
 
-    def _load(self, tables: SinkTables) -> None:
-        pass
+    def _load(self, tables: SinkTables) -> tuple[None, Any]:
+        return None, lambda: None
 
-    def _push(self, tables: SinkTables) -> None:
-        pass
-
-    def _change_coefficients(self, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
+    def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
         pass
 
     def _basis(self) -> tuple[np.ndarray, np.ndarray]:
@@ -174,18 +178,12 @@ class _Answering(Solver):
     def _solve(self, tables: SinkTables) -> SolveStatus:
         return self._status
 
-    def _objective(self, tables: SinkTables) -> float:
-        self.asked.append('objective')
-        return 0.0
-
-    def _primal(self) -> pl.Series:
-        return self._zeros('primal', self._column_count)
+    def _solution(self, tables: SinkTables) -> tuple[float, pl.Series, pl.Series]:
+        self.asked.append('solution')
+        return 0.0, self._zeros('primal', self._column_count), self._zeros('activity', self._row_count)
 
     def _dual(self) -> pl.Series:
         return self._zeros('dual', self._row_count)
-
-    def _activity(self) -> pl.Series:
-        return self._zeros('activity', self._row_count)
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         self.asked.append('dual_bound')
@@ -200,13 +198,6 @@ class _Answering(Solver):
     def forget(self) -> None:
         pass
 
-    @property
-    def handle(self) -> None:
-        return None
-
-    def close(self) -> None:
-        pass
-
 
 def _answered(case: Model, status: SolveStatus, bound: float = 90.0) -> SolveAnswer:
     """What `Solver.run` hands back from `_Answering` over *case*, with a basis asked for."""
@@ -216,7 +207,7 @@ def _answered(case: Model, status: SolveStatus, bound: float = 90.0) -> SolveAns
 
 
 #: What every solve that left a primal is read for.
-_SOLUTION = {'objective', 'primal', 'activity'}
+_SOLUTION = {'solution', 'primal', 'activity'}
 
 _NO_PRIMAL = {'has_primal': False}
 

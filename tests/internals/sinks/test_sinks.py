@@ -15,11 +15,10 @@ from mathspec import program
 
 import specsolve as sps
 from specsolve import _sinks as sinks
-from specsolve._sinks import SOLVERS, lp_file, mps_file
-from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
+from specsolve._sinks import SOLVERS, writers
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.lp_file import _signed
-from specsolve._sinks.text import number
+from specsolve._sinks.tables import ALL_CAPABILITIES, Capabilities
+from specsolve._sinks.writers import _signed, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.conftest import (
     scaled_dispatch,
@@ -178,7 +177,7 @@ class TestWhereThereIsNoneToRead:
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             model.solve('gurobi')
             held = model._solver
-            held._m = _StoppedShort(held._m, minimal)
+            held.handle = _StoppedShort(held.handle, minimal)
             with pytest.raises(SpecsolveError, match='found no subsystem'):
                 model.infeasible_subsystem()
 
@@ -250,7 +249,7 @@ class TestTheSectionsAndTheBytes:
 
         with sps.build(schema, data) as model:
             model.write(tmp_path / 'one.lp')
-            monkeypatch.setattr(lp_file, 'EMIT_BUDGET', 3)
+            monkeypatch.setattr(writers, 'LP_BUDGET', 3)
             model.write(tmp_path / 'many.lp')
 
         assert (tmp_path / 'one.lp').read_bytes() == (tmp_path / 'many.lp').read_bytes()
@@ -302,7 +301,7 @@ class TestTheFormatsOwnSpelling:
         reference = tmp_path / 'reference.mps'
         sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, reference)
 
-        monkeypatch.setattr(mps_file, 'EMIT_BUDGET', budget)
+        monkeypatch.setattr(writers, 'MPS_BUDGET', budget)
         chunked = tmp_path / 'chunked.mps'
         sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, chunked)
 
@@ -468,8 +467,9 @@ class TestHowARefusalNamesTheSinks:
             sps.solve(*LP.inputs, solver_name=name)
 
     def test_a_suffix_is_a_sink_however_the_path_spelled_it(self):
-        """``write`` takes ``.LP`` as ``.lp``, and so does the table."""
-        assert sinks.sink_capabilities('.LP') is sinks.sink_capabilities('.lp')
+        """``write`` takes ``.MPS`` as ``.mps``, and so does the refusal."""
+        tables = _sink_refusal_tables(SINK_REFUSAL_WITH_A_SET)
+        assert sinks.refusal(tables, '.MPS') is None, 'the MPS writer takes a set, however the suffix is spelled'
 
 
 # --- solver release ---

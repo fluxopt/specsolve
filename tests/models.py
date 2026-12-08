@@ -128,9 +128,9 @@ ROOT_ONLY = {
 
 #: Each member's own iteration counter — the noise-free observable of warmth.
 SIMPLEX_ITERATIONS = {
-    'highs': lambda solver: int(solver._handle.getInfo().simplex_iteration_count),
-    'gurobi': lambda solver: int(solver._m.IterCount),
-    'xpress': lambda solver: int(solver._p.attributes.simplexiter),
+    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
+    'gurobi': lambda solver: int(solver.handle.IterCount),
+    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
 }
 
 

@@ -209,7 +209,7 @@ def _carried(solver_name: str, spec: dict[str, Any], given: dict[str, Any]) -> A
 
 
 class _Refusing:
-    """A HiGHS handle refusing the named hint call — the probe for the `_took` guard.
+    """A HiGHS handle refusing the named hint call — the probe for the `_accepted` guard.
 
     Nothing reachable from the tables makes the real handle refuse a
     span-checked hint.
@@ -244,20 +244,20 @@ class TestRefusals:
         tables = _tables(other_spec, other_given)
         session = SOLVERS[solver_name](tables)
         try:
-            with pytest.raises(sps.errors.SpecsolveError, match='carries'):
+            with pytest.raises(sps.errors.SpecsolveError, match='values for a model with'):
                 session.start_from_basis(carried) if isinstance(carried, Basis) else session.start_from_values(carried)
         finally:
             session.close()
 
     @pytest.mark.parametrize(('spec', 'given', 'call'), HINTS)
     def test_a_hint_the_solver_refuses_is_loud_not_a_silent_cold_start(self, spec, given, call):
-        """The `_took` guard: a refused hint raises instead of solving cold."""
+        """The `_accepted` guard: a refused hint raises instead of solving cold."""
         tables = _tables(spec, given)
         member = SOLVERS['highs']
         session = member(tables)
         try:
             answer = session.run(tables, basis=True)
-            session._handle = _Refusing(session._handle, call)
+            session.handle = _Refusing(session.handle, call)
             with pytest.raises(sps.errors.SpecsolveError, match='refused'):
                 session.start_from_basis(answer.basis) if answer.basis is not None else session.start_from_values(
                     answer.primal.to_numpy()

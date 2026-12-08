@@ -997,13 +997,14 @@ class TestThePositionalHandoff:
         """A short or a long vector is another model's answer, refused by the base's `run` for whichever sink."""
 
         class Crooked(Highs):
-            def _primal(self):
-                return pl.Series('value', [*super()._primal(), *([0.0] * length)]).head(length)
+            def _solution(self, tables):
+                objective, primal, activity = super()._solution(tables)
+                return objective, [*primal, *([0.0] * length)][:length], activity
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         with (
             sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model,
-            pytest.raises(SpecsolveError, match=f'returned {length} primal values for a model with 3'),
+            pytest.raises(SpecsolveError, match=f'has {length} primal values for a model with 3'),
         ):
             model.solve()
 
@@ -1040,7 +1041,7 @@ class TestThePositionalHandoff:
             return max(int(tables.row_starts[hi] - tables.row_starts[lo]) for lo, hi in ranges)
 
         budget = 100
-        assert widest(tables._spans(budget)) <= budget
+        assert widest(ranges(tables.row_count, budget, tables.matrix.height / tables.row_count)) <= budget
 
         assert widest(ranges(tables.row_count, budget, 1.0)) == n_g * n_s, (
             'the same budget spent as if a row cost one element puts every coefficient in one chunk'
@@ -1065,10 +1066,10 @@ class TestThePositionalHandoff:
         """Two solvers spell infinity differently, and replacing one in place would hand the second the first's."""
         with sps.build(RHS_SPEC, {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [1.0, 2.0]})}) as model:
             tables = model._built.tables
-            first = tables.dense_columns(1e30).lb
+            first, _, _, _ = tables.dense_columns(1e30)
             ub_after_first = tables.cols['ub'].to_list()
 
-            second_ub = tables.dense_columns(1e100).ub
+            _, second_ub, _, _ = tables.dense_columns(1e100)
 
             assert ub_after_first == tables.cols['ub'].to_list(), 'the projection edited the model'
             assert all(v == float('inf') for v in tables.cols['ub'].to_list()), 'the table lost its infinities'
