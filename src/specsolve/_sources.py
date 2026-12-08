@@ -345,18 +345,7 @@ def _no_labels_message(dim: str) -> str:
 #: The polars types each declared dtype names.
 _COLUMNS: Mapping[str, tuple[type[pl.DataType], ...]] = {
     'float': (pl.Float32, pl.Float64),
-    'int': (
-        pl.Int8,
-        pl.Int16,
-        pl.Int32,
-        pl.Int64,
-        pl.Int128,
-        pl.UInt8,
-        pl.UInt16,
-        pl.UInt32,
-        pl.UInt64,
-        pl.UInt128,
-    ),
+    'int': (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.Int128, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.UInt128),
     'bool': (pl.Boolean,),
     'str': (pl.String, pl.Categorical, pl.Enum),
     'datetime': (pl.Datetime,),
