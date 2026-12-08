@@ -464,7 +464,7 @@ class Assembly:
         computed = (
             self._computed_coefficients(c, placement.start, linear[0]) if placement.dense and len(linear) == 1 else None
         )
-        asked = {}
+        asked: dict[tuple[str, ...], pl.LazyFrame] = {}
         if computed is None and (query := self._linear_query(placement, linear)) is not None:
             asked[ROW, COL] = query
         if quadratic:

@@ -183,7 +183,7 @@ class _ConditionWalk:
             # in-function: the query builder imports this module
             from specsolve._engine.queries import QueryBuilder
 
-            builder, columns = QueryBuilder(scope), []
+            builder, columns = QueryBuilder(scope), list[str]()
             for side in (p.left, p.right):
                 terms = builder.expression(side, 'a where comparing expressions')
                 assert not (terms.linear or terms.quadratic), 'a where compares expressions free of variables'

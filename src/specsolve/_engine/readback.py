@@ -268,7 +268,6 @@ def reordered(
 
 
 def expressions_of(
-    compiled: program.Program,
     attached: AttachedSources,
     expression_node: ExpressionNode | None,
     variables: Mapping[str, conditions.Placement] | None = None,
@@ -276,11 +275,12 @@ def expressions_of(
 ) -> Expressions:
     """The deferred reads [`evaluate`][specsolve._answer.result.Result.evaluate] values an expression through.
 
-    With no *solution* the *compiled* program is a calculation, with no variables.
-    Without *expression_node* an undeclared expression has no reader.
+    With no *solution* the program *attached* holds is a calculation, with no
+    variables. The placements are a snapshot, which outlives an update or
+    ``close()``. Without *expression_node* an undeclared expression has no reader.
     """
-    builder = QueryBuilder(Scope(compiled, attached, dict(variables or {})), solution)
-    named = compiled.expressions
+    builder = QueryBuilder(Scope(attached.program, attached, dict(variables or {})), solution)
+    named = attached.program.expressions
 
     def reader(name: str, expression: program.Expression) -> Callable[[], pl.DataFrame]:
         return lambda: expression_table(name, expression, builder)
@@ -337,38 +337,6 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     out = added.select('#row', *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
     ordered = conditions.in_position_order(out, '#row').drop('#row')
     return _as_strings(ordered, builder.scope.attached, dims)
-
-
-def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
-    """Another answer's basis, *columns* and *rows* as its readers return them, laid onto this build by coordinate.
-
-    A column only this build holds starts at a bound, and a row starts basic,
-    so a row gained enters without moving the vertex. The result is
-    [`_counted`][] and [`seated`][specsolve._sinks.solver.seated].
-
-    Raises:
-        SpecsolveError: No status lands at a coordinate this build holds.
-    """
-    tables = model.tables
-    placed_columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
-    placed_rows = np.full(tables.row_count, BASIC, dtype=np.int8)
-    _place(
-        pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
-        (placed_columns, model.variables, columns),
-        (placed_rows, model.constraints, rows),
-    )
-    return seated(tables, *_counted(placed_columns, placed_rows))
-
-
-def matched_values(model: BuiltModel, values: Mapping[str, pl.LazyFrame]) -> np.ndarray:
-    """A value per column from *values*' ``(dims…, value)`` tables, laid onto this build by coordinate; NaN where none lands.
-
-    Raises:
-        SpecsolveError: No value lands at a coordinate this build holds.
-    """
-    out = np.full(model.tables.column_count, np.nan)
-    _place(pl.col(VALUE).cast(pl.Float64), (out, model.variables, values))
-    return out
 
 
 def _place(
@@ -471,6 +439,14 @@ def result(
         no_dual_ray = f'the model is infeasible, and the {solver_name} sink returned no dual ray to certify it. ' + (
             f'{ask}.' if ask else 'A ray comes from the simplex, so a run that never reached it has none to give.'
         )
+    solution = (
+        None if answer.primal is None else Solution(answer.primal, answer.dual, dict(model.constraints), no_duals)
+    )
+    expressions = (
+        Expressions()
+        if solution is None
+        else expressions_of(model.attached, expression_node, model.variables, solution)
+    )
     return Result(
         Answer(
             Record.of(
@@ -488,7 +464,7 @@ def result(
             reasons={} if no_duals is None else {'dual': {WHOLE: no_duals}},
             wording=status.solver_wording,
         ),
-        _expressions=_expressions(model, answer.primal, answer.dual, no_duals, expression_node),
+        _expressions=expressions,
         _dual_rays=rays,
         _no_dual_ray=no_dual_ray,
     )
@@ -527,20 +503,6 @@ def _per_entry(
     }
 
 
-def _expressions(
-    model: BuiltModel,
-    primal: pl.Series | None,
-    dual: pl.Series | None,
-    no_duals: str | None,
-    expression_node: ExpressionNode | None,
-) -> Expressions:
-    """[`expressions_of`][] at the solution *primal* and *dual* hold, over a snapshot that outlives an update or ``close()``."""
-    if primal is None:
-        return Expressions()
-    solution = Solution(primal, dual, dict(model.constraints), no_duals)
-    return expressions_of(model.attached.program, model.attached, expression_node, model.variables, solution)
-
-
 def evaluator(
     model: BuiltModel,
     primals: Mapping[str, pl.DataFrame],
@@ -551,7 +513,8 @@ def evaluator(
     """The reader of an expression the file never named, for saved *primals* and *duals* put back in *model*'s vector order."""
     primal = reordered(model.attached, model.variables, primals)
     dual = reordered(model.attached, model.constraints, duals) if duals is not None else None
-    evaluate = _expressions(model, primal, dual, no_duals, expression_node).undeclared
+    solution = Solution(primal, dual, dict(model.constraints), no_duals)
+    evaluate = expressions_of(model.attached, expression_node, model.variables, solution).undeclared
     assert evaluate is not None, 'a reader given a way to compile an expression reads an undeclared one'
     return evaluate
 
@@ -599,10 +562,13 @@ def _no_duals_message(
 def matched_start(
     model: BuiltModel, start: Result | Mapping[str, Mapping[str, pl.LazyFrame]], solver_name: str
 ) -> Basis | np.ndarray:
-    """*start* laid onto *model*: a basis for an LP given one, else a value per column, NaN where none is given.
+    """*start* laid onto *model* by coordinate: a basis for an LP given one, else a value per column, NaN where none is given.
 
     *start* is an earlier answer, or a [`Start`][specsolve.types.Start]
-    already read. A mixed-integer model starts from values alone. A start of
+    already read. A basis's column only this build holds starts at a bound,
+    and its row starts basic, so a row gained enters without moving the
+    vertex; the basis is [`_counted`][] and [`seated`][specsolve._sinks.solver.seated].
+    A mixed-integer model starts from values alone. A start of
     values for an LP that *solver_name* takes with no known gain is warned of.
 
     Raises:
@@ -611,9 +577,16 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    discrete = model.tables.is_discrete
+    tables, discrete = model.tables, model.tables.is_discrete
     if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
-        return matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
+        columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
+        rows = np.full(tables.row_count, BASIC, dtype=np.int8)
+        _place(
+            pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
+            (columns, model.variables, given.get('variable_basis', {})),
+            (rows, model.constraints, given.get('constraint_basis', {})),
+        )
+        return seated(tables, *_counted(columns, rows))
     if not given.get('primal') and discrete:
         raise SpecsolveError(
             'start= gives this mixed-integer model a basis alone, and a basis starts only an LP. Give values '
@@ -623,7 +596,8 @@ def matched_start(
         raise SpecsolveError(
             "start= gives nothing to start from. Give a table under 'primal', 'variable_basis' or 'constraint_basis'."
         )
-    values = matched_values(model, given['primal'])
+    values = np.full(tables.column_count, np.nan)
+    _place(pl.col(VALUE).cast(pl.Float64), (values, model.variables, given['primal']))
     if discrete:
         return values
     partial = bool(np.isnan(values).any())

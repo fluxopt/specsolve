@@ -204,7 +204,7 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
             f'drop the decision to evaluate the arithmetic that remains.'
         )
     _, attached = attach_sources(program, sources)
-    return readback.expressions_of(program, attached, partial(expression_node, spec)).value(expression)
+    return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
 class Model:

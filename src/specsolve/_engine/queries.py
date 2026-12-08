@@ -455,15 +455,16 @@ class QueryBuilder:
         """
         if isinstance(e, program.WindowSum):
             return self._empty_sums(window_term(self.scope, p, e, self.context))
-        lookup = isinstance(e, program.Join)
-        if lookup or (isinstance(e.operand, program.Join) and e.operand.columns.axes):
-            columns = e.columns if isinstance(e, program.Join) else e.operand.columns
+        joined = e if isinstance(e, program.Join) else e.operand
+        if isinstance(joined, program.Join) and (joined is e or joined.columns.axes):
+            lookup, columns = joined is e, joined.columns
             operator = 'at(by=)' if lookup else f'sum(by=) over {list(columns.dropped_dims)}'
             refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, operator)
             relation = mapping(self.scope.attached.relations, columns)
             table, dims = walk_join(p.table, relation, columns, p.dims, p.carried)
             remapped = Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
             return replace(remapped, presences=self._pulled_back(p, columns)) if lookup else self._empty_sums(remapped)
+        assert isinstance(e, program.Sum), 'a lookup is a join'
         over = tuple(axis.dimension for axis in e.over)
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
