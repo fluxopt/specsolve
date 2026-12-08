@@ -208,23 +208,25 @@ class _ConditionWalk:
         if isinstance(p, program.TranslatedCondition):
             on = scope.in_dimension_order(p.dims)
             assert p.along in on, f"a shift along '{p.along}' is read at a table carrying it"
-            grouping, held = Grouping.of(scope.attached, p.along, None), narrowed(scope, on, p.operand).select(*on)
+            grouping, passed = Grouping.of(scope.attached, p.along, None), narrowed(scope, on, p.operand).select(*on)
             moved = pl.col(GROUP_RANK) + p.offset
             alias = self._join_reduction(
                 f'shift {p.along}',
-                lambda a: grouping.remap(held.with_columns(pl.lit(value=True).alias(a)), [a], on, moved=moved),
+                lambda a: grouping.remap(passed.with_columns(pl.lit(value=True).alias(a)), [a], on, moved=moved),
                 on,
             )
             return pl.col(alias).fill_null(value=False)
         if isinstance(p, program.JoinedCondition):
             dims = scope.in_dimension_order(p.operand.dims)
-            relation, held = (
+            relation, passed = (
                 mapping(scope.attached.relations, p.columns),
                 narrowed(scope, dims, p.operand).select(*dims),
             )
             alias = self._join_reduction(
                 f'at {p.columns.name}',
-                lambda a: walk_join(held.with_columns(pl.lit(value=True).alias(a)), relation, p.columns, dims, [a])[0],
+                lambda a: walk_join(passed.with_columns(pl.lit(value=True).alias(a)), relation, p.columns, dims, [a])[
+                    0
+                ],
                 scope.in_dimension_order(p.dims),
             )
             return pl.col(alias).fill_null(value=False)

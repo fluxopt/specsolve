@@ -529,28 +529,23 @@ def _no_duals_message(
 ) -> str:
     """Why a solve that left values left no duals; a set prices nothing, even where a solver hands back a vector."""
 
-    def _quoted(names: Sequence[str]) -> str:
-        return ', '.join(f"'{n}'" for n in names)
+    def listed(names: Sequence[str], one: str, many: str) -> str:
+        return f'{", ".join(map(repr, names))} {one if len(names) == 1 else many}'
 
-    if quadratic_rows and not (discrete or sets):
-        return (
-            f"a quadratic constraint prices only under gurobi's QCPDual, which is off by default: "
-            f'{_quoted(quadratic_rows)} {"is" if len(quadratic_rows) == 1 else "are"} quadratic. Asking for those '
-            f'prices makes the solver take the convex path, so a nonconvex row that solves without '
-            f'them fails with them — which is why this is yours to ask for rather than ours to '
-            f"assume. Re-solve with solver_options={{'QCPDual': 1}} if the model is convex."
-        )
     if discrete or sets:
-        reasons = []
-        if discrete:
-            reasons.append(f'{_quoted(discrete)} {"is" if len(discrete) == 1 else "are"} not continuous')
-        if sets:
-            reasons.append(
-                f'{_quoted(sets)} {"is a special-ordered set" if len(sets) == 1 else "are special-ordered sets"}'
-            )
+        reasons = [listed(discrete, 'is not continuous', 'are not continuous')] if discrete else []
+        reasons += [listed(sets, 'is a special-ordered set', 'are special-ordered sets')] if sets else []
         return (
             f'duals are undefined for a mixed-integer model: {", and ".join(reasons)}. '
             f'Drop the integrality{" and the sets" if sets else ""} to price the LP relaxation instead.'
+        )
+    if quadratic_rows:
+        return (
+            f"a quadratic constraint prices only under gurobi's QCPDual, which is off by default: "
+            f'{listed(quadratic_rows, "is", "are")} quadratic. Asking for those '
+            f'prices makes the solver take the convex path, so a nonconvex row that solves without '
+            f'them fails with them — which is why this is yours to ask for rather than ours to '
+            f"assume. Re-solve with solver_options={{'QCPDual': 1}} if the model is convex."
         )
     return (
         f'the solver returned no dual solution, though the solve terminated '
