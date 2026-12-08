@@ -88,11 +88,15 @@ class Gurobi(Solver):
         import numpy as np
         import scipy.sparse
 
-        environment = gurobipy.Env(params={'OutputFlag': 0, **self._options})
-        m = None
-        try:
-            lb, ub, cost, integral = tables.dense_columns(gurobipy.GRB.INFINITY)
-            sense, constant = tables.dense_rows(gurobipy.GRB.INFINITY)
+        grb = gurobipy.GRB
+        with contextlib.ExitStack() as started:
+            environment = gurobipy.Env(params={'OutputFlag': 0, **self._options})
+            started.callback(environment.dispose)
+            lb, ub, cost, integral = tables.dense_columns(grb.INFINITY)
+            sense, constant = tables.dense_rows(grb.INFINITY)
+            spelling = np.array(
+                [{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES]
+            )
             linear = tables.linear_row_count
             starts = tables.row_starts[: linear + 1]
             coefficients = tables.matrix.slice(0, int(starts[-1]))
@@ -105,35 +109,35 @@ class Gurobi(Solver):
                 env=environment,
                 numvars=tables.column_count,
                 numconstrs=linear,
-                modelsense=gurobipy.GRB.MAXIMIZE if tables.objective_sense == 'maximize' else gurobipy.GRB.MINIMIZE,
+                modelsense=grb.MAXIMIZE if tables.objective_sense == 'maximize' else grb.MINIMIZE,
                 objcon=tables.objective_constant,
                 obj=cost,
                 lb=lb,
                 ub=ub,
                 vtype=np.where(integral, 'I', 'C') if integral.any() else None,
                 constr_csc=(matrix.data, matrix.indices, matrix.indptr),
-                sense=_spelling(gurobipy).astype('S1')[sense[:linear]],
+                sense=spelling.astype('S1')[sense[:linear]],
                 rhs=constant[:linear],
                 qobj_coo=(quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
             )
+            started.callback(m.dispose)
             m.update()
             if tables.sos.height or tables.qmatrix.height:
-                _completed(m, tables, gurobipy)
-        except BaseException:
-            if m is not None:
-                m.dispose()
-            environment.dispose()
-            raise
-        return m, weakref.finalize(self, _released, m, environment)
+                _completed(m, tables, spelling[sense], constant, grb)
+            release = started.pop_all()
+        return m, weakref.finalize(self, release.close)
 
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
         """Whole vectors, one call each, and ``chgCoeff`` per coefficient, applied by one ``update``.
 
-        A row here is linear, so its index is its ``Constr``'s.
+        A row here is linear, so its index is its ``Constr``'s. A quadratic
+        objective goes through ``setMObjective``, which sets the whole
+        objective, so the costs go again.
         """
         import gurobipy
+        import scipy.sparse
 
         m, infinity = self.handle, gurobipy.GRB.INFINITY
         if len(rows):
@@ -145,8 +149,12 @@ class Gurobi(Solver):
             m.setAttr(attribute, vector)
         m.setAttr('RHS', tables.dense_rows(infinity)[1][: m.NumConstrs])
         m.ObjCon = tables.objective_constant
-        if tables.quad.height:
-            _set_quadratic(m, tables, cost)
+        if (quad := tables.quad).height:
+            pairs = scipy.sparse.csr_matrix(
+                (quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
+                shape=(tables.column_count, tables.column_count),
+            )
+            m.setMObjective(pairs, cost, tables.objective_constant)
         m.update()
 
     def _start(self, given: Any) -> None:
@@ -268,13 +276,7 @@ class Gurobi(Solver):
         self.handle.reset()
 
 
-def _released(m: Any, environment: Any) -> None:
-    """Dispose the model, then the environment Gurobi keeps alive while a model on it lives."""
-    m.dispose()
-    environment.dispose()
-
-
-def _completed(m: Any, tables: SinkTables, gurobipy: Any) -> None:
+def _completed(m: Any, tables: SinkTables, senses: Any, constant: Any, grb: Any) -> None:
     """Each set and each quadratic constraint, over the ``Var`` list, which costs a large linear model more than its load.
 
     A quadratic constraint goes over only the columns it holds: a matrix as
@@ -284,12 +286,10 @@ def _completed(m: Any, tables: SinkTables, gurobipy: Any) -> None:
     import scipy.sparse
 
     columns = m.getVars()
-    order = {1: gurobipy.GRB.SOS_TYPE1, 2: gurobipy.GRB.SOS_TYPE2}
+    order = {1: grb.SOS_TYPE1, 2: grb.SOS_TYPE2}
     for members in tables.sos.partition_by('set', maintain_order=True):
         m.addSOS(order[members.item(0, 'type')], [columns[at] for at in members[COL]], members['weight'].to_list())
 
-    sense, constant = tables.dense_rows(gurobipy.GRB.INFINITY)
-    spelling = _spelling(gurobipy)
     owned = tables.qmatrix.partition_by(ROW, as_dict=True)
     for row in range(tables.linear_row_count, tables.row_count):
         pairs = owned.get((row,), tables.qmatrix.clear())
@@ -303,30 +303,10 @@ def _completed(m: Any, tables: SinkTables, gurobipy: Any) -> None:
         m.addMQConstr(
             quadratic,
             coefficients[COEFF].to_numpy() if linear else None,
-            spelling[sense[row]],
+            senses[row],
             float(constant[row]),
             on,
             on,
             linear or None,
         )
     m.update()
-
-
-def _set_quadratic(m: Any, tables: SinkTables, cost: Any) -> None:
-    """The objective's quadratic part through ``setMObjective``, which sets the whole objective, so *cost* goes again."""
-    import scipy.sparse
-
-    quad = tables.quad
-    pairs = scipy.sparse.csr_matrix(
-        (quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
-        shape=(tables.column_count, tables.column_count),
-    )
-    m.setMObjective(pairs, cost, tables.objective_constant)
-
-
-def _spelling(gurobipy: Any) -> Any:
-    """The ``GRB`` character of each [`SENSE_CODES`][] code, indexed by code."""
-    import numpy as np
-
-    names = {'<=': 'LESS_EQUAL', '>=': 'GREATER_EQUAL', '==': 'EQUAL'}
-    return np.array([getattr(gurobipy.GRB, names[sense]) for sense in SENSE_CODES])

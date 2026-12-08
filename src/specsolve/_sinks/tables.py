@@ -19,7 +19,7 @@ from mathspec import program
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterator, Mapping
+    from collections.abc import Iterator, Mapping
 
     import numpy as np
 
@@ -55,14 +55,6 @@ class Capabilities:
 
     supports: frozenset[Capability]
     excludes: tuple[frozenset[Capability], ...] = ()
-
-    def missing(self, required: Collection[Capability]) -> list[Capability]:
-        """Those of *required* this sink cannot take at all, in [`CAPABILITIES`][] order."""
-        return [c for c in CAPABILITIES if c in required and c not in self.supports]
-
-    def excluded(self, required: Collection[Capability]) -> frozenset[Capability] | None:
-        """The first set in ``excludes`` that *required* contains, or ``None``."""
-        return next((pair for pair in self.excludes if pair <= set(required)), None)
 
 
 @dataclass(frozen=True)

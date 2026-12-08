@@ -185,7 +185,8 @@ def _declared(p: program.Program) -> frozenset[Capability]:
 
 def _refuse_what_the_lane_cannot_build(p: program.Program) -> None:
     """Refuse a construct the language accepts and this lane cannot build, before linopy is asked."""
-    if missing := CAPABILITIES.missing(_declared(p)):
+    declared = _declared(p)
+    if missing := [c for c in sink_tables.CAPABILITIES if c in declared and c not in CAPABILITIES.supports]:
         spelled = ', '.join(sink_tables.CAPABILITIES[c] for c in missing)
         raise OracleCannotBuildError(
             f'the linopy lane cannot build {spelled}, and no reformulation of it is exact. '

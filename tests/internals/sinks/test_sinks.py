@@ -380,31 +380,49 @@ class TestWhatADescriptorAnswers:
         assert 'sos' not in EMPTY.supports
         assert 'quadratic_constraint' not in HIGHS_SHAPED.supports
 
-    def test_missing_names_only_what_is_required_and_absent(self):
-        assert HIGHS_SHAPED.missing(['sos', 'quadratic_objective']) == ['sos']
-        assert HIGHS_SHAPED.missing(['quadratic_constraint']) == ['quadratic_constraint']
+    def test_missing_names_only_what_is_required_and_absent(self, monkeypatch):
+        assert _refused_by(HIGHS_SHAPED, {'sos', 'quadratic_objective'}, monkeypatch) == (['sos'], False)
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_constraint'}, monkeypatch) == (['quadratic_constraint'], False)
 
-    def test_missing_reads_in_vocabulary_order_not_the_callers(self):
+    def test_missing_reads_in_vocabulary_order_not_the_callers(self, monkeypatch):
         """A refusal naming two capabilities reads the same whichever order the requirements were collected in."""
         ordered = ['nonconvex_quadratic_objective', 'quadratic_constraint']
-        assert EMPTY.missing(ordered) == ordered
-        assert EMPTY.missing(ordered[::-1]) == ordered, 'the caller collected them the other way round'
-
-    def test_an_exclusion_fires_only_on_the_whole_combination(self):
-        """The case a flat feature set cannot express: both halves supported, the pair refused."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective']) is None
-        assert HIGHS_SHAPED.excluded(['integrality']) is None
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality']) == frozenset(
-            {'quadratic_objective', 'integrality'}
+        assert _refused_by(EMPTY, ordered, monkeypatch) == (ordered, False)
+        assert _refused_by(EMPTY, ordered[::-1], monkeypatch) == (ordered, False), (
+            'the caller collected them the other way round'
         )
 
-    def test_an_exclusion_fires_inside_a_larger_requirement(self):
-        """A model needing a third thing as well is still the refused pair."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality', 'sos']) is not None
+    def test_an_exclusion_fires_only_on_the_whole_combination(self, monkeypatch):
+        """The case a flat feature set cannot express: both halves supported, the pair refused."""
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_objective'}, monkeypatch) is None
+        assert _refused_by(HIGHS_SHAPED, {'integrality'}, monkeypatch) is None
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_objective', 'integrality'}, monkeypatch) == (
+            ['integrality', 'quadratic_objective'],
+            True,
+        )
 
-    def test_nothing_is_excluded_where_no_exclusion_is_declared(self):
-        assert HIGHS_SHAPED.excluded([]) is None
-        assert Capabilities(supports=frozenset({'integrality'})).excluded(CAPABILITIES) is None
+    def test_an_exclusion_fires_inside_a_larger_requirement(self, monkeypatch):
+        """A model needing a third thing as well is still the refused pair, once the third is taken."""
+        everything = Capabilities(supports=frozenset(CAPABILITIES), excludes=HIGHS_SHAPED.excludes)
+        assert _refused_by(everything, {'quadratic_objective', 'integrality', 'sos'}, monkeypatch) == (
+            ['integrality', 'quadratic_objective'],
+            True,
+        )
+
+    def test_nothing_is_excluded_where_no_exclusion_is_declared(self, monkeypatch):
+        assert _refused_by(HIGHS_SHAPED, set(), monkeypatch) is None
+        assert _refused_by(Capabilities(supports=frozenset(CAPABILITIES)), set(CAPABILITIES), monkeypatch) is None
+
+
+def _refused_by(capabilities, needed, monkeypatch):
+    """What a sink declaring *capabilities* refuses of *needed*, through a stub registered as one."""
+
+    class Stub:
+        pass
+
+    Stub.capabilities = capabilities
+    monkeypatch.setitem(SOLVERS, 'stub', Stub)
+    return sinks._refused('stub', frozenset(needed))
 
 
 # --- sink refusal ---

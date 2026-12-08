@@ -147,15 +147,20 @@ def refusal(tables: SinkTables, name: str) -> str | None:
 
 
 def _refused(name: str, needed: frozenset[Capability]) -> tuple[list[Capability], bool] | None:
-    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``: the one home for what "takes" means."""
+    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``: the one home for what "takes" means.
+
+    What it cannot take at all comes in [`CAPABILITIES`][] order, whatever
+    order *needed* was collected in; failing that, the first set in
+    ``excludes`` that *needed* holds whole.
+    """
     if name in SOLVERS:
         table = SOLVERS[name].capabilities
     elif name.lower() in WRITERS:
         table = WRITERS[name.lower()].capabilities
     else:
         raise SpecsolveError(unknown_name_message('sink', name, (*SOLVERS, *WRITERS)))
-    if missing := table.missing(needed):
+    if missing := [c for c in CAPABILITIES if c in needed and c not in table.supports]:
         return missing, False
-    if pair := table.excluded(needed):
+    if pair := next((pair for pair in table.excludes if pair <= needed), None):
         return sorted(pair), True
     return None
