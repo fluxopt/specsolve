@@ -12,7 +12,7 @@ from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_G
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
 #: What a numbers-only update logs in the build: the splice, the one entry the numbers feed, then the sink tables.
-SPLICED = [('splice', None), ('constraint', 'balance'), ('sink_tables', None)]
+SPLICED = [('splice', None), ('constraints', 'balance'), ('sink_tables', None)]
 
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:

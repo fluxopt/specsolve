@@ -193,7 +193,7 @@ class Assembly:
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
             cols = [
-                self._timed('variable', name, self._build_variable, name, self.program.variables[name])
+                self._timed('variables', name, self._build_variable, name, self.program.variables[name])
                 for name in _variable_order(self.program.variables)
             ]
             sets = [
@@ -201,7 +201,7 @@ class Assembly:
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [self._timed('constraint', name, self._build_constraint, name, c) for name, c in ordered]
+            built = [self._timed('constraints', name, self._build_constraint, name, c) for name, c in ordered]
             o = self.program.objective
             obj, quad, constant = (
                 (_stack([], _OBJ), _stack([], _QUAD), 0.0)
@@ -251,11 +251,11 @@ class Assembly:
             self.lap('build', 'splice', None)
             for name in _entries_reading(self.program.variables, changed, _bound_parameters):
                 if self.variables[name].height:
-                    cols = self._timed('variable', name, self._spliced_bounds, cols, name)
+                    cols = self._timed('variables', name, self._spliced_bounds, cols, name)
             for name in _entries_reading(self.program.constraints, changed, _constraint_parameters):
                 if self.constraints[name].height:
                     rows, matrix, starts = self._timed(
-                        'constraint', name, self._spliced_constraint, rows, matrix, starts, name, changed
+                        'constraints', name, self._spliced_constraint, rows, matrix, starts, name, changed
                     )
             o = self.program.objective
             if o is not None and program.parameters_of(o.expression) & set(changed):
