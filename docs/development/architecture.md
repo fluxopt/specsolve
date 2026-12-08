@@ -571,6 +571,12 @@ The names the code uses for its own parts. The names a caller meets are in
 : One slice's answer copied into the next slice's data; how a slice's sources
   cross to a worker (`_sweep/solve_over.py`).
 
+**Slicing**
+: A sweep's sources sliced along its axis, with the spec, its program, the
+  carry, the keys and the horizon table checked on the way: what a sweep, a
+  slice built alone and an archive read back all start from (`Slicing`,
+  `_sweep/solve_over.py`).
+
 **Collect engine** and **parquet backend**
 : Which polars engine materialises a table: a build within
   `assembly.IN_MEMORY_REACH`

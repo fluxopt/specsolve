@@ -28,7 +28,7 @@ from specsolve._collect import collected
 from specsolve._inputs import expression_node
 from specsolve._names import RUN
 from specsolve._sweep.axes import as_built, axis_from
-from specsolve._sweep.solve_over import cut_slices
+from specsolve._sweep.solve_over import slice_sources
 from specsolve._sweep.sweep import Sweep, slice_tables
 from specsolve.errors import LayoutError, SpecsolveError
 
@@ -239,7 +239,7 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
                 f'per slice from the archive. Re-run the sweep with sps.solve_over(spec, sources, axis) '
                 f'and evaluate on what comes back, or read a quantity over the sweep that reads no carried parameter.'
             )
-        _, _, _, plan, _, slices, _ = cut_slices(spec, sources, axis)
+        slicing = slice_sources(spec, sources, axis)
         solved: dict[Label, dict[str, dict[str, pl.DataFrame]]] = {
             key: {'primal': {}, 'dual': {}} for key in rows['record.parquet'][key_name]
         }
@@ -249,7 +249,7 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
                     solved[part[key_name][0]][kind][name] = part.drop(key_name)
         pieces = []
         no_duals = whole_kind_reason(reasons, 'dual')
-        for current in as_built(slices, plan, lambda before: solved[before.key]['primal']):
+        for current in as_built(slicing.slices, slicing.carry, lambda before: solved[before.key]['primal']):
             answered = solved.get(current.key, {})
             if answered.get('primal'):
                 one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)

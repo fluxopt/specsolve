@@ -353,7 +353,7 @@ def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[expli
 
 def as_built(
     slices: Sequence[Slice],
-    plan: Mapping[str, tuple[str, str | None]],
+    carry: Mapping[str, tuple[str, str | None]],
     primals_of: Callable[[Slice], Mapping[str, pl.DataFrame]],
 ) -> Iterator[Slice]:
     """Each slice as it is built: its cut, and what the slice before it handed on.
@@ -367,10 +367,10 @@ def as_built(
     handed: dict[str, pl.DataFrame] = {}
     before: Slice | None = None
     for current in slices:
-        if before is not None and plan:
+        if before is not None and carry:
             primals = primals_of(before)
             handed = {}
-            for parameter, (variable, dropped) in plan.items():
+            for parameter, (variable, dropped) in carry.items():
                 table = primals[variable]
                 if dropped is not None:
                     table = table.filter(pl.col(dropped) == before.horizon_end).drop(dropped)

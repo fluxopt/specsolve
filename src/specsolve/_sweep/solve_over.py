@@ -14,7 +14,7 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import polars as pl
 
@@ -151,7 +151,7 @@ def solve_over(
         parquet.require('archive=')
         check_the_target(out, resumable=True)
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
-    spec, sources, program, plan, keys, slices, horizon = cut_slices(spec, sources, axis)
+    spec, sources, program, carry, keys, slices, horizon = slice_sources(spec, sources, axis)
     starts = slice_starts(start, axis, slices, program)
 
     def folded(on_disk: SliceFiles | None) -> Sweep:
@@ -162,7 +162,7 @@ def solve_over(
         slices it reads back.
         """
         if executor is None:
-            answered = _serially(spec, slices, options, plan, on_disk, starts)
+            answered = _serially(spec, slices, options, carry, on_disk, starts)
         else:
             answered = _pooled(executor, spec, slices, options, on_disk, starts)
         rows: list[Record] = []
@@ -266,7 +266,8 @@ def build_slice(
         DataError: As [`solve_over`][] raises it.
     """
     axis = axis_from(over)
-    spec, sources, _, plan, _, slices, _ = cut_slices(spec, sources, axis)
+    slicing = slice_sources(spec, sources, axis)
+    spec, slices = slicing.spec, slicing.slices
     keys = [current.key for current in slices]
 
     def listed(keys: Sequence[Label]) -> str:
@@ -281,7 +282,7 @@ def build_slice(
     position = keys.index(key)
     if sweep is None or position == 0:
         return build(spec, slices[position].sources)
-    carried = sorted({variable for variable, _ in plan.values()})
+    carried = sorted({variable for variable, _ in slicing.carry.values()})
 
     def left_in(before: Slice) -> dict[str, pl.DataFrame]:
         """What *before* left in *sweep*; a carried sweep stopped at the first slice that left nothing, and built none after it."""
@@ -308,37 +309,44 @@ def build_slice(
             for name in carried
         }
 
-    *_, current = as_built(slices[position - 1 : position + 1], plan, left_in)
+    *_, current = as_built(slices[position - 1 : position + 1], slicing.carry, left_in)
     return build(spec, current.sources)
 
 
-def cut_slices(
-    spec: SpecLike, sources: Mapping[str, Source], axis: Axis
-) -> tuple[
-    Spec,
-    dict[str, Source],
-    Program,
-    dict[str, tuple[str, str | None]],
-    pl.Series,
-    list[Slice],
-    pl.DataFrame | None,
-]:
-    """*sources* cut along *axis*: the spec, the sources, the program, the carry plan, the keys, the slices and the horizon.
+class Slicing(NamedTuple):
+    """A sweep's sources sliced along its axis: the spec, the sources, its program, the carry, the keys, the slices and the horizon.
 
-    The one cut a sweep, a slice built alone and an archive read back share,
-    so each is refused and cut as the sweep's, reading no data before the
-    slices. A one-shot iterator is read into a list, since every slice reads a
-    source the axis does not cut. The carry plan is ``{parameter: (variable,
-    dropped)}``, ``dropped`` being the one dimension the carry collapses, the
-    one an [`EachWindow`][] advances along, or ``None`` where the whole table
-    moves forward. Keys that fit no one type are refused rather than coerced,
-    and so are two keys of one text, which the record names a slice by.
+    ``sources`` holds a one-shot iterator read into a list, since every slice
+    reads a source the axis does not cut. ``carry`` is ``{parameter:
+    (variable, dropped)}``, ``dropped`` being the one dimension the carry
+    collapses, the one an [`EachWindow`][] advances along, or ``None`` where
+    the whole table moves forward. ``horizon`` is the labels each window
+    keeps, or ``None`` for an [`EachLabel`][specsolve.EachLabel].
+    """
+
+    spec: Spec
+    sources: dict[str, Source]
+    program: Program
+    carry: dict[str, tuple[str, str | None]]
+    keys: pl.Series
+    slices: list[Slice]
+    horizon: pl.DataFrame | None
+
+
+def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> Slicing:
+    """*sources* sliced along *axis*, with every refusal of the spec, the axis and its carry.
+
+    The one slicing a sweep, a slice built alone and an archive read back
+    share, so each is refused and sliced as the sweep's, reading no data
+    before the slices. Keys that fit no one type are refused rather than
+    coerced, and so are two keys of one text, which the record names a slice
+    by.
     """
     spec = as_spec(spec)
     sources = {name: list(obj) if isinstance(obj, Iterator) else obj for name, obj in sources.items()}
     program = check(spec)
     windowed = axis.dim if isinstance(axis, EachWindow) else None
-    plan: dict[str, tuple[str, str | None]] = {}
+    carry: dict[str, tuple[str, str | None]] = {}
     for parameter, variable in axis.carry.items():
         if parameter not in program.parameters:
             raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
@@ -380,7 +388,7 @@ def cut_slices(
                 f'along. Reduce {dropped[0]!r} in the YAML — a derived variable is where the linopy lane can see '
                 f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
             )
-        plan[parameter] = (variable, dropped[0] if dropped else None)
+        carry[parameter] = (variable, dropped[0] if dropped else None)
     default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
     key_name = default if axis.key_name is None else axis.key_name
     slices, horizon = axis._slice(program, sources, key_name)
@@ -413,20 +421,20 @@ def cut_slices(
             f'the key {repeated[0]!r} names more than one slice of this sweep, and the record names a slice '
             f'by its key as text, so those slices could not be told apart. Give each slice its own key.'
         )
-    return spec, sources, program, plan, keys, slices, horizon
+    return Slicing(spec, sources, program, carry, keys, slices, horizon)
 
 
 def _serially(
     spec: Spec,
     slices: Sequence[Slice],
     options: SolveOptions,
-    plan: Mapping[str, tuple[str, str | None]],
+    carry: Mapping[str, tuple[str, str | None]],
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
 ) -> Generator[tuple[Label, Answer], None, None]:
     """Each slice's answer, off one model updated in place; the caller closes the generator to release the model."""
     model: Model | None = None
-    carried = {variable for variable, _ in plan.values()}
+    carried = {variable for variable, _ in carry.values()}
     last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None = None
 
     def left(before: Slice) -> Mapping[str, pl.DataFrame]:
@@ -443,7 +451,7 @@ def _serially(
         return primals
 
     try:
-        for position, current in enumerate(as_built(slices, plan, left)):
+        for position, current in enumerate(as_built(slices, carry, left)):
             archived = None if on_disk is None else on_disk.read_back(position, carried)
             if archived is None:
                 if model is None:
