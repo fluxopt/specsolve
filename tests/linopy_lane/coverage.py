@@ -1,8 +1,4 @@
-"""Is the data there where an entry needs it? Asked of a divisor, where zero is no divisor, and of a constant, where zero is the bound.
-
-Both are decided against the rows the entry builds, so a ``where`` that removed the coordinate has already answered,
-and a ``missing: absent`` parameter is never asked: its missing row removes the row it would reach.
-"""
+"""Is the data there where an entry builds a row? Asked of a divisor and of a constant, never of a ``missing: absent`` one."""
 
 from __future__ import annotations
 
@@ -49,11 +45,7 @@ def check_constant_side_covers(name: str, row: program.Constraint, ctx: Evaluati
 def _constant_leaves(
     node: program.Expression, ctx: EvaluationContext, mask: Any, coefficient: bool
 ) -> Iterator[tuple[str, Any]]:
-    """Every parameter in a variable-free additive position under *node*, with the rows it must cover.
-
-    A reduction ends the walk, as a missing row there is one term fewer. ``coefficient`` records passing through a
-    product with a variable, below which a missing row is a zero the absence rules allow.
-    """
+    """Every parameter in a variable-free additive position under *node*, outside a reduction, with the rows it covers."""
     if isinstance(node, (program.VariableReference, program.Sum, program.WindowSum)):
         return
     if isinstance(node, program.ParameterReference):
@@ -101,9 +93,7 @@ def check_divisors_cover(
 ) -> None:
     """A divisor must have a value, and not zero, wherever this entry divides by it, not wherever it is indexed.
 
-    Asked before :func:`~tests.linopy_lane.builder._eval` fills the gap with 0.0, the last moment it is visible. A zero
-    is asked of the divisor as *evaluate* reads it, so a sum to zero is found; with *terms* false a zero under a
-    dividend that carries a variable is left to the built row.
+    With *terms* false a zero under a dividend that carries a variable is left to the built row.
     """
     for quotient, params, needed in _quotients(expressions, ctx, mask):
         for param in sorted(p for p in _in_place(quotient.divisor, program.ParameterReference) if not ctx.absent(p)):
@@ -118,11 +108,7 @@ def check_divisors_cover(
 def check_read_divisors_cover(
     name: str, expression: program.Expression, ctx: EvaluationContext, evaluate: Callable[[EvaluationContext], Any]
 ) -> None:
-    """A divisor must have a value wherever a quotient by it reaches the read; a zero there reads as absent.
-
-    The read is taken with the missing rows absent and with them read as one: a coordinate only the second answers is
-    one a quotient by a missing row reaches.
-    """
+    """A divisor must have a value wherever a quotient by it reaches the read: where only a read of one there answers."""
     divisors = program.parameters_of(*(n.divisor for n in program.walk(expression) if isinstance(n, program.Divide)))
     holed = sorted(p for p in divisors if not ctx.absent(p) and bool(ctx.dataset[p].isnull().any()))
     if not holed:
@@ -140,9 +126,7 @@ def _quotients(
 ) -> Iterator[tuple[program.Divide, frozenset[str], Any]]:
     """Every quotient by a parameter, its divisor's parameters, and where it divides.
 
-    That is the region narrowed by the condition of each variable in the numerator at the quotient's own coordinate,
-    and for a quotient at the row's coordinate also by each absent variable beside it in the row; a variable declared
-    ``missing: 0`` removes nothing.
+    The region narrowed by each absent variable in the numerator, and at the row's coordinate by each beside it.
     """
     at_the_row = [node for e in expressions for node in _at_the_row(e)]
     row_variables = {node.name for node in at_the_row if isinstance(node, program.VariableReference)}

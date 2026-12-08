@@ -1,7 +1,4 @@
-"""Eager evaluation of the language's built-in operators on values: an ``xr.DataArray``, or a linopy term.
-
-Nothing here reads the program or the model: ``builder.py`` evaluates the operands and the keywords, and calls in.
-"""
+"""The language's built-in operators on values, an ``xr.DataArray`` or a linopy term; nothing here reads the program."""
 
 from __future__ import annotations
 
@@ -51,10 +48,8 @@ def operator_grouped_sum(
 ) -> Any:
     """Sum *array* through a relation, ``sum(p, over=generator, by=gen_bus[bus])``, producing dimensions *into*.
 
-    *mappings* are the walked columns' values over the key's dimensions; a null puts its key in no group, so the operand
-    is made absent there, as linopy refuses to group by NaN. *joined* names the key's other dimensions, which are group
-    keys too, and the result is reindexed onto *labels*, as a groupby yields only the labels a key points at and v1
-    aligns on order.
+    A null key is in no group, as linopy refuses to group by NaN, and the result is reindexed onto *labels*, a group
+    no key reaches summing to 0, as a groupby yields only the labels a key points at and v1 aligns on order.
     """
     if any(not len(labels[target]) for target in into):
         return _into_nothing(array, mappings, into=into, joined=joined, labels=labels)
@@ -66,7 +61,7 @@ def operator_grouped_sum(
     attached = array.assign_coords({t: (m.dims, m.to_numpy()) for t, m in zip(into, mappings, strict=True)})
     groups = (*into, *joined)
     summed = attached.groupby(list(groups)).sum()
-    return _reindexed(summed, into=groups, labels=labels)
+    return summed.reindex({d: labels[d] for d in groups}).fillna(0.0)
 
 
 def _into_nothing(
@@ -92,11 +87,9 @@ def _into_nothing(
 
 
 def operator_at(array: Any, mappings: tuple[Any, ...], *, into: tuple[str, ...]) -> Any:
-    """Read *array* through a relation, ``at(on, by=component[bus])``, the adjoint of a group, by vectorised selection.
+    """Read *array* through a relation, ``at(on, by=component[bus])``, by vectorised selection; a null reads absent.
 
-    A null value reads nothing and its row is absent: a label stands in for the selection and the result is made absent
-    again there. The coordinates come back as the fine labels, and the labels read are dropped, so a term that carries
-    the read dimension meets no coordinate of the same name with other values.
+    The labels read are dropped, so a term that carries the read dimension meets no coordinate of that name.
     """
     mappings = _renamed(mappings, into)
     present = _present(mappings)
@@ -120,8 +113,7 @@ def _dropped(array: Any, names: list[str]) -> Any:
     return (array.to_linexpr() if hasattr(array, 'to_linexpr') else array).drop_vars(names)
 
 
-#: The label a dimension with no labels takes for :func:`operator_at`, which reads it only at
-#: coordinates the result then leaves absent: with no label to read, every read is absent.
+#: The label an empty dimension takes in :func:`operator_at`, read only where the result is left absent.
 _STAND_IN = '__no label__'
 
 
@@ -134,11 +126,7 @@ class _Edge:
 
 
 def operator_shift(array: Any, *, over: str, offset: Any, wrap: bool, fill: float | None, by: Any = None) -> Any:
-    """Translate *array* along *over*, the value at *t - offset*: ``shift(soc, along=snapshot, offset=1)``.
-
-    *wrap* vacates nothing, *fill* is what a vacated position takes, and otherwise it is **absent**, as v1's own ``shift``
-    answers. An *offset* array, a parameter that differs per entity, is a gather (:func:`_gather_by_offset`).
-    """
+    """Translate *array* along *over*, the value at *t - offset*; a vacated position takes *fill*, or is absent."""
     edge = _Edge(wrap, fill)
     if by is not None:
         groups = _grouped(over, np.asarray(array.indexes[over]), by)
@@ -157,11 +145,9 @@ def operator_shift(array: Any, *, over: str, offset: Any, wrap: bool, fill: floa
 
 
 def operator_sum_back(array: Any, *, over: str, within: Any, wrap: bool, by: Any = None) -> Any:
-    """Sum *array* over the trailing window from *t - within + 1* through *t*: ``sum_back(x, along=t, window=w)``.
+    """Sum *array* over the trailing window from *t - within + 1* through *t*, one gather per lag.
 
-    A sum of scalar gathers, one per lag of the widest window the data asks for. A position the window cannot reach, or
-    an absent coordinate in it, contributes a zero, never an absence; a coordinate with no window — in no group under
-    ``by=``, or at a NaN width — is absent.
+    A position out of reach, or absent, adds zero; a coordinate with no window, in no group or at a NaN width, is absent.
     """
     within = _per_group(within, by) if by is not None else within
     asked = _widest(within)
@@ -210,23 +196,11 @@ def _renamed(mappings: tuple[Any, ...], into: tuple[str, ...]) -> tuple[Any, ...
 
 def _present(mappings: tuple[Any, ...]) -> Any:
     """The labels every mapping has a value for, as a boolean over their dimension."""
-    keep = mappings[0].notnull()
-    for mapping in mappings[1:]:
-        keep = keep & mapping.notnull()
-    return keep
-
-
-def _reindexed(summed: Any, *, into: tuple[str, ...], labels: Mapping[str, pd.Index]) -> Any:
-    """*summed* over exactly the declared labels, a group no key reaches holding the empty sum, 0, rather than absence."""
-    return summed.reindex({d: labels[d] for d in into}).fillna(0.0)
+    return reduce(operator.and_, (mapping.notnull() for mapping in mappings))
 
 
 def _gather_by_offset(array: Any, over: str, offset: Any, *, edge: _Edge) -> Any:
-    """Translate *array* along *over* by an offset per entity: a gather, each position reading a source of its own.
-
-    By label, as linopy passes labels through; an out-of-range source is clipped onto the axis and emptied again, so the
-    edge means what it does for a scalar shift.
-    """
+    """Translate *array* along *over* by an offset per entity, a source out of range clipped and emptied again."""
     card = int(array.sizes[over])
     labels = np.asarray(array.indexes[over])
     position = xr.DataArray(np.arange(card), coords={over: labels}, dims=[over])
@@ -312,10 +286,7 @@ def _grouped(over: str, labels: np.ndarray, groups: Any) -> _Groups:
 
 
 def _gather_in_groups(array: Any, over: str, offset: Any, *, groups: _Groups, edge: _Edge) -> Any:
-    """Translate *array* inside each group *groups* makes, by a source position computed per group.
-
-    A coordinate in no group reaches nothing, which is not reaching off a group's edge: only the second is filled.
-    """
+    """Translate *array* inside each group; a coordinate in no group reaches nothing, which no fill fills."""
     reached = groups.within - offset
     if edge.wrap:
         reached = reached % groups.size

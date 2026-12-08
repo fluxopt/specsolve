@@ -1,9 +1,4 @@
-"""The positions an absent value is spelled differently in, under linopy's v1 convention, which the lane selects.
-
-One missing row of a ``missing: neutral`` parameter is a zero in a coefficient, an error in ``bounds:`` and false in a
-``where`` operand, so each position states its own answer. A ``missing: absent`` row stays NaN everywhere, and
-:func:`combined` carries it onto a linopy term as the absence v1 propagates.
-"""
+"""An absent value in each position it is spelled differently in, under linopy's v1 convention; NaN stays absent."""
 
 from __future__ import annotations
 
@@ -55,8 +50,7 @@ def gaps(side: Any) -> xr.DataArray | None:
 def combined(op: Callable[[Any, Any], Any], left: Any, right: Any, *, neutral: float = 0.0) -> Any:
     """``op(left, right)``, a NaN on a value side beside a linopy term carried as the term's absence.
 
-    linopy refuses NaN in a constant, so the value's NaN is filled with *neutral*, which leaves ``op`` defined, and
-    the result made absent again at exactly those coordinates.
+    linopy refuses NaN in a constant, so the NaN is filled with *neutral* and the result made absent again there.
     """
     terms = [hasattr(side, 'to_linexpr') or hasattr(side, 'nterm') for side in (left, right)]
     found = [gaps(side) for side in (left, right)]
@@ -82,8 +76,7 @@ def power(base: Any, exponent: Any) -> Any:
 def quotient(numerator: Any, divisor: Any) -> Any:
     """``numerator / divisor`` as a build divides: a term's zero constant stays zero over a zero divisor.
 
-    linopy divides the constant with the coefficients, and ``0 / 0`` would mark a sum with no terms absent. The
-    coefficients keep the infinity or NaN a zero divisor leaves, for the builder to refuse where a row keeps it.
+    ``0 / 0`` would mark a sum with no terms absent; a coefficient keeps its infinity, for the builder to refuse.
     """
     result = combined(operator.truediv, numerator, divisor, neutral=1.0)
     if not hasattr(result, 'const') or not isinstance(divisor, xr.DataArray):
@@ -101,11 +94,9 @@ def divisor(value: Any) -> Any:
 
 
 def vacated(shifted: Any, operand: Any, over: str, vacated: Any, fill: float) -> Any:
-    """*shifted*, with the positions the shift vacated filled, where v1 leaves them absent — and only those.
+    """*shifted*, filled where the shift vacated a position and, over a term, the operand carries the coordinate.
 
-    Over a term the fill lands where the shift vacated **and** the operand carries the coordinate: filling a
-    coordinate the operand never had would build ``x <= 0`` where the model said nothing. Over data it lands at
-    every vacated position.
+    Filling a coordinate the operand never had would build ``x <= 0`` where the model said nothing.
     """
     carried = True if isinstance(operand, xr.DataArray) else (~operand.isnull()).any(over)
     keep = carried & (~shifted.isnull() | vacated)

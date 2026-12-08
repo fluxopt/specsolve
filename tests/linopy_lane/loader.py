@@ -1,8 +1,4 @@
-"""The crossing into pandas and xarray: the tables ``tidy_sources`` returns as this lane's arrays.
-
-Of a relation this lane builds the **single-valued map**: each value column read at the key is one dense array over
-the key's dimensions. :func:`refuse_relations_the_lane_does_not_build` turns the other shapes away before any data.
-"""
+"""The tables ``tidy_sources`` returns as this lane's arrays; a relation is a single-valued map, one array a column."""
 
 from __future__ import annotations
 
@@ -32,31 +28,14 @@ class OracleCannotBuildError(SpecsolveError):
 def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
     """Refuse a partition grouped by a map keyed on more than the dimension it walks, or by more than one column."""
     for node in _partitioning(program):
-        assert node.partition is not None, '_partitioning yields only the nodes that carry one'
-        if node.partition.joined:
+        partition = node.partition
+        assert partition is not None, '_partitioning yields only the nodes that carry one'
+        if partition.joined or len(partition.grouped) != 1:
             raise OracleCannotBuildError(
-                _relation_shape_message(
-                    f"a partition by '{node.partition.name}' groups by a map keyed by {list(node.partition.relation.key)}, "
-                    f'and this lane groups a shift, sum_back or position by a map keyed by the dimension it '
-                    f'walks alone'
-                )
+                f'the linopy lane groups a shift, sum_back or position by one column of a single-valued map keyed by '
+                f"the dimension it walks alone, and the partition by '{partition.name}' is not that. The language "
+                f'accepts it and the relational lane builds it: build it with sps.build()/sps.solve() instead.'
             )
-        if len(node.partition.grouped) != 1:
-            raise OracleCannotBuildError(
-                _relation_shape_message(
-                    f"a partition by '{node.partition.name}' groups by {list(node.partition.grouped)}, and this "
-                    f'lane groups a shift, sum_back or position by one column'
-                )
-            )
-
-
-def _relation_shape_message(what: str) -> str:
-    return (
-        f'the linopy lane builds the single-valued map — one value column read at the key — '
-        f'and {what}. The language accepts it and the relational '
-        f'lane builds it, so this is a limit of the lane rather than of the spec. Build it with '
-        f'sps.build()/sps.solve() instead.'
-    )
 
 
 def _partitioning(
@@ -87,11 +66,7 @@ def dimension_coords(
     program: program.Program,
     tidy: Mapping[str, pl.DataFrame],
 ) -> tuple[dict[str, pd.Index], dict[tuple[str, str], xr.DataArray]]:
-    """Every dimension's labels, and each relation's value columns as arrays by relation and column name.
-
-    Raises:
-        DataError: A relation that refuses a missing row has none at some combination of its key's labels.
-    """
+    """Every dimension's labels, and each relation's value columns as arrays by relation and column name."""
     master = {d: pd.Index(to_pandas(tidy[d].select(d))[d], name=d) for d in program.dimensions}
     for name, relation in program.relations.items():
         if relation.missing == 'refused':
@@ -160,11 +135,7 @@ def load_parameters(
     tidy: Mapping[str, pl.DataFrame],
     master_coords: Mapping[str, pd.Index],
 ) -> xr.Dataset:
-    """Every parameter reindexed onto the master coordinates, a missing row read as its declared value, false or NaN.
-
-    Raises:
-        DataError: A parameter that refuses a missing row has none at some coordinate of its dimensions.
-    """
+    """Every parameter reindexed onto the master coordinates, a missing row read as its declared value, false or NaN."""
     arrays: dict[str, xr.DataArray] = {}
     for pname, pdef in program.parameters.items():
         table = tidy[pname]

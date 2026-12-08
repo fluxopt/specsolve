@@ -1,8 +1,4 @@
-"""A random model and random data for it, all drawn from one ``random.Random(seed)``, so a seed is the whole reproduction.
-
-The generator knows the entries it made, so an expression reads names that exist, carries the dimensions it says and
-stays inside degree two; a spec the language refuses anyway is counted as *rejected*, not as a finding.
-"""
+"""A random model and its data, drawn from one ``random.Random(seed)``, so a seed is the whole reproduction."""
 
 from __future__ import annotations
 

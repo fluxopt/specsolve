@@ -46,7 +46,6 @@ class EvaluationContext:
     solved: bool = False
     #: How a ``missing: 0`` parameter reads where it has no row: zero in a coefficient, absent beside a comparison.
     absent_parameter: Callable[[Any], Any] = absence.coefficient
-    #: :func:`~tests.linopy_lane.loader.given_rows`' answer.
     given: Mapping[str, xr.DataArray] = field(default_factory=dict)
 
     def absent(self, parameter: str) -> bool:
@@ -64,8 +63,7 @@ def evaluate_where(mask: program.Mask | None, ctx: EvaluationContext) -> xr.Data
 def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
     """One condition node as a boolean array, a comparison over an absence false.
 
-    A null relation value is excluded explicitly rather than by ``fillna``: numpy answers ``None != 'north'`` with
-    true, so a ``!=`` would keep exactly the labels that map nowhere.
+    A null relation value is excluded explicitly rather than by ``fillna``, as numpy holds ``None != 'north'`` true.
     """
     dataset, master_coords = ctx.dataset, ctx.master_coords
 
@@ -165,11 +163,7 @@ def _defined(arr: xr.DataArray, dtype: str) -> xr.DataArray:
 
 
 def _group_offsets(node: program.DimensionPosition, by: str, groups: xr.DataArray, labels: np.ndarray) -> xr.DataArray:
-    """Each coordinate's distance from the position named in *its own* group, ``nan`` where it is in no group.
-
-    Raises:
-        DataError: If any group is shorter than the position names.
-    """
+    """Each coordinate's distance from the position named in *its own* group, ``nan`` where it is in no group."""
     partition = _grouped(node.name, labels, groups)
     needed = node.position + 1 if node.position >= 0 else -node.position
     short = sorted(str(g) for g, n in zip(partition.names, partition.counts, strict=True) if n < needed)
@@ -206,9 +200,7 @@ def walked_arrays(columns: program.JoinColumns, roles: tuple[str, ...], ctx: Eva
 
 def as_linopy_mask(mask: xr.DataArray) -> xr.DataArray | None:
     """A condition as linopy's ``mask=``: a 0-dimensional true is ``None``, and everything else passes through."""
-    if mask.ndim == 0 and bool(mask):
-        return None
-    return mask
+    return None if mask.ndim == 0 and bool(mask) else mask
 
 
 def _as_the_axis_spells_it(arr: Any, value: Any) -> Any:

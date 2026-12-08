@@ -1,7 +1,6 @@
 """Guarded access to the linopy lane: importing this skips the importing module where linopy, xarray or pandas is absent.
 
-Import the three through here, so import ordering cannot bypass the guard. The lane speaks linopy's v1 convention
-only, since legacy fills every absent coordinate with 0 (PyPSA/linopy#712), so a linopy without it raises.
+The lane speaks linopy's v1 convention only, as legacy fills every absent coordinate with 0 (PyPSA/linopy#712).
 """
 
 from __future__ import annotations
@@ -15,26 +14,11 @@ xr = pytest.importorskip('xarray', reason=_REASON)
 pd = pytest.importorskip('pandas', reason=_REASON)
 
 if 'semantics' not in getattr(linopy.options, '_defaults', {}):
-    raise RuntimeError(
-        f'linopy {linopy.__version__} has no options["semantics"], so it cannot speak the v1 '
-        f'arithmetic convention this package is written against. The linopy lane would silently '
-        f'measure against the legacy convention instead. Install the pin in pyproject.toml '
-        f'(the dev group: linopy 0.10.0) — `pixi install`.'
-    )
+    raise RuntimeError(f'linopy {linopy.__version__} has no v1 semantics; install the pin in pyproject.toml')
 from tests import linopy_lane as specsolve_linopy  # noqa: E402  — must follow the guard above
-from tests.linopy_lane import builder, loader, operators, where  # noqa: E402
+from tests.linopy_lane import loader, operators  # noqa: E402
 
-__all__ = [
-    'builder',
-    'linopy',
-    'loader',
-    'operators',
-    'pd',
-    'specsolve_linopy',
-    'transport_linopy_objective',
-    'where',
-    'xr',
-]
+__all__ = ['linopy', 'loader', 'operators', 'pd', 'specsolve_linopy', 'transport_linopy_objective', 'xr']
 
 
 def transport_linopy_objective(gens, lines, load) -> float:
