@@ -11,16 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
 from specsolve._names import COEFF, COL
-from specsolve._sinks.solver import (
-    AT_LOWER,
-    AT_UPPER,
-    BASIC,
-    FIXED,
-    SUPERBASIC,
-    Basis,
-    Solver,
-    recoded,
-)
+from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, FIXED, SUPERBASIC, Basis, Solver, recoded
 from specsolve._sinks.tables import SENSE_CODES, Capabilities
 
 if TYPE_CHECKING:

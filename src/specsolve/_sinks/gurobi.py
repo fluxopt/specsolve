@@ -9,16 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
-from specsolve._sinks.solver import (
-    AT_LOWER,
-    AT_UPPER,
-    BASIC,
-    FIXED,
-    SUPERBASIC,
-    Basis,
-    Solver,
-    recoded,
-)
+from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, FIXED, SUPERBASIC, Basis, Solver, recoded
 from specsolve._sinks.tables import CAPABILITIES, SENSE_CODES, Capabilities
 from specsolve.errors import SpecsolveError
 

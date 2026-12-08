@@ -36,11 +36,7 @@ SENSE = pl.Enum(list(SENSE_CODES))
 
 #: What a model may need a sink to have.
 Capability = Literal[
-    'integrality',
-    'sos',
-    'quadratic_objective',
-    'nonconvex_quadratic_objective',
-    'quadratic_constraint',
+    'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective', 'quadratic_constraint'
 ]
 
 #: Every capability, in the order a refusal names them, as it reads in a sentence.
@@ -208,7 +204,7 @@ def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefl
 
 
 def ranges(total: int, budget: int, width: float) -> Iterator[tuple[int, int]]:
-    """Half-open ``[lo, hi)`` ranges covering ``[0, total)``, each about ``budget`` elements of ``width`` per unit, at least 1."""
+    """Half-open ``[lo, hi)`` ranges covering ``[0, total)``, each about ``budget`` elements where one unit weighs ``width``, at least 1."""
     per_chunk = max(1, int(budget // max(1.0, width)))
     for lo in range(0, total, per_chunk):
         yield lo, min(lo + per_chunk, total)

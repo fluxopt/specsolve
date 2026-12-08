@@ -44,20 +44,17 @@ class Basis:
 class SolveAnswer:
     """What a solve concluded, and the vectors it left, under rules [`Solver.run`][] holds for every member.
 
-    - A solve that left no primal (``status.is_readable`` false) has a ``nan``
-      objective and no vector and no basis.
-    - A discrete model
-      ([`is_discrete`][specsolve._sinks.tables.SinkTables.is_discrete]) has
-      no dual and no basis: Gurobi hands back an empty dual vector for one
-      with no rows, and Xpress a trivial basis after branching on a set.
-    - A ``dual_ray`` comes only after an infeasible solve.
-    - A ``dual_bound`` comes only from a search that proved one, after an
-      ``ok`` solve, and only a finite one: after an infeasible or unbounded
-      stop HiGHS reports ``0.0`` and Xpress ``-1e40``.
+    - No primal (``status.is_readable`` false): a ``nan`` objective, no vector, no basis.
+    - A discrete model has no dual and no basis: Gurobi hands back an empty
+      dual vector for one with no rows, and Xpress a trivial basis after
+      branching on a set.
+    - A ``dual_ray`` only after an infeasible solve.
+    - A ``dual_bound`` only from a search that proved one, after an ``ok``
+      solve, and only finite: after an infeasible or unbounded stop HiGHS
+      reports ``0.0`` and Xpress ``-1e40``.
 
     ``objective`` and ``dual_bound`` hold the objective constant. A dual has
-    the sign [`Result.dual`][specsolve._answer.result.Result.dual] states,
-    and a ray the sign of [`Solver._dual_ray`][].
+    the sign [`Result.dual`][specsolve._answer.result.Result.dual] states.
     """
 
     status: SolveStatus
@@ -78,14 +75,11 @@ class Solver(ABC):
     says, so a member never tests the status or the model.
     """
 
-    #: What a caller names this member by, and its key in ``SOLVERS``.
+    #: Its key in ``SOLVERS``.
     name: ClassVar[str]
-
     #: The packages this member imports lazily, all needed for it to run; the first is its own library.
     requires: ClassVar[tuple[str, ...]]
-
     capabilities: ClassVar[Capabilities]
-
     #: What to tell a caller when [`is_available`][] says no.
     unavailable_message: ClassVar[str]
 
@@ -268,26 +262,20 @@ class Solver(ABC):
 
     @abstractmethod
     def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
-        """The objective with the model's constant in it, each column's value, each row's terms' value, the dual and the basis.
+        """The objective with the model's constant in it, the primal, each row's terms' value, the dual and the basis.
 
-        Called only after a solve that left a primal. The dual is read only
-        where *dual* asks, each row's shadow price signed as
-        [`Result.dual`][specsolve._answer.result.Result.dual] states, and
-        ``None`` where the solve left none. The basis is read only where
-        *basis* asks, as [`BASIS_STATUSES`][] codes ``(columns, rows)``, and
-        ``None`` where the run ended at no vertex. A nonbasic row may carry any
-        nonbasic code, and a column at equal bounds either bound's:
-        [`seated`][] reads both off the model. Neither is asked of a discrete
-        model.
+        Called only after a solve that left a primal. The dual and the basis
+        are read only where asked, and are ``None`` where the solve left none.
+        The basis is [`BASIS_STATUSES`][] codes ``(columns, rows)``, where a
+        nonbasic row may carry any nonbasic code and a column at equal bounds
+        either bound's: [`seated`][] reads both off the model.
         """
 
     @abstractmethod
     def _dual_bound(self, tables: SinkTables) -> float | None:
-        """The bound the solver's search proved on the optimum, with the objective constant in it.
+        """The bound the solver's search proved on the optimum, with the objective constant in it, after an ``ok`` solve.
 
-        Called after an ``ok`` solve, with a solution or stopped at a limit
-        before one. ``None`` where no search ran, which is the library's to
-        say.
+        ``None`` where no search ran, which is the library's to say.
         """
 
     @abstractmethod

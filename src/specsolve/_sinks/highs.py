@@ -12,16 +12,7 @@ import polars as pl
 from specsolve._answer import SolveStatus
 from specsolve._collect import collected
 from specsolve._names import COEFF, COL, COL_L, COL_R
-from specsolve._sinks.solver import (
-    AT_LOWER,
-    AT_UPPER,
-    BASIC,
-    FIXED,
-    SUPERBASIC,
-    Basis,
-    Solver,
-    recoded,
-)
+from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, FIXED, SUPERBASIC, Basis, Solver, recoded
 from specsolve._sinks.tables import SENSE_CODES, Capabilities
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -237,21 +228,14 @@ class Highs(Solver):
         A basis status is ``kLower``, ``kBasic``, ``kUpper``, ``kZero`` or ``kNonbasic``.
         """
         h = self.handle
-        solution = h.getSolution()
-        read = h.getBasis() if basis else None
-        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
-        return (
-            h.getInfo().objective_function_value + tables.objective_constant,
-            solution.col_value,
-            solution.row_value,
-            solution.row_dual if dual and solution.dual_valid else None,
-            None
-            if read is None or not read.valid
-            else (
-                recoded([status.value for status in read.col_status], codes),
-                recoded([status.value for status in read.row_status], codes),
-            ),
-        )
+        solution, read = h.getSolution(), h.getBasis() if basis else None
+        statuses = None
+        if read is not None and read.valid:
+            codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
+            statuses = tuple(recoded([s.value for s in side], codes) for side in (read.col_status, read.row_status))
+        objective = h.getInfo().objective_function_value + tables.objective_constant
+        prices = solution.row_dual if dual and solution.dual_valid else None
+        return objective, solution.col_value, solution.row_value, prices, statuses
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``mip_dual_bound`` plus the constant, where a MIP search ran: ``solve_relaxation`` leaves the field at 0."""
