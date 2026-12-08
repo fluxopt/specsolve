@@ -19,7 +19,7 @@ from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
 from specsolve._names import RUN
-from specsolve._sources import attachable, tidy_sources
+from specsolve._sources import tidy_sources
 from tests.conftest import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -60,7 +60,7 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
         archive = archive_written(expanded(port_spec(name)), sources, tmp_path / 'model.zip')
         spec, unpacked = archive_question(sps.read_archive(archive, tmp_path / 'out'))
 
-        assert set(unpacked) == set(attachable(program)), (
+        assert set(unpacked) == {*program.parameters, *program.dimensions, *program.relations}, (
             'the archive holds one member per attachable key — every declared parameter, dimension and relation, '
             'and nothing a piecewise block derives'
         )

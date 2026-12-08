@@ -429,7 +429,7 @@ class Assembly:
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """An empty entry's index table, one shared per dimensions and index: building it is most of such an entry's cost."""
         if (dims, index) not in self._empty_tables:
-            schema = {d: self.attached.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
+            schema = {d: self.attached.dimensions[d].labels.dtype for d in dims} if dims else {UNIT: pl.Int64}
             self._empty_tables[dims, index] = pl.DataFrame(schema=schema | {index: pl.Int64})
         return self._empty_tables[dims, index]
 

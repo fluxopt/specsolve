@@ -166,6 +166,22 @@ class TestAnArchivedSolution:
             ('expression', 'price', str(no_price.value)),
         ], 'the whole kind for the duals, one name for the expression, each with the sentence the reader gives'
 
+    def test_an_archived_expression_with_no_value_refuses_with_its_reason(self, tmp_path):
+        """A declared expression the solve could not value reads back as the same refusal, alone and in a dataset."""
+        with (
+            sps.solve(INTEGER, INTEGER_SOURCES, archive=tmp_path / 'case') as result,
+            pytest.raises(sps.errors.SpecsolveError) as no_price,
+        ):
+            result.evaluate('price')
+        loaded = sps.read_archive(tmp_path / 'case')
+
+        with pytest.raises(sps.errors.SpecsolveError) as read_back:
+            loaded.evaluate('price')
+        assert str(read_back.value) == str(no_price.value), 'the reason the solve gave, read off the archive'
+        with pytest.raises(sps.errors.SpecsolveError) as in_a_dataset:
+            loaded.to_dataset(kind='expression')
+        assert str(in_a_dataset.value) == str(no_price.value), 'a dataset of every expression asks for it too'
+
     def test_an_archived_solution_reads_back_as_the_result_it_was(self, dispatch_archived, dispatch_yaml):
         """Every reader answers what it answered, off the directory rather than a session."""
         dispatch_result, archive = dispatch_archived

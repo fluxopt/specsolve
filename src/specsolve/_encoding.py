@@ -227,7 +227,7 @@ def _coordinate_positions(
     """
     if len(dims) < 2 or table.height < 50_000:
         return None
-    if any(table.schema[d] != dimensions[d].dtype for d in dims):
+    if any(table.schema[d] != dimensions[d].labels.dtype for d in dims):
         return None
     positions = Positions(dims, tuple(dimensions[d].size for d in dims))
     if positions.size >= 2**63:

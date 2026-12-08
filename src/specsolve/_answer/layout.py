@@ -14,7 +14,6 @@ import json
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec import to_spec
 
 from specsolve import _parquet as parquet
 from specsolve._answer import OUTPUTS, WHOLE, Answer, kinds_of
@@ -93,12 +92,6 @@ def write_spec(directory: Path, spec: Spec | None) -> None:
     if spec is not None:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / 'spec.yaml').write_text(spec.to_yaml())
-
-
-def read_spec(directory: Path) -> Spec | None:
-    """The spec [`write_spec`][] left in *directory*, or ``None`` where it left none."""
-    path = directory / 'spec.yaml'
-    return to_spec(path) if path.is_file() else None
 
 
 def write_reasons(directory: Path, reasons: Reasons, write: TableWriter) -> None:

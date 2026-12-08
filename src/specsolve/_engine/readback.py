@@ -225,7 +225,7 @@ def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
 
 def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSources, dims: Sequence[str]) -> F:
     """*table* with its ``Enum`` dimensions cast back to ``String``, which a caller's own data joins against."""
-    return table.with_columns(pl.col(d).cast(pl.String) for d in dims if attached.dimensions[d].dtype == pl.Enum)
+    return table.with_columns(pl.col(d).cast(pl.String) for d in dims if attached.dimensions[d].labels.dtype == pl.Enum)
 
 
 def reordered(

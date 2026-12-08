@@ -25,21 +25,15 @@ from specsolve._names import POSITION, VALUE
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from mathspec.program import Dimension as DeclaredDimension
     from mathspec.program import Parameter, Program, Relation
 
     from specsolve._clock import Lap
     from specsolve._inputs import Label, Source
 
 
-def attachable(program: Program) -> dict[str, Parameter | DeclaredDimension | Relation]:
-    """Every name data may be attached to, in one flat namespace."""
-    return {**program.parameters, **program.dimensions, **program.relations}
-
-
 def refuse_unknown_sources(program: Program, data: Mapping[str, object]) -> None:
     """Refuse a key of *data* that names nothing *program* declares data for."""
-    known = attachable(program)
+    known = {**program.parameters, **program.dimensions, **program.relations}
     if not (unknown := sorted(set(data) - set(known))):
         return
     lead = f'source key {unknown[0]!r} names' if len(unknown) == 1 else f'source keys {unknown} name'
