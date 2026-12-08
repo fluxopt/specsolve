@@ -208,14 +208,17 @@ class TestMakingACarriedBasisOneASolverTakes:
         self, status: int, lb: float, ub: float, expected: str
     ) -> None:
         columns = seated(_tables([lb], [ub], []), np.asarray([status]), np.asarray([], dtype=np.int8)).columns
-        assert BASIS_STATUSES[columns[0]] == expected
+        assert BASIS_STATUSES.categories.to_list()[columns[0]] == expected
 
     def test_a_nonbasic_row_is_at_the_bound_its_sense_gives(self) -> None:
         nonbasic = np.asarray([AT_LOWER, AT_LOWER, AT_UPPER, BASIC])
         rows = seated(_tables([], [], ['<=', '>=', '==', '<=']), np.asarray([], dtype=np.int8), nonbasic).rows
-        assert [BASIS_STATUSES[code] for code in rows] == ['at_upper', 'at_lower', 'fixed', 'basic'], (
-            'a <= row binds at its upper side, a >= row at its lower, an == row at both, and a basic row stays'
-        )
+        assert [BASIS_STATUSES.categories.to_list()[code] for code in rows] == [
+            'at_upper',
+            'at_lower',
+            'fixed',
+            'basic',
+        ], 'a <= row binds at its upper side, a >= row at its lower, an == row at both, and a basic row stays'
 
     @pytest.mark.parametrize(
         ('columns', 'rows', 'expected'),
@@ -255,10 +258,8 @@ class TestTheStartOfASweep:
         earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
         tables = {name: earlier.primal(name) for name in WINDOW['variables']}
         given: list[np.ndarray] = []
-        original = Highs.start_from_values
-        monkeypatch.setattr(
-            Highs, 'start_from_values', lambda self, values: (given.append(values), original(self, values))[1]
-        )
+        original = Highs.start
+        monkeypatch.setattr(Highs, 'start', lambda self, values: (given.append(values), original(self, values))[1])
         again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start={'primal': tables})
         assert len(given) == len(earlier.keys), 'every window is started'
         assert all(not np.isnan(values).any() for values in given), 'each window takes a value for every hour it covers'
@@ -272,8 +273,8 @@ def _warmed(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     from specsolve._sinks.highs import Highs
 
     warmed: list[object] = []
-    original = Highs.start_from_basis
-    monkeypatch.setattr(Highs, 'start_from_basis', lambda self, basis: (warmed.append(basis), original(self, basis))[1])
+    original = Highs.start
+    monkeypatch.setattr(Highs, 'start', lambda self, basis: (warmed.append(basis), original(self, basis))[1])
     return warmed
 
 

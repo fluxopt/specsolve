@@ -8,7 +8,6 @@ import pytest
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
-from specsolve._sinks.solver import Basis
 from tests.models import (
     BUSY_DISPATCH,
     BUSY_DISPATCH_CAPPED,
@@ -51,7 +50,7 @@ class TestACarriedBasisIsWarm:
 
         fresh = member(tables)
         try:
-            fresh.start_from_basis(basis)
+            fresh.start(basis)
             fresh.run(tables)
             assert SIMPLEX_ITERATIONS[solver_name](fresh) == 0, (
                 'a carried basis starts at the optimum, not from scratch'
@@ -72,7 +71,7 @@ class TestACarriedBasisIsWarm:
 
         fresh = member(tables)
         try:
-            fresh.start_from_basis(cold.basis)
+            fresh.start(cold.basis)
             warm = fresh.run(tables)
             assert warm.objective == pytest.approx(cold.objective), 'the carried basis reached a different optimum'
             assert warm.primal.to_list() == pytest.approx(cold.primal.to_list()), 'and a different vertex'
@@ -170,7 +169,7 @@ class TestTheMixedIntegerArm:
 
         fresh = member(tables)
         try:
-            fresh.start_from_values(before.primal.to_numpy())
+            fresh.start(before.primal.to_numpy())
             assert fresh.run(tables).objective == pytest.approx(before.objective), (
                 'an incumbent bounds the search, never the answer'
             )
@@ -245,7 +244,7 @@ class TestRefusals:
         session = SOLVERS[solver_name](tables)
         try:
             with pytest.raises(sps.errors.SpecsolveError, match='values for a model with'):
-                session.start_from_basis(carried) if isinstance(carried, Basis) else session.start_from_values(carried)
+                session.start(carried)
         finally:
             session.close()
 
@@ -259,8 +258,6 @@ class TestRefusals:
             answer = session.run(tables, basis=True)
             session.handle = _Refusing(session.handle, call)
             with pytest.raises(sps.errors.SpecsolveError, match='refused'):
-                session.start_from_basis(answer.basis) if answer.basis is not None else session.start_from_values(
-                    answer.primal.to_numpy()
-                )
+                session.start(answer.basis if answer.basis is not None else answer.primal.to_numpy())
         finally:
             session.close()

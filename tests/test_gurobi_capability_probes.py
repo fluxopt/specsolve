@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
 
 from specsolve._sinks import SOLVERS  # noqa: E402 — after the guard, or a bare install fails at import
-from specsolve._sinks.tables import ALL_CAPABILITIES  # noqa: E402
+from specsolve._sinks.tables import CAPABILITIES  # noqa: E402
 
 TABLE = 'docs/about/benchmarks.md, "Sink capabilities"'
 
@@ -97,6 +97,6 @@ class TestWhatGurobiTakes:
     def test_the_gurobi_descriptor_says_what_this_sink_does_with_what_it_measured(self):
         """The claim beside its evidence: this sink hands gurobipy every model above, the quadratic row included."""
         capabilities = SOLVERS['gurobi'].capabilities
-        for capability in ALL_CAPABILITIES:
+        for capability in CAPABILITIES:
             assert capability in capabilities.supports, f'{capability} solved natively above'
         assert capabilities.excludes == (), 'every combination probed above solved; nothing here is excluded'

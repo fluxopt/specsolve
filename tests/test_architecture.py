@@ -599,13 +599,13 @@ class TestTheSinksAndTheSharedFunctions:
         """Both families answer the capability axis, in one vocabulary."""
 
         from specsolve._sinks import SOLVERS, WRITERS
-        from specsolve._sinks.tables import ALL_CAPABILITIES, Capabilities
+        from specsolve._sinks.tables import CAPABILITIES, Capabilities
 
         described = {f'solver {name}': held.capabilities for name, held in SOLVERS.items()}
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}
         for sink, capabilities in described.items():
             assert isinstance(capabilities, Capabilities), f'{sink} declares no capabilities'
-            strangers = sorted(set(capabilities.supports) - set(ALL_CAPABILITIES))
+            strangers = sorted(set(capabilities.supports) - set(CAPABILITIES))
             assert not strangers, f'{sink} names capabilities the vocabulary has not got: {strangers}'
             for combination in capabilities.excludes:
                 unsupported = sorted(combination - capabilities.supports)

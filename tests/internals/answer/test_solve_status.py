@@ -16,7 +16,7 @@ from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._answer.records import _column_types
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
-from specsolve._sinks.solver import Basis, SolveAnswer, Solver
+from specsolve._sinks.solver import SolveAnswer, Solver
 from specsolve._sinks.tables import Capabilities
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.types import Metrics, Record
@@ -165,10 +165,7 @@ class _Answering(Solver):
     def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
         pass
 
-    def _start_from_basis(self, basis: Basis) -> None:
-        pass
-
-    def _start_from_values(self, values: Any) -> None:
+    def _start(self, given: Any) -> None:
         pass
 
     def _solve(self, tables: SinkTables) -> SolveStatus:

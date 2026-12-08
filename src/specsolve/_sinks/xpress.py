@@ -136,27 +136,26 @@ class Xpress(Solver):
         p.chgObj(np.append(every, -1), np.append(cost, -tables.objective_constant))
         p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity)[1])
 
-    def _start_from_basis(self, basis: Basis) -> None:
-        """``loadBasis``, which takes rows first, with ``keepbasis`` back on.
+    def _start(self, given: Any) -> None:
+        """``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
 
-        A row's status is its slack's, and a binding ``<=`` row holds its
-        slack at ``0`` and a binding ``>=`` row at ``2``.
+        ``loadBasis`` takes rows first, a row's status its slack's: a binding
+        ``<=`` row holds its slack at ``0`` and a binding ``>=`` row at ``2``.
         """
-        self.handle.controls.keepbasis = 1
-        self.handle.loadBasis(
-            recoded(basis.rows, {BASIC: 1, AT_LOWER: 2, AT_UPPER: 0, FIXED: 0, SUPERBASIC: 3}),
-            recoded(basis.columns, {BASIC: 1, AT_LOWER: 0, AT_UPPER: 2, FIXED: 0, SUPERBASIC: 3}),
-        )
-
-    def _start_from_values(self, values: Any) -> None:
-        """``addMipSol`` over the columns given a value, or for an LP ``loadLPSol``, which needs every column's."""
         import numpy as np
 
-        if not self._is_discrete:
-            self.handle.loadLPSol(values, None, None, None)
-            return
-        given = np.flatnonzero(~np.isnan(values))
-        self.handle.addMipSol(values[given], given)
+        p = self.handle
+        if isinstance(given, Basis):
+            p.controls.keepbasis = 1
+            p.loadBasis(
+                recoded(given.rows, {BASIC: 1, AT_LOWER: 2, AT_UPPER: 0, FIXED: 0, SUPERBASIC: 3}),
+                recoded(given.columns, {BASIC: 1, AT_LOWER: 0, AT_UPPER: 2, FIXED: 0, SUPERBASIC: 3}),
+            )
+        elif self._is_discrete:
+            at = np.flatnonzero(~np.isnan(given))
+            p.addMipSol(given[at], at)
+        else:
+            p.loadLPSol(given, None, None, None)
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
         """``optimize``, with ``solvestatus`` separating a solve that errored from one that found nothing, as ``solstatus`` cannot."""
@@ -228,5 +227,5 @@ class Xpress(Solver):
         )
 
     def forget(self) -> None:
-        """``keepbasis = 0``, which [`_start_from_basis`][] turns back on: ``problem.reset()`` would clear the model too."""
+        """``keepbasis = 0``, which [`_start`][] turns back on: ``problem.reset()`` would clear the model too."""
         self.handle.controls.keepbasis = 0

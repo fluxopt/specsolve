@@ -27,7 +27,7 @@ from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
-from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS, BASIS_STATUSES, Basis, seated
+from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -427,7 +427,7 @@ def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: 
         SpecsolveError: No status lands at a coordinate this build holds.
     """
     tables = model.tables
-    status = pl.col(VALUE).cast(BASIS).to_physical()
+    status = pl.col(VALUE).cast(BASIS_STATUSES).to_physical()
     placed_columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
     placed = _place(placed_columns, model.attached, model.variables, columns, status)
     placed_rows = np.full(tables.row_count, BASIC, dtype=np.int8)
@@ -593,7 +593,11 @@ def read_back(
 
 def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, pl.LazyFrame]:
     """The tables of *kind*, one of the [`OUTPUT_KINDS`][specsolve._answer.OUTPUT_KINDS], computed only when asked for; empty where a vector it needs is absent."""
-    activity, basis, statuses = answer.activity, answer.basis, pl.Series(VALUE, BASIS_STATUSES, dtype=BASIS)
+    activity, basis, statuses = (
+        answer.activity,
+        answer.basis,
+        BASIS_STATUSES.categories.cast(BASIS_STATUSES).alias(VALUE),
+    )
     match kind:
         case 'activity':
             vector, entries = activity, 'constraints'

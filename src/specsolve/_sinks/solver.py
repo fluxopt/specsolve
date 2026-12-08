@@ -23,16 +23,13 @@ if TYPE_CHECKING:
     from specsolve._sinks.tables import Capabilities, Ints, SinkTables
 
 
-#: A basis status in the one vocabulary every solver's is read into, each at
-#: the index that is its code. A row's bound is its constant, so a binding
+#: The dtype of a basis status, the one vocabulary every solver's is read
+#: into, each category at the index that is its code. A row's bound is its constant, so a binding
 #: ``<=`` row is ``at_upper``, a binding ``>=`` row ``at_lower``, and a
 #: nonbasic ``==`` row, like a column whose bounds are equal, ``fixed``.
 #: ``superbasic`` is nonbasic between its bounds.
-BASIS_STATUSES = ('basic', 'at_lower', 'at_upper', 'fixed', 'superbasic')
-BASIC, AT_LOWER, AT_UPPER, FIXED, SUPERBASIC = range(len(BASIS_STATUSES))
-
-#: [`BASIS_STATUSES`][] as the dtype a basis is read back in.
-BASIS = pl.Enum(BASIS_STATUSES)
+BASIS_STATUSES = pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic'])
+BASIC, AT_LOWER, AT_UPPER, FIXED, SUPERBASIC = range(len(BASIS_STATUSES.categories))
 
 
 @dataclass(frozen=True)
@@ -161,28 +158,22 @@ class Solver(ABC):
         """
         return all(importlib.util.find_spec(package.partition('.')[0]) is not None for package in cls.requires)
 
-    def start_from_basis(self, basis: Basis) -> None:
-        """Start the next [`run`][] of this LP from *basis* instead of from scratch.
+    def start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
+        """Start the next [`run`][] from *given*: a [`Basis`][] for an LP, or a value per column, NaN where none is given.
 
-        Raises:
-            SpecsolveError: A basis that does not span the loaded model.
-        """
-        self._spans('column basis', basis.columns, self._column_count)
-        self._spans('row basis', basis.rows, self._row_count)
-        self._start_from_basis(basis)
-
-    def start_from_values(self, values: np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
-        """Start the next [`run`][] from *values*, one per column and NaN where none is given.
-
-        A mixed-integer model takes them as a starting incumbent, which the
+        A mixed-integer model takes values as a starting incumbent, which the
         solver completes and repairs as far as it can; an LP as
         [`lp_values`][] says.
 
         Raises:
-            SpecsolveError: Values that do not span the loaded model.
+            SpecsolveError: A start that does not span the loaded model.
         """
-        self._spans('start', values, self._column_count)
-        self._start_from_values(values)
+        if isinstance(given, Basis):
+            self._spans('column basis', given.columns, self._column_count)
+            self._spans('row basis', given.rows, self._row_count)
+        else:
+            self._spans('start', given, self._column_count)
+        self._start(given)
 
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
         """Solve what is loaded and read it back, with the [`Basis`][] it ended on where *basis* asks.
@@ -268,12 +259,8 @@ class Solver(ABC):
         """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
 
     @abstractmethod
-    def _start_from_basis(self, basis: Basis) -> None:
-        """Set *basis*, whose spans are checked, on the loaded model in the solver's own statuses."""
-
-    @abstractmethod
-    def _start_from_values(self, values: np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
-        """Hand the values *values* gives, whose span is checked, to the solver to start from."""
+    def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]]) -> None:
+        """Hand *given*, whose span is checked, to the solver: a basis in its own statuses, or the values given."""
 
     @abstractmethod
     def _solve(self, tables: SinkTables) -> SolveStatus:

@@ -79,7 +79,7 @@ class TestStartingOptionsAndLoading:
 
         fresh = Xpress(tables)
         try:
-            fresh.start_from_basis(basis)
+            fresh.start(basis)
             loaded_rows, loaded_columns = fresh.handle.getBasis()
         finally:
             fresh.close()

@@ -185,25 +185,26 @@ class Highs(Solver):
         self._columns, self._rows = (lb, ub, cost), (sense, constant)
         _pass_hessian(h, tables)
 
-    def _start_from_basis(self, basis: Basis) -> None:
-        """``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``, as the list of ``HighsBasisStatus`` members highspy takes."""
+    def _start(self, given: Any) -> None:
+        """``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``, or ``setSolution`` in its sparse form, which completes the columns it is not given.
+
+        highspy takes a basis only as a list of ``HighsBasisStatus`` members.
+        """
         import highspy
         import numpy as np
 
+        h = self.handle
+        if not isinstance(given, Basis):
+            at = np.flatnonzero(~np.isnan(given)).astype(np.int32)
+            _accepted(h, h.setSolution(len(at), at, given[at]), 'the starting values')
+            return
         native = {BASIC: 1, AT_LOWER: 0, AT_UPPER: 2, FIXED: 0, SUPERBASIC: 3}
         members = np.array([highspy.HighsBasisStatus(native[code]) for code in range(len(native))], dtype=object)
         hint = highspy.HighsBasis()
-        hint.col_status = members[basis.columns].tolist()
-        hint.row_status = members[basis.rows].tolist()
+        hint.col_status = members[given.columns].tolist()
+        hint.row_status = members[given.rows].tolist()
         hint.valid = True
-        _accepted(self.handle, self.handle.setBasis(hint), 'the basis')
-
-    def _start_from_values(self, values: Any) -> None:
-        """``setSolution`` in its sparse form, which completes the columns it is not given."""
-        import numpy as np
-
-        given = np.flatnonzero(~np.isnan(values)).astype(np.int32)
-        _accepted(self.handle, self.handle.setSolution(len(given), given, values[given]), 'the starting values')
+        _accepted(h, h.setBasis(hint), 'the basis')
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
         """``run()``; a ``kError`` leaves the status unset, so on a quadratic model it is refused here."""

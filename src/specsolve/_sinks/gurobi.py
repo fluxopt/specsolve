@@ -19,7 +19,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import ALL_CAPABILITIES, SENSE_CODES, Capabilities
+from specsolve._sinks.tables import CAPABILITIES, SENSE_CODES, Capabilities
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -82,7 +82,7 @@ class Gurobi(Solver):
 
     #: No quadratic exclusion, as ``tests/test_gurobi_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
-    capabilities = Capabilities(supports=frozenset(ALL_CAPABILITIES))
+    capabilities = Capabilities(supports=frozenset(CAPABILITIES))
 
     def _load(self, tables: SinkTables) -> tuple[Any, Any]:
         """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].
@@ -158,21 +158,21 @@ class Gurobi(Solver):
             _set_quadratic(m, tables, cost)
         m.update()
 
-    def _start_from_basis(self, basis: Basis) -> None:
-        """``VBasis`` and ``CBasis``; a row is ``0`` basic or ``-1`` not, whichever bound it is at."""
-        m = self.handle
-        m.setAttr('VBasis', recoded(basis.columns, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -2, FIXED: -1, SUPERBASIC: -3}))
-        m.setAttr('CBasis', recoded(basis.rows, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -1, FIXED: -1, SUPERBASIC: -1}))
-        m.update()
-
-    def _start_from_values(self, values: Any) -> None:
-        """``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
+    def _start(self, given: Any) -> None:
+        """``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
         import gurobipy
         import numpy as np
 
-        given = np.where(np.isnan(values), gurobipy.GRB.UNDEFINED, values)
-        self.handle.setAttr('Start' if self._is_discrete else 'PStart', given)
-        self.handle.update()
+        m = self.handle
+        if isinstance(given, Basis):
+            m.setAttr(
+                'VBasis', recoded(given.columns, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -2, FIXED: -1, SUPERBASIC: -3})
+            )
+            m.setAttr('CBasis', recoded(given.rows, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -1, FIXED: -1, SUPERBASIC: -1}))
+        else:
+            values = np.where(np.isnan(given), gurobipy.GRB.UNDEFINED, given)
+            m.setAttr('Start' if self._is_discrete else 'PStart', values)
+        m.update()
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
         """``optimize``, translating one ``GurobiError``: a caller's ``QCPDual`` on a nonconvex quadratic constraint.
