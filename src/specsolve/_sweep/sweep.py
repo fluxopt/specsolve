@@ -61,9 +61,8 @@ class SliceFiles:
     """
 
     directory: Path
-    key_name: str
-    #: Decided once over the sweep's keys, never per file.
-    key_dtype: pl.DataType
+    #: Every slice's key, whose type is every file's, never decided per file.
+    keys: pl.Series
     writer: TableWriter
 
     def write(self, position: int, key: Label, answer: Answer) -> Answer:
@@ -74,7 +73,7 @@ class SliceFiles:
         answer. The reasons join the sweep's before the record lands, since a
         slice read back on resume gives none again.
         """
-        answer = answer.sliced(self.key_name, key)
+        answer = answer.sliced(self.keys.name, key)
         for kind in KINDS:
             under = self.directory / kind
             for named in under.iterdir() if under.is_dir() else []:
@@ -85,7 +84,7 @@ class SliceFiles:
                 write_reasons(self.directory, gathered, self.writer)
         keyed = {
             kind: {
-                name: table.select(pl.lit(key, dtype=self.key_dtype).alias(self.key_name), pl.all())
+                name: table.select(pl.lit(key, dtype=self.keys.dtype).alias(self.keys.name), pl.all())
                 for name, table in produced.items()
             }
             for kind, produced in answer.tables.items()
@@ -103,7 +102,9 @@ class SliceFiles:
             row_of(Metrics, stored(self.directory, 'metrics.parquet', position))._replace(specsolve_run=None),
             {
                 'primal': {
-                    name: parquet.read(file).drop(self.key_name).lazy() for name, file in files.items() if file.exists()
+                    name: parquet.read(file).drop(self.keys.name).lazy()
+                    for name, file in files.items()
+                    if file.exists()
                 }
             },
         )

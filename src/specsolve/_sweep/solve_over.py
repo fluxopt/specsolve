@@ -599,7 +599,7 @@ def solve_over(
                 )
         tables = {name: tables[name] for name in sources}
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, horizon, options.outputs) as (answer, write):
-        on_disk = SliceFiles(answer, keys.name, keys.dtype, write)
+        on_disk = SliceFiles(answer, keys, write)
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))

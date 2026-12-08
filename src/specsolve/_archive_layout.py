@@ -21,7 +21,7 @@ import polars as pl
 import polars.selectors as cs
 
 from specsolve import _parquet as parquet
-from specsolve._answer import ENTRIES, OUTPUT_KINDS
+from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT, other_layout, write_format, write_spec, write_whole
 from specsolve._collect import collected
 from specsolve._names import RESERVED_PREFIX, RUN, VALUE
@@ -274,16 +274,9 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     one *axis_dims* gives, else the dimension of its own name.
     ``answer/horizon.parquet`` has a row though the spec declares nothing for it.
     """
-    under = {
-        'dimension': ['sources'],
-        'relation': ['sources'],
-        'parameter': ['sources'],
-        'variable': ['answer/primal'],
-        'constraint': ['answer/dual'],
-        'expression': ['answer/expression'],
-    }
-    for kind in OUTPUT_KINDS:
-        under[ENTRIES[kind]].append(f'answer/{kind}')
+    under = {kind: ['sources'] for kind in ('dimension', 'relation', 'parameter')}
+    for kind, entry in ENTRIES.items():
+        under.setdefault(entry.removeprefix('named '), []).append(f'answer/{kind}')
     declared: list[tuple[str, str, str | None, str | None, Iterable[tuple[str, str]]]] = [
         *((name, 'dimension', d.description, d.dtype, [(name, name)]) for name, d in program.dimensions.items()),
         *((name, 'relation', r.description, None, r.columns) for name, r in program.relations.items()),
