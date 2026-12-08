@@ -115,16 +115,16 @@ def _value_differences(model: Model, got: sps.types.Result, expected: sps.types.
 
 def _ray_difference(model: Model, got: sps.types.Result) -> Difference | None:
     """Why *got*'s ray is not a certificate of infeasibility, or ``None`` where it is one."""
-    assert model.rhs is not None, 'a ray is checked only on a model that names its right-hand sides'
+    assert model.constant is not None, 'a ray is checked only on a model that names its constants'
     try:
         weighted = sum(
-            weight * rhs
-            for name, sides in model.rhs.items()
-            for weight, rhs in zip(got.dual_ray(name)['value'].to_list(), sides, strict=True)
+            weight * constant
+            for name, constants in model.constant.items()
+            for weight, constant in zip(got.dual_ray(name)['value'].to_list(), constants, strict=True)
         )
     except SpecsolveError as refused:
         return Difference(None, f'a ray, which is refused: {refused}')
-    return None if weighted > 0 else Difference(weighted, 'Σ weight · rhs has to be positive')
+    return None if weighted > 0 else Difference(weighted, 'Σ weight · constant has to be positive')
 
 
 def _differences_from_highs(model: Model, got: sps.types.Result, expected: sps.types.Result) -> dict[str, Difference]:
@@ -145,7 +145,7 @@ def _differences(model: Model, solver_name: str) -> dict[str, Difference]:
     """
     with _solved(_spec_for(model, solver_name), model, solver_name) as got:
         found = _stated_differences(model, got)
-        if model.rhs is not None and (why := _ray_difference(model, got)) is not None:
+        if model.constant is not None and (why := _ray_difference(model, got)) is not None:
             found['dual_ray'] = why
         if solver_name != REFERENCE and _refusal(model, REFERENCE) is None:
             with _solved(_spec_for(model, REFERENCE), model, REFERENCE) as expected:

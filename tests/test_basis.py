@@ -29,7 +29,7 @@ class TestTheBasisOfOneSolve:
             columns = {name: answer.variable_basis(name)['value'].item() for name in BY_HAND_COLUMNS}
             rows = {name: answer.constraint_basis(name)['value'].item() for name in BY_HAND_ROWS}
         assert columns == BY_HAND_COLUMNS, 'the columns of the vertex worked out by hand'
-        assert rows == BY_HAND_ROWS, 'a binding row reads the side its right-hand side bounds, a loose one basic'
+        assert rows == BY_HAND_ROWS, 'a binding row reads the side its constant bounds, a loose one basic'
 
     def test_a_basis_reads_back_as_an_enum_of_the_five_statuses(self) -> None:
         with sps.solve(*VERTEX.inputs, outputs=BASIS_ONLY) as answer:

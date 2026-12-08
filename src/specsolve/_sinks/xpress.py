@@ -125,7 +125,7 @@ class Xpress(Solver):
             np.concatenate([cols.lb, cols.ub]),
         )
         self._p.chgObj(np.append(every, -1), np.append(cols.cost, -tables.objective_constant))
-        self._p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).rhs)
+        self._p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
 
     def _basis(self) -> tuple[Any, Any] | None:
         """``getBasis``, which returns rows first; each status is ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic.
@@ -186,7 +186,7 @@ class Xpress(Solver):
             return None
 
     def _activity(self) -> pl.Series:
-        """``rhs - slack``, since Xpress exposes only the slack.
+        """``constant - slack``, since Xpress exposes only the slack.
 
         ``getSlacks`` raises on a problem with no rows rather than returning an
         empty array.
@@ -281,7 +281,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> Any:
     coefficients = linear.coefficients
     p.addRows(
         rowtype=spelling[rows.sense[: linear.height]].tolist(),
-        rhs=rows.rhs[: linear.height],
+        rhs=rows.constant[: linear.height],
         start=np.append(linear.starts, coefficients.height),
         colind=coefficients[COL].to_numpy(),
         rowcoef=coefficients[COEFF].to_numpy(),

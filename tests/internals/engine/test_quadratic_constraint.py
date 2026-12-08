@@ -17,7 +17,7 @@ gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no
 
 
 class TestTheReplacementOracle:
-    def test_the_activity_is_the_whole_left_hand_side(self):
+    def test_the_activity_is_the_value_of_all_its_terms(self):
         """The activity is `xᵀQx + Ax` recomputed: 4 for ``p·q >= 4``, where ``Ax`` alone is 0."""
         with sps.build(*QUADRATIC_ROW.inputs) as model:
             result = model.solve(solver_name='gurobi', outputs={'activity'})

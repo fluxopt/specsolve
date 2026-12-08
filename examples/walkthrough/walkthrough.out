@@ -30,7 +30,7 @@ spec: examples/walkthrough/walkthrough.yaml
     A                      18 rows
 
     cols/obj/rows/A = the LP itself:
-    a column is its bounds, obj a cost per column, a row a sense and a rhs,
+    a column is its bounds, obj a cost per column, a row a sense and a constant,
     and A is every nonzero coefficient as (col, coeff), row after row.
 
     where "p_max > 0" is not a mask array — it is row absence:

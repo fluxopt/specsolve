@@ -308,7 +308,7 @@ class Model:
         ([`attach_sources`][]); with no standing build, as after a failure,
         every source is read again. A change of numbers alone
         ([`numbers_only`][specsolve._engine.assembly.numbers_only]) reads
-        again only the bounds, constant sides, linear coefficients and
+        again only the bounds, constants, linear coefficients and
         objective it feeds
         ([`spliced_model`][specsolve._engine.assembly.spliced_model]);
         anything else builds in full. The loaded solver
@@ -427,7 +427,7 @@ class Model:
                 under ``sources/`` for a directory, the tables for a zip.
             outputs: Each [`Output`][specsolve.types.Output] the answer
                 carries beside the primal, the duals and the declared
-                expressions: ``activity`` for each constraint's left-hand side,
+                expressions: ``activity`` for the value of each constraint row's terms,
                 ``reduced_cost`` for each variable's reduced cost, ``slack``
                 for each constraint's distance to binding, and ``basis`` for
                 the basis status each variable and constraint ended on, read
@@ -664,7 +664,7 @@ class Model:
             readback.file_names(built)
 
     def row(self, name: str, /, **coordinate: Label) -> ConstraintRow:
-        """One built constraint row at one coordinate — its terms, sense and right-hand side.
+        """One built constraint row at one coordinate — its terms, sense and constant.
 
         The verb for *this row is wrong and I do not know why*. It reads the
         **built** model and needs no solve: a term whose variable was absent
@@ -679,7 +679,7 @@ class Model:
 
         Returns:
             The terms as ``(variable, coordinate, coefficient)``, beside the
-            comparison and the right-hand side.
+            comparison and the constant.
 
         Raises:
             KeyError: No constraint is called *name*.

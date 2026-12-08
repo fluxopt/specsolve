@@ -32,9 +32,9 @@ if TYPE_CHECKING:
     from specsolve._engine.scope import Scope
 
 
-#: The right-hand operand's value while a join holds both. The spaces make it
+#: The right operand's value while a join holds both. The spaces make it
 #: unrepresentable as a declared name.
-_RHS = '__rhs value__'
+_RIGHT = '__right operand__'
 
 #: The one column of a scalar presence table: polars holds no table with rows and no columns.
 PRESENT = '__present__'
@@ -429,20 +429,20 @@ def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[p
 def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
-    The right-hand value is renamed first: a suffix collision on ``CONSTANT`` would
+    The right operand is renamed first: a suffix collision on ``CONSTANT`` would
     multiply a column by itself. A divide joins left, so a coordinate the
     divisor has no value for yields a null coefficient rather than dropping the
     term; a coordinate where the divisor is absent leaves the table, the
     quotient being absent too. The presences of both sides travel out: at a
     read *c* may be a variable at its primal.
     """
-    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RHS}), 'left' if divide else 'inner')
+    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RIGHT}), 'left' if divide else 'inner')
     if divide:
         for presence in c.presences:
             joined = presence.narrow(joined)
 
-    value, rhs = pl.col(a.value_column), pl.col(_RHS)
-    combined = value / rhs if divide else value * rhs
+    value, right = pl.col(a.value_column), pl.col(_RIGHT)
+    combined = value / right if divide else value * right
     table = joined.with_columns(combined.alias(a.value_column)).select(*out_dims, *a.carried)
     if a.kind != 'constant':
         parameters = frozenset[str]()
@@ -466,8 +466,8 @@ def to_the_power(a: Term, b: Term) -> Term:
     An inner join, unlike divide's left: a null base or exponent would poison
     the coefficient it multiplies rather than report anything.
     """
-    joined, out_dims = _paired(a, b, b.table.rename({CONSTANT: _RHS}), 'inner')
-    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(_RHS)).alias(CONSTANT)).select(
+    joined, out_dims = _paired(a, b, b.table.rename({CONSTANT: _RIGHT}), 'inner')
+    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(_RIGHT)).alias(CONSTANT)).select(
         *out_dims, *carried_columns('constant')
     )
     return Term(
@@ -488,8 +488,8 @@ def times_variable(a: Term, b: Term) -> Term:
     canonicalised later, once column indices exist
     ([`Assembly._build_objective`][specsolve._engine.assembly.Assembly._build_objective]).
     """
-    joined, out_dims = _paired(a, b, b.table.rename({COL: COL_2, COEFF: _RHS}), 'inner')
-    table = joined.with_columns((pl.col(COEFF) * pl.col(_RHS)).alias(COEFF)).select(
+    joined, out_dims = _paired(a, b, b.table.rename({COL: COL_2, COEFF: _RIGHT}), 'inner')
+    table = joined.with_columns((pl.col(COEFF) * pl.col(_RIGHT)).alias(COEFF)).select(
         *out_dims, *carried_columns('quadratic')
     )
     return Term(

@@ -1,6 +1,6 @@
 """Row order carries no meaning: the same data, with every parameter and relation table shuffled, builds the same model.
 
-The same is matrix, bounds, costs and right-hand sides, bit for bit. A dimension's rows are its coordinate order.
+The same is matrix, bounds, costs and constants, bit for bit. A dimension's rows are its coordinate order.
 """
 
 from __future__ import annotations

@@ -68,10 +68,10 @@ def missing_row_message(kind: str, name: str, coordinate: str, missing: int) -> 
 
 
 def uncovered_constant_message(names: str, missing: int, subject: str) -> str:
-    """The message for a constant side covering fewer coordinates than its rows."""
+    """The message for a constant covering fewer coordinates than its rows."""
     return (
         f"{subject}: parameter '{names}' covers {missing} fewer coordinates than the rows "
-        f'built here. A missing row of a `missing: 0` parameter is read as 0, and on the constant side that zero is a '
+        f'built here. A missing row of a `missing: 0` parameter is read as 0, and in a constant that zero is a '
         f'bound rather than an absence — the row still exists, and it binds.\n'
         f'  Supply the missing rows, if the value is what was meant.\n'
         f'  Declare the parameter `missing: absent`, if the row should not exist there.\n'

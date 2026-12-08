@@ -169,7 +169,7 @@ def _same_diagnostics(model: Any, reference: Any, where: str) -> None:
     shapes = [(m.columns, m.rows, m.nonzeros) for m in (model.metrics(), reference.metrics())]
     assert shapes[0] == shapes[1], f'{where}: another shape'
     got, want = model.diagnostics(), reference.diagnostics()
-    for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'rhs_range'):
+    for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
         assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
     assert got.objective_range == pytest.approx(want.objective_range, rel=1e-12), f'{where}: another objective range'
 
@@ -184,7 +184,7 @@ def spliced(monkeypatch) -> list[bool]:
 
 
 #: Where a coefficient changes, the loaded solver still loads again: it takes
-#: bounds, costs and right-hand sides by value, and its matrix whole.
+#: bounds, costs and constants by value, and its matrix whole.
 COEFFICIENT = 'sum(eff * p, over=generator) >= demand'
 
 #: A variable whose coefficient a `cases:` condition picks: 2 where `flag`
@@ -304,7 +304,7 @@ class TestAChangeOfNumbersAlone:
         ('entries', 'change', 'skips', 'loads'),
         [
             pytest.param({}, {'cap': [8.0, 9.0]}, True, 1, id='a bound'),
-            pytest.param({}, {'demand': [5.0]}, True, 1, id='a constant side'),
+            pytest.param({}, {'demand': [5.0]}, True, 1, id='a constant'),
             pytest.param({}, {'price': [3.0, 1.0]}, True, 1, id='a cost'),
             pytest.param(
                 {'constraints.meet.expression': COEFFICIENT}, {'eff': [0.5, 2.0]}, True, 1, id='a coefficient'
@@ -343,7 +343,7 @@ class TestAChangeOfNumbersAlone:
     def test_new_numbers_are_read_again_on_the_old_indices_only_where_nothing_else_can_change(
         self, spliced, entries, change, skips, loads
     ):
-        """Numbers that feed bounds, constant sides, linear coefficients and costs, at the coordinates they had, skip the build; a change that can move a column or a row builds in full."""
+        """Numbers that feed bounds, constants, linear coefficients and costs, at the coordinates they had, skip the build; a change that can move a column or a row builds in full."""
         spec = override(UPDATE_ROLES, **entries)
         new = {
             name: UPDATE_ROLE_DATA[name].with_columns(pl.Series('value', value))
@@ -361,18 +361,18 @@ class TestAChangeOfNumbersAlone:
                 f'the solver was loaded {model.metrics().solver_instances} times'
             )
 
-    def test_a_row_with_no_variable_reports_its_right_hand_side_built_or_spliced(self, spliced):
-        """A build left a row with no variable out of `rhs_range`, and a splice of the same row reported it."""
+    def test_a_row_with_no_variable_reports_its_constant_built_or_spliced(self, spliced):
+        """A build left a row with no variable out of `constant_range`, and a splice of the same row reported it."""
         with (
             sps.build(NO_VARIABLE_LEFT, _no_variable_data(1.0)) as model,
             sps.build(NO_VARIABLE_LEFT, _no_variable_data(4.0)) as reference,
         ):
             model.update({'floor': _no_variable_data(4.0)['floor']})
-            assert spliced, 'the right-hand side changed alone, so the update spliced it'
+            assert spliced, 'the constant changed alone, so the update spliced it'
             _same_diagnostics(model, reference, 'a row with no variable')
-            assert reference.diagnostics().rhs_range.to_dicts() == [
+            assert reference.diagnostics().constant_range.to_dicts() == [
                 {'constraint': 'unmet', 'smallest': 4.0, 'largest': 4.0}
-            ], 'the row reaches the solver, so its right-hand side is in the range'
+            ], 'the row reaches the solver, so its constant is in the range'
 
     def test_a_coefficient_of_a_quadratic_constraint_builds_in_full(self, spliced):
         """A quadratic row goes to a sink whole, coefficients and all, so its coefficients are not read again."""

@@ -53,7 +53,7 @@ class TestWhatTheSubsystemNames:
             found = model.infeasible_subsystem()
 
         assert list(found.constraints) == ['balance'], 'ramp and its 1000 are slack, so only the balance row conflicts'
-        assert found.constraints['balance'].to_dicts() == [{'snapshot': 1, 'sense': '==', 'rhs': 200.0}], (
+        assert found.constraints['balance'].to_dicts() == [{'snapshot': 1, 'sense': '==', 'constant': 200.0}], (
             'snapshot 0 asks 60, which either technology delivers, so it is not in the subsystem'
         )
         assert list(found.bounds) == ['p'], 'p is the only variable'
@@ -68,8 +68,8 @@ class TestWhatTheSubsystemNames:
             model.solve(solver_name)
             found = model.infeasible_subsystem()
         assert {name: table.to_dicts() for name, table in found.constraints.items()} == {
-            'demand': [{'snapshot': 0, 'sense': '>=', 'rhs': 3.0}],
-            'limit': [{'snapshot': 0, 'sense': '<=', 'rhs': 1.0}],
+            'demand': [{'snapshot': 0, 'sense': '>=', 'constant': 3.0}],
+            'limit': [{'snapshot': 0, 'sense': '<=', 'constant': 1.0}],
         }, 'snapshot 0 asks at least 3 and at most 1; snapshot 1 is slack'
         assert not found.bounds, "p's lower bound of zero is not needed for the conflict"
 
@@ -113,7 +113,7 @@ class TestWhatTheSubsystemNames:
             model.solve(solver_name)
             assert model.metrics().solver_instances == 1, 'only numbers moved, so the solver kept the model'
             found = model.infeasible_subsystem()
-        assert found.constraints['balance'].to_dicts() == [{'snapshot': 0, 'sense': '==', 'rhs': 200.0}], (
+        assert found.constraints['balance'].to_dicts() == [{'snapshot': 0, 'sense': '==', 'constant': 200.0}], (
             'the shortfall is at snapshot 0 now'
         )
 
@@ -128,4 +128,6 @@ class TestWhatTheSubsystemNames:
                 assert 'gurobi' in str(refused), 'the refusal names a sink that does find one'
                 return
         assert list(found.constraints) == ['odd'], 'spare is slack'
-        assert found.constraints['odd'].to_dicts() == [{'sense': '==', 'rhs': 3.0}], 'a scalar row has no dimensions'
+        assert found.constraints['odd'].to_dicts() == [{'sense': '==', 'constant': 3.0}], (
+            'a scalar row has no dimensions'
+        )

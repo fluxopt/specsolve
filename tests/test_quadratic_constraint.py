@@ -99,13 +99,13 @@ class TestWhereTheRowsLandAndWhatThatBuys:
                 assert model.metrics().solver_instances == 2, 'anything about a quadratic row is a model to load again'
                 with sps.solve(weighted, moved, solver_name='gurobi') as fresh:
                     assert again == pytest.approx(fresh.objective, rel=SEARCHED, nan_ok=True), (
-                        'an update answers what a fresh build answers — a coefficient or a right-hand '
-                        'side left behind would answer the model before it'
+                        'an update answers what a fresh build answers — a coefficient or a constant '
+                        'left behind would answer the model before it'
                     )
                 assert again != pytest.approx(first, rel=SEARCHED), 'and the answer really did move'
 
-    def test_a_linear_right_hand_side_beside_a_quadratic_row_is_pushed(self):
-        """A linear right-hand side beside a quadratic row is pushed, one value per linear row."""
+    def test_a_linear_rows_constant_beside_a_quadratic_row_is_pushed(self):
+        """A linear row's constant beside a quadratic row is pushed, one value per linear row."""
         capped = quadratic_constraint_spec(
             parameters={'floor': {'dims': []}, 'limit': {'dims': []}},
             constraints={
@@ -120,10 +120,10 @@ class TestWhereTheRowsLandAndWhatThatBuys:
             model.solve(solver_name='gurobi').close()
             model.update(tight)
             pushed = model.solve(solver_name='gurobi')
-            assert model.metrics().solver_instances == 1, 'only a linear right-hand side moved, so it is pushed'
+            assert model.metrics().solver_instances == 1, "only the linear rows' constants moved, so they are pushed"
             with sps.solve(capped, tight, solver_name='gurobi') as fresh:
                 assert pushed.objective == pytest.approx(fresh.objective, rel=SEARCHED), (
-                    'a pushed right-hand side answers what a fresh build answers'
+                    'a pushed constant answers what a fresh build answers'
                 )
             pushed.close()
 

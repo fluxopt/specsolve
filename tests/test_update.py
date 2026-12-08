@@ -67,7 +67,7 @@ RUNGS = [
         Rung(
             'dispatch', {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}, True
         ),
-        id='rhs',
+        id='constant',
     ),
     pytest.param(
         Rung('dispatch', {'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [9.0, 2.0, 1.0]})}, True),
@@ -290,7 +290,7 @@ class TestWhatAnUpdateTakesAndLeaves:
             served.append(update_model.update({'load': load}).solve().primal('p')['value'].sum())
 
         assert served == sorted(served), f'{served} — more load must dispatch more power'
-        assert update_model.metrics().solver_instances == 1, 'a scaled right-hand side moves no solver index'
+        assert update_model.metrics().solver_instances == 1, 'a scaled constant moves no solver index'
 
     def test_a_result_from_before_a_update_keeps_reading(self, update_model):
         """A result owns its read-back, so nothing done to the model expires it."""
