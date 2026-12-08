@@ -297,7 +297,7 @@ class TestTheLapsOfABuildAndItsRuns:
                 now[0] = 0.0
                 clock.start()
                 now[0] = took
-                clock.lap('build', 'constraint')
+                clock.lap('build', 'constraints')
             clock.next_run()
         whole = clock.metrics(0, 0, 0).build_seconds
         assert all(clock.metrics(0, 0, 0, run).build_seconds <= whole for run in laps), (
