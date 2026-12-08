@@ -22,19 +22,12 @@ from specsolve._answer import whole_kind_reason
 from specsolve._answer.layout import ANSWER_LAYOUT, other_layout
 from specsolve._answer.result import read_result
 from specsolve._api import build
-from specsolve._archive_layout import (
-    ANSWER_DIR,
-    AXIS_MEMBER,
-    INPUTS_LAYOUT,
-    SOURCES_DIR,
-    SPEC_MEMBER,
-    opened,
-)
+from specsolve._archive_layout import INPUTS_LAYOUT, opened
 from specsolve._collect import collected
 from specsolve._names import RUN
 from specsolve._sources import as_program, expression_node
 from specsolve._sweep.solve_over import as_built, axis_from, carry_plan
-from specsolve._sweep.sweep import Sweep, read_sweep_answer, with_key
+from specsolve._sweep.sweep import Sweep, read_sweep_answer
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -43,7 +36,7 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer.result import Result
-    from specsolve._sources import Label, Source, SpecLike
+    from specsolve._sources import Label, Source
     from specsolve._sweep.solve_over import Axis
 
 
@@ -146,11 +139,7 @@ def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | S
 
 
 def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
-    """The spec, the sources and the axis the archive *under* holds, its sources as tables where *eager*, else as paths.
-
-    A spec and sources in another layout are refused, naming the files that
-    solve the model again by hand.
-    """
+    """The inputs the archive *under* holds, its sources as tables where *eager*, else as paths."""
     if (other := other_layout(under, INPUTS_LAYOUT)) is not None:
         raise LayoutError(
             f'{str(archive)!r} holds a spec and sources {other} and this package reads layout '
@@ -160,46 +149,32 @@ def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
             f"archive also holds 'axis.json', which names the axis and the carry the sweep ran with. A .zip "
             f'archive holds the same files as members.'
         )
-    spec = to_spec(under / SPEC_MEMBER)
+    spec = to_spec(under / 'spec.yaml')
     sources: dict[str, Source] = {
         member.stem: parquet.read(member).drop(RUN, strict=False) if eager else member
-        for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
+        for member in sorted((under / 'sources').glob('*.parquet'))
     }
-    axis_member = under / AXIS_MEMBER
+    axis_member = under / 'axis.json'
     axis = axis_from(json.loads(axis_member.read_text())) if axis_member.is_file() else None
     return ArchivedInputs(spec, sources, axis)
 
 
 def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
-    """The answer the archive *under* holds, carrying its inputs, an undeclared expression readable off a rebuilt model.
-
-    An answer in another layout is refused before it is read, naming the
-    reader that still takes the spec and the sources.
-    """
+    """The answer the archive *under* holds, carrying its inputs, an undeclared expression evaluated on a rebuilt model."""
     inputs = _inputs(under, archive, eager=eager)
     spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
-    saved = under / ANSWER_DIR
+    saved = under / 'answer'
     if (other := other_layout(saved)) is not None:
         raise LayoutError(
             f'{str(archive)!r} holds an answer {other} and this package reads layout {ANSWER_LAYOUT}, so it '
             f'does not read the answer back. The spec and the data are in a layout this package reads: '
             f'sps.read_inputs({str(archive)!r}) returns them, to solve again.'
         )
-    if axis is None:
-        answer = _attach_readers(read_result(saved, eager=eager), spec, sources)
-        return replace(answer, _spec=spec, _sources=sources)
-    sweep = read_sweep_answer(saved, eager=eager)
-    evaluate = _sweep_evaluator(sweep, spec, sources, axis)
-    return replace(sweep, spec=spec, sources=sources, axis=axis, _evaluate=evaluate)
-
-
-def _attach_readers(answer: Result, spec: SpecLike, sources: Mapping[str, Source]) -> Result:
-    """*answer* with an undeclared expression readable through [`evaluate`][specsolve._answer.result.Result.evaluate].
-
-    *spec* is rebuilt over *sources* at the first undeclared read, never
-    solved, and cached. *answer* comes back unchanged where the solve left no
-    values.
-    """
+    if axis is not None:
+        sweep = read_sweep_answer(saved, eager=eager)
+        evaluate = _sweep_evaluator(sweep, spec, sources, axis)
+        return replace(sweep, spec=spec, sources=sources, axis=axis, _evaluate=evaluate)
+    answer = replace(read_result(saved, eager=eager), _spec=spec, _sources=sources)
     if not answer.has_primal:
         return answer
     tables = answer._readable('primal', 'the solution')
@@ -207,7 +182,7 @@ def _attach_readers(answer: Result, spec: SpecLike, sources: Mapping[str, Source
     no_duals = whole_kind_reason(answer._answer.reasons, 'dual')
     built: list[Callable[[str | Mapping[str, object]], pl.DataFrame]] = []
 
-    def evaluate(written: str | Mapping[str, object]) -> pl.DataFrame:
+    def evaluate_once_built(written: str | Mapping[str, object]) -> pl.DataFrame:
         if not built:
             primals = {name: table.pipe(collected) for name, table in tables.items()}
             duals = (
@@ -218,7 +193,7 @@ def _attach_readers(answer: Result, spec: SpecLike, sources: Mapping[str, Source
             built.append(build(spec, sources)._evaluator(primals, duals, no_duals))
         return built[0](written)
 
-    return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=evaluate))
+    return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=evaluate_once_built))
 
 
 def _sweep_evaluator(
@@ -227,13 +202,11 @@ def _sweep_evaluator(
     sources: Mapping[str, Source],
     axis: Axis,
 ) -> Callable[[str | Mapping[str, object]], pl.DataFrame]:
-    """One expression at every slice's solution, keyed by slice, each slice's saved primal put back against its rebuilt model.
+    """One expression at every slice's saved solution, keyed by slice, on each slice's rebuilt model.
 
-    Nothing is re-solved. A slice a carry wrote into takes what the slice
-    before it handed on, read off that slice's saved primal: from the seed
-    alone it is another model wherever a ``where`` reads the carried
-    parameter. An expression that reads a carried parameter is refused, its
-    value not being stored per slice.
+    A slice a carry wrote into is rebuilt from the saved primal of the slice
+    before it: from the seed alone it is another model wherever a ``where``
+    reads the carried parameter.
     """
     carried = set(axis.carry)
     key_name = sweep.key_name
@@ -264,7 +237,7 @@ def _sweep_evaluator(
             tables = solved.get(current.key, {})
             if tables.get('primal'):
                 one = build(spec, current.sources)._evaluator(tables['primal'], tables['dual'] or None, no_duals)
-                pieces.append(with_key(one(expression), key_name, current.key, key_dtype))
+                pieces.append(one(expression).select(pl.lit(current.key, dtype=key_dtype).alias(key_name), pl.all()))
         if not pieces:
             raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
         return pl.concat(pieces)
