@@ -111,9 +111,8 @@ is one mark (`Clock`, `_clock.py`): each public call starts it with
 phase and moves the mark, so the laps tile the call and a step between two
 named ones is in the phase of the one after it. `lap` refuses a name that has
 no `Metrics` column.
-`tests/internals/answer/test_phases.py` holds the phases' sum to the wall time of a call, within
-the return from one call and the entry into the next (50–110 µs, #2180), and
-slows each step to find it in its own phase.
+`tests/internals/answer/test_phases.py` holds the phases' sum to the CPU time of the calls,
+within the return from one call and the entry into the next (50–110 µs, #2180).
 
 **One build and solve, phase by phase.** Each band is a phase, titled with
 the function that clocks it. A bold word is a step, as

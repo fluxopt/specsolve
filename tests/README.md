@@ -107,8 +107,9 @@ answers compared with each other.
   list.** `OUTPUT_KINDS` names the tables an output carries and
   `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: in memory, pooled,
   archived as it went, read and scanned. `internals/answer/test_answer.py` runs
-  both, so a new output or a new shape is covered by being listed, and a
-  reader's own module keeps only what is particular to that reader.
+  every output and `internals/sweep/test_solve_over.py` every shape, so a new
+  output or a new shape is covered by being listed, and a reader's own module
+  keeps only what is particular to that reader.
 - **A slice of a sweep is compared with that slice solved alone, on data with
   no tie.** A serial sweep starts each slice from the one before, so at a point
   with two bases it ends on the other one, and the reduced costs and the basis

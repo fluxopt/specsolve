@@ -28,18 +28,16 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from specsolve.types import Output, Result, Sweep
-from tests.conftest import (
-    SWEEP_SHAPES,
-    schema_of,
-)
+from tests.conftest import schema_of
 from tests.fixtures import DISPATCH_SPEC, expanded, override
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Collection, Mapping
     from pathlib import Path
 
     from mathspec import Spec
+
+    from specsolve.types import Output
 
 
 @dataclass(frozen=True)
@@ -1044,7 +1042,7 @@ def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# infeasible_subsystem: what tests/test_infeasible_subsystem.py shares with its tests of the inside
+# infeasible_subsystem: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 INFEASIBLE_SUBSYSTEM_SHORT = {
@@ -1131,38 +1129,6 @@ MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [
 NO_OUTPUTS: frozenset[Output] = frozenset()
 OUTPUTS_SCENARIO = sps.EachLabel('scenario')
 
-type Answer = Result | Sweep
-
-
-def outputs_live(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve(*DISPATCH.inputs, outputs=outputs)
-
-
-def outputs_scanned(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run')
-    return sps.scan_archive(tmp_path / 'run')
-
-
-def outputs_archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run.zip')
-    archive = sps.read_archive(tmp_path / 'run.zip')
-    assert isinstance(archive, sps.types.Result)
-    return archive
-
-
-def outputs_a_sweep(shape: Callable[..., Sweep]) -> Callable[[frozenset[Output], Path], Answer]:
-    return lambda outputs, tmp_path: shape(
-        tmp_path, DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs
-    )
-
-
-OUTPUTS_RESULTS = [
-    pytest.param(outputs_live, id='result'),
-    pytest.param(outputs_scanned, id='scanned-result'),
-    pytest.param(outputs_archived, id='archived-result'),
-]
-OUTPUTS_SWEEPS = [pytest.param(outputs_a_sweep(shape), id=f'{name}-sweep') for name, shape in SWEEP_SHAPES.items()]
-
 
 # ---------------------------------------------------------------------------
 # quadratic_objective: what tests/internals/engine/test_engine.py reads
@@ -1223,11 +1189,6 @@ REDUCED_COST_CASES = [
 ]
 
 
-def reduced_cost_objective(model_spec: dict, sources: dict, solver_name: str) -> float:
-    with sps.solve(model_spec, sources, solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer:
-        return answer.objective
-
-
 # ---------------------------------------------------------------------------
 # resolution_parity: what tests/test_resolution_parity.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
@@ -1259,7 +1220,7 @@ RESOLUTION_PARITY_ACCEPTED = [
 
 
 # ---------------------------------------------------------------------------
-# row_reader: what tests/test_row_reader.py shares with its tests of the inside
+# row_reader: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 #: Two variables in one row, and a coefficient that only data knows — the two

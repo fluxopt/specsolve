@@ -600,7 +600,7 @@ def sweep_shapes(*names: str) -> list:
 
 
 # ---------------------------------------------------------------------------
-# expression_reader: what tests/test_expression_reader.py shares with its tests of the inside
+# expression_reader: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 EXPRESSION_READER_SPEC = {
