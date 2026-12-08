@@ -4,8 +4,7 @@
 
 Each run in `reports/` is the markdown report of `python -m bench.ab.compare <base> <head>` and its `--raw`
 parquet. The report gives each model's verdict, the parquet each round's seconds in total and in each phase of
-the build. A model the first pass called slower was re-run alone with `-k <cell> --rounds 12`, in
-`reports/rerun/<base>-<cell>.md`. Every model of every run is filled, inline, into `page.html` and written to
+the build. Every model of every run is filled, inline, into `page.html` and written to
 `docs/development/ab-2342-2308-2300.html`.
 """
 
@@ -34,17 +33,6 @@ def cells(report: Path) -> tuple[str, str, list[list[str]]]:
     return base, head, rows
 
 
-def rerun_of(base: str, head: str, cell: str) -> list[str] | None:
-    """*cell*'s row in its re-run between the same base and head, if it was re-run."""
-    path = REPORTS / 'rerun' / f'{base}-{cell}.md'
-    if not path.exists():
-        return None
-    again_base, again_head, rows = cells(path)
-    if (again_base, again_head) != (base, head):
-        return None
-    return next(r for r in rows if r[0].strip('`') == cell)
-
-
 def rounds(raw: Path) -> dict[str, dict]:
     """Each model's median milliseconds per phase on each side, and head over base per paired round."""
     seconds = pl.read_parquet(raw).filter(pl.col('metric') == 'seconds')
@@ -65,11 +53,10 @@ def number(text: str) -> float | None:
     return float(text) if text else None
 
 
-def row(run: str, base: str, head: str, r: list[str], raw: dict) -> dict:
+def row(run: str, r: list[str], raw: dict) -> dict:
     cell = r[0].strip('`')
     family, rest = cell.split('-', 1)
     shape, size = (rest, None) if family == 'port' else rest.rsplit('-', 1)
-    again = rerun_of(base, head, cell)
     return {
         'run': run,
         'cell': cell,
@@ -84,8 +71,6 @@ def row(run: str, base: str, head: str, r: list[str], raw: dict) -> dict:
         'head_lower_in': r[6],
         'verdict': r[7].split(' · ')[0],
         'last_bits': 'last bits' in r[7],
-        'rerun_change_pct': float(again[5].rstrip('%')) if again else None,
-        'rerun_verdict': again[7] if again else None,
         'phases': raw[cell]['phases'],
         'ratios': raw[cell]['ratios'],
     }
@@ -93,13 +78,13 @@ def row(run: str, base: str, head: str, r: list[str], raw: dict) -> dict:
 
 def main() -> None:
     rows = []
-    for run in RUNS:
-        base, head, report = cells(REPORTS / f'{run}.md')
+    for run in (run for run in RUNS if (REPORTS / f'{run}.md').exists()):
+        _, _, report = cells(REPORTS / f'{run}.md')
         raw = rounds(REPORTS / f'{run}.parquet')
-        rows += [row(run, base, head, r, raw) for r in report]
+        rows += [row(run, r, raw) for r in report]
     data = json.dumps(rows, separators=(',', ':')).replace('</', '<\\/')
     PAGE.write_text((HERE / 'page.html').read_text().replace('__CELLS__', data))
-    print(f'{PAGE.relative_to(ROOT)}: {len(rows)} models, {sum(r["rerun_verdict"] is not None for r in rows)} re-run')
+    print(f'{PAGE.relative_to(ROOT)}: {len(rows)} models')
 
 
 if __name__ == '__main__':

@@ -72,9 +72,9 @@
 <main class="ab">
   <header class="ab-section">
     <h1>Build time of #2342, #2308 and #2300, by model and size</h1>
-    <p class="ab-lede">Together, the three PRs build <b data-draw="stat" data-run="together" data-field="faster">—</b> of <b data-draw="stat" data-run="together" data-field="total">—</b> models faster than <code>main</code>, and <b data-draw="stat" data-run="together" data-field="slower_after_rerun">—</b> stay slower after a re-run. The median grid model gains <b data-draw="stat" data-run="together" data-field="median_small">—</b> up to 27,000 columns and <b data-draw="stat" data-run="together" data-field="median_big">—</b> around 250,000; the median port <b data-draw="stat" data-run="together" data-field="median_port">—</b>.</p>
-    <p class="ab-muted">Each PR is measured against its base, the PR under it. What is counted: <code>sps.build</code> wall time, warm, 6 rounds per side in ABBA order, a fresh process per side per round, split into the phases <code>model.timings()</code> reports: <i>load</i> reads the sources, <i>tidy</i> shapes them, <i>attach</i> joins them to the model, <i>build</i> places variables and constraints on their rows. The change is the median of the six paired head ÷ base ratios. Faster or slower needs all six rounds to agree (a two-sided sign test at 5%). With nothing changed, about 5 of the 165 models read faster or slower by chance, so each slower one was re-run alone at 12 rounds. Measured on a 4-core cloud container at load 0.6 to 2.1, not an idle box.</p>
-    <p class="ab-muted">The reports, the raw rounds, the re-runs and the script that writes this page: <a href="https://github.com/fluxopt/specsolve/tree/main/bench/ab/2342-2308-2300"><code>bench/ab/2342-2308-2300/</code></a>.</p>
+    <p class="ab-lede">Together, the three PRs build <b data-draw="stat" data-run="together" data-field="faster">—</b> of <b data-draw="stat" data-run="together" data-field="total">—</b> models faster than <code>main</code>, and <b data-draw="stat" data-run="together" data-field="slower">—</b> slower. The median grid model gains <b data-draw="stat" data-run="together" data-field="median_small">—</b> up to 27,000 columns and <b data-draw="stat" data-run="together" data-field="median_big">—</b> around 250,000; the median port <b data-draw="stat" data-run="together" data-field="median_port">—</b>.</p>
+    <p class="ab-muted">Each PR is measured against its base, the PR under it. What is counted: <code>sps.build</code> wall time, warm, 20 rounds per side in ABBA order, a fresh process per side per round, split into the phases <code>model.timings()</code> reports: <i>load</i> reads the sources, <i>tidy</i> shapes them, <i>attach</i> joins them to the model, <i>build</i> places variables and constraints on their rows. The change is the median of the 20 paired head ÷ base ratios. Faster or slower is a two-sided t-test on the logs of those ratios, passed by Benjamini and Hochberg's step-up over the run's 165 models: of the models a run calls faster or slower, about one in twenty may be chance. One round varies by about 11 to 14% on the median model, so at 20 rounds a change of about 8% is caught four times in five, and a smaller one may read no change. Measured on a 4-core cloud container, not an idle box: each report's header gives its load.</p>
+    <p class="ab-muted">The reports, the raw rounds and the script that writes this page: <a href="https://github.com/fluxopt/specsolve/tree/main/bench/ab/2342-2308-2300"><code>bench/ab/2342-2308-2300/</code></a>.</p>
     <nav class="ab-nav" aria-label="Sections">
       <a href="#overview">Overview</a><a href="#run-together">All three against main</a><a href="#run-2342">#2342</a><a href="#run-2308">#2308</a><a href="#run-2300">#2300</a><a href="#reading">How to read the charts</a>
     </nav>
@@ -92,14 +92,14 @@
   <section class="ab-section" id="run-together">
     <h2>All three against <code>main</code></h2>
     <p class="ab-muted">Base <code>eaf6312</code> (<code>main</code> at #2349), head <code>6a33679</code> (#2300 with everything under it). Between them also lie the engine chores #2350, #2344 and #2352, merged since, and the renames #2355 and #2356, each measured as no change in its own PR.</p>
-    <p class="ab-stats"><b data-draw="stat" data-run="together" data-field="faster">—</b> faster, <b data-draw="stat" data-run="together" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="together" data-field="slower">—</b> slower in the first pass, <b data-draw="stat" data-run="together" data-field="slower_after_rerun">—</b> still slower after its re-run.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="together" data-field="faster">—</b> faster, <b data-draw="stat" data-run="together" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="together" data-field="slower">—</b> slower.</p>
     <div class="ab-pair">
       <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="together"></div></div>
       <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="together"></div></div>
     </div>
     <div class="ab-pair">
       <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="together"></div></div>
-      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the six rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="together"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="together"></div></div>
     </div>
     <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="together"></table></div></details>
   </section>
@@ -107,14 +107,14 @@
   <section class="ab-section" id="run-2342">
     <h2>#2342: a constraint reads its coefficients and its constant from the data at once</h2>
     <p class="ab-muted">Base <code>a21059d</code> (#2352, the same tree as <code>main</code> now), head <code>1525f55</code>.</p>
-    <p class="ab-stats"><b data-draw="stat" data-run="2342" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2342" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2342" data-field="slower">—</b> slower in the first pass, <b data-draw="stat" data-run="2342" data-field="slower_after_rerun">—</b> still slower after its re-run.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="2342" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2342" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2342" data-field="slower">—</b> slower.</p>
     <div class="ab-pair">
       <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2342"></div></div>
       <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="2342"></div></div>
     </div>
     <div class="ab-pair">
       <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="2342"></div></div>
-      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the six rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2342"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2342"></div></div>
     </div>
     <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="2342"></table></div></details>
   </section>
@@ -122,14 +122,14 @@
   <section class="ab-section" id="run-2308">
     <h2>#2308: each variable and constraint of a model costs less fixed time to build</h2>
     <p class="ab-muted">Base <code>bd70bc9</code> (#2356, on #2342 and #2355), head <code>8eee380</code>. The PR's head is now <code>79ad153</code>, which changes a docstring only.</p>
-    <p class="ab-stats"><b data-draw="stat" data-run="2308" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2308" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2308" data-field="slower">—</b> slower in the first pass, <b data-draw="stat" data-run="2308" data-field="slower_after_rerun">—</b> still slower after its re-run.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="2308" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2308" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2308" data-field="slower">—</b> slower.</p>
     <div class="ab-pair">
       <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2308"></div></div>
       <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="2308"></div></div>
     </div>
     <div class="ab-pair">
       <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="2308"></div></div>
-      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the six rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2308"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2308"></div></div>
     </div>
     <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="2308"></table></div></details>
   </section>
@@ -137,14 +137,14 @@
   <section class="ab-section" id="run-2300">
     <h2>#2300: a constraint, a condition or a bound over data with a value at every coordinate builds faster</h2>
     <p class="ab-muted">Base <code>8eee380</code> (#2308), head <code>6a33679</code>. The PR's head is now <code>2770963</code>, which changes a docstring only.</p>
-    <p class="ab-stats"><b data-draw="stat" data-run="2300" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2300" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2300" data-field="slower">—</b> slower in the first pass, <b data-draw="stat" data-run="2300" data-field="slower_after_rerun">—</b> still slower after its re-run.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="2300" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2300" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2300" data-field="slower">—</b> slower.</p>
     <div class="ab-pair">
       <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2300"></div></div>
       <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="2300"></div></div>
     </div>
     <div class="ab-pair">
       <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="2300"></div></div>
-      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the six rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2300"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2300"></div></div>
     </div>
     <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="2300"></table></div></details>
   </section>
@@ -152,9 +152,8 @@
   <section class="ab-section" id="reading">
     <h2>How to read the charts</h2>
     <div class="ab-legend">
-      <span><svg width="22" height="14" aria-hidden="true"><rect x="1" y="1" width="20" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"></rect></svg> outlined or bold: faster or slower in all 6 rounds</span>
-      <span>faded or grey: no change, the rounds disagree</span>
-      <span>↻ re-run alone at 12 rounds; the tooltip and the table give its result</span>
+      <span><svg width="22" height="14" aria-hidden="true"><rect x="1" y="1" width="20" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"></rect></svg> outlined or bold: faster or slower, at a 5% false discovery rate</span>
+      <span>faded or grey: no change, the rounds cannot tell it from noise</span>
     </div>
     <div class="ab-legend">
       <span><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="currentColor"></circle></svg> grid model</span>
@@ -180,7 +179,7 @@
 <script type="application/json" id="ab-cells">__CELLS__</script>
 <script>
 const CELLS = JSON.parse(document.getElementById('ab-cells').textContent);
-const RUNS = ['2342', '2308', '2300', 'together'];
+const RUNS = ['2342', '2308', '2300', 'together'].filter((r) => CELLS.some((c) => c.run === r));
 const RUN_LABEL = { 2342: '#2342', 2308: '#2308', 2300: '#2300', together: 'All three' };
 const SIZES = ['tiny', 's', 'below', 'above'];
 const BUCKETS = [...SIZES.map((s) => ({ key: s, label: s })), { key: 'case', label: 'ladder cases' }, { key: 'port', label: 'ports' }];
@@ -202,6 +201,7 @@ const short = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(Math.round(v)
 const ms = (v) => (v == null ? '—' : v >= 100 ? d3.format(',.0f')(v) : v >= 1 ? d3.format('.3~g')(v) : d3.format('.2~f')(v)) + ' ms';
 const count = (v) => (v == null ? '—' : d3.format(',')(v));
 const ratioPct = (r) => (r - 1) * 100;
+const middleHalf = (c) => [d3.quantile(c.ratios, 0.25, ratioPct), d3.quantile(c.ratios, 0.75, ratioPct)];
 const inkOn = (fill) => (d3.lab(fill).l > 58 ? '#111111' : '#ffffff');
 
 function summary(run) {
@@ -213,7 +213,6 @@ function summary(run) {
     faster: own.filter((c) => c.verdict === 'faster').length,
     nochange: own.filter((c) => c.verdict === 'no change').length,
     slower: slower.length,
-    slower_after_rerun: slower.filter((c) => c.rerun_verdict === null || c.rerun_verdict === 'slower').length,
     median_small: pct(grid(['tiny', 's'])),
     median_big: pct(grid(['below', 'above'])),
     median_port: pct(median(own.filter((c) => c.family === 'port').map((c) => c.change_pct))),
@@ -263,8 +262,8 @@ function cellLines(c) {
     const [b, h] = c.phases[p] || [];
     if (b != null) lines.push([p, ms(b) + ' → ' + ms(h) + (b > 0 ? ' (' + pct((h / b - 1) * 100) + ')' : '')]);
   }
-  lines.push(['six rounds', c.ratios.map((r) => short(ratioPct(r))).join(' ') + ' %']);
-  if (c.rerun_verdict) lines.push(['re-run, 12 rounds', pct(c.rerun_change_pct) + ' · ' + c.rerun_verdict]);
+  const [lo, hi] = middleHalf(c);
+  lines.push(['rounds, middle half', pct(lo) + ' to ' + pct(hi) + ' · head lower in ' + c.head_lower_in]);
   return lines;
 }
 
@@ -349,7 +348,7 @@ drawings.grid = (el) => {
       .style('fill', 'none').style('stroke', 'var(--fg)').style('stroke-width', 1.5);
     g.append('text').attr('x', x + w / 2).attr('y', y + h / 2).attr('dy', '0.35em').attr('text-anchor', 'middle')
       .style('fill', strong ? inkOn(fill) : 'var(--fg)').style('font-size', '11px').style('font-variant-numeric', 'tabular-nums')
-      .text(short(c.change_pct) + (c.rerun_verdict ? ' ↻' : ''));
+      .text(short(c.change_pct));
     hit(g, x, y, w, h, tip, () => cellLines(c));
   }
 };
@@ -409,7 +408,7 @@ drawings.models = (el) => {
   const names = list.map((c) => (c.family === 'case' ? '▪ ' : '') + c.shape);
   const fitted = names.map((n) => fit(svg, n, Math.max(60, Math.floor(width * 0.36)), '11px'));
   const left = measure(svg, fitted, '11px') + 10;
-  const valueW = measure(svg, ['+000.0% ↻']) + 6;
+  const valueW = measure(svg, ['+000.0%']) + 6;
   const rowH = 16, top = 20;
   const lo = d3.min(list, (c) => Math.min(c.base_ms, c.head_ms)), hi = d3.max(list, (c) => Math.max(c.base_ms, c.head_ms));
   const x = d3.scaleLog().domain([lo * 0.9, hi * 1.1]).range([left + 6, Math.max(left + 80, width - valueW - 10)]);
@@ -433,7 +432,7 @@ drawings.models = (el) => {
     g.append('circle').attr('cx', x(c.head_ms)).attr('cy', y).attr('r', 4).style('fill', color);
     g.append('text').attr('x', width - 2).attr('y', y).attr('dy', '0.35em').attr('text-anchor', 'end')
       .style('fill', 'var(--fg)').style('font-size', '11px').style('font-variant-numeric', 'tabular-nums').style('font-weight', strong ? 600 : 400)
-      .text(pct(c.change_pct) + (c.rerun_verdict ? ' ↻' : ''));
+      .text(pct(c.change_pct));
     hit(g, 0, y - rowH / 2, width, rowH, tip, () => cellLines(c));
   });
 };
@@ -444,9 +443,9 @@ drawings.scatter = (el) => {
   const rows = ofRun(el.dataset.run);
   const width = el.clientWidth, height = Math.max(320, Math.min(520, width * 0.75));
   const svg = d3.select(el).append('svg').attr('role', 'img').attr('width', width).attr('height', height)
-    .attr('aria-label', 'Change in build time of every model against its number of columns, on a log scale, with the spread of its six rounds');
+    .attr('aria-label', 'Change in build time of every model against its number of columns, on a log scale, with the middle half of its 20 rounds');
   const top = 18, bottom = 34;
-  const spread = rows.flatMap((c) => c.ratios.map(ratioPct));
+  const spread = rows.flatMap(middleHalf);
   const yMin = Math.max(-70, Math.floor(Math.min(-20, d3.min(spread)) / 10) * 10);
   const yMax = Math.min(70, Math.ceil(Math.max(20, d3.max(spread)) / 10) * 10);
   const y = d3.scaleLinear().domain([yMin, yMax]).range([height - bottom, top]);
@@ -469,7 +468,7 @@ drawings.scatter = (el) => {
     const cx = x(Math.max(10, c.columns || 10));
     const strong = decided(c);
     const color = c.verdict === 'faster' ? 'var(--faster)' : c.verdict === 'slower' ? 'var(--slower)' : 'var(--muted-mark)';
-    const lo = d3.min(c.ratios, ratioPct), hi = d3.max(c.ratios, ratioPct);
+    const [lo, hi] = middleHalf(c);
     svg.append('line').attr('x1', cx).attr('x2', cx).attr('y1', clampY(lo)).attr('y2', clampY(hi))
       .style('stroke', color).style('stroke-width', 1).style('opacity', strong ? 0.7 : 0.4);
   }
@@ -482,7 +481,6 @@ drawings.scatter = (el) => {
     g.append('path').attr('d', d3.symbol(clipped ? d3.symbolTriangle : symbol[c.family], strong ? 64 : 44)())
       .attr('transform', clipped && v < yMin ? 'rotate(180)' : null)
       .style('fill', color).style('stroke', 'var(--panel)').style('stroke-width', 1.5);
-    if (c.rerun_verdict) g.append('text').attr('x', 7).attr('y', -6).style('fill', 'var(--fg)').style('font-size', '10px').text('↻');
     g.append('circle').attr('r', 9).style('fill', 'transparent')
       .on('pointermove', (e) => tip.show(e, cellLines(c))).on('pointerleave', () => tip.hide());
   }
@@ -497,7 +495,6 @@ const COLUMNS = [
   { key: 'change_pct', label: 'change', text: (c) => pct(c.change_pct), value: (c) => c.change_pct, verdict: true },
   { key: 'head_lower_in', label: 'head lower in', text: (c) => c.head_lower_in, value: (c) => +c.head_lower_in.split('/')[0] },
   { key: 'verdict', label: 'verdict', text: (c) => c.verdict, value: (c) => c.verdict },
-  { key: 'rerun', label: 're-run', text: (c) => (c.rerun_verdict ? pct(c.rerun_change_pct) + ' ' + c.rerun_verdict : ''), value: (c) => c.rerun_change_pct ?? 0 },
   ...PHASES.map((p) => ({
     key: p, label: p,
     text: (c) => { const [b, h] = c.phases[p] || []; return b > 0 ? pct((h / b - 1) * 100) : '—'; },
@@ -546,6 +543,10 @@ drawings.table = (el) => {
 
 const widths = new WeakMap();
 const redraw = (el) => {
+  if (el.dataset.run && !RUNS.includes(el.dataset.run)) {
+    el.textContent = el.dataset.draw === 'stat' ? '—' : 'Not measured at 20 rounds yet.';
+    return;
+  }
   drawings[el.dataset.draw](el);
   widths.set(el, el.clientWidth);
 };
