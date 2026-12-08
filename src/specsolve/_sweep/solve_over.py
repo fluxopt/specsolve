@@ -115,20 +115,18 @@ class EachLabel:
                 f'it, so each slice would build a dimension nothing supplies. EachLabel cuts a dimension the '
                 f'model does not have; EachWindow cuts one it does, and keeps it.'
             )
-        for dim in program.dimensions:
-            table = as_table(sources[dim]) if dim in sources else None
-            if table is not None and self.dim in table.collect_schema().names():
-                raise DataError(
-                    f"the labels table of dimension '{dim}' carries a '{self.dim}' column, and EachLabel"
-                    f"('{self.dim}') cuts every table that carries '{self.dim}'. A dimension's labels are not cut: "
-                    f"they are the labels every slice has. Pass the '{dim}' labels alone, and say which of them "
-                    f"each slice has in a parameter or a relation over ('{dim}', '{self.dim}'), where a missing "
-                    f'row already reads as absent.'
-                )
         del key_name
         dim = self.dim
         tables = {name: table for name, obj in sources.items() if (table := as_table(obj)) is not None}
         carrying = {name: table for name, table in tables.items() if dim in table.collect_schema().names()}
+        if labelled := next((name for name in program.dimensions if name in carrying), None):
+            raise DataError(
+                f"the labels table of dimension '{labelled}' carries a '{dim}' column, and EachLabel"
+                f"('{dim}') cuts every table that carries '{dim}'. A dimension's labels are not cut: "
+                f"they are the labels every slice has. Pass the '{labelled}' labels alone, and say which of them "
+                f"each slice has in a parameter or a relation over ('{labelled}', '{dim}'), where a missing "
+                f'row already reads as absent.'
+            )
         if not carrying:
             raise DataError(
                 f"no source carries a '{dim}' column, so there is nothing to slice over. "
