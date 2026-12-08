@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import io
 import warnings
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from concurrent.futures import Executor, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing
 from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import datetime
 from functools import partial
@@ -24,7 +24,9 @@ import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
 from specsolve import _parquet as parquet
-from specsolve._answer.records import Metrics, Record
+from specsolve._answer import merged_reasons
+from specsolve._answer.layout import read_reasons
+from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._api import SolveOptions, attach_sources, build, check, slice_starts
 from specsolve._archive_layout import carried_sources, check_the_target, sweep_archive
 from specsolve._collect import collected
@@ -38,7 +40,7 @@ from specsolve._sources import (
     least_value,
     parameter_table,
 )
-from specsolve._sweep.sweep import SliceFiles, Sweep, refuse_another_sweep, slice_tables, sweep_manifest
+from specsolve._sweep.sweep import SliceFiles, Sweep, refuse_another_sweep, rekeyed, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -47,18 +49,14 @@ if TYPE_CHECKING:
     from mathspec.program import Program
     from mathspec.spec import Spec
 
-    from specsolve._answer import Answer, Output
+    from specsolve._answer import Answer, Output, Reasons
     from specsolve._answer.result import Result
     from specsolve._api import Model, Start
     from specsolve._sources import Label, Source, SpecLike
 
 
 class Slice(NamedTuple):
-    """One slice of a sweep: its key, its sources, how it cuts a table, and the last label of its horizon.
-
-    A ``carry`` hands on the row at ``horizon_end``; ``None`` where the axis
-    windows nothing.
-    """
+    """One slice of a sweep: its key, its sources, how it cuts a table, and the last label of its horizon, if windowed."""
 
     key: Label
     sources: Mapping[str, Source]
@@ -327,13 +325,7 @@ Axis = EachLabel | EachWindow
 
 
 def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[explicit-any] — plain data, as JSON reads it
-    """*given* as the axis it is or names, plain data read as [`EachLabel.to_dict`][] and [`EachWindow.to_dict`][] write it.
-
-    Raises:
-        SpecsolveError: Neither an axis nor a mapping, an ``each`` that names
-            no axis, or a key the axis does not take or needs and is not
-            given; the message names the keys it takes.
-    """
+    """*given* as the axis it is or names, plain data read as [`EachLabel.to_dict`][] and [`EachWindow.to_dict`][] write it."""
     if isinstance(given, (EachLabel, EachWindow)):
         return given
     if not isinstance(given, Mapping):
@@ -611,18 +603,69 @@ def solve_over(
     starts = slice_starts(start, axis, slices, program)
 
     def folded(on_disk: SliceFiles | None) -> Sweep:
+        """Every slice's answer absorbed in slice order, whatever a slice raises noting the slice.
+
+        Closing the stream releases the serial fold's model. An archived sweep
+        reads its tables and reasons off the archive, so a resume counts the
+        slices it reads back.
+        """
         if executor is None:
             answered = _serially(spec, slices, options, plan, on_disk, starts)
         else:
             answered = _pooled(executor, spec, slices, options, on_disk, starts)
-        sweep = Sweep._folded(keys.name, horizon, answered, on_disk, keys.dtype, options.outputs, spec)
-        return replace(sweep, axis=axis)
+        rows: list[Record] = []
+        taken: list[Metrics] = []
+        tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
+        reasons: Reasons = {}
+        with closing(answered) as stream:
+            try:
+                for key, answer in stream:
+                    reasons = merged_reasons(reasons, answer.reasons)
+                    named = answer.sliced(keys.name, key)
+                    assert named.metrics is not None, 'a slice is solved, and a solve always hands back its metrics'
+                    rows.append(named.record)
+                    taken.append(named.metrics)
+                    for kind, produced in answer.tables.items() if on_disk is None else ():
+                        for name, table in produced.items():
+                            keyed = table.select(pl.lit(key, dtype=keys.dtype).alias(keys.name), pl.all())
+                            tables[kind][name].append(keyed)
+            except Exception as exc:
+                exc.add_note(f'in slice {slices[len(rows)].key!r} ({len(rows) + 1} of {len(slices)})')
+                raise
+        ran = keys[: len(rows)]
+        texts = [str(key) for key in ran]
+        if on_disk is None:
+            per_name = {
+                kind: {name: pl.concat(parts).pipe(collected).lazy() for name, parts in named.items()}
+                for kind, named in tables.items()
+            }
+        else:
+            per_name = slice_tables(on_disk.directory, eager=False)
+            reasons = read_reasons(on_disk.directory)
+        return Sweep(
+            key_name=keys.name,
+            records=rekeyed(pl.DataFrame([row._asdict() for row in rows], schema=RECORD_SCHEMA), ran, texts),
+            metrics=rekeyed(pl.DataFrame([row._asdict() for row in taken], schema=METRICS_SCHEMA), ran, texts),
+            spec=spec,
+            axis=axis,
+            _slices=per_name,
+            _reasons=reasons,
+            _horizon=horizon,
+            _outputs=options.outputs,
+        )
 
     if out is None:
         return folded(None)
     if out.suffix != '.zip':
-        refuse_another_sweep(out / 'answer', sweep_manifest(keys, horizon, options.outputs))
-    tables = _archived_sources(program, axis, sources, slices[0].sources)
+        refuse_another_sweep(out / 'answer', keys, horizon, options.outputs)
+    if isinstance(axis, EachWindow):
+        tables: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, sources)[0])
+    else:
+        tables = dict(attach_sources(program, slices[0].sources)[0])
+        for name, table in sources_with_column(sources, axis.dim).items():
+            entry = program.parameters.get(name)
+            tables[name] = table.select(axis.dim, *([*entry.dims, VALUE] if entry else program.relations[name].roles))
+        tables = {name: tables[name] for name in sources}
     with sweep_archive(out, spec, tables, axis.to_dict(), keys.name) as (answer, write):
         on_disk = SliceFiles.opened(answer, keys, horizon, options.outputs, spec, write)
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
@@ -777,29 +820,6 @@ def _cut_slices(
     return spec, sources, program, plan, keys, slices, horizon
 
 
-def _archived_sources(
-    program: Program,
-    axis: Axis,
-    sources: Mapping[str, Source],
-    one_slice: Mapping[str, Source],
-) -> dict[str, pl.DataFrame | pl.LazyFrame]:
-    """The tidy table each source of the sweep is archived as, refused where a build would refuse it.
-
-    A windowed sweep's are tidied whole. An [`EachLabel`][] sweep's are tidied
-    from *one_slice*, except the ones the axis cut, archived uncut as their
-    tidy columns with the axis column first.
-    """
-    if isinstance(axis, EachWindow):
-        return dict(attach_sources(program, sources)[0])
-    tidied: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, one_slice)[0])
-    for name, table in sources_with_column(sources, axis.dim).items():
-        declared = (
-            [*program.parameters[name].dims, VALUE] if name in program.parameters else program.relations[name].roles
-        )
-        tidied[name] = table.select(axis.dim, *declared)
-    return {name: tidied[name] for name in sources}
-
-
 def _serially(
     spec: Spec,
     slices: Sequence[Slice],
@@ -830,12 +850,11 @@ def _serially(
         for position, current in enumerate(as_built(slices, plan, left)):
             archived = None if on_disk is None else on_disk.read_back(position, carried)
             if archived is None:
-                with _named_slice(current.key, position, len(slices)):
-                    if model is None:
-                        model = build(spec, current.sources)
-                    else:
-                        model.update(current.sources)
-                    answer = _answers(model._solve(options, starts[position]))
+                if model is None:
+                    model = build(spec, current.sources)
+                else:
+                    model.update(current.sources)
+                answer = _answers(model._solve(options, starts[position]))
             else:
                 answer = archived
             primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
@@ -846,16 +865,6 @@ def _serially(
     finally:
         if model is not None:
             model.close()
-
-
-@contextmanager
-def _named_slice(key: Label, position: int, count: int) -> Generator[None, None, None]:
-    """Whatever a slice raises names the slice in a note, so the error stays the engine's own."""
-    try:
-        yield
-    except Exception as exc:
-        exc.add_note(f'in slice {key!r} ({position + 1} of {count})')
-        raise
 
 
 def _pooled(
@@ -893,8 +902,7 @@ def _pooled(
             assert answer is not None, 'a slice is skipped only where the archive holds it'
             yield current.key, answer
             continue
-        with _named_slice(current.key, position, len(slices)):
-            answer = future.result()
+        answer = future.result()
         tables = {kind: {name: t.lazy() for name, t in _decode(named).items()} for kind, named in answer.tables.items()}
         answer = replace(answer, tables=tables)
         yield current.key, on_disk.write(position, current.key, answer) if on_disk is not None else answer

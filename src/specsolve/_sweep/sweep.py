@@ -6,8 +6,6 @@ The caller-facing rules are [sweeps](https://specsolve.readthedocs.io/en/latest/
 from __future__ import annotations
 
 import json
-from collections import defaultdict
-from contextlib import closing
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -40,14 +38,14 @@ from specsolve._answer.layout import (
     write_reasons,
     write_spec,
 )
-from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Provenance, Record, settings_of
+from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
 from specsolve._names import RUN, VALUE
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from pathlib import Path
 
     import pandas as pd
@@ -61,30 +59,24 @@ if TYPE_CHECKING:
     from specsolve._sweep.solve_over import Axis
 
 
-def with_key[F: (pl.DataFrame, pl.LazyFrame)](table: F, key_name: str, key: Label, dtype: pl.DataType) -> F:
-    """*table* with the slice key prepended as *dtype*, the whole sweep's type rather than ``pl.lit``'s."""
-    return table.select(pl.lit(key, dtype=dtype).alias(key_name), pl.all())
+def refuse_another_sweep(
+    directory: Path, keys: pl.Series, horizon: pl.DataFrame | None, outputs: frozenset[Output]
+) -> dict[str, object] | None:
+    """The ``sweep.json`` that stamps *directory* for the sweep keyed by *keys*, or ``None`` where it holds that sweep.
 
-
-def sweep_manifest(keys: pl.Series, horizon: pl.DataFrame | None, outputs: frozenset[Output]) -> dict[str, object]:
-    """What ``sweep.json`` names: the key, the keys as text, the windowed dimension and the outputs."""
-    return {
+    Another sweep, or this one in another layout or with other outputs, is
+    refused. Called before anything is written, so a refused directory is left
+    as it was found.
+    """
+    manifest: dict[str, object] = {
         'key_name': keys.name,
         'keys': [str(key) for key in keys.to_list()],
         'stitch': None if horizon is None else {'dim': horizon.columns[1]},
         'outputs': sorted(outputs),
     }
-
-
-def refuse_another_sweep(directory: Path, manifest: Mapping[str, object]) -> bool:
-    """Whether *directory* holds a sweep's stamped answer, refused unless it is the sweep *manifest* names.
-
-    Called before anything is written, so a refused directory is left as it
-    was found.
-    """
     record = directory / 'sweep.json'
     if not record.exists():
-        return False
+        return manifest
     if (other := other_layout(directory)) is not None:
         raise LayoutError(
             f'{str(directory)!r} holds a sweep answer {other} and this package writes layout {ANSWER_LAYOUT}, '
@@ -105,7 +97,7 @@ def refuse_another_sweep(directory: Path, manifest: Mapping[str, object]) -> boo
             f'solved with, so the two could not be read as one sweep: ask for the same outputs to '
             f'resume it, or point archive= at an empty directory.'
         )
-    return True
+    return None
 
 
 @dataclass(frozen=True)
@@ -135,8 +127,7 @@ class SliceFiles:
         writer: TableWriter,
     ) -> SliceFiles:
         """*directory* ready to take the sweep keyed by *keys*: stamped if it holds none, checked and never re-stamped if it does."""
-        manifest = sweep_manifest(keys, horizon, outputs)
-        if not refuse_another_sweep(directory, manifest):
+        if (manifest := refuse_another_sweep(directory, keys, horizon, outputs)) is not None:
             write_format(directory, outputs)
             write_spec(directory, spec)
             writer(keys.to_frame(), directory / 'keys.parquet')
@@ -163,7 +154,10 @@ class SliceFiles:
             if (gathered := merged_reasons(known, answer.reasons)) != known:
                 write_reasons(self.directory, gathered, self.writer)
         keyed = {
-            kind: {name: with_key(table, self.key_name, key, self.key_dtype) for name, table in produced.items()}
+            kind: {
+                name: table.select(pl.lit(key, dtype=self.key_dtype).alias(self.key_name), pl.all())
+                for name, table in produced.items()
+            }
             for kind, produced in answer.tables.items()
         }
         write_answer(self.directory, replace(answer, tables=keyed), self.writer, position)
@@ -263,61 +257,6 @@ class Sweep:
     _outputs: frozenset[Output] = field(repr=False, default=frozenset())
     #: ``None`` on a live solve's Sweep, which retains no model.
     _evaluate: Callable[[str | Mapping[str, object]], pl.DataFrame] | None = field(repr=False, default=None)
-
-    @classmethod
-    def _folded(
-        cls,
-        key_name: str,
-        horizon: pl.DataFrame | None,
-        answered: Generator[tuple[Label, Answer], None, None],
-        on_disk: SliceFiles | None,
-        key_dtype: pl.DataType,
-        outputs: frozenset[Output],
-        spec: Spec,
-    ) -> Sweep:
-        """Every slice's answer absorbed, in the order they arrive.
-
-        Closing the stream releases the serial fold's model when a fold is
-        abandoned. An archived sweep reads its tables and reasons off the
-        archive, so the slices a resume reads back are counted too.
-        """
-        keys: list[Label] = []
-        rows: list[Record] = []
-        taken: list[Metrics] = []
-        tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
-        reasons: Reasons = {}
-        with closing(answered) as stream:
-            for key, answer in stream:
-                reasons = merged_reasons(reasons, answer.reasons)
-                named = answer.sliced(key_name, key)
-                assert named.metrics is not None, 'a slice is solved, and a solve always hands back its metrics'
-                keys.append(key)
-                rows.append(named.record)
-                taken.append(named.metrics)
-                if on_disk is None:
-                    for kind, produced in answer.tables.items():
-                        for name, table in produced.items():
-                            tables[kind][name].append(with_key(table, key_name, key, key_dtype))
-        keyed = pl.Series(key_name, keys, dtype=key_dtype)
-        texts = [str(key) for key in keys]
-        if on_disk is not None:
-            slices = slice_tables(on_disk.directory, eager=False)
-            reasons = read_reasons(on_disk.directory)
-        else:
-            slices = {
-                kind: {name: pl.concat(slices).pipe(collected).lazy() for name, slices in named.items()}
-                for kind, named in tables.items()
-            }
-        return cls(
-            key_name=key_name,
-            records=_rekeyed(pl.DataFrame([row._asdict() for row in rows], schema=RECORD_SCHEMA), keyed, texts),
-            metrics=_rekeyed(pl.DataFrame([row._asdict() for row in taken], schema=METRICS_SCHEMA), keyed, texts),
-            spec=spec,
-            _slices=slices,
-            _reasons=reasons,
-            _horizon=horizon,
-            _outputs=outputs,
-        )
 
     @property
     def solver_settings(self) -> SolverSettings:
@@ -712,7 +651,7 @@ def read_sweep_answer(under: Path, *, eager: bool) -> Sweep:
                 f'its first slice never landed. Every record here is written as the fold goes, one file per slice, '
                 f'whether or not a slice produced values.'
             )
-        rows[file] = _rekeyed(pl.concat([parquet.read(path) for path in files]), keys, found['keys'])
+        rows[file] = rekeyed(pl.concat([parquet.read(path) for path in files]), keys, found['keys'])
     return Sweep(
         key_name=keys.name,
         records=rows['record.parquet'],
@@ -725,7 +664,7 @@ def read_sweep_answer(under: Path, *, eager: bool) -> Sweep:
     )
 
 
-def _rekeyed(table: pl.DataFrame, keys: pl.Series, texts: Sequence[str]) -> pl.DataFrame:
+def rekeyed(table: pl.DataFrame, keys: pl.Series, texts: Sequence[str]) -> pl.DataFrame:
     """*table* with the typed key prepended, matched on the text each row's ``slice`` holds.
 
     Matched rather than placed by position, so an interrupted fold's archive

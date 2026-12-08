@@ -27,7 +27,7 @@ from specsolve._collect import collected
 from specsolve._names import RUN
 from specsolve._sources import as_program, expression_node
 from specsolve._sweep.solve_over import as_built, axis_from, carry_plan
-from specsolve._sweep.sweep import Sweep, read_sweep_answer, with_key
+from specsolve._sweep.sweep import Sweep, read_sweep_answer
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -237,7 +237,7 @@ def _sweep_evaluator(
             tables = solved.get(current.key, {})
             if tables.get('primal'):
                 one = build(spec, current.sources)._evaluator(tables['primal'], tables['dual'] or None, no_duals)
-                pieces.append(with_key(one(expression), key_name, current.key, key_dtype))
+                pieces.append(one(expression).select(pl.lit(current.key, dtype=key_dtype).alias(key_name), pl.all()))
         if not pieces:
             raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
         return pl.concat(pieces)
