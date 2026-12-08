@@ -44,7 +44,6 @@ from specsolve._engine.terms import (
     fan_in,
     join_on,
     map_terms,
-    negate,
     presences_of,
     propagate_absence,
     refuse_a_term_without_the_dims,
@@ -81,7 +80,7 @@ def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
     a collected table changes only for one compared by its table object.
     """
     tables: dict[int, pl.LazyFrame] = {}
-    for p in (*terms.linear, *terms.constant, *terms.quadratic):
+    for p in terms.every:
         tables.setdefault(id(p.table), p.table)
         for x in p.presences:
             tables.setdefault(id(x.table), x.table)
@@ -158,7 +157,6 @@ class QueryBuilder:
     shared: frozenset[str] = frozenset()
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
-    _bare: dict[int, tuple[pl.LazyFrame, str]] = field(default_factory=dict, compare=False, repr=False)
 
     # ------------------------------------------------------------------
     # bounds
@@ -269,19 +267,9 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         placement = self.scope.variables[name]
         table = placement.table.select(*placement.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        self._bare[id(table)] = (table, name)
-        return Term(placement.dims, table, 'linear', presences=self._variable_presences(name))
-
-    def bare_variable(self, p: Term) -> str | None:
-        """The variable *p* is, bare or summed over some of its dimensions, else ``None``.
-
-        Known by the table *p* holds, which [`_variable_term`][] and
-        [`_sum_term`][] hand out: a variable scaled, shifted or otherwise
-        rewritten holds another table, so it is not bare. Each table is stored
-        beside its id, so no other table takes that id while it is stored.
-        """
-        entry = self._bare.get(id(p.table))
-        return entry[1] if entry is not None else None
+        return Term(placement.dims, table, 'linear', presences=self._variable_presences(name)).as_signed_variable(
+            name, 1.0
+        )
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
@@ -358,7 +346,7 @@ class QueryBuilder:
         """
         if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
             return terms
-        return replace(terms, constant=tuple(replace(p, table=_totalled(p)) for p in terms.constant))
+        return map_terms(terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' else p)
 
     def _added_up(
         self, terms: ExpressionTerms, operand: program.Expression, *, absent: Literal['zero', 'spreads']
@@ -385,12 +373,12 @@ class QueryBuilder:
         if len(constant) == 1 and constant[0].region is None:
             if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
                 return terms
-            return ExpressionTerms((), (replace(constant[0], table=_totalled(constant[0])),))
+            return ExpressionTerms((replace(constant[0], table=_totalled(constant[0])),))
         dims, presences = self.scope.spanned(constant), presences_of(constant)
         carrier = where_present(self.scope.product(dims), presences)
         added = self.summed_onto(constant, carrier, absent='gap' if self.solution is not None else absent)
         parameters = frozenset[str]().union(*(p.parameters for p in constant))
-        return ExpressionTerms((), (Term(dims, added, 'constant', presences=tuple(presences), parameters=parameters),))
+        return ExpressionTerms((Term(dims, added, 'constant', presences=tuple(presences), parameters=parameters),))
 
     def summed_onto(
         self, terms: Sequence[Term], carrier: pl.LazyFrame, *, absent: Literal['zero', 'gap', 'spreads']
@@ -446,9 +434,8 @@ class QueryBuilder:
             refuse_a_term_without_the_dims(p, missing, context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        if (variable := self.bare_variable(p)) is not None:
-            self._bare[id(table)] = (table, variable)
-        return self._empty_sums(Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters))
+        summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)
+        return self._empty_sums(summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable))
 
     def _group_term(self, p: Term, columns: program.JoinColumns, context: str) -> Term:
         """Relabel the dimensions the join drops to the ones it adds, through its relation.
@@ -466,7 +453,7 @@ class QueryBuilder:
     def _empty_sums(self, p: Term) -> Term:
         """Reduced *p* with a zero row at every coordinate of its dimensions that no label lands in.
 
-        An empty sum is zero, not a gap, and [`coverage.constant_side`][]
+        An empty sum is zero, not a gap, and [`coverage.constant_query`][]
         cannot tell the two apart, so the zero is written here: a dimension
         with no labels, a group its relation maps no label to, a window of
         width zero or over no row, and a label a ``cases:`` region leaves out
@@ -565,23 +552,22 @@ class _ExpressionWalk:
         builder, context = self.builder, self.context
         if isinstance(e, program.Constant):
             table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
-            return ExpressionTerms((), (Term((), table, 'constant'),))
+            return ExpressionTerms((Term((), table, 'constant'),))
         if isinstance(e, program.ParameterReference):
-            return ExpressionTerms((), (builder._parameter_term(e.name),))
+            return ExpressionTerms((builder._parameter_term(e.name),))
         if isinstance(e, program.VariableReference):
             if builder.solution is None:
-                return ExpressionTerms((builder._variable_term(e.name),), ())
-            return ExpressionTerms((), (builder._solved_term(e.name),))
+                return ExpressionTerms((builder._variable_term(e.name),))
+            return ExpressionTerms((builder._solved_term(e.name),))
         if isinstance(e, program.Dual):
             assert builder.solution is not None, (
                 f'in {context}: a dual reached a build — the language keeps one out of the math'
             )
-            return ExpressionTerms((), (builder._dual_term(e.constraint),))
+            return ExpressionTerms((builder._dual_term(e.constraint),))
         if isinstance(e, program.Negate):
-            return map_terms(self.terms(e.operand), negate)
+            return -self.terms(e.operand)
         if isinstance(e, program.Add):
-            a, b = self.terms(e.left), self.terms(e.right)
-            return ExpressionTerms(a.linear + b.linear, a.constant + b.constant, a.quadratic + b.quadratic)
+            return self.terms(e.left) + self.terms(e.right)
         if isinstance(e, program.Multiply):
             return self._product(*(builder._factor(self.terms(f), f) for f in (e.left, e.right)))
         if isinstance(e, program.Divide):
@@ -645,21 +631,20 @@ class _ExpressionWalk:
             f'in {self.context}: a quadratic product in an affine position'
         )
         a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
-        quadratic = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in a.quadratic for c in b_one)
-        quadratic += tuple(times_constant(q, c, 'quadratic') for q in b.quadratic for c in a_one)
-        linear = tuple(times_constant(t, c, t.kind) for t in a.linear for c in b_one)
-        linear += tuple(times_constant(t, c, t.kind) for t in b.linear for c in a_one)
-        a_carries, b_carries = bool(a.linear or a.quadratic), bool(b.linear or b.quadratic)
-        constant = tuple(
+        a_carrying, b_carrying = a.linear + a.quadratic, b.linear + b.quadratic
+        products = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
+        products += tuple(times_constant(t, c) for t in a_carrying for c in b_one)
+        products += tuple(times_constant(t, c) for t in b_carrying for c in a_one)
+        products += tuple(
             replace(
-                times_constant(x, c, 'constant'),
-                parameters=(frozenset() if b_carries else x.parameters) | (frozenset() if a_carries else c.parameters),
+                times_constant(x, c),
+                parameters=(frozenset() if b_carrying else x.parameters)
+                | (frozenset() if a_carrying else c.parameters),
             )
             for x in a.constant
             for c in b.constant
         )
-        return ExpressionTerms(linear, constant, quadratic)
+        return ExpressionTerms(products)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
@@ -675,11 +660,7 @@ class _ExpressionWalk:
         )
         assert len(b.constant) == 1, 'a variable-free divisor is added up to one term'
         inv = self.builder._read_divisor(b.constant[0]) if self.reported else b.constant[0]
-        a = map_terms(a, lambda p: spread_term(self.scope, p, inv.dims))
-        linear = tuple(times_constant(t, inv, t.kind, divide=True) for t in a.linear)
-        quadratic = tuple(times_constant(q, inv, 'quadratic', divide=True) for q in a.quadratic)
-        constant = tuple(times_constant(x, inv, 'constant', divide=True) for x in a.constant)
-        return ExpressionTerms(linear, constant, quadratic)
+        return map_terms(a, lambda p: times_constant(spread_term(self.scope, p, inv.dims), inv, divide=True))
 
     def _power(self, e: program.Power) -> ExpressionTerms:
         """``a ** b``, where neither side carries a variable; each side is added up first."""
@@ -689,7 +670,7 @@ class _ExpressionWalk:
             f'in {self.context}: a power over variables reached the query builder'
         )
         assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
-        return ExpressionTerms((), (to_the_power(a.constant[0], b.constant[0]),))
+        return ExpressionTerms((to_the_power(a.constant[0], b.constant[0]),))
 
     def _shaped(
         self,
@@ -728,12 +709,7 @@ class _ExpressionWalk:
         term: a term would carry its region's claim, which a pullback
         cannot follow, and be owed at every row it lands on.
         """
-        built = [self._region(r) for r in e.regions if not _zero(r.value)]
-        return ExpressionTerms(
-            tuple(f for c in built for f in c.linear),
-            tuple(f for c in built for f in c.constant),
-            tuple(f for c in built for f in c.quadratic),
-        )
+        return sum((self._region(r) for r in e.regions if not _zero(r.value)), start=ExpressionTerms())
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept only where that region applies.
@@ -748,7 +724,7 @@ class _ExpressionWalk:
         on = tuple(d for d in self.scope.program.dimensions if d in r.when.dims)
         truth = admitted(self.scope, on, r.when) if on else None
         if truth is not None and not truth.height and self.builder.builds:
-            return ExpressionTerms((), ())
+            return ExpressionTerms()
         claimed = truth.lazy() if truth is not None else None
         return map_terms(self.terms(r.value), lambda p: self._kept(p, r.when, on, claimed))
 

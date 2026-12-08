@@ -426,7 +426,7 @@ class TestAChangeOfNumbersAlone:
     def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
         """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
         read: list[str] = []
-        terms, columns = assembly.Assembly._terms, assembly.Assembly._bounds
+        terms, columns = assembly.Assembly._lhs_minus_rhs, assembly.Assembly._bounds
 
         def spied_terms(self, name, *args, **kwargs):
             read.append(name)
@@ -437,7 +437,7 @@ class TestAChangeOfNumbersAlone:
             return columns(self, name, *args, **kwargs)
 
         with sps.build(IDLE, _idle_data(1.0, 5.0)) as model, sps.build(IDLE, _idle_data(0.5, 9.0)) as reference:
-            monkeypatch.setattr(assembly.Assembly, '_terms', spied_terms)
+            monkeypatch.setattr(assembly.Assembly, '_lhs_minus_rhs', spied_terms)
             monkeypatch.setattr(assembly.Assembly, '_bounds', spied_columns)
             model.update({'floor': _idle_data(0.5, 9.0)['floor'], 'ceiling': _idle_data(0.5, 9.0)['ceiling']})
             _same_tables(model._built.tables, reference._built.tables, 'floor and ceiling')
@@ -673,6 +673,19 @@ class TestWhatAnUpdateReadsAgain:
         monkeypatch.setattr(held, check, spy)
         update_model.update(change)
         assert set(seen) == checked, f'the update checked {sorted(seen)} again'
+
+    def test_an_update_of_a_constant_reads_no_coefficient_again(self, update_model, monkeypatch):
+        """A parameter that scales no variable changes no coefficient, so the constraint that reads it hands over no linear term."""
+        real = assembly.Assembly._linear_query
+        handed: list[int] = []
+
+        def spy(self, placement, linear):
+            handed.append(len(linear))
+            return real(self, placement, linear)
+
+        monkeypatch.setattr(assembly.Assembly, '_linear_query', spy)
+        update_model.update({'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})})
+        assert handed == [0], '`balance` reads `load` in its constant alone, and was handed no linear term'
 
     def test_an_update_interrupted_while_choosing_what_to_keep_reads_every_source_again(
         self, update_model, dispatch_yaml, monkeypatch

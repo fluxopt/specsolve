@@ -432,7 +432,7 @@ class TestShapeOperators:
 
         def build() -> ExpressionTerms:
             calls.append(1)
-            return ExpressionTerms((), ())
+            return ExpressionTerms()
 
         first, second = builder._shared_terms('cost_p', build), builder._shared_terms('cost_p', build)
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
@@ -450,7 +450,7 @@ class TestShapeOperators:
             Presence(table('generator', 'u1'), ('generator',), of=('condition', ~AVAILABLE)),
         )
         terms = ExpressionTerms(
-            linear=(
+            (
                 Term(
                     ('generator',),
                     table('generator', 'p'),
@@ -463,16 +463,14 @@ class TestShapeOperators:
                     'linear',
                     (Presence(table('generator', 'x1'), ('generator',), claimed),),
                 ),
-            ),
-            constant=(
                 Term(
                     ('generator',),
                     table('generator', 'c'),
                     'constant',
                     (Presence(table('generator', 'x2'), ('generator',)),),
                 ),
-            ),
-            quadratic=(Term(('generator',), table('generator', 'pq'), 'quadratic'),),
+                Term(('generator',), table('generator', 'pq'), 'quadratic'),
+            )
         )
 
         def read(held: ExpressionTerms) -> list[tuple[str, dict[str, list]]]:

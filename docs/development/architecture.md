@@ -567,9 +567,9 @@ The names the code uses for its own parts. The names a caller meets are in
   value (`coverage.py`). The optimality gap of a solve is the other use of
   the word, and is written out in full.
 
-**Constant side**
-: What a constraint compares its variables to, with every constant moved
-  to the right: the `rhs` of a row (`coverage.constant_side`).
+**Constant**
+: What a constraint compares its variables to: its constant terms, moved to
+  the right, as the `rhs` of a row (`coverage.constant_query`).
 
 **Solver index**
 : The position of one column or row in the solver: a column index for a
@@ -645,7 +645,15 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Placement**
 : Where one entry sits in the solver's vector: its index table and the
-  contiguous run of solver indices it takes (`Placement`, `indices.py`).
+  contiguous run of solver indices it takes (`Placement`, `indices.py`). A
+  constraint is built in three steps, each named for what it returns: its row
+  index, its placement, then its constant and coefficients.
+
+**Signed variable**
+: A term that is one variable alone, negated or summed over some of its
+  dimensions, at sign 1 or -1 (`Term.signed_variable`, `terms.py`). It is known
+  beside the table it had when it was made, so a term rewritten any other way
+  stops being one.
 
 **By coordinate**
 : A solver vector's share for one entry, each value beside its coordinate in
@@ -673,6 +681,7 @@ Each word on the left is a retired name for a part of the code.
 | `join path` | read by join |
 | `parameter column`, `parameter columns` | a parameter read by position |
 | `laid out`, `lays out` | by coordinate, for a vector's values beside their coordinates |
+| `constant side`, `constant sides` | constant, for what a constraint compares its variables to |
 
 ## Extension checklists
 

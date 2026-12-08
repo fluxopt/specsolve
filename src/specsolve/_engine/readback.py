@@ -15,7 +15,7 @@ from specsolve._answer import WHOLE, Answer
 from specsolve._answer.outputs import kinds_of
 from specsolve._answer.records import Record
 from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
-from specsolve._collect import collected
+from specsolve._collect import collected, collected_all
 from specsolve._engine import coverage, indices
 from specsolve._engine.assembly import declares_quadratic
 from specsolve._engine.queries import QueryBuilder, Solution
@@ -402,12 +402,11 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     dims = builder.scope.spanned(terms)
     carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
-    coverage.refuse_undefined_constants(
-        [_gaps(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)],
-        program.parameters_of(*coverage.divisors_of(expr)),
-        context,
-        reported_divisor_message,
+    divisors = program.parameters_of(*coverage.divisors_of(expr))
+    counted = coverage.undefined_constant_counts(
+        [_gaps(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)], divisors
     )
+    coverage.refuse_undefined_constants(collected_all(counted), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
     out = added.select(_EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
