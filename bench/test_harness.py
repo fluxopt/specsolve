@@ -33,13 +33,16 @@ from bench.ab.compare import (
     Row,
     Worker,
     _ask,
-    chance,
+    _t_tail,
     checkouts,
     compare,
+    judge,
+    p_value,
     phase_table,
     raw,
     same_model,
     table,
+    threshold,
     verdict,
 )
 from bench.ab.grid import PYPSA, SHAPES, SIZES, cell, ids, spec, tables
@@ -2360,13 +2363,54 @@ AB_ROOT = Path(__file__).resolve().parent.parent
     [
         pytest.param([0.9] * 6, 'faster', id='six of six faster'),
         pytest.param([1.1] * 6, 'slower', id='six of six slower'),
-        pytest.param([0.9] * 5 + [1.1], 'no change', id='five of six is chance at 5%'),
-        pytest.param([0.5] * 5, 'no change', id='five rounds can never pass'),
+        pytest.param([0.9] * 5 + [1.1], 'no change', id='five near, one far the other way, is chance at 5%'),
+        pytest.param([0.8, 0.82, 0.79, 0.81, 0.8, 1.02], 'faster', id='five far outweigh one near the other way'),
+        pytest.param([0.5], 'no change', id='one round has no spread to test against'),
         pytest.param([0.9] * 9 + [1.1], 'faster', id='nine of ten'),
     ],
 )
-def test_an_ab_verdict_is_a_two_sided_sign_test(ratios: list[float], expected: str) -> None:
+def test_an_ab_verdict_is_a_two_sided_t_test_on_the_log_ratios(ratios: list[float], expected: str) -> None:
     assert verdict(ratios) == expected
+
+
+@pytest.mark.parametrize(
+    ('t', 'df'),
+    [
+        pytest.param(12.706, 1, id='df 1'),
+        pytest.param(4.303, 2, id='df 2'),
+        pytest.param(2.571, 5, id='df 5'),
+        pytest.param(2.228, 10, id='df 10'),
+        pytest.param(2.042, 30, id='df 30'),
+    ],
+)
+def test_the_t_tail_is_five_percent_at_the_tabled_critical_value(t: float, df: int) -> None:
+    assert _t_tail(t, df) == pytest.approx(0.05, abs=1e-3), 'the two-sided 5% points of a t table'
+
+
+@pytest.mark.parametrize(
+    ('p_values', 'expected'),
+    [
+        pytest.param([0.001, 0.02, 0.04, 0.5], 0.02, id='0.04 is above its step of 3/4 of 5%'),
+        pytest.param([0.03] * 20, 0.03, id='twenty at 3% all pass the last step'),
+        pytest.param([0.03] + [1.0] * 19, -1.0, id='one at 3% among nineteen nulls passes nothing'),
+        pytest.param([], -1.0, id='no p-values pass nothing'),
+    ],
+)
+def test_the_threshold_is_benjamini_and_hochbergs_step_up(p_values: list[float], expected: float) -> None:
+    assert threshold(p_values) == expected
+
+
+def test_a_lone_verdict_among_many_quiet_cells_is_judged_as_chance() -> None:
+    """A cell at p = 0.027 reads slower on its own and no change among nineteen cells that held."""
+    moved = [1.10, 1.12, 1.02, 1.15, 0.99, 1.08]
+    alone = Row('moved', base=[_timed_run(1.0)] * 6, head=[_timed_run(r) for r in moved])
+    held = [Row(f'held-{i}', base=[_timed_run(1.0)] * 6, head=[_timed_run(1.0)] * 6) for i in range(19)]
+    assert p_value(alone.ratios) < 0.05, 'the cell passes a test of its own'
+    assert alone.verdict == 'slower'
+
+    judge([alone, *held])
+
+    assert alone.verdict == 'no change', 'one of twenty at p = 0.027 is what chance gives'
 
 
 def test_a_pypsa_model_is_a_cell_only_where_a_run_asks_for_it() -> None:
@@ -2567,17 +2611,17 @@ def test_a_slower_cell_names_the_phase_that_moved() -> None:
     assert lines['solve'][-1] == 'no change', f'the solve held: {lines["solve"]}'
 
 
-def test_the_phase_table_says_how_many_of_its_verdicts_chance_alone_gives() -> None:
-    """Hundreds of phase rows at six rounds read faster or slower by chance alone, so the table says how many."""
+def test_the_phase_table_says_how_many_of_its_verdicts_chance_may_have_made() -> None:
+    """Hundreds of phase rows read faster or slower by chance alone, so the table says how many of those that moved may be."""
     row = Row(
         'c',
         base=[_timed_run(2.0, build=1.0, solve=1.0)] * 6,
         head=[_timed_run(3.0, build=2.0, solve=1.0)] * 6,
     )
-    expected = f'{2 * chance(6):.1f}'
     assert phase_table([row])[-1] == (
-        f'1 slower, 1 no change. With nothing changed, about {expected} of these 2 phases read faster or slower.'
-    ), 'the verdicts counted, and the chance count beside them'
+        '1 slower, 1 no change. The verdicts hold the false discovery rate at 5% over these 2 phases: '
+        'of the 1 that moved, about 0.1 may be chance.'
+    ), 'the verdicts counted, and the share chance may have made'
 
 
 def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:
@@ -2606,9 +2650,9 @@ def test_a_memory_comparison_reports_no_phases() -> None:
     run = {**_timed_run(1.0, build=1.0), 'peak_mb': 100.0}
 
     assert 'Where the time went' not in table(
-        [Row('c', base=[run] * 6, head=[run] * 6, metric='peak_mb')], [], 6, memory=True
+        [Row('c', base=[run] * 6, head=[run] * 6, metric='peak_mb')], [], memory=True
     )
-    assert 'Where the time went' in table([Row('c', base=[run] * 6, head=[run] * 6)], [], 6)
+    assert 'Where the time went' in table([Row('c', base=[run] * 6, head=[run] * 6)], [])
 
 
 def test_two_different_models_fail_however_fast() -> None:
