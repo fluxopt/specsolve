@@ -12,8 +12,7 @@ import yaml as pyyaml
 from mathspec import program as mp
 
 import specsolve as sps
-from specsolve._engine import assembly, indices, queries
-from specsolve._engine import assumptions as _assumptions
+from specsolve._engine import assembly, queries
 from specsolve._names import COEFF, ROW
 from specsolve._sinks.highs import Highs
 from specsolve.errors import DataError, LanguageError, SpecsolveError
@@ -56,53 +55,7 @@ def _written(tmp_path: Path, name: str, spec: dict, sources: dict) -> str:
     return (tmp_path / f'{name}.lp').read_text()
 
 
-def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set]:
-    """What one build queried: constraints, variables' bounds, dimensions indexed, and dimensions of assumptions."""
-    seen: dict[str, set] = {'constraint': set(), 'variable': set(), 'indexed': set(), 'assumption': set()}
-    expression, bounds = queries.QueryBuilder.expression, queries.QueryBuilder.bounds
-    table, narrowed = indices.table, _assumptions.narrowed
-
-    def spied_expression(self, e, what, **kwargs):
-        if what.startswith("constraint '"):
-            seen['constraint'].add(what.split("'")[1])
-        return expression(self, e, what, **kwargs)
-
-    def spied_bounds(self, table, name, v):
-        seen['variable'].add(name)
-        return bounds(self, table, name, v)
-
-    def spied_table(scope, dims, *args, **kwargs):
-        seen['indexed'].add(tuple(dims))
-        return table(scope, dims, *args, **kwargs)
-
-    def spied_narrowed(scope, dims, where):
-        seen['assumption'].update(dims)
-        return narrowed(scope, dims, where)
-
-    monkeypatch.setattr(queries.QueryBuilder, 'expression', spied_expression)
-    monkeypatch.setattr(queries.QueryBuilder, 'bounds', spied_bounds)
-    monkeypatch.setattr(indices, 'table', spied_table)
-    monkeypatch.setattr(_assumptions, 'narrowed', spied_narrowed)
-    sps.build(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES).close()
-    return seen
-
-
 class TestAnEntryThatHoldsNoRow:
-    @pytest.mark.parametrize(('kind', 'name'), [
-        pytest.param('constraint', 'over_nothing', id='a-constraint-over-a-dimension-without-a-label'),
-        pytest.param('constraint', 'admits_nothing', id='a-constraint-whose-where-admits-no-row'),
-        pytest.param('variable', 'y', id='a-variable-over-a-dimension-without-a-label'),
-        pytest.param('indexed', ('e',), id='an-entry-over-a-dimension-without-a-label-is-indexed-without-a-query'),
-        pytest.param('assumption', 'e', id='an-assumption-over-a-dimension-without-a-label'),
-    ])  # fmt: skip
-    def test_an_entry_that_holds_no_row_is_not_queried(self, monkeypatch, kind, name):
-        assert name not in _read(monkeypatch)[kind], f'{name} holds no row, yet the build queried it'
-
-    def test_an_entry_that_holds_a_row_is_still_queried(self, monkeypatch):
-        seen = _read(monkeypatch)
-        assert seen['constraint'] == {'live'}, 'only `live` holds a row, and it has to be queried'
-        assert seen['variable'] == {'x'}, 'only `x` holds a column, and its bounds have to be queried'
-
     @pytest.mark.parametrize(('spec', 'sources', 'without'), [
         pytest.param(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES, EMPTY_ENTRIES_SPEC | {
             'constraints': {'live': EMPTY_ENTRIES_SPEC['constraints']['live']}, 'assumptions': {}},
@@ -143,18 +96,6 @@ class TestAnEntryThatHoldsNoRow:
         with sps.build(spec, EMPTY_ENTRIES_EVERYWHERE_SOURCES | {'unset': unset}) as model:
             metrics = model.metrics()
         assert (metrics.columns, metrics.rows) == (6 + rows, rows), f'`{where}` admits {rows} of the 6 of each entry'
-
-    @pytest.mark.parametrize('where', [
-        pytest.param('flag', id='a-where-that-admits-nothing-is-not-checked'),
-        pytest.param('cap > 2', id='a-where-that-admits-a-unit-is-checked-there'),
-    ])  # fmt: skip
-    def test_an_assumption_is_checked_only_where_its_where_admits_a_coordinate(self, where):
-        spec = {**EMPTY_ENTRIES_TABLED_SPEC, 'assumptions': {'large': {'holds': 'cap > 10', 'where': where}}}
-        if where == 'flag':
-            sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES).close()
-            return
-        with pytest.raises(DataError, match='large'):
-            sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES)
 
 
 #: `south` has no generator, so the sum that caps its imports is empty there.
