@@ -92,7 +92,7 @@ class TestAResultAndItsBridges:
 
 
 class TestTheLabelsOfADimension:
-    def test_a_dimension_s_labels_may_be_a_parquet_path_without_pyarrow(self, tmp_path, monkeypatch, polars_parquet):
+    def test_a_dimension_s_labels_may_be_a_parquet_path_without_pyarrow(self, tmp_path, monkeypatch):
         """The linopy lane brings pandas and xarray, and nothing says it brings pyarrow."""
 
         path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
