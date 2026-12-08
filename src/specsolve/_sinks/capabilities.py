@@ -32,23 +32,33 @@ CAPABILITIES: Mapping[Capability, str] = {
 
 
 @dataclass(frozen=True)
+class Refusal:
+    """What a sink refuses of what a model needs."""
+
+    #: In [`CAPABILITIES`][] order.
+    capabilities: list[Capability]
+    #: Whether the sink takes each alone and refuses only the set of them.
+    together: bool
+
+
+@dataclass(frozen=True)
 class Capabilities:
     """The capabilities one sink takes, and the sets of them it takes separately and refuses together."""
 
     supports: frozenset[Capability]
     excludes: tuple[frozenset[Capability], ...] = ()
 
-    def refused(self, needed: frozenset[Capability]) -> tuple[list[Capability], bool] | None:
-        """What of *needed* this sink refuses, and whether only together, or ``None``: the one home for what "takes" means.
+    def refused(self, needed: frozenset[Capability]) -> Refusal | None:
+        """What of *needed* this sink refuses, or ``None``: the one home for what "takes" means.
 
         What it cannot take at all comes in [`CAPABILITIES`][] order, whatever
         order *needed* was collected in; failing that, the first set in
         ``excludes`` that *needed* holds whole.
         """
         if missing := [c for c in CAPABILITIES if c in needed and c not in self.supports]:
-            return missing, False
+            return Refusal(missing, together=False)
         if pair := next((pair for pair in self.excludes if pair <= needed), None):
-            return sorted(pair), True
+            return Refusal(sorted(pair), together=True)
         return None
 
 

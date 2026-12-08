@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import weakref
+from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,8 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
+    Loaded,
+    SolutionVectors,
     Solver,
     recoded,
 )
@@ -86,7 +89,7 @@ class Gurobi(Solver):
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(supports=frozenset(CAPABILITIES))
 
-    def _load(self, tables: SinkTables) -> tuple[Any, Any]:
+    def _load(self, tables: SinkTables) -> Loaded:
         """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].
 
         Options go on the environment, since a licence parameter such as
@@ -133,7 +136,7 @@ class Gurobi(Solver):
             if tables.sos.height or tables.qmatrix.height:
                 _completed(m, tables, spelling[rows.sense], rows.constant, grb)
             release = started.pop_all()
-        return m, weakref.finalize(self, release.close)
+        return Loaded(m, weakref.finalize(self, release.close))
 
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
@@ -212,7 +215,7 @@ class Gurobi(Solver):
             has_primal=m.SolCount > 0,
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
         r"""``ObjVal``, holding the constant through ``ObjCon``, ``X``, ``constant - Slack`` per row, ``Pi`` and ``QCPi``, ``VBasis`` and ``CBasis``.
 
         ``QCSlack`` covers all of a quadratic row's terms,
@@ -227,16 +230,20 @@ class Gurobi(Solver):
         m, refused = self.handle, (AttributeError, gurobipy.GurobiError)
         linear = np.subtract(m.getAttr('RHS'), m.getAttr('Slack'))
         quadratic = np.subtract(m.getAttr('QCRHS'), m.getAttr('QCSlack'))
-        prices = statuses = None
+        read = SolutionVectors(m.ObjVal, m.getAttr('X'), np.concatenate([linear, quadratic]))
         if dual:
             with contextlib.suppress(*refused):
-                prices = m.getAttr('Pi') + m.getAttr('QCPi')
+                read = replace(read, dual=m.getAttr('Pi') + m.getAttr('QCPi'))
         if basis:
             with contextlib.suppress(*refused):
                 columns = -np.asarray(m.getAttr('VBasis'), dtype=np.int64)
                 rows = -np.asarray(m.getAttr('CBasis'), dtype=np.int64)
-                statuses = recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), recoded(rows, (BASIC, AT_LOWER))
-        return m.ObjVal, m.getAttr('X'), np.concatenate([linear, quadratic]), prices, statuses
+                read = replace(
+                    read,
+                    column_basis=recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)),
+                    row_basis=recoded(rows, (BASIC, AT_LOWER)),
+                )
+        return read
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``ObjBound``, holding the constant through ``ObjCon``, where branch-and-bound ran.

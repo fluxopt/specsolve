@@ -42,6 +42,34 @@ class Basis:
 
 
 @dataclass(frozen=True)
+class Loaded:
+    """What [`Solver._load`][] hands back: the native model, and what [`Solver.close`][] calls to release it."""
+
+    handle: Any
+    release: Callable[[], object]
+
+
+@dataclass(frozen=True)
+class SolutionVectors:
+    """What [`Solver._solution`][] reads off the model, each vector as the solver hands it back, in index order.
+
+    ``dual`` and the basis are ``None`` where not asked for or where the solve
+    left none. The basis is [`BASIS_STATUSES`][] codes, where a nonbasic row
+    may carry any nonbasic code and a column at equal bounds either bound's:
+    [`seated`][] reads both off the model.
+    """
+
+    #: With the model's constant in it.
+    objective: float
+    primal: Any
+    #: Each row's terms' value.
+    activity: Any
+    dual: Any = None
+    column_basis: np.ndarray | None = None
+    row_basis: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
 class SolveAnswer:
     """What a solve concluded, and the vectors it left, under rules [`Solver.run`][] holds for every member.
 
@@ -114,8 +142,9 @@ class Solver(ABC):
 
     def __init__(self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None) -> None:
         self._options = dict(solver_options or {})
-        self.handle, release = self._load(tables)
-        self._release: Callable[[], object] | None = release
+        loaded = self._load(tables)
+        self.handle = loaded.handle
+        self._release: Callable[[], object] | None = loaded.release
         self._structure: SinkTables | bytes = tables
         self._coefficients = tables.matrix[COEFF].to_numpy()
         self._column_count = tables.column_count
@@ -189,36 +218,35 @@ class Solver(ABC):
         """
         status = self._solve(tables)
         continuous = not self._is_discrete
-        if status.is_readable:
-            objective, primal, activity, dual, read = self._solution(
-                tables, dual=continuous, basis=basis and continuous
-            )
-        else:
-            objective, primal, activity, dual, read = float('nan'), None, None, None, None
+        read = (
+            self._solution(tables, dual=continuous, basis=basis and continuous)
+            if status.is_readable
+            else SolutionVectors(float('nan'), None, None)
+        )
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
         bound = self._dual_bound(tables) if status.is_ok else None
-        columns, rows = read or (None, None)
         for what, values, expected in (
-            ('primal', primal, tables.column_count),
-            ('dual', dual, tables.row_count),
-            ('activity', activity, tables.row_count),
+            ('primal', read.primal, tables.column_count),
+            ('dual', read.dual, tables.row_count),
+            ('activity', read.activity, tables.row_count),
             ('dual ray', ray, tables.row_count),
-            ('column basis', columns, tables.column_count),
-            ('row basis', rows, tables.row_count),
+            ('column basis', read.column_basis, tables.column_count),
+            ('row basis', read.row_basis, tables.row_count),
         ):
             self._spans(what, values, expected)
         primal, dual, activity, ray = (
             None if values is None else pl.Series(VALUE, values, dtype=pl.Float64)
-            for values in (primal, dual, activity, ray)
+            for values in (read.primal, read.dual, read.activity, ray)
         )
+        columns, rows = read.column_basis, read.row_basis
         return SolveAnswer(
             status,
-            objective,
+            read.objective,
             primal,
             dual,
             activity,
             dual_ray=ray,
-            basis=None if read is None else seated(tables, *read),
+            basis=None if columns is None or rows is None else seated(tables, columns, rows),
             dual_bound=bound if bound is not None and math.isfinite(bound) else None,
         )
 
@@ -248,8 +276,8 @@ class Solver(ABC):
         return False
 
     @abstractmethod
-    def _load(self, tables: SinkTables) -> tuple[Any, Callable[[], object]]:
-        """Hand *tables* to the solver: the native handle, and what [`close`][] calls to release it.
+    def _load(self, tables: SinkTables) -> Loaded:
+        """Hand *tables* to the solver.
 
         A member whose library does not release on collection hands back a
         ``weakref.finalize`` on this solver over the native objects, never over
@@ -271,15 +299,8 @@ class Solver(ABC):
         """Solve what is loaded and say how it ended, reading nothing back."""
 
     @abstractmethod
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
-        """The objective with the model's constant in it, the primal, each row's terms' value, the dual and the basis.
-
-        Called only after a solve that left a primal. The dual and the basis
-        are read only where asked, and are ``None`` where the solve left none.
-        The basis is [`BASIS_STATUSES`][] codes ``(columns, rows)``, where a
-        nonbasic row may carry any nonbasic code and a column at equal bounds
-        either bound's: [`seated`][] reads both off the model.
-        """
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
+        """What the solve left, read only after one that left a primal; the dual and the basis only where asked."""
 
     @abstractmethod
     def _dual_bound(self, tables: SinkTables) -> float | None:

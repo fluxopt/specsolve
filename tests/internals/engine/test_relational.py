@@ -997,8 +997,8 @@ class TestThePositionalHandoff:
 
         class Crooked(Highs):
             def _solution(self, tables, *, dual, basis):
-                objective, primal, *rest = super()._solution(tables, dual=dual, basis=basis)
-                return objective, [*primal, *([0.0] * length)][:length], *rest
+                read = super()._solution(tables, dual=dual, basis=basis)
+                return replace(read, primal=[*read.primal, *([0.0] * length)][:length])
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         with (

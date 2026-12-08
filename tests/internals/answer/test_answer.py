@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -88,8 +89,10 @@ class TestTheBasisOfOneSolve:
 
         class Crooked(Highs):
             def _solution(self, tables, *, dual, basis):
-                *vectors, (columns, rows) = super()._solution(tables, dual=dual, basis=basis)
-                return *vectors, ((columns[:-1], rows) if side == 'columns' else (columns, rows[:-1]))
+                read = super()._solution(tables, dual=dual, basis=basis)
+                if side == 'columns':
+                    return replace(read, column_basis=read.column_basis[:-1])
+                return replace(read, row_basis=read.row_basis[:-1])
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         which = {'columns': 'column basis values for a model with 5', 'rows': 'row basis values for a model with 4'}
