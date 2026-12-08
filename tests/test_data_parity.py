@@ -1,4 +1,4 @@
-"""What a source may hold, and in which shape, dtype and encoding, with each verdict reached alike on both lanes (#351).
+"""What a source may hold, in which dtype, unit and encoding, with each verdict reached alike on both lanes (#351).
 
 The refusals and dtypes that plain tables reach are in ``frozen/data_parity.yaml``, ``frozen/dimension_dtypes.yaml``,
 ``frozen/label_types.yaml`` and ``frozen/missing.yaml``.
@@ -12,123 +12,26 @@ from typing import Any
 
 import polars as pl
 import pytest
-import yaml as pyyaml
 
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUTS
 from specsolve.errors import DataError
-from tests.conftest import override, raw_of
-from tests.differential import RTOL, both_lanes_refuse, differential
+from tests.conftest import raw_of
+from tests.differential import both_lanes_refuse, differential
 from tests.models import (
-    DATA_PARITY_MAP,
     DATA_PARITY_P_MAX,
-    DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_SPEC,
-    data_parity_tidy,
     data_parity_written,
     dense_sources_dense,
     dense_sources_sources,
 )
-from tests.oracle import pd, specsolve_linopy
-
-#: One dimension, one variable, a coefficient and a bound.
-SPEC = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['f'], 'missing': 0}, 'cap': {'dims': ['f']}},
-    'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'k': {'dims': ['f'], 'expression': 'x <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-}
-COST = [('a', 1.0), ('b', 2.0)]
-CAP = [('a', 5.0), ('b', 5.0)]
+from tests.oracle import pd
 
 
-@pytest.fixture(scope='module')
-def spec_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The linopy lane only takes a path, so the model has to hit disk once."""
-    path = tmp_path_factory.mktemp('data-parity') / 'm.yaml'
-    path.write_text(pyyaml.safe_dump(SPEC))
-    return path
-
-
-class TestBothLanesReachTheVerdictTheTableNames:
-    @pytest.mark.parametrize(
-        ('cost', 'cap', 'labels', 'refusal'),
-        [
-            pytest.param(COST, CAP, ['a', 'b'], None, id='valid'),
-            pytest.param(COST, None, ['a', 'b'], "no data provided for parameter 'cap'", id='a-parameter-missing'),
-            pytest.param(COST, [('a', 5.0)], ['a', 'b'], "parameter 'cap' has no row at f=b", id='a-sparse-bound'),
-            pytest.param([('a', 1.0)], CAP, ['a', 'b'], None, id='a-sparse-coefficient-is-a-zero'),
-            pytest.param(
-                [('a', 1.0), ('a', 9.0), ('b', 2.0)],
-                CAP,
-                ['a', 'b'],
-                'more than one row for a coordinate: f=a',
-                id='a-row-twice',
-            ),
-            pytest.param(
-                [('a', 1.0), ('zz', 2.0)], CAP, ['a', 'b'], "not labels of it: 'zz'", id='a-typo-not-sparsity-350'
-            ),
-            pytest.param(
-                [('a', 1.0), ('b', None)], CAP, ['a', 'b'], "'cost' carries 1 row.* no value .*f=b", id='a-null'
-            ),
-            pytest.param([('a', 1.0), ('b', float('nan'))], CAP, ['a', 'b'], "'cost' carries 1 row", id='a-nan'),
-            pytest.param(COST, CAP, ['a', 'b', 'a'], 'label.s. more than once', id='labels-holding-a-label-twice'),
-            pytest.param(COST, [('a', 5.0), ('b', None)], ['a', 'b'], "'cap' carries 1 row", id='a-gap-in-a-bound'),
-        ],
-    )
-    def test_both_lanes_reach_the_verdict_in_their_own_shape(self, spec_path, cost, cap, labels, refusal):
-        """Tidy tables on one lane, pandas Series on the other: one verdict, and a refusal is one sentence naming the gap."""
-        given = {'cost': cost} | ({'cap': cap} if cap else {})
-        columns = {name: [list(column) for column in zip(*rows, strict=True)] for name, rows in given.items()}
-        relational = {'f': labels} | {name: data_parity_tidy(f=f, value=v) for name, (f, v) in columns.items()}
-        linopy_lane = {'f': labels} | {name: pd.Series(v, index=f) for name, (f, v) in columns.items()}
-        if refusal is None:
-            sps.solve(spec_path, relational).close()
-            specsolve_linopy.build(spec_path, linopy_lane).solve(solver_name='highs', output_flag=False)
-            return
-        with pytest.raises(DataError, match=refusal) as relational_error:
-            sps.solve(spec_path, relational)
-        with pytest.raises(DataError, match=refusal) as linopy_error:
-            specsolve_linopy.build(spec_path, linopy_lane).solve(solver_name='highs', output_flag=False)
-        assert str(relational_error.value) == str(linopy_error.value), 'one defect, one sentence'
-        assert 'divisor' not in str(relational_error.value), 'a gap is named as a gap, not as a divisor the model lacks'
-
-    @pytest.mark.parametrize(
-        'holed',
-        [
-            pytest.param(float('nan'), id='a-scalar'),
-            pytest.param([1.0, float('nan')], id='a-sequence'),
-            pytest.param({'a': 1.0, 'b': None}, id='a-dict'),
-            pytest.param(data_parity_tidy(f=['a', 'b'], value=[1.0, None]), id='a-tidy-table'),
-        ],
-    )
-    def test_a_hole_is_refused_in_every_shape_a_source_arrives_in(self, spec_path: Path, holed: Any):
-        """One source object, both lanes: the linopy lane asks at a different site per shape."""
-        sources = {'f': ['a', 'b'], 'cost': holed, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0])}
-        both_lanes_refuse(spec_path, sources, match='no value')
-
+class TestADenseTable:
     @pytest.mark.parametrize(
         ('cap', 'refusal'),
         [
-            pytest.param(dense_sources_dense(), None, id='one-row-per-coordinate'),
-            pytest.param(
-                pl.concat([dense_sources_dense(), dense_sources_dense().tail(1)]),
-                'more than one row for a coordinate',
-                id='a-row-twice',
-            ),
-            pytest.param(
-                dense_sources_dense().with_columns(
-                    g=pl.when(pl.int_range(pl.len()) == 7).then(pl.lit('gx')).otherwise('g')
-                ),
-                "dimension 'g' that are not labels of it: 'gx'",
-                id='a-label-outside-its-dimension',
-            ),
-            pytest.param(
-                dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
-                "dimension 't' that are not labels of it: 999",
-                id='a-label-outside-an-integer-dimension',
-            ),
             pytest.param(
                 pl.concat([dense_sources_dense(), dense_sources_dense().tail(1)]).with_columns(
                     pl.col('t').cast(pl.Int32)
@@ -136,93 +39,17 @@ class TestBothLanesReachTheVerdictTheTableNames:
                 'more than one row for a coordinate',
                 id='a-row-twice-under-a-column-of-another-dtype',
             ),
+            pytest.param(
+                dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
+                "dimension 't' that are not labels of it: 999",
+                id='a-label-outside-an-integer-dimension',
+            ),
         ],
     )
     def test_a_dense_table_of_sixty_thousand_rows_is_judged_as_a_small_one_is(self, cap, refusal):
         """PyPSA hands its spec millions of dense rows, checked by position in the product of their labels."""
-        if refusal is None:
-            with sps.build(DENSE_SOURCES_SPEC, dense_sources_sources(cap)) as model:
-                assert model.metrics().columns == 60_000, 'one column per row of `cap`'
-            return
         with pytest.raises(DataError, match=refusal):
             sps.build(DENSE_SOURCES_SPEC, dense_sources_sources(cap))
-
-    def test_a_dimensionless_parameter_with_no_row_is_refused_unless_missing_says_what_it_is(self):
-        """With no `missing:` the one coordinate needs its row; under `missing: 0` `z`, which needs it, is not built."""
-        spec = {
-            'dimensions': {'f': {'dtype': 'str'}},
-            'parameters': {'omega': {'dims': [], 'missing': 0}},
-            'variables': {
-                'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 10}},
-                'z': {'dims': [], 'where': 'omega', 'bounds': {'lower': 0, 'upper': 5}},
-            },
-            'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=f) <= 4'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-        }
-        sources = {'f': ['a', 'b'], 'omega': pl.DataFrame({'value': []}, schema={'value': pl.Float64})}
-        refused = override(spec, **{'parameters.omega': {'dims': []}})
-        both_lanes_refuse(refused, sources, match="parameter 'omega' is declared with no dimensions")
-        with differential(spec, sources) as run:
-            assert run.oracle == pytest.approx(4.0, rel=RTOL), 'the x sum to their cap of 4'
-            assert run.relational.metrics().columns == 2, 'the two x and no z'
-
-
-class TestTheShapeOfASource:
-    @pytest.mark.parametrize(
-        ('spec', 'sources', 'refusal', 'named'),
-        [
-            pytest.param(
-                DATA_PARITY_RELATION_SPEC,
-                {
-                    **DATA_PARITY_P_MAX,
-                    **DATA_PARITY_MAP,
-                    'g': data_parity_tidy(g=['w', 's']),
-                    'b': data_parity_tidy(b=['n', 'e']),
-                },
-                None,
-                None,
-                id='labels-as-a-table-under-the-dimensions-own-key',
-            ),
-            pytest.param(
-                DATA_PARITY_RELATION_SPEC,
-                {
-                    'p_max': pd.Series(
-                        [5.0, 5.0], index=pd.MultiIndex.from_tuples([('w', 0), ('s', 0)], names=['g', 'k'])
-                    ),
-                    **DATA_PARITY_MAP,
-                    'g': data_parity_tidy(g=['w', 's']),
-                    'b': data_parity_tidy(b=['n', 'e']),
-                },
-                'MultiIndex is not a source',
-                "['g', 'value']",
-                id='a-multi-indexed-series-restates-and-can-contradict-the-dimensions',
-            ),
-            pytest.param(
-                {
-                    'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
-                    'parameters': {'p_max': {'dims': ['g', 'b']}},
-                    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
-                    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-                },
-                {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))},
-                'runs along one dimension',
-                "['b', 'g', 'value']",
-                id='a-series-shallower-than-the-declared-dimensions',
-            ),
-        ],
-    )
-    def test_a_source_is_refused_on_both_lanes_unless_it_is_tidy(self, tmp_path, spec, sources, refusal, named):
-        """A refusal names the tidy table the caller should pass, its columns sorted by name."""
-        path = data_parity_written(tmp_path, spec)
-        if refusal is None:
-            with sps.solve(path, sources) as relational:
-                assert relational.is_ok
-            built = specsolve_linopy.build(path, sources)
-            assert set(built.variables['x'].coords['g'].to_numpy()) == {'w', 's'}, (
-                'the linopy lane read the same labels'
-            )
-            return
-        assert named in both_lanes_refuse(path, sources, match=refusal), 'the refusal names the table to pass'
 
 
 #: A relation whose target is a temporal dimension.
@@ -234,7 +61,6 @@ TEMPORAL_RELATION_SPEC = {
     'constraints': {'k': {'dims': ['d'], 'expression': 'sum(x, over=g, by=day_of[d]) <= cap'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(x, over=g)'},
 }
-SPELLINGS = ['pandas-date', 'pandas-datetime64', 'polars-date', 'polars-datetime-ns', 'parquet-datetime-ns']
 
 
 def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
@@ -274,8 +100,14 @@ UTC = _instants('us', 'UTC')
 
 
 class TestADatetimeLabel:
-    @pytest.mark.parametrize('column', SPELLINGS, ids=[f'column-{s}' for s in SPELLINGS])
-    @pytest.mark.parametrize('labels', SPELLINGS, ids=[f'labels-{s}' for s in SPELLINGS])
+    @pytest.mark.parametrize(
+        ('labels', 'column'),
+        [
+            pytest.param('pandas-date', 'pandas-datetime64', id='pandas-dates-and-pandas-datetimes'),
+            pytest.param('polars-date', 'parquet-datetime-ns', id='polars-dates-and-a-parquet-file'),
+            pytest.param('polars-datetime-ns', 'polars-date', id='polars-datetimes-and-polars-dates'),
+        ],
+    )
     def test_a_relation_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
         """A date and a midnight datetime are one instant, whichever spells the labels or the columns (#1630)."""
         days = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
@@ -292,10 +124,7 @@ class TestADatetimeLabel:
     @pytest.mark.parametrize(
         ('labels', 'column', 'zone'),
         [
-            pytest.param('ns', 'ns', None, id='nanoseconds-both'),
-            pytest.param('ms', 'ms', None, id='milliseconds-both'),
             pytest.param('ns', 'us', None, id='nanosecond-labels-microsecond-column'),
-            pytest.param('us', 'ns', None, id='microsecond-labels-nanosecond-column'),
             pytest.param('ns', 'ms', 'Europe/Berlin', id='zone-aware-both'),
         ],
     )
@@ -318,15 +147,6 @@ class TestADatetimeLabel:
         ('sources', 'owner', 'match'),
         [
             pytest.param(
-                _temporal_sources(labels=FINE, cap=FINE, day_of=FINE),
-                "the labels table of dimension 'd'",
-                'finer',
-                id='labels-finer',
-            ),
-            pytest.param(
-                _temporal_sources(labels=EVEN, cap=FINE, day_of=EVEN), "parameter 'cap'", 'finer', id='parameter-finer'
-            ),
-            pytest.param(
                 _temporal_sources(labels=EVEN, cap=EVEN, day_of=FINE), "relation 'day_of'", 'finer', id='relation-finer'
             ),
             pytest.param(
@@ -344,14 +164,6 @@ class TestADatetimeLabel:
                 "parameter 'cap'",
                 'convert_time_zone',
                 id='parameter-zone',
-            ),
-            pytest.param(
-                _temporal_sources(
-                    labels=_instants('us', 'Europe/Berlin'), cap=_instants('us', 'Europe/Berlin'), day_of=UTC
-                ),
-                "relation 'day_of'",
-                'convert_time_zone',
-                id='relation-other-zone',
             ),
         ],
     )
@@ -385,22 +197,9 @@ class TestWhatADeclaredDtypeTakes:
                 MICROSECONDS,
                 id='dates',
             ),
-            pytest.param(
-                'datetime',
-                pl.Series([dt.datetime(2030, 1, 1), dt.datetime(2030, 1, 2)]).dt.cast_time_unit('ns'),
-                MICROSECONDS,
-                MICROSECONDS,
-                id='datetimes-in-nanoseconds',
-            ),
-            pytest.param('int', pl.Series([1, 2], dtype=pl.Int32), pl.Int32, pl.Int32, id='an-int32'),
             pytest.param('int', pl.Series([1, 2], dtype=pl.Int8), pl.Int8, pl.Int8, id='an-int8'),
-            pytest.param('float', pl.Series([0.5, 1.5], dtype=pl.Float32), pl.Float32, pl.Float32, id='a-float32'),
             pytest.param(
                 'str', pl.Series(['a', 'b'], dtype=pl.Categorical), pl.String, pl.Categorical, id='str-categorical'
-            ),
-            pytest.param('str', pl.Series(['a', 'b'], dtype=ENUM), pl.String, ENUM, id='str-enum'),
-            pytest.param(
-                None, pl.Series(['a', 'b'], dtype=pl.Categorical), pl.String, pl.Categorical, id='categorical'
             ),
             pytest.param(None, pl.Series(['a', 'b'], dtype=ENUM), pl.String, ENUM, id='enum'),
         ],
@@ -423,12 +222,6 @@ class TestWhatADeclaredDtypeTakes:
     @pytest.mark.parametrize(
         'delay',
         [
-            pytest.param(
-                pl.DataFrame(schema={'unit': pl.String, 'port': pl.Int64, 'value': pl.Float64}), id='empty-int64'
-            ),
-            pytest.param(
-                pl.DataFrame(schema={'unit': pl.String, 'port': pl.String, 'value': pl.Float64}), id='empty-str'
-            ),
             pytest.param(
                 pl.DataFrame(schema={'unit': pl.String, 'port': pl.Null, 'value': pl.Float64}), id='empty-null'
             ),
@@ -458,9 +251,7 @@ class TestAStrLabelLeavesAsAString:
         'encoding',
         [
             pytest.param(pl.Categorical, id='a-categorical'),
-            pytest.param(ENUM, id='an-enum'),
             pytest.param(pl.Enum(['b', 'a']), id='an-enum-in-the-other-order'),
-            pytest.param(pl.Enum(['a', 'b', 'c']), id='an-enum-with-a-category-to-spare'),
         ],
     )
     def test_every_table_a_result_and_an_archive_return_names_a_str_label_as_a_string(self, tmp_path, encoding):

@@ -42,7 +42,7 @@ pixi run check                     # all four, which is what `ci` requires
 Narrower runs while working:
 
 ```bash
-pixi run pytest tests/test_shift.py -q
+pixi run pytest tests/test_piecewise.py -q
 pixi run pytest -k piecewise -q
 pixi run pytest --lf  # last failures only
 ```
@@ -50,8 +50,8 @@ pixi run pytest --lf  # last failures only
 ### Which file a test goes in
 
 **Named for the construct, not for the module it happens to exercise.**
-`test_shift.py`, `test_grouped_sum.py`, `test_piecewise.py`, and the case file
-`tests/frozen/absence.yaml`:
+`test_grouped_sum.py`, `test_piecewise.py`, and the case files
+`tests/frozen/shift.yaml` and `tests/frozen/absence.yaml`:
 the same word the [language reference](https://mathspec.readthedocs.io/en/latest/reference/language/) uses,
 so "where is `shift` specified" and "where is `shift` tested" have one answer.
 It is also the axis that survives the two lanes — a behaviour spans both, while

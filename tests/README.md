@@ -39,9 +39,9 @@ a row that never binds, which an objective cannot.
 A *recorded* dual is a different claim: that this instance has a **unique**
 one, which is a property of the instance and something a port designs for
 (#938). Both lanes owe it the same
-answer, and both are asked — `test_ports` of the relational lane,
-`test_corpus_parity` of the linopy one, which linopy-free `test_ports` cannot
-reach.
+answer, and both are asked — `test_ports` of the relational lane, the engine's
+corpus sweep in `internals/engine/test_engine.py` of the linopy one, which
+linopy-free `test_ports` cannot reach.
 
 [#992]: https://github.com/fluxopt/specsolve/pull/992
 

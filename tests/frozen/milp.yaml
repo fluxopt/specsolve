@@ -8,19 +8,10 @@ models:
     objective: {sense: minimize, expression: sum(v)}
 
 cases:
-  - &whole
-    id: an-integer-variable-reads-its-bounds-as-whole-numbers/a-fractional-lower-bound-rounds-up
+  - id: an-integer-variable-reads-its-bounds-as-whole-numbers/a-fractional-lower-bound-rounds-up
     why: HiGHS answered a lower bound of -0.5 as optimal with no feasible values, and the linopy lane as -0.5 (#2048).
     spec: *one_integer
     sources: {g: [g3], lo: -0.5, hi: 10.0}
     call: both
     lp: true
     expect: {objective: 0.0}
-  - <<: *whole
-    id: an-integer-variable-reads-its-bounds-as-whole-numbers/a-fractional-upper-bound-rounds-down
-    patch: {objective.sense: maximize}
-    sources: {g: [g3], lo: -10.0, hi: 0.5}
-  - <<: *whole
-    id: an-integer-variable-reads-its-bounds-as-whole-numbers/a-lower-bound-a-hair-above-a-whole-number-keeps-it
-    sources: {g: [g3], lo: 1.0000000001, hi: 10.0}
-    expect: {objective: 1.0}

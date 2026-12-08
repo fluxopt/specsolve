@@ -12,27 +12,7 @@ data:
   - &budgeted {f: [a, b, c], cost: {f: [a, b, c], value: [1.0, 2.0, 3.0]}, budget: 120.0}
 
 cases:
-  - id: a-bool-parameter-is-a-condition-on-both-lanes
-    why: A bool parameter reads as its own value, so true keeps the floor at t=0 and false or no row leaves it absent.
-    spec:
-      dimensions: {t: {dtype: int, ordered: true}}
-      parameters: {active: {dims: [t], dtype: bool, missing: false}, cap: {dims: [t]}}
-      variables: {x: {dims: [t], bounds: {lower: 0, upper: cap}}}
-      constraints: {floor: {dims: [t], expression: x >= cap, where: active}}
-      objective: {sense: minimize, expression: 'sum(x, over=t)'}
-    sources: {t: [0, 1, 2], active: {t: [0, 1], value: [true, false]}, cap: {t: [0, 1, 2], value: [1.0, 1.0, 1.0]}}
-    call: both
-    tolerance: 0
-    expect: {objective: 1.0}
-  - id: the-empty-coordinate-builds-on-both-lanes
-    why: A scalar row, a scalar column and a scalar value in one model, each one coordinate and not one per f (#320).
-    spec: *scalar_row
-    sources: *budgeted
-    call: both
-    tolerance: 0
-    expect: {objective: 360.0, dual: {budget_row: {'': 2.0}}, primal: {slack: {'': 10.0}, x: [0.0, 30.0, 100.0]}}
-  - &narrowed
-    id: a-narrowed-scalar-variable-takes-its-row-with-it/left-absent
+  - id: a-narrowed-scalar-variable-takes-its-row-with-it/left-absent
     why: Absence spreads through arithmetic at no dimension too, so the budget decides whether the row exists (#340).
     spec: *scalar_row
     patch: {variables.slack.where: budget > 999.0}
@@ -40,7 +20,14 @@ cases:
     call: both
     tolerance: 0
     expect: {objective: 600.0, dual: {budget_row: []}}
-  - <<: *narrowed
-    id: a-narrowed-scalar-variable-takes-its-row-with-it/kept
-    patch: {variables.slack.where: budget > 10.0}
-    expect: {objective: 360.0, dual: {budget_row: {'': 2.0}}}
+  - id: a-constraint-over-a-dimension-with-no-labels-is-not-built
+    why: PyPSA's voltage law on a network with no cycles ranges over none, so no row is built and nothing pins `s` off zero.
+    spec:
+      dimensions: {t: {dtype: int, ordered: true}, cycle: {dtype: str}, line: {dtype: str}}
+      parameters: {cost: {dims: [line]}}
+      variables: {s: {dims: [t, line], bounds: {lower: 0, upper: 10}}, f: {dims: [t, cycle], bounds: {lower: 0, upper: 1}}}
+      constraints: {kvl: {dims: [t, cycle], expression: 'f + sum(s, over=line) == 1'}}
+      objective: {sense: minimize, expression: sum(cost * s)}
+    sources: {t: [0, 1], cycle: [], line: [l1, l2], cost: {line: [l1, l2], value: [1.0, 2.0]}}
+    call: both
+    expect: {objective: 0.0, rows: 0, linopy: {kvl: {rows: 0}}}

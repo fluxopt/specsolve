@@ -314,7 +314,7 @@ def load_by_scenario(names: list[str]) -> pl.DataFrame:
 
 @pytest.fixture
 def commitment_inputs():
-    """Data for the unit-commitment MILP in ``tests.test_milp``."""
+    """Data for the unit-commitment MILP of ``tests.models.COMMITMENT_YAML``."""
     import pandas as pd
 
     rng = np.random.default_rng(5)
