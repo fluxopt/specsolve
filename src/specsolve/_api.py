@@ -34,8 +34,7 @@ from specsolve._clock import Clock, untimed
 from specsolve._collect import collected
 from specsolve._encoding import encoded, read_start, refuse_unknown_statuses
 from specsolve._engine import readback
-from specsolve._engine.assembly import Measured, numbers_only, spliced_model
-from specsolve._engine.assembly import build as build_model
+from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, as_table, expression_node
 from specsolve._messages import unknown_name_message
@@ -244,7 +243,7 @@ class Model:
         What the build read is kept for an archive, and stands in for a spent
         iterator among the sources, since a path may be rewritten and an
         iterator is spent by then. A change of numbers alone is spliced into the
-        standing build ([`spliced_model`][specsolve._engine.assembly.spliced_model]).
+        standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
         The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
         before the previous build is released, since that read lets go of its tables.
         """
@@ -262,10 +261,10 @@ class Model:
             self._built = None
             self._solved = None
             if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
-                self._built = spliced_model(standing, attached, changed, measured, lap)
+                self._built = Assembly(attached, measured, lap).splice(standing, changed)
                 return
             self._measured = Measured()
-            self._built = build_model(attached, self._measured, lap)
+            self._built = Assembly(attached, self._measured, lap).run()
         except BaseException:
             self.close()
             raise

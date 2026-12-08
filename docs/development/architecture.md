@@ -164,7 +164,7 @@ flowchart TB
     TABLES --> ENCODE
     ASSUMPTIONS --> ATTACHED(["AttachedSources, frozen<br/>a Dimension per dimension, every table a lazy query,<br/>and the program specialized to them"])
 
-    subgraph BUILD["build · build, _engine/assembly.py"]
+    subgraph BUILD["build · Assembly, _engine/assembly.py"]
         direction TB
         ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
@@ -292,7 +292,7 @@ dimensions, so a parameter is kept only where none of them was passed.
 (`assembly.numbers_only`): each must be read for a bound, a constant, a
 cost or a linear constraint's coefficient only, by no condition the data
 settled, and attached at exactly the coordinates it had.
-`assembly.spliced_model` then builds from the standing build, a coefficient
+`Assembly.splice` then builds from the standing build, a coefficient
 spliced into the matrix within its constraint's row. A changed coefficient
 takes the `instance` branch at the handoff.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
@@ -324,7 +324,7 @@ the dependency claims.*
 2. **The engine knows nothing about linopy, xarray or YAML, and holds no state.**
    It imports nothing from the package but `errors.py` and `_messages.py`
    (`ENGINE_MAY_IMPORT`), and no contract module names a module inside it.
-   `_engine/` is functions over frozen values: `attach`, `build` and the
+   `_engine/` is functions over frozen values: `attach`, `Assembly.run` and the
    read-back. `Model` holds the build, the solver and the clock between calls.
 3. **One language, two builds, and linopy only in the linopy lane.** Both pass
    `_inputs.as_program`, and nothing under `src/` imports linopy. The three files
@@ -402,7 +402,7 @@ onto a loaded solver by position. A loaded solver takes a linear row's changed
 coefficients in place. Where an update changes only bounds, costs, right-hand
 sides or a linear constraint's coefficients, at the coordinates they had, the
 engine keeps the indices and reads again only the entries they feed
-(`assembly.spliced_model`).
+(`Assembly.splice`).
 
 **The program is affine.** No node adds variables or constraints. Binary and
 integer are a column type, `sos:` is a table of its own, and `Spec.expand` writes
