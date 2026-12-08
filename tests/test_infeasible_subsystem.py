@@ -1,7 +1,4 @@
-"""The irreducible infeasible subsystem of the last solve, read back by entry and coordinate.
-
-``SHORT`` asks more of its second snapshot than both technologies deliver: that balance row against two upper bounds.
-"""
+"""The irreducible infeasible subsystem of the last solve, read back by entry and coordinate."""
 
 from __future__ import annotations
 
@@ -9,10 +6,9 @@ import polars as pl
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.models import INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES
+from tests.models import INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES, SHORT
 
-#: *SHORT* with whole units: ``2 * sum(p) == 3`` has a real solution and no
-#: integer one.
+#: ``2 * sum(u) == 3`` has a real solution and no integer one.
 INTEGER = {
     'dimensions': {'tech': {'dtype': 'str'}},
     'variables': {'u': {'dims': ['tech'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
@@ -23,34 +19,17 @@ INTEGER = {
     'objective': {'sense': 'minimize', 'expression': 'sum(u)'},
 }
 
-INTEGER_SOURCES = {'tech': pl.DataFrame({'tech': ['gas', 'wind']})}
-
-
-#: Two rows that cannot both hold at snapshot 0, with no bound in the argument.
-TWO_ROWS = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'need': {'dims': ['snapshot']}, 'cap': {'dims': ['snapshot']}},
-    'variables': {'p': {'dims': ['snapshot'], 'bounds': {'lower': 0}}},
-    'constraints': {
-        'demand': {'dims': ['snapshot'], 'expression': 'p >= need'},
-        'limit': {'dims': ['snapshot'], 'expression': 'p <= cap'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
-
-TWO_ROWS_SOURCES = {
-    'snapshot': pl.DataFrame({'snapshot': [0, 1]}),
-    'need': pl.DataFrame({'snapshot': [0, 1], 'value': [3.0, 0.0]}),
-    'cap': pl.DataFrame({'snapshot': [0, 1], 'value': [1.0, 5.0]}),
-}
-
 
 class TestWhatTheSubsystemNames:
-    def test_the_subsystem_is_the_row_and_the_bounds_that_conflict(self, solver_name: str) -> None:
-        """Snapshot 1 asks 200 of two technologies capped at 100 and 50: that row, and those two caps."""
+    def test_the_subsystem_is_the_row_and_the_bounds_that_conflict_in_the_last_solve(self, solver_name: str) -> None:
+        """Snapshot 1 asks 200 of two technologies capped at 100 and 50; new numbers move the conflict with them."""
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             assert model.solve(solver_name).termination_condition == 'infeasible'
             found = model.infeasible_subsystem()
+            model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [200.0, 60.0]})})
+            model.solve(solver_name)
+            assert model.metrics().solver_instances == 1, 'only numbers moved, so the solver kept the model'
+            moved = model.infeasible_subsystem()
 
         assert list(found.constraints) == ['balance'], 'ramp and its 1000 are slack, so only the balance row conflicts'
         assert found.constraints['balance'].to_dicts() == [{'snapshot': 1, 'sense': '==', 'constant': 200.0}], (
@@ -61,10 +40,18 @@ class TestWhatTheSubsystemNames:
             {'snapshot': 1, 'tech': 'gas', 'bound': 'upper', 'value': 100.0},
             {'snapshot': 1, 'tech': 'wind', 'bound': 'upper', 'value': 50.0},
         ], 'both caps at snapshot 1, in label order, and no lower bound: the shortfall is on the upper side'
+        assert str(found).splitlines() == [
+            'balance[snapshot=1] == 200',
+            'p[snapshot=1, tech=gas] <= 100 (upper bound)',
+            'p[snapshot=1, tech=wind] <= 50 (upper bound)',
+        ], 'one line per member, constraints first, then bounds, each at its coordinate'
+        assert moved.constraints['balance'].to_dicts() == [{'snapshot': 0, 'sense': '==', 'constant': 200.0}], (
+            'the shortfall is at snapshot 0 now'
+        )
 
     def test_two_rows_that_conflict_with_no_bound_between_them(self, solver_name: str) -> None:
         """A conflict no bound takes part in, which HiGHS's default search, a check of bounds alone, misses."""
-        with sps.build(TWO_ROWS, TWO_ROWS_SOURCES) as model:
+        with sps.build(*SHORT.inputs) as model:
             model.solve(solver_name)
             found = model.infeasible_subsystem()
         assert {name: table.to_dicts() for name, table in found.constraints.items()} == {
@@ -73,32 +60,9 @@ class TestWhatTheSubsystemNames:
         }, 'snapshot 0 asks at least 3 and at most 1; snapshot 1 is slack'
         assert not found.bounds, "p's lower bound of zero is not needed for the conflict"
 
-    def test_the_subsystem_prints_one_line_per_member(self) -> None:
-        """What a caller reads in a terminal: the row, then each bound, at its coordinate."""
-        with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
-            model.solve()
-            printed = str(model.infeasible_subsystem())
-        assert printed.splitlines() == [
-            'balance[snapshot=1] == 200',
-            'p[snapshot=1, tech=gas] <= 100 (upper bound)',
-            'p[snapshot=1, tech=wind] <= 50 (upper bound)',
-        ], 'constraints first, then bounds, each at its coordinate'
-
-    def test_the_last_solve_is_the_one_explained(self, solver_name: str) -> None:
-        """New numbers pushed onto the loaded solver move the conflict, and the subsystem moves with it."""
-        with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
-            model.solve(solver_name)
-            model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [200.0, 60.0]})})
-            model.solve(solver_name)
-            assert model.metrics().solver_instances == 1, 'only numbers moved, so the solver kept the model'
-            found = model.infeasible_subsystem()
-        assert found.constraints['balance'].to_dicts() == [{'snapshot': 0, 'sense': '==', 'constant': 200.0}], (
-            'the shortfall is at snapshot 0 now'
-        )
-
     def test_a_discrete_model_names_the_row_where_the_solver_finds_one(self, solver_name: str) -> None:
         """Integrality is what makes ``odd`` fail, and no sink reports it: the row is the whole report."""
-        with sps.build(INTEGER, INTEGER_SOURCES) as model:
+        with sps.build(INTEGER, {'tech': pl.DataFrame({'tech': ['gas', 'wind']})}) as model:
             assert model.solve(solver_name).termination_condition == 'infeasible'
             try:
                 found = model.infeasible_subsystem()

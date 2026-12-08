@@ -720,7 +720,7 @@ MODELS = tuple(model for model in list(globals().values()) if isinstance(model, 
 
 
 # ---------------------------------------------------------------------------
-# activity: what tests/test_activity.py shares with its tests of the inside
+# activity: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 ACTIVITY_RTOL = 1e-9
@@ -798,7 +798,7 @@ ARCHIVE_IN_ANOTHER_LAYOUT = {'layout': 0, 'specsolve': '0.0.1a359'}
 
 
 # ---------------------------------------------------------------------------
-# basis: what tests/test_basis.py shares with its tests of the inside
+# basis: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
@@ -1091,7 +1091,7 @@ INFEASIBLE_SUBSYSTEM_SOURCES = {
 
 
 # ---------------------------------------------------------------------------
-# lp_text: what tests/test_lp_text.py shares with its tests of the inside
+# lp_text: what tests/test_written_files.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 
@@ -1101,7 +1101,7 @@ def lp_text_bits(x: float) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# mps_text: what tests/test_mps_text.py shares with its tests of the inside
+# mps_text: what tests/test_written_files.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 MPS_TEXT_DISPATCH_DATA = {
@@ -1149,7 +1149,7 @@ MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [
 
 
 # ---------------------------------------------------------------------------
-# outputs: what tests/test_outputs.py shares with its tests of the inside
+# outputs: what tests/internals/answer/test_answer.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 NO_OUTPUTS: frozenset[Output] = frozenset()
@@ -1210,7 +1210,7 @@ def quadratic_objective_spec(expression: str, **patch) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# reduced_cost: what tests/test_reduced_cost.py shares with its tests of the inside
+# reduced_cost: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 REDUCED_COST_RTOL = 1e-6
@@ -1420,7 +1420,7 @@ def sink_refusal_of(spec, sink: str, sources=SINK_REFUSAL_SOURCES) -> str | None
 
 
 # ---------------------------------------------------------------------------
-# slack: what tests/test_slack.py shares with its tests of the inside
+# slack: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 
@@ -1561,7 +1561,7 @@ START_BY_DRAW = sps.EachLabel('draw')
 
 
 # ---------------------------------------------------------------------------
-# timings: what tests/test_timings.py shares with its tests of the inside
+# timings: what tests/internals/engine/test_timings.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 TIMINGS_SPEC = {
