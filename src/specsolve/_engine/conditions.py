@@ -191,7 +191,7 @@ class _ConditionWalk:
         alias = f'__where {label} {next(self.serial)}__'
         return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
-    def _held(self, operand: program.Mask, dims: tuple[str, ...], alias: str) -> pl.LazyFrame:
+    def _holding(self, operand: program.Mask, dims: tuple[str, ...], alias: str) -> pl.LazyFrame:
         """Where *operand* holds over *dims*, as ``(dims…, alias)`` true; elsewhere no row, which reads as false."""
         return narrowed(self.scope, dims, operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
 
@@ -222,7 +222,7 @@ class _ConditionWalk:
             grouping = Grouping.of(scope.attached, p.along, None)
             alias = self._join_reduction(
                 f'shift {p.along}',
-                lambda a: grouping.remap(self._held(p.operand, on, a), [a], on, moved=pl.col(GROUP_RANK) + p.offset),
+                lambda a: grouping.remap(self._holding(p.operand, on, a), [a], on, moved=pl.col(GROUP_RANK) + p.offset),
                 on,
             )
             return pl.col(alias).fill_null(value=False)
@@ -232,7 +232,7 @@ class _ConditionWalk:
             relation = mapping(scope.attached.relations, p.columns)
             alias = self._join_reduction(
                 f'at {p.columns.name}',
-                lambda a: walk_join(self._held(p.operand, dims, a), relation, p.columns, dims, [a])[0],
+                lambda a: walk_join(self._holding(p.operand, dims, a), relation, p.columns, dims, [a])[0],
                 on,
             )
             return pl.col(alias).fill_null(value=False)

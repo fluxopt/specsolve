@@ -75,7 +75,7 @@ CEILING = {
 
 #: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
 NAME_CEILING = {
-    'frame': 4,
+    'frame': 3,
     'lhs': 2,
     'owned': 3,
     'rhs': 2,
