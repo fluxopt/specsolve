@@ -565,8 +565,9 @@ class Assembly:
         """The objective's linear part ``(col, coeff)``, quadratic part ``(col_l, col_r, coeff)`` and constant.
 
         A column's rows are summed here, as the sinks' scatter keeps the last
-        write. Both parts are sorted for [`structure`][specsolve._sinks.tables.SinkTables.structure]'s
-        hash; a quadratic pair is one row at the coefficient written, not halved.
+        write. The linear part needs no order; the quadratic part is sorted for
+        [`structure`][specsolve._sinks.tables.SinkTables.structure]'s hash, a
+        pair one row at the coefficient written, not halved.
         """
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
         for p in terms.constant:
@@ -585,7 +586,7 @@ class Assembly:
             ],
         }
         asked = {
-            keys: _sorted_query(pl.concat(tables), keys, (self.n_cols,) * len(keys))
+            keys: pl.concat(tables) if keys == (COL,) else _sorted_query(pl.concat(tables), keys, (self.n_cols,) * 2)
             for keys, tables in parts.items()
             if tables
         }
@@ -593,7 +594,8 @@ class Assembly:
         refuse_undefined(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
         collapsed = {
-            keys: _collapsed(share, keys, divisors, 'objective') for keys, share in zip(asked, shares, strict=True)
+            keys: _collapsed(share, keys, divisors, 'objective', self.n_cols if keys == (COL,) else None)
+            for keys, share in zip(asked, shares, strict=True)
         }
         linear, self.measured.objective_range = collapsed.get((COL,), (_stack([], 'obj'), None))
         quad, _ = collapsed.get((COL_L, COL_R), (_stack([], 'quad'), None))
@@ -801,12 +803,14 @@ def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], sizes: tuple[int, 
 
 
 def _collapsed(
-    share: pl.DataFrame, keys: tuple[str, ...], divisors: Collection[str], subject: str
+    share: pl.DataFrame, keys: tuple[str, ...], divisors: Collection[str], subject: str, space: int | None = None
 ) -> tuple[pl.DataFrame, tuple[float, float] | None]:
-    """*share*, in key order, with repeats summed and zeros dropped, and its magnitude range.
+    """*share*, with repeats summed and zeros dropped, and its magnitude range.
 
-    A run of tied keys is summed off neighbouring rows: a group-by would hand
-    them back in no order.
+    Without *space*, *share* runs in key order and a run of tied keys is summed
+    off neighbouring rows, since a group-by would hand them back in no order.
+    Given *space*, the count of indices its one key ranges over, *share* needs
+    no order: a repeat is found by marking that space, which costs no sort.
 
     Raises:
         DataError: A coefficient without a value or not finite ([`refuse_undefined`][]).
@@ -817,14 +821,20 @@ def _collapsed(
         coeff.null_count().alias('#null'),
         coeff.is_finite().not_().sum().alias('#non_finite'),
         coeff.eq(0).any().alias('#zero'),
-        tied.any().alias('#repeated'),
+        *([] if space is not None else [tied.any().alias('#repeated')]),
     )
     refuse_undefined([facts], divisors, subject)
-    if facts.item(0, '#repeated'):
+    if space is not None:
+        seen = np.zeros(space, dtype=bool)
+        seen[share.get_column(keys[0]).to_numpy()] = True
+        repeated = int(np.count_nonzero(seen)) != share.height
+        if repeated:
+            share = share.group_by(*keys).agg(coeff.sum())
+    elif repeated := bool(facts.item(0, '#repeated')):
         starts = share.select(tied.not_().fill_null(value=True)).to_series()
         sums = np.add.reduceat(share.get_column(COEFF).to_numpy(), starts.arg_true().to_numpy())
         share = share.select(*keys).filter(starts).with_columns(pl.Series(COEFF, sums, dtype=pl.Float64))
-    if facts.item(0, '#repeated') or facts.item(0, '#zero'):
+    if repeated or facts.item(0, '#zero'):
         share = share.filter(coeff != 0)
     return share, _magnitude_range(share, COEFF)
 
