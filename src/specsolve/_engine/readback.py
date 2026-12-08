@@ -11,8 +11,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve import _sinks as sinks
-from specsolve._answer import WHOLE, Answer
-from specsolve._answer.outputs import kinds_of
+from specsolve._answer import WHOLE, Answer, kinds_of
 from specsolve._answer.records import Record
 from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
 from specsolve._collect import collected, collected_all
@@ -36,8 +35,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from specsolve._answer.outputs import Output
-    from specsolve._answer.status import SolveStatus
+    from specsolve._answer import Output, SolveStatus
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import BuiltModel
     from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
@@ -534,7 +532,7 @@ def result(
         solver_name: The solver that returned it, for the reason it left no ray.
         expression_node: How an expression the caller writes is compiled to a program node, for
             [`evaluate`][specsolve._answer.result.Result.evaluate].
-        outputs: Which of [`OUTPUTS`][specsolve._answer.outputs.OUTPUTS] the result
+        outputs: Which of [`OUTPUTS`][specsolve._answer.OUTPUTS] the result
             carries, already checked.
     """
     assert answer.primal is not None or not answer.status.is_readable, (
@@ -593,7 +591,7 @@ def read_back(
 
 
 def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, pl.LazyFrame]:
-    """The tables of *kind*, one of the [`OUTPUT_KINDS`][specsolve._answer.outputs.OUTPUT_KINDS], computed only when asked for; empty where a vector it needs is absent."""
+    """The tables of *kind*, one of the [`OUTPUT_KINDS`][specsolve._answer.OUTPUT_KINDS], computed only when asked for; empty where a vector it needs is absent."""
     activity, basis, statuses = answer.activity, answer.basis, pl.Series(VALUE, BASIS_STATUSES, dtype=BASIS)
     match kind:
         case 'activity':
@@ -757,7 +755,7 @@ def matched_start(
     """*start* laid onto *model*: a basis for an LP given one, else a value per column, NaN where none is given.
 
     *start* is an earlier answer, or a [`Start`][specsolve.types.Start]
-    already read ([`read_start`][specsolve._start.read_start]). A
+    already read ([`read_start`][specsolve._api.read_start]). A
     mixed-integer model starts from values, so a basis given it is not used.
     An LP given both starts from the basis.
 

@@ -13,7 +13,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._answer.layout import ANSWER_LAYOUT, METRICS_FILE
-from specsolve._answer.records import NO_PROVENANCE, settings_of
+from specsolve._answer.records import Provenance, settings_of
 from specsolve._api import _provenance
 from specsolve._archive_layout import ANSWER_DIR
 from specsolve._names import RUN
@@ -198,4 +198,4 @@ class TestSolvingAgainWithTheRecordedSettings:
 
     def test_an_answer_no_solve_wrote_has_no_settings_to_solve_with(self) -> None:
         with pytest.raises(sps.errors.SpecsolveError, match='records no solver'):
-            settings_of(NO_PROVENANCE, 'this answer')
+            settings_of(Provenance(), 'this answer')

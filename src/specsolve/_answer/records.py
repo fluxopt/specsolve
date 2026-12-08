@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hint
 
 import polars as pl
 
-from specsolve._answer.status import SolveStatus, status_of
+from specsolve._answer import SolveStatus
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -56,9 +56,6 @@ class Provenance(NamedTuple):
     specsolve_version: str | None = None
     mathspec_version: str | None = None
 
-
-#: The provenance of an answer no solve wrote.
-NO_PROVENANCE = Provenance()
 
 #: What a record writes in place of the value of an option it does not keep.
 NOT_RECORDED = '<not recorded>'
@@ -160,7 +157,7 @@ class Record(NamedTuple):
         *,
         has_primal: bool,
         solved_at: datetime | None,
-        provenance: Provenance = NO_PROVENANCE,
+        provenance: Provenance | None = None,
         dual_bound: float | None = None,
     ) -> Record:
         """The row a solve that terminated this way writes; each argument fills the column of its name.
@@ -171,15 +168,18 @@ class Record(NamedTuple):
         *provenance* fills its own fields' columns.
         """
         reached = objective if has_primal else None
+        gap = None
+        if reached is not None and dual_bound is not None and reached != 0 and math.isfinite(reached):
+            gap = abs(reached - dual_bound) / abs(reached)
         return cls(
-            status=status_of(termination_condition),
+            status=SolveStatus(termination_condition).status,
             termination_condition=termination_condition,
             objective=reached,
             has_primal=has_primal,
             dual_bound=dual_bound,
-            optimality_gap=_relative_gap(reached, dual_bound),
+            optimality_gap=gap,
             solved_at=solved_at,
-            **provenance._asdict(),
+            **(provenance or Provenance())._asdict(),
         )
 
     @property
@@ -223,13 +223,6 @@ def _column_types(record: type[NamedTuple]) -> dict[str, pl.DataType | type[pl.D
 #: [`Record`][]'s columns as they are written, so an absent value keeps its
 #: column's type rather than the ``Null`` one polars infers from a single row.
 RECORD_SCHEMA = _column_types(Record)
-
-
-def _relative_gap(objective: float | None, dual_bound: float | None) -> float | None:
-    """``|objective - dual_bound| / |objective|``, Gurobi's definition, or ``None`` where it divides by nothing."""
-    if objective is None or dual_bound is None or objective == 0 or not math.isfinite(objective):
-        return None
-    return abs(objective - dual_bound) / abs(objective)
 
 
 class Metrics(NamedTuple):

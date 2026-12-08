@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve import _clock, _encoding, _sources
+from specsolve import _clock, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
@@ -262,9 +262,9 @@ class TestTheStepsOfATidy:
             pytest.param(_sources, '_labels_table', ('tidy', 'shape', 'bus'), id='a-dimension-s-labels'),
             pytest.param(_sources, '_read_relation', ('tidy', 'shape', 'gen_bus'), id='a-relation'),
             pytest.param(_sources, 'checked_parameter', ('tidy', 'shape', 'load'), id='a-parameter-s-shape'),
-            pytest.param(_encoding, '_in_dimension_types', ('attach', 'encode', 'gen_bus'), id='encoding-a-table'),
+            pytest.param(_sources, '_in_dimension_types', ('attach', 'encode', 'gen_bus'), id='encoding-a-table'),
             pytest.param(
-                _encoding,
+                _sources,
                 '_refuse_unknown_or_repeated_coordinates',
                 ('attach', 'content', 'load'),
                 id='a-parameter-s-content',

@@ -1,6 +1,6 @@
 """What a model makes of its data before an entry is built: missing rows filled, the program specialized, assumptions checked.
 
-[`encoded`][specsolve._encoding.encoded] has put every table in its
+[`encoded`][specsolve._sources.encoded] has put every table in its
 dimensions' types and shaped it to what the spec declares; [`attach`][] is what
 needs the program's expressions and conditions. Its result is the one way data
 reaches a build or a read. Every decision the data makes about the program
@@ -40,7 +40,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     label order, so a sum over it adds its terms in the same order at every
     build. A ``missing: 0`` parameter is left sparse unless a divisor or a
     power reads it ([`filled_parameters`][]): every term and bound reads a
-    sparse zero as no contribution. One [`encoded`][specsolve._encoding.encoded]
+    sparse zero as no contribution. One [`encoded`][specsolve._sources.encoded]
     kept from an earlier attach is whole already, and keeps the coordinates the
     data gave it. Every atom of a ``where`` is then read once
     ([`settle`][specsolve._engine.conditions.settle]), for the assumptions and
@@ -51,7 +51,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
 
     Args:
         program: The compiled spec.
-        data: Its sources, as [`encoded`][specsolve._encoding.encoded] returns them.
+        data: Its sources, as [`encoded`][specsolve._sources.encoded] returns them.
         lap: Ends a lap of ``attach`` after each step: ``fill``,
             ``specialize`` and ``assumptions``.
 

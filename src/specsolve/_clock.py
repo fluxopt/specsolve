@@ -52,15 +52,6 @@ Step = Literal[
 #: How a step ends a lap: ``(phase, step, entry)``, as [`Clock.lap`][] takes them.
 Lap = Callable[[Phase, Step | None, str | None], None]
 
-#: The columns of [`Model.timings`][specsolve._api.Model.timings]: one row per lap.
-TIMINGS_SCHEMA = {
-    'run': pl.UInt32,
-    'phase': pl.String,
-    'step': pl.String,
-    'entry': pl.String,
-    'seconds': pl.Float64,
-}
-
 
 def untimed(phase: Phase, step: Step | None, entry: str | None) -> None:
     """A lap no clock takes: a step run outside a model."""
@@ -132,10 +123,11 @@ class Clock:
         a model: a result's, an archive's and a sweep slice's row is its
         run's. The clocks are the laps summed by phase.
         """
-        clocks = self._clocks(run)
-        solves, instances = (
-            (sum(c[0] for c in self._counts), sum(c[1] for c in self._counts)) if run is None else self._counts[run]
-        )
+        if run is None:
+            clocks = {phase: math.fsum(totals[phase] for totals in self._totals) for phase in PHASES}
+            solves, instances = sum(c[0] for c in self._counts), sum(c[1] for c in self._counts)
+        else:
+            clocks, (solves, instances) = self._totals[run], self._counts[run]
         return Metrics(
             columns=columns,
             rows=rows,
@@ -153,14 +145,8 @@ class Clock:
             archive_seconds=clocks['archive'],
         )
 
-    def _clocks(self, run: int | None) -> dict[str, float]:
-        """Seconds per phase over every lap, or over *run*'s, every phase present."""
-        if run is not None:
-            return dict(self._totals[run])
-        return {phase: math.fsum(totals[phase] for totals in self._totals) for phase in PHASES}
-
     def timings(self) -> pl.DataFrame:
-        """Every lap as a row of [`TIMINGS_SCHEMA`][], in the order they ran."""
+        """Every lap as a row ``(run, phase, step, entry, seconds)``, in the order they ran."""
         steps = list(self._steps)
         codes = pl.Series(np.frombuffer(self._codes, dtype=np.uint32).copy())
         named = {
@@ -173,5 +159,5 @@ class Clock:
                 **named,
                 'seconds': np.frombuffer(self._seconds, dtype=np.float64).copy(),
             },
-            schema=TIMINGS_SCHEMA,
+            schema={'run': pl.UInt32, 'phase': pl.String, 'step': pl.String, 'entry': pl.String, 'seconds': pl.Float64},
         )

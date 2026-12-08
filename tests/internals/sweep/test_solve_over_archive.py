@@ -15,8 +15,8 @@ import specsolve as sps
 from specsolve import _archive_layout as archive_layout
 from specsolve._answer import whole_kind_reason
 from specsolve._answer.layout import read_reasons, write_reasons, write_whole
-from specsolve._inputs import as_program
 from specsolve._names import RUN
+from specsolve._sources import as_program
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import CarryRule, Slice, as_built

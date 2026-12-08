@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._answer.outputs import OUTPUTS
+from specsolve._answer import OUTPUTS
 
 DAYS = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
 ENUM = pl.Enum(['a', 'b'])

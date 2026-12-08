@@ -6,7 +6,7 @@ solver index, a bound's position, a set's position and the check that no
 coordinate has two rows all read that one rule, so two builds of one model
 agree on every index.
 
-[`encoded`][specsolve._encoding.encoded] makes an [`AttachedSources`][] out of
+[`encoded`][specsolve._sources.encoded] makes an [`AttachedSources`][] out of
 the tidy tables, and [`attach`][specsolve._engine.attaching.attach] completes
 it with what the model makes of the data.
 """
@@ -196,7 +196,7 @@ class AttachedSources:
     def is_dense(self, parameter: str) -> bool:
         """Whether *parameter* has a row at every coordinate of the dimensions it declares.
 
-        [`encoded`][specsolve._encoding.encoded] refuses a repeated coordinate
+        [`encoded`][specsolve._sources.encoded] refuses a repeated coordinate
         and a label its dimension lacks, so a table as tall as the product of
         its dimensions has one row at each.
         """
@@ -212,7 +212,7 @@ class AttachedSources:
 
         Raises:
             SpecsolveError: The table is as tall as the product and still misses
-                a coordinate, which [`encoded`][specsolve._encoding.encoded]'s
+                a coordinate, which [`encoded`][specsolve._sources.encoded]'s
                 refusal of a repeated coordinate rules out.
         """
         dims = tuple(self.program.parameters[name].dims)

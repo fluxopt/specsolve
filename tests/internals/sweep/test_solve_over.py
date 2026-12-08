@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._inputs import as_program
+from specsolve._sources import as_program
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import axis_from
@@ -262,7 +262,7 @@ class TestExecutors:
         from mathspec import _validation as validation
         from mathspec.spec import Spec
 
-        from specsolve import _inputs as inputs
+        from specsolve import _sources as inputs
 
         parsed: list[object] = []
         original = validation.to_spec

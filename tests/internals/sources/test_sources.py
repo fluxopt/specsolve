@@ -39,7 +39,7 @@ class TestTheShapesASourceArrivesIn:
 
     def test_a_string_is_a_parquet_path_at_every_door(self, tmp_path):
         """Every reader of a source goes through `as_table`, so a path attaches the same everywhere."""
-        from specsolve._inputs import as_table
+        from specsolve._sources import as_table
 
         table = pl.DataFrame({'snapshot': [0, 1], 'value': [1.0, 2.0]})
         table.write_parquet(tmp_path / 'load.parquet')
@@ -166,7 +166,7 @@ class TestADenseParameterTable:
     def test_a_large_table_over_one_dimension_is_checked_by_hashing_its_column(self):
         """One key column hashes once either way, so a lookup of each label into a position only adds to it (#2154)."""
         from specsolve._attached import Dimension
-        from specsolve._encoding import _coordinate_positions
+        from specsolve._sources import _coordinate_positions
 
         labels = pl.Series('g', [f'g{i}' for i in range(60_000)])
         table = pl.DataFrame({'g': labels, 'value': 1.0})

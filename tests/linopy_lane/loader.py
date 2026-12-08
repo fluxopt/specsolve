@@ -22,7 +22,7 @@ import polars as pl
 import xarray as xr
 from mathspec import program as _program
 
-from specsolve._inputs import to_pandas
+from specsolve._answer.result import tidy_to_pandas
 from specsolve._messages import coordinate_text, missing_row_message
 from specsolve.errors import DataError, SpecsolveError
 
@@ -112,7 +112,7 @@ def dimension_coords(
         DataError: A relation that refuses a missing row has none at some
             combination of its key's labels.
     """
-    master = {d: pd.Index(to_pandas(tidy[d].select(d))[d], name=d) for d in program.dimensions}
+    master = {d: pd.Index(tidy_to_pandas(tidy[d].select(d))[d], name=d) for d in program.dimensions}
     for name, relation in program.relations.items():
         if relation.missing == 'refused':
             key = relation.key or relation.roles
@@ -163,7 +163,7 @@ def _relation_arrays(
     out: dict[tuple[str, str], xr.DataArray] = {}
     for name, relation in program.relations.items():
         dims = [relation.dim(role) for role in relation.key]
-        table = to_pandas(tidy[name])
+        table = tidy_to_pandas(tidy[name])
         keys = [table[role].to_numpy() for role in relation.key]
         keyed = pd.Index(keys[0], name=dims[0]) if len(dims) == 1 else pd.MultiIndex.from_arrays(keys, names=dims)
         index = pd.MultiIndex.from_product([master[d] for d in dims], names=dims) if len(dims) > 1 else master[dims[0]]

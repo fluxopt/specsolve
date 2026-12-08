@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
-from specsolve._answer.status import SolveStatus
+from specsolve._answer import SolveStatus
 from specsolve._collect import collected
 from specsolve._names import COEFF, COL, COL_L, COL_R
 from specsolve._sinks.solver import (

@@ -10,7 +10,7 @@ import weakref
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from specsolve._answer.status import SolveStatus
+from specsolve._answer import SolveStatus
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks.solver import (
     AT_LOWER,
