@@ -18,7 +18,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
-from specsolve._collect import collected, collected_all, collected_groups, in_memory
+from specsolve._collect import ask, ask_groups, collected, in_memory, run, run_all
 from specsolve._engine import coverage, indices
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
@@ -28,14 +28,14 @@ from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
 from specsolve._sinks.tables import SENSE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from mathspec.program import Program
     from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
-    from specsolve._engine.terms import Presence
+    from specsolve._collect import Collects
     from specsolve._sinks.tables import Ints
 
 
@@ -156,7 +156,7 @@ def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel
         attached: The data and its program, as [`attach`][specsolve._engine.attaching.attach] returns them.
         measured: Where the build writes what it measures about itself, as it
             measures it, so a build that raises still reports what it got to.
-        lap: Ends a lap of ``build`` at each step, one per entry.
+        lap: Ends a lap of ``build`` at each step.
     """
     measured.sparse = sparse_parameters(attached)
     return Assembly(attached, measured, lap).run()
@@ -184,35 +184,37 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced.
 
-        A variable builds after the variables its ``where:`` reads, and in the
-        program's order otherwise. Quadratic constraints build last, so their
-        rows are a contiguous tail a sink takes as a slice; the sort is stable,
-        so file order survives in each half. The matrix and ``rows`` leave in
-        ``(row, col)`` order, as ``SinkTables`` promises its sinks. A build whose [`_reach`][] is at most
+        The variables build in batches ([`_batches`][]) and the constraints at
+        once, a lap each; a set and the objective are a lap of their own. The
+        matrix and ``rows`` leave in ``(row, col)`` order, as ``SinkTables``
+        promises its sinks. A build whose [`_reach`][] is at most
         [`IN_MEMORY_REACH`][] collects [`in_memory`][].
         """
         with in_memory(self._reach() <= IN_MEMORY_REACH):
             cols = [
-                self._timed('variables', name, self._build_variable, name, self.program.variables[name])
-                for name in _variable_order(self.program.variables)
+                col
+                for batch in _batches(self.program.variables)
+                for col in self._timed('variables', None, self._build_variables, batch)
             ]
             sets = [
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
-            ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [self._timed('constraints', name, self._build_constraint, name, c) for name, c in ordered]
+            built: list[_ConstraintShare] = (
+                self._timed('constraints', None, self._build_constraints) if self.program.constraints else []
+            )
             o = self.program.objective
             obj, quad, constant = (
                 (_stack([], _OBJ), _stack([], _QUAD), 0.0)
                 if o is None
-                else self._timed('objective', None, self._build_objective, o)
+                else self._timed('objective', None, run, self._build_objective(o))
             )
 
         stacked = indices.in_position_order(_stack([m for _, m, _ in built if m is not None], _MATRIX), ROW)
         matrix_starts = _row_starts(stacked, self.n_rows)
         matrix = stacked.select(COL, COEFF).rechunk()
         self.lap('build', 'matrix', None)
+        self._order_measured()
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
         self.measured.nonzeros = matrix.height
@@ -239,7 +241,9 @@ class Assembly:
 
         The build takes up *standing*'s index tables and counts, and each
         share read again is spliced over the run of indices its entry owns;
-        [`spliced_model`][] says what that guarantees.
+        [`spliced_model`][] says what that guarantees. The entries are read
+        one after another, each through the step a build runs for it, so
+        each has a lap of its own.
         """
         self.variables.update(standing.variables)
         self.constraints.update(standing.constraints)
@@ -259,13 +263,10 @@ class Assembly:
                     )
             o = self.program.objective
             if o is not None and program.parameters_of(o.expression) & set(changed):
-                obj, quad, constant = self._timed('objective', None, self._build_objective, o)
+                obj, quad, constant = self._timed('objective', None, run, self._build_objective(o))
 
-        measured = self.measured
-        measured.nonzeros = matrix.height
-        measured.bounds = _in_build_order(measured.bounds, self.variables)
-        measured.coefficients = _in_build_order(measured.coefficients, self.constraints)
-        measured.constant = _in_build_order(measured.constant, self.constraints)
+        self.measured.nonzeros = matrix.height
+        self._order_measured()
         spliced = replace(
             tables,
             cols=cols,
@@ -280,10 +281,23 @@ class Assembly:
         self.lap('build', 'sink_tables', None)
         return model
 
+    def _order_measured(self) -> None:
+        """Key what the build measured per entry as the entries are ordered.
+
+        Entries built at once measure in the order they finish, and one read
+        again measures last; the diagnostics list them in build order.
+        """
+        measured = self.measured
+        measured.bounds = _in_build_order(measured.bounds, self.variables)
+        measured.omitted = _in_build_order(measured.omitted, self.constraints)
+        measured.coefficients = _in_build_order(measured.coefficients, self.constraints)
+        measured.constant = _in_build_order(measured.constant, self.constraints)
+
     def _spliced_bounds(self, cols: pl.DataFrame, name: str) -> pl.DataFrame:
-        """*cols* with the share of variable *name* read again off the data attached now."""
+        """*cols* with the share of variable *name* read again off the data attached now, collected in memory as [`_bounds`][] asks."""
         placement = self.variables[name]
-        share = self._bounds(name, self.program.variables[name], placement)
+        with in_memory():
+            share = run(self._bounds(name, self.program.variables[name], placement))
         return _spliced(cols, placement.start, placement.start + placement.height, share)
 
     def _spliced_constraint(
@@ -298,7 +312,7 @@ class Assembly:
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
         affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = self._constant_and_coefficients(name, c, placement, affected)
+        share, coefficients, _ = run(self._constant_and_coefficients(name, c, placement, affected))
         at = rows.get_column(ROW)
         lo, hi = at.search_sorted(placement.start, 'left'), at.search_sorted(placement.start + placement.height, 'left')
         rows = _spliced(rows, lo, hi, share)
@@ -311,11 +325,7 @@ class Assembly:
     def _timed(
         self, step: Step, entry: str | None, build: Callable[_Args, _Built], *args: _Args.args, **kwargs: _Args.kwargs
     ) -> _Built:
-        """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises.
-
-        Each entry collects its own share before it returns, so the seconds are
-        its own and do not move with the order entries build in.
-        """
+        """*build* on *args*, then a lap of the build as *step* of *entry*, even if it raises."""
         try:
             return build(*args, **kwargs)
         finally:
@@ -336,47 +346,53 @@ class Assembly:
     # entries
     # ------------------------------------------------------------------
 
-    def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """One variable's share of ``cols``: its columns found and assigned, then their bounds read off the data.
+    def _build_variables(self, names: list[str]) -> list[pl.DataFrame]:
+        """Each of the variables *names*' share of ``cols``: their columns found at once and assigned in their order, then their bounds read off the data at once, in memory as [`_bounds`][] asks."""
+        entries = [(name, self.program.variables[name]) for name in names]
+        indexes = run_all([self._column_index(v) for _, v in entries])
+        assigned = [
+            (name, v, self._column_placement(name, v, index)) for (name, v), index in zip(entries, indexes, strict=True)
+        ]
+        with in_memory():
+            return run_all([self._bounds(*entry) for entry in assigned])
 
-        The share leaves in index order: ``cols`` carries no ``COL``, so a row's
-        position is its solver column index.
-        """
-        index = self._column_index(v)
-        placement = self._column_placement(name, v, index)
-        return self._bounds(name, v, placement)
-
-    def _column_index(self, v: program.Variable) -> pl.DataFrame:
-        """The coordinates *v* is built at, each with its column, counted from the next free one."""
+    def _column_index(self, v: program.Variable) -> Collects[pl.DataFrame]:
+        """The coordinates *v* is built at, each with its column, counted from zero."""
         if is_empty(v, self.attached):
             return self._empty_table(v.dims, COL)
-        return indices.table(self.scope, v.dims, v.where, COL, self.n_cols)
+        return (yield from indices.table(self.scope, v.dims, v.where, COL))
 
     def _column_placement(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
-        """The columns *index* lists, assigned to variable *name*: an entry built later finds it there, and the next free column moves past them."""
+        """The columns *index* lists, counted from the next free one and assigned to variable *name*.
+
+        An entry built later finds it there, and the next free column moves past them.
+        """
         placement = self.variables[name] = indices.placement(
-            self.scope, ('variable', name), v.dims, v.where, index, self.n_cols
+            self.scope, ('variable', name), v.dims, v.where, _counted_from(index, COL, self.n_cols), self.n_cols
         )
         self.n_cols += placement.height
         return placement
 
-    def _bounds(self, name: str, v: program.Variable, placement: indices.Placement) -> pl.DataFrame:
+    def _bounds(self, name: str, v: program.Variable, placement: indices.Placement) -> Collects[pl.DataFrame]:
         """Variable *name*'s share of ``cols``, one row per column of *placement*: its bounds read off the data attached now, and its domain.
 
-        The bounds are collected in memory: they are parameters looked up onto
-        column indices already in memory, and polars 2.0's streaming engine
-        runs that ordered join 4.6 to 5.5 times slower than its in-memory one
-        on the nodal benchmark at sizes m and l (#1857).
+        The share leaves in index order: ``cols`` carries no ``COL``, so a row's
+        position is its solver column index. Whoever drives it collects
+        [`in_memory`][]: the bounds are parameters looked up onto column
+        indices already in memory. Read alone, polars 2.0's streaming engine
+        ran that ordered join 4.6 to 5.5 times slower than its in-memory one,
+        on the nodal benchmark at sizes m and l (#1857); with eight variables
+        of 200,000 columns read at once, their step ran 1.2 to 1.8 times
+        slower (#2308).
         """
         if not placement.height:
             return _stack([], _COLS)
         lb, ub = pl.col('lb').cast(pl.Float64), pl.col('ub').cast(pl.Float64)
         if v.domain != 'continuous':
             lb, ub = _whole(lb, lb.ceil()), _whole(ub, ub.floor())
-        with in_memory():
-            bounds = self.builder.bounds(placement.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
-            bounded = indices.in_position_order(bounds.pipe(collected), COL)
-        facts = bounded.select(_magnitude_facts(('lb', 'ub'))).row(0, named=True)
+        bounds = self.builder.bounds(placement.table, name, v).select(COL, lb.alias('lb'), ub.alias('ub'))
+        bounded = indices.in_position_order((yield from ask(bounds)), COL)
+        facts = (yield from ask(bounded.lazy().select(_magnitude_facts(('lb', 'ub'))))).row(0, named=True)
         _record(self.measured.bounds, name, _magnitudes(facts))
         return bounded.select('lb', 'ub', pl.lit(v.domain, dtype=_DTYPES['vtype']).alias('vtype'))
 
@@ -419,37 +435,52 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
-    def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """One constraint's ``rows``, its share of the matrix and its quadratic share: its rows found and placed, then their constants and coefficients read off the data.
+    def _build_constraints(self) -> list[_ConstraintShare]:
+        """Every constraint's rows found at once and assigned in build order, then their constants and coefficients read off the data, a share of them at a time ([`_within_a_collect`][]).
 
-        Every row absence leaves is built, a row with no variable term too:
-        ``0 >= 10`` is infeasible. A constraint whose ``where`` admits no row
-        has no query built.
+        Quadratic constraints build last, so their rows are a contiguous tail
+        a sink takes as a slice; the sort is stable, so file order survives in
+        each half.
+        """
+        ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
+        indexes = run_all([self._row_index(name, c) for name, c in ordered])
+        assigned = [
+            (name, c, self._row_placement(name, c, index), terms)
+            for (name, c), (index, terms) in zip(ordered, indexes, strict=True)
+        ]
+        return [
+            share
+            for entries in _within_a_collect(assigned)
+            for share in run_all([self._constant_and_coefficients(*entry) for entry in entries])
+        ]
+
+    def _row_index(self, name: str, c: program.Constraint) -> Collects[tuple[pl.DataFrame, ExpressionTerms | None]]:
+        """The coordinates *c* is built at, each with its row, counted from zero, and the terms that narrow them.
+
+        A constraint without a ``where`` is indexed only once the presences of
+        its terms are known, so a sparse absence never meets the full product
+        of its dimensions. The rows they take are counted under *name* as
+        omitted. A constraint whose ``where`` admits no row is handed no terms
+        and has no query built: its terms could only narrow its rows further,
+        and each query planned costs a fixed time that an entry without a row
+        never earns back.
         """
         if is_empty(c, self.attached) or not self._admitted_rows(c):
-            return self._without_a_row(name, c)
+            return self._empty_table(c.dims, ROW), None
         terms = self._lhs_minus_rhs(name, c)
-        index = self._row_index(name, c, presences_of(terms.every))
-        placement = self._row_placement(name, c, index)
-        return self._constant_and_coefficients(name, c, placement, terms)
-
-    def _row_index(self, name: str, c: program.Constraint, presences: Sequence[Presence]) -> pl.DataFrame:
-        """The coordinates *c* is built at, each with its row, counted from the next free one.
-
-        A constraint without a ``where`` is indexed only once *presences*, the
-        ones that narrow it, are known, so a sparse absence never meets the
-        full product of its dimensions. The rows they take are counted under
-        *name* as omitted.
-        """
-        index = indices.table(self.scope, c.dims, c.where, ROW, self.n_rows, presences)
+        presences = presences_of(terms.every)
+        index = yield from indices.table(self.scope, c.dims, c.where, ROW, presences)
         if presences and (omitted := self._admitted_rows(c) - index.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
-        return index
+        return index, terms
 
     def _row_placement(self, name: str, c: program.Constraint, index: pl.DataFrame) -> indices.Placement:
-        """The rows *index* lists, assigned to constraint *name*: a read of the solution finds it there, and the next free row moves past them."""
+        """The rows *index* lists, counted from the next free one and assigned to constraint *name*.
+
+        A read of the solution finds it there, and the next free row moves past them.
+        """
         placement = self.constraints[name] = indices.placement(
-            self.scope, ('constraint', name), c.dims, c.where, index, self.n_rows
+            self.scope, ('constraint', name), c.dims, c.where, _counted_from(index, ROW, self.n_rows), self.n_rows
         )
         self.n_rows += placement.height
         return placement
@@ -470,16 +501,6 @@ class Assembly:
             return self.attached.product_size(c.dims)
         return indices.admitted(self.scope, c.dims, c.where).height
 
-    def _without_a_row(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """A constraint that holds no row, with no query built for its terms.
-
-        Its terms could only narrow its rows further, so querying them would
-        change nothing but the cost: each query planned costs a fixed
-        time that an entry without a row never earns back.
-        """
-        self._row_placement(name, c, self._empty_table(c.dims, ROW))
-        return _stack([], _ROWS), None, None
-
     def _lhs_minus_rhs(self, name: str, c: program.Constraint) -> ExpressionTerms:
         """*c* as the terms of ``lhs - rhs``, which its sense compares with zero."""
         admits = declares_quadratic(c)
@@ -488,13 +509,13 @@ class Assembly:
         return lhs - rhs
 
     def _constant_and_coefficients(
-        self, name: str, c: program.Constraint, placement: indices.Placement, terms: ExpressionTerms
-    ) -> _ConstraintShare:
+        self, name: str, c: program.Constraint, placement: indices.Placement, terms: ExpressionTerms | None
+    ) -> Collects[_ConstraintShare]:
         """Constraint *name*'s ``rows``, its share of the matrix and its quadratic share, read off the data attached now.
 
         *terms* are those of ``lhs - rhs`` ([`_lhs_minus_rhs`][]), and a share is read
         only for the kinds handed over: an update that leaves the coefficients
-        alone hands over no linear term. The queries are planned, gathered into one collect, then checked: the
+        alone hands over no linear term. The queries are planned, asked for in one collect, then checked: the
         [`coverage`][] checks run in the index table's order, before an
         aggregate can hide a gap. The rows leave in row order, which the joins
         of the constant do not keep: sorted here, one entry at a time,
@@ -502,8 +523,12 @@ class Assembly:
         every coordinate whose one linear term is a variable or a sum of one
         computes its coefficients ([`_computed_coefficients`][]) and asks for
         none. Both shares are ``None`` for a constraint handed neither a
-        linear nor a quadratic term.
+        linear nor a quadratic term. Every row absence leaves is built, a row
+        with no variable term too: ``0 >= 10`` is infeasible. One handed no
+        *terms* holds no row and asks for nothing.
         """
+        if terms is None:
+            return _stack([], _ROWS), None, None
         linear = terms.linear
         subject = f"constraint '{name}'"
         divisors = program.parameters_of(*coverage.divisors_of(c.lhs, c.rhs))
@@ -519,10 +544,10 @@ class Assembly:
             ((ROW, COL_L, COL_R), self._quadratic_query(placement, terms.quadratic)),
         )
         asked = {keys: query for keys, query in queries if query is not None}
-        constants, (built,), stacked = collected_groups(counted, [rows_query], asked.values())
+        constants, (built,), stacked = yield from ask_groups(counted, [rows_query], asked.values())
         coverage.refuse_undefined_constants(constants, divisors, subject)
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
-        (constant_facts,), facts_tables = collected_groups(
+        (constant_facts,), facts_tables = yield from ask_groups(
             [rows.lazy().select(_magnitude_facts(('constant',)))],
             [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
         )
@@ -533,7 +558,7 @@ class Assembly:
         for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
             facts = facts_table.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#null'], facts['#non_finite'], subject, c.lhs, c.rhs)
-            collapsed[keys] = _collapsed_share(share, facts, keys)
+            collapsed[keys] = yield from _collapsed_share(share, facts, keys)
         matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], _MATRIX), None))
         if computed is not None:
             matrix, magnitudes = computed, (1.0, 1.0)
@@ -639,7 +664,7 @@ class Assembly:
         ]
         return pl.concat(tables)
 
-    def _build_objective(self, o: program.Objective) -> tuple[pl.DataFrame, pl.DataFrame, float]:
+    def _build_objective(self, o: program.Objective) -> Collects[tuple[pl.DataFrame, pl.DataFrame, float]]:
         """The objective's linear part as ``(col, coeff)``, its quadratic part as ``(col_l, col_r, coeff)`` and its constant.
 
         Rows landing on one column are summed here, because the sink tables'
@@ -672,10 +697,10 @@ class Assembly:
             ),
         )
         asked = {keys: pl.concat(tables) for keys, tables in parts if tables}
-        constants, totals, stacked = collected_groups(counted, sums, asked.values())
+        constants, totals, stacked = yield from ask_groups(counted, sums, asked.values())
         coverage.refuse_undefined_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
-        facts_tables = collected_all(
+        (facts_tables,) = yield from ask_groups(
             share.lazy().select(_coefficient_facts()) if keys == (COL,) else _share_facts(share.lazy(), keys)
             for keys, share in zip(asked, stacked, strict=True)
         )
@@ -683,7 +708,9 @@ class Assembly:
         for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
             facts = facts_table.row(0, named=True)
             coverage.refuse_undefined_coefficients(facts['#null'], facts['#non_finite'], 'objective', o.expression)
-            collapsed[keys] = _collapsed_share(share, facts, keys, space=self.n_cols if keys == (COL,) else None)
+            collapsed[keys] = yield from _collapsed_share(
+                share, facts, keys, space=self.n_cols if keys == (COL,) else None
+            )
         linear, self.measured.objective_range = collapsed.get((COL,), (_stack([], _OBJ), None))
         quad, _ = collapsed.get((COL_L, COL_R), (_stack([], _QUAD), None))
         return linear, quad, constant
@@ -749,7 +776,7 @@ def spliced_model(
     constraint's coefficients are read again only where *changed* scales a
     variable in it. *measured* is *built*'s, updated for what was read. *lap*
     logs the steps a full build logs, for the entries read again: ``splice``,
-    one ``variable`` or ``constraint`` row per entry, the ``objective``, then
+    one ``variables`` or ``constraints`` row per entry, the ``objective``, then
     ``sink_tables``. No ``matrix`` row: a constraint's coefficients are
     spliced in within its own row.
 
@@ -830,11 +857,18 @@ def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, 
     return new.select(pl.len()).pipe(collected).item() == 0
 
 
-def _in_build_order(
-    ranges: dict[str, tuple[float, float]], built: Mapping[str, object]
-) -> dict[str, tuple[float, float]]:
-    """*ranges* keyed as *built* is ordered: a range read again goes back to its entry's place in the diagnostics."""
-    return {name: ranges[name] for name in built if name in ranges}
+def _in_build_order[V](measured: dict[str, V], built: Mapping[str, object]) -> dict[str, V]:
+    """*measured* keyed as *built* is ordered: what an entry measured goes to its place in the diagnostics."""
+    return {name: measured[name] for name in built if name in measured}
+
+
+def _counted_from(table: pl.DataFrame, index: str, start: int) -> pl.DataFrame:
+    """*table*, its *index* counted from zero, counted from *start* instead.
+
+    Entries indexed at once learn where they start only once the entries
+    before them are counted, so each is indexed from zero and moved here.
+    """
+    return table.with_columns((pl.col(index) + start).set_sorted()) if start else table
 
 
 def _record(ranges: dict[str, tuple[float, float]], name: str, magnitudes: tuple[float, float] | None) -> None:
@@ -885,6 +919,45 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
     for name in variables:
         place(name)
     return order
+
+
+type _Assigned = tuple[str, program.Constraint, indices.Placement, ExpressionTerms | None]
+
+
+def _within_a_collect(assigned: list[_Assigned]) -> Iterator[list[_Assigned]]:
+    """*assigned* in order, cut before a constraint whose rows would take the rows of its share past [`IN_MEMORY_REACH`][].
+
+    The constraints of one share are read in one collect, each with its joins
+    in memory beside the others': 24 constraints of 200,000 rows each peaked
+    at 1.5 GB in one collect and at 0.85 GB a constraint at a time (#2308). A
+    constraint of more rows than the reach is a share of its own.
+    """
+    share: list[_Assigned] = []
+    rows = 0
+    for entry in assigned:
+        if share and rows + entry[2].height > IN_MEMORY_REACH:
+            yield share
+            share = []
+            rows = 0
+        share.append(entry)
+        rows += entry[2].height
+    if share:
+        yield share
+
+
+def _batches(variables: Mapping[str, program.Variable]) -> list[list[str]]:
+    """*variables* in [`_variable_order`][], cut before each one whose ``where`` names a variable of the batch it would join.
+
+    A ``where`` that names a variable reads where that variable is placed,
+    so the variables of one batch build at once and the next batch reads them.
+    """
+    batches: list[list[str]] = [[]]
+    for name in _variable_order(variables):
+        where = variables[name].where
+        if where is not None and where.names_read & set(batches[-1]):
+            batches.append([])
+        batches[-1].append(name)
+    return [batch for batch in batches if batch]
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
@@ -989,7 +1062,7 @@ def _collapsed_share(
     keys: tuple[str, ...],
     *,
     space: int | None = None,
-) -> tuple[pl.DataFrame, tuple[float, float] | None]:
+) -> Collects[tuple[pl.DataFrame, tuple[float, float] | None]]:
     """*share* in key order, repeated keys summed and zeros dropped, with polars asked only for what *facts* say changes.
 
     *facts* are [`_share_facts`][] of *share*, or [`_coefficient_facts`][]
@@ -1011,19 +1084,19 @@ def _collapsed_share(
     else:
         if not facts['#ordered']:
             ordered = _sorted_query(share.lazy(), keys, [int(facts[f'#max {k}']) for k in keys])
-            share = collected(ordered)
-            facts = collected(_share_facts(share.lazy(), keys)).row(0, named=True)
+            share = yield from ask(ordered)
+            facts = (yield from ask(_share_facts(share.lazy(), keys))).row(0, named=True)
         repeated = facts['#repeated']
     if not repeated:
         if facts['#zero']:
-            share = collected(share.lazy().filter(coeff != 0))
+            share = yield from ask(share.lazy().filter(coeff != 0))
         return share, _magnitudes(facts)
     if space is None:
         share = _summed_in_order(share, keys).filter(coeff != 0)
     else:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
-        share = collected(summed.filter(coeff != 0))
-    facts = collected(share.lazy().select(_magnitude_facts((COEFF,)))).row(0, named=True)
+        share = yield from ask(summed.filter(coeff != 0))
+    facts = (yield from ask(share.lazy().select(_magnitude_facts((COEFF,))))).row(0, named=True)
     return share, _magnitudes(facts)
 
 

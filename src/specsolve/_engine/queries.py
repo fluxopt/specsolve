@@ -73,7 +73,7 @@ def _totalled(p: Term) -> pl.LazyFrame:
 
 
 def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
-    """*terms* with every table they read collected in one pass: their own, their presences' and those presences' claims.
+    """*terms* with every table they read collected in one collect: their own, their presences' and those presences' claims.
 
     A table two places share is collected once and stays shared. A presence
     keeps its [`identity`][specsolve._engine.terms.Presence.identity], which

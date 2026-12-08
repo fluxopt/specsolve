@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from specsolve._engine.scope import Scope
 
 
-#: The right-hand operand's value while a join holds both. The spaces make it
+#: The right operand's value while a join holds both. The spaces make it
 #: unrepresentable as a declared name.
 _RIGHT = '__right operand__'
 
@@ -429,7 +429,7 @@ def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[p
 def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
-    The right-hand value is renamed first: a suffix collision on ``CONSTANT`` would
+    The right operand is renamed first: a suffix collision on ``CONSTANT`` would
     multiply a column by itself. A divide joins left, so a coordinate the
     divisor has no value for yields a null coefficient rather than dropping the
     term; a coordinate where the divisor is absent leaves the table, the

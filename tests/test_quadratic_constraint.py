@@ -99,8 +99,8 @@ class TestWhereTheRowsLandAndWhatThatBuys:
                 assert model.metrics().solver_instances == 2, 'anything about a quadratic row is a model to load again'
                 with sps.solve(weighted, moved, solver_name='gurobi') as fresh:
                     assert again == pytest.approx(fresh.objective, rel=SEARCHED, nan_ok=True), (
-                        'an update answers what a fresh build answers — a coefficient or a right-hand '
-                        'side left behind would answer the model before it'
+                        'an update answers what a fresh build answers — a coefficient or a constant '
+                        'left behind would answer the model before it'
                     )
                 assert again != pytest.approx(first, rel=SEARCHED), 'and the answer really did move'
 

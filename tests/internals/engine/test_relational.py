@@ -16,6 +16,7 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
+from specsolve import _collect
 from specsolve._attached import AttachedSources, Dimension, Positions
 from specsolve._engine import coverage, indices, positional, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
@@ -190,6 +191,27 @@ class TestTheIndexSpace:
             assert (metrics.columns, metrics.rows) == (10, 10), '`on` holds at two of three `g`, each over two `t`'
         assert [dims for where, dims in read if where == on] == [('g',)], (
             '`x`, `limit` and the region of `used` share `on`, so it is read once, over the dimension it reads'
+        )
+
+    def test_an_entry_numbered_after_another_keeps_its_index_flagged_as_sorted(self):
+        """`q` and `cap` are indexed from zero and moved to follow `p` and `balance`, and polars still knows their index is in order (#2308)."""
+        spec = {
+            'dimensions': {'t': {'dtype': 'int'}},
+            'variables': {'p': {'dims': ['t']}, 'q': {'dims': ['t']}},
+            'constraints': {
+                'balance': {'dims': ['t'], 'expression': 'p + q == 1'},
+                'cap': {'dims': ['t'], 'expression': 'p <= 3'},
+            },
+        }
+        with sps.build(spec, {'t': [0, 1, 2]}) as model:
+            built = model._built
+            flagged = {
+                name: held.table.collect().get_column(index).flags['SORTED_ASC']
+                for index, entries in ((COL, built.variables), (ROW, built.constraints))
+                for name, held in entries.items()
+            }
+        assert flagged == {'p': True, 'q': True, 'balance': True, 'cap': True}, (
+            'the first entry of each kind and the one moved after it are both flagged'
         )
 
     def test_a_narrowed_variable_is_indexed_row_major_over_its_dimensions_sorted_by_name(self):
@@ -1305,7 +1327,7 @@ class TestCollapsingAShare:
 
         facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
 
-        share, _ = _collapsed_share(stacked, facts, keys)
+        share, _ = _collect.run(_collapsed_share(stacked, facts, keys))
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
 

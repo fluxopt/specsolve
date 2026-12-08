@@ -167,10 +167,10 @@ flowchart TB
 
     subgraph BUILD["build · build, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
+        ENTRIES["<b>variables</b> · one lap per batch · <b>sos</b> · one lap per set · <b>constraints</b> · one lap · <b>objective</b><br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
-        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
+        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept<br/>then <b>variables</b> · <b>constraints</b> · one lap per entry read again, the entry named"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -432,7 +432,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_start.py` | what a solve starts from: `Start`, read against a build and cut for a sweep's slices |
 | `_archive_layout.py` | what an archive holds |
 | `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
-| `_collect.py` | how polars materialises a lazy table |
+| `_collect.py` | how polars materialises a lazy table, and the generators that ask for their tables so many entries share one collect |
 | `_parquet.py` | every parquet file, through polars, or pyarrow where polars has none |
 | `_names.py` | the columns specsolve writes beside a spec's own |
 | `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension with what turns a label into its position, and the one row-major rule |
@@ -654,6 +654,18 @@ The names the code uses for its own parts. The names a caller meets are in
   dimensions, at sign 1 or -1 (`Term.signed_variable`, `terms.py`). It is known
   beside the table it had when it was made, so a term rewritten any other way
   stops being one.
+
+**Collects**
+: A build step written as a generator: it yields the polars plans it needs and
+  is sent them back collected (`Collects`, `_collect.py`). `run` answers one on
+  its own, and `run_all` answers many in step, each step's tables in one
+  `collect_all`, so the constraints of a build are collected together, as many
+  in one collect as keep their rows within `IN_MEMORY_REACH`.
+
+**Batch**
+: Variables that build in one collect: the variables in build order, cut
+  before one whose `where` names a variable of the batch (`_batches`,
+  `assembly.py`).
 
 **By coordinate**
 : A solver vector's share for one entry, each value beside its coordinate in

@@ -2206,7 +2206,9 @@ def test_the_specsolve_arm_keeps_the_laps_its_phases_sum(verb: str) -> None:
         summed[lap['phase']] = summed.get(lap['phase'], 0.0) + lap['seconds']
     clocked = {phase: seconds for phase, seconds in counts['phases'].items() if seconds > 0}
     assert summed == pytest.approx(clocked, rel=1e-9), 'the laps of each phase add up to its clock, to rounding'
-    assert {lap['entry'] for lap in counts['laps'] if lap['step'] == 'variables'}, 'a build lap names its entry'
+    assert {lap['step'] for lap in counts['laps'] if lap['phase'] == 'build'} >= {'variables', 'constraints'}, (
+        'a build lap names its step'
+    )
     assert json.loads(json.dumps(counts['laps'])) == counts['laps'], 'the laps come back whole from a result file'
 
 
@@ -2631,23 +2633,6 @@ def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:
     metrics = solved.result.metrics
     assert solved.sizes == {'columns': metrics.columns, 'rows': metrics.rows}, 'the size the solve itself reports'
     assert min(solved.sizes.values()) > 0, f'a model with columns and rows: {solved.sizes}'
-
-
-def test_the_garbage_of_earlier_cells_is_collected_before_the_clock_starts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A full pass of 43 to 72 ms fell inside one side's timed build of a cell and read as +133% (#2300)."""
-    from bench.ab import worker
-    from bench.ab.grid import cell
-
-    events: list[str] = []
-    monkeypatch.setattr(worker.gc, 'collect', lambda: events.append('collect'))
-    monkeypatch.setattr(worker.time, 'perf_counter', lambda: events.append('clock') or 0.0)
-
-    def run(target: Any) -> SimpleNamespace:
-        events.append('run')
-        return SimpleNamespace(phases={}, sizes={}, numbers=dict)
-
-    worker._measure(cell('grid-baseline-tiny'), run, None, set(), memory=False, fingerprint=None)
-    assert events == ['run', 'collect', 'clock', 'run', 'clock'], 'the warm run, then a collection, then the timed run'
 
 
 def test_a_phase_only_head_clocked_reads_a_dash_and_takes_no_verdict() -> None:

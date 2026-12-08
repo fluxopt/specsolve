@@ -218,8 +218,8 @@ class SinkTables:
         """A digest of everything a re-solve may **not** change.
 
         The question a loaded solver asks of a rebuilt model: may I keep what
-        I hold and take the new numbers by value? Bounds, costs and right-hand
-        sides go in that way, and so do a linear row's coefficients
+        I hold and take the new numbers by value? Bounds, costs and
+        constants go in that way, and so do a linear row's coefficients
         ([`push`][specsolve._sinks.solver.Solver.push]); a quadratic
         constraint's linear part is the solver's own question
         ([`keeps`][specsolve._sinks.solver.Solver.keeps]).

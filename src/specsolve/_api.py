@@ -782,12 +782,14 @@ class Model:
         the results handed back before the lap: ``0`` up to the first.
         ``step`` says what a lap did inside a phase that has steps, and
         ``entry`` names the entry it built. The build's steps are
-        ``variables``, ``sos`` and ``constraints``, one row per entry; the
-        ``objective``, which has no name; ``matrix``, every constraint's share
-        stacked into one matrix in row order; and ``sink_tables``, the rest of
-        what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. An update that gives only new numbers
-        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
+        ``variables``, one row per batch of variables built at once, a variable
+        whose ``where:`` reads another building in a later batch; ``sos``, one
+        row per set; ``constraints``, every constraint, built at once;
+        the ``objective``; ``matrix``, every constraint's share stacked into one
+        matrix in row order; and ``sink_tables``, the rest of what a solver is
+        handed. An update that gives only new numbers logs ``splice``, one
+        ``variables`` or ``constraints`` row per entry it reads again, that entry named, and
+        ``sink_tables``. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, relation and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row

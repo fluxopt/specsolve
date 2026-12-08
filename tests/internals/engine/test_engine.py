@@ -18,6 +18,7 @@ from mathspec.program import (
 
 import specsolve as sps
 from specsolve import _api as api
+from specsolve import _collect
 from specsolve._engine import assembly, queries, readback
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
@@ -973,3 +974,23 @@ class TestTheRowStarts:
         """A row with no coefficient starts where the next one does, whatever chunks the matrix arrived in."""
         matrix = pl.concat([pl.DataFrame({ROW: rows}, schema={ROW: pl.Int64}) for rows in chunks], rechunk=False)
         assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'
+
+
+class TestCollectsAnsweredInOneCollect:
+    def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
+        """One collect answers every group, and each answer goes back to the group and the place it was asked in."""
+        passes = []
+        original = pl.collect_all
+
+        def recording(tables, **kwargs):
+            passes.append(len(tables))
+            return original(tables, **kwargs)
+
+        monkeypatch.setattr(pl, 'collect_all', recording)
+        ones, none, pair = _collect.run(
+            _collect.ask_groups([pl.LazyFrame({'a': [1]})], [], [pl.LazyFrame({'b': [2]}), pl.LazyFrame({'c': [3]})])
+        )
+        assert passes == [3], 'the three tables of the three groups are collected in one collect'
+        assert [table.columns for table in ones] == [['a']], 'the first group holds its one table'
+        assert not none, 'a group that asked for nothing holds nothing'
+        assert [table.columns for table in pair] == [['b'], ['c']], 'the last group holds its two, in the order asked'

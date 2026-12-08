@@ -7,10 +7,10 @@ import pytest
 
 import specsolve as sps
 from specsolve import _collect as collect
-from specsolve._collect import collected, collected_groups
+from specsolve._collect import collected
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope, position_column
-from specsolve._names import COL
+from tests.models import TIMINGS_DATA, TIMINGS_SPEC
 
 
 def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
@@ -65,24 +65,6 @@ class TestTheOrderATableIsCollectedIn:
         positions = product.select(position_column('a'), position_column('b')).rows()
         assert positions == sorted(positions), 'row-major: `a` varies slowest'
 
-    def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
-        """One pass answers every group, and each answer goes back to the group and the place it was asked in."""
-        passes = []
-        original = pl.collect_all
-
-        def recording(tables, **kwargs):
-            passes.append(len(tables))
-            return original(tables, **kwargs)
-
-        monkeypatch.setattr(pl, 'collect_all', recording)
-        ones, none, pair = collected_groups(
-            [pl.LazyFrame({'a': [1]})], [], [pl.LazyFrame({'b': [2]}), pl.LazyFrame({'c': [3]})]
-        )
-        assert passes == [3], 'the three tables of the three groups are collected in one pass'
-        assert [table.columns for table in ones] == [['a']], 'the first group holds its one table'
-        assert not none, 'a group that asked for nothing holds nothing'
-        assert [table.columns for table in pair] == [['b'], ['c']], 'the last group holds its two, in the order asked'
-
 
 @pytest.fixture
 def engines(monkeypatch) -> list[str]:
@@ -122,22 +104,71 @@ def _build_wide() -> None:
     )
 
 
+class TestTheConstraintsOfOneCollect:
+    @pytest.mark.parametrize(
+        ('reach', 'shares'),
+        [
+            pytest.param(6, [2], id='both-within-the-reach'),
+            pytest.param(5, [1, 1], id='the-second-would-pass-the-reach'),
+            pytest.param(2, [1, 1], id='each-past-the-reach-on-its-own'),
+        ],
+    )
+    def test_constraints_are_read_in_one_collect_while_their_rows_stay_within_the_reach(
+        self, monkeypatch, reach, shares
+    ):
+        """Constraints read in one collect hold their joins in memory side by side: 24 of 200,000 rows each peaked at 1.5 GB so and at 0.85 GB one at a time (#2308)."""
+        monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', reach)
+        real, read = assembly.Assembly._constant_and_coefficients, []
+
+        def counted(self, name, *entry):
+            read.append(name)
+            return (yield from real(self, name, *entry))
+
+        def recording(generators):
+            before = len(read)
+            answered = run_all(generators)
+            sizes.append(len(read) - before)
+            return answered
+
+        run_all, sizes = assembly.run_all, []
+        monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', counted)
+        monkeypatch.setattr(assembly, 'run_all', recording)
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            assert model.metrics().rows == 6, 'two constraints of three rows each'
+        assert [size for size in sizes if size] == shares, f'the constraints read per collect at a reach of {reach}'
+
+
 class TestTheEngineACollectRunsOn:
-    def test_the_bounds_are_collected_in_memory(self, monkeypatch, dispatch_yaml, dispatch_table_inputs):
+    @pytest.mark.parametrize(
+        'read_again', [pytest.param(False, id='in-a-build'), pytest.param(True, id='read-again-by-an-update')]
+    )
+    def test_the_bounds_are_collected_in_memory(self, monkeypatch, read_again):
         """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
         monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
-        engines = {}
-        original = pl.LazyFrame.collect
+        spec = {
+            'dimensions': {'t': {'dtype': 'int'}},
+            'parameters': {'cap': {'dims': ['t']}},
+            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
+        }
+        cap = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
+        engines: dict[tuple[str, ...], set[str]] = {}
+        original = pl.collect_all
 
-        def recording(self, *args, **kwargs):
-            engines.setdefault(tuple(self.collect_schema().names()), set()).add(kwargs.get('engine'))
-            return original(self, *args, **kwargs)
+        def recording(tables, **kwargs):
+            for table in tables:
+                engines.setdefault(tuple(table.collect_schema().names()), set()).add(kwargs.get('engine'))
+            return original(tables, **kwargs)
 
-        monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
-        sps.solve(dispatch_yaml, dispatch_table_inputs)
-        assert engines[(COL, 'lb', 'ub')] == {'in-memory'}, (
-            f'every bounds collect names the in-memory engine: {engines}'
-        )
+        monkeypatch.setattr(pl, 'collect_all', recording)
+        with sps.build(spec, {'t': [0, 1, 2], 'cap': cap}) as model:
+            if read_again:
+                engines.clear()
+                model.update({'cap': cap.with_columns(pl.col('value') * 2)})
+                assert model._built.tables.cols.get_column('ub').to_list() == [2.0, 4.0, 6.0], 'the bound was read'
+        bounds = {names: named for names, named in engines.items() if 'ub' in names}
+        assert bounds, f'no collect read a bound: {engines}'
+        assert set().union(*bounds.values()) == {'in-memory'}, f'a bounds collect left the engine to polars: {bounds}'
 
     def test_a_small_model_is_read_and_built_on_the_in_memory_engine(
         self, engines, dispatch_yaml, dispatch_table_inputs

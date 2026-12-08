@@ -20,8 +20,8 @@ def _handoff_steps(model: sps.types.Model, run: int) -> list[str]:
 
 
 class TestTheLapsOfABuildAndItsRuns:
-    def test_a_build_logs_each_entry_and_its_stacking_in_build_order(self):
-        """The build phase's rows name the step: each entry, then the two stacking steps."""
+    def test_a_build_logs_each_step_in_build_order(self):
+        """The build phase's rows name the step: the variables, the constraints, then the two stacking steps."""
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             build = model.timings().filter(phase='build')
         assert build.select('step', 'entry').rows() == TIMINGS_BUILD, (
@@ -48,6 +48,13 @@ class TestTheLapsOfABuildAndItsRuns:
             ('constraints', 'balance'),
             ('sink_tables', None),
         ], 'the splice, the one entry the load feeds, then the sink tables'
+
+    def test_a_model_with_no_constraints_logs_no_constraints_row(self):
+        """A step that built nothing is not a row (#2308)."""
+        spec = {name: entries for name, entries in TIMINGS_SPEC.items() if name != 'constraints'}
+        with sps.build(spec, TIMINGS_DATA) as model:
+            steps = model.timings().filter(phase='build').get_column('step').to_list()
+        assert steps == ['variables', 'objective', 'matrix', 'sink_tables'], 'every step but the constraints'
 
     def test_a_model_with_no_objective_logs_no_objective_row(self):
         """Nothing was built for an objective the spec does not declare."""
