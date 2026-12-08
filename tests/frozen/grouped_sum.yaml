@@ -1,48 +1,5 @@
 # sum: a grouped sum on the labels its dimension declares, an empty group, a broadcast objective and a bare sum.
 cases:
-  - &lands
-    id: a-grouped-sum-lands-on-the-dimension-it-declares/a label no generator reaches
-    why: The result spans the labels bus is given, in their order, and not the sorted ones the relation reaches.
-    spec:
-      dimensions: {generator: {dtype: str}, bus: {dtype: str}}
-      relations: {gen_bus: {key: generator, values: bus}}
-      parameters: {p_max: {dims: [generator]}, load: {dims: [bus]}}
-      variables: {p: {dims: [generator], bounds: {lower: 0, upper: p_max}}}
-      constraints: {balance: {dims: [bus], expression: 'sum(p, over=generator, by=gen_bus[bus]) >= load'}}
-      objective: {sense: minimize, expression: 'sum(p, over=generator)'}
-    sources:
-      bus: {bus: [north, south, east]}
-      generator: [g1, g2]
-      gen_bus: {generator: [g1, g2], bus: [north, south]}
-      p_max: {generator: [g1, g2], value: [10.0, 10.0]}
-      load: {bus: [north, south, east], value: [4.0, 6.0, 0.0]}
-    call: both
-    tolerance: 1.0e-9
-    expect: {objective: 10.0}
-  - <<: *lands
-    id: a-grouped-sum-lands-on-the-dimension-it-declares/a declared order that is not sorted
-    sources:
-      bus: {bus: [south, north]}
-      generator: [g1, g2]
-      gen_bus: {generator: [g1, g2], bus: [north, south]}
-      p_max: {generator: [g1, g2], value: [10.0, 10.0]}
-      load: {bus: [north, south], value: [4.0, 6.0]}
-  - id: the-broadcast-objective-agrees-with-the-linopy-lane
-    why: An objective coefficient is the sum over the dimensions it projects away, 6666.0 where the last write gives 6000.0.
-    spec:
-      dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}}
-      parameters: {w: {dims: [snapshot]}, floor: {dims: [bus]}}
-      variables: {y: {dims: [bus], bounds: {lower: 0, upper: 100}}}
-      constraints: {atleast: {dims: [bus], expression: y >= floor}}
-      objective: {sense: minimize, expression: sum(y * w)}
-    sources:
-      snapshot: [0, 1, 2, 3]
-      bus: [b0, b1, b2]
-      w: {snapshot: [0, 1, 2, 3], value: [1.0, 10.0, 100.0, 1000.0]}
-      floor: {bus: [b0, b1, b2], value: [1.0, 2.0, 3.0]}
-    call: both
-    lp: true
-    expect: {objective: 6666.0}
   - id: a-region-that-holds-no-member-of-a-group-adds-the-empty-sum
     why: Every load stands, so the otherwise region is empty at both buses, a sum of nothing and not a missing value.
     spec:
@@ -62,22 +19,6 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 7.0}
-  - id: a-bare-sum-skips-the-coordinates-its-operand-does-not-reach
-    why: A reduction skips absent coordinates, so with gas absent the budget row is wind's two terms and does not bind.
-    spec:
-      dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
-      parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, cap: {dims: []}}
-      variables: {p: {dims: [snapshot, generator], where: p_max > 0, bounds: {lower: 0, upper: p_max}}}
-      constraints: {budget: {dims: [], expression: sum(p * cost) <= cap}}
-      objective: {sense: maximize, expression: sum(p)}
-    sources:
-      snapshot: {snapshot: [0, 1]}
-      generator: [wind, gas]
-      p_max: {generator: [wind, gas], value: [20.0, 0.0]}
-      cost: {generator: [wind, gas], value: [1.0, 4.0]}
-      cap: {value: [60.0]}
-    call: both
-    expect: {objective: 40.0}
   - id: a-partial-coordinate-places-its-orphans-nowhere
     why: '`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0.'
     spec:

@@ -151,7 +151,7 @@ class _Built:
         self.phases = _clocked(metrics)
 
     def numbers(self) -> dict[str, np.ndarray]:
-        """The fields ``tests/test_order.py`` holds two builds of one model to."""
+        """The fields two builds of one model are held to."""
         tables = _tables(self.model)
         fields = (
             ('matrix', 'coeff'),

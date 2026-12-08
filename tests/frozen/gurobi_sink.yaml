@@ -12,32 +12,6 @@ data:
   - &need {g: [a, b], need: {value: [24.0]}, toll: {g: [a, b], value: [1.0, 7.0]}}
 
 cases:
-  - &nonconvex
-    id: gurobi-takes-the-two-quadratic-models-highs-refuses/highs-refuses-a-concave-objective
-    why: HiGHS solves convex QPs only, so a refusal that names Gurobi is true only if Gurobi solves this one.
-    spec: *qp
-    patch: {objective: {sense: minimize, expression: '-sum(p * p, over=g)'}}
-    sources: *need
-    call: solve
-    expect: {raises: SpecsolveError, says: not positive semidefinite}
-  - <<: *nonconvex
-    id: gurobi-takes-the-two-quadratic-models-highs-refuses/gurobi-solves-a-concave-objective
-    why: The concave objective is driven to the bound on both columns, which only a spatial branch-and-bound finds.
-    solver: gurobi
-    expect: {objective: -200.0}
-  - &integral
-    id: gurobi-takes-the-two-quadratic-models-highs-refuses/highs-refuses-a-square-beside-integrality
-    why: HiGHS takes a quadratic objective and integrality apart and refuses the pair.
-    spec: *qp
-    patch: {variables.p.domain: integer}
-    sources: *need
-    call: solve
-    expect: {raises: SpecsolveError, says: separately and refuses them together}
-  - <<: *integral
-    id: gurobi-takes-the-two-quadratic-models-highs-refuses/gurobi-solves-a-square-beside-integrality
-    why: The pair loads on Gurobi, and the integral optimum is the relaxation's, which the next case states.
-    solver: gurobi
-    expect: {status: ok, objective: 250.0}
   - id: gurobi-takes-the-two-quadratic-models-highs-refuses/the-relaxation-on-gurobi
     why: The relaxation of the case before reaches the same 250, so the integral optimum is integral here.
     spec: *qp

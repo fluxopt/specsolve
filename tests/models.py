@@ -805,7 +805,7 @@ BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
 
 
 # ---------------------------------------------------------------------------
-# cases: what tests/test_cases.py shares with its tests of the inside
+# cases: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
 
@@ -862,7 +862,7 @@ COEFFICIENT_FOLD_SOURCES = {
 
 
 # ---------------------------------------------------------------------------
-# corpus_parity: what tests/test_corpus_parity.py shares with its tests of the inside
+# corpus_parity: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
 
@@ -1021,7 +1021,7 @@ EMPTY_ENTRIES_EVERYWHERE_PARAMETERS = {
 
 
 # ---------------------------------------------------------------------------
-# evaluate: what tests/test_grouped_sum.py shares with its tests of the inside
+# evaluate: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
 EVALUATE_SPEC = {
@@ -1200,7 +1200,7 @@ def quadratic_constraint_spec(**patch) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# quadratic_objective: what tests/test_objective.py shares with its tests of the inside
+# quadratic_objective: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
 

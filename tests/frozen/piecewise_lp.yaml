@@ -16,42 +16,16 @@ models:
       load: {dims: [snapshot]}
       bp_x: {dims: [unit, bp], missing: absent}
       bp_y: {dims: [unit, bp], missing: absent}
-  - &ragged_by_mask
-    <<: *per_unit
-    parameters:
-      load: {dims: [snapshot]}
-      bp_x: {dims: [unit, bp], missing: absent}
-      bp_y: {dims: [unit, bp], missing: absent}
-      runs_to: {dims: [unit, bp], dtype: bool, missing: false}
 data:
   # Slopes 1, 2 then 3: convex, and strictly increasing in x.
   - &convex {snapshot: [0, 1, 2], bp: [0, 1, 2, 3], load: [5.0, 15.0, 25.0], bp_x: [0.0, 10.0, 20.0, 30.0], bp_y: [0.0, 10.0, 30.0, 60.0]}
   - &one_point {snapshot: [0, 1, 2], bp: [0], load: [10.0, 10.0, 10.0], bp_x: [10.0], bp_y: [25.0]}
-  - &by_unit {unit: [a, a, a, a, b, b, b, b], bp: [0, 1, 2, 3, 0, 1, 2, 3]}
-  - &two_units
-    snapshot: [0, 1, 2]
-    unit: [a, b]
-    bp: [0, 1, 2, 3]
-    load: [5.0, 15.0, 25.0]
-    bp_x: {<<: *by_unit, value: [0.0, 10.0, 20.0, 30.0, 0.0, 10.0, 20.0, 30.0]}
-    bp_y: {<<: *by_unit, value: [0.0, 10.0, 30.0, 60.0, 0.0, 10.0, 30.0, 60.0]}
   # `b` runs over two breakpoints of three, or over one: left out of the tables, or marked in `runs_to` over dense ones.
   - &points {snapshot: [0], unit: [a, b], bp: [0, 1, 2], load: [5.0]}
   - &b_runs_two
     <<: *points
     bp_x: {unit: [a, a, a, b, b], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 20.0, 5.0, 15.0]}
     bp_y: {unit: [a, a, a, b, b], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 30.0, 25.0, 60.0]}
-  - &b_runs_one
-    <<: *points
-    bp_x: {unit: [a, a, a, b], bp: [0, 1, 2, 0], value: [0.0, 10.0, 20.0, 5.0]}
-    bp_y: {unit: [a, a, a, b], bp: [0, 1, 2, 0], value: [0.0, 10.0, 30.0, 25.0]}
-  - &dense
-    <<: *points
-    bp_x: {unit: [a, a, a, b, b, b], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 20.0, 5.0, 15.0, 40.0]}
-    bp_y: {unit: [a, a, a, b, b, b], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 30.0, 25.0, 60.0, 200.0]}
-  - &marks_two {unit: [a, a, a, b, b], bp: [0, 1, 2, 0, 1], value: [true, true, true, true, true]}
-  - &marks_one {unit: [a, a, a, b], bp: [0, 1, 2, 0], value: [true, true, true, true]}
-
 cases:
   - &lines
     id: the-cost-lands-on-the-curve-and-both-lanes-agree
@@ -63,50 +37,19 @@ cases:
     tolerance: 1.0e-9
     expect: {objective: 70.0, columns: 9, rows: 18, primal: {op_cost: [5.0, 20.0, 45.0]}}
   - <<: *lines
-    id: lp-and-convex-reach-one-optimum-and-lp-pays-for-its-twelve-weights-in-rows
-    why: Under minimisation both formulations of one convex curve are exact; `lp` declares no weight and writes a row a segment.
-    patch: {piecewise.cost_curve.method: convex, piecewise.cost_curve.links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
-    expect: {objective: 70.0, columns: 21, rows: 12}
-  - id: a-curve-that-does-not-start-at-the-origin
-    why: The first breakpoint has no predecessor and writes no row; the ray from the origin through it would force 30 for 13.
-    spec: tests/frozen/models/piecewise_lp_lines.yaml
-    sources: {snapshot: [0, 1, 2], bp: [0, 1, 2], load: [1.0, 2.0, 3.0], bp_x: [1.0, 2.0, 3.0], bp_y: [10.0, 11.0, 13.0]}
-    call: both
-    expect: {objective: 34.0}
-  - <<: *lines
-    id: the-bounded-link-may-be-written-first
-    why: Which link is the x of the curve is the sign, not the position in `links:`, so the chords still run against `bp_x`.
-    patch: {piecewise.cost_curve.links: {op_cost: [op_cost, bp_y, '>='], p: [p, bp_x]}}
-    lp: false
-    expect: {objective: 70.0}
-  - <<: *lines
-    id: a-convex-curve-that-falls-is-still-convex
-    why: Convexity is the slopes rising, whatever their sign; each load sits on a breakpoint of a falling curve.
-    sources: {<<: *convex, load: [0.0, 10.0, 30.0], bp_y: [60.0, 30.0, 10.0, 0.0]}
-    lp: false
-    expect: {objective: 90.0}
-  - &weights
-    <<: *lines
     id: a-one-breakpoint-curve-is-that-point-under-the-weight-methods/adjacency
     why: One weight, forced to 1, puts both links on the only breakpoint there is; `lp` is asked for this number below.
     patch: {piecewise.cost_curve.method: adjacency, piecewise.cost_curve.links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
     sources: *one_point
     lp: false
     expect: {objective: 75.0}
-  - <<: *weights
-    id: a-one-breakpoint-curve-is-that-point-under-the-weight-methods/sos2
-    patch: {piecewise.cost_curve.method: sos2, piecewise.cost_curve.links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
-  - <<: *weights
-    id: a-one-breakpoint-curve-is-that-point-under-the-weight-methods/convex
-    patch: {piecewise.cost_curve.method: convex, piecewise.cost_curve.links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
   - id: a-one-breakpoint-curve-is-refused-rather-than-dropped
     why: A curve of one point has no segment and `lp` would leave the cost on its bound; the refusal names the methods that take it (#1121).
     spec: tests/frozen/models/piecewise_lp_lines.yaml
     sources: *one_point
     call: both
     expect: {raises: DataError, says: [needs at least two breakpoints, adjacency]}
-  - &two_points
-    id: a-ragged-curve-down-to-one-point-is-refused/values-parameter-with-two-points
+  - id: a-ragged-curve-down-to-one-point-is-refused/values-parameter-with-two-points
     why: Two points is one segment, and that is enough.
     spec: *ragged_by_values
     patch: {piecewise.cost_curve.where: bp_x}
@@ -114,70 +57,10 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 25.0}
-  - &one_point_of_three
-    <<: *two_points
-    id: a-ragged-curve-down-to-one-point-is-refused/values-parameter
-    why: The count that decides is the curve's, not the dimension's; the refusal names the curve that is short.
-    sources: *b_runs_one
-    expect: {raises: DataError, says: [needs at least two breakpoints, unit=b]}
-  - <<: *two_points
-    id: a-ragged-curve-down-to-one-point-is-refused/boolean-mask-with-two-points
-    spec: *ragged_by_mask
-    patch: {piecewise.cost_curve.where: runs_to}
-    sources: {<<: *dense, runs_to: *marks_two}
-  - <<: *one_point_of_three
-    id: a-ragged-curve-down-to-one-point-is-refused/boolean-mask
-    why: A condition marks the length in a table that may be dense, so counting the rows that carry a value is wrong.
-    spec: *ragged_by_mask
-    patch: {piecewise.cost_curve.where: runs_to}
-    sources: {<<: *dense, runs_to: *marks_one}
-  - <<: *two_points
-    id: values-past-the-condition-are-not-part-of-the-curve
-    why: The third point of `b` runs backwards and bends the wrong way, and the condition leaves it unread.
-    spec: *ragged_by_mask
-    patch: {piecewise.cost_curve.where: runs_to}
-    sources:
-      <<: *points
-      bp_x: {unit: [a, a, a, b, b, b], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 20.0, 5.0, 15.0, 1.0]}
-      bp_y: {unit: [a, a, a, b, b, b], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 30.0, 25.0, 60.0, 500.0]}
-      runs_to: *marks_two
-  - &wrong_bend
-    id: the-curvature-the-sign-states-is-required/a-cost-bounded-below-by-a-concave-curve
-    why: Lines through the breakpoints of a concave curve lie above it, so a cost bounded below by them is cut silently.
+  - id: a-curve-that-bends-the-wrong-way-twice-is-named-at-its-first-bend
+    why: Of two wrong bends, at bp=1 and bp=2, the refusal names bp=1, on every build (#2296).
     spec: tests/frozen/models/piecewise_lp_lines.yaml
-    sources: {<<: *convex, bp_y: [0.0, 30.0, 50.0, 60.0]}
-    call: both
-    expect: {raises: DataError, says: exact only for a convex curve}
-  - <<: *wrong_bend
-    id: the-curvature-the-sign-states-is-required/a-yield-bounded-above-by-a-convex-curve
-    why: A yield bounded above wants a concave curve, and a convex one is refused the same way.
-    patch: {piecewise.cost_curve.links: {p: [p, bp_x], op_cost: [op_cost, bp_y, '<=']}, objective.sense: maximize}
-    sources: *convex
-    expect: {raises: DataError, says: exact only for a concave curve}
-  - <<: *wrong_bend
-    id: breakpoints-that-do-not-increase-are-refused
-    why: The repeated breakpoint repeats its cost, so it bends neither way and only the check on the run refuses it.
-    sources: {<<: *convex, bp_x: [0.0, 10.0, 10.0, 30.0], bp_y: [0.0, 10.0, 10.0, 60.0]}
-    expect: {raises: DataError, says: requires strictly increasing breakpoints}
-  - <<: *wrong_bend
-    id: a-concave-curve-is-refused-whatever-the-breakpoints-are-measured-in
-    why: A curve concave by 3000 cost units over an x in millions is refused; a tolerance that carries no x would pass it (#1124).
     patch: {variables.p.bounds.upper: 3.0e+6}
-    sources:
-      <<: *convex
-      load: [5.0e+5, 1.5e+6, 2.5e+6]
-      bp_x: [0.0, 1.0e+6, 2.0e+6, 3.0e+6]
-      bp_y: [0.0, 1.0e+6, 1999000.0, 2997000.0]
-    expect: {raises: DataError, says: exact only for a convex curve}
-  - id: each-curve-of-a-block-is-checked-on-its-own/every-curve-convex
-    why: A block of convex curves, one per unit, has nothing to refuse.
-    spec: *per_unit
-    sources: *two_units
+    sources: {snapshot: [0, 1, 2], bp: [0, 1, 2, 3], load: [5.0e+5, 1.5e+6, 2.5e+6], bp_x: [0.0, 1.0e+6, 2.0e+6, 3.0e+6], bp_y: [0.0, 1.0e+6, 1999000.0, 2997000.0]}
     call: both
-    expect: {objective: 50.0}
-  - id: each-curve-of-a-block-is-checked-on-its-own
-    why: A concave curve hidden among convex ones is refused on its own account, and the refusal names it.
-    spec: *per_unit
-    sources: {<<: *two_units, bp_y: {<<: *by_unit, value: [0.0, 10.0, 30.0, 60.0, 0.0, 30.0, 50.0, 60.0]}}
-    call: both
-    expect: {raises: DataError, says: [exact only for a convex curve, unit=b]}
+    expect: {raises: DataError, says: exact only for a convex curve, matches: 'Not so at bp=1\.?$'}

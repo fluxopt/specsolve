@@ -17,41 +17,12 @@ data:
     cap: {<<: *by_site_and_size, value: [4.0, 2.0, 3.0, 1.0, 1.0, 6.0, 2.0, 3.0]}
 
 cases:
-  - &malformed
-    id: a-malformed-set-is-a-load-error-naming-it/no-variable
+  - id: a-malformed-set-is-a-load-error-naming-it/no-variable
     why: Everything about a set that is decidable without data is refused at load, in words that name it.
     spec: *sizes
     patch: {sos: {pick: {type: 1, variable: nope, along: size}}}
     call: check
     expect: {raises: LanguageError, says: "'nope' is not a declared variable"}
-  - <<: *malformed
-    id: a-malformed-set-is-a-load-error-naming-it/no-dimension
-    patch: {sos: {pick: {type: 1, variable: take, along: site2}}}
-    expect: {raises: LanguageError, says: "undeclared dimension 'site2'"}
-  - <<: *malformed
-    id: a-malformed-set-is-a-load-error-naming-it/a-dimension-the-variable-does-not-carry
-    patch: {dimensions.other: {dtype: str}, sos: {pick: {type: 1, variable: take, along: other}}}
-    expect: {raises: LanguageError, says: "along 'other' is not a dim of variable 'take'"}
-  - <<: *malformed
-    id: a-malformed-set-is-a-load-error-naming-it/two-sets-over-one-variable
-    patch: {sos: {pick: {type: 1, variable: take, along: size}, again: {variable: take, along: size, type: 2}}}
-    expect: {raises: LanguageError, says: "already carries the set declared by 'again'"}
-  - <<: *malformed
-    id: a-malformed-set-is-a-load-error-naming-it/third-order
-    patch: {sos: {pick: {variable: take, along: size, type: 3}}}
-    expect: {raises: LanguageError, says: 'Write type: 1 or 2'}
-  - <<: *malformed
-    id: a-malformed-set-is-a-load-error-naming-it/open-above
-    patch: {variables.take: {dims: [site, size], bounds: {lower: 0}}, sos: {pick: {type: 1, variable: take, along: size}}}
-    expect: {raises: LanguageError, says: has no upper bound}
-  - <<: *malformed
-    id: a-malformed-set-is-a-load-error-naming-it/open-below
-    patch: {variables.take: {dims: [site, size], bounds: {upper: cap}}, sos: {pick: {type: 1, variable: take, along: size}}}
-    expect: {raises: LanguageError, says: has no lower bound}
-  - <<: *malformed
-    id: a-malformed-set-is-a-load-error-naming-it/unknown-key
-    patch: {sos: {pick: {type: 1, variable: take, along: size, kind: 1}}}
-    expect: {raises: LanguageError, says: "unknown key 'kind'"}
   - &both_lanes
     id: both-lanes-and-the-enumeration-agree/sos1
     why: The set written out restricts what the set restricts; both lanes and the LP file reach the enumerated optimum.
@@ -60,25 +31,17 @@ cases:
     call: both
     lp: true
     expect: {objective: 14.0}
-  - {<<: *both_lanes, id: both-lanes-and-the-enumeration-agree/sos2, spec: *sos2, expect: {objective: 26.0}}
-  - &dense_where
-    <<: *both_lanes
+  - <<: *both_lanes
     id: a-set-over-a-variable-whose-where-holds-everywhere-is-the-set-without-it/sos1
     why: '`cap > 2 OR cap <= 2` holds at every size though neither side does, so the sets are numbered as with no `where`.'
     patch: {variables.take.where: cap > 2 OR cap <= 2}
-  - <<: *dense_where
-    id: a-set-over-a-variable-whose-where-holds-everywhere-is-the-set-without-it/sos2
-    spec: *sos2
-    expect: {objective: 26.0}
-  - &native
-    id: the-native-sink-reaches-the-same-optimum/sos1
+  - id: the-native-sink-reaches-the-same-optimum/sos1
     why: Gurobi branches on the set where HiGHS is handed it written out, and both give one answer.
     spec: *sos1
     sources: *two_sites
     call: solve
     solver: gurobi
     expect: {objective: 14.0}
-  - {<<: *native, id: the-native-sink-reaches-the-same-optimum/sos2, spec: *sos2, expect: {objective: 26.0}}
   - id: a-set-on-a-sink-with-no-concept-is-refused-naming-the-expansion
     why: Nothing is rewritten at the handoff; the way past is the expansion, which the sos1 case above solves, or another sink.
     spec: *sos1

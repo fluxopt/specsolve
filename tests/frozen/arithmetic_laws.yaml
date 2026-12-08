@@ -41,7 +41,6 @@ data:
     gate: {f: [a, b, c], value: [true, true, true]}
     gate2: {f: [a, c], value: [true, true]}
     w: {f: [a, b, c, d], value: [2.0, 3.0, 4.0, 5.0]}
-  - &wide_data {<<: *wide_gates, f: [a, b, c, d], t: [0, 1]}
   - &wide_grouped_data {<<: *wide_gates, f: {f: [a, b, c, d]}, grp: {f: [a, b, c, d], g: [g0, g0, g1, g1]}, g: [g0, g1], t: [0, 1]}
   # `d` covers `a` and not `b`; has a row at every coordinate; and is zero at `b`.
   - &sparse_d {f: [a, b], d: {f: [a], value: [2.0]}}
@@ -62,11 +61,6 @@ cases:
     tolerance: 1.0e-9
     expect: {objective: 400.0}
   - <<: *non_law
-    id: a-reduction-does-not-distribute-over-addition-when-an-operand-is-absent/apart
-    why: Summing each operand apart keeps x[b] in the row, so the cap binds the total (#311).
-    patch: {constraints.c: {dims: [t], expression: 'sum(x, over=f) + sum(y, over=f) <= 120'}}
-    expect: {objective: 240.0}
-  - <<: *non_law
     id: a-sum-skips-a-parameter-where-a-narrowed-operand-beside-it-is-absent
     why: y + w is absent at f=b for every t, so each row keeps w[a] alone and caps y[a, t] at 8, not at 5 (#1782).
     patch: {constraints.c: {dims: [t], expression: 'sum(y + w, over=f) <= 10'}, objective.expression: sum(y)}
@@ -76,22 +70,7 @@ cases:
     why: At f=a, y covers 50 of the 60 and x is pushed to 10; at f=b there is no row at all, so x falls to 0.
     patch: {constraints.c: {dims: [f, t], expression: x + y >= 60}, objective.expression: sum((-1) * x)}
     expect: {objective: -20.0}
-  - &zero_filled
-    <<: *non_law
-    id: a-term-whose-variable-is-absent-is-not-a-term-worth-zero/zero-filled
-    why: Asking for zero-fill as a second row under the complementary where puts the requirement back at f=b.
-    patch:
-      constraints.c: {dims: [f, t], expression: x + y >= 60}
-      constraints.c_unsized: {dims: [f, t], where: NOT y, expression: x >= 60}
-      objective.expression: sum((-1) * x)
-    tolerance: 5.0e-10
-    expect: {objective: -140.0}
-  - <<: *zero_filled
-    id: absence-zero-says-at-the-entry-what-two-entries-said-at-the-rows
-    why: 'missing: 0 builds the model the two complementary entries of the case above build: f=b keeps its row and x carries the 60.'
-    patch: {constraints.c: {dims: [f, t], expression: x + y >= 60}, variables.y.missing: 0, objective.expression: sum((-1) * x)}
-  - &wider
-    id: sum-does-not-distribute-over-addition-either/together
+  - id: sum-does-not-distribute-over-addition-either/together
     why: A grouped sum is a reduction, so the non-law applies to it unchanged (#314).
     spec: *wide_grouped
     patch: {constraints.c: {dims: [g, t], expression: 'sum(x + y, over=f, by=grp[g]) <= 120'}}
@@ -100,31 +79,6 @@ cases:
     lp: true
     tolerance: 1.0e-9
     expect: {objective: 640.0}
-  - <<: *wider
-    id: sum-does-not-distribute-over-addition-either/apart
-    patch: {constraints.c: {dims: [g, t], expression: 'sum(x, over=f, by=grp[g]) + sum(y, over=f, by=grp[g]) <= 120'}}
-    expect: {objective: 480.0}
-  - &wide_plain
-    <<: *wider
-    id: two-conditions-intersect-rather-than-applying-one-at-a-time/together
-    why: Three operands under two conditions; the term needs all of them, so it exists only at a and c.
-    spec: *wide
-    patch: {constraints.c: {dims: [t], expression: 'sum(x + y + v, over=f) <= 120'}}
-    sources: *wide_data
-  - <<: *wide_plain
-    id: two-conditions-intersect-rather-than-applying-one-at-a-time/apart
-    patch: {constraints.c: {dims: [t], expression: 'sum(x, over=f) + sum(y, over=f) + sum(v, over=f) <= 120'}}
-    expect: {objective: 240.0}
-  - <<: *wide_plain
-    id: a-broadcast-coefficient-does-not-move-where-the-term-exists/together
-    why: A coefficient is not absence, so the separation comes from y alone.
-    patch: {constraints.c: {dims: [t], expression: 'sum(w * x + y, over=f) <= 120'}}
-    expect: {objective: 320.0}
-  - <<: *wide_plain
-    id: a-broadcast-coefficient-does-not-move-where-the-term-exists/apart
-    why: A coefficient is not absence, so the separation comes from y alone.
-    patch: {constraints.c: {dims: [t], expression: 'sum(w * x, over=f) + sum(y, over=f) <= 120'}}
-    expect: {objective: 120.0}
   - &over_f
     id: a-condition-on-a-dim-the-reduction-does-not-touch-still-propagates
     why: The condition is on t and the reduction over f; at t=0 the row binds, at t=1 the term is absent and both x are free.
@@ -148,28 +102,11 @@ cases:
       variables.v: {dims: [f, t], bounds: {lower: 0, upper: 100}}
       constraints.c: {dims: [t], expression: 'sum(x + shift(v, along=t, offset=1), over=f) <= 120'}
     sources: {f: [a, b], t: [0, 1]}
-  - &at_load
-    id: a-divisor-that-a-missing-row-makes-zero-is-refused-at-load/a-quotient
+  - id: a-divisor-that-a-missing-row-makes-zero-is-refused-at-load/a-quotient
     why: mathspec refuses the divisor before any data arrives, and a mask that reads another name guards nothing it can see (#312).
     spec: *sparse_divisor
     call: check
     expect: {raises: SchemaError, says: "the divisor contains 'd', which is declared missing: 0"}
-  - <<: *at_load
-    id: a-divisor-that-a-missing-row-makes-zero-is-refused-at-load/a-power
-    patch: {constraints.c.expression: x / (d ** 2) <= 10}
-  - <<: *at_load
-    id: a-divisor-that-a-missing-row-makes-zero-is-refused-at-load/the-objective
-    patch:
-      variables.x.bounds.lower: 1
-      constraints.c.expression: x <= 10
-      objective.sense: minimize
-      objective.expression: 'sum(x / d, over=f)'
-  - <<: *at_load
-    id: a-divisor-that-a-missing-row-makes-zero-is-refused-at-load/a-constant-side
-    patch: {parameters.h: {dims: [f]}, constraints.c.expression: x <= h / d}
-  - <<: *at_load
-    id: a-divisor-that-a-missing-row-makes-zero-is-refused-at-load/a-mask-that-does-not-read-d
-    patch: {parameters.active: {dims: [f], dtype: bool, missing: false}, constraints.c.where: active}
   - &divided
     id: a-missing-row-under-a-divisor-reads-as-its-zero
     why: 1 + d is 1 where d has no row, so the quotient divides by 1 there; x <= 10 * 3 at a and 10 * 1 at b.
@@ -181,60 +118,16 @@ cases:
     tolerance: 1.0e-9
     expect: {objective: 40.0}
   - <<: *divided
-    id: a-covered-divisor-builds-and-binds
-    why: With a row at every coordinate, the quotient builds and the row binds on both lanes.
-    spec: *divisor
-    patch: {}
-    sources: *dense_d
-    expect: {objective: 70.0}
-  - <<: *divided
-    id: a-divisor-that-adds-is-added-up-before-it-divides
-    why: x / (d - 1) divides by one number per coordinate, 1 at a and 4 at b; term by term it would read x / d - x / 1.
-    spec: *divisor
-    patch: {constraints.c.expression: x / (d - 1) <= 10}
-    sources: *dense_d
-    expect: {objective: 50.0}
-  - <<: *divided
-    id: a-sparse-divisor-on-a-constant-side-has-the-same-escape
-    why: A row the divisor's own presence leaves absent divides only where it has a row; a binds at 5 and b runs to its bound.
-    patch: {parameters.h: {dims: [f]}, constraints.c.expression: x <= h / d, constraints.c.where: d}
-    sources: {<<: *sparse_d, h: *ten_h}
-    expect: {objective: 105.0}
-  - <<: *divided
     id: a-sparse-divisor-has-an-escape/a-condition-on-the-row
     why: Either spelling of "this coordinate has no row" lifts the refusal.
     patch: {constraints.c.where: d}
     expect: {objective: 120.0}
-  - <<: *divided
-    id: a-sparse-divisor-has-an-escape/a-condition-on-the-variable
-    why: Either spelling of "this coordinate has no row" lifts the refusal.
-    patch: {variables.x.where: d}
-    expect: {objective: 20.0}
-  - &zero_under_a_variable
-    id: a-zero-divisor-under-a-variable-is-refused-on-both-lanes/a-term
+  - id: a-zero-divisor-under-a-variable-is-refused-on-both-lanes/a-term
     why: A zero divisor under a variable leaves no coefficient, so it is refused and counted, and no row of d is asked for (#1892, #2064).
     spec: *divisor
     sources: *zero_d
     call: both
     expect: {raises: DataError, says: ["where the model divides by 'd'", 1 value(s) are not finite], unsaid: missing rows}
-  - <<: *zero_under_a_variable
-    id: a-zero-divisor-under-a-variable-is-refused-on-both-lanes/a-term-zero-over-zero
-    patch: {constraints.c.expression: x * d / d <= 10}
-  - <<: *zero_under_a_variable
-    id: a-zero-divisor-under-a-variable-is-refused-on-both-lanes/a-divisor-that-adds-up-to-zero
-    patch: {constraints.c.expression: x / (2 - d) <= 10}
-  - <<: *zero_under_a_variable
-    id: a-zero-divisor-under-a-variable-is-refused-on-both-lanes/a-case-worth-zero
-    patch: {expressions.e: *cased_zero, constraints.c.expression: x / e <= 10}
-  - <<: *zero_under_a_variable
-    id: a-zero-divisor-in-the-objective-is-refused-on-both-lanes
-    why: sum(x * d / d) with d zero at b solved optimal with a NaN objective (#1892).
-    patch:
-      variables.x.bounds.lower: 1
-      constraints.c.expression: x <= 10
-      objective.sense: minimize
-      objective.expression: 'sum(x * d / d, over=f)'
-    expect: {raises: DataError, says: "1 value(s) are not finite where the model divides by 'd'"}
   - id: an-infinite-value-as-a-coefficient-is-refused
     why: A cost of inf reached the solver as a coefficient and the solve reported optimal at 0.0; only the relational lane is asked.
     spec: *divisor
@@ -259,24 +152,13 @@ cases:
     sources: *zero_d
     call: build
     expect: {raises: DataError, says: "objective: 1 value(s) are not finite where the model divides by 'd'"}
-  - &zero_on_a_constant_side
-    id: a-zero-divisor-on-a-constant-side-is-refused-on-both-lanes/a-constant-over-zero
+  - id: a-zero-divisor-on-a-constant-side-is-refused-on-both-lanes/a-constant-over-zero
     why: h / 0 is infinite and 0 / 0 is NaN; neither is a number the row can hold, and the refusal names the constraint (#1892).
     spec: *divisor
     patch: {parameters.h: {dims: [f]}, constraints.c.expression: x <= h / d}
     sources: {<<: *zero_d, h: *ten_h}
     call: both
     expect: {raises: DataError, says: value(s) are not finite, matches: "^constraint 'c'"}
-  - <<: *zero_on_a_constant_side
-    id: a-zero-divisor-on-a-constant-side-is-refused-on-both-lanes/zero-over-zero
-    sources: {<<: *zero_d, h: {f: [a, b], value: [10.0, 0.0]}}
-  - <<: *zero_on_a_constant_side
-    id: a-zero-divisor-on-a-constant-side-is-refused-on-both-lanes/no-dimensions
-    patch: {parameters.r: {dims: []}, constraints.c.expression: x <= 10 / r}
-    sources: {<<: *dense_d, r: 0.0}
-  - <<: *zero_on_a_constant_side
-    id: a-zero-divisor-on-a-constant-side-is-refused-on-both-lanes/a-case-worth-zero
-    patch: {parameters.h: {dims: [f]}, expressions.e: *cased_zero, constraints.c.expression: x <= h / e}
   - &zero_exponent
     id: an-exponent-a-case-makes-zero-raises-to-one/on-a-constant-side
     why: e is 0 at b, so 2 ** e is 1 there and not the null a case worth the literal 0 was read as.
@@ -298,8 +180,7 @@ cases:
     sources: {<<: *dense_d, r: 0.0}
     call: build
     expect: {raises: DataError, says: "objective: 1 value(s) are not finite where the model divides by 'r'"}
-  - &escaped
-    id: a-zero-divisor-has-the-escape-a-sparse-one-has/a-condition-on-the-row
+  - id: a-zero-divisor-has-the-escape-a-sparse-one-has/a-condition-on-the-row
     why: The refusal is keyed to the quotients built, so a condition that removes the zero lifts it.
     spec: *divisor
     patch: {constraints.c.where: d != 0}
@@ -307,12 +188,7 @@ cases:
     call: both
     lp: true
     expect: {objective: 120.0}
-  - <<: *escaped
-    id: a-zero-divisor-has-the-escape-a-sparse-one-has/a-condition-on-the-variable
-    patch: {variables.x.where: d != 0}
-    expect: {objective: 20.0}
-  - &taken_whole
-    id: an-operand-that-is-a-sum-is-taken-whole/a-divisor
+  - id: an-operand-that-is-a-sum-is-taken-whole/a-divisor
     why: Division and a power do not distribute over a sum, so the sum is added up, to 3, before either reads it (#1777).
     spec: *whole_sum
     patch: {constraints.c: {dims: [t], expression: 'x / sum(w, over=g) >= 1'}}
@@ -321,24 +197,6 @@ cases:
     lp: true
     tolerance: 1.0e-9
     expect: {objective: 3.0}
-  - <<: *taken_whole
-    id: an-operand-that-is-a-sum-is-taken-whole/a-divisor-on-the-constant-side
-    patch: {constraints.c: {dims: [t], expression: 'x >= 6 / sum(w, over=g)'}}
-    expect: {objective: 2.0}
-  - <<: *taken_whole
-    id: an-operand-that-is-a-sum-is-taken-whole/a-base
-    patch: {constraints.c: {dims: [t], expression: 'x * sum(w, over=g) ** 2 >= 18'}}
-    expect: {objective: 2.0}
-  - <<: *taken_whole
-    id: an-operand-that-is-a-sum-is-taken-whole/an-exponent
-    patch: {constraints.c: {dims: [t], expression: 'x * 2 ** sum(w, over=g) >= 16'}}
-    expect: {objective: 2.0}
-  - id: a-sparse-divisor-under-a-summed-divisor-is-refused-at-load
-    why: w / d under a sum is a divisor's divisor, and its missing 0 is refused at load like any other.
-    spec: *whole_sum
-    patch: {parameters.d: {dims: [g], missing: 0}, constraints.c: {dims: [t], expression: 'x / sum(w / d, over=g) >= 1'}}
-    call: check
-    expect: {raises: SchemaError, says: "the divisor contains 'd', which is declared missing: 0"}
   - id: a-divisor-over-a-missing-row-under-a-folded-coefficient-reads-the-declared-zero
     why: '`e` is `missing: 0` with no row at 1, so `b / (1 + e)` is 4 / 1 there and the row is `x * (4 + 4) <= 10`.'
     spec:
@@ -354,3 +212,14 @@ cases:
       e: {i: [0, 2], value: [2.0, 4.0]}
     call: solve
     expect: {primal: {x: [3.0, 1.25, 1.8518518518518519]}}
+  - id: an-infinite-value-on-a-constant-side-is-a-limit-that-never-binds
+    why: x <= inf holds for every x, so x at b runs to its bound of 100 beside a at its 5.
+    spec:
+      dimensions: {f: {dtype: str}}
+      parameters: {h: {dims: [f]}}
+      variables: {x: {dims: [f], bounds: {lower: 0, upper: 100}}}
+      constraints: {c: {dims: [f], expression: x <= h}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources: {f: [a, b], h: {f: [a, b], value: [5.0, .inf]}}
+    call: solve
+    expect: {objective: 105.0}

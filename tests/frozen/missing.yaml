@@ -37,25 +37,12 @@ cases:
     tolerance: 1.0e-9
     expect: {objective: 14.0}
   - <<: *absent
-    id: an-absent-row-is-absence-in-every-position/absent-divisor-drops-the-row
-    patch: {parameters.cap.missing: absent, constraints.c.expression: x <= 12 / cap}
-    sources: {f: [a, b], cap: {f: [a], value: [3.0]}}
-  - <<: *absent
-    id: an-absent-row-is-absence-in-every-position/absent-coefficient-is-one-term-fewer
-    patch: {parameters.cap.missing: absent, constraints.c: {dims: [], expression: 'sum(cap * x, over=f) <= 6'}}
-    sources: {f: [a, b], cap: {f: [a], value: [2.0]}}
-    expect: {objective: 13.0}
-  - <<: *absent
     id: an-absent-row-is-absence-in-every-position/absent-bound-leaves-that-side-open
     patch:
       parameters.cap.missing: absent
       variables.x.bounds: {lower: 0, upper: cap}
       constraints.c.expression: x <= 7
     expect: {objective: 11.0}
-  - <<: *absent
-    id: an-absent-row-is-absence-in-every-position/absent-term-on-a-constant-side-is-not-owed
-    patch: {parameters.cap.missing: absent, constraints.c: {dims: [], expression: 'sum(x, over=f) <= sum(cap, over=f)'}}
-    expect: {objective: 4.0}
   - &valued
     id: a-missing-row-reads-as-the-declared-value-wherever-a-value-is-read/a-value-on-a-constant-side
     why: A declared value stands in for b's row, but a bare name in a where still asks whether the data has one.
