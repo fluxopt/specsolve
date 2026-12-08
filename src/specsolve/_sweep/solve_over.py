@@ -284,7 +284,7 @@ def build_slice(
         return build(spec, slices[position].sources)
     carried = sorted({variable for variable, _ in slicing.carry.values()})
 
-    def left_in(before: Slice) -> dict[str, pl.DataFrame]:
+    def left(before: Slice) -> dict[str, pl.DataFrame]:
         """What *before* left in *sweep*; a carried sweep stopped at the first slice that left nothing, and built none after it."""
         column = sweep.key_name
         ran = sweep.records.filter(pl.col(column) == before.key)
@@ -309,7 +309,7 @@ def build_slice(
             for name in carried
         }
 
-    *_, current = as_built(slices[position - 1 : position + 1], slicing.carry, left_in)
+    *_, current = as_built(slices[position - 1 : position + 1], slicing.carry, left)
     return build(spec, current.sources)
 
 
@@ -338,60 +338,81 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
 
     The one slicing a sweep, a slice built alone and an archive read back
     share, so each is refused and sliced as the sweep's, reading no data
-    before the slices. Keys that fit no one type are refused rather than
-    coerced, and so are two keys of one text, which the record names a slice
-    by.
+    before the slices.
     """
     spec = as_spec(spec)
     sources = {name: list(obj) if isinstance(obj, Iterator) else obj for name, obj in sources.items()}
     program = check(spec)
     windowed = axis.dim if isinstance(axis, EachWindow) else None
-    carry: dict[str, tuple[str, str | None]] = {}
-    for parameter, variable in axis.carry.items():
-        if parameter not in program.parameters:
-            raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
-        if variable not in program.variables:
-            raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
-        over = list(program.parameters[parameter].dims)
-        source = list(program.variables[variable].dims)
-        if missing := [d for d in over if d not in source]:
-            raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
-                f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
-                f'parameter, so the parameter cannot be over more than the variable is.'
-            )
-        dropped = [d for d in source if d not in over]
-        if len(dropped) > 1:
-            raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
-                f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
-                f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
-                f'can see the math.'
-            )
-        if parameter not in sources:
-            raise SpecsolveError(
-                f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
-                f'start from: supply {parameter!r} in sources as the seed.'
-            )
-        if windowed in over:
-            raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
-                f'and no two windows hold the same labels: the rows one window solved are at labels the next '
-                f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
-                f"a window's horizon end."
-            )
-        if dropped and dropped[0] != windowed:
-            advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
-            raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} collapses {dropped[0]!r}, and {advance}: a carry hands '
-                f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
-                f'along. Reduce {dropped[0]!r} in the YAML — a derived variable is where the linopy lane can see '
-                f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
-            )
-        carry[parameter] = (variable, dropped[0] if dropped else None)
+    carry = {
+        parameter: _carried(program, sources, windowed, parameter, variable)
+        for parameter, variable in axis.carry.items()
+    }
     default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
     key_name = default if axis.key_name is None else axis.key_name
     slices, horizon = axis._slice(program, sources, key_name)
+    return Slicing(spec, sources, program, carry, _keys(program, key_name, slices), slices, horizon)
+
+
+def _carried(
+    program: Program, sources: Mapping[str, Source], windowed: str | None, parameter: str, variable: str
+) -> tuple[str, str | None]:
+    """The carry of *variable* into *parameter*: the variable, and the one dimension it collapses, or ``None``.
+
+    A carry hands on the row at a slice's horizon end, so it collapses at most
+    the dimension *windowed*, the one an [`EachWindow`][] advances along. Its
+    parameter needs a seed in *sources* for the first slice.
+    """
+    if parameter not in program.parameters:
+        raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
+    if variable not in program.variables:
+        raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
+    over = list(program.parameters[parameter].dims)
+    source = list(program.variables[variable].dims)
+    if missing := [d for d in over if d not in source]:
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
+            f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
+            f'parameter, so the parameter cannot be over more than the variable is.'
+        )
+    dropped = [d for d in source if d not in over]
+    if len(dropped) > 1:
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
+            f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
+            f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
+            f'can see the math.'
+        )
+    if parameter not in sources:
+        raise SpecsolveError(
+            f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
+            f'start from: supply {parameter!r} in sources as the seed.'
+        )
+    if windowed in over:
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
+            f'and no two windows hold the same labels: the rows one window solved are at labels the next '
+            f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
+            f"a window's horizon end."
+        )
+    if dropped and dropped[0] != windowed:
+        advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} collapses {dropped[0]!r}, and {advance}: a carry hands '
+            f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
+            f'along. Reduce {dropped[0]!r} in the YAML — a derived variable is where the linopy lane can see '
+            f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
+        )
+    return variable, dropped[0] if dropped else None
+
+
+def _keys(program: Program, key_name: str, slices: Sequence[Slice]) -> pl.Series:
+    """Each slice's key, as the column *key_name* every table of the sweep carries.
+
+    Refused: a name a sweep table already carries, no slice at all, keys that
+    fit no one type, which are refused rather than coerced, and two keys of
+    one text, which the record names a slice by.
+    """
     refuse_reserved(key_name, f'key_name={key_name!r}')
     if key_name in program.dimensions:
         raise SpecsolveError(
@@ -416,12 +437,12 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
             f'write {key_name!r} as one. Every file carries the key, and a column that changes type between '
             f'them cannot be concatenated or loaded into one table. Give the labels one type in every source.'
         ) from apart
-    if repeated := [text for text, count in Counter(str(key) for key in labels).items() if count > 1]:
+    if repeated := [text for text, count in Counter(map(str, labels)).items() if count > 1]:
         raise SpecsolveError(
             f'the key {repeated[0]!r} names more than one slice of this sweep, and the record names a slice '
             f'by its key as text, so those slices could not be told apart. Give each slice its own key.'
         )
-    return Slicing(spec, sources, program, carry, keys, slices, horizon)
+    return keys
 
 
 def _serially(
