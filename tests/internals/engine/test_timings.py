@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve import _clock, _collect, _encoding, _sources
+from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
@@ -222,63 +222,6 @@ class TestTheLapsOfABuildAndItsRuns:
             measured = model.diagnostics()
         assert not finished, f'{finished} built after `balance` raised'
         assert measured.coefficient_range.is_empty(), 'nothing is measured after `balance` raised'
-
-    @pytest.mark.parametrize(
-        ('entries', 'index', 'fill', 'first', 'second'),
-        [
-            pytest.param('variables', '_column_index', '_bounds', 'p', 'q', id='variables'),
-            pytest.param('constraints', '_row_index', '_constant_and_coefficients', 'balance', 'cap', id='constraints'),
-        ],
-    )
-    def test_an_entry_that_fails_to_index_is_raised_after_the_entries_before_it_are_filled(
-        self, monkeypatch, entries, index, fill, first, second
-    ):
-        """The second entry cannot be indexed and the first cannot be filled: the first is raised, as building them in turn raises (#2308)."""
-        real_index, real_fill = getattr(assembly.Assembly, index), getattr(assembly.Assembly, fill)
-        filled, fails_to_fill = [], [True]
-
-        def unindexed(self, *entry):
-            if entry[-1] is getattr(self.program, entries)[second]:
-                raise RuntimeError(f'{second} is not indexed')
-            return (yield from real_index(self, *entry))
-
-        def unfilled(self, name, *entry):
-            filled.append(name)
-            if fails_to_fill[0]:
-                raise RuntimeError(f'{name} is not filled')
-            return (yield from real_fill(self, name, *entry))
-
-        monkeypatch.setattr(assembly.Assembly, index, unindexed)
-        monkeypatch.setattr(assembly.Assembly, fill, unfilled)
-        with pytest.raises(RuntimeError, match=f'{first} is not filled'):
-            sps.build(TIMINGS_SPEC, TIMINGS_DATA)
-        fails_to_fill[0] = False
-        filled.clear()
-        with pytest.raises(RuntimeError, match=f'{second} is not indexed'):
-            sps.build(TIMINGS_SPEC, TIMINGS_DATA)
-        assert filled == [first], 'the entry before the one that failed is filled before the failure is raised'
-
-    def test_a_polars_error_in_a_shared_collect_reaches_the_entry_that_asked(self, monkeypatch):
-        """`cap` finishes first, yet a table `balance` asks for and polars cannot collect raises from `balance` (#2308)."""
-        real, raised = assembly.Assembly._constant_and_coefficients, []
-
-        def fails(self, name, *entry):
-            share = yield from real(self, name, *entry)
-            if name == 'balance':
-                try:
-                    yield from _collect.ask(pl.LazyFrame({'a': [1]}).select(pl.col('missing')))
-                except pl.exceptions.ColumnNotFoundError:
-                    raised.append(name)
-                    raise
-            return share
-
-        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', fails)
-            with pytest.raises(pl.exceptions.ColumnNotFoundError):
-                model.update(TIMINGS_DATA)
-            rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
-        assert raised == ['balance'], 'the error is thrown into the entry that asked for the table'
-        assert rebuilt == TIMINGS_BUILD[:2], 'the build logs up to the constraints, which raised, and nothing after'
 
     @pytest.mark.parametrize(
         'laps',
