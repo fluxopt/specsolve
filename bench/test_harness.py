@@ -2224,7 +2224,7 @@ def test_the_long_table_carries_each_phase_as_its_own_metric() -> None:
     'case_name', [pytest.param(n, id=n) for n in sorted(CASES) if any(s.label == 'xs' for s in CASES[n].ladder)]
 )
 def test_an_answer_reads_back_without_a_solve(case_name: str, into: str) -> None:
-    """`test_read`'s synthetic answer is one the engine lays out, every case's smallest rung, both ways.
+    """`test_read`'s synthetic answer is one the engine sets by coordinate, every case's smallest rung, both ways.
 
     A mixed-integer case is answered without duals, and a reader that asked for
     them would raise.
@@ -2429,9 +2429,9 @@ def test_a_focus_times_one_function_and_says_where_it_is_not_reached() -> None:
         AB_ROOT,
         AB_ROOT,
         rounds=1,
-        focus='specsolve._engine.queries:QueryBuilder._aligned_bound',
+        focus='specsolve._engine.positional:bound',
     )
-    assert reached.base[0]['calls'] > 0, 'a model with bounds over every dimension reaches the aligned bound'
+    assert reached.base[0]['calls'] > 0, 'a model with bounds over every dimension reads its bound by position'
     assert reached.base[0]['seconds'] < reached.base[0]['total_seconds'], 'the focus clock counts only the function'
     assert missed.verdict == 'not reached', 'a model with no bound table never calls it'
 

@@ -21,12 +21,12 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, assert_never
 
-import numpy as np
 import polars as pl
 from mathspec import program
 from mathspec.program import walk
 
 from specsolve._collect import collected, collected_all
+from specsolve._engine import positional
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
 from specsolve._engine.indices import admitted
@@ -61,7 +61,7 @@ from specsolve.errors import SpecsolveError
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from specsolve._engine.indices import Indexed
+    from specsolve._engine.indices import Placement
 
 
 def _totalled(p: Term) -> pl.LazyFrame:
@@ -135,7 +135,7 @@ class Solution:
 
     primal: pl.Series
     dual: pl.Series | None
-    constraints: Mapping[str, Indexed]
+    constraints: Mapping[str, Placement]
     no_duals: str | None
 
 
@@ -169,9 +169,9 @@ class QueryBuilder:
         carrier, placement = Carrier(table), self.scope.variables[variable]
 
         def attach_bound(f: pl.LazyFrame, alias: str, name: str) -> pl.LazyFrame:
-            aligned = self._aligned_bound(f, name, placement, alias)
-            if aligned is not None:
-                return aligned
+            values = positional.bound(self.scope, name, placement)
+            if values is not None:
+                return f.with_columns(values.alias(alias))
             subject = f"bound parameter '{name}' of variable '{variable}'"
             return self.scope.parameter_join(f, name, v.dims, alias, subject, maintain_order='left')
 
@@ -193,28 +193,6 @@ class QueryBuilder:
 
         lower, upper = bound(v.lower, -math.inf), bound(v.upper, math.inf)
         return carrier.table.with_columns(lower.alias('lb'), upper.alias('ub'))
-
-    def _aligned_bound(
-        self, table: pl.LazyFrame, parameter: str, placement: Indexed, alias: str
-    ) -> pl.LazyFrame | None:
-        """*table*, the index table of the variable placed at *placement*, with *parameter* attached by position, or ``None`` to join.
-
-        Position lines up only for a dense parameter over the dimensions of a
-        dense variable, in order. Height stands in for the parameter's density because
-        duplicates are refused by [`tidy_sources`][specsolve._sources.tidy_sources].
-        """
-        entry = self.scope.program.parameters[parameter]
-        if not placement.dense or tuple(entry.dims) != placement.dims or not placement.dims:
-            return None
-
-        expected = placement.height
-        values = self.scope.attached.parameters[parameter]
-        if values.select(pl.len()).pipe(collected).item() != expected:
-            return None
-
-        position = self.scope.row_major(placement.dims, self.scope.position_of)
-        pairs = values.select(position.alias('__at__'), pl.col(VALUE)).pipe(collected)
-        return table.with_columns(pl.Series(alias, _scattered(pairs['__at__'], pairs[VALUE], expected)))
 
     # ------------------------------------------------------------------
     # expressions → terms
@@ -309,7 +287,7 @@ class QueryBuilder:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
 
         That one is keyed by the dimensions the variable's condition reads
-        ([`Indexed`][specsolve._engine.indices.Indexed]). Keyed by all of
+        ([`Placement`][specsolve._engine.indices.Placement]). Keyed by all of
         them, a ``cases:`` region over fewer would widen it to their full
         product.
         """
@@ -348,7 +326,7 @@ class QueryBuilder:
             assert solution.no_duals is not None, 'a solve without duals says why'
             raise SpecsolveError(solution.no_duals)
         placement = solution.constraints[name]
-        table = placement.valued(solution.dual.alias(CONSTANT))
+        table = placement.by_coordinate(solution.dual.alias(CONSTANT))
         return Term(
             placement.dims, table, 'constant', presences=() if placement.present is None else (placement.present,)
         )
@@ -826,17 +804,3 @@ def _dimensions(over: tuple[program.Axis, ...]) -> tuple[str, ...]:
 
 def _zero(e: program.Expression) -> bool:
     return isinstance(e, program.Constant) and float(e.value) == 0
-
-
-def _scattered(at: pl.Series, values: pl.Series, size: int) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
-    """*values* moved to the positions *at* names, one pass, order checked."""
-    indices = at.to_numpy()
-    written = np.zeros(size, dtype=bool)
-    written[indices] = True
-    if not written.all():
-        msg = 'a parameter passed the density check but does not cover the coordinate product'
-        raise SpecsolveError(msg)
-
-    out = np.empty(size, dtype=np.float64)
-    out[indices] = values.to_numpy()
-    return out

@@ -16,7 +16,8 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._engine import assembly, indices, queries, readback
+from specsolve._attached import AttachedSources, Dimension, Positions
+from specsolve._engine import indices, positional, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
@@ -600,7 +601,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix, model._built.tables.qmatrix
 
         computed = coefficients()
-        monkeypatch.setattr(indices.Indexed, 'dense', property(lambda self: False))
+        monkeypatch.setattr(indices.Placement, 'dense', property(lambda self: False))
         joined = coefficients()
 
         for part, by_coordinate, by_join in zip(('linear', 'quadratic'), computed, joined, strict=True):
@@ -658,13 +659,13 @@ class TestWhatReachesTheSolverAsACoefficient:
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
         listed: list[tuple[str, ...]] = []
-        grid = assembly._row_major_grid
+        grid = Positions.grid
 
-        def recording(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
+        def recording(self: Positions, order: tuple[str, ...]) -> np.ndarray:
             listed.append(order)
-            return grid(order, dims, sizes)
+            return grid(self, order)
 
-        monkeypatch.setattr(assembly, '_row_major_grid', recording)
+        monkeypatch.setattr(Positions, 'grid', recording)
         with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': []}) as model:
             assert model._built.constraints['c'].height == 3, 'a row for each `a`, with nothing on it'
             assert model._built.tables.matrix.height == 0, 'x has no column, so no coefficient'
@@ -845,7 +846,7 @@ POSITIONAL_COLS_SPEC = {
 
 #: A bound parameter dense over the whole variable product — a profile per
 #: node, per hour. `p`'s upper bound spans exactly `p`'s dimensions, so alignment
-#: is positional rather than a join (`QueryBuilder._aligned_bound`).
+#: is read by position rather than by join (`positional.bound`).
 DENSE_BOUND_SPEC = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'n': {'dtype': 'str'}},
     'parameters': {'avail': {'dims': ['t', 'n']}, 'cost': {'dims': ['n']}},
@@ -875,18 +876,18 @@ FLAT_LABELS = {'n': ['a', 'b', 'c']}
 
 
 def _aligned_for(spec, data, monkeypatch):
-    """Which bound parameters took the positional path building *spec*."""
-    from specsolve._engine import queries as queries_module
+    """Which bound parameters were read by position building *spec*."""
+    from specsolve._engine import positional
 
-    real = queries_module.QueryBuilder._aligned_bound
+    real = positional.bound
     seen = {}
 
-    def spy(self, table, param, v, alias):
-        out = real(self, table, param, v, alias)
+    def spy(scope, param, placement):
+        out = real(scope, param, placement)
         seen[param] = out is not None
         return out
 
-    monkeypatch.setattr(queries_module.QueryBuilder, '_aligned_bound', spy)
+    monkeypatch.setattr(positional, 'bound', spy)
     # the decision is recorded while the plan is built, before it runs
     with contextlib.suppress(SpecsolveError):
         sps.build(spec, data).close()
@@ -1067,6 +1068,38 @@ class TestThePositionalHandoff:
         holey = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND.head(5), 'cost': FLAT_COST}
         sparse = override(DENSE_BOUND_SPEC, **{'parameters.avail.missing': 'absent'})
         assert _aligned_for(sparse, holey, monkeypatch) == {'avail': False}
+
+    def test_a_scalar_bound_is_read_by_position(self, monkeypatch):
+        """A variable over no dimensions has one row, and a parameter over none one value, so the two line up."""
+        spec = {
+            'parameters': {'cap': {'dims': []}},
+            'variables': {'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+            'objective': {'sense': 'maximize', 'expression': 'x'},
+        }
+        assert _aligned_for(spec, {'cap': 7.5}, monkeypatch) == {'cap': True}, 'the scalar bound is read by position'
+        with sps.solve(spec, {'cap': 7.5}) as result:
+            assert result.objective == pytest.approx(7.5, rel=RTOL), 'x sits at its bound'
+
+    def test_a_table_as_tall_as_its_product_that_misses_a_coordinate_is_refused_rather_than_read(self):
+        """`encoded` refuses a repeated coordinate, so only a caller of the engine can hold one; read by position, the gap would take another coordinate's bound."""
+        program = sps.check(
+            {
+                'dimensions': {'i': {'dtype': 'int'}},
+                'parameters': {'a': {'dims': ['i']}},
+                'variables': {'x': {'dims': ['i'], 'bounds': {'upper': 'a'}}},
+                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+            }
+        )
+        data = AttachedSources(
+            parameters={'a': pl.LazyFrame({'i': [0, 0, 2], 'value': [1.0, 2.0, 3.0]})},
+            dimensions={'i': Dimension.of('i', pl.Series('i', [0, 1, 2]))},
+            relations={},
+            parameter_rows={'a': 3},
+            program=program,
+        )
+        assert data.is_dense('a'), 'a table of three rows over three labels is taken for whole'
+        with pytest.raises(SpecsolveError, match="parameter 'a' is as tall as the product"):
+            positional.parameter_values(Scope(program, data, {}), 'a')
 
 
 NETWORK = {

@@ -37,7 +37,7 @@ class TestTheCertificate:
         answer.close()
 
     def test_a_ray_spans_the_constraint_it_names(self, solver_name: str) -> None:
-        """One weight per row, laid out over the constraint's own coordinates — ``dual``'s shape."""
+        """One weight per row, by the constraint's own coordinates — ``dual``'s shape."""
         answer = certified(solver_name, SHORT.options[solver_name])
         ray = answer.dual_ray('demand')
         assert ray.columns == ['snapshot', 'value'], (
