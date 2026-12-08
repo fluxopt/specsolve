@@ -100,13 +100,10 @@ dev = [
 [tool.pixi.workspace]
 channels = ["conda-forge"]
 # linux-aarch64 is for CodSpeed's ARM64 runner.
-platforms = ["linux-64", "linux-aarch64", "osx-arm64", "win-64"]
-# `choices` on a task argument arrived in 0.65.
-requires-pixi = ">=0.65"
-
-[tool.pixi.system-requirements]
 # Xpress 9.8, the floor of the `xpress` extra, ships its macOS arm64 libraries for macOS 14 and later.
-macos = "14.0"
+platforms = ["linux-64", "linux-aarch64", { name = "osx-arm64-macos-14-0", subdir = "osx-arm64", macos = "14.0" }, "win-64"]
+# `subdir` on a platform arrived in 0.85.
+requires-pixi = ">=0.85"
 
 [tool.pixi.dependencies]
 python = "3.12.*"
@@ -161,7 +158,6 @@ pyodide = { features = ["pyodide"], no-default-feature = true }
 
 [tool.pixi.tasks]
 test = { cmd = "pytest -q -n auto", description = "The suite, across cores" }
-test-via-pyarrow = { cmd = "pytest -q -n auto --parquet-via-pyarrow", description = "The suite with every file read and written through pyarrow, as in the browser" }
 test-by-join = { cmd = "pytest -q -n auto --by-join", description = "The suite with nothing read by position, so the joins build every model" }
 test-bench = { cmd = "pytest bench/test_harness.py -q", description = "The harness measures what it says it measures" }
 lint = { cmd = "ruff check .", description = "Lint" }

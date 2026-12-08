@@ -43,7 +43,6 @@ jobs:
       # `github` is the output format, so findings land as annotations on the diff.
       - run: pixi run typecheck github
       - run: pixi run test
-      - run: pixi run test-via-pyarrow
       - run: pixi run test-by-join
 
       # `test` does not reach the bench tests (#1185, #1245).

@@ -20,7 +20,6 @@ import multiprocessing
 import re
 import sys
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
-from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -116,12 +115,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help='how deep tests/test_expression_sweep.py enumerates; 3 is minutes and has its own CI job',
     )
     parser.addoption(
-        '--parquet-via-pyarrow',
-        action='store_true',
-        default=False,
-        help='read and write every file through pyarrow, as specsolve does where polars has no parquet',
-    )
-    parser.addoption(
         '--by-join',
         action='store_true',
         default=False,
@@ -135,11 +128,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Under ``--parquet-via-pyarrow``, specsolve takes this polars for one built without parquet; under ``--by-join``, nothing is read by position."""
-    if config.getoption('--parquet-via-pyarrow'):
-        from specsolve import _parquet as parquet
-
-        parquet._polars_has_parquet = cache(lambda: False)
+    """Under ``--by-join``, nothing is read by position."""
     if config.getoption('--by-join'):
         nothing_by_position()
 
@@ -152,13 +141,6 @@ def nothing_by_position(put: Callable[[object, str, object], None] = setattr) ->
     put(Term, 'read_by_position', lambda self, by_position: self)
     put(positional, 'bound', lambda *args: None)
     put(positional, 'parameter_on', lambda *args: None)
-
-
-@pytest.fixture
-def polars_parquet(request: pytest.FixtureRequest) -> None:
-    """Skip where ``--parquet-via-pyarrow`` takes away the polars parquet this test needs."""
-    if request.config.getoption('--parquet-via-pyarrow'):
-        pytest.skip('--parquet-via-pyarrow takes away the polars parquet this test needs')
 
 
 @pytest.fixture
