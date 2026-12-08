@@ -301,7 +301,7 @@ class TestAWindowIsCutAsASingleSolveReads:
     ):
         """A labels table lists the labels every slice has, so cut by the axis each slice would be over other labels."""
         with (
-            mock.patch.object(driver, 'sources_with_column', side_effect=AssertionError('the axis cut the sources')),
+            mock.patch.object(driver, '_cut', side_effect=AssertionError('the axis cut the sources')),
             pytest.raises(sps.errors.DataError, match=re.escape(match)) as refused,
         ):
             sps.solve_over(spec, sources(), axis)

@@ -40,7 +40,7 @@ from specsolve._sources import (
     least_value,
     parameter_table,
 )
-from specsolve._sweep.sweep import SliceFiles, Sweep, rekeyed, slice_tables
+from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -127,7 +127,8 @@ class EachLabel:
                 )
         del key_name
         dim = self.dim
-        carrying = sources_with_column(sources, dim)
+        tables = {name: table for name, obj in sources.items() if (table := as_table(obj)) is not None}
+        carrying = {name: table for name, table in tables.items() if dim in table.collect_schema().names()}
         if not carrying:
             raise DataError(
                 f"no source carries a '{dim}' column, so there is nothing to slice over. "
@@ -422,12 +423,6 @@ def _as_the_labels_hold(table: pl.LazyFrame, columns: Sequence[str], labels: Seq
     return shaped
 
 
-def sources_with_column(sources: Mapping[str, Source], dim: str) -> dict[str, pl.LazyFrame]:
-    """The sources that carry a column called *dim*, by name."""
-    tables = {name: table for name, obj in sources.items() if (table := as_table(obj)) is not None}
-    return {name: table for name, table in tables.items() if dim in table.collect_schema().names()}
-
-
 def solve_over(
     spec: SpecLike,
     sources: Mapping[str, Source],
@@ -570,7 +565,6 @@ def solve_over(
                 exc.add_note(f'in slice {slices[len(rows)].key!r} ({len(rows) + 1} of {len(slices)})')
                 raise
         ran = keys[: len(rows)]
-        texts = [str(key) for key in ran]
         if on_disk is None:
             per_name = {
                 kind: {name: pl.concat(parts).pipe(collected).lazy() for name, parts in named.items()}
@@ -581,8 +575,8 @@ def solve_over(
             reasons = read_reasons(on_disk.directory)
         return Sweep(
             key_name=keys.name,
-            records=rekeyed(pl.DataFrame([row._asdict() for row in rows], schema=RECORD_SCHEMA), ran, texts),
-            metrics=rekeyed(pl.DataFrame([row._asdict() for row in taken], schema=METRICS_SCHEMA), ran, texts),
+            records=pl.DataFrame([row._asdict() for row in rows], schema=RECORD_SCHEMA).insert_column(0, ran),
+            metrics=pl.DataFrame([row._asdict() for row in taken], schema=METRICS_SCHEMA).insert_column(0, ran),
             spec=spec,
             axis=axis,
             _slices=per_name,
@@ -597,9 +591,12 @@ def solve_over(
         tables: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, sources)[0])
     else:
         tables = dict(attach_sources(program, slices[0].sources)[0])
-        for name, table in sources_with_column(sources, axis.dim).items():
-            entry = program.parameters.get(name)
-            tables[name] = table.select(axis.dim, *([*entry.dims, VALUE] if entry else program.relations[name].roles))
+        for name, obj in sources.items():
+            if (table := as_table(obj)) is not None and axis.dim in table.collect_schema().names():
+                entry = program.parameters.get(name)
+                tables[name] = table.select(
+                    axis.dim, *([*entry.dims, VALUE] if entry else program.relations[name].roles)
+                )
         tables = {name: tables[name] for name in sources}
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, horizon, options.outputs) as (answer, write):
         on_disk = SliceFiles(answer, keys.name, keys.dtype, write)

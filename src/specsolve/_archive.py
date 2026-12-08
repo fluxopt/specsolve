@@ -28,7 +28,7 @@ from specsolve._collect import collected
 from specsolve._names import RUN
 from specsolve._sources import expression_node
 from specsolve._sweep.solve_over import as_built, axis_from, cut_slices
-from specsolve._sweep.sweep import Sweep, rekeyed, slice_tables
+from specsolve._sweep.sweep import Sweep, slice_tables
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -187,11 +187,18 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
         duals = {name: table.pipe(collected) for name, table in dual_tables.items()} if no_duals is None else None
         return build(spec, sources)._evaluator(primals, duals or None, no_duals)
 
-    return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=lambda written: evaluator()(written)))
+    return replace(
+        answer, _expressions=replace(answer._open_expressions(), undeclared=lambda written: evaluator()(written))
+    )
 
 
 def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
     """The sweep an archive holds under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
+
+    The typed key is matched on the text each row's ``slice`` holds rather
+    than placed by position, so an interrupted fold's archive reads back the
+    slices it finished; ``sweep.json`` holds the keys as the solve wrote them,
+    and a datetime key archived in UTC has another text of its own.
 
     An undeclared expression is valued on each slice's rebuilt model. A slice
     a carry wrote into is rebuilt from the saved primal of the slice before
@@ -215,7 +222,8 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
                 f'its first slice never landed. Every record here is written as the fold goes, one file per slice, '
                 f'whether or not a slice produced values.'
             )
-        rows[file] = rekeyed(pl.concat([parquet.read(path) for path in files]), keys, found['keys'])
+        typed = pl.col('slice').replace_strict(found['keys'], keys, return_dtype=keys.dtype).alias(keys.name)
+        rows[file] = pl.concat([parquet.read(path) for path in files]).select(typed, pl.all())
     spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
     assert axis is not None, 'an archive is read as a sweep only where it carries an axis'
     tables = slice_tables(under, eager=eager)

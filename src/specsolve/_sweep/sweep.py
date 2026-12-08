@@ -38,7 +38,7 @@ from specsolve._names import RUN, VALUE
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     import pandas as pd
@@ -544,13 +544,3 @@ def _nothing_to_read(
         f'terminated {conditions}. The fold ran; the models did not solve. '
         f'sweep.records carries the status of each slice.'
     )
-
-
-def rekeyed(table: pl.DataFrame, keys: pl.Series, texts: Sequence[str]) -> pl.DataFrame:
-    """*table* with the typed key prepended, matched on the text each row's ``slice`` holds.
-
-    Matched rather than placed by position, so an interrupted fold's archive
-    reads back the slices it finished. *texts* are the keys as the solve wrote
-    them: an archive holds a datetime key in UTC, whose own text differs.
-    """
-    return table.select(pl.col('slice').replace_strict(texts, keys, return_dtype=keys.dtype).alias(keys.name), pl.all())
