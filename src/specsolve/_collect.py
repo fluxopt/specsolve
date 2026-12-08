@@ -8,9 +8,9 @@ such a polars is asked for the in-memory engine by name.
 
 A build asks for its tables rather than collecting them: a [`Collects`][]
 generator yields the plans it needs and is sent them back, in order.
-[`run`][] answers one on its own, and [`attempted`][] answers many, every plan
-they ask for at once handed to polars in one [`collected_all`][], which runs
-them on its own thread pool.
+[`run`][] answers one on its own, and [`run_all`][] answers many in step, every
+plan they ask for at once handed to polars in one [`collected_all`][], which
+runs them on its own thread pool.
 
 Every plan here orders its joins by hand, so polars' own join reordering is
 off: it moves a join between two others that share its keys, and the one it
@@ -34,14 +34,13 @@ if TYPE_CHECKING:
 __all__ = [
     'Collects',
     'ask',
-    'ask_all',
     'ask_groups',
-    'attempted',
     'collect_engine',
     'collected',
     'collected_all',
     'in_memory',
     'run',
+    'run_all',
 ]
 
 
@@ -111,13 +110,6 @@ def ask(table: pl.LazyFrame) -> Collects[pl.DataFrame]:
     return got
 
 
-def ask_all(tables: list[pl.LazyFrame]) -> Collects[list[pl.DataFrame]]:
-    """Every one of *tables*, collected by whoever drives the generator."""
-    if not tables:
-        return []
-    return (yield tables)
-
-
 def ask_groups(*groups: Iterable[pl.LazyFrame]) -> Collects[list[list[pl.DataFrame]]]:
     """Every table of *groups*, asked for in one collect and handed back group by group.
 
@@ -125,70 +117,37 @@ def ask_groups(*groups: Iterable[pl.LazyFrame]) -> Collects[list[list[pl.DataFra
     where it unpacks, with no position to count.
     """
     asked = [list(group) for group in groups]
-    answers = iter((yield from ask_all([table for group in asked for table in group])))
+    answers = iter((yield [table for group in asked for table in group]) if any(asked) else [])
     return [[next(answers) for _ in group] for group in asked]
 
 
 def run[R](generator: Collects[R]) -> R:
     """*generator* on its own: each collect it asks for runs as it asks."""
-    try:
-        asked = next(generator)
-        while True:
-            asked = generator.send(collected_all(asked))
-    except StopIteration as done:
-        return done.value
+    (result,) = run_all([generator])
+    return result
 
 
-def attempted[R](generators: Sequence[Collects[R]]) -> tuple[list[R], Exception | None]:
-    """Every one of *generators*, every table they ask for at once in one collect: the results before the first that raised, and what it raised.
+def run_all[R](generators: Sequence[Collects[R]]) -> list[R]:
+    """Every one of *generators* in step, each step's tables collected at once in one [`collected_all`][], and their results in order.
 
-    One that raises stops every one after it, and the one reported is the
-    first in *generators*' order, as running them one after another would
-    raise. A collect that raises in polars runs again one generator at a time,
-    in order, so the error reaches the one that asked for it, and nothing is
-    collected for one after it.
+    The first to raise, in *generators*' order within the step it raised at,
+    raises out of here, and the rest are closed unfinished.
     """
     results: dict[int, R] = {}
-    failed: dict[int, Exception] = {}
-    asked: dict[int, list[pl.LazyFrame]] = {}
-
-    def stopped(i: int) -> bool:
-        if failed and i > min(failed):
-            generators[i].close()
-            return True
-        return False
-
-    def advance(i: int, sent: list[pl.DataFrame] | None = None, error: BaseException | None = None) -> None:
-        if stopped(i):
-            return
-        try:
-            asked[i] = generators[i].throw(error) if error is not None else generators[i].send(sent)  # type: ignore[arg-type]
-        except StopIteration as done:
-            results[i] = done.value
-        except Exception as raised:
-            failed[i] = raised
-
-    for i in range(len(generators)):
-        advance(i)
-    while asked:
-        collect = list(asked.items())
-        asked = {}
-        try:
-            got = collected_all([table for _, tables in collect for table in tables])
-        except Exception:
-            for i, tables in collect:
-                if stopped(i):
-                    continue
+    answers: dict[int, list[pl.DataFrame] | None] = dict.fromkeys(range(len(generators)))
+    try:
+        while answers:
+            asked: dict[int, list[pl.LazyFrame]] = {}
+            for i, answer in answers.items():
                 try:
-                    one = collected_all(tables)
-                except Exception as error:
-                    advance(i, error=error)
-                    continue
-                advance(i, one)
-            continue
-        at = 0
-        for i, tables in collect:
-            advance(i, got[at : at + len(tables)])
-            at += len(tables)
-    first = min(failed, default=len(generators))
-    return [results[i] for i in range(first)], failed.get(first)
+                    asked[i] = generators[i].send(answer)  # type: ignore[arg-type]
+                except StopIteration as done:
+                    results[i] = done.value
+            if not asked:
+                break
+            got = iter(collected_all([table for tables in asked.values() for table in tables]))
+            answers = {i: [next(got) for _ in tables] for i, tables in asked.items()}
+    finally:
+        for generator in generators:
+            generator.close()
+    return [results[i] for i in range(len(generators))]

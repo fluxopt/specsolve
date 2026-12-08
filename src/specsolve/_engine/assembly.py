@@ -18,7 +18,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
-from specsolve._collect import ask, ask_all, ask_groups, attempted, collected, in_memory, run
+from specsolve._collect import ask, ask_groups, collected, in_memory, run, run_all
 from specsolve._engine import coverage, indices
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
@@ -347,23 +347,14 @@ class Assembly:
     # ------------------------------------------------------------------
 
     def _build_variables(self, names: list[str]) -> list[pl.DataFrame]:
-        """Each of the variables *names*' share of ``cols``: their columns found at once and assigned in their order, then their bounds read off the data at once.
-
-        One whose columns fail to be found leaves the ones before it to be
-        assigned and their bounds read before it is raised ([`attempted`][]).
-        The bounds are collected in memory, as [`_bounds`][] asks.
-        """
+        """Each of the variables *names*' share of ``cols``: their columns found at once and assigned in their order, then their bounds read off the data at once, in memory as [`_bounds`][] asks."""
         entries = [(name, self.program.variables[name]) for name in names]
-        indexes, failed = attempted([self._column_index(v) for _, v in entries])
+        indexes = run_all([self._column_index(v) for _, v in entries])
         assigned = [
-            (name, v, self._column_placement(name, v, index))
-            for (name, v), index in zip(entries, indexes, strict=False)
+            (name, v, self._column_placement(name, v, index)) for (name, v), index in zip(entries, indexes, strict=True)
         ]
         with in_memory():
-            shares, failed_later = attempted([self._bounds(*entry) for entry in assigned])
-        if (error := failed_later or failed) is not None:
-            raise error
-        return shares
+            return run_all([self._bounds(*entry) for entry in assigned])
 
     def _column_index(self, v: program.Variable) -> Collects[pl.DataFrame]:
         """The coordinates *v* is built at, each with its column, counted from zero."""
@@ -445,31 +436,23 @@ class Assembly:
         return built
 
     def _build_constraints(self) -> list[_ConstraintShare]:
-        """Every constraint's rows found at once and assigned in build order, then their constants and coefficients read off the data at once.
+        """Every constraint's rows found at once and assigned in build order, then their constants and coefficients read off the data, a share of them at a time ([`_within_a_collect`][]).
 
         Quadratic constraints build last, so their rows are a contiguous tail
         a sink takes as a slice; the sort is stable, so file order survives in
-        each half. One whose rows fail to be found leaves the ones before it
-        to be assigned and filled before it is raised
-        ([`attempted`][]). The constraints are filled a share of them at a
-        time ([`_within_a_collect`][]).
+        each half.
         """
         ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-        indexes, failed = attempted([self._row_index(name, c) for name, c in ordered])
+        indexes = run_all([self._row_index(name, c) for name, c in ordered])
         assigned = [
             (name, c, self._row_placement(name, c, index), terms)
-            for (name, c), (index, terms) in zip(ordered, indexes, strict=False)
+            for (name, c), (index, terms) in zip(ordered, indexes, strict=True)
         ]
-        shares: list[_ConstraintShare] = []
-        for entries in _within_a_collect(assigned):
-            filled, failed_later = attempted([self._constant_and_coefficients(*entry) for entry in entries])
-            shares += filled
-            if failed_later is not None:
-                failed = failed_later
-                break
-        if failed is not None:
-            raise failed
-        return shares
+        return [
+            share
+            for entries in _within_a_collect(assigned)
+            for share in run_all([self._constant_and_coefficients(*entry) for entry in entries])
+        ]
 
     def _row_index(self, name: str, c: program.Constraint) -> Collects[tuple[pl.DataFrame, ExpressionTerms | None]]:
         """The coordinates *c* is built at, each with its row, counted from zero, and the terms that narrow them.
@@ -717,11 +700,9 @@ class Assembly:
         constants, totals, stacked = yield from ask_groups(counted, sums, asked.values())
         coverage.refuse_undefined_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
-        facts_tables = yield from ask_all(
-            [
-                share.lazy().select(_coefficient_facts()) if keys == (COL,) else _share_facts(share.lazy(), keys)
-                for keys, share in zip(asked, stacked, strict=True)
-            ]
+        (facts_tables,) = yield from ask_groups(
+            share.lazy().select(_coefficient_facts()) if keys == (COL,) else _share_facts(share.lazy(), keys)
+            for keys, share in zip(asked, stacked, strict=True)
         )
         collapsed = {}
         for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
