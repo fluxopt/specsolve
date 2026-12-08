@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- docs(benchmarks): the benchmarks page shows numbers measured after the constant rename ([#2363](https://github.com/fluxopt/specsolve/pull/2363))
 - refactor(api): a constraint row's number is its constant rather than its rhs ([#2356](https://github.com/fluxopt/specsolve/pull/2356))
 - refactor(data): docs and errors say constant instead of constant side ([#2355](https://github.com/fluxopt/specsolve/pull/2355))
 - perf(engine): a constraint reads its coefficients and its constant from the data at once ([#2342](https://github.com/fluxopt/specsolve/pull/2342))
