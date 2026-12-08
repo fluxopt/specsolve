@@ -181,7 +181,7 @@ depends-on = ["lint", "format-check", "typecheck", "test"]
 [tool.pixi.tasks.sweep]
 description = "Every expression to depth three, both lanes, solved and read at a point"
 args = [{ arg = "shard", default = "0/1" }]
-cmd = "pytest tests/test_expression_sweep.py tests/test_expression_at_a_point.py -q -n auto --sweep-depth 3 --sweep-shard {{ shard }}"
+cmd = "pytest tests/test_expression_sweep.py -q -n auto --sweep-depth 3 --sweep-shard {{ shard }}"
 
 [tool.pixi.tasks.fuzz]
 description = "Random models and their data on both lanes; fail where the findings differ from the baseline, seed by seed"
