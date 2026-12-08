@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build time of #2342, #2308 and #2300, by model and size · specsolve</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<style>
+  :root {
+    color-scheme: light;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --serif: Georgia, "Times New Roman", serif;
+    --fg: #191919; --fg-muted: #666666; --bg: #f9f9f9; --panel: #ffffff; --line: rgba(11, 11, 11, 0.10);
+    --grid: #e7e7e7; --axis: #c2c2c2; --reference: #8f8f8f; --muted-mark: #b4b4b4;
+    --popover: #ffffff; --popover-line: rgba(11, 11, 11, 0.14); --shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    --faster: #1757ac; --slower: #c42f30; --mid: #efefef;
+    --ph-load: #00b894; --ph-tidy: #f2a600; --ph-attach: #ee7fac; --ph-build: #6a4ce2;
+    --caption: 12px; --body: 14px; --heading: 17px; --title: 28px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --fg: #efefef; --fg-muted: #9c9c9c; --bg: #0b0b0b; --panel: #191919; --line: rgba(255, 255, 255, 0.10);
+      --grid: #303030; --axis: #474747; --reference: #7a7a7a; --muted-mark: #5c5c5c;
+      --popover: #222222; --popover-line: rgba(255, 255, 255, 0.14); --shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+      --faster: #519ced; --slower: #eb6263; --mid: #383838;
+      --ph-load: #00a888; --ph-tidy: #d28e05; --ph-attach: #e24d8b; --ph-build: #9887ef;
+    }
+  }
+  body { margin: 0; background: var(--bg); }
+  .ab { max-width: 1240px; margin: 0 auto; padding: 32px 20px 48px; line-height: 1.45; font-family: var(--sans); color: var(--fg); display: grid; gap: 32px; }
+  .ab code { font-size: 0.92em; }
+  .ab a { color: inherit; }
+  .ab h1 { font-family: var(--serif); font-weight: 400; font-size: var(--title); margin: 0; }
+  .ab h2 { font-size: var(--heading); font-weight: 600; margin: 0; }
+  .ab h3 { font-size: var(--body); font-weight: 600; margin: 0; }
+  .ab p { margin: 0; max-width: 78ch; }
+  .ab-lede { font-size: var(--heading); }
+  .ab-muted { color: var(--fg-muted); font-size: var(--caption); }
+  .ab-nav { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: var(--caption); }
+  .ab-nav a { color: var(--fg-muted); }
+  .ab-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .ab-section { display: grid; gap: 12px; scroll-margin-top: 20px; }
+  .ab-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; }
+  .ab-chart { position: relative; min-height: 200px; min-width: 0; }
+  .ab-chart svg { display: block; overflow: visible; }
+  .ab-chart text { font-family: var(--sans); }
+  .ab-axis text { fill: var(--fg-muted); font-size: var(--caption); }
+  .ab-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; font-size: var(--caption); color: var(--fg-muted); }
+  .ab-legend svg { vertical-align: middle; }
+  .ab-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; }
+  .ab-ramp { display: inline-block; width: 140px; height: 10px; border-radius: 2px; vertical-align: middle; background: linear-gradient(90deg, var(--faster), var(--mid), var(--slower)); }
+  .ab-tip { position: absolute; pointer-events: none; z-index: 2; background: var(--popover); border: 1px solid var(--popover-line); box-shadow: var(--shadow); border-radius: 8px; padding: 6px 10px; font-size: var(--caption); line-height: 1.45; max-width: 300px; }
+  .ab-tip b { font-weight: 600; }
+  .ab-tip .k { color: var(--fg-muted); }
+  .ab-stats b, .ab-lede b { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .ab details { font-size: var(--caption); color: var(--fg-muted); }
+  .ab details > summary { cursor: pointer; }
+  .ab details p { margin-top: 6px; }
+  .ab-table-wrap { overflow-x: auto; margin-top: 8px; max-height: 560px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .ab-table { border-collapse: collapse; width: 100%; font-size: var(--caption); color: var(--fg); font-variant-numeric: tabular-nums; }
+  .ab-table th, .ab-table td { padding: 3px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  .ab-table th:first-child, .ab-table td:first-child { text-align: left; }
+  .ab-table thead th { position: sticky; top: 0; background: var(--panel); font-weight: 600; }
+  .ab-table thead button { all: unset; cursor: pointer; }
+  .ab-table thead button[aria-sort]::after { content: attr(data-arrow); color: var(--fg-muted); margin-left: 3px; }
+  .ab-table td.faster { color: var(--faster); font-weight: 600; }
+  .ab-table td.slower { color: var(--slower); font-weight: 600; }
+</style>
+</head>
+<body>
+<main class="ab">
+  <header class="ab-section">
+    <h1>Build time of #2342, #2308 and #2300, by model and size</h1>
+    <p class="ab-lede">Together, the three PRs build <b data-draw="stat" data-run="together" data-field="faster">—</b> of <b data-draw="stat" data-run="together" data-field="total">—</b> models faster than <code>main</code>, and <b data-draw="stat" data-run="together" data-field="slower">—</b> slower. The median grid model gains <b data-draw="stat" data-run="together" data-field="median_small">—</b> up to 27,000 columns and <b data-draw="stat" data-run="together" data-field="median_big">—</b> around 250,000; the median port <b data-draw="stat" data-run="together" data-field="median_port">—</b>.</p>
+    <p class="ab-muted">Each PR is measured against its base, the PR under it. What is counted: <code>sps.build</code> wall time, warm, 20 rounds per side in ABBA order, a fresh process per side per round, split into the phases <code>model.timings()</code> reports: <i>load</i> reads the sources, <i>tidy</i> shapes them, <i>attach</i> joins them to the model, <i>build</i> places variables and constraints on their rows. The change is the median of the 20 paired head ÷ base ratios. Faster or slower is a two-sided t-test on the logs of those ratios, passed by Benjamini and Hochberg's step-up over the run's 165 models: of the models a run calls faster or slower, about one in twenty may be chance. One round varies by about 11 to 14% on the median model, so at 20 rounds a change of about 8% is caught four times in five, and a smaller one may read no change. Measured on a 4-core cloud container, not an idle box: each report's header gives its load.</p>
+    <p class="ab-muted">The reports, the raw rounds and the script that writes this page: <a href="https://github.com/fluxopt/specsolve/tree/main/bench/ab/2342-2308-2300"><code>bench/ab/2342-2308-2300/</code></a>.</p>
+    <nav class="ab-nav" aria-label="Sections">
+      <a href="#overview">Overview</a><a href="#run-together">All three against main</a><a href="#run-2342">#2342</a><a href="#run-2308">#2308</a><a href="#run-2300">#2300</a><a href="#reading">How to read the charts</a>
+    </nav>
+  </header>
+
+  <section class="ab-section" id="overview">
+    <h2>Median change in build time, per PR and model size</h2>
+    <p class="ab-muted">Grid models at four sizes, the six ladder cases at size s, and the 43 ports. The number is the median change of the models in that box.</p>
+    <div class="ab-card">
+      <div class="ab-chart" data-draw="overview" style="min-height: 180px"></div>
+      <div class="ab-legend"><span>faster <span class="ab-ramp"></span> slower, −40% to +40%</span></div>
+    </div>
+  </section>
+
+  <section class="ab-section" id="run-together">
+    <h2>All three against <code>main</code></h2>
+    <p class="ab-muted">Base <code>eaf6312</code> (<code>main</code> at #2349), head <code>6a33679</code> (#2300 with everything under it). Between them also lie the engine chores #2350, #2344 and #2352, merged since, and the renames #2355 and #2356, each measured as no change in its own PR.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="together" data-field="faster">—</b> faster, <b data-draw="stat" data-run="together" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="together" data-field="slower">—</b> slower.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="together"></div></div>
+      <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="together"></div></div>
+    </div>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="together"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="together"></div></div>
+    </div>
+    <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="together"></table></div></details>
+  </section>
+
+  <section class="ab-section" id="run-2342">
+    <h2>#2342: a constraint reads its coefficients and its constant from the data at once</h2>
+    <p class="ab-muted">Base <code>a21059d</code> (#2352, the same tree as <code>main</code> now), head <code>1525f55</code>.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="2342" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2342" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2342" data-field="slower">—</b> slower.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2342"></div></div>
+      <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="2342"></div></div>
+    </div>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="2342"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2342"></div></div>
+    </div>
+    <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="2342"></table></div></details>
+  </section>
+
+  <section class="ab-section" id="run-2308">
+    <h2>#2308: each variable and constraint of a model costs less fixed time to build</h2>
+    <p class="ab-muted">Base <code>bd70bc9</code> (#2356, on #2342 and #2355), head <code>8eee380</code>. The PR's head is now <code>79ad153</code>, which changes a docstring only.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="2308" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2308" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2308" data-field="slower">—</b> slower.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2308"></div></div>
+      <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="2308"></div></div>
+    </div>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="2308"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2308"></div></div>
+    </div>
+    <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="2308"></table></div></details>
+  </section>
+
+  <section class="ab-section" id="run-2300">
+    <h2>#2300: a constraint, a condition or a bound over data with a value at every coordinate builds faster</h2>
+    <p class="ab-muted">Base <code>8eee380</code> (#2308), head <code>6a33679</code>. The PR's head is now <code>2770963</code>, which changes a docstring only.</p>
+    <p class="ab-stats"><b data-draw="stat" data-run="2300" data-field="faster">—</b> faster, <b data-draw="stat" data-run="2300" data-field="nochange">—</b> no change, <b data-draw="stat" data-run="2300" data-field="slower">—</b> slower.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2300"></div></div>
+      <div class="ab-card"><h3>Where the time went, per size</h3><p class="ab-muted">Each phase's median time, summed over the models of the size; base on top, head below.</p><div class="ab-chart" data-draw="phases" data-run="2300"></div></div>
+    </div>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Ladder cases and ports: base → head</h3><div class="ab-chart" data-draw="models" data-run="2300"></div></div>
+      <div class="ab-card"><h3>Every model: change against its size</h3><p class="ab-muted">The whisker spans the middle half of the 20 rounds' head ÷ base.</p><div class="ab-chart" data-draw="scatter" data-run="2300"></div></div>
+    </div>
+    <details><summary>Every model, sortable</summary><div class="ab-table-wrap"><table class="ab-table" data-draw="table" data-run="2300"></table></div></details>
+  </section>
+
+  <section class="ab-section" id="reading">
+    <h2>How to read the charts</h2>
+    <div class="ab-legend">
+      <span><svg width="22" height="14" aria-hidden="true"><rect x="1" y="1" width="20" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"></rect></svg> outlined or bold: faster or slower, at a 5% false discovery rate</span>
+      <span>faded or grey: no change, the rounds cannot tell it from noise</span>
+    </div>
+    <div class="ab-legend">
+      <span><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="currentColor"></circle></svg> grid model</span>
+      <span><svg width="12" height="12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"></rect></svg> ladder case</span>
+      <span><svg width="12" height="12" aria-hidden="true"><path d="M6 0.5L11.5 6L6 11.5L0.5 6Z" fill="currentColor"></path></svg> port</span>
+      <span><svg width="26" height="12" aria-hidden="true"><line x1="5" x2="21" y1="6" y2="6" stroke="currentColor" stroke-width="1.5"></line><circle cx="5" cy="6" r="3.5" fill="none" stroke="currentColor" stroke-width="1.5"></circle><circle cx="21" cy="6" r="4" fill="currentColor"></circle></svg> base → head</span>
+    </div>
+    <div class="ab-legend">
+      <span><span class="ab-swatch" style="background: var(--ph-load)"></span>load</span>
+      <span><span class="ab-swatch" style="background: var(--ph-tidy)"></span>tidy</span>
+      <span><span class="ab-swatch" style="background: var(--ph-attach)"></span>attach</span>
+      <span><span class="ab-swatch" style="background: var(--ph-build)"></span>build</span>
+    </div>
+    <details>
+      <summary>What the models are</summary>
+      <p>Grid models start from one baseline, a constraint <code>p + u + … &gt;= demand</code> over every dimension with a cost on every variable, and each moves one thing a change may assume: the number of dimensions or terms, a broadcast, a <code>where</code> mask, row order, string labels, bounds, a shift, a quadratic term, integer domains, and so on. <code>worst</code> moves all of them. Sizes are total columns: tiny 24, s 24,000, below 240,000 and above 260,000, either side of the in-memory reach.</p>
+      <p>Ladder cases are the benchmark page's own models at size s. Ports are small models carried over from other modelling libraries' examples, mostly PyPSA's.</p>
+      <p>Not measured: sizes l and pypsa, and peak memory. #2308 and #2300 were measured on a harness that reads the row's <code>constant</code>; the run of all three against <code>main</code> spans the rename, so its base side read <code>rhs</code> in a local patch to the harness's model check that is not committed.</p>
+    </details>
+  </section>
+</main>
+
+<script type="application/json" id="ab-cells">__CELLS__</script>
+<script>
+const CELLS = JSON.parse(document.getElementById('ab-cells').textContent);
+const RUNS = ['2342', '2308', '2300', 'together'].filter((r) => CELLS.some((c) => c.run === r));
+const RUN_LABEL = { 2342: '#2342', 2308: '#2308', 2300: '#2300', together: 'All three' };
+const SIZES = ['tiny', 's', 'below', 'above'];
+const BUCKETS = [...SIZES.map((s) => ({ key: s, label: s })), { key: 'case', label: 'ladder cases' }, { key: 'port', label: 'ports' }];
+const PHASES = ['load', 'tidy', 'attach', 'build'];
+const LIMIT = 40;
+
+const bucketOf = (c) => (c.family === 'grid' ? c.size : c.family);
+const median = (values) => {
+  const v = [...values].sort((a, b) => a - b);
+  const m = v.length / 2;
+  return v.length === 0 ? null : v.length % 2 ? v[Math.floor(m)] : (v[m - 1] + v[m]) / 2;
+};
+const ofRun = (run) => CELLS.filter((c) => c.run === run);
+const decided = (c) => c.verdict === 'faster' || c.verdict === 'slower';
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+const pct = (v) => (v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1) + '%');
+const short = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(Math.round(v));
+const ms = (v) => (v == null ? '—' : v >= 100 ? d3.format(',.0f')(v) : v >= 1 ? d3.format('.3~g')(v) : d3.format('.2~f')(v)) + ' ms';
+const count = (v) => (v == null ? '—' : d3.format(',')(v));
+const ratioPct = (r) => (r - 1) * 100;
+const middleHalf = (c) => [d3.quantile(c.ratios, 0.25, ratioPct), d3.quantile(c.ratios, 0.75, ratioPct)];
+const inkOn = (fill) => (d3.lab(fill).l > 58 ? '#111111' : '#ffffff');
+
+function summary(run) {
+  const own = ofRun(run);
+  const slower = own.filter((c) => c.verdict === 'slower');
+  const grid = (sizes) => median(own.filter((c) => c.family === 'grid' && sizes.includes(c.size)).map((c) => c.change_pct));
+  return {
+    total: own.length,
+    faster: own.filter((c) => c.verdict === 'faster').length,
+    nochange: own.filter((c) => c.verdict === 'no change').length,
+    slower: slower.length,
+    median_small: pct(grid(['tiny', 's'])),
+    median_big: pct(grid(['below', 'above'])),
+    median_port: pct(median(own.filter((c) => c.family === 'port').map((c) => c.change_pct))),
+  };
+}
+
+function diverging() {
+  return d3.scaleDiverging().domain([-LIMIT, 0, LIMIT]).clamp(true)
+    .interpolator(d3.piecewise(d3.interpolateLab, [css('--faster'), css('--mid'), css('--slower')]));
+}
+
+function tipFor(el) {
+  let tip = el.querySelector(':scope > .ab-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.className = 'ab-tip';
+    tip.hidden = true;
+    el.appendChild(tip);
+  }
+  return {
+    show(event, lines) {
+      tip.replaceChildren(...lines.map(([k, v]) => {
+        const row = document.createElement('div');
+        if (k) { const a = document.createElement('span'); a.className = 'k'; a.textContent = k + ' '; row.appendChild(a); }
+        const b = document.createElement(k ? 'span' : 'b'); b.textContent = v; row.appendChild(b);
+        return row;
+      }));
+      tip.hidden = false;
+      const box = el.getBoundingClientRect();
+      const x = event.clientX - box.left, y = event.clientY - box.top;
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      tip.style.left = Math.max(0, Math.min(box.width - w, x + 12)) + 'px';
+      tip.style.top = (y + 14 + h > box.height ? Math.max(0, y - h - 10) : y + 14) + 'px';
+    },
+    hide() { tip.hidden = true; },
+  };
+}
+
+function cellLines(c) {
+  const lines = [
+    ['', c.cell],
+    ['columns', count(c.columns) + (c.rows != null ? ' · rows ' + count(c.rows) : '')],
+    ['base → head', ms(c.base_ms) + ' → ' + ms(c.head_ms)],
+    ['change', pct(c.change_pct) + ' · ' + c.verdict + (c.last_bits ? ' · last bits' : '')],
+  ];
+  for (const p of PHASES) {
+    const [b, h] = c.phases[p] || [];
+    if (b != null) lines.push([p, ms(b) + ' → ' + ms(h) + (b > 0 ? ' (' + pct((h / b - 1) * 100) + ')' : '')]);
+  }
+  const [lo, hi] = middleHalf(c);
+  lines.push(['rounds, middle half', pct(lo) + ' to ' + pct(hi) + ' · head lower in ' + c.head_lower_in]);
+  return lines;
+}
+
+function measure(svg, texts, size) {
+  const probe = svg.append('g').attr('class', 'ab-axis');
+  let w = 0;
+  for (const t of texts) {
+    const node = probe.append('text').style('font-size', size || null).text(t).node();
+    w = Math.max(w, node.getComputedTextLength());
+  }
+  probe.remove();
+  return Math.ceil(w);
+}
+
+function fit(svg, text, room, size) {
+  if (measure(svg, [text], size) <= room) return text;
+  let cut = text.length - 1;
+  while (cut > 3 && measure(svg, [text.slice(0, cut) + '…'], size) > room) cut -= 1;
+  return text.slice(0, cut) + '…';
+}
+
+function hit(g, x, y, w, h, tip, lines) {
+  g.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', h).style('fill', 'transparent')
+    .on('pointermove', (e) => tip.show(e, lines())).on('pointerleave', () => tip.hide());
+}
+
+const drawings = {};
+
+drawings.stat = (el) => {
+  el.textContent = String(summary(el.dataset.run)[el.dataset.field]);
+};
+
+drawings.overview = (el) => {
+  el.replaceChildren();
+  const color = diverging(), tip = tipFor(el);
+  const width = el.clientWidth;
+  const svg = d3.select(el).append('svg').attr('role', 'img')
+    .attr('aria-label', 'Median change in build time per PR and model size, blue faster and red slower');
+  const left = measure(svg, RUNS.map((r) => RUN_LABEL[r])) + 12;
+  const top = 26, rowH = 34, gap = 2;
+  const colW = Math.max(44, (width - left) / BUCKETS.length);
+  svg.attr('width', width).attr('height', top + RUNS.length * rowH);
+  const ax = svg.append('g').attr('class', 'ab-axis');
+  BUCKETS.forEach((b, i) => ax.append('text').attr('x', left + i * colW + colW / 2).attr('y', top - 9).attr('text-anchor', 'middle').text(b.label));
+  RUNS.forEach((r, j) => ax.append('text').attr('x', left - 10).attr('y', top + j * rowH + rowH / 2).attr('dy', '0.35em').attr('text-anchor', 'end')
+    .style('fill', 'var(--fg)').style('font-weight', r === 'together' ? 600 : 400).text(RUN_LABEL[r]));
+  RUNS.forEach((run, j) => BUCKETS.forEach((b, i) => {
+    const own = ofRun(run).filter((c) => bucketOf(c) === b.key);
+    const m = median(own.map((c) => c.change_pct));
+    const fill = color(m);
+    const x = left + i * colW + gap / 2, y = top + j * rowH + gap / 2, w = colW - gap, h = rowH - gap;
+    const g = svg.append('g');
+    g.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', h).attr('rx', 3).style('fill', fill);
+    g.append('text').attr('x', x + w / 2).attr('y', y + h / 2).attr('dy', '0.35em').attr('text-anchor', 'middle')
+      .style('fill', inkOn(fill)).style('font-size', 'var(--caption)').style('font-variant-numeric', 'tabular-nums').text(pct(m));
+    hit(g, x, y, w, h, tip, () => [['', RUN_LABEL[run] + ' · ' + b.label], ['median change', pct(m)], ['models', String(own.length)],
+      ['faster', String(own.filter((c) => c.verdict === 'faster').length)], ['slower, first pass', String(own.filter((c) => c.verdict === 'slower').length)]]);
+  }));
+};
+
+drawings.grid = (el) => {
+  el.replaceChildren();
+  const color = diverging(), tip = tipFor(el);
+  const grid = ofRun(el.dataset.run).filter((c) => c.family === 'grid');
+  const shapes = [...new Set(grid.map((c) => c.shape))];
+  const width = el.clientWidth;
+  const svg = d3.select(el).append('svg').attr('role', 'img').attr('aria-label', 'Heatmap of the change in build time of each grid model at each size');
+  const left = measure(svg, shapes) + 10;
+  const top = 22, rowH = 22, gap = 2;
+  const colW = Math.max(40, Math.min(96, (width - left) / SIZES.length));
+  svg.attr('width', width).attr('height', top + shapes.length * rowH);
+  const ax = svg.append('g').attr('class', 'ab-axis');
+  SIZES.forEach((s, i) => ax.append('text').attr('x', left + i * colW + colW / 2).attr('y', top - 8).attr('text-anchor', 'middle').text(s));
+  shapes.forEach((s, j) => ax.append('text').attr('x', left - 8).attr('y', top + j * rowH + rowH / 2).attr('dy', '0.35em').attr('text-anchor', 'end').text(s));
+  for (const c of grid) {
+    const i = SIZES.indexOf(c.size), j = shapes.indexOf(c.shape);
+    const x = left + i * colW + gap / 2, y = top + j * rowH + gap / 2, w = colW - gap, h = rowH - gap;
+    const strong = decided(c), fill = color(c.change_pct);
+    const g = svg.append('g');
+    g.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', h).attr('rx', 3).style('fill', fill).style('opacity', strong ? 1 : 0.45);
+    if (strong) g.append('rect').attr('x', x + 1).attr('y', y + 1).attr('width', w - 2).attr('height', h - 2).attr('rx', 2.5)
+      .style('fill', 'none').style('stroke', 'var(--fg)').style('stroke-width', 1.5);
+    g.append('text').attr('x', x + w / 2).attr('y', y + h / 2).attr('dy', '0.35em').attr('text-anchor', 'middle')
+      .style('fill', strong ? inkOn(fill) : 'var(--fg)').style('font-size', '11px').style('font-variant-numeric', 'tabular-nums')
+      .text(short(c.change_pct));
+    hit(g, x, y, w, h, tip, () => cellLines(c));
+  }
+};
+
+drawings.phases = (el) => {
+  el.replaceChildren();
+  const tip = tipFor(el);
+  const own = ofRun(el.dataset.run);
+  const width = el.clientWidth;
+  const svg = d3.select(el).append('svg').attr('role', 'img')
+    .attr('aria-label', 'Time of each build phase, summed over the models of each size, base against head');
+  const totals = BUCKETS.map((b) => {
+    const models = own.filter((c) => bucketOf(c) === b.key);
+    const side = (i) => Object.fromEntries(PHASES.map((p) => [p, d3.sum(models, (c) => (c.phases[p] || [0, 0])[i])]));
+    const base = side(0), head = side(1);
+    return { ...b, models: models.length, base, head, baseSum: d3.sum(PHASES, (p) => base[p]), headSum: d3.sum(PHASES, (p) => head[p]) };
+  });
+  const left = measure(svg, BUCKETS.map((b) => b.label)) + 12;
+  const valueW = measure(svg, ['00,000 ms −00.0%']) + 8;
+  const barH = 13, pairGap = 2, groupH = barH * 2 + pairGap + 14, top = 4;
+  const x = d3.scaleLinear().domain([0, 1]).range([0, Math.max(60, width - left - valueW - 6)]);
+  svg.attr('width', width).attr('height', top + totals.length * groupH);
+  const ax = svg.append('g').attr('class', 'ab-axis');
+  totals.forEach((t, j) => {
+    const y0 = top + j * groupH;
+    ax.append('text').attr('x', left - 8).attr('y', y0 + barH + pairGap / 2).attr('dy', '0.35em').attr('text-anchor', 'end').style('fill', 'var(--fg)').text(t.label);
+    [['base', t.base, t.baseSum], ['head', t.head, t.headSum]].forEach(([side, parts, sum], k) => {
+      const y = y0 + k * (barH + pairGap);
+      let at = 0;
+      for (const p of PHASES) {
+        const share = parts[p] / t.baseSum;
+        const g = svg.append('g');
+        const w = Math.max(0, x(share) - 1);
+        g.append('rect').attr('x', left + x(at)).attr('y', y).attr('width', w).attr('height', barH).attr('rx', 2)
+          .style('fill', `var(--ph-${p})`).style('opacity', side === 'base' ? 0.55 : 1);
+        if (w > 44) g.append('text').attr('x', left + x(at) + 4).attr('y', y + barH / 2).attr('dy', '0.35em')
+          .style('fill', inkOn(css(`--ph-${p}`))).style('font-size', '10px').text(p);
+        hit(g, left + x(at), y, Math.max(2, w), barH, tip, () => [['', t.label + ' · ' + p + ' · ' + t.models + ' models'],
+          ['base → head', ms(t.base[p]) + ' → ' + ms(t.head[p])], ['change', pct((t.head[p] / t.base[p] - 1) * 100)],
+          ['share of base', d3.format('.0%')(t.base[p] / t.baseSum)]]);
+        at += share;
+      }
+      ax.append('text').attr('x', width - 2).attr('y', y + barH / 2).attr('dy', '0.35em').attr('text-anchor', 'end')
+        .style('fill', 'var(--fg)').style('font-variant-numeric', 'tabular-nums').style('font-weight', side === 'head' ? 600 : 400)
+        .text(side === 'base' ? ms(sum) : ms(sum) + ' ' + pct((sum / t.baseSum - 1) * 100));
+    });
+  });
+};
+
+drawings.models = (el) => {
+  el.replaceChildren();
+  const tip = tipFor(el);
+  const list = ofRun(el.dataset.run).filter((c) => c.family !== 'grid').sort((a, b) => a.change_pct - b.change_pct);
+  const width = el.clientWidth;
+  const svg = d3.select(el).append('svg').attr('role', 'img')
+    .attr('aria-label', 'Build time of each ladder case and port on the base and on the head, ranked by change');
+  const names = list.map((c) => (c.family === 'case' ? '▪ ' : '') + c.shape);
+  const fitted = names.map((n) => fit(svg, n, Math.max(60, Math.floor(width * 0.36)), '11px'));
+  const left = measure(svg, fitted, '11px') + 10;
+  const valueW = measure(svg, ['+000.0%']) + 6;
+  const rowH = 16, top = 20;
+  const lo = d3.min(list, (c) => Math.min(c.base_ms, c.head_ms)), hi = d3.max(list, (c) => Math.max(c.base_ms, c.head_ms));
+  const x = d3.scaleLog().domain([lo * 0.9, hi * 1.1]).range([left + 6, Math.max(left + 80, width - valueW - 10)]);
+  svg.attr('width', width).attr('height', top + list.length * rowH + 4);
+  const ax = svg.append('g').attr('class', 'ab-axis');
+  const ticks = x.ticks(6).filter((v) => [1, 2, 5].includes(+String(v)[0]))
+    .reduce((kept, v) => (kept.length && x(v) - x(kept[kept.length - 1]) < 44 ? kept : [...kept, v]), []);
+  for (const v of ticks) {
+    ax.append('line').attr('x1', x(v)).attr('x2', x(v)).attr('y1', top - 4).attr('y2', top + list.length * rowH).style('stroke', 'var(--grid)');
+    ax.append('text').attr('x', x(v)).attr('y', top - 8).attr('text-anchor', 'middle').text(d3.format('~s')(v) + ' ms');
+  }
+  list.forEach((c, j) => {
+    const y = top + j * rowH + rowH / 2;
+    const strong = decided(c);
+    const color = c.verdict === 'faster' ? 'var(--faster)' : c.verdict === 'slower' ? 'var(--slower)' : 'var(--muted-mark)';
+    const g = svg.append('g');
+    g.append('text').attr('x', left - 8).attr('y', y).attr('dy', '0.35em').attr('text-anchor', 'end')
+      .style('fill', 'var(--fg-muted)').style('font-size', '11px').text(fitted[j]);
+    g.append('line').attr('x1', x(c.base_ms)).attr('x2', x(c.head_ms)).attr('y1', y).attr('y2', y).style('stroke', color).style('stroke-width', 2);
+    g.append('circle').attr('cx', x(c.base_ms)).attr('cy', y).attr('r', 3.5).style('fill', 'var(--panel)').style('stroke', 'var(--fg-muted)').style('stroke-width', 1.5);
+    g.append('circle').attr('cx', x(c.head_ms)).attr('cy', y).attr('r', 4).style('fill', color);
+    g.append('text').attr('x', width - 2).attr('y', y).attr('dy', '0.35em').attr('text-anchor', 'end')
+      .style('fill', 'var(--fg)').style('font-size', '11px').style('font-variant-numeric', 'tabular-nums').style('font-weight', strong ? 600 : 400)
+      .text(pct(c.change_pct));
+    hit(g, 0, y - rowH / 2, width, rowH, tip, () => cellLines(c));
+  });
+};
+
+drawings.scatter = (el) => {
+  el.replaceChildren();
+  const tip = tipFor(el);
+  const rows = ofRun(el.dataset.run);
+  const width = el.clientWidth, height = Math.max(320, Math.min(520, width * 0.75));
+  const svg = d3.select(el).append('svg').attr('role', 'img').attr('width', width).attr('height', height)
+    .attr('aria-label', 'Change in build time of every model against its number of columns, on a log scale, with the middle half of its 20 rounds');
+  const top = 18, bottom = 34;
+  const spread = rows.flatMap(middleHalf);
+  const yMin = Math.max(-70, Math.floor(Math.min(-20, d3.min(spread)) / 10) * 10);
+  const yMax = Math.min(70, Math.ceil(Math.max(20, d3.max(spread)) / 10) * 10);
+  const y = d3.scaleLinear().domain([yMin, yMax]).range([height - bottom, top]);
+  const left = measure(svg, y.ticks(6).map((v) => short(v) + '%')) + 14;
+  const x = d3.scaleLog().domain([10, 2e6]).range([left, width - 12]);
+  const clampY = (v) => y(Math.max(yMin, Math.min(yMax, v)));
+  const ax = svg.append('g').attr('class', 'ab-axis');
+  for (const v of y.ticks(6)) {
+    ax.append('line').attr('x1', left).attr('x2', width - 12).attr('y1', y(v)).attr('y2', y(v)).style('stroke', v === 0 ? 'var(--reference)' : 'var(--grid)');
+    ax.append('text').attr('x', left - 8).attr('y', y(v)).attr('dy', '0.35em').attr('text-anchor', 'end').text(v === 0 ? '0' : short(v) + '%');
+  }
+  for (const v of width < 480 ? [10, 1e3, 1e5] : [10, 100, 1e3, 1e4, 1e5, 1e6]) {
+    ax.append('text').attr('x', x(v)).attr('y', height - bottom + 16).attr('text-anchor', 'middle').text(d3.format('~s')(v));
+  }
+  ax.append('text').attr('x', width - 12).attr('y', height - 4).attr('text-anchor', 'end').text('columns of the model, log scale');
+  ax.append('text').attr('x', width - 12).attr('y', top - 6).attr('text-anchor', 'end').text('↓ faster · slower ↑');
+  const symbol = { grid: d3.symbolCircle, case: d3.symbolSquare, port: d3.symbolDiamond };
+  const ordered = [...rows].sort((a, b) => (decided(a) ? 1 : 0) - (decided(b) ? 1 : 0));
+  for (const c of ordered) {
+    const cx = x(Math.max(10, c.columns || 10));
+    const strong = decided(c);
+    const color = c.verdict === 'faster' ? 'var(--faster)' : c.verdict === 'slower' ? 'var(--slower)' : 'var(--muted-mark)';
+    const [lo, hi] = middleHalf(c);
+    svg.append('line').attr('x1', cx).attr('x2', cx).attr('y1', clampY(lo)).attr('y2', clampY(hi))
+      .style('stroke', color).style('stroke-width', 1).style('opacity', strong ? 0.7 : 0.4);
+  }
+  for (const c of ordered) {
+    const v = c.change_pct, clipped = v < yMin || v > yMax;
+    const cx = x(Math.max(10, c.columns || 10)), cy = clampY(v);
+    const strong = decided(c);
+    const color = c.verdict === 'faster' ? 'var(--faster)' : c.verdict === 'slower' ? 'var(--slower)' : 'var(--muted-mark)';
+    const g = svg.append('g').attr('transform', `translate(${cx},${cy})`);
+    g.append('path').attr('d', d3.symbol(clipped ? d3.symbolTriangle : symbol[c.family], strong ? 64 : 44)())
+      .attr('transform', clipped && v < yMin ? 'rotate(180)' : null)
+      .style('fill', color).style('stroke', 'var(--panel)').style('stroke-width', 1.5);
+    g.append('circle').attr('r', 9).style('fill', 'transparent')
+      .on('pointermove', (e) => tip.show(e, cellLines(c))).on('pointerleave', () => tip.hide());
+  }
+};
+
+const COLUMNS = [
+  { key: 'cell', label: 'model', text: (c) => c.cell, value: (c) => c.cell },
+  { key: 'columns', label: 'columns', text: (c) => count(c.columns), value: (c) => c.columns },
+  { key: 'rows', label: 'rows', text: (c) => count(c.rows), value: (c) => c.rows ?? -1 },
+  { key: 'base_ms', label: 'base', text: (c) => ms(c.base_ms), value: (c) => c.base_ms },
+  { key: 'head_ms', label: 'head', text: (c) => ms(c.head_ms), value: (c) => c.head_ms },
+  { key: 'change_pct', label: 'change', text: (c) => pct(c.change_pct), value: (c) => c.change_pct, verdict: true },
+  { key: 'head_lower_in', label: 'head lower in', text: (c) => c.head_lower_in, value: (c) => +c.head_lower_in.split('/')[0] },
+  { key: 'verdict', label: 'verdict', text: (c) => c.verdict, value: (c) => c.verdict },
+  ...PHASES.map((p) => ({
+    key: p, label: p,
+    text: (c) => { const [b, h] = c.phases[p] || []; return b > 0 ? pct((h / b - 1) * 100) : '—'; },
+    value: (c) => { const [b, h] = c.phases[p] || []; return b > 0 ? h / b : 1; },
+  })),
+];
+
+const sorts = new Map();
+
+drawings.table = (el) => {
+  const run = el.dataset.run;
+  const sort = sorts.get(run) || { key: 'change_pct', dir: 1 };
+  const column = COLUMNS.find((k) => k.key === sort.key);
+  const rows = [...ofRun(run)].sort((a, b) => d3.ascending(column.value(a), column.value(b)) * sort.dir);
+  const head = document.createElement('thead');
+  const tr = document.createElement('tr');
+  for (const k of COLUMNS) {
+    const th = document.createElement('th');
+    const button = document.createElement('button');
+    button.textContent = k.label;
+    if (k.key === sort.key) {
+      button.setAttribute('aria-sort', sort.dir > 0 ? 'ascending' : 'descending');
+      button.dataset.arrow = sort.dir > 0 ? '▲' : '▼';
+    }
+    button.addEventListener('click', () => {
+      sorts.set(run, { key: k.key, dir: k.key === sort.key ? -sort.dir : 1 });
+      drawings.table(el);
+    });
+    th.appendChild(button);
+    tr.appendChild(th);
+  }
+  head.appendChild(tr);
+  const body = document.createElement('tbody');
+  for (const c of rows) {
+    const row = document.createElement('tr');
+    for (const k of COLUMNS) {
+      const td = document.createElement('td');
+      td.textContent = k.text(c);
+      if (k.verdict && decided(c)) td.className = c.verdict;
+      row.appendChild(td);
+    }
+    body.appendChild(row);
+  }
+  el.replaceChildren(head, body);
+};
+
+const widths = new WeakMap();
+const redraw = (el) => {
+  if (el.dataset.run && !RUNS.includes(el.dataset.run)) {
+    el.textContent = el.dataset.draw === 'stat' ? '—' : 'Not measured at 20 rounds yet.';
+    return;
+  }
+  drawings[el.dataset.draw](el);
+  widths.set(el, el.clientWidth);
+};
+const all = () => document.querySelectorAll('[data-draw]').forEach(redraw);
+const resized = new ResizeObserver((entries) => {
+  for (const { target } of entries) if (target.dataset.draw !== 'table' && widths.get(target) !== target.clientWidth) redraw(target);
+});
+all();
+document.querySelectorAll('[data-draw]').forEach((el) => resized.observe(el));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', all);
+</script>
+</body>
+</html>
