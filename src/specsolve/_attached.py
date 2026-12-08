@@ -34,8 +34,9 @@ class Positions:
     """The product of *dims*, each coordinate at its row-major position.
 
     The positions are contiguous over the full product, the last dimension
-    running fastest. *sizes* are the dimensions' label counts, in the order of
-    *dims*.
+    running fastest. *sizes* say how many positions each dimension takes, in
+    the order of *dims*: [`AttachedSources.positions`][specsolve._attached.AttachedSources.positions]
+    gives each its label count.
     """
 
     dims: tuple[str, ...]
@@ -188,7 +189,7 @@ class AttachedSources:
 
     def product_size(self, dims: Iterable[str]) -> int:
         """How many coordinates the product of *dims* holds: one for each combination of their labels."""
-        return math.prod(self.dimensions[d].size for d in dims)
+        return self.positions(tuple(dims)).size
 
     def is_dense(self, parameter: str) -> bool:
         """Whether *parameter* has a row at every coordinate of the dimensions it declares.
