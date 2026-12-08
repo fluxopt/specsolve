@@ -106,15 +106,15 @@ answers compared with each other.
 - **A claim about every output, or every shape of answer, is one test over the
   list.** `OUTPUT_KINDS` names the tables an output carries and
   `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: in memory, pooled,
-  archived as it went, read and scanned. `test_outputs.py` runs both, so a new
-  output or a new shape is covered by being listed, and a reader's own module
-  keeps only what is particular to that reader.
+  archived as it went, read and scanned. `internals/answer/test_answer.py` runs
+  both, so a new output or a new shape is covered by being listed, and a
+  reader's own module keeps only what is particular to that reader.
 - **A slice of a sweep is compared with that slice solved alone, on data with
   no tie.** A serial sweep starts each slice from the one before, so at a point
   with two bases it ends on the other one, and the reduced costs and the basis
   differ with nothing wrong. `scenario_sources()` has such a point: `mid` opens
-  on a load of exactly wind's capacity. `test_outputs.py` moves every load off
-  it before it compares.
+  on a load of exactly wind's capacity. `internals/answer/test_answer.py` moves
+  every load off it before it compares.
 - **A test's docstring is one sentence and its `#nnn`.** What was wrong and
   how it was found are in the pull request the number names.
 - **Every test stands in a class.** A module gives each claim it makes a

@@ -1,4 +1,4 @@
-"""Every lap of a model's life, one row each, in `Model.timings`, from the inside: these tests patch a function or read a private name."""
+"""Every lap of a model's life, one row each, in `Model.timings`."""
 
 from __future__ import annotations
 
@@ -15,6 +15,19 @@ from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
 
+NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
+
+#: ``TIMINGS_SPEC`` with a coefficient on ``balance`` that the data gives.
+SCALED = {
+    **TIMINGS_SPEC,
+    'parameters': {**TIMINGS_SPEC['parameters'], 'eff': {'dims': ['t']}},
+    'constraints': {**TIMINGS_SPEC['constraints'], 'balance': {'dims': ['t'], 'expression': 'eff * p + q == load'}},
+}
+EFF = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.9, 0.8]})
+
+#: What a numbers-only update logs in the build: the splice, the one entry the numbers feed, then the sink tables.
+SPLICED = [('splice', None), ('constraint', 'balance'), ('sink_tables', None)]
+
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:
     """*laps* summed by phase, every phase present, in the order the phases run."""
@@ -26,48 +39,71 @@ def _clocks(metrics: sps.types.Metrics) -> dict[str, float]:
     return {phase: getattr(metrics, f'{phase}_seconds') for phase in PHASES}
 
 
-NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
+def _steps(model: sps.types.Model, phase: str) -> list[tuple[str, str | None]]:
+    return model.timings().filter(phase=phase).select('step', 'entry').rows()
+
+
+@pytest.fixture
+def delay(monkeypatch):
+    """Ten seconds added to the engine's clock by the first call of each function the test slows, and no real time."""
+    added = [0.0]
+    monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+
+    def slow(owner, name: str) -> None:
+        real, seen = getattr(owner, name), []
+
+        def slowed(*args, **kwargs):
+            seen.append(name)
+            if len(seen) == 1:
+                added[0] += 10.0
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, slowed)
+
+    return slow
 
 
 class TestTheLapsOfABuildAndItsRuns:
-    def test_the_laps_add_up_to_the_metrics_exactly(self):
-        """The whole log, summed by phase, is the model's whole-life metrics, to the last bits."""
-        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            model.solve()
-            model.update(TIMINGS_GROWN)
-            model.solve()
-            assert _by_phase(model.timings()) == pytest.approx(_clocks(model.metrics()), rel=1e-12), (
-                'the metrics are the log summed'
-            )
+    @pytest.mark.parametrize(
+        'objective', [pytest.param(True, id='with-an-objective'), pytest.param(False, id='with-no-objective')]
+    )
+    def test_a_build_logs_each_entry_and_its_stacking_in_build_order(self, objective):
+        """Each entry, then the two stacking steps; nothing for an objective the spec does not declare."""
+        spec = TIMINGS_SPEC if objective else {k: v for k, v in TIMINGS_SPEC.items() if k != 'objective'}
+        with sps.build(spec, TIMINGS_DATA) as model:
+            build = model.timings().filter(phase='build')
+        expected = [row for row in TIMINGS_BUILD if objective or row[0] != 'objective']
+        assert build.select('step', 'entry').rows() == expected, 'every step once, in the order the build takes them'
+        assert build.get_column('seconds').min() > 0, 'every step took some time'
 
-    def test_the_laps_of_an_update_of_numbers_alone_add_up_to_the_metrics(self):
-        """An update that reads again only the entries its numbers feed tiles its build as a full one does."""
-        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            model.solve()
-            model.update(NUMBERS)
-            model.solve()
-            assert _by_phase(model.timings()) == pytest.approx(_clocks(model.metrics()), rel=1e-12), (
-                'the metrics are the log summed, the splice included'
-            )
-
-    def test_each_run_adds_up_to_the_result_it_handed_back(self):
-        """A run is what the model took between handing back two results: that result's row."""
+    def test_each_run_is_the_laps_between_two_results_and_the_whole_log_is_the_metrics(self):
+        """A push and a reload: each run sums to its result's row, and the whole log to the metrics, to the last bits."""
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             results = [model.solve()]
-            model.update(TIMINGS_GROWN)
+            model.update(NUMBERS)
+            pending = model.timings().filter(run=1)
             results.append(model.solve())
+            model.update(TIMINGS_GROWN)
             model.update(TIMINGS_DATA)
             model.update(TIMINGS_GROWN)
             results.append(model.solve())
-            timings = model.timings()
+            timings, metrics = model.timings(), model.metrics()
+
+        assert set(pending.get_column('phase')) >= {'tidy', 'attach', 'build'}, 'an update opens the next run'
+        assert pending.filter(phase='build').select('step', 'entry').rows() == SPLICED, (
+            'new numbers at the old coordinates read `balance` again and nothing else, and no `matrix`'
+        )
         assert timings.get_column('run').unique().sort().to_list() == [0, 1, 2], 'one run per result handed back'
         for run, result in enumerate(results):
-            assert _by_phase(timings.filter(run=run)) == pytest.approx(_clocks(result.metrics), rel=1e-12), (
-                f'run {run} is its result'
-            )
-        assert timings.filter(run=2, phase='build', step='matrix').height == 2, (
-            'two builds before the third solve, both logged'
+            assert _by_phase(timings.filter(run=run)) == pytest.approx(_clocks(result.metrics), rel=1e-12), f'run {run}'
+        assert _by_phase(timings) == pytest.approx(_clocks(metrics), rel=1e-12), 'the metrics are the log summed'
+        assert timings.filter(run=2, phase='build', step='matrix').height == 3, 'three builds, every one logged'
+        assert timings.filter(step='solver_instance').height == metrics.solver_instances == 2, (
+            'the load and reload, not the push'
         )
+        solve = timings.filter(phase='solve')
+        assert solve.height == 3, 'one lap per solve'
+        assert solve.select(pl.col('step', 'entry').is_null().all()).row(0) == (True, True), 'no step inside a solve'
 
     def test_an_archive_landing_is_in_its_run_and_not_in_the_result(self, tmp_path):
         """The result's row is written into the archive, so it is frozen before the archive lands; its run is not."""
@@ -76,129 +112,10 @@ class TestTheLapsOfABuildAndItsRuns:
             run = _by_phase(model.timings().filter(run=0))
             whole = _clocks(model.metrics())
         assert run['archive'] > result.metrics.archive_seconds, 'the landing comes after the row it carries'
-        assert run == pytest.approx(whole, rel=1e-12), (
-            'and the run, with its landing, is the whole life of a model solved once'
-        )
+        assert run == pytest.approx(whole, rel=1e-12), 'the run, with its landing, is the life of a model solved once'
         others = {k: v for k, v in _clocks(result.metrics).items() if k != 'archive'}
         assert {k: v for k, v in run.items() if k != 'archive'} == pytest.approx(others, rel=1e-12), (
-            'every other phase is the result'
-        )
-
-    def test_a_slow_entry_shows_in_its_own_row(self, monkeypatch):
-        """Ten seconds added to one constraint's build land in that constraint's row and in no other."""
-        added = [0.0]
-        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-        real = assembly.Assembly._build_constraint
-
-        def slow(self, name, c):
-            if name == 'cap':
-                added[0] += 10.0
-            return real(self, name, c)
-
-        monkeypatch.setattr(assembly.Assembly, '_build_constraint', slow)
-        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            took = dict(
-                model.timings().filter(phase='build').select(pl.coalesce('entry', 'step'), 'seconds').iter_rows()
-            )
-        assert took['cap'] >= 10.0, 'the slowed constraint carries its delay'
-        assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
-
-    def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
-        """Ten seconds added to `balance`'s constant, read again on the old indices, land in its row alone."""
-        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            added = [0.0]
-            monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-            real = assembly.Assembly._constant_and_coefficients
-
-            def slow(self, name, *args):
-                if name == 'balance':
-                    added[0] += 10.0
-                return real(self, name, *args)
-
-            monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', slow)
-            model.update(NUMBERS)
-            took = model.timings().filter(phase='build', run=0).tail(3)
-        rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-        assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
-        assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, (
-            'and neither the splice nor the sink tables do'
-        )
-
-    def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
-        """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
-        spec = {
-            **TIMINGS_SPEC,
-            'parameters': {**TIMINGS_SPEC['parameters'], 'eff': {'dims': ['t']}},
-            'constraints': {
-                **TIMINGS_SPEC['constraints'],
-                'balance': {'dims': ['t'], 'expression': 'eff * p + q == load'},
-            },
-        }
-        eff = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.9, 0.8]})
-        with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:
-            added = [0.0]
-            monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-            real = assembly.Assembly._linear_query
-
-            def slow(self, *args, **kwargs):
-                added[0] += 10.0
-                return real(self, *args, **kwargs)
-
-            monkeypatch.setattr(assembly.Assembly, '_linear_query', slow)
-            model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
-            took = model.timings().filter(phase='build', run=0).tail(3)
-        assert took.select('step', 'entry').rows() == [
-            ('splice', None),
-            ('constraint', 'balance'),
-            ('sink_tables', None),
-        ], 'the coefficients are read again within the one constraint they scale'
-        rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-        assert rows['balance'] >= 10.0, 'the slowed coefficients carry their delay in their constraint row'
-
-    @pytest.mark.parametrize(
-        ('module', 'slowed', 'row'),
-        [
-            pytest.param('assembly', '_row_starts', 'matrix', id='matrix'),
-            pytest.param('assembly', '_stack', 'sink_tables', id='sink-tables-stacking-the-columns'),
-            pytest.param('assembly', 'BuiltModel', 'sink_tables', id='sink-tables-making-the-built-model'),
-        ],
-    )
-    def test_a_slow_step_outside_any_entry_shows_in_its_model_row(self, monkeypatch, module, slowed, row):
-        """What the build does around its entries is timed too: ten seconds added to a step land in its row."""
-        owner = {'assembly': assembly}[module]
-        added = [0.0]
-        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-        real = getattr(owner, slowed)
-
-        def slow(*args, **kwargs):
-            if slowed != '_stack' or args[1] is assembly._COLS:
-                added[0] += 10.0
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr(owner, slowed, slow)
-        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            took = dict(
-                model.timings().filter(phase='build').select(pl.coalesce('entry', 'step'), 'seconds').iter_rows()
-            )
-        assert took[row] >= 10.0, f'the slowed step lands in the {row} row'
-        assert max(s for entry, s in took.items() if entry != row) < 10.0, 'and in no other row'
-
-    def test_a_build_that_raises_keeps_the_laps_it_reached(self, monkeypatch):
-        """The entry that raised has its row; nothing after it does."""
-        real = assembly.Assembly._build_constraint
-
-        def fails(self, name, c):
-            if name == 'cap':
-                raise RuntimeError('the build fails here')
-            return real(self, name, c)
-
-        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)
-            with pytest.raises(RuntimeError, match='the build fails here'):
-                model.update(TIMINGS_DATA)
-            rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
-        assert rebuilt == TIMINGS_BUILD[:4], (
-            'the second build logs up to the entry that raised, it included, and nothing after'
+            'the rest is the result'
         )
 
     @pytest.mark.parametrize(
@@ -222,39 +139,93 @@ class TestTheLapsOfABuildAndItsRuns:
             clock.next_run()
         whole = clock.metrics(0, 0, 0).build_seconds
         assert all(clock.metrics(0, 0, 0, run).build_seconds <= whole for run in laps), (
-            "each run's share is no more than the whole"
+            "a run's share is within the whole"
         )
 
 
-class TestTheStepsOfAHandoff:
+class TestTheStepsOfEachPhase:
     @pytest.mark.parametrize(
-        ('owner', 'slowed', 'step'),
+        ('update', 'expected'),
         [
-            pytest.param(readback, 'matched_start', 'match', id='matching-a-start'),
-            pytest.param(Model, 'check_sink', 'capability', id='checking-the-solver'),
-            pytest.param(Highs, '_load', 'solver_instance', id='loading-a-new-solver'),
+            pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
+            pytest.param(NUMBERS, ['digest', 'match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
+            pytest.param(TIMINGS_GROWN, ['digest', 'match', 'capability', 'solver_instance', 'start'], id='a-reload'),
         ],
     )
-    def test_a_slow_step_of_a_handoff_lands_in_its_own_row(self, monkeypatch, owner, slowed, step):
-        """Ten seconds added to one step of a handoff land in that step's row and in no other."""
-        added = [0.0]
-        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-        real = getattr(owner, slowed)
-
-        def slow(*args, **kwargs):
-            added[0] += 10.0
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr(owner, slowed, slow)
+    def test_a_handoff_logs_the_same_steps_on_every_solver(self, solver_name, update, expected):
+        """A handoff that loads logs one new ``solver_instance``; one that keeps the solver pushes. Every solver alike."""
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-            model.solve(start=model.solve() if step == 'match' else 'previous')
-            took = model.timings().filter(phase='handoff').group_by('step').agg(pl.col('seconds').sum())
-        took = dict(took.iter_rows())
-        assert took[step] >= 10.0, f'the slowed step lands in {step}'
-        assert max(s for name, s in took.items() if name != step) < 10.0, 'and in no other step'
+            model.solve(solver_name=solver_name)
+            if update is not None:
+                model.update(update)
+                model.solve(solver_name=solver_name)
+            steps = model.timings().filter(phase='handoff', run=0 if update is None else 1).get_column('step')
+            handoff = model.timings().filter(phase='handoff').get_column('seconds').sum()
+            whole = model.metrics().handoff_seconds
+        assert steps.to_list() == expected, 'every step of the handoff, in the order it took them'
+        assert handoff == pytest.approx(whole, rel=1e-12), 'and the handoff still adds up'
+
+    def test_a_tidy_and_an_attach_log_each_source_they_read_again_and_keep_the_laps_a_refusal_reached(self):
+        """The paths read, each entry shaped, encoded and checked, then the fill, the specializing and the assumptions."""
+        with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
+            tidy, attach = _steps(model, 'tidy'), _steps(model, 'attach')
+            sums = _by_phase(model.timings())
+            whole = _clocks(model.metrics())
+            model.update({'load': TIMINGS_GROUPED_DATA['load']})
+            again = _steps(model, 'tidy')[len(tidy) :], _steps(model, 'attach')[len(attach) :]
+            stray = pl.DataFrame({'generator': ['g1', 'g3'], 'value': [10.0, 10.0]})
+            with pytest.raises(sps.errors.DataError):
+                model.update({'p_max': stray})
+            refused = _steps(model, 'attach')[len(attach) + len(again[1]) :]
+
+        assert (sums['tidy'], sums['attach']) == pytest.approx((whole['tidy'], whole['attach']), rel=1e-12), (
+            'tidy and attach add up'
+        )
+        assert tidy == [
+            ('read', None),
+            ('shape', 'bus'),
+            ('shape', 'generator'),
+            ('shape', 'gen_bus'),
+            ('shape', 'load'),
+            ('shape', 'p_max'),
+            ('shape', None),
+        ], 'every tidy step once, in order: the paths read at once, each entry by name, then the check over them all'
+        assert attach == [
+            ('encode', 'gen_bus'),
+            ('content', 'gen_bus'),
+            ('encode', 'load'),
+            ('content', 'load'),
+            ('encode', 'p_max'),
+            ('content', 'p_max'),
+            ('fill', None),
+            ('specialize', None),
+            ('assumptions', None),
+        ], 'every attach step once, in order: each relation and parameter encoded and checked by name'
+        assert again == (
+            [
+                ('read', None),
+                ('shape', 'bus'),
+                ('shape', 'generator'),
+                ('shape', 'gen_bus'),
+                ('shape', 'load'),
+                ('shape', None),
+            ],
+            [
+                ('encode', 'gen_bus'),
+                ('content', 'gen_bus'),
+                ('encode', 'load'),
+                ('content', 'load'),
+                ('fill', None),
+                ('specialize', None),
+                ('assumptions', None),
+            ],
+        ), 'a parameter an update keeps from the last build, p_max, is neither shaped, encoded nor checked'
+        assert refused == [('encode', 'gen_bus'), ('content', 'gen_bus'), ('encode', 'p_max')], (
+            'the rows up to the refused content check, none for it or after it, and none for the kept load'
+        )
 
 
-class TestTheStepsOfATidy:
+class TestASlowStepShowsInItsOwnRow:
     @pytest.mark.parametrize(
         ('owner', 'slowed', 'row'),
         [
@@ -273,23 +244,56 @@ class TestTheStepsOfATidy:
             pytest.param(attaching, 'settle', ('attach', 'specialize', None), id='the-conditions-settled'),
             pytest.param(attaching, 'specialized', ('attach', 'specialize', None), id='the-program-rewritten'),
             pytest.param(attaching, 'check_assumptions', ('attach', 'assumptions', None), id='the-assumptions'),
+            pytest.param(
+                assembly.Assembly, '_build_constraint', ('build', 'constraint', 'balance'), id='a-constraint-entry'
+            ),
+            pytest.param(assembly, '_row_starts', ('build', 'matrix', None), id='the-matrix'),
+            pytest.param(assembly.sinks, 'SinkTables', ('build', 'sink_tables', None), id='sink-tables-stacked'),
+            pytest.param(assembly, 'BuiltModel', ('build', 'sink_tables', None), id='sink-tables-making-the-model'),
+            pytest.param(Model, 'check_sink', ('handoff', 'capability', None), id='checking-the-solver'),
+            pytest.param(Highs, '_load', ('handoff', 'solver_instance', None), id='loading-a-new-solver'),
+            pytest.param(readback, 'matched_start', ('handoff', 'match', None), id='matching-a-start'),
         ],
     )
-    def test_a_slow_step_of_a_tidy_or_an_attach_lands_in_its_own_row(self, monkeypatch, owner, slowed, row):
-        """Ten seconds added to one step of a tidy or an attach land in that step's row and in no other."""
-        added = [0.0]
-        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-        real = getattr(owner, slowed)
-        seen = []
-
-        def slow(*args, **kwargs):
-            seen.append(slowed)
-            if len(seen) == 1:
-                added[0] += 10.0
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr(owner, slowed, slow)
+    def test_ten_seconds_added_to_one_step_land_in_that_steps_row_and_in_no_other(self, delay, owner, slowed, row):
+        """What the build does around its entries is timed too, and so is every step of a tidy, an attach and a handoff."""
+        delay(owner, slowed)
         with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
+            model.solve(start=model.solve(start='previous'))
             took = model.timings().select('phase', 'step', 'entry', 'seconds').rows()
         slowest = [(phase, step, entry) for phase, step, entry, seconds in took if seconds >= 10.0]
         assert slowest == [row], 'the slowed step, the first of its kind, holds the ten seconds alone'
+
+    @pytest.mark.parametrize(
+        ('slowed', 'update'),
+        [
+            pytest.param('_constant_and_coefficients', NUMBERS, id='a-constant'),
+            pytest.param('_linear_query', {'eff': EFF.with_columns(pl.col('value') * 0.5)}, id='a-coefficient'),
+        ],
+    )
+    def test_an_entry_read_again_shows_in_its_own_row(self, delay, slowed, update):
+        """Ten seconds added to re-reading `balance` on the old indices land in its row, not in the splice or a `matrix`."""
+        with sps.build(SCALED, TIMINGS_DATA | {'eff': EFF}) as model:
+            delay(assembly.Assembly, slowed)
+            model.update(update)
+            took = model.timings().filter(phase='build', run=0).tail(3)
+        assert took.select('step', 'entry').rows() == SPLICED, 'read again within the one constraint they feed'
+        rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
+        assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
+        assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, 'and neither the splice nor the tables'
+
+    def test_a_build_that_raises_keeps_the_laps_it_reached(self, monkeypatch):
+        """The entry that raised has its row; nothing after it does."""
+        real = assembly.Assembly._build_constraint
+
+        def fails(self, name, c):
+            if name == 'cap':
+                raise RuntimeError('the build fails here')
+            return real(self, name, c)
+
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)
+            with pytest.raises(RuntimeError, match='the build fails here'):
+                model.update(TIMINGS_DATA)
+            rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
+        assert rebuilt == TIMINGS_BUILD[:4], 'the second build logs up to the raising entry, nothing after'

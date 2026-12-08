@@ -1,4 +1,4 @@
-"""The phases a solve is clocked in add up to the call, and each step is clocked in the phase that names it, from the inside: these tests patch a function or read a private name."""
+"""The phases a solve is clocked in add up to the call, and each step is clocked in the phase that names it."""
 
 from __future__ import annotations
 
@@ -120,51 +120,61 @@ def _slowed(real: Callable[..., object], clock: Clock) -> Callable[..., object]:
     return slow
 
 
-#: Each step a solve into an archive takes: where it lives, its name there, and
-#: the phase it is clocked in. A step reached through two names is slowed
-#: under both.
+#: Each step a solve into an archive takes: where it lives, its name there, the
+#: phase it is clocked in, and whether it comes before the answer's row is taken.
 STEPS = [
-    pytest.param([(_api, 'as_spec')], 'load', id='the spec read'),
-    pytest.param([(_api, 'as_program')], 'load', id='the program compiled'),
-    pytest.param([(_api, 'tidy_sources')], 'tidy', id='the sources read'),
-    pytest.param([(_api, 'encoded')], 'attach', id='the sources encoded'),
-    pytest.param([(attaching, 'check_assumptions')], 'attach', id='the assumptions checked'),
-    pytest.param([(_api, 'attach')], 'attach', id='the sources attached'),
-    pytest.param([(assembly, 'sparse_parameters')], 'build', id='the sparse parameters counted'),
-    pytest.param([(assembly.Assembly, 'run')], 'build', id='the entries assembled'),
-    pytest.param([(_api.Model, '_read_start')], 'handoff', id='the start read'),
-    pytest.param([(readback, 'matched_start')], 'handoff', id='the start matched'),
-    pytest.param([(_api.sinks, 'loaded')], 'handoff', id='the solver loaded'),
-    pytest.param([(Solver, 'start_from_values')], 'handoff', id='the start given to the solver'),
-    pytest.param([(Solver, 'run')], 'solve', id='the solver run'),
-    pytest.param([(readback, 'result')], 'readback', id='the vectors by coordinate'),
-    pytest.param([(_api.Model, '_with_record_fields')], 'readback', id='the record filled'),
-    pytest.param([(Result, '_save')], 'archive', id='the answer written'),
-    pytest.param([(_archive_layout, '_write_catalogs')], 'archive', id='the catalog written'),
-    pytest.param([(_archive_layout, '_pack')], 'archive', id='the zip packed'),
+    pytest.param(_api, 'as_spec', 'load', True, id='the spec read'),
+    pytest.param(_api, 'as_program', 'load', True, id='the program compiled'),
+    pytest.param(_api, 'tidy_sources', 'tidy', True, id='the sources read'),
+    pytest.param(_api, 'encoded', 'attach', True, id='the sources encoded'),
+    pytest.param(attaching, 'check_assumptions', 'attach', True, id='the assumptions checked'),
+    pytest.param(_api, 'attach', 'attach', True, id='the sources attached'),
+    pytest.param(assembly, 'sparse_parameters', 'build', True, id='the sparse parameters counted'),
+    pytest.param(assembly.Assembly, 'run', 'build', True, id='the entries assembled'),
+    pytest.param(_api.Model, '_read_start', 'handoff', True, id='the start read'),
+    pytest.param(readback, 'matched_start', 'handoff', True, id='the start matched'),
+    pytest.param(_api.sinks, 'loaded', 'handoff', True, id='the solver loaded'),
+    pytest.param(Solver, 'start_from_values', 'handoff', True, id='the start given to the solver'),
+    pytest.param(Solver, 'run', 'solve', True, id='the solver run'),
+    pytest.param(readback, 'result', 'readback', True, id='the vectors by coordinate'),
+    pytest.param(_api.Model, '_with_record_fields', 'readback', True, id='the record filled'),
+    pytest.param(Result, '_save', 'archive', True, id='the answer written'),
+    pytest.param(_archive_layout, '_write_catalogs', 'archive', True, id='the catalog written'),
+    pytest.param(_archive_layout, '_pack', 'archive', True, id='the zip packed'),
+    pytest.param(_api, 'carried_sources', 'archive', False, id='the carried sources, after the archive lands'),
 ]
 
 
 class TestThePhasesAddUpToTheCall:
-    def test_the_phases_are_the_metrics_clocks_in_the_order_they_run(self):
-        assert PHASES == (
-            'load',
-            'tidy',
-            'attach',
-            'build',
-            'handoff',
-            'solve',
-            'readback',
-            'write',
-            'archive',
-        ), 'one clock per phase, from the spec as given to the archive on disk'
+    def test_the_phases_are_the_metrics_clocks_in_order_and_an_archive_reads_back_what_it_took(
+        self, dispatch_yaml, dispatch_table_inputs, tmp_path
+    ):
+        """One clock per phase, from the spec as given to the archive on disk, and a lap takes no other phase."""
+        assert PHASES == ('load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write', 'archive'), (
+            'one clock per phase, in the order the phases run'
+        )
+        assert get_args(Phase) == PHASES, 'a phase no Metrics column carries would be dropped from every archive'
+        result = sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case')
+        taken = sps.read_archive(tmp_path / 'case').metrics
+        assert taken == result.metrics._replace(specsolve_run='case'), 'read_archive reads the row back, with its run'
+        assert taken.phases['phase'].to_list() == list(PHASES), 'the table a report pastes: one row per phase, in order'
+        assert taken.phases['seconds'].to_list() == [getattr(taken, f'{phase}_seconds') for phase in PHASES], (
+            "a row's seconds are its column"
+        )
 
     @pytest.mark.parametrize('suffix', [pytest.param('.zip', id='a zip'), pytest.param('', id='a directory')])
     @pytest.mark.parametrize('with_assumption', [False, True], ids=['the build attaches', 'the assumptions attach'])
     def test_the_phases_add_up_to_a_build_solved_into_an_archive(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path, clock, suffix, with_assumption
+        self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock, suffix, with_assumption
     ):
-        """From the spec as given to the archive on disk, every second is in one phase."""
+        """Every second is in one phase, even where the runner takes the CPU away after the last lap, as #2227 found."""
+        real = _clock.Clock.next_run
+
+        def paused(self: _clock.Clock) -> None:
+            time.sleep(4 * SLACK)
+            real(self)
+
+        monkeypatch.setattr(_clock.Clock, 'next_run', paused)
         spec = _with_assumption(dispatch_yaml) if with_assumption else dispatch_yaml
         out = tmp_path / f'case{suffix}'
         timed = _timed(_archived(spec, dispatch_table_inputs, out), out, clock)
@@ -173,24 +183,23 @@ class TestThePhasesAddUpToTheCall:
         assert entered == set(PHASES) - {'write'}, 'a solve into an archive enters every phase but writing a model file'
         timed.check()
 
-    def test_the_phases_add_up_across_a_write_an_update_and_a_second_solve(
+    def test_the_phases_add_up_across_a_write_an_update_and_a_second_solve_and_each_answer_carries_its_share(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, clock
     ):
-        """The model's clocks accumulate over its life, and still account for all of it."""
+        """The model's clocks accumulate over its life; two answers split them, and every phase adds back up."""
         load = dispatch_table_inputs['load']
-        halved = {'load': load.with_columns(value=load['value'] * 0.5)}
         out = tmp_path / 'case.zip'
+        answers = []
 
         def call() -> sps.types.Model:
             model = sps.build(dispatch_yaml, dispatch_table_inputs)
             model.write(tmp_path / 'model.lp')
-            model.solve()
-            model.update(halved)
-            model.solve(archive=out)
+            answers.append(model.solve())
+            model.update({'load': load.with_columns(value=load['value'] * 0.5)})
+            answers.append(model.solve(archive=out))
             return model
 
         timed = _timed(call, out, clock)
-
         assert all(spent > 0 for spent in timed.kept.values()), f'this model entered every phase: {timed.kept}'
         entered = {phase for phase, spent in timed.recorded.items() if spent > 0}
         assert entered == set(PHASES) - {'load', 'write'}, (
@@ -199,96 +208,59 @@ class TestThePhasesAddUpToTheCall:
         )
         timed.check()
 
-    def test_each_answer_carries_its_share_and_the_shares_add_up_to_the_model(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path
-    ):
-        """Two answers of one model split its clocks between them, and every phase adds back up."""
-        load = dispatch_table_inputs['load']
-        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
-            model.write(tmp_path / 'model.lp')
-            first = model.solve()
-            model.update({'load': load.with_columns(value=load['value'] * 0.5)})
-            second = model.solve(archive=tmp_path / 'case.zip')
-            kept = model.metrics()
-        assert first.metrics is not None and second.metrics is not None, 'a solve hands back what it took'
-        assert (first.metrics.solves, second.metrics.solves, kept.solves) == (1, 1, 2), (
-            'a row per answer, one solve each'
-        )
-        assert first.metrics.load_seconds > 0, 'the first answer carries the load'
-        assert second.metrics.load_seconds == 0, 'and the second does not carry it again'
-        assert first.metrics.write_seconds > 0, 'a write before a solve is in that answer'
-        assert second.metrics.write_seconds == 0, 'and in no later one'
-        shared = {phase: _clocks(first.metrics)[phase] + _clocks(second.metrics)[phase] for phase in PHASES}
-        whole = _clocks(kept)
+        first, second = (answer.metrics for answer in answers)
+        assert (first.solves, second.solves) == (1, 1), 'a row per answer, one solve each'
+        assert first.load_seconds > 0, 'the first answer carries the load'
+        assert second.load_seconds == 0, 'and the second does not carry it again'
+        assert first.write_seconds > 0, 'a write before a solve is in that answer'
+        assert second.write_seconds == 0, 'and in no later one'
+        shared = {phase: _clocks(first)[phase] + _clocks(second)[phase] for phase in PHASES}
         assert {phase: shared[phase] for phase in PHASES if phase != 'archive'} == pytest.approx(
-            {phase: whole[phase] for phase in PHASES if phase != 'archive'}
+            {phase: timed.kept[phase] for phase in PHASES if phase != 'archive'}
         ), 'every second outside the archive is in exactly one answer'
-        assert shared['archive'] <= whole['archive'], 'the landing comes after the row, so only the model holds it'
-        assert second.metrics == sps.read_archive(tmp_path / 'case.zip').metrics._replace(specsolve_run=None), (
-            'the answer handed back carries the row its archive recorded'
+        assert shared['archive'] <= timed.kept['archive'], 'the landing comes after the row, so only the model holds it'
+        assert second == sps.read_archive(out).metrics._replace(specsolve_run=None), (
+            'the answer carries its archived row'
         )
 
-    def test_a_lap_takes_only_a_phase_a_metrics_column_carries(self):
-        """A phase clocked under a name no `Metrics` column carries would be dropped from every archive."""
-        assert get_args(Phase) == PHASES, 'the phases a lap is typed to take are the Metrics clocks, in order'
-
-    def test_the_phases_table_reads_the_clocks_in_the_order_they_run(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path
-    ):
-        """The table a report pastes: one row per phase and its seconds."""
-        sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case.zip')
-        taken = sps.read_archive(tmp_path / 'case.zip').metrics
-        table = taken.phases
-
-        assert table['phase'].to_list() == list(PHASES), 'one row per phase, in the order the phases run'
-        assert table['seconds'].to_list() == [getattr(taken, f'{phase}_seconds') for phase in PHASES], (
-            "each row's seconds are its Metrics column"
-        )
+    @pytest.mark.parametrize(
+        'call',
+        [
+            pytest.param(lambda model, tmp_path, load: model.solve(archive=tmp_path / 'case.zip'), id='a solve'),
+            pytest.param(lambda model, tmp_path, load: model.update({'load': load}), id='an update'),
+            pytest.param(lambda model, tmp_path, load: model.write(tmp_path / 'model.lp'), id='a write'),
+        ],
+    )
+    def test_time_between_calls_is_in_no_phase(self, dispatch_yaml, dispatch_table_inputs, tmp_path, call):
+        """Each call starts the clock, so a caller who waits between two calls is not billed for the wait."""
+        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            before = _clocks(model.metrics())
+            time.sleep(WAIT)
+            started = time.perf_counter()
+            call(model, tmp_path, dispatch_table_inputs['load'])
+            wall = time.perf_counter() - started
+            after = _clocks(model.metrics())
+        grown = {phase: after[phase] - before[phase] for phase in PHASES}
+        assert sum(grown.values()) <= wall, f'the wait before the call is in a phase: {grown} sum past the call, {wall}'
 
 
 class TestEachStepIsClockedInThePhaseThatNamesIt:
-    @pytest.mark.parametrize(('steps', 'phase'), STEPS)
+    @pytest.mark.parametrize(('owner', 'name', 'phase', 'in_the_row'), STEPS)
     def test_a_slow_step_shows_in_its_own_phase(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock, steps, phase
+        self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock, owner, name, phase, in_the_row
     ):
-        """A step that takes longer is found in the phase that names it, and the phases still add up."""
+        """A step that takes longer is found in the phase that names it, in the answer's row unless it comes after."""
         earlier = sps.solve(dispatch_yaml, dispatch_table_inputs)
         start: sps.types.Start = {'primal': {'p': earlier.primal('p')}}
-        for owner, name in steps:
-            monkeypatch.setattr(owner, name, _slowed(getattr(owner, name), clock))
+        monkeypatch.setattr(owner, name, _slowed(getattr(owner, name), clock))
         out = tmp_path / 'case.zip'
         timed = _timed(_archived(dispatch_yaml, dispatch_table_inputs, out, start=start), out, clock)
 
-        assert timed.recorded[phase] >= DELAY, f'the slowed step is recorded in {phase!r}: {timed.recorded}'
+        assert timed.kept[phase] >= DELAY, f"the slowed step is in the model's {phase!r} clock: {timed.kept}"
+        assert (timed.recorded[phase] >= DELAY) is in_the_row, f'and in the row only if before it: {timed.recorded}'
         others = {other: spent for other, spent in timed.kept.items() if other != phase}
         assert all(spent < DELAY for spent in others.values()), f'and in no other phase: {others}'
         timed.check()
-
-    def test_a_slow_step_after_the_archive_lands_shows_in_the_models_archive_clock(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
-    ):
-        """The answer is handed the sources its archive carries after the archive lands, and that is the archive's too."""
-        monkeypatch.setattr(_api, 'carried_sources', _slowed(_api.carried_sources, clock))
-        out = tmp_path / 'case.zip'
-        timed = _timed(_archived(dispatch_yaml, dispatch_table_inputs, out), out, clock)
-
-        assert timed.kept['archive'] >= DELAY, f"the slowed step is in the model's archive clock: {timed.kept}"
-        assert timed.recorded['archive'] < DELAY, f'and not in the row, written before it: {timed.recorded}'
-        timed.check()
-
-    def test_a_pause_off_the_cpu_leaves_no_step_unclocked(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
-    ):
-        """A runner that takes the CPU away after the last lap, as #2227 found on CI, is no step the laps missed."""
-        real = _clock.Clock.next_run
-
-        def paused(self: _clock.Clock) -> None:
-            time.sleep(4 * SLACK)
-            real(self)
-
-        monkeypatch.setattr(_clock.Clock, 'next_run', paused)
-        out = tmp_path / 'case.zip'
-        _timed(_archived(dispatch_yaml, dispatch_table_inputs, out), out, clock).check()
 
     def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
@@ -312,23 +284,3 @@ class TestEachStepIsClockedInThePhaseThatNamesIt:
         others = {other: spent for other, spent in timed.kept.items() if other != 'handoff'}
         assert all(spent < DELAY for spent in others.values()), f'and in no other phase: {others}'
         timed.check()
-
-    @pytest.mark.parametrize(
-        'call',
-        [
-            pytest.param(lambda model, tmp_path, load: model.solve(archive=tmp_path / 'case.zip'), id='a solve'),
-            pytest.param(lambda model, tmp_path, load: model.update({'load': load}), id='an update'),
-            pytest.param(lambda model, tmp_path, load: model.write(tmp_path / 'model.lp'), id='a write'),
-        ],
-    )
-    def test_time_between_calls_is_in_no_phase(self, dispatch_yaml, dispatch_table_inputs, tmp_path, call):
-        """Each call starts the clock, so a caller who waits between two calls is not billed for the wait."""
-        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
-            before = _clocks(model.metrics())
-            time.sleep(WAIT)
-            started = time.perf_counter()
-            call(model, tmp_path, dispatch_table_inputs['load'])
-            wall = time.perf_counter() - started
-            after = _clocks(model.metrics())
-        grown = {phase: after[phase] - before[phase] for phase in PHASES}
-        assert sum(grown.values()) <= wall, f'the wait before the call is in a phase: {grown} sum past the call, {wall}'
