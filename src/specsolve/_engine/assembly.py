@@ -537,8 +537,7 @@ class Assembly:
         matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], _MATRIX), None))
         if computed is not None:
             matrix, magnitudes = computed, (1.0, 1.0)
-        if linear:
-            _record(self.measured.coefficients, name, magnitudes)
+        _record(self.measured.coefficients, name, magnitudes)
         return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if terms.quadratic else None
 
     def _linear_query(self, placement: indices.Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
@@ -677,7 +676,8 @@ class Assembly:
         coverage.refuse_undefined_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
         facts_tables = collected_all(
-            _share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)
+            share.lazy().select(_coefficient_facts()) if keys == (COL,) else _share_facts(share.lazy(), keys)
+            for keys, share in zip(asked, stacked, strict=True)
         )
         collapsed = {}
         for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
@@ -951,25 +951,35 @@ def _magnitudes(facts: Mapping[str, float | None]) -> tuple[float, float] | None
     return (min(lows), max(highs)) if lows else None
 
 
-def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
-    """One row read off *share* in one collect: what [`_collapsed_share`][] and the coverage check decide on.
+def _coefficient_facts() -> list[pl.Expr]:
+    """What a share's coefficients say in whatever order its rows run.
 
     ``#null`` and ``#non_finite``, the undefined coefficients
     [`refuse_undefined_coefficients`][specsolve._engine.coverage.refuse_undefined_coefficients]
-    counts; ``#zero``, whether a coefficient is exactly zero; ``#ordered``,
-    whether the rows run in key order; ``#repeated``, whether two neighbours
-    share every key; ``#max <key>``, each key's largest value; and
-    [`_magnitude_facts`][] of its coefficients.
+    counts; ``#zero``, whether a coefficient is exactly zero; and
+    [`_magnitude_facts`][] of them.
     """
     coeff = pl.col(COEFF)
-    return share.select(
+    return [
         coeff.null_count().alias('#null'),
         coeff.is_finite().not_().sum().alias('#non_finite'),
         coeff.eq(0).any().alias('#zero'),
+        *_magnitude_facts((COEFF,)),
+    ]
+
+
+def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
+    """One row read off *share* in one collect: what [`_collapsed_share`][] and the coverage check decide on.
+
+    [`_coefficient_facts`][], and the order of its rows: ``#ordered``,
+    whether they run in key order; ``#repeated``, whether two neighbours
+    share every key; and ``#max <key>``, each key's largest value.
+    """
+    return share.select(
+        *_coefficient_facts(),
         _in_key_order(keys).all().alias('#ordered'),
         _tied(keys).any().alias('#repeated'),
         *(pl.col(k).max().alias(f'#max {k}') for k in keys),
-        *_magnitude_facts((COEFF,)),
     )
 
 
@@ -982,7 +992,8 @@ def _collapsed_share(
 ) -> tuple[pl.DataFrame, tuple[float, float] | None]:
     """*share* in key order, repeated keys summed and zeros dropped, with polars asked only for what *facts* say changes.
 
-    *facts* are [`_share_facts`][] of *share*. An unordered share is sorted
+    *facts* are [`_share_facts`][] of *share*, or [`_coefficient_facts`][]
+    alone where *space* is given. An unordered share is sorted
     and read again; a repeat, once in order, is summed by
     [`_summed_in_order`][] without asking polars again; a zero alone is
     filtered out. A cancelling pair becomes a zero only at the sum, so the
