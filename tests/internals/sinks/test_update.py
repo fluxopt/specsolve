@@ -177,9 +177,9 @@ def _same_diagnostics(model: Any, reference: Any, where: str) -> None:
 @pytest.fixture
 def spliced(monkeypatch) -> list[bool]:
     """One entry per update that read new numbers onto the standing build rather than building again."""
-    real = _api.spliced_model
+    real = assembly.Assembly.splice
     took: list[bool] = []
-    monkeypatch.setattr(_api, 'spliced_model', lambda *args: took.append(True) or real(*args))
+    monkeypatch.setattr(assembly.Assembly, 'splice', lambda *args: took.append(True) or real(*args))
     return took
 
 

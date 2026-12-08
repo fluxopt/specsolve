@@ -140,16 +140,6 @@ class BuiltModel:
     tables: sinks.SinkTables
 
 
-def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
-    """Build every entry of the program *attached* holds into the sink tables; one that raises returns no model.
-
-    *measured* takes what the build measures as it goes, and *lap* ends a lap
-    of ``build`` at each step.
-    """
-    measured.sparse = sparse_parameters(attached)
-    return Assembly(attached, measured, lap).run()
-
-
 class Assembly:
     """One build in progress: the mutable half, discarded once [`run`][] or [`splice`][] has frozen it.
 
@@ -160,9 +150,17 @@ class Assembly:
     def __init__(self, attached: AttachedSources, measured: Measured, lap: Lap) -> None:
         """Start a build of the program *attached* holds, the expressions it reads twice collected into memory.
 
-        It collects in memory where the columns or the rows the model would
-        have with no ``where``, whichever is more, stay within [`IN_MEMORY_REACH`][].
+        *measured* takes the parameters attached short of their product now,
+        and what the build measures as it goes; *lap* ends a lap of ``build``
+        at each step. It collects in memory where the columns or the rows the
+        model would have with no ``where``, whichever is more, stay within
+        [`IN_MEMORY_REACH`][].
         """
+        measured.sparse = {
+            name: (attached.product_size(p.dims), attached.parameter_rows[name])
+            for name, p in attached.program.parameters.items()
+            if p.dims and not attached.is_dense(name)
+        }
         self.program = attached.program
         self.lap = lap
         self.attached = attached
@@ -184,7 +182,7 @@ class Assembly:
         self.collects_in_memory = reach <= IN_MEMORY_REACH
 
     def run(self) -> BuiltModel:
-        """Build every entry, then freeze what they produced.
+        """Build every entry, then freeze what they produced; one that raises returns no model.
 
         A variable builds after the variables its ``where:`` reads, a cycle
         ending the walk, and in the program's order otherwise. Quadratic
@@ -246,7 +244,14 @@ class Assembly:
         return model
 
     def splice(self, standing: BuiltModel, changed: Collection[str]) -> BuiltModel:
-        """*standing* with every share that reads *changed* read again and spliced over its entry's run of indices."""
+        """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
+
+        Where [`numbers_only`][] holds, the tables a full build of the data
+        gives. The laps are ``splice``, one per entry read again, ``sink_tables``.
+
+        Raises:
+            DataError: A value the new data leaves out, as a full build would.
+        """
         self.variables.update(standing.variables)
         self.constraints.update(standing.constraints)
         tables = standing.tables
@@ -602,15 +607,6 @@ class Assembly:
         return linear, quad, constant
 
 
-def sparse_parameters(attached: AttachedSources) -> dict[str, tuple[int, int]]:
-    """``name -> (coordinates, rows)`` for each parameter attached sparse."""
-    return {
-        name: (attached.product_size(p.dims), attached.parameter_rows[name])
-        for name, p in attached.program.parameters.items()
-        if p.dims and not attached.is_dense(name)
-    }
-
-
 def numbers_only(
     compiled: Program,
     built: BuiltModel,
@@ -618,7 +614,7 @@ def numbers_only(
     attached: AttachedSources,
     changed: Collection[str],
 ) -> bool:
-    """Whether *changed* changes only numbers [`spliced_model`][] can read again, so *built* keeps its indices.
+    """Whether *changed* changes only numbers [`Assembly.splice`][] can read again, so *built* keeps its indices.
 
     No name may decide which coordinates exist (a ``where``, a region, a
     shift's or window's amount, what *compiled* is [`specialized_on`][]) or
@@ -657,27 +653,6 @@ def numbers_only(
         return new.select(pl.len()).pipe(collected).item() == 0
 
     return all(same_coordinates(name) for name in changed)
-
-
-def spliced_model(
-    built: BuiltModel,
-    attached: AttachedSources,
-    changed: Collection[str],
-    measured: Measured,
-    lap: Lap,
-) -> BuiltModel:
-    """*built* with every bound, constant, linear coefficient and objective that reads *changed* read again.
-
-    The tables a full build of the same data gives where [`numbers_only`][]
-    holds. *measured* is *built*'s, updated for what was read. *lap* logs
-    ``splice``, a row per entry read again, the ``objective``, then
-    ``sink_tables``; a constraint's coefficients are spliced within its row.
-
-    Raises:
-        DataError: A bound, constant, coefficient or objective the new
-            data leaves without a value, as a full build would.
-    """
-    return Assembly(attached, measured, lap).splice(built, changed)
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
