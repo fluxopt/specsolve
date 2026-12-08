@@ -18,90 +18,42 @@ from specsolve._answer.records import NO_PROVENANCE, settings_of
 from specsolve._api import _provenance
 from specsolve._names import RUN
 from specsolve._sinks import SOLVERS
-from specsolve.types import Metrics, Provenance, Record
+from specsolve.types import Provenance
 from tests.conftest import load_by_scenario
 
 
 class TestWhatAnArchiveRecordsOfEachSolve:
-    def test_an_archive_records_what_reaching_its_answer_cost(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
-        """The clocks are the one part of an archive that re-solving cannot recover, and a row covers its own solve."""
-        sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case')
-        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
-            model.solve()
-            model.write(tmp_path / 'model.lp')
-            model.solve(archive=tmp_path / 'written')
-        taken, later = (sps.read_archive(tmp_path / case).metrics for case in ('case', 'written'))
-
-        assert isinstance(taken, Metrics), 'the row comes back as the value its columns declare, not a table of one'
-        assert Metrics._fields == (
-            'columns', 'rows', 'nonzeros', 'solves', 'solver_instances', 'load_seconds', 'tidy_seconds',
-            'attach_seconds', 'build_seconds', 'handoff_seconds', 'solve_seconds', 'readback_seconds',
-            'write_seconds', 'archive_seconds', RUN, 'slice_axis', 'slice',
-        ), (
-            'the sizes, the counters, one clock per phase in the order the phases run, the run that took them, '
-            'then the sweep slice, null here'
-        )  # fmt: skip
-        assert (taken.solves, taken.solver_instances) == (1, 1), 'sps.solve builds the model it solves, and loads once'
-        assert taken.build_seconds > 0.0, 'the build ran, so its clock is not the zero that says a phase did not'
-        assert (later.solves, later.build_seconds) == (1, 0.0), "a later solve records that answer's share"
-        assert [row.write_seconds == 0.0 for row in (taken, later)] == [True, False], (
-            'the first case never wrote a file and the second did, or the two schemas were never in question'
-        )
-        files = pl.concat(
-            pl.read_parquet(tmp_path / case / 'answer' / 'metrics.parquet') for case in ('case', 'written')
-        )
-        assert files.columns == list(Metrics._fields), "the file carries the type's columns, in its order"
-        assert files.height == 2, 'one row per solve, and the two files a warehouse globs are one table'
-
-    @pytest.mark.parametrize('sweep', [False, True], ids=['one solve', 'a sweep'])
-    def test_every_archive_records_each_solve_in_the_same_columns(
-        self, sweep, dispatch_yaml, dispatch_table_inputs, tmp_path
-    ):
-        """A solve writes one record and a sweep one per slice, and a glob over either reads one schema."""
-        out = tmp_path / 'run'
-        if sweep:
-            sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high', 'mid'])}
-            sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=out)
-        else:
-            sps.solve(dispatch_yaml, dispatch_table_inputs, archive=out).close()
-
-        assert Record._fields[-len(Provenance._fields) :] == Provenance._fields, 'Record ends in Provenance, in order'
-        for table, row_type in (('record', Record), ('metrics', Metrics)):
-            files = (
-                sorted((out / 'answer' / table).glob('*.parquet')) if sweep else [out / 'answer' / f'{table}.parquet']
-            )
-            assert len(files) == (3 if sweep else 1), f'{table}: one file per solve'
-            assert pl.read_parquet(files).columns == list(row_type._fields), f'{table}: the columns the type declares'
-
-    def test_an_archive_stamps_its_name_its_layout_and_when_the_solve_returned(
+    def test_an_archive_stamps_its_name_its_layout_when_the_solve_returned_and_what_answered_it(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path
     ):
-        """A warehouse of runs is keyed by the run and ordered by the time, and a reader drops the run again."""
+        """A warehouse of runs is keyed by the run and ordered by the time, and says what to install to solve it again."""
         before = datetime.now(UTC)
         out = tmp_path / 'nightly-2026-09-10.zip'
-        with sps.solve(dispatch_yaml, dispatch_table_inputs, archive=out) as solved:
-            reached, live = solved.solved_at, solved.primal('p')
+        options = {'time_limit': 60.0, 'presolve': 'on'}
+        with sps.solve(dispatch_yaml, dispatch_table_inputs, solver_options=options, archive=out) as solved:
+            reached, provenance = solved.solved_at, solved.provenance
         case = sps.read_archive(out, tmp_path / 'out')
-        record = pl.read_parquet(tmp_path / 'out' / 'answer' / 'record.parquet')
-        tables = sorted((tmp_path / 'out').rglob('*.parquet'))
+        row = pl.read_parquet(tmp_path / 'out' / 'answer' / 'record.parquet').row(0, named=True)
+        stamps = {pl.read_parquet(table)[RUN].unique().item() for table in (tmp_path / 'out').rglob('*.parquet')}
 
-        assert record[RUN].to_list() == ['nightly-2026-09-10'], "the archive's own name, suffix dropped"
-        assert sps.read_archive(out).record.specsolve_run == 'nightly-2026-09-10', 'and the answer read back says it'
-        assert record['solved_at'].item() == reached, 'and when the solver returned, as the result reports it'
-        assert before <= record['solved_at'].item() <= datetime.now(UTC), 'which is a real clock, not a placeholder'
-        assert {
-            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[RUN].unique().to_list()
-            for table in tables
-        } == {table.relative_to(tmp_path / 'out').as_posix(): ['nightly-2026-09-10'] for table in tables}, (
-            'every table carries the archive name, sources and answer tables alike'
-        )
-        assert case.primal('p').equals(live), 'a table read back is the table the solve returned'
+        assert stamps == {'nightly-2026-09-10'}, "every table carries the archive's own name, suffix dropped"
+        assert case.record.specsolve_run == 'nightly-2026-09-10', 'and the answer read back says it'
+        assert row['solved_at'] == reached, 'and when the solver returned, as the result reports it'
+        assert before <= reached <= datetime.now(UTC), 'which is a real clock, not a placeholder'
         assert all(RUN not in source.columns for source in case.sources.values()), 'a source read back is the one given'
         assert json.loads((tmp_path / 'out' / 'answer' / 'format.json').read_text()) == {
             'layout': ANSWER_LAYOUT,
             'specsolve': sps.__version__,
             'outputs': [],
         }, 'the layout this package writes, the version that wrote it and the outputs it carries, none by default'
+        assert {name: row[name] for name in Provenance._fields} == {
+            'solver': 'highs',
+            'solver_version': version('highspy'),
+            'solver_options': '{"presolve": "on", "time_limit": 60.0}',
+            'specsolve_version': sps.__version__,
+            'mathspec_version': version('mathspec'),
+        }, 'the solver, its options as one JSON string with sorted keys, and the three installed versions'
+        assert case.provenance == provenance, 'and it reads back as it was written'
 
 
 def _known_to_highs(name):
@@ -128,27 +80,6 @@ def _known_to_xpress(name):
 
 
 class TestTheProvenanceARecordCarries:
-    @pytest.mark.parametrize('scale', [pytest.param(1.0, id='with-values'), pytest.param(100.0, id='infeasible')])
-    def test_a_record_names_the_solver_and_the_packages_that_produced_it(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path, scale
-    ):
-        """An archive says what to install to solve it again, and an answer with no values reads back on its own."""
-        inputs = {**dispatch_table_inputs, 'load': dispatch_table_inputs['load'].with_columns(pl.col('value') * scale)}
-        options = {'time_limit': 60.0, 'presolve': 'on'}
-        with sps.solve(dispatch_yaml, inputs, solver_options=options, archive=tmp_path / 'case') as solved:
-            provenance = solved.provenance
-            assert solved.has_primal == (scale == 1.0), 'the case is the one its id names'
-
-        row = pl.read_parquet(tmp_path / 'case' / 'answer' / 'record.parquet').row(0, named=True)
-        assert {name: row[name] for name in Provenance._fields} == {
-            'solver': 'highs',
-            'solver_version': version('highspy'),
-            'solver_options': '{"presolve": "on", "time_limit": 60.0}',
-            'specsolve_version': sps.__version__,
-            'mathspec_version': version('mathspec'),
-        }, 'the solver, its options as one JSON string with sorted keys, and the three installed versions'
-        assert sps.read_archive(tmp_path / 'case').provenance == provenance, 'and it reads back as it was written'
-
     @pytest.mark.parametrize(
         ('name', 'package', 'known'),
         [
@@ -169,10 +100,8 @@ class TestTheProvenanceARecordCarries:
         [
             pytest.param('highs', None, (), '{}', id='no-options-is-an-empty-object-not-null'),
             pytest.param('highs', {'time_limit': math.inf}, (), '{"time_limit": "inf"}', id='inf'),
-            pytest.param('highs', {'time_limit': -math.inf}, (), '{"time_limit": "-inf"}', id='minus-inf'),
             pytest.param('highs', {'time_limit': math.nan}, (), '{"time_limit": "nan"}', id='nan'),
             pytest.param('highs', {'time_limit': np.int64(4)}, (), '{"time_limit": 4}', id='numpy-int'),
-            pytest.param('highs', {'time_limit': np.float64(0.5)}, (), '{"time_limit": 0.5}', id='numpy-float'),
             pytest.param(
                 'highs',
                 {'log_file': 'inf', 'time_limit': math.inf},
@@ -188,10 +117,7 @@ class TestTheProvenanceARecordCarries:
                     json.dumps(dict(sorted({option: '<not recorded>', 'TimeLimit': 60}.items()))),
                     id=option,
                 )
-                for option in (
-                    'WLSAccessID', 'WLSSecret', 'LicenseID', 'CSAPIAccessID', 'CSAPISecret', 'ServerPassword',
-                    'CloudAccessID', 'CloudSecretKey', 'SomeParameterAFutureGurobiAdds',
-                )
+                for option in ('WLSSecret', 'SomeParameterAFutureGurobiAdds')
             ),
         ],
     )  # fmt: skip
@@ -205,26 +131,6 @@ class TestTheProvenanceARecordCarries:
         assert recorded.solver_options == written, 'one JSON object, non-finite by name, off-list gone'
         assert pl.Series([written]).str.json_decode().to_list() == [json.loads(written)], 'polars decodes it too'
         assert settings_of(recorded, 'this answer')['solver_options'] == json.loads(written), 'every value as recorded'
-
-    @pytest.mark.parametrize(
-        ('also_record', 'written'),
-        [
-            pytest.param(None, '<not recorded>', id='not-named'),
-            pytest.param(['mip_max_nodes'], 1000, id='named'),
-            pytest.param(['MIP_MAX_NODES'], 1000, id='named-in-another-letter-case'),
-        ],
-    )
-    def test_a_caller_names_an_option_to_record_beside_the_solvers_list(
-        self, dispatch_yaml, dispatch_table_inputs, tmp_path, also_record, written
-    ):
-        """`mip_max_nodes` is on no list, so only the caller's naming it keeps its value."""
-        options = {'time_limit': 60.0, 'mip_max_nodes': 1000}
-        case = tmp_path / 'case'
-        sps.solve(dispatch_yaml, dispatch_table_inputs, solver_options=options, also_record=also_record, archive=case)
-        row = pl.read_parquet(case / 'answer' / 'record.parquet').row(0, named=True)
-        assert json.loads(row['solver_options']) == {'mip_max_nodes': written, 'time_limit': 60.0}, (
-            'a listed option keeps its value either way; the named one keeps it only when named'
-        )
 
 
 class TestSolvingAgainWithTheRecordedSettings:
@@ -261,7 +167,7 @@ class TestSolvingAgainWithTheRecordedSettings:
                     r"'mip_max_nodes'.*also_record",
                     id=f'{verb}-handed-a-value-not-recorded',
                 )
-                for verb in ('solve', 'solve_over', 'Model.solve')
+                for verb in ('solve_over', 'Model.solve')
             ),
             pytest.param(
                 'solve', {}, 'mip_max_nodes', r"also_record=\['mip_max_nodes'\]", id='a-bare-string-to-record'

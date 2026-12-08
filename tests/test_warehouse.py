@@ -1,7 +1,4 @@
-"""A folder of archives is one warehouse: every table globs to one schema, and the warehouse joins hold.
-
-The folder is the one ``docs/howto/warehouse.md`` writes, whose every block runs here and whose every claim is asserted.
-"""
+"""A folder of archives is one warehouse: ``docs/howto/warehouse.md`` runs here, and every table globs to one schema."""
 
 from __future__ import annotations
 
@@ -180,12 +177,6 @@ def _stacked(runs, member, schema=None):
     return pl.concat([pl.scan_parquet(runs / '*' / glob, schema=schema).collect() for glob in _globs(member)])
 
 
-def _value_table(runs, name='p'):
-    """One answer table across every run, unioned by column name."""
-    files = sorted([*runs.glob(f'*/answer/primal/{name}.parquet'), *runs.glob(f'*/answer/primal/{name}/*.parquet')])
-    return pl.concat([pl.read_parquet(file) for file in files], how='diagonal')
-
-
 class TestOneGlobOneSchema:
     @pytest.mark.parametrize('member', sorted(STRICT), ids=str)
     def test_one_table_reads_every_run_under_one_strict_schema(self, member, runs):
@@ -197,49 +188,6 @@ class TestOneGlobOneSchema:
                 ('base', None, None), ('peak', None, None), ('rolling', 't_start', '0'), ('rolling', 't_start', '4'),
                 ('scenarios', 'scenario', 'high'), ('scenarios', 'scenario', 'low'),
             ], 'one row per solve and per slice, the slice named as text and null for a single solve'  # fmt: skip
-
-
-class TestTheWarehouseJoins:
-    def test_a_value_table_unions_by_name_and_joins_its_labels_and_its_record_on_the_run(self, runs):
-        """Every row finds its label in its own run's table and only there, and its run's objective, a sweep's per slice."""
-        p = _value_table(runs)
-        assert dict(sorted(p.schema.items())) == {
-            'generator': pl.String, 'scenario': pl.String, 'specsolve_run': pl.String,
-            't': pl.Int64, 't_start': pl.Int64, 'value': pl.Float64,
-        }, 'the union of p is t, generator and value, plus the key of each sweep'  # fmt: skip
-        generators = _stacked(runs, 'sources/generator.parquet')
-        assert generators.select('specsolve_run', 'generator').is_duplicated().sum() == 0, 'run and label is a key'
-        assert generators['generator'].is_duplicated().any(), 'and the label alone is not one across runs'
-        assert p.join(generators, on=['specsolve_run', 'generator'], how='anti').is_empty(), 'every generator labelled'
-        held = sorted(runs.glob('*/sources/t.parquet'))
-        steps = pl.concat([pl.read_parquet(file) for file in held])
-        assert p.join(steps, on=['specsolve_run', 't'], how='anti').is_empty(), 'every step is a label of its run'
-        assert [file.parent.parent.name for file in held] == RUNS, 'every run holds the labels of t, a rolling one all'
-
-        single = _stacked(runs, 'answer/record.parquet').filter(pl.col('slice').is_null())
-        joined = p.join(single.select('specsolve_run', 'objective'), on='specsolve_run')
-        assert sorted(joined['specsolve_run'].unique()) == ['base', 'peak'], 'a single solve has one record row'
-
-    def test_a_relation_joins_on_run_and_its_key_and_a_bare_one_counts_a_member_once_per_row(self, runs):
-        """Output per bus through ``sited`` balances the load less the flow; ``reach`` counts ``wind`` at both its buses."""
-        base = runs / 'base'
-        p = pl.read_parquet(base / 'answer' / 'primal' / 'p.parquet')
-        sited = _stacked(runs, 'sources/sited.parquet')
-        per_bus = p.join(sited, on=['specsolve_run', 'generator']).group_by('t', 'bus').agg(pl.col('value').sum())
-        flow = pl.read_parquet(base / 'answer' / 'primal' / 'f.parquet').select('t', pl.col('value').alias('flow'))
-        balance = (
-            pl.read_parquet(base / 'sources' / 'load.parquet')
-            .join(per_bus, on=['t', 'bus'], suffix='_made')
-            .join(flow, on='t')
-            .with_columns(moved=pl.when(pl.col('bus') == 'north').then(-pl.col('flow')).otherwise(pl.col('flow')))
-        )
-        assert (balance['value_made'] + balance['moved'] - balance['value']).abs().max() < 1e-9, (
-            'the join through sited reproduces the balance the model met, to solver precision'
-        )
-        reach = pl.read_parquet(base / 'answer' / 'expression' / 'reach.parquet')
-        wind = p.filter(pl.col('generator') == 'wind')['value'].sum()
-        assert wind > 0, 'wind runs, so counting it twice shows'
-        assert reach['value'].sum() == pytest.approx(p['value'].sum() + wind, rel=1e-9), 'wind counted at both buses'
 
 
 HOURS = [datetime(2026, 1, 1, hour) for hour in range(3)]

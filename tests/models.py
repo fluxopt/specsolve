@@ -713,11 +713,6 @@ ACTIVITY_RTOL = 1e-9
 # ---------------------------------------------------------------------------
 
 
-def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec, Mapping[str, object]]:
-    """The pair every verb takes, read off an archive."""
-    return archive.spec, archive.sources
-
-
 def archive_written(spec, sources, out: Path, outputs: frozenset[Output] = frozenset()) -> Path:
     """The archive a solve writes, which is the only way one is made."""
     with sps.solve(spec, sources, archive=out, outputs=outputs):
