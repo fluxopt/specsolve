@@ -983,7 +983,8 @@ class TestThePositionalHandoff:
         with sps.build(spec, sources) as model:
             primal = pl.Series('value', np.arange(model._built.tables.column_count, dtype=np.float64))
             dual = pl.Series('value', np.arange(model._built.tables.row_count, dtype=np.float64))
-            primals, duals, _ = readback.read_back(model._built, primal, dual, None)
+            primals = readback._per_entry(model._built, 'variables', primal)
+            duals = readback._per_entry(model._built, 'constraints', dual)
             assert 'SORT' not in primals['p'].explain(optimized=False), (
                 'assigning the solver indices already ordered this'
             )
