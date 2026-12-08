@@ -24,8 +24,8 @@ from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT, other_layout, write_format, write_spec, write_whole
 from specsolve._collect import collected
+from specsolve._inputs import as_program
 from specsolve._names import RESERVED_PREFIX, RUN, VALUE
-from specsolve._sources import as_program
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:

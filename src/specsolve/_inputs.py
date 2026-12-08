@@ -1,0 +1,206 @@
+"""What a spec and its sources may arrive as, how a source is read as a table, and [`as_program`][], the one function every verb compiles a spec through.
+
+A caller's table is read through the Arrow PyCapsule protocol, so neither
+pyarrow nor pandas is a dependency. A ``pandas.Series`` is unwrapped first, and
+only when pandas is already imported. An expression the file never named
+passes through [`as_program`][] too: [`expression_node`][] splices it into the
+spec as a named one. This sits above both lanes because nothing in the engine
+or a sink may see the spec as written (docs/development/architecture.md, hard
+rule 2).
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+import polars as pl
+from mathspec import to_spec
+from mathspec.program import Program
+
+from specsolve import _parquet as parquet
+from specsolve._names import VALUE, refuse_reserved
+from specsolve.errors import LanguageError, SpecsolveError
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    import pandas as pd
+    from mathspec.program import Expression
+    from mathspec.spec import Spec
+
+
+#: Not a ``Program``: compiling has no inverse.
+type SpecLike = str | Path | Mapping[str, object] | Spec
+
+
+def as_spec(spec: SpecLike) -> Spec:
+    """*spec* as the spec it is, whatever shape it arrived in."""
+    if isinstance(spec, Program):
+        raise SpecsolveError(
+            'a compiled Program is not a spec this takes. Compiling has no inverse, so an answer from one '
+            'could not say which document it came back from, and nothing built from one could be archived. '
+            'Pass what it was compiled from — a path, a mapping, or mathspec.to_spec() of either, which is '
+            'the form worth keeping, since it carries its program. '
+            'sps.check() still hands back the Program, for reading.'
+        )
+    return to_spec(spec)
+
+
+def as_program(spec: SpecLike) -> Program:
+    """*spec* as a program, refusing what this package cannot build or keep apart; every verb compiles through here."""
+    program = as_spec(spec).program
+    if program.given:
+        given = program.given
+        read = sorted({*given.parameters, *given.variables, *given.constraints, *given.expressions, *given.conditions})
+        raise LanguageError(
+            f'this spec reads {", ".join(repr(name) for name in read)} under given:, which another file declares, '
+            f'so it is a fragment of a model rather than the whole of one. Compose it with the files that declare '
+            f'them first: mathspec.merge([...]) folds each given name into the file that introduces it.'
+        )
+    if program.piecewise:
+        named = ', '.join(f"'{name}'" for name in program.piecewise)
+        raise LanguageError(
+            f'piecewise: {named} is still a curve, and specsolve builds only the rows a curve is expanded into. '
+            f"Expand it first: to_spec(spec).expand('piecewise') keeps every sos: block for a sink that "
+            f'takes a set, and to_spec(spec).expand() expands the sets into binaries too.'
+        )
+    flat = (
+        *(('dimension', name) for name in program.dimensions),
+        *(('relation', name) for name in program.relations),
+        *(('parameter', name) for name in program.parameters),
+        *(('variable', name) for name in program.variables),
+        *(('named expression', name) for name in program.expressions),
+    )
+    for namespace in (flat, tuple(('constraint', name) for name in program.constraints)):
+        seen: dict[str, tuple[str, str]] = {}
+        for kind, name in namespace:
+            if (earlier := seen.get(name.casefold())) is not None:
+                raise SpecsolveError(
+                    f"{kind} '{name}' and {earlier[0]} '{earlier[1]}' differ only by case, and one answer "
+                    f'on disk cannot hold both: an entry is written as a file named after it, and a '
+                    f'case-insensitive filesystem — a stock macOS volume, a stock Windows one — folds the '
+                    f'two into one, so the second overwrites the first and one name comes back carrying '
+                    f"the other's values. Tell them apart by a suffix rather than a capital: 'p_rated' "
+                    f"beside 'p'."
+                )
+            seen[name.casefold()] = (kind, name)
+    named_by = (
+        *((f"{kind} '{name}'", name) for kind, name in flat),
+        *(
+            (f"column '{role}' of relation '{relation}'", role)
+            for relation, declared in program.relations.items()
+            for role, _ in declared.columns
+        ),
+        *((f"constraint '{name}'", name) for name in program.constraints),
+        *((f"sos set '{name}'", name) for name in program.sos),
+        *((f"assumption '{name}'", name) for name in program.assumptions),
+    )
+    for which, name in named_by:
+        refuse_reserved(name, which)
+    for name in program.dimensions:
+        if name.casefold() == VALUE:
+            raise SpecsolveError(
+                f"dimension '{name}' has the name of the column {VALUE!r}, which holds the numbers beside the "
+                f"dimensions in a parameter's table and in every table an answer comes back as. Query engines "
+                f'read column names without case, so the two columns would collide in any letter case. Rename it.'
+            )
+    return program
+
+
+def expression_node(spec: Spec, expression: str | Mapping[str, object]) -> Expression:
+    """*expression* as the node it compiles to, spliced into *spec* under a name no section of it declares."""
+    written = spec.to_dict()
+    taken = {name for section in written.values() if isinstance(section, dict) for name in section}
+    name = '_evaluated'
+    while name in taken:
+        name += '_'
+    section = written.get('expressions')
+    written['expressions'] = {**section, name: expression} if isinstance(section, dict) else {name: expression}
+    return as_program(written).expressions[name].expression
+
+
+# ---------------------------------------------------------------------------
+# a source as a table
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class ArrowTable(Protocol):
+    """Any table that exposes the Arrow PyCapsule stream — pyarrow, DuckDB, ibis — read without importing it."""
+
+    def __arrow_c_stream__(self, requested_schema: object = None) -> object: ...
+
+
+#: The Python type of each dtype a dimension may declare (`mathspec.program.DimensionDtype`).
+type Label = int | float | str | datetime
+
+#: Anything a verb takes under one name of ``sources``. A pandas Series is
+#: spelled once per dtype because pandas types ``Series`` invariantly.
+type Source = (
+    str
+    | Path
+    | pl.DataFrame
+    | pl.LazyFrame
+    | pd.DataFrame
+    | pd.Series[float]
+    | pd.Series[int]
+    | pd.Series[bool]
+    | pd.Series[str]
+    | pd.Series[datetime]
+    | ArrowTable
+    | Mapping[Label, float]
+    | Collection[Label]
+    | float
+)
+
+
+def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:
+    """One source as a lazy table, or ``None`` where it is not table-shaped; the one place a string is a parquet path.
+
+    A pandas Series over one of *dims* has its index promoted to a column,
+    named after the dimension where it has no name: renaming a named level
+    would transpose the data when two dimensions share a label space. A pandas
+    table is read column by column, without pyarrow: an object array through a
+    list, so ``nan`` becomes a null rather than a string, and a datetime in a
+    unit polars does not read, as ``pd.to_datetime`` gives a date, cast to
+    microseconds first.
+    """
+    if isinstance(obj, (str, Path)):
+        parquet.require(f'a source given as the path {str(obj)!r}')
+        return parquet.scan(obj)
+    if isinstance(obj, pl.LazyFrame):
+        return obj
+    if isinstance(obj, pl.DataFrame):
+        return obj.lazy()
+    if 'pandas' in sys.modules:
+        import pandas as pd
+
+        if isinstance(obj, pd.Series):
+            if len(dims) != 1:
+                return None
+            obj = (obj.rename_axis(dims[0]) if obj.index.name is None else obj).rename(VALUE).reset_index()
+        if isinstance(obj, pd.DataFrame):
+            columns: dict[str, object] = {}
+            for name in obj.columns:
+                values = obj[name].to_numpy()
+                if values.dtype == object:
+                    kept = [None if v is None or (isinstance(v, float) and v != v) else v for v in values]
+                    columns[name] = pl.Series(name, kept, strict=False)
+                elif values.dtype.kind == 'M' and values.dtype.name not in {
+                    'datetime64[ms]',
+                    'datetime64[us]',
+                    'datetime64[ns]',
+                }:
+                    columns[name] = values.astype('datetime64[us]')
+                else:
+                    columns[name] = values
+            return pl.DataFrame(columns).lazy()
+    if isinstance(obj, ArrowTable):
+        try:
+            return pl.DataFrame(obj).lazy()
+        except (TypeError, ValueError, pl.exceptions.PolarsError):
+            return None
+    return None

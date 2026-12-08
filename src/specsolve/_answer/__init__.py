@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     import polars as pl
 
     from specsolve._answer.records import Metrics, Record
-    from specsolve._sources import Label
+    from specsolve._inputs import Label
 
 #: What an answer carries only where the solve asked for it with ``outputs=``,
 #: beside the primal, the duals and the declared expressions it always

@@ -32,24 +32,16 @@ from specsolve._answer.result import Result
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
 from specsolve._collect import collected
+from specsolve._encoding import encoded, read_start, refuse_unknown_statuses
 from specsolve._engine import readback
 from specsolve._engine.assembly import Measured, numbers_only, spliced_model
 from specsolve._engine.assembly import build as build_model
 from specsolve._engine.attaching import attach
+from specsolve._inputs import as_program, as_spec, as_table, expression_node
 from specsolve._messages import unknown_name_message
 from specsolve._names import VALUE
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import (
-    as_program,
-    as_spec,
-    as_table,
-    encoded,
-    expression_node,
-    read_start,
-    refuse_unknown_sources,
-    refuse_unknown_statuses,
-    tidy_sources,
-)
+from specsolve._sources import refuse_unknown_sources, tidy_sources
 from specsolve._sweep.sweep import Sweep
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -63,8 +55,8 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._sources import Label, Source, SpecLike
-    from specsolve._sweep.solve_over import Axis, Slice
+    from specsolve._inputs import Label, Source, SpecLike
+    from specsolve._sweep.axes import Axis, Slice
 
 
 def check(spec: SpecLike) -> Program:

@@ -13,10 +13,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._sources import as_program
+from specsolve._inputs import as_program
+from specsolve._sweep import axes
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
-from specsolve._sweep.solve_over import axis_from
 from tests.conftest import EXECUTORS, Inline, answer_of, entered
 from tests.models import (
     SOLVE_OVER_DISPATCH,
@@ -181,7 +181,7 @@ class TestAnAxisIsAValue:
     )
     def test_an_axis_reads_back_from_the_json_of_its_dict(self, axis):
         """``to_dict`` is plain data: through JSON and back, it is the axis it was."""
-        assert axis_from(json.loads(json.dumps(axis.to_dict()))) == axis
+        assert axes.axis_from(json.loads(json.dumps(axis.to_dict()))) == axis
 
 
 class TestWhatIsRefusedBeforeASliceIsCut:
@@ -260,7 +260,7 @@ class TestExecutors:
         from mathspec import _validation as validation
         from mathspec.spec import Spec
 
-        from specsolve import _sources as inputs
+        from specsolve import _inputs as inputs
 
         parsed: list[object] = []
         original = validation.to_spec
@@ -301,7 +301,7 @@ class TestAWindowIsCutAsASingleSolveReads:
     ):
         """A labels table lists the labels every slice has, so cut by the axis each slice would be over other labels."""
         with (
-            mock.patch.object(driver, '_cut', side_effect=AssertionError('the axis cut the sources')),
+            mock.patch.object(axes, '_cut', side_effect=AssertionError('the axis cut the sources')),
             pytest.raises(sps.errors.DataError, match=re.escape(match)) as refused,
         ):
             sps.solve_over(spec, sources(), axis)

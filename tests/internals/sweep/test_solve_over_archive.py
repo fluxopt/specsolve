@@ -15,11 +15,11 @@ import specsolve as sps
 from specsolve import _archive_layout as archive_layout
 from specsolve._answer import whole_kind_reason
 from specsolve._answer.layout import read_reasons, write_reasons, write_whole
+from specsolve._inputs import as_program
 from specsolve._names import RUN
-from specsolve._sources import as_program
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
-from specsolve._sweep.solve_over import Slice, as_built
+from specsolve._sweep.axes import Slice, as_built
 from specsolve.types import Metrics, Record
 from tests.conftest import (
     DISPATCH_SPEC,

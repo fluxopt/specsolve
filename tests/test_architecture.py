@@ -508,9 +508,9 @@ class TestThePublicApi:
             return {part.strip() for part in annotation.split('|')}
 
         upstream = members(str(inspect.signature(to_spec).parameters['spec'].annotation))
-        ours = members(type_alias_value(PKG / '_sources.py', 'SpecLike'))
+        ours = members(type_alias_value(PKG / '_inputs.py', 'SpecLike'))
         assert upstream == ours and 'Program' not in ours, (
-            f'the language takes {sorted(upstream)} and specsolve._sources.SpecLike takes {sorted(ours)} — '
+            f'the language takes {sorted(upstream)} and specsolve._inputs.SpecLike takes {sorted(ours)} — '
             f'every shape the language reads a spec from, and not the compiled Program'
         )
 
@@ -644,9 +644,9 @@ class TestTheSinksAndTheSharedFunctions:
             for node in ast.walk(ast.parse(path.read_text()))
             if isinstance(node, ast.Attribute) and node.attr == 'program' and isinstance(node.value, ast.Call)
         }
-        assert reading == {'_sources.py'}, (
+        assert reading == {'_inputs.py'}, (
             f'a program is read off a freshly opened model in {sorted(reading)}; every lane compiles through '
-            f'_sources.as_program, which is what refuses a spec this package cannot build or write down'
+            f'_inputs.as_program, which is what refuses a spec this package cannot build or write down'
         )
 
     def test_every_parquet_file_goes_through_one_module(self):

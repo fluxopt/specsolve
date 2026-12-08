@@ -12,7 +12,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import specsolve as sps
-from specsolve import _api, _sources
+from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import COL
 from specsolve._sinks import SOLVERS
@@ -656,7 +656,7 @@ class TestWhatAnUpdateReadsAgain:
         ('held', 'check'),
         [
             pytest.param(_sources, 'checked_parameter', id='shape'),
-            pytest.param(_sources, '_refuse_unknown_or_repeated_coordinates', id='content'),
+            pytest.param(_encoding, '_refuse_unknown_or_repeated_coordinates', id='content'),
         ],
     )
     def test_an_update_checks_again_only_the_parameters_it_can_change(

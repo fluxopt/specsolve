@@ -25,9 +25,10 @@ from specsolve._answer.result import read_result
 from specsolve._api import build
 from specsolve._archive_layout import INPUTS_LAYOUT, opened
 from specsolve._collect import collected
+from specsolve._inputs import expression_node
 from specsolve._names import RUN
-from specsolve._sources import expression_node
-from specsolve._sweep.solve_over import as_built, axis_from, cut_slices
+from specsolve._sweep.axes import as_built, axis_from
+from specsolve._sweep.solve_over import cut_slices
 from specsolve._sweep.sweep import Sweep, slice_tables
 from specsolve.errors import LayoutError, SpecsolveError
 
@@ -37,8 +38,8 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer.result import Result
-    from specsolve._sources import Label, Source
-    from specsolve._sweep.solve_over import Axis
+    from specsolve._inputs import Label, Source
+    from specsolve._sweep.axes import Axis
 
 
 @dataclass(frozen=True)

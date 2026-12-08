@@ -49,7 +49,7 @@ except ModuleNotFoundError as exc:
 
 
 from specsolve._api import attach_sources
-from specsolve._sources import as_program, as_spec, expression_node
+from specsolve._inputs import as_program, as_spec, expression_node
 from tests.linopy_lane._notes import note
 from tests.linopy_lane.builder import _eval, build_model
 from tests.linopy_lane.coverage import check_read_divisors_cover
@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from typing import Any
 
-    from specsolve._sources import Source, SpecLike
+    from specsolve._inputs import Source, SpecLike
 
 linopy.options['semantics'] = 'v1'
 

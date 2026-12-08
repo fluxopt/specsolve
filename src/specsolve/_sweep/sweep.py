@@ -47,8 +47,8 @@ if TYPE_CHECKING:
     from specsolve._answer import Output, Reasons
     from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import SolverSettings
-    from specsolve._sources import Label, Source
-    from specsolve._sweep.solve_over import Axis
+    from specsolve._inputs import Label, Source
+    from specsolve._sweep.axes import Axis
 
 
 @dataclass(frozen=True)

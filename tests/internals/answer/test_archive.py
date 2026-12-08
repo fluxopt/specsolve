@@ -17,8 +17,9 @@ from specsolve import _archive_layout as archive_layout
 from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import INPUTS_LAYOUT, _staging_for
+from specsolve._inputs import as_program
 from specsolve._names import RUN
-from specsolve._sources import as_program, attachable, tidy_sources
+from specsolve._sources import attachable, tidy_sources
 from tests.conftest import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,

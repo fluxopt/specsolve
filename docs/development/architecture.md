@@ -29,7 +29,7 @@ flowchart TB
 
     SPEC -->|"the entries to attach against"| SRC
     SRC["<b>_sources.py</b> — flat<br/>data → the tidy tables, by name<br/><i>tidy_sources, the one function both lanes read data through</i>"]
-    SRC --> ENC["<b>_sources.encoded</b> — flat<br/>the tidy tables in their dimensions' own types<br/><i>labels known, no coordinate twice, no row refused missing</i>"]
+    SRC --> ENC["<b>_encoding.py</b> — flat<br/>the tidy tables in their dimensions' own types<br/><i>labels known, no coordinate twice, no row refused missing</i>"]
 
     PROGRAM -->|"outside the program:<br/>LanguageError naming the construct"| ERR["load error<br/>(no fallback)"]
     PROGRAM -->|"the program"| QUERIES
@@ -85,7 +85,7 @@ flowchart TB
 - **Data reaches a build through one function, in seven steps.**
   `_api.attach_sources` reads a caller's sources and returns them twice: as
   the tidy tables, and as a build reads them. `tidy_sources` reads each
-  source and holds it to its shape. `_sources.encoded` turns each label into
+  source and holds it to its shape. `_encoding.encoded` turns each label into
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
   refuses to lack one. `attaching.attach` fills the missing rows a divisor or
@@ -94,7 +94,7 @@ flowchart TB
   two need only what the
   spec declares and sit outside the engine. The last needs the program's
   expressions and conditions. The linopy lane calls `attach_sources` too.
-- **One function decides what either lane builds.** `_sources.as_program`, which
+- **One function decides what either lane builds.** `_inputs.as_program`, which
   every verb compiles a spec through, returns a `Program` or raises
   `LanguageError`. `DataError` is what a source failed to supply. A spec the language accepts and this lane cannot build raises
   `SpecsolveError`, naming the rewrite.
@@ -129,7 +129,7 @@ flowchart TB
     DATA[("sources<br/>parquet paths · tables · sequences")]
 
     subgraph LOAD["load · Model.__init__"]
-        READSPEC["read, checked and compiled by mathspec<br/><i>as_spec and as_program, _sources.py</i>"]
+        READSPEC["read, checked and compiled by mathspec<br/><i>as_spec and as_program, _inputs.py</i>"]
     end
     SPECFILE --> READSPEC
     READSPEC --> PROGRAM(["Spec and Program"])
@@ -146,7 +146,7 @@ flowchart TB
 
     subgraph ATTACH["attach · attach_sources, _api.py"]
         direction TB
-        subgraph ENC["encoded, _sources.py"]
+        subgraph ENC["encoded, _encoding.py"]
             direction TB
             ENCODE["<b>encode</b> · per relation and parameter<br/>each column into its dimension's type"]
             CONTENT["<b>content</b> · per relation and parameter<br/>every label known, no coordinate twice, no refused gap"]
@@ -178,7 +178,7 @@ flowchart TB
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
         DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
-        MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _sources.py</i>"]
+        MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/tables.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
@@ -327,7 +327,7 @@ the dependency claims.*
    `_engine/` is functions over frozen values: `attach`, `build` and the
    read-back. `Model` holds the build, the solver and the clock between calls.
 3. **One language, two builds, and linopy only in the linopy lane.** Both pass
-   `_sources.as_program`, and nothing under `src/` imports linopy. The three files
+   `_inputs.as_program`, and nothing under `src/` imports linopy. The three files
    that build on one side only are in
    [Verification](verification.md#the-same-language-but-not-every-build).
 4. **A YAML file is self-contained.** No Python-side state may change what a
@@ -408,7 +408,7 @@ engine keeps the indices and reads again only the entries they feed
 integer are a column type, `sos:` is a table of its own, and `Spec.expand` writes
 a formulation out.
 
-**A table is the boundary in both directions.** `_sources.py` reads a caller's
+**A table is the boundary in both directions.** `_inputs.py` reads a caller's
 table through the Arrow PyCapsule protocol, and a `Result` hands back polars.
 
 **Sinks read the sink tables** (`SinkTables`): `cols`, `obj`, `rows` and the
@@ -425,7 +425,9 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `errors.py` | public: the error tree |
 | `_api.py` | the functions that take a spec, `Model`, which holds a build and its solver and runs the lifecycle, and `Start` |
 | `_clock.py` | the clock a model's life is timed on: its laps, its runs, and the solves each run took |
-| `_sources.py` | what every function takes (`SpecLike`, `Source`), the compile (`as_program`), a caller's data read into tidy tables (`tidy_sources`), encoded and checked (`encoded`), and a start read against a build |
+| `_inputs.py` | what every function takes (`SpecLike`, `Source`), the compile (`as_program`), and a caller's table read through the Arrow PyCapsule protocol |
+| `_sources.py` | a caller's data read into tidy tables, each shaped to its declared columns (`tidy_sources`) |
+| `_encoding.py` | `encoded`: the tidy tables in their dimensions' own types, each checked against its labels and coordinates, and a start read against a build |
 | `_archive_layout.py` | what an archive holds, and the writing of one |
 | `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
 | `_collect.py` | how polars materialises a lazy table |
@@ -447,7 +449,8 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one |
 | `_answer/layout.py` | an answer on disk, written and read back, and the `ANSWER_LAYOUT` stamp |
 | `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |
-| `_sweep/solve_over.py` | a sweep's driver: the axes, the slices they cut, one plan per slice, folded |
+| `_sweep/axes.py` | how a sweep cuts its sources, what each slice is built from, and the stitch back |
+| `_sweep/solve_over.py` | a sweep's driver: one plan per slice, folded |
 | `_sweep/sweep.py` | `Sweep`, and its answer as an archive holds it, written slice by slice and read back |
 
 **The lane imports nothing else from the package but `errors.py` and
@@ -466,7 +469,7 @@ The names the code uses for its own parts. The names a caller meets are in
   and is what every build is checked against.
 
 **Compile** and **specialize**
-: Compile turns a spec into its `Program`, through `_sources.as_program`,
+: Compile turns a spec into its `Program`, through `_inputs.as_program`,
   the one function every verb compiles a spec through. Specialize rewrites
   that program with what the data
   [settled](../reference/glossary.md#how-it-runs): each atom of a condition,
@@ -557,7 +560,7 @@ The names the code uses for its own parts. The names a caller meets are in
   with `specsolve_` are reserved.
 
 **Slice**, **horizon table** and **slice files**
-: A slice is one model of a sweep (`Slice`, `_sweep/solve_over.py`). A
+: A slice is one model of a sweep (`Slice`, `_sweep/axes.py`). A
   window's horizon table names the labels each slice keeps, so a windowed
   table is put back over the dimension it cut. Slice files are a sweep's
   answer on disk, one file per slice and name, written as the fold goes

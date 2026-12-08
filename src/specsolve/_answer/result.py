@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import Metrics, Provenance, Record, SolverSettings
-    from specsolve._sources import Source
+    from specsolve._inputs import Source
 
 
 _NEEDS_THE_EXTRA = (

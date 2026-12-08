@@ -14,7 +14,7 @@ convincing. Each one catches what the one before cannot.
 
 The test suite builds every file twice: through the relational engine, and as
 a `linopy.Model` in `tests/linopy_lane/`. The differential tests compare the
-two. Both builds compile through `_sources.as_program`, the one function every verb
+two. Both builds compile through `_inputs.as_program`, the one function every verb
 compiles a spec through, read data through `_sources.tidy_sources`, and check a spec's assumptions through
 `attaching.attach`, so both refuse the same constructs, the same malformed sources and the same data ([#60](https://github.com/fluxopt/specsolve/issues/60)).
 
