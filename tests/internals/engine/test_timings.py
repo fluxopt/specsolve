@@ -149,7 +149,7 @@ class TestTheLapsOfABuildAndItsRuns:
             took = model.timings().filter(phase='build', run=0).tail(3)
         assert took.select('step', 'entry').rows() == [
             ('splice', None),
-            ('constraint', 'balance'),
+            ('constraints', 'balance'),
             ('sink_tables', None),
         ], 'the coefficients are read again within the one constraint they scale'
         rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
@@ -218,7 +218,7 @@ class TestTheLapsOfABuildAndItsRuns:
                 now[0] = 0.0
                 clock.start()
                 now[0] = took
-                clock.lap('build', 'constraint')
+                clock.lap('build', 'constraints')
             clock.next_run()
         whole = clock.metrics(0, 0, 0).build_seconds
         assert all(clock.metrics(0, 0, 0, run).build_seconds <= whole for run in laps), (
