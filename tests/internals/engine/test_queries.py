@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from types import MappingProxyType
-from typing import TYPE_CHECKING
+from functools import partial
 
 import polars as pl
 import pytest
@@ -13,17 +12,24 @@ from mathspec import program
 from specsolve._attached import AttachedSources, Dimension
 from specsolve._engine.conditions import narrowed
 from specsolve._engine.indices import Placement, admitted
-from specsolve._engine.queries import QueryBuilder, Solution, shared_expressions
+from specsolve._engine.queries import QueryBuilder, Solution, _collected_in_memory, shared_expressions
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
 from specsolve._names import COEFF, COL, CONSTANT
 from specsolve.errors import SpecsolveError
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-#: A generator's bus: the single-valued map, keyed by the generator.
 GEN_BUS = program.Relation((('generator', 'generator'), ('bus', 'bus')), ('generator',))
+P = program.VariableReference('p', dims=('generator', 'snapshot'))
+Q = program.VariableReference('q', dims=('generator', 'snapshot'))
+R = program.VariableReference('r', dims=('generator',))
+COST = program.ParameterReference('cost', dims=('generator',))
+LOAD = program.ParameterReference('load', dims=('snapshot',))
+PU = program.ParameterReference('pu', dims=('snapshot', 'generator'))
+AVAILABLE = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+LOADED = program.Mask(program.ParameterComparison('load', '>', 0.0, ('snapshot',)))
+DEFINED = program.Mask(program.ParameterDefined('available', ('generator',)))
+PP = program.ExpressionReference('pp', program.Add(P, P, dims=P.dims), dims=P.dims)
+COST_P = program.ExpressionReference('cost_p', program.Multiply(P, COST, dims=P.dims), dims=P.dims)
 
 PROGRAM = program.Program(
     parameters={
@@ -33,7 +39,7 @@ PROGRAM = program.Program(
     },
     variables={'p': program.Variable(('snapshot', 'generator'))},
     constraints={},
-    objective=program.Objective('minimize', program.VariableReference('p', dims=('generator', 'snapshot'))),
+    objective=program.Objective('minimize', P),
     dimensions={
         'snapshot': program.Dimension(ordered=True),
         'generator': program.Dimension(),
@@ -42,35 +48,23 @@ PROGRAM = program.Program(
     relations={'gen_bus': GEN_BUS},
 )
 
-P = program.VariableReference('p', dims=('generator', 'snapshot'))
-Q = program.VariableReference('q', dims=('generator', 'snapshot'))
-COST = program.ParameterReference('cost', dims=('generator',))
-LOAD = program.ParameterReference('load', dims=('snapshot',))
-
-#: A parameter under `missing: absent`, for the builders [`_with_pu`][] makes.
-PU = program.ParameterReference('pu', dims=('snapshot', 'generator'))
-
-#: A variable over `generator` alone, whose condition reads every dimension it has.
-R = program.VariableReference('r', dims=('generator',))
-
-#: A condition over `snapshot`, for a region its variable's condition does not read.
-LOADED = program.Mask(program.ParameterComparison('load', '>', 0.0, ('snapshot',)))
-
-#: The join every grouping case here reads: out of `generator`, into `bus`.
-GEN_BUS_JOIN = program.JoinColumns('gen_bus', GEN_BUS, joined=('generator',), grouped=('bus',))
-
-#: Each dimension's labels as they arrived, kept uncast, so a table over one stays the plain type its schema names.
-DIMENSIONS = {
-    'snapshot': Dimension('snapshot', pl.Series(range(24), dtype=pl.Int64), None),
-    'generator': Dimension('generator', pl.Series(['g0', 'g1', 'g2']), None),
-    'bus': Dimension('bus', pl.Series(['b0', 'b1']), None),
-}
-RELATIONS = {'gen_bus': pl.LazyFrame(schema={'generator': pl.String, 'bus': pl.String})}
-PARAMETERS = {
-    'cost': pl.LazyFrame(schema={'generator': pl.String, 'value': pl.Float64}),
-    'load': pl.LazyFrame(schema={'snapshot': pl.Int64, 'value': pl.Float64}),
-    'available': pl.LazyFrame(schema={'generator': pl.String, 'value': pl.Float64}),
-}
+#: The data a query is written against: schemas only, no rows.
+ATTACHED = AttachedSources(
+    parameters={
+        'cost': pl.LazyFrame(schema={'generator': pl.String, 'value': pl.Float64}),
+        'load': pl.LazyFrame(schema={'snapshot': pl.Int64, 'value': pl.Float64}),
+        'available': pl.LazyFrame(schema={'generator': pl.String, 'value': pl.Float64}),
+    },
+    dimensions={
+        'snapshot': Dimension('snapshot', pl.Series(range(24), dtype=pl.Int64), None),
+        'generator': Dimension('generator', pl.Series(['g0', 'g1', 'g2']), None),
+        'bus': Dimension('bus', pl.Series(['b0', 'b1']), None),
+    },
+    relations={'gen_bus': pl.LazyFrame(schema={'generator': pl.String, 'bus': pl.String})},
+    parameter_rows={},
+    program=PROGRAM,
+    given={},
+)
 VARIABLES = {
     'p': Placement(
         ('snapshot', 'generator'),
@@ -80,30 +74,81 @@ VARIABLES = {
         None,
     )
 }
+EVERY_SNAPSHOT = pl.DataFrame(
+    {'snapshot': [s for s in range(24) for _ in ('g0', 'g1')], 'generator': ['g0', 'g1'] * 24, 'value': 1.0}
+)
+NOWHERE = pl.LazyFrame(schema={'generator': pl.String})
+T = pl.LazyFrame({'generator': ['g0', 'g1']})
+U = pl.LazyFrame({'generator': ['g0', 'g1']})
+G = ('generator',)
 
 
-def attached() -> AttachedSources:
-    """The data a query is written against — schemas only, no rows."""
-    return AttachedSources(
-        parameters=PARAMETERS,
-        dimensions=DIMENSIONS,
-        relations=RELATIONS,
-        parameter_rows={},
-        program=PROGRAM,
-        given={},
+def _builder(
+    dtypes: dict[str, str] | None = None, *, data: AttachedSources = ATTACHED, variables=VARIABLES, **kwargs
+) -> QueryBuilder:
+    """A query builder over PROGRAM with the declared parameter dtypes a case needs."""
+    parameters = {n: replace(p, dtype=(dtypes or {}).get(n, p.dtype)) for n, p in PROGRAM.parameters.items()}
+    return QueryBuilder(Scope(replace(PROGRAM, parameters=parameters), data, variables), **kwargs)
+
+
+def _masked(variables: dict[str, program.Variable], held: dict[str, Placement], solution=None) -> QueryBuilder:
+    masked = replace(PROGRAM, variables=variables)
+    return QueryBuilder(Scope(masked, ATTACHED, held), solution)
+
+
+def _narrowed() -> QueryBuilder:
+    """`p` and `q` under one condition, since a presence only narrows across terms."""
+    over = ('snapshot', 'generator')
+    return _masked(
+        {name: program.Variable(over, where=AVAILABLE) for name in ('p', 'q')},
+        {
+            name: replace(VARIABLES['p'], present=Presence(NOWHERE, ('generator',), of=('variable', name)))
+            for name in ('p', 'q')
+        },
     )
 
 
-def declared(dtypes: Mapping[str, str] = MappingProxyType({})) -> program.Program:
-    """PROGRAM with the declared dtypes a case needs."""
-    return replace(
-        PROGRAM,
-        parameters={n: replace(p, dtype=dtypes.get(n, p.dtype)) for n, p in PROGRAM.parameters.items()},
+def _wholly_conditioned() -> QueryBuilder:
+    """`r` under a condition over every dimension it has."""
+    table = NOWHERE.with_columns(pl.lit(0, dtype=pl.Int64).alias(COL))
+    present = Presence(NOWHERE, ('generator',), of=('variable', 'r'))
+    return _masked(
+        {'r': program.Variable(('generator',), where=AVAILABLE)}, {'r': Placement(R.dims, table, 0, 0, present)}
     )
 
 
-def builder(dtypes: Mapping[str, str] = MappingProxyType({})) -> QueryBuilder:
-    return QueryBuilder(Scope(declared(dtypes), attached(), VARIABLES))
+def _dense(missing: program.VariableMissing) -> QueryBuilder:
+    """A builder at a solution, whose `r` has a condition that admits every generator."""
+    table = pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]})
+    return _masked(
+        {'r': program.Variable(('generator',), where=AVAILABLE, missing=missing)},
+        {'r': Placement(('generator',), table, 0, 3, None)},
+        Solution(pl.Series([1.0, 2.0, 3.0]), None, {}, 'the probe solved nothing'),
+    )
+
+
+def _with_pu(rows: pl.DataFrame) -> QueryBuilder:
+    """`pu` over ``(snapshot, generator)`` under ``missing: absent``, holding *rows*."""
+    masked = replace(PROGRAM, parameters={**PROGRAM.parameters, 'pu': program.Parameter(PU.dims, missing='absent')})
+    data = replace(
+        ATTACHED,
+        parameters={**ATTACHED.parameters, 'pu': rows.lazy()},
+        parameter_rows={'pu': rows.height},
+        program=masked,
+    )
+    return QueryBuilder(Scope(masked, data, VARIABLES))
+
+
+def _sharing(base: QueryBuilder, expression: program.ExpressionReference, entries: int) -> QueryBuilder:
+    """*base* as the builder of a build whose *entries* constraints each read *expression*."""
+    zero = program.Constant(0.0, dims=())
+    rows = {f'c{i}': program.Constraint(P.dims, expression, '>=', zero) for i in range(entries)}
+    reading = replace(base.scope.program, constraints=rows)
+    return replace(base, scope=replace(base.scope, program=reading), builds=True, shared=shared_expressions(reading))
+
+
+def _sharing_pp() -> QueryBuilder:
+    return _sharing(_narrowed(), PP, 2)
 
 
 def columns(table: pl.LazyFrame) -> list[str]:
@@ -111,324 +156,166 @@ def columns(table: pl.LazyFrame) -> list[str]:
 
 
 def query(table: pl.LazyFrame) -> str:
-    """The query plan as text — what an admissibility judgement is read off."""
+    """The query plan as text, which an admissibility judgement is read off."""
     return table.explain(optimized=False)
 
 
 def joins(table: pl.LazyFrame) -> int:
-    """How many joins the plan performs, counted on the ``… JOIN:`` headers polars prints."""
     return query(table).count('JOIN:')
 
 
+def _over_bus(operand: program.Expression) -> program.Sum:
+    join = program.JoinColumns('gen_bus', GEN_BUS, joined=('generator',), grouped=('bus',))
+    return program.Sum(program.Join(operand, join, dims=('bus', 'snapshot')), join.axes, dims=('bus', 'snapshot'))
+
+
+SUM_P = program.Sum(P, (program.Axis('generator'),), dims=('snapshot',))
+PQ = program.Add(P, Q, dims=P.dims)
+PP_BARE = program.Add(P, P, dims=P.dims)
+IN_LOADED = program.Cases((program.Region(LOADED, P),), dims=P.dims)
+P_PU = program.Multiply(P, PU, dims=P.dims)
+OVER = ('snapshot', 'generator')
+TERM = ['snapshot', 'generator', COL, COEFF]
+SHIFTED = ['generator', 'snapshot', COL, COEFF]
+
+
 class TestExpressions:
-    def test_a_variable_turns_into_one_linear_term_over_its_dims(self):
-        terms = builder().expression(P, 'test')
-        assert len(terms.linear) == 1
-        assert not terms.constant
-        term = terms.linear[0]
-        assert term.dims == ('snapshot', 'generator')
-        assert term.kind == 'linear'
-        assert columns(term.table) == ['snapshot', 'generator', COL, COEFF]
-
-    def test_a_parameter_is_a_constant_term_not_a_linear_one(self):
-        terms = builder().expression(COST, 'test')
-        assert not terms.linear
-        assert terms.constant[0].dims == ('generator',)
-        assert terms.constant[0].kind == 'constant'
-        assert columns(terms.constant[0].table) == ['generator', CONSTANT]
-
-    def test_addition_concatenates_terms_rather_than_joining(self):
-        """An LP row is a sum of terms, so ``+`` needs no query at all."""
-        terms = builder().expression(program.Add(P, P, dims=P.dims), 'test')
-        assert len(terms.linear) == 2
-
-    def test_multiplying_a_variable_by_a_parameter_joins_on_the_shared_dim(self):
-        terms = builder().expression(program.Multiply(P, COST, dims=P.dims), 'test')
-        term = terms.linear[0]
-        assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['snapshot', 'generator', COL, COEFF]
-        assert 'JOIN' in query(term.table)
-
-    def test_a_variable_referenced_twice_narrows_the_rows_once(self):
-        """`p + q + p` narrows by the presences of `p` and `q`, once each: a second semi join by one removes no row (#2323)."""
-        terms = narrowed_builder().expression(program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims), 'test')
-        assert len(presences_of(terms.linear)) == 2, 'one presence for p and one for q'
+    @pytest.mark.parametrize(
+        ('expression', 'kinds', 'dims', 'held', 'joined', 'says'),
+        [
+            pytest.param(P, ['linear'], OVER, TERM, 0, (), id='a-variable-is-one-linear-term'),
+            pytest.param(COST, ['constant'], ('generator',), ['generator', CONSTANT], 0, (), id='a-parameter'),
+            pytest.param(program.Add(P, P, dims=P.dims), ['linear'] * 2, OVER, TERM, 0, (), id='an-addition'),
+            pytest.param(program.Multiply(P, COST, dims=P.dims), ['linear'], OVER, TERM, 1, (), id='a-product'),
+            pytest.param(SUM_P, ['linear'], ('snapshot',), ['snapshot', COL, COEFF], 0, (), id='a-sum'),
+            pytest.param(program.Sum(SUM_P, (program.Axis('generator'),), dims=('snapshot',)), ['linear'], ('snapshot',),
+                         ['snapshot', COL, COEFF], 1, ('3',), id='a-sum-over-an-absent-dim-scales-by-its-cardinality'),
+            pytest.param(_over_bus(P), ['linear'], ('snapshot', 'bus'), ['snapshot', 'bus', COL, COEFF], 1, (), id='a-sum-by'),
+            pytest.param(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), ['linear'], OVER, SHIFTED, 2, ('%',),
+                         id='a-cyclic-shift-is-modulo'),
+            pytest.param(program.Translate(P, 'snapshot', offset=1, wrap=False, dims=P.dims), ['linear'], OVER, SHIFTED, 2, (),
+                         id='an-acyclic-shift'),
+        ],
+    )  # fmt: skip
+    def test_a_node_becomes_terms_over_its_dims_with_no_aggregate_and_no_window(
+        self, expression, kinds, dims, held, joined, says
+    ):
+        """`+` concatenates, a sum leaves the aggregate to assembly, and a shift joins the dim table twice, no window."""
+        terms = _builder().expression(expression, 'test')
+        term = (*terms.linear, *terms.constant)[0]
+        plan = query(term.table)
+        assert [t.kind for t in (*terms.linear, *terms.constant)] == kinds, 'one term per operand, of its kind'
+        assert (term.dims, columns(term.table), joins(term.table)) == (dims, held, joined), 'dims, columns and joins'
+        assert all(s in plan for s in says)
+        unsaid = {'AGGREGATE', 'OVER', '%'} - set(says)
+        assert not [s for s in unsaid if s in plan], f'the plan holds one of {unsaid}'
 
     @pytest.mark.parametrize(
-        'read',
+        ('expression', 'error', 'match'),
         [
-            pytest.param(lambda e: e, id='the expression reads p twice'),
-            pytest.param(lambda e: program.Add(e, P, dims=P.dims), id='the expression and a bare p'),
+            pytest.param(program.Multiply(P, P, dims=P.dims), AssertionError, 'quadratic product in an affine position',
+                         id='a-quadratic-product-in-an-affine-position-is-an-invariant'),
+            pytest.param(program.Translate(COST, 'snapshot', offset=1, wrap=True, dims=COST.dims), SpecsolveError, 'shift',
+                         id='a-shape-operator-along-a-dim-the-expression-lacks'),
         ],
-    )
-    def test_a_shared_expression_narrows_by_its_variables_presence_once(self, read) -> None:
-        """An expression two entries share is collected into memory, and its terms still carry `p`'s presence itself, so `p` narrows the rows once (#2269)."""
-        shared = program.ExpressionReference('pp', program.Add(P, P, dims=P.dims), dims=P.dims)
-        zero = program.Constant(0.0, dims=())
-        rows = {f'c{i}': program.Constraint(P.dims, shared, '>=', zero) for i in range(2)}
-        narrowed = narrowed_builder()
-        builder = replace(
-            narrowed,
-            scope=replace(narrowed.scope, program=replace(narrowed.scope.program, constraints=rows)),
-            builds=True,
-            shared=shared_expressions(replace(narrowed.scope.program, constraints=rows)),
-        )
-        terms = builder.expression(read(shared), 'test')
-        assert len(presences_of(terms.linear)) == 1, 'one presence for p, however it was read'
+    )  # fmt: skip
+    def test_what_the_builder_refuses(self, expression, error, match):
+        with pytest.raises(error, match=match):
+            _builder().expression(expression, 'test')
 
     @pytest.mark.parametrize(
-        ('builder', 'expression'),
+        ('builder', 'expression', 'count'),
         [
-            pytest.param(
-                lambda: narrowed_builder(), program.Add(P, P, dims=P.dims), id='a condition over some dimensions'
-            ),
-            pytest.param(
-                lambda: _wholly_conditioned(), program.Add(R, R, dims=R.dims), id='a condition over every dimension'
-            ),
-            pytest.param(
-                lambda: narrowed_builder(),
-                program.Cases((program.Region(LOADED, program.Add(P, P, dims=P.dims)),), dims=P.dims),
-                id='inside a region',
-            ),
-            pytest.param(
-                lambda: narrowed_builder(),
-                program.Add(
-                    program.Cases((program.Region(LOADED, P),), dims=P.dims),
-                    program.Cases((program.Region(LOADED, P),), dims=P.dims),
-                    dims=P.dims,
-                ),
-                id='in two regions under one condition',
-            ),
-            pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT),
-                program.Add(program.Multiply(P, PU, dims=P.dims), program.Multiply(P, PU, dims=P.dims), dims=P.dims),
-                id='a parameter with no row at some coordinates',
-            ),
+            pytest.param(_narrowed, program.Add(PQ, P, dims=P.dims), 2, id='p-q-and-p-again-#2323'),
+            pytest.param(_sharing_pp, PP, 1, id='a-shared-expression-reading-p-twice'),
+            pytest.param(_sharing_pp, program.Add(PP, P, dims=P.dims), 1, id='a-shared-expression-and-a-bare-p'),
+            pytest.param(_narrowed, program.Add(P, P, dims=P.dims), 1, id='a-condition-over-some-dimensions'),
+            pytest.param(_wholly_conditioned, program.Add(R, R, dims=R.dims), 1, id='a-condition-over-every-dim'),
+            pytest.param(_narrowed, program.Cases((program.Region(LOADED, PP_BARE),), dims=P.dims), 1, id='inside-a-region'),
+            pytest.param(_narrowed, program.Add(IN_LOADED, IN_LOADED, dims=P.dims), 1, id='in-two-regions-under-one-condition'),
+            pytest.param(partial(_with_pu, EVERY_SNAPSHOT), program.Add(P_PU, P_PU, dims=P.dims), 1,
+                         id='a-parameter-with-no-row-at-some-coordinates'),
         ],
-    )
-    def test_a_variable_read_twice_narrows_by_one_presence(self, builder, expression) -> None:
-        """Each read of a variable or a parameter builds its presence again, and every one names it, so the rows are narrowed by it once (#2269)."""
+    )  # fmt: skip
+    def test_a_variable_read_twice_narrows_by_one_presence(self, builder, expression, count) -> None:
+        """Every read of a name, shared expressions included, names one presence, so the rows are narrowed by it once (#2269, #2323)."""
         terms = builder().expression(expression, 'test')
-        assert len(presences_of(terms.linear)) == 1, 'one presence for the variable, however often it is read'
+        assert len(presences_of(terms.linear)) == count, 'one presence per variable, however often it is read'
 
-    def test_a_dense_variable_carries_no_presence(self) -> None:
-        """A condition that admits every coordinate leaves nothing for a presence to narrow, and each one costs a join."""
-        term = _dense_under_a_condition('absent')._variable_term('r')
-        assert term.presences == (), '`r` is built at every generator, so no row can lie outside it'
+    @pytest.mark.parametrize(('builder', 'name', 'keys'), [
+        pytest.param(_narrowed, 'p', [('generator',)], id='a-variable-by-its-condition'),
+        pytest.param(partial(_with_pu, EVERY_SNAPSHOT), 'pu', [('generator',)], id='a-parameter-whole-along-one'),
+        pytest.param(partial(_with_pu, EVERY_SNAPSHOT.slice(1)), 'pu', [('snapshot', 'generator')], id='a-gap-along-both'),
+        pytest.param(partial(_dense, 'absent'), 'r', [], id='a-dense-variable-carries-none'),
+    ])  # fmt: skip
+    def test_a_presence_is_keyed_only_by_the_dimensions_it_is_sparse_along(self, builder, name, keys):
+        """A key the term is whole along costs a region the product of it, and a dense variable has nothing to narrow."""
+        built = builder()
+        is_variable = name in built.scope.program.variables
+        term = built._variable_term(name) if is_variable else built._parameter_term(name)
+        assert [p.keys for p in term.presences] == keys, 'keyed by the dimensions the term has a gap along'
 
     def test_a_dense_variable_is_read_back_with_nothing_to_fill(self) -> None:
-        """A numeric `missing:` fills the coordinates a condition leaves out by a join, and a dense variable has none."""
-        term = _dense_under_a_condition(0)._solved_term('r')
-        assert joins(term.table) == 0, '`r` has a value at every generator, so no join looks for one to fill'
-
-    def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
-        """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
-        with pytest.raises(AssertionError, match='quadratic product in an affine position'):
-            builder().expression(program.Multiply(P, P, dims=P.dims), 'test')
-
-
-def narrowed_builder() -> QueryBuilder:
-    """A query builder over two variables with a condition, since a presence only narrows across terms."""
-    over = ('snapshot', 'generator')
-    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
-    masked = program.Program(
-        parameters=PROGRAM.parameters,
-        variables={
-            'p': program.Variable(over, where=where),
-            'q': program.Variable(over, where=where),
-        },
-        constraints={},
-        objective=PROGRAM.objective,
-        dimensions=PROGRAM.dimensions,
-    )
-    nowhere = pl.LazyFrame(schema={'generator': pl.String})
-    tables = {
-        name: replace(VARIABLES['p'], present=Presence(nowhere, ('generator',), of=('variable', name)))
-        for name in ('p', 'q')
-    }
-    return QueryBuilder(Scope(masked, attached(), tables))
-
-
-def _wholly_conditioned() -> QueryBuilder:
-    """A query builder whose `r` has a condition over every dimension it has."""
-    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
-    masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
-    nowhere = pl.LazyFrame(schema={'generator': pl.String})
-    held = Placement(
-        ('generator',),
-        nowhere.with_columns(pl.lit(0, dtype=pl.Int64).alias(COL)),
-        0,
-        0,
-        Presence(nowhere, ('generator',), of=('variable', 'r')),
-    )
-    return QueryBuilder(Scope(masked, attached(), {'r': held}))
-
-
-def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
-    """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
-    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
-    masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
-    held = Placement(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, None)
-    solution = Solution(pl.Series([1.0, 2.0, 3.0]), None, {}, 'the probe solved nothing')
-    return QueryBuilder(Scope(masked, attached(), {'r': held}), solution)
-
-
-def _with_pu(rows: pl.DataFrame) -> QueryBuilder:
-    """A query builder whose `pu` is over ``(snapshot, generator)`` under ``missing: absent``, holding *rows*."""
-    masked = replace(
-        PROGRAM,
-        parameters={**PROGRAM.parameters, 'pu': program.Parameter(('snapshot', 'generator'), missing='absent')},
-    )
-    data = replace(
-        attached(),
-        parameters={**PARAMETERS, 'pu': rows.lazy()},
-        parameter_rows={'pu': rows.height},
-        program=masked,
-    )
-    return QueryBuilder(Scope(masked, data, VARIABLES))
-
-
-_EVERY_SNAPSHOT = pl.DataFrame(
-    {'snapshot': [s for s in range(24) for _ in ('g0', 'g1')], 'generator': ['g0', 'g1'] * 24, 'value': 1.0}
-)
-
-
-#: A condition over `generator`, for the cases that need one and read none of its rows.
-AVAILABLE = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
-
-#: A named expression, `cost * p`, for the cases that read it from one entry or two.
-COST_P = program.ExpressionReference('cost_p', program.Multiply(P, COST, dims=P.dims), dims=P.dims)
-
-
-def _reading_cost_p(entries: int) -> QueryBuilder:
-    """A builder for a build whose *entries* constraints each read `cost_p` once."""
-    zero = program.Constant(0.0, dims=())
-    rows = {f'c{i}': program.Constraint(P.dims, COST_P, '>=', zero) for i in range(entries)}
-    reading = replace(PROGRAM, constraints=rows)
-    return QueryBuilder(Scope(reading, attached(), VARIABLES), builds=True, shared=shared_expressions(reading))
+        """A numeric `missing:` fills what a condition leaves out by a join, and a dense variable has nothing left out."""
+        assert joins(_dense(0)._solved_term('r').table) == 0, '`r` has a value at every generator'
 
 
 class TestShapeOperators:
-    """Each rewrites exactly one dimension column."""
-
-    def test_sum_drops_the_dim_it_sums_over_without_aggregating(self):
-        """The aggregate lives in the terminal assembly, not in the term."""
-        terms = builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
-        term = terms.linear[0]
-        assert term.dims == ('snapshot',)
-        assert columns(term.table) == ['snapshot', COL, COEFF]
-        assert 'AGGREGATE' not in query(term.table)
-
     def test_a_factor_with_a_sum_under_it_is_added_up_before_the_product(self):
         """`p * sum(load, over=snapshot)` holds one row per coordinate of `p`, not one per coordinate and snapshot."""
-        snapshots, generators = range(24), ['a', 'b', 'c']
+        generators = ['a', 'b', 'c']
         data = replace(
-            attached(),
-            parameters=dict(PARAMETERS, load=pl.LazyFrame({'snapshot': list(snapshots), 'value': [1.0] * 24})),
+            ATTACHED,
+            parameters={**ATTACHED.parameters, 'load': pl.LazyFrame({'snapshot': range(24), 'value': [1.0] * 24})},
         )
         coordinates = pl.LazyFrame(
-            {
-                'snapshot': [s for s in snapshots for _ in generators],
-                'generator': generators * len(snapshots),
-                COL: range(len(snapshots) * len(generators)),
-            }
+            {'snapshot': [s for s in range(24) for _ in generators], 'generator': generators * 24, COL: range(72)}
         )
         total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
-        terms = QueryBuilder(
-            Scope(declared(), data, {'p': Placement(('snapshot', 'generator'), coordinates, 0, 72, None)})
-        ).expression(program.Multiply(P, total, dims=P.dims), 'test')
-        rows = terms.linear[0].table.collect()
+        builder = _builder(data=data, variables={'p': Placement(OVER, coordinates, 0, 72, None)})
+        rows = builder.expression(program.Multiply(P, total, dims=P.dims), 'test').linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'
         assert rows[COEFF].unique().to_list() == [24.0], 'every term carries the whole total'
 
-    def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
-        """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
-        both = narrowed_builder().expression(
-            program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
-        )
-        assert [joins(t.table) for t in both.linear] == [1, 1]
-        assert all('SEMI JOIN' in query(t.table) for t in both.linear)
+    @pytest.mark.parametrize(('expression', 'joined'), [
+        pytest.param(PQ, [1, 1], id='p-and-q-each-by-the-other'),
+        pytest.param(P, [0], id='a-lone-term-by-nothing'),
+        pytest.param(program.Add(PQ, P, dims=P.dims), [1, 1, 1], id='a-repeat-by-the-presence-once-#2323'),
+    ])  # fmt: skip
+    def test_a_reduction_narrows_a_term_by_each_presence_it_does_not_carry(self, expression, joined):
+        """`sum(p + q)` sums where each exists, by a semi join that asks whether a key occurs, so nothing is deduplicated."""
+        reduced = program.Sum(expression, (program.Axis('generator'),), dims=('snapshot',))
+        terms = _narrowed().expression(reduced, 'test').linear
+        assert [joins(t.table) for t in terms] == joined, 'one semi join per presence the term does not carry'
+        assert all('SEMI JOIN' in query(t.table) for t in terms if joins(t.table))
+        assert not [t for t in terms if 'UNIQUE' in query(t.table)], 'a distinct on the right changes no row'
 
-        alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
-        assert joins(alone.linear[0].table) == 0
-
-    def test_a_reduction_narrows_a_term_by_each_presence_once(self):
-        """In `sum(p + q + p)` each term is narrowed by the one presence it does not carry: a repeat removes no row (#2323)."""
-        terms = narrowed_builder().expression(
-            program.Sum(
-                program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims),
-                (program.Axis('generator'),),
-                dims=('snapshot',),
-            ),
-            'test',
-        )
-        assert [joins(t.table) for t in terms.linear] == [1, 1, 1], 'p by q, q by p once, the second p by q'
-
-    def test_a_reduction_narrows_by_existence_and_does_not_deduplicate(self):
-        """A semi-join asks whether a key occurs, so a distinct on its right changes no row."""
-        terms = narrowed_builder().expression(
-            program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
-        )
-        assert 'UNIQUE' not in query(terms.linear[0].table)
-
-    @pytest.mark.parametrize(
-        ('presence', 'keys'),
-        [
-            pytest.param(
-                lambda: narrowed_builder()._variable_term('p'), ('generator',), id='a variable by its condition'
-            ),
-            pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT)._parameter_term('pu'),
-                ('generator',),
-                id='a parameter whole along one dimension',
-            ),
-            pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT.slice(1))._parameter_term('pu'),
-                ('snapshot', 'generator'),
-                id='a parameter with a gap along both',
-            ),
-        ],
-    )
-    def test_a_presence_is_keyed_only_by_the_dimensions_it_is_sparse_along(self, presence, keys: tuple[str, ...]):
-        """A `cases:` region over fewer dimensions widens a presence to their product, so a key the term is whole along costs that product."""
-        [held] = presence().presences
-        assert held.keys == keys, 'keyed by the dimensions the term has a gap along'
-
-    @pytest.mark.parametrize(
-        ('held', 'claims'),
-        [
-            pytest.param(['g0'], [{'snapshot': [0, 1]}], id='one region over another dimension'),
-            pytest.param(['g0', 'g2'], [{'generator': ['g1']}], id='one region over the same dimension'),
-            pytest.param([], [{'snapshot': [3]}, {'generator': ['g0', 'g1']}], id='two nested regions, nothing held'),
-        ],
-    )
-    def test_a_presence_outside_its_regions_admits_what_its_complement_written_out_would(
-        self, held: list[str], claims: list[dict[str, list]]
-    ) -> None:
-        """The claimed rows stand in for the region's complement, which is a product less those rows; a filter must not tell them apart."""
-        scope = builder().scope
+    @pytest.mark.parametrize(('held', 'claims'), [
+        pytest.param(['g0'], [{'snapshot': [0, 1]}], id='one-region-over-another-dimension'),
+        pytest.param(['g0', 'g2'], [{'generator': ['g1']}], id='one-region-over-the-same-dimension'),
+        pytest.param([], [{'snapshot': [3]}, {'generator': ['g0', 'g1']}], id='two-nested-regions-nothing-held'),
+    ])  # fmt: skip
+    def test_a_presence_outside_its_regions_admits_what_its_complement_written_out_would(self, held, claims):
+        """The claimed rows stand in for the region's complement, which a filter must not tell apart."""
+        scope = _builder().scope
         unclaimed = tuple(Presence(pl.LazyFrame(c), tuple(c), of=('condition', AVAILABLE)) for c in claims)
         presence = Presence(
             pl.LazyFrame({'generator': held}, schema={'generator': pl.String}), ('generator',), unclaimed
         )
-        rows = scope.product(('snapshot', 'generator')).select('snapshot', 'generator')
-        kept = presence.narrow(rows).collect().sort('snapshot', 'generator')
-        expected = presence.written_out(scope).narrow(rows).collect().sort('snapshot', 'generator')
-        assert kept.equals(expected), (
+        rows = scope.product(OVER).select(*OVER)
+        kept = presence.narrow(rows).collect().sort(*OVER)
+        assert kept.equals(presence.written_out(scope).narrow(rows).collect().sort(*OVER)), (
             'the claimed form keeps the rows the written-out complement keeps, no more, none twice'
         )
         assert kept.height > 0, 'the case admits some row, so the comparison is not of two empty tables'
 
-    @pytest.mark.parametrize(
-        ('entries', 'built'),
-        [
-            pytest.param(2, 1, id='read by two entries, built once'),
-            pytest.param(1, 2, id='read by one entry, built at each ask'),
-        ],
-    )
-    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(self, entries: int, built: int) -> None:
-        """Each entry runs its own query, so an expression two of them read is collected into memory once; one entry's stays a query its joins push into."""
-        builder, calls = _reading_cost_p(entries), []
+    @pytest.mark.parametrize(('entries', 'built'), [
+        pytest.param(2, 1, id='read-by-two-entries-built-once'),
+        pytest.param(1, 2, id='read-by-one-built-at-each-ask'),
+    ])  # fmt: skip
+    def test_what_entries_share_is_read_once_per_build(self, entries: int, built: int) -> None:
+        """An expression two entries read is collected into memory once, and a region's condition is read once."""
+        builder, calls = _sharing(_builder(), COST_P, entries), []
 
         def build() -> ExpressionTerms:
             calls.append(1)
@@ -437,39 +324,26 @@ class TestShapeOperators:
         first, second = builder._shared_terms('cost_p', build), builder._shared_terms('cost_p', build)
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
+        read = admitted(builder.scope, ('generator',), AVAILABLE)
+        assert admitted(builder.scope, ('generator',), AVAILABLE) is read, 'a second region reuses the first read'
 
     def test_a_named_expression_collected_in_memory_has_the_tables_it_was_built_with(self) -> None:
-        """Every table a shared expression's terms read comes back from collection beside the term, presence and region it belongs to."""
-        from specsolve._engine.queries import _collected_in_memory
+        """Every table a shared expression's terms read comes back beside the term, presence and region it belongs to."""
 
-        def table(column: str, *labels: str) -> pl.LazyFrame:
-            return pl.LazyFrame({column: list(labels)})
+        def table(column: str, label: str) -> pl.LazyFrame:
+            return pl.LazyFrame({column: [label]})
 
         claimed = (
             Presence(table('snapshot', 'u0'), ('snapshot',), of=('condition', AVAILABLE)),
             Presence(table('generator', 'u1'), ('generator',), of=('condition', ~AVAILABLE)),
         )
+        g = ('generator',)
         terms = ExpressionTerms(
             (
-                Term(
-                    ('generator',),
-                    table('generator', 'p'),
-                    'linear',
-                    (Presence(table('generator', 'x0'), ('generator',)),),
-                ),
-                Term(
-                    ('generator',),
-                    table('generator', 'q'),
-                    'linear',
-                    (Presence(table('generator', 'x1'), ('generator',), claimed),),
-                ),
-                Term(
-                    ('generator',),
-                    table('generator', 'c'),
-                    'constant',
-                    (Presence(table('generator', 'x2'), ('generator',)),),
-                ),
-                Term(('generator',), table('generator', 'pq'), 'quadratic'),
+                Term(g, table('generator', 'p'), 'linear', (Presence(table('generator', 'x0'), g),)),
+                Term(g, table('generator', 'q'), 'linear', (Presence(table('generator', 'x1'), g, claimed),)),
+                Term(g, table('generator', 'c'), 'constant', (Presence(table('generator', 'x2'), g),)),
+                Term(g, table('generator', 'pq'), 'quadratic'),
             )
         )
 
@@ -482,7 +356,7 @@ class TestShapeOperators:
                     ('', p.table),
                     *((f'.presences[{j}]', x.table) for j, x in enumerate(p.presences)),
                     *(
-                        (f'.presences[{j}].unclaimed[{k}] on {u.keys}', u.table)
+                        (f'.presences[{j}].unclaimed[{k}]', u.table)
                         for j, x in enumerate(p.presences)
                         for k, u in enumerate(x.unclaimed)
                     ),
@@ -492,240 +366,76 @@ class TestShapeOperators:
         assert read(_collected_in_memory(terms)) == read(terms), 'each collected table lands where its query stood'
 
     @pytest.mark.parametrize(
-        ('pair', 'same'),
+        ('a', 'b', 'same'),
         [
-            pytest.param(
-                lambda t, u: (
-                    Presence(t, ('generator',), of=('variable', 'p')),
-                    Presence(u, ('generator',), of=('variable', 'p')),
-                ),
-                True,
-                id="one variable's presence in two tables",
-            ),
-            pytest.param(
-                lambda t, u: (
-                    Presence(t, ('generator',), of=('variable', 'p')),
-                    Presence(t, ('generator',), of=('variable', 'q')),
-                ),
-                False,
-                id='two variables in one table',
-            ),
-            pytest.param(
-                lambda t, u: (
-                    Presence(t, ('generator',), of=('variable', 'p')),
-                    Presence(t, ('snapshot',), of=('variable', 'p')),
-                ),
-                False,
-                id='one variable on other columns',
-            ),
-            pytest.param(
-                lambda t, u: (
-                    Presence(t, ('generator',), of=('parameter', 'pu')),
-                    Presence(u, ('generator',), of=('parameter', 'pu')),
-                ),
-                True,
-                id="one parameter's presence in two tables",
-            ),
-            pytest.param(
-                lambda t, u: (
-                    Presence(t, ('generator',), of=('variable', 'p')),
-                    Presence(t, ('generator',), of=('parameter', 'p')),
-                ),
-                False,
-                id='a variable and a parameter of one name',
-            ),
-            pytest.param(lambda t, u: (Presence(t, ('generator',)), Presence(t, ('generator',))), True, id='one table'),
-            pytest.param(
-                lambda t, u: (Presence(t, ('generator',)), Presence(u, ('generator',))),
-                False,
-                id='two tables with the same rows',
-            ),
-            pytest.param(
-                lambda t, u: (
-                    Presence(t, ('generator',), (Presence(t, ('generator',), of=('condition', AVAILABLE)),)),
-                    Presence(t, ('generator',), (Presence(u, ('generator',), of=('condition', AVAILABLE)),)),
-                ),
-                True,
-                id="one condition's claim in two tables",
-            ),
-            pytest.param(
-                lambda t, u: (
-                    Presence(t, ('generator',), (Presence(t, ('generator',), of=('condition', AVAILABLE)),)),
-                    Presence(t, ('generator',), (Presence(t, ('generator',), of=('condition', ~AVAILABLE)),)),
-                ),
-                False,
-                id="two conditions' claims in one table",
-            ),
+            pytest.param(Presence(T, G, of=('variable', 'p')), Presence(U, G, of=('variable', 'p')), True, id='one-variable-in-two-tables'),
+            pytest.param(Presence(T, G, of=('variable', 'p')), Presence(T, G, of=('variable', 'q')), False, id='two-variables-in-one-table'),
+            pytest.param(Presence(T, G, of=('variable', 'p')), Presence(T, ('snapshot',), of=('variable', 'p')), False,
+                         id='one-variable-on-other-columns'),
+            pytest.param(Presence(T, G, of=('parameter', 'pu')), Presence(U, G, of=('parameter', 'pu')), True, id='one-parameter-in-two-tables'),
+            pytest.param(Presence(T, G, of=('variable', 'p')), Presence(T, G, of=('parameter', 'p')), False,
+                         id='a-variable-and-a-parameter-of-one-name'),
+            pytest.param(Presence(T, G), Presence(T, G), True, id='one-table'),
+            pytest.param(Presence(T, G), Presence(U, G), False, id='two-tables-same-rows'),
+            pytest.param(Presence(T, G, (Presence(T, G, of=('condition', AVAILABLE)),)), Presence(T, G, (Presence(U, G, of=('condition', AVAILABLE)),)),
+                         True, id='one-conditions-claim-in-two-tables'),
+            pytest.param(Presence(T, G, (Presence(T, G, of=('condition', AVAILABLE)),)), Presence(T, G, (Presence(T, G, of=('condition', ~AVAILABLE)),)),
+                         False, id='two-conditions-claims-in-one-table'),
         ],
-    )
-    def test_two_presences_are_one_only_where_they_admit_the_same_rows(self, pair, same: bool) -> None:
-        """A presence is one with another by the variable or condition it holds, never by a table that merely has the same rows (#2269)."""
-        rows = {'generator': ['g0', 'g1']}
-        a, b = pair(pl.LazyFrame(rows), pl.LazyFrame(rows))
+    )  # fmt: skip
+    def test_two_presences_are_one_only_where_they_admit_the_same_rows(self, a, b, same: bool) -> None:
+        """A presence is one with another by what it holds, never by a table that merely has the same rows (#2269)."""
         assert (a.identity == b.identity) == same, 'one presence where they must admit the same rows'
 
-    def test_a_region_condition_is_read_once_per_build(self) -> None:
-        """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
-        builder = _reading_cost_p(1)
-        when = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
-        first = admitted(builder.scope, ('generator',), when)
-        assert admitted(builder.scope, ('generator',), when) is first, (
-            'a second region testing the same condition reuses the first read'
-        )
 
-    def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality(self):
-        """Linopy parity: summing a snapshot-only term over `generator` repeats it."""
-        inner = program.Sum(P, (program.Axis('generator'),), dims=('snapshot',))
-        terms = builder().expression(program.Sum(inner, (program.Axis('generator'),), dims=('snapshot',)), 'test')
-        assert '3' in query(terms.linear[0].table)
+class TestConditionsTablesAndBounds:
+    @pytest.mark.parametrize(
+        ('dtypes', 'dims', 'where', 'says', 'unsaid'),
+        [
+            pytest.param(None, ('snapshot',), program.Mask(program.DimensionComparison('snapshot', '>', 0)), ['FILTER'], ['JOIN'],
+                         id='a-dimension-comparison-filters-a-column-already-there'),
+            pytest.param(None, G, DEFINED, ['INNER JOIN', 'FILTER', 'is_finite'], ['LEFT JOIN'],
+                         id='a-name-the-condition-is-certain-of-is-inner-joined-and-a-number-must-be-finite'),
+            pytest.param(None, G, program.Mask(program.Or(DEFINED.root, program.DimensionComparison('generator', '==', 'g'))),
+                         ['LEFT JOIN'], ['INNER JOIN'], id='under-an-or-a-missing-value-can-make-it-true-so-it-is-left-joined'),
+            pytest.param({'available': 'bool'}, G, DEFINED, [], ['is_finite'], id='a-boolean-is-its-answer'),
+            pytest.param({'available': 'str'}, G, DEFINED, ['is_not_null'], ['is_finite'], id='a-string-has-a-row'),
+            pytest.param(None, OVER, None, ['CROSS'], ['FILTER'], id='a-table-cross-joins-its-dim-tables'),
+            pytest.param(None, OVER, DEFINED, ['SEMI JOIN'], [], id='a-condition-reading-part-narrows-by-semi-join'),
+            pytest.param(None, OVER, program.Mask(program.And(program.ParameterDefined('load', ('snapshot',)), DEFINED.root)),
+                         [], ['SEMI JOIN'], id='a-condition-reading-every-dim-filters-instead'),
+        ],
+    )  # fmt: skip
+    def test_a_condition_reads_only_what_it_needs(self, dtypes, dims, where, says, unsaid):
+        """The declared dtype, not the column that turned up, picks what a bare name asks, and a table carries its positions."""
+        table = narrowed(_builder(dtypes).scope, dims, where)
+        plan = query(table)
+        positions = [c for d in dims for c in (d, f'__position {d}__')]
+        assert columns(table)[: len(positions)] == positions, 'each label beside its position'
+        assert [s for s in says if s not in plan] == [], 'the plan holds what the condition needs'
+        assert [s for s in unsaid if s in plan] == [], 'and nothing it does not'
 
-    def test_sum_swaps_the_source_dim_for_the_target_and_emits_no_aggregate(self):
-        onto = ('bus', 'snapshot')
-        node = program.Sum(program.Join(P, GEN_BUS_JOIN, dims=onto), GEN_BUS_JOIN.axes, dims=onto)
-        term = builder().expression(node, 'test').linear[0]
-        assert term.dims == ('snapshot', 'bus')
-        assert columns(term.table) == ['snapshot', 'bus', COL, COEFF]
-        assert 'AGGREGATE' not in query(term.table)
-        assert joins(term.table) == 1
-
-    def test_translate_keeps_its_dims_and_joins_the_dim_table_twice(self):
-        """Bounded halo: a row at ord *o* lands at ord *o + by*, no window."""
-        term = (
-            builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 'test').linear[0]
-        )
-        assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['generator', 'snapshot', COL, COEFF]
-        assert joins(term.table) == 2
-        assert 'OVER' not in query(term.table)
-
-    def test_wrapping_is_modulo_and_acyclic_is_not(self):
-        cyclic = builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 't').linear[0]
-        acyclic = (
-            builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=False, dims=P.dims), 't').linear[0]
-        )
-        assert '%' in query(cyclic.table)
-        assert '%' not in query(acyclic.table)
-
-    def test_a_shape_operator_along_a_dim_the_expression_lacks_is_refused(self):
-        with pytest.raises(SpecsolveError, match='shift'):
-            builder().expression(program.Translate(COST, 'snapshot', offset=1, wrap=True, dims=COST.dims), 'test')
-
-
-class TestConditions:
-    def test_a_dimension_comparison_filters_a_column_already_in_the_table(self):
-        """Pointwise, and free: no table is read to decide it."""
-        table = narrowed(builder().scope, ('snapshot',), program.Mask(program.DimensionComparison('snapshot', '>', 0)))
-        text = query(table)
-        assert 'FILTER' in text
-        assert 'JOIN' not in text
-
-    def test_a_parameter_condition_needs_a_join(self):
-        table = narrowed(
-            builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
-        )
-        text = query(table)
-        assert 'JOIN' in text
-        assert 'FILTER' in text
-
-    def test_a_name_the_condition_is_certain_of_is_inner_joined(self):
-        """The rows a left join would keep here are rows the filter then drops."""
-        text = query(
-            narrowed(
-                builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
-            )
-        )
-        assert 'INNER JOIN' in text
-        assert 'LEFT JOIN' not in text
-
-    def test_the_same_condition_under_an_or_is_left_joined_again(self):
-        """Under an ``Or`` a missing value can make the condition true, so no row is dropped early."""
-        where = program.Mask(
-            program.Or(
-                program.ParameterDefined('available', ('generator',)),
-                program.DimensionComparison('generator', '==', 'g'),
-            )
-        )
-        text = query(narrowed(builder().scope, ('generator',), where))
-        assert 'LEFT JOIN' in text
-        assert 'INNER JOIN' not in text
-
-    def test_what_a_bare_name_asks_is_decided_by_its_entry(self):
-        """Three readings, and the declared dtype picks — not the column that turned up."""
-        numeric = query(
-            narrowed(
-                builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
-            )
-        )
-        boolean = query(
-            narrowed(
-                builder({'available': 'bool'}).scope,
-                ('generator',),
-                program.Mask(program.ParameterDefined('available', ('generator',))),
-            )
-        )
-        text = query(
-            narrowed(
-                builder({'available': 'str'}).scope,
-                ('generator',),
-                program.Mask(program.ParameterDefined('available', ('generator',))),
-            )
-        )
-
-        assert 'is_finite' in numeric, 'a number has to be finite as well as present'
-        assert 'is_finite' not in boolean, 'a boolean is its own answer'
-        assert 'is_finite' not in text, 'and a string is defined wherever it has a row'
-        assert 'is_not_null' in text
-
-
-class TestTablesAndBounds:
-    def test_a_table_cross_joins_its_dim_tables_and_carries_their_positions(self):
-        table = narrowed(builder().scope, ('snapshot', 'generator'), None)
-        assert columns(table) == ['snapshot', '__position snapshot__', 'generator', '__position generator__']
-        assert 'CROSS' in query(table)
-
-    def test_a_table_with_no_condition_has_nothing_to_filter(self):
-        assert 'FILTER' not in query(narrowed(builder().scope, ('snapshot', 'generator'), None))
-
-    def test_a_condition_reading_part_of_the_table_narrows_by_semi_join(self):
-        """The condition is evaluated over the product of the dimensions it reads, and the full product semi-joined."""
-        table = narrowed(
-            builder().scope,
-            ('snapshot', 'generator'),
-            program.Mask(program.ParameterDefined('available', ('generator',))),
-        )
-        assert 'SEMI JOIN' in query(table)
-
-    def test_a_condition_reading_every_dim_filters_instead(self):
-        """A full-width truth set is as wide as the product itself, so a filter replaces the semi-join."""
-        where = program.Mask(
-            program.And(
-                program.ParameterDefined('load', ('snapshot',)),
-                program.ParameterDefined('available', ('generator',)),
-            )
-        )
-        assert 'SEMI JOIN' not in query(narrowed(builder().scope, ('snapshot', 'generator'), where))
-
-    def test_a_parameter_bound_joins_on_the_variable_table(self):
-        variable = program.Variable(('snapshot', 'generator'), upper=COST)
-        bounded = builder().bounds(VARIABLES['p'].table, 'p', variable)
-        assert {'lb', 'ub'} <= set(columns(bounded))
-        assert joins(bounded) == 1
-
-    def test_a_constant_bound_needs_no_join_at_all(self):
-        bounded = builder().bounds(VARIABLES['p'].table, 'p', PROGRAM.variables['p'])
-        assert {'lb', 'ub'} <= set(columns(bounded))
-        assert joins(bounded) == 0
-
-    def test_a_side_the_program_leaves_open_is_an_infinite_column(self):
-        """A program says an open side is `None`, and a relational sink reads an infinity in `lb` and `ub`."""
-        variable = program.Variable(('snapshot', 'generator'), lower=None, upper=None)
+    @pytest.mark.parametrize(
+        ('variable', 'joined', 'row'),
+        [
+            pytest.param(program.Variable(OVER, upper=COST), 1, None, id='a-parameter-bound-joins'),
+            pytest.param(program.Variable(OVER, lower=program.Constant(0.0, dims=()), upper=program.Constant(5.0, dims=())), 0,
+                         (0.0, 5.0), id='a-constant-bound-needs-no-join'),
+            pytest.param(program.Variable(OVER, lower=None, upper=None), 0, (float('-inf'), float('inf')),
+                         id='a-side-the-program-leaves-open-is-an-infinity'),
+        ],
+    )  # fmt: skip
+    def test_a_bound_is_a_column_beside_its_variable(self, variable, joined, row):
         table = pl.LazyFrame({'snapshot': [0], 'generator': ['a'], COL: [0]})
-        bounded = builder().bounds(table, 'p', variable).select('lb', 'ub').collect()
-        assert bounded.row(0) == (float('-inf'), float('inf')), 'an open side is the infinity on that side'
+        bounded = _builder().bounds(table, 'p', variable)
+        assert {'lb', 'ub'} <= set(columns(bounded)), 'both bounds stand beside the variable'
+        assert joins(bounded) == joined
+        if row:
+            assert bounded.select('lb', 'ub').collect().row(0) == row, 'an open side is the infinity on that side'
 
     def test_a_zero_edge_writes_its_rows_like_any_other_fill(self):
         """`edge=0` over a constant counts the filled coordinate as present, so it leaves a row, and a bare shift none."""
-        sources = AttachedSources(
+        data = AttachedSources(
             parameters={'load': pl.LazyFrame({'snapshot': [0, 1, 2], 'value': [10.0, 20.0, 30.0]})},
             dimensions={'snapshot': Dimension.of('snapshot', pl.Series([0, 1, 2]))},
             relations={},
@@ -733,13 +443,11 @@ class TestTablesAndBounds:
             program=PROGRAM,
             given={},
         )
-        q = QueryBuilder(Scope(PROGRAM, sources, VARIABLES))
+        q = QueryBuilder(Scope(PROGRAM, data, VARIABLES))
         shifted = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=0.0, dims=LOAD.dims)
-
         rows = q.expression(shifted, 'test').constant[0].table.collect().sort('snapshot')
         assert rows['snapshot'].to_list() == [0, 1, 2], 'the vacated snapshot has no row, so its zero is invisible'
         assert rows[CONSTANT].to_list() == [0.0, 10.0, 20.0], 'the fill is the value at the vacated coordinate'
-
         bare = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=None, dims=LOAD.dims)
         vacated = q.expression(bare, 'test').constant[0].table.collect().sort('snapshot')
         assert vacated['snapshot'].to_list() == [1, 2], 'a bare shift vacates, and that is a gap on purpose'
