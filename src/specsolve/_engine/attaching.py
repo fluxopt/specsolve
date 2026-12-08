@@ -62,7 +62,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     for name, p in program.parameters.items():
         if isinstance(p.missing, str) or p.missing is None or (reads_as_zero(p.missing) and name not in filled):
             continue
-        if rows[name] < data.product_size(p.dims):
+        if not data.is_dense(name):
             table = parameters[name].pipe(collected)
             given[name] = table.select(*p.dims).lazy()
             whole = _filled(table, p.dims, p.missing, data.dimensions)

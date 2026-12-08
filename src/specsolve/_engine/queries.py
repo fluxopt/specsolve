@@ -30,6 +30,7 @@ from specsolve._engine import positional
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
 from specsolve._engine.indices import admitted
+from specsolve._engine.positional import Positional
 from specsolve._engine.relations import landed, mapping, walk_join
 from specsolve._engine.scope import UNIT, Scope, missing_value
 from specsolve._engine.shifts import shift_keys, translate_term, window_term
@@ -224,7 +225,9 @@ class QueryBuilder:
             keys = self._sparse_along(name, dims, present) if dims else dims
             rows = present if keys == dims else present.select(*keys).unique()
             presences = (Presence(rows, keys, of=('parameter', name)),)
-        return Term(dims, table, 'constant', presences=presences, parameters=frozenset({name}))
+        term = Term(dims, table, 'constant', presences=presences, parameters=frozenset({name}))
+        value_at = None if presences else positional.parameter_at(self.scope, name)
+        return term if value_at is None else term.read_by_position(Positional(value_at))
 
     def _sparse_along(self, name: str, dims: tuple[str, ...], present: pl.LazyFrame) -> tuple[str, ...]:
         """The dimensions of parameter *name* its rows leave a gap along, so its presence is keyed by those alone.
@@ -267,9 +270,12 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         placement = self.scope.variables[name]
         table = placement.table.select(*placement.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-        return Term(placement.dims, table, 'linear', presences=self._variable_presences(name)).as_signed_variable(
-            name, 1.0
-        )
+        term = Term(placement.dims, table, 'linear', presences=self._variable_presences(name))
+        columns_at = positional.columns_at(self.scope, name)
+        if columns_at is not None:
+            last_column = placement.start + placement.height - 1
+            term = term.read_by_position(Positional(positional.one, columns_at, last_column))
+        return term.as_signed_variable(name, 1.0)
 
     def _variable_presences(self, name: str) -> tuple[Presence, ...]:
         """The presence of a variable under ``missing: absent`` that is not built at every coordinate: its index table's own.
@@ -552,7 +558,8 @@ class _ExpressionWalk:
         builder, context = self.builder, self.context
         if isinstance(e, program.Constant):
             table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
-            return ExpressionTerms((Term((), table, 'constant'),))
+            term = Term((), table, 'constant').read_by_position(Positional(positional.constant_at(float(e.value))))
+            return ExpressionTerms((term,))
         if isinstance(e, program.ParameterReference):
             return ExpressionTerms((builder._parameter_term(e.name),))
         if isinstance(e, program.VariableReference):

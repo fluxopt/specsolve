@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, NoReturn, assert_never
 import polars as pl
 from mathspec import program
 
+from specsolve._engine import positional
 from specsolve._engine.scope import join_on
 from specsolve._names import COEFF, COL, COL_2, CONSTANT
 from specsolve.errors import SpecsolveError
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 
     from polars._typing import JoinStrategy
 
+    from specsolve._engine.positional import Positional
     from specsolve._engine.scope import Scope
 
 
@@ -144,6 +146,7 @@ class Term:
 
     dims: tuple[str, ...]
     table: pl.LazyFrame
+    """The term as a read by join takes it: ``(dims…, column-index columns, value)``, one row per coordinate it holds."""
     kind: Kind
 
     presences: tuple[Presence, ...] = ()
@@ -167,6 +170,7 @@ class Term:
     """
 
     _signed_variable: tuple[pl.LazyFrame, str, float] | None = None
+    _positional: tuple[pl.LazyFrame, Positional] | None = None
 
     @property
     def value_column(self) -> str:
@@ -190,9 +194,27 @@ class Term:
         """This term known as variable *name* at *sign* everywhere, for as long as it holds its table."""
         return replace(self, _signed_variable=(self.table, name, sign))
 
+    @property
+    def positional(self) -> Positional | None:
+        """This term read by position, else ``None``: it is then read by join alone.
+
+        It is known beside the table it had then ([`read_by_position`][]):
+        rewritten by an operator without a by-position arm it holds another
+        table, so it is read by join from there on without being told.
+        """
+        if self._positional is None or self._positional[0] is not self.table:
+            return None
+        return self._positional[1]
+
+    def read_by_position(self, positional: Positional) -> Term:
+        """This term read as *positional* says, for as long as it holds its table."""
+        return replace(self, _positional=(self.table, positional))
+
     def __neg__(self) -> Term:
-        """This term negated; a signed variable stays one, at the opposite sign."""
+        """This term negated, read by position where it was; a signed variable stays one, at the opposite sign."""
         negated = replace(self, table=self.table.with_columns(-pl.col(self.value_column)))
+        if (by_position := self.positional) is not None:
+            negated = negated.read_by_position(positional.negated(by_position))
         signed = self.signed_variable
         return negated if signed is None else negated.as_signed_variable(signed[0], -signed[1])
 
@@ -434,13 +456,14 @@ def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     divisor has no value for yields a null coefficient rather than dropping the
     term; a coordinate where the divisor is absent leaves the table, the
     quotient being absent too. The presences of both sides travel out: at a
-    read *c* may be a variable at its primal.
+    read *c* may be a variable at its primal. A product of two terms read by
+    position is read by position.
     """
-    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RIGHT}), 'left' if divide else 'inner')
+    out_dims = a.dims + tuple(d for d in c.dims if d not in a.dims)
+    joined, _ = _paired(a, c, c.table.rename({CONSTANT: _RIGHT}), 'left' if divide else 'inner')
     if divide:
         for presence in c.presences:
             joined = presence.narrow(joined)
-
     value, right = pl.col(a.value_column), pl.col(_RIGHT)
     combined = value / right if divide else value * right
     table = joined.with_columns(combined.alias(a.value_column)).select(*out_dims, *a.carried)
@@ -450,7 +473,7 @@ def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
         parameters = a.parameters
     else:
         parameters = a.parameters | c.parameters
-    return replace(
+    out = replace(
         a,
         dims=out_dims,
         table=table,
@@ -458,6 +481,10 @@ def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
         region=both_regions(a.region, c.region),
         parameters=parameters,
     )
+    a_at, c_at = a.positional, c.positional
+    if divide or a_at is None or c_at is None:
+        return out
+    return out.read_by_position(positional.product(a_at, c_at))
 
 
 def to_the_power(a: Term, b: Term) -> Term:

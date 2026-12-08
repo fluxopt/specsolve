@@ -167,7 +167,7 @@ flowchart TB
 
     subgraph BUILD["build · build, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variables</b> · one lap per batch · <b>sos</b> · one lap per set · <b>constraints</b> · one lap · <b>objective</b><br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, indices.py</i>"]
+        ENTRIES["<b>variables</b> · one lap per batch · <b>sos</b> · one lap per set · <b>constraints</b> · one lap · <b>objective</b><br/>an entry as lazy queries, collected beside the others, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, positional.py, indices.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept<br/>then <b>variables</b> · <b>constraints</b> · one lap per entry read again, the entry named"]
@@ -391,10 +391,25 @@ under the `specsolve_` prefix a dimension cannot take. Parameters are
 `(dims…, value)`. A variable's index table is `(dims…, COL)`. A linear expression is `(dims…, COL, COEFF)` plus a
 constant term. An absent coordinate is a missing row, and broadcasting is a join.
 
-**A bound with a row at every coordinate is read by position** (`positional.py`).
-A variable built at every coordinate lists them in its index table in position
-order, so a bound over the same dimensions, in the same order and dense, is
-attached to it row for row. Every other read is a join.
+**A term over data with a row at every coordinate is also read by position**
+(`positional.py`). A coordinate's row-major position is then the key, and an
+alignment is an index rather than a join. Such a term still carries its tidy
+table, so an operator with no by-position arm reads the table and the term is
+read by join from there on. Negation, a product with a constant term, a
+constraint's share of the matrix and its constant have a by-position
+arm. A constraint takes the share's only when every linear term it holds is
+read by position, and the constant's only when every constant term is. Its
+rows are indexed first, as any constraint's are, and either arm reads its
+terms at those rows' positions. A constraint built at every coordinate whose one term is a
+variable, or a sum of one, lists its coefficients with no query at all, before
+either. A bound over a variable built at every coordinate, over the same
+dimensions in the same order, is attached to its index table row for row. A
+`where` reads such a parameter at each row's position from 100,000 coordinates
+up, where the row's labels are their own positions. Every such read is a polars
+expression over a table of positions, so it runs on the threads and the memory
+the rest of the build uses. `positional.py` decides each of them and holds the
+data they read, once per build (`ByPosition`, on the `Scope`).
+`pixi run test-by-join` builds the whole suite with nothing read by position.
 
 **Solver indices are contiguous `0..n-1`, row-major over the coordinate product, absent coordinates skipped.**
 So `COL` is the solver column, `ROW` is the solver row, and a build is
@@ -437,7 +452,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_names.py` | the columns specsolve writes beside a spec's own |
 | `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension with what turns a label into its position, and the one row-major rule |
 | `_messages.py` | a wording two modules raise |
-| `_engine/scope.py` | the program, its attached data, the variables' index tables built so far and the coordinates each condition admits |
+| `_engine/scope.py` | the program, its attached data, the variables' index tables built so far, the coordinates each condition admits and what is read by position |
 | `_engine/queries.py` | program → lazy queries |
 | `_engine/positional.py` | data read by position instead of joined, where it has a row at every coordinate of its dimensions |
 | `_engine/relations.py` | a relation's table as a walk reads it |
@@ -639,9 +654,27 @@ The names the code uses for its own parts. The names a caller meets are in
 : The product of some dimensions, each coordinate at its row-major position,
   the last dimension running fastest (`Positions`, `_attached.py`). It is the
   one home of that arithmetic: each coordinate's position as a polars
-  expression (`of`), and every position listed in another dimension order
-  (`grid`). `AttachedSources.positions` gives it for any dimensions the data
-  declares.
+  expression (`of`), a row's position along one dimension (`along`) or in the
+  product of some of them (`within`), read off its position in the whole, and
+  every position listed in another dimension order (`grid`).
+  `AttachedSources.positions` gives it for any dimensions the data declares.
+
+**Read by position** and **read by join**
+: Two ways to line data up with a table. Read by join, it is keyed by its
+  dimension columns and joined on them. Read by position, it is keyed by each
+  coordinate's row-major position, and the alignment is an index; only
+  dense data is read so (`positional.py`).
+
+**Positional**
+: A term read by position: an expression of its value, and of the column
+  under it, at each row's position (`Positional`, `Term.positional`). A term
+  carries one beside its table, and loses it once an operator with no
+  by-position arm rewrites the table.
+
+**By position**
+: What a build reads by position, read once and kept on the `Scope`: each
+  parameter's values and each variable's columns, one per position of its
+  dimensions (`ByPosition`, `positional.py`).
 
 **Placement**
 : Where one entry sits in the solver's vector: its index table and the
@@ -672,12 +705,6 @@ The names the code uses for its own parts. The names a caller meets are in
   index order: how a solution becomes the entry's table
   (`Placement.by_coordinate`, and `readback.by_coordinate` with its labels as
   strings). Read by position is the same values keyed by position instead.
-
-**Read by position** and **read by join**
-: Two ways to line data up with a table. Read by join, it is keyed by its
-  dimension columns and joined on them. Read by position, it is keyed by each
-  coordinate's row-major position, and the alignment is an index; only
-  dense data is read so (`positional.py`).
 
 ### Words the code does not use
 

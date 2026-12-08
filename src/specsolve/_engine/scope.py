@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
+from specsolve._engine import positional
 from specsolve._names import LABEL, POSITION, VALUE
 
 if TYPE_CHECKING:
@@ -79,6 +80,8 @@ class Scope:
         default_factory=dict, compare=False, repr=False
     )
     """The coordinates each condition admits over each tuple of dimensions, kept by [`indices.admitted`][specsolve._engine.indices.admitted]."""
+    by_position: positional.ByPosition = field(default_factory=positional.ByPosition, compare=False, repr=False)
+    """What the build reads by position, kept by [`positional`][specsolve._engine.positional]."""
 
     def absent(self, parameter: str) -> bool:
         """Whether *parameter* declares ``missing: absent`` and the data is short of a row, so a read of it carries a presence."""
@@ -122,10 +125,15 @@ class Scope:
         A parameter over a dimension *table* lacks would be reduced over it, so
         that is refused, naming *subject*. A left join of a parameter over no
         dimensions keeps every row of *table*, reading null where the parameter
-        has no row, which a cross join with its empty table would not.
+        has no row, which a cross join with its empty table would not. Where
+        [`parameter_on`][specsolve._engine.positional.parameter_on] can, the
+        parameter is read at each row's position instead.
         """
         entry = self.program.parameters[parameter]
         assert not set(entry.dims) - set(table_dims), f'{subject} has dimensions outside {list(table_dims)}'
+        by_position = positional.parameter_on(self, table, parameter, alias)
+        if by_position is not None:
+            return by_position
         values = self.attached.parameters[parameter].rename({VALUE: alias})
         if not entry.dims and how == 'left':
             null = pl.LazyFrame({alias: [None]}, schema={alias: values.collect_schema()[alias]})

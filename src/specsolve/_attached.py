@@ -54,6 +54,17 @@ class Positions:
             combined = combined * size + position(dim)
         return combined.cast(pl.Int64)
 
+    def within(self, dims: tuple[str, ...]) -> pl.Expr:
+        """Each row's position in the product of *dims*, some of these dimensions in any order, read off its ``POSITION`` here."""
+        if dims == self.dims:
+            return pl.col(POSITION)
+        return Positions(dims, tuple(self.sizes[self.dims.index(d)] for d in dims)).of(self.along)
+
+    def along(self, dim: str) -> pl.Expr:
+        """Each row's position along *dim*, one of these dimensions, read off its ``POSITION`` here."""
+        i = self.dims.index(dim)
+        return (pl.col(POSITION) // math.prod(self.sizes[i + 1 :])) % self.sizes[i]
+
     def grid(self, order: tuple[str, ...]) -> np.ndarray:
         """Every coordinate's position, the coordinates listed row-major over *order*, the same dimensions.
 
@@ -100,6 +111,11 @@ class Dimension:
     def size(self) -> int:
         """How many labels the dimension has."""
         return self.labels.len()
+
+    @property
+    def positioned(self) -> bool:
+        """Whether a label is its own position, as an ``Enum``'s code or a consecutive integer less the first, rather than a lookup."""
+        return self.labels.dtype == pl.Enum or self.first is not None
 
     @property
     def dtype(self) -> pl.DataType:

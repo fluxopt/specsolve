@@ -43,7 +43,7 @@ from tests.fixtures import (  # noqa: F401
 from tools import constructs
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from specsolve._engine.assembly import BuiltModel
     from specsolve.types import Result, Sweep
@@ -115,10 +115,39 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help='how deep tests/test_expression_sweep.py enumerates; 3 is minutes and has its own CI job',
     )
     parser.addoption(
+        '--by-join',
+        action='store_true',
+        default=False,
+        help='read nothing by position, so the joins build every model the suite holds',
+    )
+    parser.addoption(
         '--sweep-shard',
         default='0/1',
         help='run the i-th of n equal strides of the sweep, as `i/n`; the CI job takes one per matrix leg',
     )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Under ``--by-join``, nothing is read by position."""
+    if config.getoption('--by-join'):
+        nothing_by_position()
+
+
+def nothing_by_position(put: Callable[[object, str, object], None] = setattr) -> None:
+    """Every read by position switched off. *put* sets an attribute: a test passes ``monkeypatch.setattr`` to have it undone."""
+    from specsolve._engine import positional
+    from specsolve._engine.terms import Term
+
+    put(Term, 'read_by_position', lambda self, by_position: self)
+    put(positional, 'bound', lambda *args: None)
+    put(positional, 'parameter_on', lambda *args: None)
+
+
+@pytest.fixture
+def read_by_position(request: pytest.FixtureRequest) -> None:
+    """Skip where ``--by-join`` takes away the reading by position this test is about."""
+    if request.config.getoption('--by-join'):
+        pytest.skip('--by-join reads nothing by position, which this test is about')
 
 
 # ---------------------------------------------------------------------------

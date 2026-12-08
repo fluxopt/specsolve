@@ -19,12 +19,12 @@ from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
 from specsolve._collect import ask, ask_groups, collected, in_memory, run, run_all
-from specsolve._engine import coverage, indices
+from specsolve._engine import coverage, indices, positional
 from specsolve._engine.queries import QueryBuilder, shared_expressions
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.specialize import is_empty, specialized_on
 from specsolve._engine.terms import ExpressionTerms, Term, presences_of
-from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
+from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, POSITION, ROW
 from specsolve._sinks.tables import SENSE
 
 if TYPE_CHECKING:
@@ -535,12 +535,15 @@ class Assembly:
         counted = coverage.undefined_constant_counts(
             coverage.narrowed_to_rows(placement.table, terms.constant), divisors
         )
-        rows_query, gaps = coverage.constant_query(self.scope, placement.table, terms.constant, c)
+        rows_query, gaps = self._constant(c, placement, terms.constant)
         computed = (
             self._computed_coefficients(c, placement.start, linear[0]) if placement.dense and len(linear) == 1 else None
         )
+        linear_query, known = (
+            (None, dict[str, bool]()) if computed is not None else self._linear_query(placement, linear)
+        )
         queries = (
-            ((ROW, COL), None if computed is not None else self._linear_query(placement, linear)),
+            ((ROW, COL), linear_query),
             ((ROW, COL_L, COL_R), self._quadratic_query(placement, terms.quadratic)),
         )
         asked = {keys: query for keys, query in queries if query is not None}
@@ -549,7 +552,10 @@ class Assembly:
         rows = indices.in_position_order(coverage.refuse_uncovered(built, gaps, subject), ROW)
         (constant_facts,), facts_tables = yield from ask_groups(
             [rows.lazy().select(_magnitude_facts(('constant',)))],
-            [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)],
+            [
+                _share_facts(share.lazy(), keys, **(known if keys == (ROW, COL) else {}))
+                for keys, share in zip(asked, stacked, strict=True)
+            ],
         )
         _record(self.measured.constant, name, _magnitudes(constant_facts.row(0, named=True)))
         if not linear and not terms.quadratic:
@@ -565,15 +571,59 @@ class Assembly:
         _record(self.measured.coefficients, name, magnitudes)
         return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if terms.quadratic else None
 
-    def _linear_query(self, placement: indices.Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
-        """*linear* placed on the rows *placement* indexes as ``(row, col, coeff)``, stacked; ``None`` without a term.
+    def _at_positions(self, placement: indices.Placement) -> tuple[pl.LazyFrame, Positions]:
+        """The rows *placement* indexes as ``(ROW, POSITION)``, in row order, and how a term read by position is read there.
 
-        The stack is sorted in its query, on one integer ordered as
-        ``(row, col)`` is while the row and column counts multiply under 2^63,
-        so its facts find it in order and it is not asked for again.
+        The one table every read by position of an entry runs on: its
+        coefficients ([`_linear_query`][]) and its constant
+        ([`_constant`][]). A row's position is its place in the product
+        of the entry's dimensions, which an entry built at every coordinate
+        counts from its first row.
+        """
+        positions = self.attached.positions(placement.dims)
+        position = pl.col(ROW) - placement.start if placement.dense else positions.of(self.scope.position_of)
+        coordinates = placement.table.select(ROW, position.alias(POSITION))
+        return coordinates, positions
+
+    def _constant(
+        self, c: program.Constraint, placement: indices.Placement, constant: Sequence[Term]
+    ) -> tuple[pl.LazyFrame, dict[str, frozenset[str]]]:
+        """The rows *placement* indexes as ``(row, sense, constant)``, and the gap columns [`refuse_uncovered`][specsolve._engine.coverage.refuse_uncovered] reads.
+
+        *constant* are the constant terms of ``lhs - rhs``, so the row's
+        constant is their sum, negated. Terms all read by position have a value
+        at every row, so they are summed at the rows' positions with no join
+        and no row is owed one. Any other term is joined
+        ([`constant_query`][specsolve._engine.coverage.constant_query]).
+        """
+        by_position = positional.all_by_position(constant)
+        if by_position is None:
+            return coverage.constant_query(self.scope, placement.table, constant, c)
+        coordinates, at = self._at_positions(placement)
+        total = pl.lit(0.0, dtype=pl.Float64) - positional.constant_sum(by_position, at)
+        return coordinates.select(ROW, pl.lit(c.sense, dtype=SENSE).alias('sense'), total.alias('constant')), {}
+
+    def _linear_query(
+        self, placement: indices.Placement, linear: Sequence[Term]
+    ) -> tuple[pl.LazyFrame | None, dict[str, bool]]:
+        """*linear* placed on the rows *placement* indexes as ``(row, col, coeff)``, and what [`_share_facts`][] is told of it unread.
+
+        No query without a term. Terms all read by position are read at the
+        rows' positions: the rows run in position order and each lists its
+        terms in column order, so the share is in key order with no sort, and
+        two coefficients share a row and a column only where two terms end
+        on one variable. Any other term is joined ([`_placed`][]) and the
+        stack sorted in its query, on one integer ordered as ``(row, col)``
+        is while the row and column counts multiply under 2^63, so its facts
+        find it in order and it is not asked for again.
         """
         if not linear:
-            return None
+            return None, {}
+        by_position = positional.all_by_position(linear)
+        if by_position is not None:
+            distinct = len({p.last_column for p in by_position}) == len(by_position)
+            placed = positional.coefficients(by_position, *self._at_positions(placement))
+            return placed, {'in_order': True, 'distinct': distinct}
         tables = [
             self._placed(placement, p).select(
                 ROW,
@@ -582,7 +632,7 @@ class Assembly:
             )
             for p in linear
         ]
-        return pl.concat(tables).sort(pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64))
+        return pl.concat(tables).sort(pl.col(ROW) * self.n_cols + pl.col(COL).cast(pl.Int64)), {}
 
     def _computed_coefficients(self, c: program.Constraint, start: int, p: Term) -> pl.DataFrame | None:
         """The coefficients of *c*, whose one term *p* is a variable or a sum of one, computed in row order.
@@ -1041,17 +1091,21 @@ def _coefficient_facts() -> list[pl.Expr]:
     ]
 
 
-def _share_facts(share: pl.LazyFrame, keys: tuple[str, ...]) -> pl.LazyFrame:
+def _share_facts(
+    share: pl.LazyFrame, keys: tuple[str, ...], *, in_order: bool = False, distinct: bool = False
+) -> pl.LazyFrame:
     """One row read off *share* in one collect: what [`_collapsed_share`][] and the coverage check decide on.
 
     [`_coefficient_facts`][], and the order of its rows: ``#ordered``,
     whether they run in key order; ``#repeated``, whether two neighbours
-    share every key; and ``#max <key>``, each key's largest value.
+    share every key; and ``#max <key>``, each key's largest value. A share
+    placed *in_order*, or one whose keys are *distinct*, is taken at its word
+    and not read for it.
     """
     return share.select(
         *_coefficient_facts(),
-        _in_key_order(keys).all().alias('#ordered'),
-        _tied(keys).any().alias('#repeated'),
+        (pl.lit(True) if in_order else _in_key_order(keys).all()).alias('#ordered'),
+        (pl.lit(False) if distinct else _tied(keys).any()).alias('#repeated'),
         *(pl.col(k).max().alias(f'#max {k}') for k in keys),
     )
 

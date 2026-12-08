@@ -20,6 +20,7 @@ import specsolve as sps
 from specsolve._engine import assembly
 from specsolve._names import COEFF
 from specsolve.errors import DataError
+from tests.conftest import nothing_by_position
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -114,13 +115,14 @@ class TestWhatLeavesAndWhatStays:
     )
     def test_a_zero_term_is_not_stacked(self, monkeypatch, expression: str, terms: int) -> None:
         """The matrix share stacks the terms a row is built from; a zero left out is one fewer."""
+        nothing_by_position(monkeypatch.setattr)
         stacked = []
         query = assembly.Assembly._linear_query
 
         def spied(self, held, linear):
-            placed = query(self, held, linear)
+            placed, known = query(self, held, linear)
             stacked.append(placed.collect().height)
-            return placed
+            return placed, known
 
         monkeypatch.setattr(assembly.Assembly, '_linear_query', spied)
         sps.build({**SPEC, 'constraints': _row(expression)}, SOURCES).close()
