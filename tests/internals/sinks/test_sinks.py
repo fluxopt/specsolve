@@ -276,7 +276,7 @@ class TestAUnitCommitmentOnBothLanes:
         assert loaded.objective == pytest.approx(commitment_run.oracle, rel=1e-9)
 
         held = commitment_run.relational._built.variables['u']
-        u = held.share(loaded.primal).to_numpy()
+        u = loaded.primal.slice(held.start, held.height).to_numpy()
         assert set(np.round(u)) <= {0.0, 1.0}, 'integrality landed on the wrong columns'
 
     def test_cols_vtype_is_an_enum_over_every_declared_domain(self, commitment_run):

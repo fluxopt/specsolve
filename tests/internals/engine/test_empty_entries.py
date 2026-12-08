@@ -7,8 +7,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _encoding
-from specsolve._engine import assumptions as _assumptions
-from specsolve._engine import conditions, indices, specialize
+from specsolve._engine import attaching, conditions
 from specsolve._engine import queries as queries_module
 from specsolve._names import COL, ROW
 from tests.models import (
@@ -27,8 +26,8 @@ def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
     expression, bounds, table, narrowed = (
         queries_module.QueryBuilder.expression,
         queries_module.QueryBuilder.bounds,
-        indices.table,
-        _assumptions.narrowed,
+        conditions.table,
+        attaching.narrowed,
     )
 
     def spied_expression(self, e, what, **kwargs):
@@ -50,8 +49,8 @@ def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
 
     monkeypatch.setattr(queries_module.QueryBuilder, 'expression', spied_expression)
     monkeypatch.setattr(queries_module.QueryBuilder, 'bounds', spied_bounds)
-    monkeypatch.setattr(indices, 'table', spied_table)
-    monkeypatch.setattr(_assumptions, 'narrowed', spied_narrowed)
+    monkeypatch.setattr(conditions, 'table', spied_table)
+    monkeypatch.setattr(attaching, 'narrowed', spied_narrowed)
     sps.build(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES).close()
     return seen
 
@@ -90,14 +89,14 @@ COUNTED_SOURCES = {
 
 def _indexed_wheres(monkeypatch: pytest.MonkeyPatch, spec: dict) -> tuple[int, int, list]:
     """The model's columns and rows, and every `where` the build indexed over its entry's product."""
-    table, indexed = indices.table, []
+    table, indexed = conditions.table, []
 
     def spied_table(scope, dims, where, *args, **kwargs):
         if where is not None:
             indexed.append(where)
         return table(scope, dims, where, *args, **kwargs)
 
-    monkeypatch.setattr(indices, 'table', spied_table)
+    monkeypatch.setattr(conditions, 'table', spied_table)
     with sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES) as model:
         metrics = model.metrics()
         return metrics.columns, metrics.rows, indexed
@@ -127,14 +126,14 @@ class TestAnEntryThatHoldsNoRow:
 
     def test_a_constraint_without_a_where_is_indexed_only_inside_its_presences(self, monkeypatch):
         """A sparse absence narrows such a constraint, which indexed before its presences would hold its product."""
-        table, unnarrowed = indices.table, []
+        table, unnarrowed = conditions.table, []
 
         def spied_table(scope, dims, where, index, start, presences=()):
             if index == ROW and where is None and not presences:
                 unnarrowed.append(tuple(dims))
             return table(scope, dims, where, index, start, presences)
 
-        monkeypatch.setattr(indices, 'table', spied_table)
+        monkeypatch.setattr(conditions, 'table', spied_table)
         with sps.build(SPARSE_SPEC, SPARSE_SOURCES) as model:
             assert model.metrics().rows == 1, '`limit` has one row, so `capped` keeps one'
         assert not unnarrowed, (
@@ -149,14 +148,14 @@ class TestAnEntryThatHoldsNoRow:
             'constraints': {'capped': {**SPARSE_SPEC['constraints']['capped'], 'where': 'on'}},
         }
         sources = SPARSE_SOURCES | {'on': pl.DataFrame({'g': ['a', 'b'], 'value': [True, False]})}
-        narrowed, read = indices.narrowed, []
+        narrowed, read = conditions.narrowed, []
 
         def spied_narrowed(scope, dims, where):
             if where is not None:
                 read.append(tuple(dims))
             return narrowed(scope, dims, where)
 
-        monkeypatch.setattr(indices, 'narrowed', spied_narrowed)
+        monkeypatch.setattr(conditions, 'narrowed', spied_narrowed)
         with sps.build(spec, sources) as model:
             assert model.metrics().rows == 1, '`limit` has one row, so `capped` keeps one'
         assert read == [('g',)], f'`capped` read its `where` {len(read)} times, where once indexes it'
@@ -188,13 +187,13 @@ class TestAnEntryThatHoldsNoRow:
 
     def test_entries_that_hold_no_row_over_the_same_dimensions_share_one_empty_table(self, monkeypatch):
         """PyPSA's spec has hundreds of entries without a row, and an empty table for each was a fixed cost each."""
-        built, real = [], indices.nothing
+        built, real = [], conditions.nothing
 
         def counted(scope, dims, index):
             built.append((tuple(sorted(dims)), index))
             return real(scope, dims, index)
 
-        monkeypatch.setattr(indices, 'nothing', counted)
+        monkeypatch.setattr(conditions, 'nothing', counted)
         variables = {**EMPTY_ENTRIES_TABLED_SPEC['variables'], 'y': {'dims': ['g', 'e'], 'bounds': {'lower': 0}}}
         constraints = {f'unlabelled_{i}': {'dims': ['g', 'e'], 'expression': 'y >= 0'} for i in range(3)}
         sps.build(
@@ -276,14 +275,14 @@ class TestAWhereTheDataSettles:
         sources = EMPTY_ENTRIES_EVERYWHERE_SOURCES | {
             'active': EMPTY_ENTRIES_EVERYWHERE_SOURCES['active'].with_columns(value=pl.Series(active))
         }
-        table, indexed = indices.table, []
+        table, indexed = conditions.table, []
 
         def spied_table(scope, dims, where, *args, **kwargs):
             if where is not None:
                 indexed.append(tuple(sorted(where.dims)))
             return table(scope, dims, where, *args, **kwargs)
 
-        monkeypatch.setattr(indices, 'table', spied_table)
+        monkeypatch.setattr(conditions, 'table', spied_table)
         with sps.build(spec, sources) as model:
             assert model.metrics().rows == rows, f'`{where}` admits {rows} of the 6 rows of `probe`'
         assert indexed == read, f'`probe` was indexed over {indexed}, where what is left of `{where}` reads {read}'
@@ -298,14 +297,14 @@ class TestAWhereTheDataSettles:
     )
     def test_an_atom_is_counted_over_its_parameter_without_joining_it_onto_itself(self, monkeypatch, where, joins):
         """Attach counts each atom of a `where` over its parameter's own table, with no join back onto it (#2132)."""
-        plans, real = [], specialize.passing
+        plans, real = [], conditions.passing
 
         def planned(scope, atom):
             query = real(scope, atom)
             plans.append(query.explain(optimized=False).count('JOIN:'))
             return query
 
-        monkeypatch.setattr(specialize, 'passing', planned)
+        monkeypatch.setattr(conditions, 'passing', planned)
         spec = {
             **EMPTY_ENTRIES_TABLED_SPEC,
             'parameters': {**EMPTY_ENTRIES_EVERYWHERE_PARAMETERS, 'filled': {'dims': ['g', 't'], 'missing': 3.0}},
@@ -328,13 +327,13 @@ class TestAssumptions:
     def test_an_assumption_is_read_only_where_its_where_admits_a_coordinate(self, monkeypatch, where, refused):
         """`cap > 10` fails at every unit, so the data is refused exactly where the `where` admits one."""
         spec = {**EMPTY_ENTRIES_TABLED_SPEC, 'assumptions': {'large': {'holds': 'cap > 10', 'where': where}}}
-        real, read = _assumptions.narrowed, []
+        real, read = attaching.narrowed, []
 
         def spied(scope, dims, where):
             read.append(tuple(dims))
             return real(scope, dims, where)
 
-        monkeypatch.setattr(_assumptions, 'narrowed', spied)
+        monkeypatch.setattr(attaching, 'narrowed', spied)
         if refused:
             with pytest.raises(sps.errors.DataError, match='large'):
                 sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES)
@@ -360,13 +359,13 @@ class TestAssumptions:
 
     def test_an_atom_the_assumptions_and_the_build_share_is_read_once(self, monkeypatch):
         """The assumptions and the entries specialize their `where` to one read of each atom, made at attach."""
-        reads, real = [], specialize.passing
+        reads, real = [], conditions.passing
 
         def counted(scope, atom):
             reads.append(atom)
             return real(scope, atom)
 
-        monkeypatch.setattr(specialize, 'passing', counted)
+        monkeypatch.setattr(conditions, 'passing', counted)
         spec = {
             **EMPTY_ENTRIES_TABLED_SPEC,
             'constraints': {'probe': {'dims': ['g', 't'], 'where': 'cap > 2', 'expression': 'x >= 0'}},

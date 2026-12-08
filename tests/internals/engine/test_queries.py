@@ -11,9 +11,8 @@ import pytest
 from mathspec import program
 
 from specsolve._attached import AttachedSources, Dimension
-from specsolve._engine.conditions import narrowed
-from specsolve._engine.indices import Placement, admitted
-from specsolve._engine.queries import QueryBuilder, Solution, shared_expressions
+from specsolve._engine.conditions import Placement, admitted, narrowed
+from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
 from specsolve._names import COEFF, COL, CONSTANT
@@ -171,7 +170,7 @@ class TestExpressions:
             narrowed,
             scope=replace(narrowed.scope, program=replace(narrowed.scope.program, constraints=rows)),
             builds=True,
-            shared=shared_expressions(replace(narrowed.scope.program, constraints=rows)),
+            shared=frozenset({'pp'}),
         )
         terms = builder.expression(read(shared), 'test')
         assert len(presences_of(terms.linear)) == 1, 'one presence for p, however it was read'
@@ -213,7 +212,7 @@ class TestExpressions:
 
     def test_a_dense_variable_carries_no_presence(self) -> None:
         """A condition that admits every coordinate leaves nothing for a presence to narrow, and each one costs a join."""
-        term = _dense_under_a_condition('absent')._variable_term('r')
+        term = replace(_dense_under_a_condition('absent'), solution=None).expression(R, 'test').linear[0]
         assert term.presences == (), '`r` is built at every generator, so no row can lie outside it'
 
     def test_a_dense_variable_is_read_back_with_nothing_to_fill(self) -> None:
@@ -305,7 +304,8 @@ def _reading_cost_p(entries: int) -> QueryBuilder:
     zero = program.Constant(0.0, dims=())
     rows = {f'c{i}': program.Constraint(P.dims, COST_P, '>=', zero) for i in range(entries)}
     reading = replace(PROGRAM, constraints=rows)
-    return QueryBuilder(Scope(reading, attached(), VARIABLES), builds=True, shared=shared_expressions(reading))
+    shared = frozenset({'cost_p'} if entries > 1 else ())
+    return QueryBuilder(Scope(reading, attached(), VARIABLES), builds=True, shared=shared)
 
 
 class TestShapeOperators:
@@ -375,7 +375,9 @@ class TestShapeOperators:
         ('presence', 'keys'),
         [
             pytest.param(
-                lambda: narrowed_builder()._variable_term('p'), ('generator',), id='a variable by its condition'
+                lambda: narrowed_builder().expression(P, 'test').linear[0],
+                ('generator',),
+                id='a variable by its condition',
             ),
             pytest.param(
                 lambda: _with_pu(_EVERY_SNAPSHOT)._parameter_term('pu'),
