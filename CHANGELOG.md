@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- docs(benchmarks): the benchmarks page shows numbers measured after the faster constraint build ([#2361](https://github.com/fluxopt/specsolve/pull/2361))
 - perf(engine): a constraint, a condition or a bound over data with a value at every coordinate builds faster ([#2300](https://github.com/fluxopt/specsolve/pull/2300))
 - perf(engine): each variable and constraint of a model costs less fixed time to build ([#2308](https://github.com/fluxopt/specsolve/pull/2308))
 - refactor(api): a constraint row's number is its constant rather than its rhs ([#2356](https://github.com/fluxopt/specsolve/pull/2356))

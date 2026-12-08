@@ -17,7 +17,7 @@ requirements = [
     { name = "pyomo", specifier = ">=6.7" },
     { name = "pytest", specifier = "==9.1.1" },
     { name = "pytest-benchmem", specifier = ">=0.5" },
-    { name = "specsolve", extras = ["gurobi"], git = "https://github.com/fluxopt/specsolve?rev=87edee189" },
+    { name = "specsolve", extras = ["gurobi"], git = "https://github.com/fluxopt/specsolve?rev=6a33679" },
 ]
 
 [[package]]
@@ -1085,8 +1085,8 @@ wheels = [
 
 [[package]]
 name = "specsolve"
-version = "0.13.1.dev77+g87edee189"
-source = { git = "https://github.com/fluxopt/specsolve?rev=87edee189#87edee18935a9e90592e622ae39f94048c5074bc" }
+version = "0.13.1.dev291+g6a3367911"
+source = { git = "https://github.com/fluxopt/specsolve?rev=6a33679#6a3367911d04b2c5857a7b5a18ff9a116e021f75" }
 dependencies = [
     { name = "highspy" },
     { name = "mathspec" },

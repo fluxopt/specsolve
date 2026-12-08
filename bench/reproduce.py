@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.12"
 # dependencies = [
-#   "specsolve[gurobi] @ git+https://github.com/fluxopt/specsolve@87edee189",
+#   "specsolve[gurobi] @ git+https://github.com/fluxopt/specsolve@6a33679",
 #   "linopy==0.10.0",
 #   "pyomo>=6.7",
 #   "pytest==9.1.1",
