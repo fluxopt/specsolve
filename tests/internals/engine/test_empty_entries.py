@@ -129,10 +129,10 @@ class TestAnEntryThatHoldsNoRow:
         """A sparse absence narrows such a constraint, which indexed before its presences would hold its product."""
         table, unnarrowed = indices.table, []
 
-        def spied_table(scope, dims, where, index, start, presences=(), **kwargs):
+        def spied_table(scope, dims, where, index, presences=(), **kwargs):
             if index == ROW and where is None and not presences:
                 unnarrowed.append(tuple(dims))
-            return (yield from table(scope, dims, where, index, start, presences, **kwargs))
+            return (yield from table(scope, dims, where, index, presences, **kwargs))
 
         monkeypatch.setattr(indices, 'table', spied_table)
         with sps.build(SPARSE_SPEC, SPARSE_SOURCES) as model:

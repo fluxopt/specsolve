@@ -145,15 +145,21 @@ def attempted[R](generators: Sequence[Collects[R]]) -> tuple[list[R], Exception 
     One that raises stops every one after it, and the one reported is the
     first in *generators*' order, as running them one after another would
     raise. A collect that raises in polars runs again one generator at a time,
-    in order, so the error reaches the one that asked for it.
+    in order, so the error reaches the one that asked for it, and nothing is
+    collected for one after it.
     """
     results: dict[int, R] = {}
     failed: dict[int, Exception] = {}
     asked: dict[int, list[pl.LazyFrame]] = {}
 
-    def advance(i: int, sent: list[pl.DataFrame] | None = None, error: BaseException | None = None) -> None:
+    def stopped(i: int) -> bool:
         if failed and i > min(failed):
             generators[i].close()
+            return True
+        return False
+
+    def advance(i: int, sent: list[pl.DataFrame] | None = None, error: BaseException | None = None) -> None:
+        if stopped(i):
             return
         try:
             asked[i] = generators[i].throw(error) if error is not None else generators[i].send(sent)  # type: ignore[arg-type]
@@ -165,12 +171,14 @@ def attempted[R](generators: Sequence[Collects[R]]) -> tuple[list[R], Exception 
     for i in range(len(generators)):
         advance(i)
     while asked:
-        collect = sorted(asked.items())
+        collect = list(asked.items())
         asked = {}
         try:
             got = collected_all([table for _, tables in collect for table in tables])
         except Exception:
             for i, tables in collect:
+                if stopped(i):
+                    continue
                 try:
                     one = collected_all(tables)
                 except Exception as error:

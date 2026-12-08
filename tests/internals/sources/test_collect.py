@@ -10,7 +10,7 @@ from specsolve import _collect as collect
 from specsolve._collect import collected
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope, position_column
-from specsolve._names import COL
+from tests.models import TIMINGS_DATA, TIMINGS_SPEC
 
 
 def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
@@ -104,9 +104,46 @@ def _build_wide() -> None:
     )
 
 
+class TestTheConstraintsOfOneCollect:
+    @pytest.mark.parametrize(
+        ('reach', 'shares'),
+        [
+            pytest.param(6, [2], id='both-within-the-reach'),
+            pytest.param(5, [1, 1], id='the-second-would-pass-the-reach'),
+            pytest.param(2, [1, 1], id='each-past-the-reach-on-its-own'),
+        ],
+    )
+    def test_constraints_are_read_in_one_collect_while_their_rows_stay_within_the_reach(
+        self, monkeypatch, reach, shares
+    ):
+        """Constraints read in one collect hold their joins in memory side by side: 24 of 200,000 rows each peaked at 1.5 GB so and at 0.85 GB one at a time (#2308)."""
+        monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', reach)
+        real, read = assembly.Assembly._constant_and_coefficients, []
+
+        def counted(self, name, *entry):
+            read.append(name)
+            return (yield from real(self, name, *entry))
+
+        def recording(generators):
+            before = len(read)
+            answered = attempted(generators)
+            sizes.append(len(read) - before)
+            return answered
+
+        attempted, sizes = assembly.attempted, []
+        monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', counted)
+        monkeypatch.setattr(assembly, 'attempted', recording)
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            assert model.metrics().rows == 6, 'two constraints of three rows each'
+        assert [size for size in sizes if size] == shares, f'the constraints read per collect at a reach of {reach}'
+
+
 class TestTheEngineACollectRunsOn:
-    def test_a_bound_read_again_is_collected_in_memory(self, monkeypatch):
-        """A bound an update reads again is read alone, and polars 2.0 streams its ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
+    @pytest.mark.parametrize(
+        'read_again', [pytest.param(False, id='in-a-build'), pytest.param(True, id='read-again-by-an-update')]
+    )
+    def test_the_bounds_are_collected_in_memory(self, monkeypatch, read_again):
+        """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
         monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
         spec = {
             'dimensions': {'t': {'dtype': 'int'}},
@@ -123,13 +160,15 @@ class TestTheEngineACollectRunsOn:
                 engines.setdefault(tuple(table.collect_schema().names()), set()).add(kwargs.get('engine'))
             return original(tables, **kwargs)
 
+        monkeypatch.setattr(pl, 'collect_all', recording)
         with sps.build(spec, {'t': [0, 1, 2], 'cap': cap}) as model:
-            monkeypatch.setattr(pl, 'collect_all', recording)
-            model.update({'cap': cap.with_columns(pl.col('value') * 2)})
-            assert model._built.tables.cols.get_column('ub').to_list() == [2.0, 4.0, 6.0], 'the bound was read again'
-        assert engines[(COL, 'lb', 'ub')] == {'in-memory'}, (
-            f'the bounds read again name the in-memory engine: {engines}'
-        )
+            if read_again:
+                engines.clear()
+                model.update({'cap': cap.with_columns(pl.col('value') * 2)})
+                assert model._built.tables.cols.get_column('ub').to_list() == [2.0, 4.0, 6.0], 'the bound was read'
+        bounds = {names: named for names, named in engines.items() if 'ub' in names}
+        assert bounds, f'no collect read a bound: {engines}'
+        assert set().union(*bounds.values()) == {'in-memory'}, f'a bounds collect left the engine to polars: {bounds}'
 
     def test_a_small_model_is_read_and_built_on_the_in_memory_engine(
         self, engines, dispatch_yaml, dispatch_table_inputs

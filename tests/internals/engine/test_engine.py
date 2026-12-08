@@ -1010,3 +1010,23 @@ class TestCollectsAnsweredInOneCollect:
         assert results == [['a']], 'only the generator before the failure hands back a result'
         assert str(failed) == 'b fails'
         assert ran == ['a', 'b', 'c'], 'every generator starts, since the failure comes a collect later'
+
+    def test_attempted_collects_nothing_for_a_generator_after_the_one_whose_collect_raised(self, monkeypatch):
+        """A collect polars refuses runs again one generator at a time, and stops at the one that asked for what it refused (#2308)."""
+        collects, original = [], pl.collect_all
+
+        def recording(tables, **kwargs):
+            collects.append([name for table in tables for name in table.collect_schema().names()])
+            return original(tables, **kwargs)
+
+        def step(name: str, digits: str):
+            (got,) = yield [pl.LazyFrame({name: [digits]}).select(pl.col(name).str.to_integer())]
+            return got.columns
+
+        monkeypatch.setattr(pl, 'collect_all', recording)
+        results, failed = _collect.attempted([step('a', '1'), step('b', 'x'), step('c', '3')])
+        assert results == [['a']], 'only the generator before the refusal hands back a result'
+        assert isinstance(failed, pl.exceptions.PolarsError), f'polars refused `x` as an integer, not {failed!r}'
+        assert collects == [['a', 'b', 'c'], ['a'], ['b']], (
+            'all three at once, then one at a time up to the one polars refused'
+        )

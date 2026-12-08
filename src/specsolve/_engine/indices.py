@@ -101,10 +101,9 @@ def table(
     dims: tuple[str, ...],
     condition: program.Mask | None,
     index: str,
-    start: int,
     presences: Sequence[Presence] = (),
 ) -> Collects[pl.DataFrame]:
-    """The coordinates of *dims* that *condition* admits and every one of *presences* holds, with a contiguous *index* from *start*.
+    """The coordinates of *dims* that *condition* admits and every one of *presences* holds, with a contiguous *index* from zero.
 
     The index is row-major over the dimensions' positions, so it is the
     solver's own index with no remapping. The rows are numbered in that order:
@@ -119,31 +118,30 @@ def table(
     product is never built to be narrowed.
 
     Returns:
-        ``(dims…, index)`` in that column order and in index order; the next
-        free index is ``start`` plus its height, each column in one chunk, so
-        a table of values by coordinate on it is written as one parquet row group
-        rather than one per chunk the cross join left. With no dimensions it is
+        ``(dims…, index)`` in that column order and in index order, each
+        column in one chunk, so a table of values by coordinate on it is
+        written as one parquet row group rather than one per chunk the cross
+        join left. With no dimensions it is
         ``([`UNIT`][], index)``, the column a reader keys a scalar on, since selecting
         nothing drops the empty product's one row.
     """
     keys, position = dims or (UNIT,), '#position'
     condition_dims = _condition_dims(dims, condition, presences)
     if presences and condition_dims and len(condition_dims) < len(dims):
-        kept = (yield from table(scope, condition_dims, condition, position, 0, presences)).select(*condition_dims)
-        return _numbered((yield from _spread(scope, dims, condition_dims, kept)), dims, index, start)
+        kept = (yield from table(scope, condition_dims, condition, position, presences)).select(*condition_dims)
+        return _numbered((yield from _spread(scope, dims, condition_dims, kept)), dims, index)
     if condition is None and not presences:
-        numbers = pl.lit(start, dtype=pl.Int64) + _position(scope, dims)
-        numbered = yield from ask(scope.product(dims).select(*keys, numbers.alias(index)))
+        numbered = yield from ask(scope.product(dims).select(*keys, _position(scope, dims).alias(index)))
         return in_position_order(numbered, index).with_columns(pl.col(index).set_sorted()).rechunk()
     if condition is None:
         placed = scope.product(dims).select(*keys, _position(scope, dims).alias(position))
     else:
         kept = admitted(scope, dims, condition)
         if not presences:
-            return _numbered(kept, dims, index, start)
+            return _numbered(kept, dims, index)
         placed = kept.lazy().with_columns(pl.int_range(pl.len(), dtype=pl.Int64).alias(position))
     surviving = yield from ask(where_present(placed, presences))
-    return _numbered(in_position_order(surviving, position), dims, index, start)
+    return _numbered(in_position_order(surviving, position), dims, index)
 
 
 def placement(
@@ -177,9 +175,9 @@ def placement(
     return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
 
-def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
-    """*ordered*'s coordinates with *index* numbering its rows from *start*, each column in one chunk."""
-    numbers = pl.int_range(start, start + pl.len(), dtype=pl.Int64).set_sorted().alias(index)
+def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str) -> pl.DataFrame:
+    """*ordered*'s coordinates with *index* numbering its rows from zero, each column in one chunk."""
+    numbers = pl.int_range(pl.len(), dtype=pl.Int64).set_sorted().alias(index)
     return ordered.select(*(dims or (UNIT,)), numbers).rechunk()
 
 
