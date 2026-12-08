@@ -252,20 +252,6 @@ def _dispatch_load() -> np.ndarray:
 
 
 @pytest.fixture
-def dispatch_inputs():
-    """Dispatch data as pandas — the shape the linopy lane takes."""
-    import pandas as pd
-
-    return {
-        'p_max': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True))),
-        'cost': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_COST, strict=True))),
-        'load': pd.Series(_dispatch_load(), index=pd.RangeIndex(DISPATCH_SNAPSHOTS, name='snapshot')),
-        'snapshot': pd.RangeIndex(DISPATCH_SNAPSHOTS, name='snapshot'),
-        'generator': list(DISPATCH_GENERATORS),
-    }
-
-
-@pytest.fixture
 def dispatch_table_inputs():
     """The same data as tidy tables — the shape the engine documents."""
     generators = list(DISPATCH_GENERATORS)

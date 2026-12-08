@@ -62,7 +62,6 @@ KEPT = {
     'tests/frozen/missing.yaml': {'declarations'},
     'tests/fuzz/run.py': {'lhs', 'rhs'},
     'tests/internals/engine/test_queries.py': {'dim'},
-    'tests/test_expression_reader.py': {'dims'},
     'tests/test_readers.py': {'lowers'},
     'tests/test_written_files.py': {'rhs'},
 }

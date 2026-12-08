@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import specsolve as sps
-from specsolve.errors import DataError
+from specsolve.errors import DataError, SpecsolveError
 from tests.conftest import expanded
 from tests.differential import differential
 from tests.oracle import pd, specsolve_linopy, xr
@@ -177,3 +177,17 @@ class TestAModelWithNoObjective:
         with sps.solve(spec, sources) as result:
             assert result.primal('x')['value'].sum() == pytest.approx(90.0), 'the constraint binds'
         assert 'obj:\n\ns.t.' in sps.write(spec, sources, tmp_path / 'f.lp').read_text(), 'an empty objective section'
+
+
+class TestTheLaneRefusesADualOfAMixedIntegerModel:
+    def test_the_dual_is_refused_and_the_affine_entry_still_reads(self, tmp_path: Path) -> None:
+        """HiGHS stores a zero dual on every row of a mixed-integer model, so the lane refuses to read one."""
+        integer = tmp_path / 'integer.yaml'
+        integer.write_text(EXPRESSION_YAML.replace('p_max}}', 'p_max}, domain: integer}'))
+        built = specsolve_linopy.build(integer, dict(EXPRESSION_DATA))
+        built.solve(solver_name='highs')
+        with pytest.raises(SpecsolveError, match='duals are undefined for a mixed-integer model'):
+            specsolve_linopy.evaluate(built, integer, 'price', dict(EXPRESSION_DATA))
+        assert float(specsolve_linopy.evaluate(built, integer, 'spend', dict(EXPRESSION_DATA)).sum()) > 0, (
+            'the refusal is per entry: the affine one still reads'
+        )

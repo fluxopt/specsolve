@@ -700,13 +700,6 @@ MODELS = tuple(model for model in list(globals().values()) if isinstance(model, 
 
 
 # ---------------------------------------------------------------------------
-# activity: what tests/test_readers.py shares with its tests of the inside
-# ---------------------------------------------------------------------------
-
-ACTIVITY_RTOL = 1e-9
-
-
-# ---------------------------------------------------------------------------
 # archive: what tests/internals/answer/test_archive.py builds its archives from
 # ---------------------------------------------------------------------------
 
@@ -776,23 +769,6 @@ ARCHIVE_IN_ANOTHER_LAYOUT = {'layout': 0, 'specsolve': '0.0.1a359'}
 # ---------------------------------------------------------------------------
 
 BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
-
-
-# ---------------------------------------------------------------------------
-# cases: what tests/internals/engine/test_engine.py reads
-# ---------------------------------------------------------------------------
-
-
-def cases_tables(sources):
-    """A dimension's labels as a Series and every parameter as a table, the shape both lanes take."""
-    built = {}
-    for name, value in sources.items():
-        if not isinstance(value, list):
-            built[name] = pl.DataFrame(value)
-            continue
-        dtype = pl.Int64 if isinstance(value[0], int) else pl.String
-        built[name] = pl.Series(name, value, dtype=dtype)
-    return built
 
 
 # ---------------------------------------------------------------------------
@@ -995,53 +971,6 @@ EMPTY_ENTRIES_EVERYWHERE_PARAMETERS = {
 
 
 # ---------------------------------------------------------------------------
-# evaluate: what tests/internals/engine/test_engine.py reads
-# ---------------------------------------------------------------------------
-
-EVALUATE_SPEC = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
-        'node': {'dtype': 'str'},
-    },
-    'parameters': {
-        'dispatch': {'dims': ['snapshot', 'generator']},
-        'cost': {'dims': ['generator']},
-    },
-    'relations': {'bus': {'key': 'generator', 'values': 'node'}},
-    'expressions': {
-        'cost_by_gen': 'dispatch * cost',
-        'total_cost': 'sum(dispatch * cost)',
-        'served': 'sum(dispatch, over=generator)',
-        'by_node': 'sum(dispatch, over=generator, by=bus[node])',
-    },
-}
-
-EVALUATE_GENERATORS = ['wind', 'gas']
-
-
-def evaluate_sources() -> dict[str, object]:
-    return {
-        'snapshot': [0, 1, 2],
-        'generator': EVALUATE_GENERATORS,
-        'node': ['n1', 'n2'],
-        'cost': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'value': [1.0, 50.0]}),
-        'dispatch': pl.DataFrame(
-            {
-                'snapshot': [0, 0, 1, 1, 2, 2],
-                'generator': EVALUATE_GENERATORS * 3,
-                'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
-            }
-        ),
-        'bus': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'node': ['n1', 'n2']}),
-    }
-
-
-def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
-    return sps.evaluate(EVALUATE_SPEC, evaluate_sources(), expression)
-
-
-# ---------------------------------------------------------------------------
 # infeasible_subsystem: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
@@ -1131,16 +1060,6 @@ OUTPUTS_SCENARIO = sps.EachLabel('scenario')
 
 
 # ---------------------------------------------------------------------------
-# quadratic_objective: what tests/internals/engine/test_engine.py reads
-# ---------------------------------------------------------------------------
-
-
-def quadratic_objective_spec(expression: str, **patch) -> dict:
-    """``QUADRATIC_COST.spec`` with another objective."""
-    return {**QUADRATIC_COST.spec, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
-
-
-# ---------------------------------------------------------------------------
 # reduced_cost: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
@@ -1177,16 +1096,6 @@ def reduced_cost_spec(
         'constraints': {'balance': {'dims': [], 'expression': balance}},
         'objective': {'sense': sense, 'expression': objective},
     }
-
-
-REDUCED_COST_CASES = [
-    pytest.param('minimize', 'sum(p, over=g) >= total', id='min-ge'),
-    pytest.param('minimize', 'total <= sum(p, over=g)', id='min-le-reversed'),
-    pytest.param('minimize', 'sum(p, over=g) == total', id='min-eq'),
-    pytest.param('maximize', 'sum(p, over=g) <= total', id='max-le'),
-    pytest.param('maximize', 'total >= sum(p, over=g)', id='max-ge-reversed'),
-    pytest.param('maximize', 'total == sum(p, over=g)', id='max-eq'),
-]
 
 
 # ---------------------------------------------------------------------------
