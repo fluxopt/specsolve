@@ -263,7 +263,12 @@ class Assembly:
         obj, quad, constant = tables.obj, tables.quad, tables.objective_constant
         with in_memory(self._reach() <= IN_MEMORY_REACH):
             self.lap('build', 'splice', None)
-            for name in _entries_reading(self.program.variables, changed, _bound_parameters):
+            bounded = _entries_reading(
+                self.program.variables,
+                changed,
+                lambda v: program.parameters_of(*(b for b in (v.lower, v.upper) if b is not None)),
+            )
+            for name in bounded:
                 placement = self.variables[name]
                 if placement.height:
                     share = self._timed('variable', name, self._bounds, name, self.program.variables[name], placement)
@@ -906,11 +911,6 @@ def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
         elif isinstance(node, program.Divide) and program.carries_variable(node.numerator):
             names |= program.parameters_of(node.divisor)
     return frozenset(names)
-
-
-def _bound_parameters(v: program.Variable) -> frozenset[str]:
-    """The parameters *v*'s bounds read."""
-    return program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
 
 
 def _entries_reading[D](

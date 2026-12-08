@@ -132,17 +132,14 @@ class Presence:
         return Presence(pl.concat(parts, how='vertical_relaxed').unique(), columns)
 
 
-#: What a term carries: one variable, a product of two, or none.
-Kind = Literal['linear', 'quadratic', 'constant']
-
-
 @dataclass(frozen=True)
 class Term:
     """One additive term of an expression, over its own dimensions."""
 
     dims: tuple[str, ...]
     table: pl.LazyFrame
-    kind: Kind
+    kind: Literal['linear', 'quadratic', 'constant']
+    """What the term carries: one variable, a product of two, or none."""
 
     presences: tuple[Presence, ...] = ()
     """Where the variables under this term exist; a quadratic term is absent where either is.
@@ -169,7 +166,7 @@ class Term:
     @property
     def value_column(self) -> str:
         """``COEFF`` where a variable is under it, ``CONSTANT`` otherwise."""
-        return value_column(self.kind)
+        return CONSTANT if self.kind == 'constant' else COEFF
 
     @property
     def signed_variable(self) -> tuple[str, float] | None:
@@ -196,8 +193,9 @@ class Term:
 
     @property
     def carried(self) -> list[str]:
-        """The non-dimension columns a projection has to keep."""
-        return carried_columns(self.kind)
+        """The non-dimension columns a projection has to keep: the column indices, then the value."""
+        indices = {'linear': [COL], 'quadratic': [COL, COL_2], 'constant': []}[self.kind]
+        return [*indices, self.value_column]
 
 
 def refuse_a_term_without_the_dims(p: Term, dims: list[str], context: str, operator: str) -> NoReturn:
@@ -229,24 +227,6 @@ def spread_term(scope: Scope, p: Term, dims: Sequence[str]) -> Term:
     out = scope.in_dimension_order((*p.dims, *missing))
     table = scope.spread(p.table, missing).select(*out, *p.carried)
     return replace(p, dims=out, table=table)
-
-
-#: The column-index columns each kind carries, in the order a projection keeps them.
-_INDEX_COLUMNS: dict[Kind, list[str]] = {
-    'linear': [COL],
-    'quadratic': [COL, COL_2],
-    'constant': [],
-}
-
-
-def value_column(kind: Kind) -> str:
-    """The value column a term of this kind carries."""
-    return CONSTANT if kind == 'constant' else COEFF
-
-
-def carried_columns(kind: Kind) -> list[str]:
-    """The non-dimension columns a projection of this kind of term has to keep."""
-    return [*_INDEX_COLUMNS[kind], value_column(kind)]
 
 
 @dataclass(frozen=True)
@@ -311,18 +291,7 @@ def where_present(table: pl.LazyFrame, presences: Sequence[Presence]) -> pl.Lazy
     return table
 
 
-#: How a node's output rows relate to its operand's coordinates.
-FanIn = Literal['one-to-one', 'many-to-one', 'one-to-many']
-
-
-def acted_along(expression: program.Sum | program.WindowSum) -> tuple[str, ...]:
-    """The dimensions a node that is not one-to-one sums along, a join's axis by the dimension it runs over."""
-    if isinstance(expression, program.Sum):
-        return tuple(axis.dimension for axis in expression.over)
-    return (expression.along,)
-
-
-def fan_in(expression: program.Expression) -> FanIn:
+def fan_in(expression: program.Expression) -> Literal['one-to-one', 'many-to-one', 'one-to-many']:
     """How *expression*'s output rows relate to its operand's coordinates.
 
     Both classes other than ``'one-to-one'`` sum several of the operand's coordinates into an
@@ -465,9 +434,7 @@ def to_the_power(a: Term, b: Term) -> Term:
     the coefficient it multiplies rather than report anything.
     """
     joined, out_dims = _paired(a, b, b.table.rename({CONSTANT: _RIGHT}), 'inner')
-    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(_RIGHT)).alias(CONSTANT)).select(
-        *out_dims, *carried_columns('constant')
-    )
+    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(_RIGHT)).alias(CONSTANT)).select(*out_dims, CONSTANT)
     return Term(
         out_dims,
         table,
@@ -487,9 +454,7 @@ def times_variable(a: Term, b: Term) -> Term:
     ([`Assembly._build_objective`][specsolve._engine.assembly.Assembly._build_objective]).
     """
     joined, out_dims = _paired(a, b, b.table.rename({COL: COL_2, COEFF: _RIGHT}), 'inner')
-    table = joined.with_columns((pl.col(COEFF) * pl.col(_RIGHT)).alias(COEFF)).select(
-        *out_dims, *carried_columns('quadratic')
-    )
+    table = joined.with_columns((pl.col(COEFF) * pl.col(_RIGHT)).alias(COEFF)).select(*out_dims, COL, COL_2, COEFF)
     return Term(
         out_dims, table, 'quadratic', presences=a.presences + b.presences, region=both_regions(a.region, b.region)
     )
