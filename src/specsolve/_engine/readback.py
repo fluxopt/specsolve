@@ -474,12 +474,12 @@ def result(
         )
     )
     status = answer.status
-    quadratic = sorted(n for n, c in model.program.constraints.items() if declares_quadratic(c))
+    quadratic = sorted(n for n, c in model.attached.program.constraints.items() if declares_quadratic(c))
     no_duals = (
         None
         if answer.dual is not None
         else _no_duals_message(
-            discrete_variables(model), sorted(model.program.sos), status.termination_condition, quadratic
+            discrete_variables(model), sorted(model.attached.program.sos), status.termination_condition, quadratic
         )
     )
     if answer.dual_ray is not None:
@@ -547,7 +547,7 @@ def _per_entry(
     placements = getattr(model, entries)
     return {
         name: _as_strings(placements[name].by_coordinate(values), model.attached, placements[name].dims)
-        for name in getattr(model.program, entries)
+        for name in getattr(model.attached.program, entries)
     }
 
 
@@ -562,7 +562,7 @@ def _expressions(
     if primal is None:
         return Expressions()
     solution = Solution(primal, dual, dict(model.constraints), no_duals)
-    return expressions_of(model.program, model.attached, expression_node, model.variables, solution)
+    return expressions_of(model.attached.program, model.attached, expression_node, model.variables, solution)
 
 
 def evaluator(
@@ -582,7 +582,7 @@ def evaluator(
 
 def discrete_variables(model: BuiltModel) -> list[str]:
     """The variables *model* declared as anything but continuous."""
-    return sorted(n for n, v in model.program.variables.items() if v.domain != 'continuous')
+    return sorted(n for n, v in model.attached.program.variables.items() if v.domain != 'continuous')
 
 
 def _no_duals_message(

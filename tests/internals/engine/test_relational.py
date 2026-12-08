@@ -793,7 +793,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             program = Spec(**spec).program
             built = model._built
-            builder = QueryBuilder(Scope(built.program, built.attached, built.variables))
+            builder = QueryBuilder(Scope(built.attached.program, built.attached, built.variables))
             terms = builder.expression(next(iter(program.constraints.values())).lhs, 'test').linear
             assert len(terms) == 2
 

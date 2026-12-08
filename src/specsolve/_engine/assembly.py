@@ -139,11 +139,6 @@ class BuiltModel:
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
 
-    @property
-    def program(self) -> Program:
-        """The program this build read: the one [`attached`][] holds, specialized to its data."""
-        return self.attached.program
-
 
 def build(attached: AttachedSources, measured: Measured, lap: Lap) -> BuiltModel:
     """Build every entry of the program *attached* holds into the sink tables; one that raises returns no model.
@@ -638,7 +633,7 @@ def numbers_only(
                 amount = node.offset if isinstance(node, program.Translate) else node.width
                 if isinstance(amount, str):
                     structural.add(amount)
-    specialized = built.program
+    specialized = built.attached.program
     if not set(changed) <= set(specialized.parameters) or set(changed) & structural:
         return False
     if any(
