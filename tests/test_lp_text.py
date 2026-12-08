@@ -64,7 +64,7 @@ class TestEveryNumberIsWrittenExactly:
 
     @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
     def test_a_solver_reads_back_every_number_the_file_holds(self, suffix: str, tmp_path: Path) -> None:
-        """End to end through HiGHS's own reader, from both sinks: costs, bounds, coefficients and right-hand side."""
+        """End to end through HiGHS's own reader, from both sinks: costs, bounds, coefficients and constant."""
         import highspy
 
         g = ['a', 'b', 'c']

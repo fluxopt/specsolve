@@ -200,7 +200,7 @@ class TestTheModelIsTheOneTheJoinsBuild:
                 {'dims': [], 'expression': 's * total <= 10'}, BY_POSITION, id='a-constraint-over-no-dimensions'
             ),
             pytest.param(
-                {'dims': ['i'], 'expression': 'x <= gone'}, BY_POSITION, id='a-right-hand-side-absent-at-a-coordinate'
+                {'dims': ['i'], 'expression': 'x <= gone'}, BY_POSITION, id='a-constant-absent-at-a-coordinate'
             ),
             pytest.param({'dims': ['i'], 'expression': 'short * x <= 10'}, BY_JOIN, id='a-parameter-short-of-a-row'),
             pytest.param(

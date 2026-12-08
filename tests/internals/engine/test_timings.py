@@ -102,7 +102,7 @@ class TestTheLapsOfABuildAndItsRuns:
         assert max(s for step, s in took.items() if step != 'constraints') < 0.25, 'and no other row does'
 
     def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
-        """Ten seconds added to `balance`'s constant side, read again on the old indices, land in its row alone."""
+        """Ten seconds added to `balance`'s constant, read again on the old indices, land in its row alone."""
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             added = [0.0]
             monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])

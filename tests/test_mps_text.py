@@ -88,7 +88,7 @@ class TestTheFileSolvesAsTheModelDoes:
 
 class TestTheFormatsOwnSpelling:
     def test_an_objective_constant_is_written_negated(self, tmp_path: Path) -> None:
-        """MPS carries the constant as the objective row's right-hand side, sign flipped."""
+        """MPS carries the constant as the objective row's ``RHS`` entry, sign flipped."""
         spec = DISPATCH_SPEC | {'objective': DISPATCH_SPEC['objective'] | {'expression': 'sum(p * cost) + 12.5'}}
         with sps.build(spec, MPS_TEXT_DISPATCH_DATA) as model:
             direct = model.solve().objective

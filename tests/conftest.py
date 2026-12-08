@@ -469,7 +469,7 @@ def transport_data():
 
 
 def recomputed_row_values(built, result) -> Any:
-    """Every row's left-hand side at the solution, recomputed from the model.
+    """The value of every row's terms at the solution, recomputed from the model.
 
     ``Ax`` for a linear row and ``xᵀQx + Ax`` for a quadratic one, from the
     built tables and the primal alone. Scattered rather than ``reduceat``-ed: a

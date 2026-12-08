@@ -76,9 +76,9 @@ class Model:
             the activity are the same on every solver.
         unique_duals: Duals and reduced costs are unique, so they are the same
             on every solver.
-        rhs: Each constraint's right-hand side by row, on an infeasible model
+        constant: Each constraint's constant by row, on an infeasible model
             whose columns are bounded only by a lower bound of zero; its ray is
-            the certificate ``Σ weight · rhs > 0``.
+            the certificate ``Σ weight · constant > 0``.
         reference: The spec HiGHS answers in place of ``spec``, where HiGHS
             lacks a construct ``spec`` uses.
     """
@@ -91,7 +91,7 @@ class Model:
     has_primal: bool = True
     determined: bool = True
     unique_duals: bool = False
-    rhs: Mapping[str, list[float]] | None = None
+    constant: Mapping[str, list[float]] | None = None
     reference: Spec | None = None
 
     def __str__(self) -> str:
@@ -547,7 +547,7 @@ SHORT_CAP = [1.0, 5.0]
 
 #: Two rows that cannot both hold, and no bound in the argument: ``p`` is bounded
 #: only by a lower bound of zero, which delivers nothing into the combination,
-#: so the certificate is the simple ``Σ weight * rhs > 0``.
+#: so the certificate is the simple ``Σ weight * constant > 0``.
 SHORT = Model(
     'infeasible_lp',
     {
@@ -568,7 +568,7 @@ SHORT = Model(
     options=CERTIFYING,
     termination=('infeasible',),
     has_primal=False,
-    rhs={'demand': SHORT_NEED, 'limit': SHORT_CAP},
+    constant={'demand': SHORT_NEED, 'limit': SHORT_CAP},
 )
 
 #: The knapsack of ``MIP`` asked to weigh more than its capacity allows.
@@ -1648,7 +1648,7 @@ def update_reach_sources() -> dict[str, pl.DataFrame]:
     }
 
 
-#: One parameter in each role: `cap` a bound, `demand` a constant side, `price`
+#: One parameter in each role: `cap` a bound, `demand` a constant, `price`
 #: a cost, and `on` and `eff` unused until a case writes them in.
 UPDATE_ROLES = {
     'dimensions': {'generator': {'dtype': 'str'}},

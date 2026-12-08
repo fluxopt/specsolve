@@ -97,7 +97,7 @@ refused.
 |---|---|
 | `x / d` or `h / d`, `d` zero | refuses it: there is no quotient |
 | `x * p`, `p` infinite | refuses it: there is no coefficient |
-| `h` on a constant side, `h` infinite | keeps it: `x <= inf` never binds |
+| `h` in a constant, `h` infinite | keeps it: `x <= inf` never binds |
 
 An infinite bound never binds either. A reported quotient by zero is absent
 ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)).

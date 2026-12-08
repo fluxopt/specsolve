@@ -329,7 +329,7 @@ value, so the row stands without the term.
 **The condition compares a value rather than naming the parameter.**
 `where: inflow` would be a **no-op** here: a `where:` on a bare parameter reads
 *defined and finite*, and the padded `0.0` is both. Nor can the zeros be dropped
-from the table. `inflow` is a term on the energy balance's constant side, and a
+from the table. `inflow` is a term of the energy balance's constant, and a
 sparse parameter there is refused at load. A missing row read as zero would be a
 bound rather than an absence. The sparsity that matters is in the *value*, and
 `!= 0` is how the model asks for it.
@@ -339,5 +339,5 @@ bound rather than an absence. The sparsity that matters is in the *value*, and
 `missing: 0` on a variable with a condition, the declaration that keeps a
 row whose term has gone, against an energy balance carrying two independent
 sinks. Also the asymmetry underneath it: an absent **variable** takes its row,
-while a sparse **parameter** on a constant side is refused. The two halves of
+while a sparse **parameter** in a constant is refused. The two halves of
 this model's sparsity are spelled in two different ways.

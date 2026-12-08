@@ -45,7 +45,7 @@ cases:
     expect: {objective: 19.0}
   - &constant_side
     id: a-missing-row-on-the-constant-side-reads-as-its-declared-zero/at-the-row-key
-    why: A missing value of 0 makes c 0 at t=0 on a constant side too; c holds 4 and 5, x stops at 10 (#1465, #1521).
+    why: A missing value of 0 makes c 0 at t=0 in a constant too; c holds 4 and 5, x stops at 10 (#1465, #1521).
     spec: *sparse_coefficient
     sources: *short_constant
     call: both

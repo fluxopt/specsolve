@@ -231,7 +231,7 @@ in a parameter table rather than an edit to a file. `sps.build` attaches the dat
 and `update` puts the next iteration's numbers on the model that is already
 there ([glossary](../../docs/reference/glossary.md#the-chain)), so parsing, validation
 and the build are paid once per run rather than three times an iteration. The
-subproblem's `cap_hat` reaches its rows as a right-hand side, so the solver keeps
+subproblem's `cap_hat` reaches its rows as a constant, so the solver keeps
 the model it holds and re-solves from the last basis. The master gains a row a
 step, so it is loaded again — which is what the last two lines below count.
 

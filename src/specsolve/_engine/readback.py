@@ -69,18 +69,18 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
         coordinate=ordered,
         terms=_named_terms(model, coefficients),
         sense=str(stated.item(0, 'sense')),
-        rhs=float(stated.item(0, 'rhs')),
+        constant=float(stated.item(0, 'constant')),
     )
 
 
 def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
     """*found*'s solver indices as the entries and coordinates that built them.
 
-    A row carries its sense and right-hand side, a bound its side and value,
+    A row carries its sense and constant, a bound its side and value,
     read off the sink tables the solver was given.
     """
     rows = pl.DataFrame({ROW: found.rows}).join(
-        model.tables.rows.select(pl.col(ROW).cast(pl.Int64), pl.col('sense').cast(pl.String), 'rhs'), on=ROW
+        model.tables.rows.select(pl.col(ROW).cast(pl.Int64), pl.col('sense').cast(pl.String), 'constant'), on=ROW
     )
     columns = model.tables.cols
     bounds = pl.concat(
@@ -90,7 +90,7 @@ def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -
         ]
     )
     return InfeasibleSubsystem(
-        constraints=_members(model.attached, model.constraints, rows, ROW, ('sense', 'rhs')),
+        constraints=_members(model.attached, model.constraints, rows, ROW, ('sense', 'constant')),
         bounds=_members(model.attached, model.variables, bounds, COL, ('bound', VALUE)),
     )
 
@@ -293,13 +293,12 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
 def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
     """Each row's distance to binding at *activity*: non-negative wherever the row holds.
 
-    ``rhs - lhs`` for ``<=`` and ``lhs - rhs`` for ``>=``, so the value does
-    not depend on which side a term is written on, and ``-|rhs - lhs|`` for
+    ``constant - activity`` for ``<=`` and ``activity - constant`` for ``>=``, so the value does
+    not depend on which side a term is written on, and ``-|constant - activity|`` for
     ``==``, which holds only at zero.
     """
     rows = tables.dense_rows(np.inf)
-    lhs = activity.to_numpy()
-    gap = rows.rhs - lhs
+    gap = rows.constant - activity.to_numpy()
     slack = np.where(
         rows.sense == SENSE_CODES['<='], gap, np.where(rows.sense == SENSE_CODES['>='], -gap, -np.abs(gap))
     )
