@@ -258,7 +258,7 @@ def parameter_values(scope: Scope, name: str) -> pl.Series:
         kept[name] = values
         return values
     placed = _scattered(size, position, values)
-    if position.len() != size or placed.null_count():
+    if placed.null_count():
         msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
         raise SpecsolveError(msg)
     kept[name] = placed

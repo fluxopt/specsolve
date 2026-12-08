@@ -85,21 +85,22 @@ class TestTheLapsOfABuildAndItsRuns:
         )
 
     def test_a_slow_constraint_shows_in_the_constraints_row(self, monkeypatch):
-        """Half a second spent in one constraint's own work lands in the row of the constraints built at once, and in no other."""
-        real = assembly.Assembly._constant_and_coefficients
+        """Ten seconds added to one constraint's own work land in the row of the constraints built at once, and in no other."""
+        real, added = assembly.Assembly._constant_and_coefficients, [0.0]
 
         def slow(self, name, *entry):
             if name == 'cap':
-                time.sleep(0.5)
+                added[0] += 10.0
             return (yield from real(self, name, *entry))
 
+        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
         monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', slow)
         with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
             took = dict(
                 model.timings().filter(phase='build').select(pl.coalesce('entry', 'step'), 'seconds').iter_rows()
             )
-        assert took['constraints'] >= 0.5, 'the constraints carry the delay'
-        assert max(s for step, s in took.items() if step != 'constraints') < 0.25, 'and no other row does'
+        assert took['constraints'] >= 10.0, 'the constraints carry the delay'
+        assert max(s for step, s in took.items() if step != 'constraints') < 5.0, 'and no other row does'
 
     def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
         """Ten seconds added to `balance`'s constant, read again on the old indices, land in its row alone."""
@@ -199,8 +200,12 @@ class TestTheLapsOfABuildAndItsRuns:
             'the second build logs up to the constraints, which raised, and nothing after'
         )
 
-    def test_an_entry_after_the_one_that_raised_is_not_built(self, monkeypatch):
-        """Entries build at once, yet one after a raise is not built and leaves no diagnostics (#2308)."""
+    @pytest.mark.parametrize(
+        'reach', [pytest.param(250_000, id='read-in-one-collect'), pytest.param(3, id='read-in-a-collect-each')]
+    )
+    def test_an_entry_after_the_one_that_raised_is_not_built(self, monkeypatch, reach):
+        """Entries build at once, yet one after a raise is not built and none of its numbers is measured (#2308)."""
+        monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', reach)
         real, finished = assembly.Assembly._constant_and_coefficients, []
 
         def fails(self, name, *entry):

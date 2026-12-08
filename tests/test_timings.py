@@ -49,6 +49,13 @@ class TestTheLapsOfABuildAndItsRuns:
             ('sink_tables', None),
         ], 'the splice, the one entry the load feeds, then the sink tables'
 
+    def test_a_model_with_no_constraints_logs_no_constraints_row(self):
+        """A step that built nothing is not a row (#2308)."""
+        spec = {name: entries for name, entries in TIMINGS_SPEC.items() if name != 'constraints'}
+        with sps.build(spec, TIMINGS_DATA) as model:
+            steps = model.timings().filter(phase='build').get_column('step').to_list()
+        assert steps == ['variables', 'objective', 'matrix', 'sink_tables'], 'every step but the constraints'
+
     def test_a_model_with_no_objective_logs_no_objective_row(self):
         """Nothing was built for an objective the spec does not declare."""
         spec = {k: v for k, v in TIMINGS_SPEC.items() if k != 'objective'}

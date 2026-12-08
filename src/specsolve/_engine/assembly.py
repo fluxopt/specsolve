@@ -28,7 +28,7 @@ from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, POSITION
 from specsolve._sinks.tables import SENSE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from mathspec.program import Program
     from polars._typing import PolarsDataType
@@ -200,7 +200,7 @@ class Assembly:
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
-            built = self._timed('constraints', None, self._build_constraints)
+            built = self._timed('constraints', None, self._build_constraints) if self.program.constraints else []
             o = self.program.objective
             obj, quad, constant = (
                 (_stack([], _OBJ), _stack([], _QUAD), 0.0)
@@ -292,13 +292,7 @@ class Assembly:
         measured.constant = _in_build_order(measured.constant, self.constraints)
 
     def _spliced_bounds(self, cols: pl.DataFrame, name: str) -> pl.DataFrame:
-        """*cols* with the share of variable *name* read again off the data attached now.
-
-        Collected in memory: the bounds are parameters looked up onto column
-        indices already in memory, and read alone on polars 2.0's streaming
-        engine that ordered join ran 4.6 to 5.5 times slower than on its
-        in-memory one, on the nodal benchmark at sizes m and l (#1857).
-        """
+        """*cols* with the share of variable *name* read again off the data attached now, collected in memory as [`_bounds`][] asks."""
         placement = self.variables[name]
         with in_memory():
             share = run(self._bounds(name, self.program.variables[name], placement))
@@ -355,6 +349,7 @@ class Assembly:
 
         One whose columns fail to be found leaves the ones before it to be
         assigned and their bounds read before it is raised ([`attempted`][]).
+        The bounds are collected in memory, as [`_bounds`][] asks.
         """
         entries = [(name, self.program.variables[name]) for name in names]
         indexes, failed = attempted([self._column_index(v) for _, v in entries])
@@ -362,7 +357,8 @@ class Assembly:
             (name, v, self._column_placement(name, v, index))
             for (name, v), index in zip(entries, indexes, strict=False)
         ]
-        shares, failed_later = attempted([self._bounds(*entry) for entry in assigned])
+        with in_memory():
+            shares, failed_later = attempted([self._bounds(*entry) for entry in assigned])
         if (error := failed_later or failed) is not None:
             raise error
         return shares
@@ -371,7 +367,7 @@ class Assembly:
         """The coordinates *v* is built at, each with its column, counted from zero."""
         if is_empty(v, self.attached):
             return self._empty_table(v.dims, COL)
-        return (yield from indices.table(self.scope, v.dims, v.where, COL, 0))
+        return (yield from indices.table(self.scope, v.dims, v.where, COL))
 
     def _column_placement(self, name: str, v: program.Variable, index: pl.DataFrame) -> indices.Placement:
         """The columns *index* lists, counted from the next free one and assigned to variable *name*.
@@ -388,7 +384,11 @@ class Assembly:
         """Variable *name*'s share of ``cols``, one row per column of *placement*: its bounds read off the data attached now, and its domain.
 
         The share leaves in index order: ``cols`` carries no ``COL``, so a row's
-        position is its solver column index.
+        position is its solver column index. Whoever drives it collects
+        [`in_memory`][]: the bounds are parameters looked up onto column
+        indices already in memory, and polars 2.0's streaming engine ran that
+        ordered join 4.6 to 5.5 times slower than its in-memory one, on the
+        nodal benchmark at sizes m and l (#1857).
         """
         if not placement.height:
             return _stack([], _COLS)
@@ -447,7 +447,8 @@ class Assembly:
         a sink takes as a slice; the sort is stable, so file order survives in
         each half. One whose rows fail to be found leaves the ones before it
         to be assigned and filled before it is raised
-        ([`attempted`][]).
+        ([`attempted`][]). The constraints are filled a share of them at a
+        time ([`_within_a_collect`][]).
         """
         ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
         indexes, failed = attempted([self._row_index(name, c) for name, c in ordered])
@@ -455,9 +456,15 @@ class Assembly:
             (name, c, self._row_placement(name, c, index), terms)
             for (name, c), (index, terms) in zip(ordered, indexes, strict=False)
         ]
-        shares, failed_later = attempted([self._constant_and_coefficients(*entry) for entry in assigned])
-        if (error := failed_later or failed) is not None:
-            raise error
+        shares: list[_ConstraintShare] = []
+        for entries in _within_a_collect(assigned):
+            filled, failed_later = attempted([self._constant_and_coefficients(*entry) for entry in entries])
+            shares += filled
+            if failed_later is not None:
+                failed = failed_later
+                break
+        if failed is not None:
+            raise failed
         return shares
 
     def _row_index(self, name: str, c: program.Constraint) -> Collects[tuple[pl.DataFrame, ExpressionTerms | None]]:
@@ -475,7 +482,7 @@ class Assembly:
             return self._empty_table(c.dims, ROW), None
         terms = self._lhs_minus_rhs(name, c)
         presences = presences_of(terms.every)
-        index = yield from indices.table(self.scope, c.dims, c.where, ROW, 0, presences)
+        index = yield from indices.table(self.scope, c.dims, c.where, ROW, presences)
         if presences and (omitted := self._admitted_rows(c) - index.height):
             self.measured.omitted[name] = self.measured.omitted.get(name, 0) + omitted
         return index, terms
@@ -574,8 +581,7 @@ class Assembly:
         matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], _MATRIX), None))
         if computed is not None:
             matrix, magnitudes = computed, (1.0, 1.0)
-        if linear:
-            _record(self.measured.coefficients, name, magnitudes)
+        _record(self.measured.coefficients, name, magnitudes)
         return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if terms.quadratic else None
 
     def _at_positions(self, placement: indices.Placement) -> tuple[pl.LazyFrame, Positions]:
@@ -758,7 +764,10 @@ class Assembly:
         coverage.refuse_undefined_constants(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
         facts_tables = yield from ask_all(
-            [_share_facts(share.lazy(), keys) for keys, share in zip(asked, stacked, strict=True)]
+            [
+                share.lazy().select(_coefficient_facts()) if keys == (COL,) else _share_facts(share.lazy(), keys)
+                for keys, share in zip(asked, stacked, strict=True)
+            ]
         )
         collapsed = {}
         for keys, share, facts_table in zip(asked, stacked, facts_tables, strict=True):
@@ -832,7 +841,7 @@ def spliced_model(
     constraint's coefficients are read again only where *changed* scales a
     variable in it. *measured* is *built*'s, updated for what was read. *lap*
     logs the steps a full build logs, for the entries read again: ``splice``,
-    one ``variable`` or ``constraint`` row per entry, the ``objective``, then
+    one ``variables`` or ``constraints`` row per entry, the ``objective``, then
     ``sink_tables``. No ``matrix`` row: a constraint's coefficients are
     spliced in within its own row.
 
@@ -977,6 +986,29 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
     return order
 
 
+type _Assigned = tuple[str, program.Constraint, indices.Placement, ExpressionTerms | None]
+
+
+def _within_a_collect(assigned: list[_Assigned]) -> Iterator[list[_Assigned]]:
+    """*assigned* in order, cut before a constraint whose rows would take the rows of its share past [`IN_MEMORY_REACH`][].
+
+    The constraints of one share are read in one collect, each with its joins
+    in memory beside the others': 24 constraints of 200,000 rows each peaked
+    at 1.5 GB in one collect and at 0.85 GB a constraint at a time (#2308). A
+    constraint of more rows than the reach is a share of its own.
+    """
+    share: list[_Assigned] = []
+    rows = 0
+    for entry in assigned:
+        if share and rows + entry[2].height > IN_MEMORY_REACH:
+            yield share
+            share, rows = [], 0
+        share.append(entry)
+        rows += entry[2].height
+    if share:
+        yield share
+
+
 def _batches(variables: Mapping[str, program.Variable]) -> list[list[str]]:
     """*variables* in [`_variable_order`][], cut before each one whose ``where`` names a variable of the batch it would join.
 
@@ -1056,28 +1088,39 @@ def _magnitudes(facts: Mapping[str, float | None]) -> tuple[float, float] | None
     return (min(lows), max(highs)) if lows else None
 
 
+def _coefficient_facts() -> list[pl.Expr]:
+    """What a share's coefficients say in whatever order its rows run.
+
+    ``#null`` and ``#non_finite``, the undefined coefficients
+    [`refuse_undefined_coefficients`][specsolve._engine.coverage.refuse_undefined_coefficients]
+    counts; ``#zero``, whether a coefficient is exactly zero; and
+    [`_magnitude_facts`][] of them.
+    """
+    coeff = pl.col(COEFF)
+    return [
+        coeff.null_count().alias('#null'),
+        coeff.is_finite().not_().sum().alias('#non_finite'),
+        coeff.eq(0).any().alias('#zero'),
+        *_magnitude_facts((COEFF,)),
+    ]
+
+
 def _share_facts(
     share: pl.LazyFrame, keys: tuple[str, ...], *, in_order: bool = False, distinct: bool = False
 ) -> pl.LazyFrame:
     """One row read off *share* in one collect: what [`_collapsed_share`][] and the coverage check decide on.
 
-    ``#null`` and ``#non_finite``, the undefined coefficients
-    [`refuse_undefined_coefficients`][specsolve._engine.coverage.refuse_undefined_coefficients]
-    counts; ``#zero``, whether a coefficient is exactly zero; ``#ordered``,
-    whether the rows run in key order; ``#repeated``, whether two neighbours
-    share every key; ``#max <key>``, each key's largest value; and
-    [`_magnitude_facts`][] of its coefficients. A share placed *in_order*, or
-    one whose keys are *distinct*, is taken at its word and not read for it.
+    [`_coefficient_facts`][], and the order of its rows: ``#ordered``,
+    whether they run in key order; ``#repeated``, whether two neighbours
+    share every key; and ``#max <key>``, each key's largest value. A share
+    placed *in_order*, or one whose keys are *distinct*, is taken at its word
+    and not read for it.
     """
-    coeff = pl.col(COEFF)
     return share.select(
-        coeff.null_count().alias('#null'),
-        coeff.is_finite().not_().sum().alias('#non_finite'),
-        coeff.eq(0).any().alias('#zero'),
+        *_coefficient_facts(),
         (pl.lit(True) if in_order else _in_key_order(keys).all()).alias('#ordered'),
         (pl.lit(False) if distinct else _tied(keys).any()).alias('#repeated'),
         *(pl.col(k).max().alias(f'#max {k}') for k in keys),
-        *_magnitude_facts((COEFF,)),
     )
 
 
@@ -1090,7 +1133,8 @@ def _collapsed_share(
 ) -> Collects[tuple[pl.DataFrame, tuple[float, float] | None]]:
     """*share* in key order, repeated keys summed and zeros dropped, with polars asked only for what *facts* say changes.
 
-    *facts* are [`_share_facts`][] of *share*. An unordered share is sorted
+    *facts* are [`_share_facts`][] of *share*, or [`_coefficient_facts`][]
+    alone where *space* is given. An unordered share is sorted
     and read again; a repeat, once in order, is summed by
     [`_summed_in_order`][] without asking polars again; a zero alone is
     filtered out. A cancelling pair becomes a zero only at the sum, so the
