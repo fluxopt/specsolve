@@ -17,6 +17,7 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
+from specsolve._attached import Positions
 from specsolve._collect import collected, in_memory
 from specsolve._engine import coverage, indices
 from specsolve._engine.queries import QueryBuilder, shared_expressions
@@ -396,7 +397,7 @@ class Assembly:
             place, col = pl.col('#position'), (pl.col('#position') + placement.start)
         else:
             table = placement.table
-            place, col = self.scope.row_major(v.dims, self.scope.position_of), pl.col(COL)
+            place, col = self.attached.positions(v.dims).of(self.scope.position_of), pl.col(COL)
         placed = table.select(
             ((place // span) * stride + place % stride).alias('#set position'),
             ((place // stride) % along + 1).cast(_DTYPES['weight']).alias('weight'),
@@ -527,7 +528,7 @@ class Assembly:
         coordinate or its presence is keyed only by dimensions the sum removes,
         next to each other. Then a coefficient's row and
         column are both row-major positions, so they are listed in *c*'s row
-        order ([`_row_major_grid`][]): no join finds them, no sort orders
+        order ([`Positions.grid`][specsolve._attached.Positions.grid]): no join finds them, no sort orders
         them, and no two land on one row and column. The coordinates a
         condition keeps are one digit of a column's position: they are counted
         on the first dimension the condition reads, and its others count as one.
@@ -549,7 +550,8 @@ class Assembly:
                 ROW: np.repeat(
                     np.arange(start, start + math.prod(sizes[d] for d in c.dims)), math.prod(sizes[d] for d in over)
                 ),
-                COL: placement.start + _row_major_grid((*c.dims, *over), placement.dims, sizes),
+                COL: placement.start
+                + Positions(placement.dims, tuple(sizes[d] for d in placement.dims)).grid((*c.dims, *over)),
                 COEFF: np.full(placement.height, sign),
             }
         )
@@ -585,7 +587,9 @@ class Assembly:
         """
         terms = _without_zeros(p.table)
         if placement.dense and set(p.dims) == set(placement.dims):
-            row = pl.lit(placement.start, dtype=pl.Int64) + self.scope.row_major(placement.dims, self.scope.position_of)
+            row = pl.lit(placement.start, dtype=pl.Int64) + self.attached.positions(placement.dims).of(
+                self.scope.position_of
+            )
             return terms.with_columns(row.alias(ROW))
         return join_on(placement.table, terms, p.dims, 'inner')
 
@@ -878,23 +882,6 @@ def _whole(bound: pl.Expr, inward: pl.Expr) -> pl.Expr:
     """
     nearest = bound.round()
     return pl.when((bound - nearest).abs() <= 1e-6).then(nearest).otherwise(inward)
-
-
-def _row_major_grid(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
-    """Each coordinate's row-major position over *dims*, the coordinates listed row-major over *order*, the same dimensions.
-
-    An outer sum of one range per dimension, in 32-bit integers as a column
-    index is: a position computed from a coordinate's number divides once per
-    dimension, which costs several times the sum.
-    """
-    stride: dict[str, int] = {}
-    product = 1
-    for d in reversed(dims):
-        stride[d], product = product, product * sizes[d]
-    grid = np.zeros((), dtype=np.int32)
-    for d in order:
-        grid = grid[..., None] + np.arange(sizes[d], dtype=np.int32) * stride[d]
-    return grid.ravel()
 
 
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:

@@ -16,8 +16,8 @@ from mathspec.program import (
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._attached import AttachedSources, Dimension
-from specsolve._engine import assembly, indices, positional, queries, readback
+from specsolve._attached import AttachedSources, Dimension, Positions
+from specsolve._engine import indices, positional, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _sorted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
@@ -659,13 +659,13 @@ class TestWhatReachesTheSolverAsACoefficient:
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
         listed: list[tuple[str, ...]] = []
-        grid = assembly._row_major_grid
+        grid = Positions.grid
 
-        def recording(order: tuple[str, ...], dims: tuple[str, ...], sizes: dict[str, int]) -> np.ndarray:
+        def recording(self: Positions, order: tuple[str, ...]) -> np.ndarray:
             listed.append(order)
-            return grid(order, dims, sizes)
+            return grid(self, order)
 
-        monkeypatch.setattr(assembly, '_row_major_grid', recording)
+        monkeypatch.setattr(Positions, 'grid', recording)
         with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': []}) as model:
             assert model._built.constraints['c'].height == 3, 'a row for each `a`, with nothing on it'
             assert model._built.tables.matrix.height == 0, 'x has no column, so no coefficient'

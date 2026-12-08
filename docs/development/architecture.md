@@ -635,6 +635,14 @@ The names the code uses for its own parts. The names a caller meets are in
 : One slice's answer copied into the next slice's data; how a slice's sources
   cross to a worker (`_sweep/solve_over.py`).
 
+**Positions**
+: The product of some dimensions, each coordinate at its row-major position,
+  the last dimension running fastest (`Positions`, `_attached.py`). It is the
+  one home of that arithmetic: each coordinate's position as a polars
+  expression (`of`), and every position listed in another dimension order
+  (`grid`). `AttachedSources.positions` gives it for any dimensions the data
+  declares.
+
 **Read by position** and **read by join**
 : Two ways to line data up with a table. Read by join, it is keyed by its
   dimension columns and joined on them. Read by position, it is keyed by each

@@ -3,8 +3,8 @@
 A read by join keys a table by its dimension columns, so every alignment hashes
 them. Where a parameter has a row at every coordinate
 ([`is_dense`][specsolve._attached.AttachedSources.is_dense]), a coordinate's
-row-major position ([`row_major`][specsolve._engine.scope.Scope.row_major]) is
-the key, and an alignment is an index.
+row-major position ([`Positions`][specsolve._attached.Positions]) is the
+key, and an alignment is an index.
 
 [`bound`][] decides when a variable's bound is read so, and
 [`parameter_values`][] reads it. Everything else is read by join.
@@ -56,7 +56,7 @@ def parameter_values(scope: Scope, name: str) -> pl.Series:
     size = scope.attached.product_size(dims)
     table = (
         scope.attached.parameters[name]
-        .select(scope.row_major(dims, scope.position_of).alias(POSITION), pl.col(VALUE).cast(pl.Float64))
+        .select(scope.attached.positions(dims).of(scope.position_of).alias(POSITION), pl.col(VALUE).cast(pl.Float64))
         .pipe(collected)
     )
     position, values = table.get_column(POSITION), table.get_column(VALUE)
