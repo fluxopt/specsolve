@@ -33,7 +33,7 @@ from specsolve._answer.layout import (
 from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
-from specsolve._names import RUN, VALUE
+from specsolve._names import RUN
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import SolverSettings
     from specsolve._inputs import Label, Source
-    from specsolve._sweep.axes import Axis
+    from specsolve._sweep.axes import Axis, Stitch
 
 
 @dataclass(frozen=True)
@@ -181,9 +181,8 @@ class Sweep:
     axis: Axis | None = None
     _slices: dict[str, dict[str, pl.LazyFrame]] = field(repr=False, default_factory=dict)
     _reasons: Reasons = field(repr=False, default_factory=dict)
-    #: ``(key, dim)`` for the labels of each window's horizon; ``None`` unless
-    #: an [`EachWindow`][] cut the sweep.
-    _horizon: pl.DataFrame | None = field(repr=False, default=None)
+    #: ``None`` unless an [`EachWindow`][] cut the sweep.
+    _stitch: Stitch | None = field(repr=False, default=None)
     _outputs: frozenset[Output] = field(repr=False, default=frozenset())
     #: ``None`` on a live solve's Sweep, which retains no model.
     _evaluate: Callable[[str | Mapping[str, object]], pl.DataFrame] | None = field(repr=False, default=None)
@@ -221,11 +220,11 @@ class Sweep:
 
     def _start(self, column: str) -> dict[str, dict[str, pl.DataFrame]]:
         """The primal and any basis as a [`Start`][specsolve.types.Start] for a sweep cut by *column*, read as [`scan`][] reads them, the key renamed to *column*."""
-        rename = {} if self._horizon is not None else {self.key_name: column}
+        rename = {} if self._stitch is not None else {self.key_name: column}
         given: dict[str, dict[str, pl.DataFrame]] = {}
         for kind in ('primal', *(sorted(BASES) if 'basis' in self._outputs else ())):
             for name, table in self._slices.get(kind, {}).items():
-                if not self._unstitchable(table):
+                if self._stitch is None or not self._stitch.unstitchable(table):
                     given.setdefault(kind, {})[name] = self.scan(name, kind).rename(rename).pipe(collected)
         return given
 
@@ -233,7 +232,7 @@ class Sweep:
         """The tables of *kind*, refused for an output not asked for, or ``per_window`` without windows."""
         if kind in OUTPUT_KINDS and OUTPUT_KINDS[kind] not in self._outputs:
             raise SpecsolveError(not_requested_message(kind, name))
-        if per_window and self._horizon is None:
+        if per_window and self._stitch is None:
             raise SpecsolveError(
                 f'per_window=True reads an EachWindow sweep one window at a time, and this sweep was not cut '
                 f'into windows: its answer already is one table per slice, keyed by {self.key_name!r}. Read '
@@ -241,27 +240,11 @@ class Sweep:
             )
         return self._slices.get(kind, {})
 
-    def _unstitchable(self, table: pl.DataFrame | pl.LazyFrame) -> str | None:
-        """Why *table*, lacking the windowed dimension, has no answer; ``None`` where it has one."""
-        if self._horizon is None or (dim := self._horizon.columns[1]) in table.collect_schema().names():
-            return None
-        return (
-            f'this has no answer over {dim!r}: the quantity is not over the windowed dimension, so '
-            f'each row covers a whole window, lookahead included under an overlapping window. Read it '
-            f'with per_window=True for the value of each window, or read a quantity that keeps '
-            f'{dim!r} and aggregate its answer.'
-        )
-
     def _answered(self, table: pl.LazyFrame, *, per_window: bool) -> pl.LazyFrame:
         """*table* as the caller reads it: an EachWindow answer drops its key and lookahead rows, sorted on the cut dimension."""
-        if per_window or self._horizon is None:
+        if per_window or self._stitch is None:
             return table
-        if why := self._unstitchable(table):
-            raise SpecsolveError(why)
-        dim = self._horizon.columns[1]
-        rest = [column for column in table.collect_schema().names() if column not in (self.key_name, dim, VALUE)]
-        kept = table.join(self._horizon.lazy(), on=[self.key_name, dim], how='semi')
-        return kept.drop(self.key_name).sort(dim, *rest)
+        return self._stitch.restore(table, self.key_name)
 
     def scan(self, name: str, kind: str = 'primal', *, per_window: bool = False) -> pl.LazyFrame:
         """One name's answer as a `polars.LazyFrame`: [`primal`][], [`dual`][], [`evaluate`][] or an output, not collected.
@@ -493,10 +476,17 @@ class Sweep:
         if not names:
             produced = self._kind(checked_kind(kind), 'anything', per_window=per_window)
             names = tuple(
-                name for name, table in sorted(produced.items()) if per_window or not self._unstitchable(table)
+                name
+                for name, table in sorted(produced.items())
+                if per_window or self._stitch is None or not self._stitch.unstitchable(table)
             )
             if not names:
-                unstitchable = {name: why for name, table in produced.items() if (why := self._unstitchable(table))}
+                stitch = self._stitch
+                unstitchable = {
+                    name: why
+                    for name, table in produced.items()
+                    if stitch is not None and (why := stitch.unstitchable(table))
+                }
                 left_out = named_reasons(self._reasons, kind) | unstitchable
                 raise SpecsolveError(_nothing_to_read(kind, 'anything', {}, self._reasons, self.records, left_out))
         return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind, per_window=per_window))

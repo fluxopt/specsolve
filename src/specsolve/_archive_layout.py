@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Output
     from specsolve._answer.layout import TableWriter
+    from specsolve._sweep.axes import Stitch
 
 #: The layout of the spec and the data an archive holds: ``spec.yaml``,
 #: ``sources/`` and ``axis.json``. A change to any of them raises it; any other
@@ -130,7 +131,7 @@ def sweep_archive(
     tables: Mapping[str, pl.DataFrame | pl.LazyFrame],
     axis: Mapping[str, object],
     keys: pl.Series,
-    horizon: pl.DataFrame | None,
+    stitch: Stitch | None,
     outputs: frozenset[Output],
 ) -> Generator[tuple[Path, TableWriter], None, None]:
     """A sweep's archive at *out*, yielding its stamped answer directory and the writer that adds the run.
@@ -157,7 +158,7 @@ def sweep_archive(
     manifest: dict[str, object] = {
         'key_name': keys.name,
         'keys': [str(key) for key in keys.to_list()],
-        'stitch': None if horizon is None else {'dim': horizon.columns[1]},
+        'stitch': None if stitch is None else {'dim': stitch.dim},
         'outputs': sorted(outputs),
     }
     stamped = (answer / 'sweep.json').exists()
@@ -207,8 +208,8 @@ def sweep_archive(
             write_format(answer, outputs)
             write_spec(answer, spec)
             write(keys.to_frame(), answer / 'keys.parquet')
-            if horizon is not None:
-                write(horizon, answer / 'horizon.parquet')
+            if stitch is not None:
+                write(stitch.horizon, answer / 'horizon.parquet')
             (answer / 'sweep.json').write_text(json.dumps(manifest))
         yield answer, write
         dim = str(axis['dim'])

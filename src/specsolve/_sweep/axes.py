@@ -22,6 +22,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
 from specsolve._inputs import as_table
+from specsolve._names import VALUE
 from specsolve._sources import declared_dtype_of, dimension_labels, in_microseconds, least_value, parameter_table
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
@@ -40,6 +41,108 @@ class Slice(NamedTuple):
     sources: Mapping[str, Source]
     cut: Callable[[pl.LazyFrame], pl.LazyFrame]
     horizon_end: Label | None = None
+
+
+@dataclass(frozen=True)
+class Stitch:
+    """The way from a windowed sweep's tables to its answer over the dimension it cut."""
+
+    dim: str
+    #: ``(key, dim)`` for the labels of each window's horizon; the lookahead rows are not in it.
+    horizon: pl.DataFrame
+
+    def unstitchable(self, table: pl.DataFrame | pl.LazyFrame) -> str | None:
+        """Why *table*, lacking [`dim`][], has no answer over it; ``None`` where it has one."""
+        if self.dim in table.collect_schema().names():
+            return None
+        return (
+            f'this has no answer over {self.dim!r}: the quantity is not over the windowed dimension, so '
+            f'each row covers a whole window, lookahead included under an overlapping window. Read it '
+            f'with per_window=True for the value of each window, or read a quantity that keeps '
+            f'{self.dim!r} and aggregate its answer.'
+        )
+
+    def restore(self, table: pl.LazyFrame, key_name: str) -> pl.LazyFrame:
+        """*table* without its key and its lookahead rows, sorted on [`dim`][].
+
+        Raises:
+            SpecsolveError: *table* is [`unstitchable`][].
+        """
+        if why := self.unstitchable(table):
+            raise SpecsolveError(why)
+        rest = [column for column in table.collect_schema().names() if column not in (key_name, self.dim, VALUE)]
+        kept = table.join(self.horizon.lazy(), on=[key_name, self.dim], how='semi')
+        return kept.drop(key_name).sort(self.dim, *rest)
+
+
+@dataclass(frozen=True)
+class CarryRule:
+    """One carry checked against the program: the variable that moves into a parameter, and the dimension it collapses."""
+
+    variable: str
+    #: The one dimension the carry collapses, the one an [`EachWindow`][] advances along; ``None`` where the whole table moves.
+    dropped: str | None
+
+    @classmethod
+    def resolved(
+        cls, program: Program, sources: Mapping[str, Source], parameter: str, variable: str, windowed: str | None
+    ) -> CarryRule:
+        """The carry ``parameter <- variable`` under an axis that advances along *windowed*, without reading data."""
+        if parameter not in program.parameters:
+            raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
+        if variable not in program.variables:
+            raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
+        over = list(program.parameters[parameter].dims)
+        source = list(program.variables[variable].dims)
+        if missing := [d for d in over if d not in source]:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
+                f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
+                f'parameter, so the parameter cannot be over more than the variable is.'
+            )
+        dropped = [d for d in source if d not in over]
+        if len(dropped) > 1:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
+                f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
+                f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
+                f'can see the math.'
+            )
+        if parameter not in sources:
+            raise SpecsolveError(
+                f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
+                f'start from: supply {parameter!r} in sources as the seed.'
+            )
+        if windowed in over:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
+                f'and no two windows hold the same labels: the rows one window solved are at labels the next '
+                f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
+                f"a window's horizon end."
+            )
+        if dropped and dropped[0] != windowed:
+            advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} collapses {dropped[0]!r}, and {advance}: a carry hands '
+                f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
+                f'along. Reduce {dropped[0]!r} in the YAML — a derived variable is where the linopy lane can see '
+                f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
+            )
+        return cls(variable, dropped[0] if dropped else None)
+
+    def handed_on(self, parameter: str, before: Slice, primals: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
+        """What *before* hands the next slice through this carry: the row at its horizon end, never a lookahead row."""
+        table = primals[self.variable]
+        if self.dropped is None:
+            return table
+        picked = table.filter(pl.col(self.dropped) == before.horizon_end).drop(self.dropped)
+        if picked.is_empty():
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {self.variable!r} has nothing to copy: slice {before.key!r} built no '
+                f'{self.variable!r} at {self.dropped} == {before.horizon_end!r}, its horizon end, so there is no '
+                f'value there to hand forward.'
+            )
+        return picked
 
 
 @dataclass(frozen=True)
@@ -223,10 +326,8 @@ class EachWindow:
         written |= {'carry': dict(self.carry), 'key_name': self.key_name}
         return {key: value for key, value in written.items() if value not in ({}, None)}
 
-    def _slice(
-        self, program: Program, sources: Mapping[str, Source], key_name: str
-    ) -> tuple[list[Slice], pl.DataFrame]:
-        """One slice per window, keyed by its first label, and the horizon: ``(key, dim)`` for each window's horizon labels.
+    def _slice(self, program: Program, sources: Mapping[str, Source], key_name: str) -> tuple[list[Slice], Stitch]:
+        """One slice per window, keyed by its first label, and the way back from the windows to one answer.
 
         A window the program's rows cannot be whole inside is refused first,
         from the program's separability; a reach the data decides is resolved
@@ -286,23 +387,16 @@ class EachWindow:
                 f'List a horizon for them, or pass an int to repeat one size to the end.'
             )
         listed = {dim: pl.DataFrame({dim: labels})}
-        found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
+        found: dict[str, _WindowedTable | None] = {}
         for name, parameter in program.parameters.items():
             if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
-                found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
+                table = parameter_table(name, parameter, sources[name], listed)
+                found[name] = _WindowedTable.of(f"parameter '{name}'", table, (dim,), labels)
         for name, relation in program.relations.items():
             columns = tuple(role for role, over in relation.columns if over == dim)
             if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
-                found[name] = (table, columns, 'relation')
-        tables: dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]] = {}
-        for name, (table, columns, kind) in found.items():
-            schema = table.collect_schema()
-            if set(columns) <= set(schema.names()):
-                if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
-                    in_microseconds(table.select(finer).unique().pipe(collected), f"{kind} '{name}'")
-                shaped = _as_the_labels_hold(table, columns, labels)
-                strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
-                tables[name] = (shaped, columns, shaped.filter(strange).pipe(collected))
+                found[name] = _WindowedTable.of(f"relation '{name}'", table, columns, labels)
+        tables = {name: table for name, table in found.items() if table is not None}
         out: list[Slice] = []
         kept: list[dict[str, object]] = []
         start = 0
@@ -312,13 +406,44 @@ class EachWindow:
             length = min(horizon, len(labels) - start)
             window = labels[start : start + length + self.lookahead]
             cut: dict[str, Source] = {dim: window}
-            for name, (table, columns, strangers) in tables.items():
-                inside = table.filter(pl.all_horizontal(pl.col(column).is_in(window) for column in columns))
-                cut[name] = pl.concat([inside, strangers.lazy()]) if strangers.height else inside
+            cut.update({name: table.within(window) for name, table in tables.items()})
             out.append(Slice(window[0], {**sources, **cut}, partial(_cut, dim, window, False), window[length - 1]))
             kept.extend({key_name: window[0], dim: label} for label in window[:length])
             start += length
-        return out, pl.DataFrame(kept)
+        return out, Stitch(dim, pl.DataFrame(kept))
+
+
+@dataclass(frozen=True)
+class _WindowedTable:
+    """A source a window cuts: its table, its columns holding labels of the windowed dimension, and its strangers.
+
+    The strangers, rows holding a null or a label the dimension lacks, are
+    found once and kept by every window, for attach to refuse as it does for
+    one solve.
+    """
+
+    table: pl.LazyFrame
+    columns: tuple[str, ...]
+    strangers: pl.DataFrame
+
+    @classmethod
+    def of(
+        cls, subject: str, table: pl.LazyFrame, columns: tuple[str, ...], labels: Sequence[Label]
+    ) -> _WindowedTable | None:
+        """*table* cut on *columns*, or ``None`` where it lacks one, for every window to keep whole."""
+        schema = table.collect_schema()
+        if not set(columns) <= set(schema.names()):
+            return None
+        if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
+            in_microseconds(table.select(finer).unique().pipe(collected), subject)
+        shaped = _as_the_labels_hold(table, columns, labels)
+        strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
+        return cls(shaped, columns, shaped.filter(strange).pipe(collected))
+
+    def within(self, window: Sequence[Label]) -> pl.LazyFrame:
+        """The rows whose label columns all hold a label of *window*, and the strangers."""
+        inside = self.table.filter(pl.all_horizontal(pl.col(column).is_in(window) for column in self.columns))
+        return pl.concat([inside, self.strangers.lazy()]) if self.strangers.height else inside
 
 
 #: An axis that cuts one set of sources into slices.
@@ -353,7 +478,7 @@ def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[expli
 
 def as_built(
     slices: Sequence[Slice],
-    carry: Mapping[str, tuple[str, str | None]],
+    carry: Mapping[str, CarryRule],
     primals_of: Callable[[Slice], Mapping[str, pl.DataFrame]],
 ) -> Iterator[Slice]:
     """Each slice as it is built: its cut, and what the slice before it handed on.
@@ -361,26 +486,14 @@ def as_built(
     The one place a carry is threaded, whether the slices are solved, read
     back on a resume, or rebuilt from an archive. *primals_of* is asked for a
     slice's primal only once the slice after it is wanted, so a caller that
-    solves as it goes has it by then. A carry that collapses a dimension hands
-    on the row at the horizon end, never a lookahead row.
+    solves as it goes has it by then.
     """
     handed: dict[str, pl.DataFrame] = {}
     before: Slice | None = None
     for current in slices:
         if before is not None and carry:
             primals = primals_of(before)
-            handed = {}
-            for parameter, (variable, dropped) in carry.items():
-                table = primals[variable]
-                if dropped is not None:
-                    table = table.filter(pl.col(dropped) == before.horizon_end).drop(dropped)
-                    if table.is_empty():
-                        raise SpecsolveError(
-                            f'carry {parameter!r} <- {variable!r} has nothing to copy: slice {before.key!r} built no '
-                            f'{variable!r} at {dropped} == {before.horizon_end!r}, its horizon end, so there is no '
-                            f'value there to hand forward.'
-                        )
-                handed[parameter] = table
+            handed = {parameter: rule.handed_on(parameter, before, primals) for parameter, rule in carry.items()}
         yield current._replace(sources={**current.sources, **handed})
         before = current
 

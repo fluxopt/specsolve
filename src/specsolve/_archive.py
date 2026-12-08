@@ -27,7 +27,7 @@ from specsolve._archive_layout import INPUTS_LAYOUT, opened
 from specsolve._collect import collected
 from specsolve._inputs import expression_node
 from specsolve._names import RUN
-from specsolve._sweep.axes import as_built, axis_from
+from specsolve._sweep.axes import Stitch, as_built, axis_from
 from specsolve._sweep.solve_over import slice_sources
 from specsolve._sweep.sweep import Sweep, slice_tables
 from specsolve.errors import LayoutError, SpecsolveError
@@ -268,6 +268,8 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
         _slices=tables,
         _reasons=reasons,
         _outputs=read_outputs(under),
-        _horizon=None if found['stitch'] is None else parquet.read(under / 'horizon.parquet').drop(RUN, strict=False),
+        _stitch=None
+        if found['stitch'] is None
+        else Stitch(found['stitch']['dim'], parquet.read(under / 'horizon.parquet').drop(RUN, strict=False)),
         _evaluate=evaluate,
     )

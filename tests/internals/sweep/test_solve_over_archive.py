@@ -19,7 +19,7 @@ from specsolve._inputs import as_program
 from specsolve._names import RUN
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
-from specsolve._sweep.axes import Slice, as_built
+from specsolve._sweep.axes import CarryRule, Slice, as_built
 from specsolve.types import Metrics, Record
 from tests.conftest import (
     DISPATCH_SPEC,
@@ -342,7 +342,7 @@ class TestBuildSlice:
             asked.append(before.key)
             return {'state': pl.DataFrame({'value': [float(len(asked))]})}
 
-        walk = as_built(slices, {'seed': ('state', None)}, primals_of)
+        walk = as_built(slices, {'seed': CarryRule('state', None)}, primals_of)
         first = next(walk)
         assert (first.key, first.sources['seed'], asked) == ('a', 'the seed of a', []), (
             'the first slice is its own cut, and no primal is asked for yet'
