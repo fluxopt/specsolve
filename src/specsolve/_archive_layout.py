@@ -16,7 +16,6 @@ import tempfile
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -24,22 +23,14 @@ import polars.selectors as cs
 
 from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES, OUTPUT_KINDS
-from specsolve._answer.layout import (
-    FORMAT_FILE,
-    HORIZON_FILE,
-    MANIFEST_FILE,
-    METRICS_FILE,
-    other_layout,
-    write_format,
-    write_whole,
-)
+from specsolve._answer.layout import FORMAT_FILE, HORIZON_FILE, METRICS_FILE, other_layout, write_format, write_whole
 from specsolve._collect import collected
 from specsolve._names import RESERVED_PREFIX, RUN, VALUE
 from specsolve._sources import as_program
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterable, Mapping
 
     from mathspec.program import Program
     from mathspec.spec import Spec
@@ -49,7 +40,6 @@ if TYPE_CHECKING:
 #: The archive's one layout. ``axis.json`` also marks a sweep archive.
 SPEC_MEMBER = 'spec.yaml'
 AXIS_MEMBER = 'axis.json'
-CATALOG_MEMBER = 'catalog.parquet'
 SOURCES_DIR = 'sources'
 ANSWER_DIR = 'answer'
 
@@ -117,7 +107,8 @@ def write_archive(
             each table with the writer it is given, which adds the run.
         metrics: The row ``answer/metrics.parquet`` holds, called once every
             other member is written and packed, so a clock it reads covers
-            them.
+            them. Appended to a zip rather than packed with the rest, since
+            what packing costs is one of the clocks the row records.
 
     Returns:
         *out*, which lands whole or not at all.
@@ -128,14 +119,18 @@ def write_archive(
     staging = _staging_for(out)
     part = staging / out.name
     tree = staging / 'tree' if zipped else part
+    member = f'{ANSWER_DIR}/{METRICS_FILE}'
     try:
         _write_inputs(tree, spec, tables, None, write)
         answer(tree / ANSWER_DIR, write)
-        _write_catalogs(as_program(spec), tree, run, None)
+        _write_catalog(as_program(spec), tree, run, {})
         if zipped:
             _pack(tree, part)
             shutil.rmtree(tree)
-        _write_last(metrics(), run, tree, part if zipped else None)
+        write(metrics(), tree / member)
+        if zipped:
+            with zipfile.ZipFile(part, 'a', compression=zipfile.ZIP_STORED) as appended:
+                appended.write(tree / member, member)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -148,21 +143,31 @@ def write_archive(
 
 @contextmanager
 def sweep_archive(
-    out: Path, spec: Spec, tables: Mapping[str, pl.DataFrame | pl.LazyFrame], axis: Mapping[str, object]
+    out: Path,
+    spec: Spec,
+    tables: Mapping[str, pl.DataFrame | pl.LazyFrame],
+    axis: Mapping[str, object],
+    key_name: str,
 ) -> Generator[tuple[Path, TableWriter], None, None]:
     """A sweep's archive at *out*, open for its answer to be written into slice by slice.
 
     Yields the directory the answer goes in and the writer that adds the run.
-    A directory archive is written where it lies: its spec, sources and axis
-    first, ``axis.json`` last of them, so a resume holds the data of the run
-    that finished it.
-    ``catalog.parquet`` lands once the body ends without raising, so an
-    interrupted sweep leaves a directory that reads back the slices it
-    finished. A zip is staged beside *out* and packed at the end; an
-    interrupted one leaves nothing, and is not resumed.
+    *tables* are as [`write_archive`][] takes them, *axis* as its ``to_dict``
+    writes it, and *key_name* is the column naming each slice. A directory
+    archive is written where it lies, ``axis.json`` last of its inputs, so a
+    resume holds the data of the run that finished it; ``catalog.parquet``
+    lands once the body ends without raising, so an interrupted sweep reads
+    back the slices it finished. A zip is staged beside *out* and packed at
+    the end; an interrupted one leaves nothing, and is not resumed.
 
-    *tables* and *axis* are as [`write_archive`][] takes them, *axis* as its
-    ``to_dict`` writes it.
+    A resume is refused before anything is written where the directory holds
+    another spec, axis or sources, since its slices were solved from what it
+    holds. ``sweep.json`` names the keys and not the carry or the lookahead,
+    so the axis is compared as ``axis.json`` holds it; a source as the table
+    it is written as, since hashing it costs what writing it did.
+
+    Raises:
+        SpecsolveError: A resume from a spec, an axis or a source that differs, each named.
     """
     zipped = out.suffix == '.zip'
     run = out.name.removesuffix('.zip')
@@ -171,11 +176,29 @@ def sweep_archive(
     tree = out if staging is None else staging / 'tree'
     try:
         if staging is None and (tree / AXIS_MEMBER).is_file():
-            _refuse_other_inputs(tree, spec, tables, axis)
+            differ = [SPEC_MEMBER] if (tree / SPEC_MEMBER).read_text() != spec.to_yaml() else []
+            stored_axis, asked_axis = json.loads((tree / AXIS_MEMBER).read_text()), json.loads(json.dumps(axis))
+            if stored_axis != asked_axis:
+                differ.append(f'{AXIS_MEMBER} (holding {stored_axis}, and this call asks for {asked_axis})')
+            stored = {member.stem: member for member in (tree / SOURCES_DIR).glob('*.parquet')}
+            differ += [
+                f'{SOURCES_DIR}/{name}.parquet'
+                for name in sorted(stored.keys() | tables.keys())
+                if name not in stored
+                or name not in tables
+                or not parquet.read(stored[name]).drop(RUN, strict=False).equals(tables[name].lazy().pipe(collected))
+            ]
+            if differ:
+                raise SpecsolveError(
+                    f'{str(tree)!r} holds this sweep solved from other inputs than this call passes: '
+                    f'{", ".join(differ)} differ, and the slices it holds were solved from what it holds. Archive '
+                    f'to a new directory, or delete this one to solve it again.'
+                )
         else:
             _write_inputs(tree, spec, tables, axis, write)
         yield tree / ANSWER_DIR, write
-        _write_catalogs(as_program(spec), tree, run, axis)
+        dim = str(axis['dim'])
+        _write_catalog(as_program(spec), tree, run, {dim: dim, key_name: dim})
         if staging is not None:
             _pack(tree, staging / out.name)
             (staging / out.name).replace(out)
@@ -185,10 +208,20 @@ def sweep_archive(
 
 
 def _writer_for(run: str) -> TableWriter:
-    """The writer that lands a table whole, as an archive named *run* holds it."""
+    """The writer that lands a table whole as an archive named *run* holds it: in types parquet readers agree on, with [`RUN`][] set to *run*.
+
+    An unsigned integer up to ``UInt32`` becomes ``Int64``; ``UInt64`` stays,
+    as ``Int64`` cannot hold it. A timestamp in a time zone becomes the same
+    instant in UTC.
+    """
 
     def write(table: pl.DataFrame | pl.LazyFrame, path: Path) -> None:
-        write_whole(_with_run(table.lazy(), run), path)
+        archived = table.lazy().with_columns(
+            cs.by_dtype(pl.UInt8, pl.UInt16, pl.UInt32).cast(pl.Int64),
+            cs.datetime(time_zone='*').dt.convert_time_zone('UTC'),
+            pl.lit(run, dtype=pl.String).alias(RUN),
+        )
+        write_whole(archived, path)
 
     return write
 
@@ -223,186 +256,65 @@ def carried_sources(
     return {name: out / SOURCES_DIR / f'{name}.parquet' for name in tables}
 
 
-def _refuse_other_inputs(
-    tree: Path, spec: Spec, tables: Mapping[str, pl.DataFrame | pl.LazyFrame], axis: Mapping[str, object]
-) -> None:
-    """Refuse a resume of the sweep archived at *tree* from another spec, axis or sources than it holds.
+def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[str, str]) -> None:
+    """``catalog.parquet``: what each file of *tree* holds, one row per column of labels as the file is written.
 
-    The slices on disk were solved from what *tree* holds, so a resume either
-    matches it and writes none of it again, or would describe answers it did
-    not produce. ``sweep.json`` names the keys and not the carry or the
-    lookahead, so the axis is compared here as ``axis.json`` holds it. A
-    source is compared as the table it is written as, without its run, rather
-    than hashed: encoding it again costs what writing it did. Called before
-    anything is written, so a refused directory is left as it was found.
-
-    Raises:
-        SpecsolveError: A spec, an axis or a source that differs, each named.
+    ``path`` and ``column`` are the key, because a constraint may share its
+    name with a parameter. A file is one name's, or a sweep's directory of
+    slices, whose first slice is read. A column's dimension is the one the spec
+    declares for it, else the one *axis_dims* gives for a sweep's columns,
+    else the dimension of its own name. A name with no file has no row, and
+    ``answer/horizon.parquet``, where a sweep cut windows, has its own though
+    the spec declares nothing for it.
     """
-    differ = [SPEC_MEMBER] if (tree / SPEC_MEMBER).read_text() != spec.to_yaml() else []
-    stored_axis, asked_axis = json.loads((tree / AXIS_MEMBER).read_text()), json.loads(json.dumps(axis))
-    if stored_axis != asked_axis:
-        differ.append(f'{AXIS_MEMBER} (holding {stored_axis}, and this call asks for {asked_axis})')
-    stored = {member.stem: member for member in (tree / SOURCES_DIR).glob('*.parquet')}
-    differ += [
-        f'{SOURCES_DIR}/{name}.parquet'
-        for name in sorted(stored.keys() | tables.keys())
-        if name not in stored
-        or name not in tables
-        or not parquet.read(stored[name]).drop(RUN, strict=False).equals(tables[name].lazy().pipe(collected))
-    ]
-    if differ:
-        raise SpecsolveError(
-            f'{str(tree)!r} holds this sweep solved from other inputs than this call passes: '
-            f'{", ".join(differ)} differ, and the slices it holds were solved from what it holds. Archive to a '
-            f'new directory, or delete this one to solve it again.'
-        )
-
-
-#: ``catalog.parquet``'s columns, in order.
-_CATALOG_SCHEMA = {
-    RUN: pl.String,
-    'path': pl.String,
-    'name': pl.String,
-    'kind': pl.String,
-    'description': pl.String,
-    'dtype': pl.String,
-    'column': pl.String,
-    'dim': pl.String,
-}
-
-
-def _answered_under(under: str) -> dict[str, list[str]]:
-    """The directories under *under* that hold an answer, per kind of entry, each output beside its core kind."""
-    stored = {'variable': [f'{under}/primal'], 'constraint': [f'{under}/dual'], 'expression': [f'{under}/expression']}
-    for kind in OUTPUT_KINDS:
-        stored[ENTRIES[kind]].append(f'{under}/{kind}')
-    return stored
-
-
-#: The directories that hold one file per name of each kind.
-_STORED_UNDER = MappingProxyType(
-    {
+    under = {
         'dimension': [SOURCES_DIR],
         'relation': [SOURCES_DIR],
         'parameter': [SOURCES_DIR],
-        **_answered_under(ANSWER_DIR),
+        'variable': [f'{ANSWER_DIR}/primal'],
+        'constraint': [f'{ANSWER_DIR}/dual'],
+        'expression': [f'{ANSWER_DIR}/expression'],
     }
-)
-
-
-#: What ``answer/horizon.parquet`` holds, as its catalog row describes it.
-_HORIZON = "the labels of the windowed dimension in each window's horizon, by window"
-
-
-def _write_catalogs(program: Program, tree: Path, run: str, axis: Mapping[str, object] | None) -> None:
-    """``catalog.parquet`` for what *tree* holds, with a row for ``answer/horizon.parquet`` where a sweep cut windows."""
+    for kind in OUTPUT_KINDS:
+        under[ENTRIES[kind]].append(f'{ANSWER_DIR}/{kind}')
+    declared: list[tuple[str, str, str | None, str | None, Iterable[tuple[str, str]]]] = [
+        *((name, 'dimension', d.description, d.dtype, [(name, name)]) for name, d in program.dimensions.items()),
+        *((name, 'relation', r.description, None, r.columns) for name, r in program.relations.items()),
+        *(
+            (name, 'parameter', p.description, p.dtype, [(d, d) for d in p.dims])
+            for name, p in program.parameters.items()
+        ),
+    ]
+    for kind, entries in (
+        ('variable', program.variables),
+        ('constraint', program.constraints),
+        ('expression', program.expressions),
+    ):
+        declared += [
+            (name, kind, entry.description, None, [(d, d) for d in entry.dims]) for name, entry in entries.items()
+        ]
+    files = [
+        (path, name, kind, description, dtype, dict(columns))
+        for name, kind, description, dtype, columns in declared
+        for directory in under[kind]
+        for path in (f'{directory}/{name}.parquet', f'{directory}/{name}')
+        if (tree / path).exists()
+    ]
     horizon = f'{ANSWER_DIR}/{HORIZON_FILE}'
-    extra = [(horizon, 'horizon', 'window', _HORIZON)] if (tree / horizon).is_file() else []
-    write_whole(_catalog(program, tree, run, _STORED_UNDER, _axis_dims(tree, axis), extra), tree / CATALOG_MEMBER)
-
-
-def _axis_dims(tree: Path, axis: Mapping[str, object] | None) -> dict[str, str]:
-    """The dimension of each column a sweep adds to its files: the axis column, and the key naming each slice.
-
-    Empty for a single solve.
-    """
-    if axis is None:
-        return {}
-    dim = str(axis['dim'])
-    key = json.loads((tree / ANSWER_DIR / MANIFEST_FILE).read_text())['key_name']
-    return {dim: dim, key: dim}
-
-
-def _catalog(
-    program: Program,
-    tree: Path,
-    run: str,
-    stored_under: Mapping[str, Sequence[str]],
-    axis_dims: Mapping[str, str],
-    extra: Sequence[tuple[str, str, str, str]] = (),
-) -> pl.DataFrame:
-    """What each file of *tree* under *stored_under* holds, one row per column of labels as the file is written.
-
-    ``path`` and ``column`` are the key, because a constraint may share its
-    name with a parameter. A column's dimension is the one the spec declares
-    for it, else the one *axis_dims* gives, else the dimension of its own
-    name. A name with no file has no row. *extra* is ``(path, name, kind,
-    description)`` for a file the spec declares nothing for.
-    """
+    if (tree / horizon).is_file():
+        why = "the labels of the windowed dimension in each window's horizon, by window"
+        files.append((horizon, 'horizon', 'window', why, None, {}))
     named = {name: name for name in program.dimensions}
     rows: list[tuple[object, ...]] = []
-    for name, kind, description, dtype, columns in _declared_files(program):
-        for directory in stored_under.get(kind, []):
-            if (path := _stored(tree, directory, name)) is not None:
-                head = (run, path, name, kind, description, dtype)
-                rows.extend(_rows(head, tree / path, {**named, **axis_dims, **dict(columns)}))
-    for path, name, kind, description in extra:
-        rows.extend(_rows((run, path, name, kind, description, None), tree / path, {**named, **axis_dims}))
-    return pl.DataFrame(rows, schema=_CATALOG_SCHEMA, orient='row').sort('path', 'column')
-
-
-def _rows(head: tuple[object, ...], path: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
-    """*head* once per column of labels *path* is written with, and once with no column where it has none."""
-    labels = [column for column in _columns(path) if column != VALUE and not column.startswith(RESERVED_PREFIX)]
-    return [(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)]
-
-
-def _columns(path: Path) -> list[str]:
-    """The columns of *path*, or of its first slice where it is a directory of them."""
-    return parquet.columns(min(path.glob('*.parquet')) if path.is_dir() else path)
-
-
-def _stored(tree: Path, directory: str, name: str) -> str | None:
-    """*name*'s path under *directory* of *tree*: one file, a sweep's directory of slices, or ``None``."""
-    for member in (f'{name}.parquet', name):
-        if (tree / directory / member).exists():
-            return f'{directory}/{member}'
-    return None
-
-
-def _declared_files(
-    program: Program,
-) -> Iterator[tuple[str, str, str | None, str | None, Sequence[tuple[str, str]]]]:
-    """``(name, kind, description, dtype, (column, dim) pairs)`` per name, in the order the spec declares them."""
-    for name, dimension in program.dimensions.items():
-        yield name, 'dimension', dimension.description, dimension.dtype, [(name, name)]
-    for name, relation in program.relations.items():
-        yield name, 'relation', relation.description, None, relation.columns
-    for name, parameter in program.parameters.items():
-        yield name, 'parameter', parameter.description, parameter.dtype, [(d, d) for d in parameter.dims]
-    answered = {'variable': program.variables, 'constraint': program.constraints, 'expression': program.expressions}
-    for kind, declared in answered.items():
-        for name, entry in declared.items():
-            yield name, kind, entry.description, None, [(d, d) for d in entry.dims]
-
-
-def _with_run(table: pl.LazyFrame, run: str) -> pl.LazyFrame:
-    """*table* as an archive holds it, in types parquet readers agree on, with [`RUN`][] set to *run*.
-
-    An unsigned integer up to ``UInt32`` becomes ``Int64``; ``UInt64`` stays, as ``Int64`` cannot hold it. A
-    timestamp in a time zone becomes the same instant in UTC.
-    """
-    return table.with_columns(
-        cs.by_dtype(pl.UInt8, pl.UInt16, pl.UInt32).cast(pl.Int64),
-        cs.datetime(time_zone='*').dt.convert_time_zone('UTC'),
-        pl.lit(run, dtype=pl.String).alias(RUN),
-    )
-
-
-def _write_last(row: pl.DataFrame, run: str, tree: Path, packed: Path | None) -> None:
-    """*row* as ``answer/metrics.parquet``, into *tree*, or appended to the zip *packed* where there is one.
-
-    Appended rather than packed with the rest, since what packing costs is
-    one of the clocks the row records.
-    """
-    member = f'{ANSWER_DIR}/{METRICS_FILE}'
-    written = tree / member
-    written.parent.mkdir(parents=True, exist_ok=True)
-    write_whole(_with_run(row.lazy(), run), written)
-    if packed is not None:
-        with zipfile.ZipFile(packed, 'a', compression=zipfile.ZIP_STORED) as appended:
-            appended.write(written, member)
+    for path, name, kind, description, dtype, columns in files:
+        file = tree / path
+        written = parquet.columns(min(file.glob('*.parquet')) if file.is_dir() else file)
+        labels = [column for column in written if column != VALUE and not column.startswith(RESERVED_PREFIX)]
+        dims = {**named, **axis_dims, **columns}
+        head = (run, path, name, kind, description, dtype)
+        rows.extend([(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)])
+    schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
+    write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / 'catalog.parquet')
 
 
 def _pack(tree: Path, into: Path) -> None:
@@ -413,44 +325,41 @@ def _pack(tree: Path, into: Path) -> None:
                 packed.write(file, file.relative_to(tree).as_posix())
 
 
-def opened(path: str | Path, into: str | Path | None) -> Path:
-    """Where an archive's members are on disk, unpacking it first if it is a zip.
+@contextmanager
+def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
+    """Where an archive's members are on disk, for the length of the block, unpacking it first if it is a zip.
 
     Args:
         path: The archive, a ``.zip`` or a directory.
-        into: Where to unpack a zip, made if it does not exist. Refused for a
-            directory archive, which is read where it lies.
+        into: Where to unpack a zip, made if it does not exist and kept.
+            Without it a zip unpacks to a scratch directory removed when the
+            block ends. Refused for a directory archive, which is read where
+            it lies.
 
-    Returns:
-        *path* for a directory archive, *into* for a zip.
+    Yields:
+        *path* for a directory archive, *into* or the scratch directory for a zip.
 
     Raises:
-        LayoutError: A member outside the layout, no ``spec.yaml``, a zip
-            with no *into*, or an *into* given for a directory. Nothing is
-            unpacked.
+        LayoutError: A member outside the layout, no ``spec.yaml``, or an
+            *into* given for a directory. Nothing is unpacked.
         zipfile.BadZipFile: A file that is not a zip archive.
     """
     parquet.require('reading an archive')
-    archive = Path(path)
-    if archive.is_dir():
+    if path.is_dir():
         if into is not None:
             raise LayoutError(
-                f'{str(archive)!r} is a directory archive, so it is read where it lies and into= has nothing to '
+                f'{str(path)!r} is a directory archive, so it is read where it lies and into= has nothing to '
                 f'do. Drop into=; it is for unpacking a .zip.'
             )
         _refuse_stray_or_missing_members(
-            archive, (file.relative_to(archive).as_posix() for file in archive.rglob('*') if file.is_file())
+            path, (file.relative_to(path).as_posix() for file in path.rglob('*') if file.is_file())
         )
-        return archive
-    if into is None:
-        raise LayoutError(
-            f'{str(archive)!r} is one file, so reading it needs somewhere to unpack: pass into=. A directory '
-            f'archive is read where it lies and needs none.'
-        )
-    with zipfile.ZipFile(archive) as zipped:
-        _refuse_stray_or_missing_members(archive, (name for name in zipped.namelist() if not name.endswith('/')))
-        zipped.extractall(into)
-    return Path(into)
+        yield path
+        return
+    with zipfile.ZipFile(path) as zipped, tempfile.TemporaryDirectory() as scratch:
+        _refuse_stray_or_missing_members(path, (name for name in zipped.namelist() if not name.endswith('/')))
+        zipped.extractall(scratch if into is None else into)
+        yield Path(scratch if into is None else into)
 
 
 def _refuse_stray_or_missing_members(named: Path, members: Iterable[str]) -> None:
@@ -459,7 +368,7 @@ def _refuse_stray_or_missing_members(named: Path, members: Iterable[str]) -> Non
     strays = [
         member
         for member in found
-        if member not in {SPEC_MEMBER, AXIS_MEMBER, CATALOG_MEMBER, FORMAT_FILE}
+        if member not in {SPEC_MEMBER, AXIS_MEMBER, 'catalog.parquet', FORMAT_FILE}
         and not member.startswith(f'{ANSWER_DIR}/')
         and not (member.startswith(f'{SOURCES_DIR}/') and member.endswith('.parquet') and member.count('/') == 1)
     ]

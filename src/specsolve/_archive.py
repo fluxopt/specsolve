@@ -9,9 +9,7 @@ disk; [`read_inputs`][] reads the spec and the data without the answer.
 from __future__ import annotations
 
 import json
-import tempfile
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,21 +33,18 @@ from specsolve._archive_layout import (
 from specsolve._collect import collected
 from specsolve._names import RUN
 from specsolve._sources import as_program, expression_node
-from specsolve._sweep.axes import as_built, axis_from, carry_plan
+from specsolve._sweep.solve_over import as_built, axis_from, carry_plan
 from specsolve._sweep.sweep import Sweep, read_sweep_answer, with_key
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Mapping
 
-    from mathspec.program import Expression
     from mathspec.spec import Spec
 
     from specsolve._answer.result import Result
     from specsolve._sources import Label, Source, SpecLike
-    from specsolve._sweep.axes import Axis
-
-__all__ = ['ArchivedInputs', 'read_archive', 'read_inputs', 'scan_archive']
+    from specsolve._sweep.solve_over import Axis
 
 
 @dataclass(frozen=True)
@@ -94,7 +89,8 @@ def read_inputs(path: str | Path, into: str | Path | None = None) -> ArchivedInp
             they were written.
         zipfile.BadZipFile: A file that is not a zip archive.
     """
-    return _read_unpacked(path, into, partial(_inputs, eager=True))
+    with opened(Path(path), into) as under:
+        return _inputs(under, Path(path), eager=True)
 
 
 def read_archive(path: str | Path, into: str | Path | None = None) -> Result | Sweep:
@@ -128,20 +124,8 @@ def read_archive(path: str | Path, into: str | Path | None = None) -> Result | S
             beside it.
         zipfile.BadZipFile: A file that is not a zip archive.
     """
-    return _read_unpacked(path, into, partial(_read, eager=True))
-
-
-def _read_unpacked[T](path: str | Path, into: str | Path | None, read: Callable[[Path, Path], T]) -> T:
-    """What *read* makes of the archive at *path*, given where its members are and the path to name.
-
-    A zip with no *into* is unpacked to a scratch directory that is gone when
-    this returns, so *read* must not hand back a path into it.
-    """
-    archive = Path(path)
-    if into is not None or archive.is_dir():
-        return read(opened(archive, into), archive)
-    with tempfile.TemporaryDirectory() as scratch:
-        return read(opened(archive, scratch), archive)
+    with opened(Path(path), into) as under:
+        return _read(under, Path(path), eager=True)
 
 
 def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | Sweep:
@@ -151,37 +135,22 @@ def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | S
     since the members have to outlive the value; a zip with no *into* raises
     ``LayoutError``.
     """
-    return _read(opened(path, into), Path(path), eager=False)
+    archive = Path(path)
+    if into is None and not archive.is_dir():
+        raise LayoutError(
+            f'{str(archive)!r} is one file, so reading it needs somewhere to unpack: pass into=. A directory '
+            f'archive is read where it lies and needs none.'
+        )
+    with opened(archive, into) as under:
+        return _read(under, archive, eager=False)
 
 
 def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
-    """The spec, the sources and the axis the archive *under* holds, its sources as tables where *eager*, else as paths."""
-    _refuse_other_inputs(under, archive)
-    spec = to_spec(under / SPEC_MEMBER)
-    sources: dict[str, Source] = {
-        member.stem: parquet.read(member).drop(RUN, strict=False) if eager else member
-        for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
-    }
-    axis_member = under / AXIS_MEMBER
-    if not axis_member.is_file():
-        return ArchivedInputs(spec, sources, None)
-    return ArchivedInputs(spec, sources, axis_from(json.loads(axis_member.read_text())))
+    """The spec, the sources and the axis the archive *under* holds, its sources as tables where *eager*, else as paths.
 
-
-def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
-    inputs = _inputs(under, archive, eager=eager)
-    _refuse_another_layout(under / ANSWER_DIR, archive)
-    spec, sources = inputs.spec, inputs.sources
-    saved = under / ANSWER_DIR
-    if inputs.axis is None:
-        answer = _attach_readers(read_result(saved, eager=eager), spec, sources)
-        return replace(answer, _spec=spec, _sources=sources)
-    answer = _attach_sweep_readers(read_sweep_answer(saved, eager=eager), spec, sources, inputs.axis)
-    return replace(answer, spec=spec, sources=sources, axis=inputs.axis)
-
-
-def _refuse_other_inputs(under: Path, archive: Path) -> None:
-    """Refuse a spec and sources in another layout, naming the files that solve the model again by hand."""
+    A spec and sources in another layout are refused, naming the files that
+    solve the model again by hand.
+    """
     if (other := other_layout(under, INPUTS_LAYOUT)) is not None:
         raise LayoutError(
             f'{str(archive)!r} holds a spec and sources {other} and this package reads layout '
@@ -191,19 +160,37 @@ def _refuse_other_inputs(under: Path, archive: Path) -> None:
             f"archive also holds 'axis.json', which names the axis and the carry the sweep ran with. A .zip "
             f'archive holds the same files as members.'
         )
+    spec = to_spec(under / SPEC_MEMBER)
+    sources: dict[str, Source] = {
+        member.stem: parquet.read(member).drop(RUN, strict=False) if eager else member
+        for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
+    }
+    axis_member = under / AXIS_MEMBER
+    axis = axis_from(json.loads(axis_member.read_text())) if axis_member.is_file() else None
+    return ArchivedInputs(spec, sources, axis)
 
 
-def _refuse_another_layout(saved: Path, archive: Path) -> None:
-    """Refuse an archived answer in another layout, and name the reader that still takes the spec and the sources.
+def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
+    """The answer the archive *under* holds, carrying its inputs, an undeclared expression readable off a rebuilt model.
 
-    Checked before the answer is read, which assumes its layout.
+    An answer in another layout is refused before it is read, naming the
+    reader that still takes the spec and the sources.
     """
+    inputs = _inputs(under, archive, eager=eager)
+    spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
+    saved = under / ANSWER_DIR
     if (other := other_layout(saved)) is not None:
         raise LayoutError(
             f'{str(archive)!r} holds an answer {other} and this package reads layout {ANSWER_LAYOUT}, so it '
             f'does not read the answer back. The spec and the data are in a layout this package reads: '
             f'sps.read_inputs({str(archive)!r}) returns them, to solve again.'
         )
+    if axis is None:
+        answer = _attach_readers(read_result(saved, eager=eager), spec, sources)
+        return replace(answer, _spec=spec, _sources=sources)
+    sweep = read_sweep_answer(saved, eager=eager)
+    evaluate = _sweep_evaluator(sweep, spec, sources, axis)
+    return replace(sweep, spec=spec, sources=sources, axis=axis, _evaluate=evaluate)
 
 
 def _attach_readers(answer: Result, spec: SpecLike, sources: Mapping[str, Source]) -> Result:
@@ -234,70 +221,50 @@ def _attach_readers(answer: Result, spec: SpecLike, sources: Mapping[str, Source
     return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=evaluate))
 
 
-def _attach_sweep_readers(
-    sweep: Sweep,
-    spec: Spec,
-    sources: Mapping[str, Source],
-    axis: Axis,
-) -> Sweep:
-    """*sweep* with an undeclared expression readable through [`Sweep.evaluate`][], over a sweep archive's own inputs.
-
-    Each slice's saved primal is put back against its rebuilt model, so nothing
-    is re-solved.
-    """
-    return replace(sweep, _evaluate=_sweep_evaluator(sweep, spec, sources, axis))
-
-
-def _per_slice(
-    sweep: Sweep, spec: Spec, sources: Mapping[str, Source], axis: Axis
-) -> Iterator[tuple[Label, Callable[[str | Mapping[str, object]], pl.DataFrame]]]:
-    """``(key, evaluate)`` for each slice that produced a solution, its model rebuilt as the sweep built it.
-
-    A slice a carry wrote into takes what the slice before it handed on, read
-    off that slice's saved primal. From the seed alone it is another model
-    wherever a ``where`` reads the carried parameter.
-    """
-    program = as_program(spec)
-    solved = {key: tables for _, key, tables in sweep._tables_by_slice(('primal', 'dual'))}
-    slices, _ = axis._slice(program, sources, sweep.key_name)
-    for current in as_built(slices, carry_plan(program, axis), lambda before: solved[before.key]['primal']):
-        tables = solved.get(current.key, {})
-        if not tables.get('primal'):
-            continue
-        model = build(spec, current.sources)
-        yield (
-            current.key,
-            model._evaluator(tables['primal'], tables['dual'] or None, whole_kind_reason(sweep._reasons, 'dual')),
-        )
-
-
-def _refuse_carried(carried: set[str], nodes: Iterable[Expression]) -> None:
-    """Refuse an entry that reads a parameter the sweep carried — its value is not stored per slice."""
-    if touched := sorted({name for node in nodes for name in parameters_of(node)} & carried):
-        raise SpecsolveError(
-            f'this expression reads {touched}, which the sweep carried from one slice into the next, and a '
-            f"carried value is a previous slice's answer rather than stored data — so it cannot be put back "
-            f'per slice from the archive. Re-run the sweep with sps.solve_over(spec, sources, axis) '
-            f'and evaluate on what comes back, or read a quantity over the sweep that reads no carried parameter.'
-        )
-
-
 def _sweep_evaluator(
     sweep: Sweep,
     spec: Spec,
     sources: Mapping[str, Source],
     axis: Axis,
 ) -> Callable[[str | Mapping[str, object]], pl.DataFrame]:
-    """One expression at every slice's solution, keyed by slice."""
+    """One expression at every slice's solution, keyed by slice, each slice's saved primal put back against its rebuilt model.
+
+    Nothing is re-solved. A slice a carry wrote into takes what the slice
+    before it handed on, read off that slice's saved primal: from the seed
+    alone it is another model wherever a ``where`` reads the carried
+    parameter. An expression that reads a carried parameter is refused, its
+    value not being stored per slice.
+    """
     carried = set(axis.carry)
-    key_dtype = sweep.records.schema[sweep.key_name]
+    key_name = sweep.key_name
+    key_dtype = sweep.records.schema[key_name]
 
     def evaluate(expression: str | Mapping[str, object]) -> pl.DataFrame:
-        _refuse_carried(carried, [expression_node(spec, expression)])
-        pieces = [
-            with_key(evaluate_one(expression), sweep.key_name, key, key_dtype)
-            for key, evaluate_one in _per_slice(sweep, spec, sources, axis)
-        ]
+        if touched := sorted(set(parameters_of(expression_node(spec, expression))) & carried):
+            raise SpecsolveError(
+                f'this expression reads {touched}, which the sweep carried from one slice into the next, and a '
+                f"carried value is a previous slice's answer rather than stored data — so it cannot be put back "
+                f'per slice from the archive. Re-run the sweep with sps.solve_over(spec, sources, axis) '
+                f'and evaluate on what comes back, or read a quantity over the sweep that reads no carried parameter.'
+            )
+        program = as_program(spec)
+        solved: dict[Label, dict[str, dict[str, pl.DataFrame]]] = {
+            key: {'primal': {}, 'dual': {}} for key in sweep.keys
+        }
+        for kind in ('primal', 'dual'):
+            for name, table in sweep._slices.get(kind, {}).items():
+                for part in table.pipe(collected).partition_by(key_name, maintain_order=True):
+                    solved[part[key_name][0]][kind][name] = part.drop(key_name)
+        slices, _ = axis._slice(program, sources, key_name)
+        pieces = []
+        no_duals = whole_kind_reason(sweep._reasons, 'dual')
+        for current in as_built(
+            slices, carry_plan(program, axis, sources), lambda before: solved[before.key]['primal']
+        ):
+            tables = solved.get(current.key, {})
+            if tables.get('primal'):
+                one = build(spec, current.sources)._evaluator(tables['primal'], tables['dual'] or None, no_duals)
+                pieces.append(with_key(one(expression), key_name, current.key, key_dtype))
         if not pieces:
             raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
         return pl.concat(pieces)

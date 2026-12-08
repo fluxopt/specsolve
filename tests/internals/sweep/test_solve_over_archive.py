@@ -19,7 +19,7 @@ from specsolve._names import RUN
 from specsolve._sources import as_program
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
-from specsolve._sweep.axes import CarryRule, Slice, as_built
+from specsolve._sweep.solve_over import Slice, as_built
 from specsolve.types import Metrics, Record
 from tests.conftest import (
     DISPATCH_SPEC,
@@ -162,15 +162,24 @@ class TestArchivingAsTheFoldGoes:
         ):
             runs.scan('nope')
 
-    def test_an_export_reads_the_key_off_each_row_and_skips_a_slice_with_none(self, sweep):
-        """A name is stored per slice that produced it, so an export reads the key off the rows and not off a position."""
-        index = sweep._by_slice('primal')['p']
-        assert list(index) == ['high', 'low', 'mid'], 'one table per slice, keyed by its own key'
-        assert all(sweep.key_name not in table.columns for table in index.values()), 'the key column is dropped'
+    def test_an_archived_sweep_evaluates_each_slice_by_the_key_its_rows_carry(self, monkeypatch, tmp_path):
+        """A name is stored per slice that produced it, so evaluate reads the key off the rows and skips a slice with none."""
+        answered = driver._answers
+        calls: list[object] = []
 
-        held = sweep._slices['primal']['p'].filter(pl.col(sweep.key_name) != 'low')
-        short = replace(sweep, _slices={'primal': {'p': held}})
-        assert list(short._by_slice('primal')['p']) == ['high', 'mid'], 'a slice with no rows is left out'
+        def the_second_without_a_primal(result):
+            answer = answered(result)
+            calls.append(answer)
+            if len(calls) != 2:
+                return answer
+            return replace(answer, tables={kind: held for kind, held in answer.tables.items() if kind != 'primal'})
+
+        monkeypatch.setattr(driver, '_answers', the_second_without_a_primal)
+        sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path)
+        valued = sps.read_archive(tmp_path).evaluate('sum(p, over=generator)')
+        assert sorted(valued['scenario'].unique()) == ['high', 'mid'], (
+            "the slice that left no primal is skipped, and each other one is keyed by its own rows' key"
+        )
 
 
 class TestResuming:
@@ -333,7 +342,7 @@ class TestBuildSlice:
             asked.append(before.key)
             return {'state': pl.DataFrame({'value': [float(len(asked))]})}
 
-        walk = as_built(slices, {'seed': CarryRule('state', None)}, primals_of)
+        walk = as_built(slices, {'seed': ('state', None)}, primals_of)
         first = next(walk)
         assert (first.key, first.sources['seed'], asked) == ('a', 'the seed of a', []), (
             'the first slice is its own cut, and no primal is asked for yet'
@@ -348,7 +357,7 @@ class TestBuildSlice:
 
 def _cuts(axis, spec, sources) -> list[dict[str, object]]:
     """The sources of each slice *axis* cuts for *spec*, in slice order."""
-    slices, _ = axis._slice(as_program(spec), sources, axis._key_name())
+    slices, _ = axis._slice(as_program(spec), sources, 'key')
     return [dict(current.sources) for current in slices]
 
 

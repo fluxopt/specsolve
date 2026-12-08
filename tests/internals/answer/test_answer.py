@@ -11,7 +11,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._answer import ENTRIES, KINDS, NO_BASIS, OUTPUT_KINDS, OUTPUTS
-from specsolve._archive_layout import _with_run
+from specsolve._archive_layout import _writer_for
 from specsolve.errors import SpecsolveError
 from tests.conftest import sweep_shapes
 from tests.fixtures import DISPATCH_SPEC
@@ -229,8 +229,9 @@ class TestEveryShapeAnAnswerTakes:
 
 
 class TestTheTypesEveryReaderAgreesOn:
-    def test_an_unsigned_integer_int64_cannot_hold_is_archived_as_it_arrived(self) -> None:
-        table = _with_run(pl.LazyFrame({'id': pl.Series([2**64 - 1], dtype=pl.UInt64)}), 'run').collect()
+    def test_an_unsigned_integer_int64_cannot_hold_is_archived_as_it_arrived(self, tmp_path: Path) -> None:
+        _writer_for('run')(pl.LazyFrame({'id': pl.Series([2**64 - 1], dtype=pl.UInt64)}), tmp_path / 'id.parquet')
+        table = pl.read_parquet(tmp_path / 'id.parquet')
         assert table['id'].to_list() == [2**64 - 1], (
             'a UInt64 past Int64 keeps its value rather than failing the archive'
         )

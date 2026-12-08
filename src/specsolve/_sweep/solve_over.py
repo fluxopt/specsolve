@@ -7,23 +7,33 @@ driver above [`specsolve._api`][], built from the public verbs.
     myopic pathway      ``EachLabel('period', carry=...)``
     rolling horizon     ``EachWindow('snapshot', horizon=24, lookahead=24, carry=...)``
 
-The axes are [`specsolve._sweep.axes`][] and what a fold returns is
-[`specsolve._sweep.sweep`][]. [`build_slice`][] builds the model of one slice alone,
-as the driver builds it. The caller-facing rules are [sweeps](https://specsolve.readthedocs.io/en/latest/reference/sweeps/).
+An [`EachLabel`][] axis squeezes a dimension the model does not declare: each
+slice is the sources at one label, without its column, and a whole answer. An
+[`EachWindow`][] axis keeps a dimension the model does declare and cuts it
+into windows of its labels, and records each window's horizon, over which its
+tables are stitched back. An axis's ``carry=`` is threaded by [`as_built`][].
+What a fold returns is [`specsolve._sweep.sweep`][]. [`build_slice`][] builds
+the model of one slice alone, as the driver builds it. The caller-facing rules
+are [sweeps](https://specsolve.readthedocs.io/en/latest/reference/sweeps/).
 """
 
 from __future__ import annotations
 
 import io
+import warnings
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import MISSING, dataclass, field, fields, replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import polars as pl
+import polars.selectors as cs
+from mathspec.errors import did_you_mean
 
 from specsolve import _parquet as parquet
 from specsolve._answer.records import Metrics, Record
@@ -31,13 +41,20 @@ from specsolve._api import SolveOptions, attach_sources, build, check, slice_sta
 from specsolve._archive_layout import ANSWER_DIR, carried_sources, check_the_target, sweep_archive
 from specsolve._collect import collected
 from specsolve._names import VALUE, refuse_reserved
-from specsolve._sources import as_spec, as_table
-from specsolve._sweep.axes import Axis, EachWindow, as_built, axis_from, carry_plan, sources_with_column
-from specsolve._sweep.sweep import SliceFiles, Sweep, one_key_type, refuse_another_sweep, sweep_manifest
-from specsolve.errors import DataError, SpecsolveError
+from specsolve._sources import (
+    as_spec,
+    as_table,
+    declared_dtype_of,
+    dimension_labels,
+    in_microseconds,
+    least_value,
+    parameter_table,
+)
+from specsolve._sweep.sweep import SliceFiles, Sweep, refuse_another_sweep, slice_tables, sweep_manifest
+from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable, Sequence
+    from collections.abc import Callable, Generator, Iterable, Sequence
 
     from mathspec.program import Program
     from mathspec.spec import Spec
@@ -46,7 +63,487 @@ if TYPE_CHECKING:
     from specsolve._answer.result import Result
     from specsolve._api import Model, Start
     from specsolve._sources import Label, Source, SpecLike
-    from specsolve._sweep.axes import CarryRule, Slice, Stitch
+
+
+class Slice(NamedTuple):
+    """One slice of a sweep: the key, the sources that build it, and where it ends.
+
+    ``horizon_end`` is the last label of this slice's horizon, the labels after
+    it being lookahead, or ``None`` where the axis windows nothing. A ``carry``
+    hands on the row there.
+    """
+
+    key: Label
+    sources: Mapping[str, Source]
+    #: How this slice cuts a table that carries the sliced dimension, as it
+    #: cut its sources.
+    cut: Callable[[pl.LazyFrame], pl.LazyFrame]
+    horizon_end: Label | None = None
+
+
+@dataclass(frozen=True)
+class EachLabel:
+    """One slice per label of *dim*, a dimension the sources carry and the spec does not declare.
+
+    Scenarios, draws and investment periods are such dimensions.
+
+    Each slice squeezes *dim*: the parameters and relations carrying it are
+    cut to one label and the column dropped, so the model never mentions it.
+    A *dim* the spec declares is refused, and so is a labels table that carries it.
+    Every other source passes through untouched. Slices run in sorted label
+    order, and the answer lifts each label back as the key column, named
+    *dim* unless ``key_name=`` names it.
+
+    ``carry={parameter: variable}`` chains them in that order: each slice's
+    answer is copied into the next slice's data, and the first slice takes
+    the parameter from the sources as its seed.
+    """
+
+    dim: str
+    #: ``{parameter: variable}`` handed from each slice to the next; empty for
+    #: slices that do not depend on one another.
+    carry: Mapping[str, str] = field(default_factory=dict, kw_only=True, hash=False)
+    #: What to call the key column in every table of the answer; ``None``
+    #: takes the default the class documents.
+    key_name: str | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, 'carry', dict(self.carry))
+
+    def to_dict(self) -> dict[str, object]:
+        """This axis as plain data, which [`solve_over`][] takes in its place.
+
+        ``json.dumps`` writes it, and an archive's ``axis.json`` is this. It
+        holds ``carry`` and ``key_name`` only where the axis sets them.
+        """
+        return {'each': 'label', 'dim': self.dim, **_where_set(self)}
+
+    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, Source]) -> None:
+        """Refuse a *dim* the spec declares, and a labels table that carries it.
+
+        Every slice squeezes *dim* out of its sources, so nothing would supply
+        a dimension of that name. A dimension's labels say which labels the
+        model has, so labels carrying *dim* would make each slice a model over
+        other labels.
+        """
+        if self.dim in program.dimensions:
+            raise SpecsolveError(
+                f'EachLabel({self.dim!r}) squeezes {self.dim!r} out of every source, and the spec declares '
+                f'it, so each slice would build a dimension nothing supplies. EachLabel cuts a dimension the '
+                f'model does not have; EachWindow cuts one it does, and keeps it.'
+            )
+        for dim in program.dimensions:
+            table = as_table(sources[dim]) if dim in sources else None
+            if table is not None and self.dim in table.collect_schema().names():
+                raise DataError(
+                    f"the labels table of dimension '{dim}' carries a '{self.dim}' column, and EachLabel"
+                    f"('{self.dim}') cuts every table that carries '{self.dim}'. A dimension's labels are not cut: "
+                    f"they are the labels every slice has. Pass the '{dim}' labels alone, and say which of them "
+                    f"each slice has in a parameter or a relation over ('{dim}', '{self.dim}'), where a missing "
+                    f'row already reads as absent.'
+                )
+
+    def _slice(self, program: Program, sources: Mapping[str, Source], key_name: str) -> tuple[list[Slice], None]:
+        """One slice per label the sources carry, sorted by value and keyed by it; no horizon, the slices being the answer."""
+        del program, key_name
+        dim = self.dim
+        carrying = sources_with_column(sources, dim)
+        if not carrying:
+            raise DataError(
+                f"no source carries a '{dim}' column, so there is nothing to slice over. "
+                f'EachLabel names a dimension the data has and the spec does not; a span of consecutive labels '
+                f'of a dimension the spec declares is EachWindow.'
+            )
+        columns = {name: table.collect_schema()[dim] for name, table in carrying.items()}
+        kinds = {
+            name: (f'datetime in {column.time_zone}' if column.time_zone else 'datetime')
+            if isinstance(column, pl.Datetime)
+            else declared_dtype_of(column) or str(column)
+            for name, column in columns.items()
+        }
+        first, kind = next(iter(kinds.items()))
+        if apart := next((name for name, other in kinds.items() if other != kind), None):
+            raise DataError(
+                f"sources '{first}' and '{apart}' carry '{dim}' as {kind} and {kinds[apart]}, and a sweep keys "
+                f"its slices by one type. Cast '{dim}' in one of them to match the other."
+            )
+        unique = {name: table.select(pl.col(dim).unique()).pipe(collected) for name, table in carrying.items()}
+        if unlabelled := next((name for name, labels in unique.items() if labels[dim].null_count()), None):
+            raise DataError(
+                f"source '{unlabelled}' holds a null '{dim}'. A slice is keyed by a label, and a null names none. "
+                f'Drop those rows: polars .drop_nulls({dim!r}), pandas .dropna(subset=[{dim!r}]).'
+            )
+        per_source = {name: set(in_microseconds(labels, f"source '{name}'")[dim]) for name, labels in unique.items()}
+        labels = sorted(set().union(*per_source.values()))
+        for name, mine in per_source.items():
+            if missing := sorted(set(labels) - mine):
+                other = next(o for o, theirs in per_source.items() if missing[0] in theirs)
+                warnings.warn(
+                    f"'{name}' has no rows for {dim} {missing[0]!r}, which '{other}' has, so the slice at "
+                    f"{missing[0]!r} builds '{name}' empty and every row of it reads as absent. Supply the rows "
+                    f'if a value was meant; where the absence is, this is the record of it.',
+                    SpecsolveWarning,
+                    stacklevel=3,
+                )
+        out: list[Slice] = []
+        for key in labels:
+            cut = partial(_cut, dim, [key], True)
+            out.append(Slice(key, {**sources, **{name: cut(table) for name, table in carrying.items()}}, cut))
+        return out, None
+
+
+@dataclass(frozen=True)
+class EachWindow:
+    """One slice per window of consecutive labels of *dim*, an ordered dimension the spec declares.
+
+    Each window keeps *dim* and is the model over its own labels: the labels
+    of *dim* are narrowed to them, and every parameter and relation over *dim*
+    is cut to the rows they hold. Nothing is squeezed or renamed, so the spec
+    and the sources are the ones a single solve takes, and every table comes
+    back over *dim*'s own labels.
+
+    Each window keeps ``horizon`` labels and sees ``lookahead`` labels
+    beyond them, so a ``lookahead`` above zero is overlap. An ``int``
+    keeps the same number every window; a sequence keeps those numbers in
+    order, for horizons that grow window by window or a month at a time. Both
+    count labels in label order, not values, so datetimes, strings and gapped
+    integers all work.
+
+    A rule for a window's first row is written ``position(dim) == 0``: a
+    position counts within the window, which is what a rolling horizon seeding
+    its opening state means. A label written as a literal names that one label
+    in whichever window holds it.
+
+    Whether the model *can* be cut this way is asked before a slice is taken
+    ([separability](https://mathspec.readthedocs.io/en/latest/reference/reading/#asking-whether-an-axis-can-be-cut)):
+    a coupling along *dim* is refused, naming the entry and the change
+    that would lift it, and ``lookahead`` has to cover what the rows read
+    ahead. What the rows read *behind* is the rolling-horizon seed, met by the
+    edge policy, and is not refused.
+
+    ``carry={parameter: variable}`` chains the windows in order: each window's
+    answer is copied into the next window's data. Where the two are over
+    different dimensions, the dropped one is *dim*, and the row at the
+    window's horizon end is handed on. The first window takes the parameter
+    from the sources as its seed.
+
+    ``per_window=True`` reads each window under the key column, named
+    ``<dim>_start`` unless ``key_name=`` names it.
+    """
+
+    dim: str
+    horizon: int | Sequence[int] = field(kw_only=True)
+    lookahead: int = field(kw_only=True)
+    #: ``{parameter: variable}`` handed from each window to the next; empty for
+    #: windows that do not depend on one another.
+    carry: Mapping[str, str] = field(default_factory=dict, kw_only=True, hash=False)
+    #: What to call the key column in every table of the answer; ``None``
+    #: takes the default the class documents.
+    key_name: str | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        horizons = [self.horizon] if isinstance(self.horizon, int) else list(self.horizon)
+        if not horizons:
+            raise ValueError('horizon is empty, so no window would keep anything — pass an int, or one size per window')
+        if short := [horizon for horizon in horizons if horizon < 1]:
+            raise ValueError(f'every window must keep at least one label (got horizon with {short})')
+        if self.lookahead < 0:
+            raise ValueError(
+                f'lookahead={self.lookahead} is negative; zero is contiguous windows, and above it overlaps'
+            )
+        if not isinstance(self.horizon, int):
+            object.__setattr__(self, 'horizon', tuple(horizons))
+        object.__setattr__(self, 'carry', dict(self.carry))
+
+    def to_dict(self) -> dict[str, object]:
+        """This axis as plain data, which [`solve_over`][] takes in its place.
+
+        ``json.dumps`` writes it, and an archive's ``axis.json`` is this. It
+        holds ``carry`` and ``key_name`` only where the axis sets them.
+        """
+        horizon = self.horizon if isinstance(self.horizon, int) else list(self.horizon)
+        return {'each': 'window', 'dim': self.dim, 'horizon': horizon, 'lookahead': self.lookahead, **_where_set(self)}
+
+    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, Source]) -> None:
+        """Refuse a window the program's rows cannot be whole inside, before one is taken.
+
+        The program's `separability` answers; a reach the data decides is
+        resolved from the parameter's least value.
+        """
+        dim = self.dim
+        if dim not in program.dimensions:
+            raise SpecsolveError(
+                f'EachWindow({dim!r}) windows a dimension the spec declares, and it declares no '
+                f'{dim!r}. {did_you_mean(dim, program.dimensions)} A dimension the model does '
+                f'not declare is sliced with EachLabel.'
+            )
+        if not program.dimensions[dim].ordered:
+            raise SpecsolveError(
+                f'EachWindow({dim!r}) reads the order of {dim!r}, which is not declared ordered, so '
+                f'the windows would come from the row order of the data. Declare '
+                f"'{dim}: {{ordered: true}}' under dimensions:."
+            )
+        verdict = program.separability[dim]
+        named = {reach.name for reach in verdict.undecided if reach.kind == 'offset'}
+        verdict = verdict.resolved({name: least_value(program, sources, name) for name in named})
+        if verdict.coupled:
+            coupled = '\n'.join(f'  {label}: {reason}' for label, reason in verdict.coupled.items())
+            raise SpecsolveError(
+                f"EachWindow('{dim}', …) windows '{dim}', which the model ties together, so no "
+                f'window holds every row whole:\n{coupled}\n'
+                f'Each names the change that would lift it.'
+            )
+        if verdict.undecided:
+            undecided = '\n'.join(f'  {r.label}: through the relation {r.name!r}' for r in verdict.undecided)
+            raise SpecsolveError(
+                f"EachWindow('{dim}', …) windows '{dim}', which the model reaches along through a "
+                f'relation whose groups a window may split, and this driver does not resolve a reach the '
+                f'relation decides:\n{undecided}\n'
+                f'Cut a dimension the relation does not group.'
+            )
+        if self.lookahead < verdict.ahead:
+            raise SpecsolveError(
+                f'EachWindow(lookahead={self.lookahead}) looks ahead by {self.lookahead} label(s), and '
+                f"the model reads {verdict.ahead} ahead along '{dim}' — a row near a window's end would "
+                f'read past it. Raise lookahead to at least {verdict.ahead}.'
+            )
+
+    def _slice(
+        self, program: Program, sources: Mapping[str, Source], key_name: str
+    ) -> tuple[list[Slice], pl.DataFrame]:
+        """One slice per window, keyed by its first label, and the horizon: ``(key, dim)`` for each window's horizon labels.
+
+        An ``int`` horizon repeats, the last window taking what is left; a
+        sequence that stops short of the axis is refused.
+        """
+        dim = self.dim
+        labels = dimension_labels(program, sources, dim).to_list()
+        horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
+        if sum(horizons) < len(labels):
+            raise DataError(
+                f'horizon keeps {sum(horizons)} label(s) across {len(horizons)} window(s), and '
+                f"'{dim}' has {len(labels)} — the last {len(labels) - sum(horizons)} would be solved by no window. "
+                f'List a horizon for them, or pass an int to repeat one size to the end.'
+            )
+        tables = _tables_over(program, sources, dim, labels)
+        out: list[Slice] = []
+        kept: list[dict[str, object]] = []
+        start = 0
+        for horizon in horizons:
+            if start >= len(labels):
+                break
+            length = min(horizon, len(labels) - start)
+            window = labels[start : start + length + self.lookahead]
+            cut: dict[str, Source] = {dim: window}
+            for name, (table, columns, strangers) in tables.items():
+                inside = table.filter(pl.all_horizontal(pl.col(column).is_in(window) for column in columns))
+                cut[name] = pl.concat([inside, strangers.lazy()]) if strangers.height else inside
+            out.append(Slice(window[0], {**sources, **cut}, partial(_cut, dim, window, False), window[length - 1]))
+            kept.extend({key_name: window[0], dim: label} for label in window[:length])
+            start += length
+        return out, pl.DataFrame(kept)
+
+
+#: An axis that cuts one set of sources into slices.
+Axis = EachLabel | EachWindow
+
+
+def _where_set(axis: Axis) -> dict[str, object]:
+    """The keys an axis's ``to_dict`` writes only where the axis sets them."""
+    out: dict[str, object] = {}
+    if axis.carry:
+        out['carry'] = dict(axis.carry)
+    if axis.key_name is not None:
+        out['key_name'] = axis.key_name
+    return out
+
+
+def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[explicit-any] — plain data, as JSON reads it
+    """*given* as the axis it is or names, plain data read as [`EachLabel.to_dict`][] and [`EachWindow.to_dict`][] write it.
+
+    Raises:
+        SpecsolveError: Neither an axis nor a mapping, an ``each`` that names
+            no axis, or a key the axis does not take or needs and is not
+            given; the message names the keys it takes.
+    """
+    if isinstance(given, (EachLabel, EachWindow)):
+        return given
+    if not isinstance(given, Mapping):
+        raise SpecsolveError(
+            f"over= takes EachLabel or EachWindow, or the mapping an axis's to_dict writes (got {type(given).__name__})."
+        )
+    each = {'label': EachLabel, 'window': EachWindow}
+    if (named := given.get('each')) not in each:
+        raise SpecsolveError(
+            f"an axis given as a mapping names its kind under 'each', one of {sorted(each)} (got {named!r})"
+        )
+    kind = each[named]
+    taken = {f.name: f for f in fields(kind)}
+    keys = {key: value for key, value in given.items() if key != 'each'}
+    needed = [name for name, f in taken.items() if f.default is MISSING and f.default_factory is MISSING]
+    if (unknown := sorted(set(keys) - set(taken))) or (missing := [name for name in needed if name not in keys]):
+        wrong = f'{unknown} is not one of them' if unknown else f'{missing} is missing'
+        raise SpecsolveError(
+            f"{kind.__name__} given as a mapping takes 'each' and {list(taken)}, of which {needed} are "
+            f'required: {wrong}.'
+        )
+    return kind(**keys)
+
+
+def carry_plan(program: Program, axis: Axis, sources: Mapping[str, Source]) -> dict[str, tuple[str, str | None]]:
+    """Each carry of *axis* as ``{parameter: (variable, dropped)}``, checked against *program* and reading no data.
+
+    ``dropped`` is the one dimension the carry collapses, the one an
+    [`EachWindow`][] advances along, or ``None`` where the whole table moves
+    forward. The seed is the parameter's key in *sources*.
+
+    Raises:
+        SpecsolveError: A carry that names an undeclared entry, cannot line
+            up, has no seed, keeps the dimension an [`EachWindow`][] cuts, or
+            collapses another.
+    """
+    windowed = axis.dim if isinstance(axis, EachWindow) else None
+    plan: dict[str, tuple[str, str | None]] = {}
+    for parameter, variable in axis.carry.items():
+        if parameter not in program.parameters:
+            raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
+        if variable not in program.variables:
+            raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
+        over = list(program.parameters[parameter].dims)
+        source = list(program.variables[variable].dims)
+        if missing := [d for d in over if d not in source]:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
+                f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
+                f'parameter, so the parameter cannot be over more than the variable is.'
+            )
+        dropped = [d for d in source if d not in over]
+        if len(dropped) > 1:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
+                f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
+                f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
+                f'can see the math.'
+            )
+        if parameter not in sources:
+            raise SpecsolveError(
+                f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
+                f'start from: supply {parameter!r} in sources as the seed.'
+            )
+        if windowed in over:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
+                f'and no two windows hold the same labels: the rows one window solved are at labels the next '
+                f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
+                f"a window's horizon end."
+            )
+        if dropped and dropped[0] != windowed:
+            advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} collapses {dropped[0]!r}, and {advance}: a carry hands '
+                f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
+                f'along. Reduce {dropped[0]!r} in the YAML — a derived variable is where the linopy lane can see '
+                f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
+            )
+        plan[parameter] = (variable, dropped[0] if dropped else None)
+    return plan
+
+
+def as_built(
+    slices: Sequence[Slice],
+    plan: Mapping[str, tuple[str, str | None]],
+    primals_of: Callable[[Slice], Mapping[str, pl.DataFrame]],
+) -> Iterator[Slice]:
+    """Each slice as it is built: its sources are its cut, and what the slice before it handed on.
+
+    The one place a carry is threaded, whether the slices are solved, read
+    back on a resume, or rebuilt from an archive. *primals_of* is asked for a
+    slice's primal only once the slice after it is wanted, so a caller that
+    solves as it goes has it by then, and never for the last slice. A carry
+    that collapses a dimension hands on the row at the horizon end, never a
+    lookahead row.
+    """
+    handed: dict[str, pl.DataFrame] = {}
+    before: Slice | None = None
+    for current in slices:
+        if before is not None and plan:
+            primals = primals_of(before)
+            handed = {}
+            for parameter, (variable, dropped) in plan.items():
+                table = primals[variable]
+                if dropped is not None:
+                    table = table.filter(pl.col(dropped) == before.horizon_end).drop(dropped)
+                    if table.is_empty():
+                        raise SpecsolveError(
+                            f'carry {parameter!r} <- {variable!r} has nothing to copy: slice {before.key!r} built no '
+                            f'{variable!r} at {dropped} == {before.horizon_end!r}, its horizon end, so there is no '
+                            f'value there to hand forward.'
+                        )
+                handed[parameter] = table
+        yield current._replace(sources={**current.sources, **handed})
+        before = current
+
+
+def _cut(dim: str, labels: Sequence[Label], squeeze: bool, table: pl.LazyFrame) -> pl.LazyFrame:
+    """*table*'s rows at *labels* along its *dim* column, the column dropped where *squeeze*."""
+    kept = _as_the_labels_hold(table, [dim], labels).filter(pl.col(dim).is_in(labels))
+    return kept.drop(dim) if squeeze else kept
+
+
+def _tables_over(
+    program: Program, sources: Mapping[str, Source], dim: str, labels: Sequence[Label]
+) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]]:
+    """Each source a window cuts, by name: its table, its columns that hold labels of *dim*, and its strangers.
+
+    A parameter over *dim* is cut on that column, a relation on each column it
+    declares over *dim*, and one number not at all. A mapping or a sequence is
+    spread over all of *dim*'s labels first, so a window cuts the table a
+    single solve attaches. The strangers, rows holding a null or a label *dim*
+    lacks, are found once and kept by every window, for ``tidy_sources`` to
+    refuse as it does for one solve; so is a table short of a column it is cut on.
+
+    Raises:
+        DataError: A label finer than a microsecond, which the cast that
+            matches it to the labels would round onto another label.
+    """
+    listed = {dim: pl.DataFrame({dim: labels})}
+    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
+    for name, parameter in program.parameters.items():
+        if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
+            found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
+    for name, relation in program.relations.items():
+        columns = tuple(role for role, over in relation.columns if over == dim)
+        if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
+            found[name] = (table, columns, 'relation')
+    out = {}
+    for name, (table, columns, kind) in found.items():
+        schema = table.collect_schema()
+        if set(columns) <= set(schema.names()):
+            if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
+                in_microseconds(table.select(finer).unique().pipe(collected), f"{kind} '{name}'")
+            shaped = _as_the_labels_hold(table, columns, labels)
+            strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
+            out[name] = (shaped, columns, shaped.filter(strange).pipe(collected))
+    return out
+
+
+def _as_the_labels_hold(table: pl.LazyFrame, columns: Sequence[str], labels: Sequence[Label]) -> pl.LazyFrame:
+    """*table* with *columns* typed as *labels* are, so that a membership test compares like with like.
+
+    A datetime is stored in microseconds, as attach stores a label. Where the
+    labels are datetimes, a date is the microsecond its day starts on, as
+    attach reads one.
+    """
+    shaped = table.with_columns((cs.by_name(columns) & cs.datetime()).dt.cast_time_unit('us'))
+    if labels and isinstance(labels[0], datetime):
+        shaped = shaped.with_columns((cs.by_name(columns) & cs.date()).cast(pl.Datetime('us')))
+    return shaped
+
+
+def sources_with_column(sources: Mapping[str, Source], dim: str) -> dict[str, pl.LazyFrame]:
+    """The sources that carry a column called *dim*, by name; an [`EachLabel`][] sweep and its archive both cut these."""
+    tables = {name: table for name, obj in sources.items() if (table := as_table(obj)) is not None}
+    return {name: table for name, table in tables.items() if dim in table.collect_schema().names()}
 
 
 def solve_over(
@@ -146,9 +643,8 @@ def solve_over(
             or a *start* that leaves a slice no row, which starts that slice
             from nothing.
     """
-    axis = _as_axis(over)
-    carry = axis.carry
-    if carry and executor is not None:
+    axis = axis_from(over)
+    if axis.carry and executor is not None:
         raise SpecsolveError(
             'carry and executor are mutually exclusive: a carried value makes slice i+1 depend on '
             "slice i's answer, so the slices cannot run concurrently. Drop the executor, or drop the carry."
@@ -158,10 +654,7 @@ def solve_over(
         parquet.require('archive=')
         check_the_target(out, resumable=True)
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
-    asked = options.outputs
-    spec, sources, program, plan, key_name, slices, stitch = _cut_slices(spec, sources, axis)
-    keys = [current.key for current in slices]
-    key_dtype = one_key_type(keys, key_name)
+    spec, sources, program, plan, keys, slices, horizon = _cut_slices(spec, sources, axis)
     starts = slice_starts(start, axis, slices, program)
 
     def folded(on_disk: SliceFiles | None) -> Sweep:
@@ -169,18 +662,19 @@ def solve_over(
             answered = _serially(spec, slices, options, plan, on_disk, starts)
         else:
             answered = _pooled(executor, spec, slices, options, on_disk, starts)
-        return replace(Sweep._folded(key_name, stitch, answered, on_disk, key_dtype, asked, spec), axis=axis)
+        sweep = Sweep._folded(keys.name, horizon, answered, on_disk, keys.dtype, options.outputs, spec)
+        return replace(sweep, axis=axis)
 
     if out is None:
         return folded(None)
     if out.suffix != '.zip':
-        refuse_another_sweep(out / ANSWER_DIR, sweep_manifest(key_name, keys, stitch, asked))
+        refuse_another_sweep(out / ANSWER_DIR, sweep_manifest(keys, horizon, options.outputs))
     tables = _archived_sources(program, axis, sources, slices[0].sources)
-    with sweep_archive(out, spec, tables, axis.to_dict()) as (answer, write):
-        on_disk = SliceFiles.opened(answer, key_name, keys, key_dtype, stitch, asked, spec, write)
+    with sweep_archive(out, spec, tables, axis.to_dict(), keys.name) as (answer, write):
+        on_disk = SliceFiles.opened(answer, keys, horizon, options.outputs, spec, write)
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
         if out.suffix == '.zip':
-            sweep = replace(sweep, _slices=on_disk.tables(eager=True))
+            sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
     return sweep
 
 
@@ -223,107 +717,114 @@ def build_slice(
             axis or a carry [`solve_over`][] refuses.
         DataError: As [`solve_over`][] raises it.
     """
-    axis = _as_axis(over)
+    axis = axis_from(over)
     spec, sources, _, plan, _, slices, _ = _cut_slices(spec, sources, axis)
     keys = [current.key for current in slices]
+
+    def listed(keys: Sequence[Label]) -> str:
+        shown = ', '.join(repr(key) for key in keys[:5])
+        return shown if len(keys) <= 5 else f'{shown} and {len(keys) - 5} more'
+
     if key not in keys:
         raise SpecsolveError(
-            f'key={key!r} is no slice of this axis, whose {len(keys)} slices are keyed {_listed(keys)}. A key is '
+            f'key={key!r} is no slice of this axis, whose {len(keys)} slices are keyed {listed(keys)}. A key is '
             f'the label of an EachLabel slice, or the first label of an EachWindow window.'
         )
     position = keys.index(key)
     if sweep is None or position == 0:
         return build(spec, slices[position].sources)
-    carried = sorted({rule.variable for rule in plan.values()})
-    left = partial(_left_in, sweep, carried, isinstance(axis, EachWindow), key)
-    *_, current = as_built(slices[position - 1 : position + 1], plan, left)
+    carried = sorted({variable for variable, _ in plan.values()})
+
+    def left_in(before: Slice) -> dict[str, pl.DataFrame]:
+        """What *before* left in *sweep*; a carried sweep stopped at the first slice that left nothing, and built none after it."""
+        column = sweep.key_name
+        ran = sweep.records.filter(pl.col(column) == before.key)
+        if ran.is_empty():
+            raise SpecsolveError(
+                f'sweep= did not run slice {before.key!r}, the one before {key!r}, so it holds no {carried} '
+                f'to build slice {key!r} from. It ran {len(sweep)} slice(s), keyed {listed(sweep.keys)}. Without '
+                f'sweep=, the slice is built from the sources as given.'
+            )
+        if not ran['has_primal'][0]:
+            raise SpecsolveError(
+                f'slice {before.key!r} terminated {ran["termination_condition"][0]} in sweep=, so it left no '
+                f'{carried} to build slice {key!r} from. A carried sweep stops at the first slice that '
+                f'leaves nothing to carry, so slice {before.key!r} is the one to build.'
+            )
+        per_window = isinstance(axis, EachWindow)
+        return {
+            name: sweep.scan(name, per_window=per_window)
+            .filter(pl.col(column) == before.key)
+            .drop(column)
+            .pipe(collected)
+            for name in carried
+        }
+
+    *_, current = as_built(slices[position - 1 : position + 1], plan, left_in)
     return build(spec, current.sources)
 
 
-class _Slices(NamedTuple):
-    """A sweep's slices, with what cut them: the spec, its program, the carry plan, the key name and the stitch."""
-
-    spec: Spec
-    sources: dict[str, Source]
-    program: Program
-    plan: Mapping[str, CarryRule]
-    key_name: str
-    slices: list[Slice]
-    stitch: Stitch | None
-
-
-def _cut_slices(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> _Slices:
-    """*sources* cut along *axis* into slices, with every refusal of the spec, the axis and its carry.
+def _cut_slices(
+    spec: SpecLike, sources: Mapping[str, Source], axis: Axis
+) -> tuple[
+    Spec,
+    dict[str, Source],
+    Program,
+    dict[str, tuple[str, str | None]],
+    pl.Series,
+    list[Slice],
+    pl.DataFrame | None,
+]:
+    """*sources* cut along *axis*: the spec, the sources, the program, the carry plan, the keys, the slices and the horizon.
 
     [`solve_over`][] and [`build_slice`][] both cut through this, so a slice
-    built alone is refused where the sweep would be and cut as the sweep cuts it.
+    built alone is refused where the sweep would be and cut as the sweep cuts
+    it. A one-shot iterator is read into a list, since every slice and the
+    archive read a source the axis does not cut. The key column is never one
+    the tables already carry, and its type is the one every file writes it as:
+    keys that fit no one type are refused rather than coerced, and so are two
+    keys of one text, which the record names a slice by.
     """
     spec = as_spec(spec)
-    sources = _materialised(sources)
+    sources = {name: list(obj) if isinstance(obj, Iterator) else obj for name, obj in sources.items()}
     program = check(spec)
-    plan = carry_plan(program, axis)
-    _refuse_an_unseeded_or_misshapen_carry(plan, axis, sources, program)
+    plan = carry_plan(program, axis, sources)
     axis._refuse_an_uncuttable_program(program, sources)
-    key_name = _key_column(axis, program)
-    slices, stitch = axis._slice(program, sources, key_name)
+    if axis.key_name is not None:
+        key_name = axis.key_name
+    else:
+        key_name = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
+    refuse_reserved(key_name, f'key_name={key_name!r}')
+    if key_name in program.dimensions:
+        raise SpecsolveError(
+            f'key_name={key_name!r} is a dimension the spec declares, so the slice key would collide '
+            f'with a column the tables already carry. Name it something the spec does not use.'
+        )
+    fixed = tuple(dict.fromkeys((VALUE, *Record._fields, *Metrics._fields)))
+    if key_name in fixed:
+        raise SpecsolveError(
+            f'key_name={key_name!r} is a column a sweep table carries ({", ".join(fixed)}), so the slice '
+            f'key would replace it rather than sit beside it. Name it something else.'
+        )
+    slices, horizon = axis._slice(program, sources, key_name)
     if not slices:
         raise DataError('the axis produced no slices')
-    return _Slices(spec, sources, program, plan, key_name, slices, stitch)
-
-
-def _as_axis(over: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[explicit-any] — plain data, as JSON reads it
-    """*over* as the axis it names, a mapping read as an axis's ``to_dict`` writes it."""
-    axis = axis_from(over) if isinstance(over, Mapping) else over
-    if not isinstance(axis, Axis):
+    labels = [current.key for current in slices]
+    try:
+        keys = pl.Series(key_name, labels)
+    except TypeError as apart:
+        kinds = sorted({type(key).__name__ for key in labels})
         raise SpecsolveError(
-            f"over= takes EachLabel or EachWindow, or the mapping an axis's to_dict writes (got {type(over).__name__})."
-        )
-    return axis
-
-
-def _left_in(
-    sweep: Sweep, variables: Sequence[str], per_window: bool, key: Label, before: Slice
-) -> dict[str, pl.DataFrame]:
-    """What the slice *before* left in *sweep* of each of *variables*, for the slice *key* to be built from.
-
-    A carried sweep stops at the first slice that leaves nothing to carry, so
-    the slice after one that did not solve was never built, and neither was
-    any slice after that one. Both are refused, since the tables read here
-    would be empty and the model built from them one no sweep solved.
-    """
-    column = sweep.key_name
-    ran = sweep.records.filter(pl.col(column) == before.key)
-    if ran.is_empty():
+            f'the keys of this sweep fit no one column type ({", ".join(kinds)}), so its files could not all '
+            f'write {key_name!r} as one. Every file carries the key, and a column that changes type between '
+            f'them cannot be concatenated or loaded into one table. Give the labels one type in every source.'
+        ) from apart
+    if repeated := [text for text, count in Counter(str(key) for key in labels).items() if count > 1]:
         raise SpecsolveError(
-            f'sweep= did not run slice {before.key!r}, the one before {key!r}, so it holds no {list(variables)} '
-            f'to build slice {key!r} from. It ran {len(sweep)} slice(s), keyed {_listed(sweep.keys)}. Without '
-            f'sweep=, the slice is built from the sources as given.'
+            f'the key {repeated[0]!r} names more than one slice of this sweep, and the record names a slice '
+            f'by its key as text, so those slices could not be told apart. Give each slice its own key.'
         )
-    if not ran['has_primal'][0]:
-        raise SpecsolveError(
-            f'slice {before.key!r} terminated {ran["termination_condition"][0]} in sweep=, so it left no '
-            f'{list(variables)} to build slice {key!r} from. A carried sweep stops at the first slice that '
-            f'leaves nothing to carry, so slice {before.key!r} is the one to build.'
-        )
-    return {
-        name: sweep.scan(name, per_window=per_window).filter(pl.col(column) == before.key).drop(column).pipe(collected)
-        for name in variables
-    }
-
-
-def _listed(keys: Sequence[Label]) -> str:
-    """*keys* as a message names them: the first five, and how many follow."""
-    shown = ', '.join(repr(key) for key in keys[:5])
-    return shown if len(keys) <= 5 else f'{shown} and {len(keys) - 5} more'
-
-
-def _materialised(sources: Mapping[str, Source]) -> dict[str, Source]:
-    """*sources* with each one-shot iterator read into a list.
-
-    Every slice and the archive read a source the axis does not cut, so an
-    iterator would be spent after the first read.
-    """
-    return {name: list(obj) if isinstance(obj, Iterator) else obj for name, obj in sources.items()}
+    return spec, sources, program, plan, keys, slices, horizon
 
 
 def _archived_sources(
@@ -335,73 +836,30 @@ def _archived_sources(
     """The tidy table each source of the sweep is archived as, keyed as *sources* are.
 
     A windowed sweep's sources are the ones a single solve attaches, so they
-    are tidied whole. An [`EachLabel`][] sweep's are tidied from *one_slice*, except
-    the ones the axis cut, which [`_uncut`][] gives. Either is refused here
-    where a build would refuse it, before the archive is written from it.
+    are tidied whole. An [`EachLabel`][] sweep's are tidied from *one_slice*,
+    except the ones the axis cut, which are archived uncut as their tidy
+    columns with the axis column first. Either is refused here where a build
+    would refuse it, before the archive is written from it.
 
     Raises:
         DataError: As [`build`][] refuses the sources.
     """
     if isinstance(axis, EachWindow):
         return dict(attach_sources(program, sources)[0])
-    tidied, _ = attach_sources(program, one_slice)
-    cut = {name: _uncut(program, axis, name, t) for name, t in sources_with_column(sources, axis.dim).items()}
-    tables = {**tidied, **cut}
-    return {name: tables[name] for name in sources}
-
-
-def _uncut(program: Program, axis: Axis, name: str, table: pl.LazyFrame) -> pl.LazyFrame:
-    """A source an [`EachLabel`][] sweep cuts, as its tidy columns with the axis column first."""
-    declared = [*program.parameters[name].dims, VALUE] if name in program.parameters else program.relations[name].roles
-    return table.select(axis.dim, *declared)
-
-
-def _refuse_an_unseeded_or_misshapen_carry(
-    plan: Mapping[str, CarryRule],
-    axis: Axis,
-    first: Mapping[str, Source],
-    program: Program,
-) -> None:
-    """Refuse a carry with no seed, one that keeps the dimension an [`EachWindow`][] cuts, or one that collapses another.
-
-    Reads no source: the seed is a key of *first*, and the windowed dimension
-    is the axis's own.
-    """
-    for parameter, rule in plan.items():
-        if parameter not in first:
-            raise SpecsolveError(
-                f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
-                f'start from: supply {parameter!r} in sources as the seed.'
-            )
-        if isinstance(axis, EachWindow) and axis.dim in program.parameters[parameter].dims:
-            raise SpecsolveError(
-                f'carry {parameter!r} <- {rule.variable!r} keeps {axis.dim!r}, the dimension the sweep windows, '
-                f'and no two windows hold the same labels: the rows one window solved are at labels the next '
-                f'does not have. Carry into a parameter that is not over {axis.dim!r}, which takes the row at '
-                f"a window's horizon end."
-            )
-        if rule.dropped is None:
-            continue
-        if isinstance(axis, EachWindow) and rule.dropped == axis.dim:
-            continue
-        advance = (
-            f'this axis advances along {axis.dim!r}'
-            if isinstance(axis, EachWindow)
-            else 'this axis advances along none'
+    tidied: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, one_slice)[0])
+    for name, table in sources_with_column(sources, axis.dim).items():
+        declared = (
+            [*program.parameters[name].dims, VALUE] if name in program.parameters else program.relations[name].roles
         )
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {rule.variable!r} collapses {rule.dropped!r}, and {advance}: a carry hands '
-            f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
-            f'along. Reduce {rule.dropped!r} in the YAML — a derived variable is where the linopy lane can see the '
-            f'math — so that {parameter!r} and {rule.variable!r} are over the same dimensions.'
-        )
+        tidied[name] = table.select(axis.dim, *declared)
+    return {name: tidied[name] for name in sources}
 
 
 def _serially(
     spec: Spec,
     slices: Sequence[Slice],
     options: SolveOptions,
-    plan: Mapping[str, CarryRule],
+    plan: Mapping[str, tuple[str, str | None]],
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
 ) -> Generator[tuple[Label, Answer], None, None]:
@@ -412,7 +870,7 @@ def _serially(
     read back, and one solved here is written before it is yielded.
     """
     model: Model | None = None
-    carried = {rule.variable for rule in plan.values()}
+    carried = {variable for variable, _ in plan.values()}
     last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None = None
 
     def left(before: Slice) -> Mapping[str, pl.DataFrame]:
@@ -430,19 +888,19 @@ def _serially(
 
     try:
         for position, current in enumerate(as_built(slices, plan, left)):
-            if on_disk is not None and on_disk.done(position):
-                answer = on_disk.read_back(position)
-                primals = on_disk.written('primal', position, carried)
-            else:
+            archived = None if on_disk is None else on_disk.read_back(position, carried)
+            if archived is None:
                 with _named_slice(current.key, position, len(slices)):
                     if model is None:
                         model = build(spec, current.sources)
                     else:
                         model.update(current.sources)
                     answer = _answers(model._solve(options, starts[position]))
-                primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
-                if on_disk is not None:
-                    answer = on_disk.write(position, current.key, answer)
+            else:
+                answer = archived
+            primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
+            if archived is None and on_disk is not None:
+                answer = on_disk.write(position, current.key, answer)
             last = (position, answer, primals)
             yield current.key, answer
     finally:
@@ -471,15 +929,16 @@ def _pooled(
     """The same, from slices built independently and possibly elsewhere.
 
     Yielded in slice order, never completion order. A built model cannot cross
-    a process, so each slice builds its own. A slice the archive holds is never
-    submitted; one that comes back is written here, by the process that owns
-    the archive.
+    a process, so each slice builds its own, and only a thread pool shares the
+    caller's memory. A slice the archive holds is never submitted; one that
+    comes back is written here, by the process that owns the archive.
     """
-    crosses = _crosses_a_process(executor)
+    crosses = not isinstance(executor, ThreadPoolExecutor)
     memo: dict[str, tuple[Any, Any]] = {}  # pyrefly: ignore[explicit-any] — a source beside its encoding
+    archived = [None if on_disk is None else on_disk.read_back(position) for position in range(len(slices))]
     futures = [
         None
-        if on_disk is not None and on_disk.done(position)
+        if answer is not None
         else executor.submit(
             _run_slice,
             spec,
@@ -488,16 +947,17 @@ def _pooled(
             options,
             starts[position],
         )
-        for position, current in enumerate(slices)
+        for position, (current, answer) in enumerate(zip(slices, archived, strict=True))
     ]
-    for position, (current, future) in enumerate(zip(slices, futures, strict=True)):
+    for position, (current, answer, future) in enumerate(zip(slices, archived, futures, strict=True)):
         if future is None:
-            assert on_disk is not None, 'a slice is skipped only where the archive holds it'
-            yield current.key, on_disk.read_back(position)
+            assert answer is not None, 'a slice is skipped only where the archive holds it'
+            yield current.key, answer
             continue
         with _named_slice(current.key, position, len(slices)):
             answer = future.result()
-        answer = replace(answer, tables={kind: _decoded_tables(named) for kind, named in answer.tables.items()})
+        tables = {kind: {name: t.lazy() for name, t in _decode(named).items()} for kind, named in answer.tables.items()}
+        answer = replace(answer, tables=tables)
         yield current.key, on_disk.write(position, current.key, answer) if on_disk is not None else answer
 
 
@@ -522,18 +982,12 @@ def _run_slice(
     options: SolveOptions,
     start: Start | Literal['previous'] | None,
 ) -> Answer:
-    """One slice, start to finish, over plain data; module-level so a remote executor can pickle it."""
+    """One slice, start to finish, over plain data; module-level so a remote executor can pickle it.
+
+    A path crosses to the worker as itself, so one the worker cannot see is
+    refused here: only the caller can ship the table.
+    """
     sources = _decode(encoded)
-    _refuse_a_path_the_worker_cannot_read(sources)
-    with build(spec, sources) as model, model._solve(options, start) as result:
-        answer = _answers(result)
-        if not encode_out:
-            return answer
-        return replace(answer, tables={kind: _encode(named, {}) for kind, named in answer.tables.items()})
-
-
-def _refuse_a_path_the_worker_cannot_read(sources: Mapping[str, Any]) -> None:  # pyrefly: ignore[explicit-any] — what crossed to the worker
-    """Refuse a path source the worker running the slice cannot see: a path crosses as itself, so only the caller can ship the table."""
     for name, obj in sources.items():
         if isinstance(obj, (str, Path)) and not Path(obj).exists():
             raise SpecsolveError(
@@ -541,34 +995,16 @@ def _refuse_a_path_the_worker_cannot_read(sources: Mapping[str, Any]) -> None:  
                 f'crosses to the workers as the path. Pass the table instead, such as pl.read_parquet({str(obj)!r}), '
                 'and it crosses as parquet bytes.'
             )
-
-
-def _key_column(axis: Axis, program: Program) -> str:
-    """What *axis* calls the column holding the slice key; never a column the tables already carry."""
-    key_name = axis._key_name()
-    refuse_reserved(key_name, f'key_name={key_name!r}')
-    if key_name in program.dimensions:
-        raise SpecsolveError(
-            f'key_name={key_name!r} is a dimension the spec declares, so the slice key would collide '
-            f'with a column the tables already carry. Name it something the spec does not use.'
-        )
-    fixed = tuple(dict.fromkeys((VALUE, *Record._fields, *Metrics._fields)))
-    if key_name in fixed:
-        raise SpecsolveError(
-            f'key_name={key_name!r} is a column a sweep table carries ({", ".join(fixed)}), so the slice '
-            f'key would replace it rather than sit beside it. Name it something else.'
-        )
-    return key_name
+    with build(spec, sources) as model, model._solve(options, start) as result:
+        answer = _answers(result)
+        if not encode_out:
+            return answer
+        return replace(answer, tables={kind: _encode(named, {}) for kind, named in answer.tables.items()})
 
 
 # ---------------------------------------------------------------------------
 # the wire
 # ---------------------------------------------------------------------------
-
-
-def _crosses_a_process(executor: Executor) -> bool:
-    """Whether a slice's sources have to be encoded to reach *executor*: all but a thread pool's."""
-    return not isinstance(executor, ThreadPoolExecutor)
 
 
 def _encode(
@@ -603,8 +1039,3 @@ def _encode(
 def _decode(encoded: Mapping[str, Any]) -> dict[str, Any]:  # pyrefly: ignore[explicit-any] — a table crosses as parquet bytes
     """The inverse of [`_encode`][]; anything not ``bytes`` passes through."""
     return {name: parquet.read(io.BytesIO(v)) if isinstance(v, bytes) else v for name, v in encoded.items()}
-
-
-def _decoded_tables(encoded: Mapping[str, Any]) -> dict[str, pl.LazyFrame]:  # pyrefly: ignore[explicit-any] — a table crosses as parquet bytes
-    """A slice's tables of one kind as its answer holds them, each read back where it crossed as ``bytes``."""
-    return {name: table.lazy() for name, table in _decode(encoded).items()}

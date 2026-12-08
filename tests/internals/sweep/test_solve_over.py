@@ -16,7 +16,7 @@ import specsolve as sps
 from specsolve._sources import as_program
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
-from specsolve._sweep.axes import axis_from
+from specsolve._sweep.solve_over import axis_from
 from tests.conftest import EXECUTORS, Inline, answer_of, entered
 from tests.models import (
     SOLVE_OVER_DISPATCH,
@@ -154,12 +154,10 @@ class TestTheCoordinatesAWindowCuts:
         """A probe: only the last horizon can overshoot and its carry is never read, so no solved sweep shows it."""
         axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
 
-        assert axis._horizon_lengths(periods) == expected, 'each horizon is trimmed to what the axis has left'
-        assert sum(axis._horizon_lengths(periods)) == periods, 'and together they cover it exactly once'
-
-        slices, stitch = axis._slice(as_program(WINDOW), span_sources(periods), 'snapshot_start')
-        horizons = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
-        assert horizons == expected, 'which is what each slice records as its horizon'
+        slices, horizon = axis._slice(as_program(WINDOW), span_sources(periods), 'snapshot_start')
+        horizons = horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
+        assert horizons == expected, 'each horizon is trimmed to what the axis has left'
+        assert sum(horizons) == periods, 'and together they cover it exactly once'
         for current in slices:
             assert current.horizon_end in current.sources['snapshot'], (
                 'no horizon end is a label its window does not hold'
@@ -303,7 +301,7 @@ class TestAWindowIsCutAsASingleSolveReads:
     ):
         """A labels table lists the labels every slice has, so cut by the axis each slice would be over other labels."""
         with (
-            mock.patch.object(type(axis), '_slice', side_effect=AssertionError('the axis cut the sources')),
+            mock.patch.object(driver, 'sources_with_column', side_effect=AssertionError('the axis cut the sources')),
             pytest.raises(sps.errors.DataError, match=re.escape(match)) as refused,
         ):
             sps.solve_over(spec, sources(), axis)

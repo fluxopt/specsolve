@@ -140,7 +140,7 @@ STEPS = [
     pytest.param([(readback, 'result')], 'readback', id='the vectors by coordinate'),
     pytest.param([(_api.Model, '_with_record_fields')], 'readback', id='the record filled'),
     pytest.param([(Result, '_save')], 'archive', id='the answer written'),
-    pytest.param([(_archive_layout, '_write_catalogs')], 'archive', id='the catalog written'),
+    pytest.param([(_archive_layout, '_write_catalog')], 'archive', id='the catalog written'),
     pytest.param([(_archive_layout, '_pack')], 'archive', id='the zip packed'),
 ]
 

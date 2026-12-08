@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
     from specsolve._sources import Label, Source, SpecLike
-    from specsolve._sweep.axes import Axis, Slice
+    from specsolve._sweep.solve_over import Axis, Slice
 
 
 def check(spec: SpecLike) -> Program:
