@@ -63,7 +63,7 @@ def parameter_values(scope: Scope, name: str) -> pl.Series:
     if position.len() == size and (position == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
         return values
     placed = pl.repeat(None, size, dtype=pl.Float64, eager=True).scatter(position, values)
-    if position.len() != size or placed.null_count():
+    if placed.null_count():
         msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
         raise SpecsolveError(msg)
     return placed
