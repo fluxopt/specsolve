@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 import zoneinfo
 from typing import TYPE_CHECKING
@@ -12,6 +13,7 @@ import pytest
 import specsolve as sps
 from specsolve import _parquet as parquet
 from specsolve._names import RUN
+from tests.models import BASIS_ONLY, VERTEX
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,7 +51,7 @@ class TestTheProbe:
     def test_the_probe_sees_no_parquet(self, polars_without_parquet):
         assert not parquet._polars_has_parquet(), 'the probe reads the missing parquet as no parquet'
 
-    def test_polars_has_parquet_where_it_was_built_with_it(self, polars_parquet):
+    def test_polars_has_parquet_where_it_was_built_with_it(self):
         parquet._polars_has_parquet.cache_clear()
         assert parquet.require('a test') == 'polars', 'the polars this suite runs on reads and writes parquet'
 
@@ -166,4 +168,40 @@ class TestEveryFileGoesThroughPyarrowOrIsRefused:
         assert study.primal('p').equals(runs.primal('p')), 'and every value'
         assert again.records['objective'].to_list() == pytest.approx(runs.records['objective'].to_list()), (
             'and it solves again from what the archive holds'
+        )
+
+    def test_an_archived_basis_reads_back_as_the_enum_it_was(self, monkeypatch, tmp_path):
+        """An Enum is a dictionary of string views, which pyarrow writes to no parquet file until it is cast."""
+        pytest.importorskip('pyarrow')
+        _take_parquet_away(monkeypatch, pyarrow=True)
+        try:
+            with sps.solve(*VERTEX.inputs, outputs=BASIS_ONLY, archive=tmp_path / 'case') as solved:
+                columns, rows = solved.variable_basis('x'), solved.constraint_basis('cap')
+            archived = sps.read_archive(tmp_path / 'case')
+        finally:
+            parquet._polars_has_parquet.cache_clear()
+        assert isinstance(archived, sps.types.Result)
+        assert archived.variable_basis('x').equals(columns), "a column's status, its Enum included"
+        assert archived.constraint_basis('cap').equals(rows), "and a row's"
+
+    def test_a_scanned_answer_reads_its_file_at_the_call_that_asks(
+        self, monkeypatch, dispatch_yaml, dispatch_table_inputs, tmp_path
+    ):
+        """Through pyarrow a scan reads the footer at once and the rows at the call, so a file gone raises as polars' own scan does."""
+        pytest.importorskip('pyarrow')
+        saved = tmp_path / 'solution'
+        _take_parquet_away(monkeypatch, pyarrow=True)
+        try:
+            with sps.solve(dispatch_yaml, dispatch_table_inputs, archive=saved) as solved:
+                was = solved.primal('p')
+            scanned = sps.scan_archive(saved)
+            parquet.write(was.with_columns(pl.col('value') * 2), saved / 'answer' / 'primal' / 'p.parquet')
+            rewritten = scanned.primal('p')
+            shutil.rmtree(saved)
+            with pytest.raises(FileNotFoundError):
+                scanned.primal('p')
+        finally:
+            parquet._polars_has_parquet.cache_clear()
+        assert rewritten['value'].to_list() == (was['value'] * 2).to_list(), (
+            'the rows are read at the call, not the scan'
         )
