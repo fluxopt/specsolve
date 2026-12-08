@@ -2633,6 +2633,23 @@ def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:
     assert min(solved.sizes.values()) > 0, f'a model with columns and rows: {solved.sizes}'
 
 
+def test_the_garbage_of_earlier_cells_is_collected_before_the_clock_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full pass of 43 to 72 ms fell inside one side's timed build of a cell and read as +133% (#2300)."""
+    from bench.ab import worker
+    from bench.ab.grid import cell
+
+    events: list[str] = []
+    monkeypatch.setattr(worker.gc, 'collect', lambda: events.append('collect'))
+    monkeypatch.setattr(worker.time, 'perf_counter', lambda: events.append('clock') or 0.0)
+
+    def run(target: Any) -> SimpleNamespace:
+        events.append('run')
+        return SimpleNamespace(phases={}, sizes={}, numbers=dict)
+
+    worker._measure(cell('grid-baseline-tiny'), run, None, set(), memory=False, fingerprint=None)
+    assert events == ['run', 'collect', 'clock', 'run', 'clock'], 'the warm run, then a collection, then the timed run'
+
+
 def test_a_phase_only_head_clocked_reads_a_dash_and_takes_no_verdict() -> None:
     """A base older than a phase has none of it, so there is nothing to compare it with."""
     row = Row('c', base=[_timed_run(1.0, build=1.0)] * 6, head=[_timed_run(1.0, load=0.1, build=0.9)] * 6)
