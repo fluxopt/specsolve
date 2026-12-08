@@ -200,7 +200,9 @@ class Assembly:
                 self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
-            built = self._timed('constraints', None, self._build_constraints) if self.program.constraints else []
+            built: list[_ConstraintShare] = (
+                self._timed('constraints', None, self._build_constraints) if self.program.constraints else []
+            )
             o = self.program.objective
             obj, quad, constant = (
                 (_stack([], _OBJ), _stack([], _QUAD), 0.0)
@@ -952,7 +954,8 @@ def _within_a_collect(assigned: list[_Assigned]) -> Iterator[list[_Assigned]]:
     for entry in assigned:
         if share and rows + entry[2].height > IN_MEMORY_REACH:
             yield share
-            share, rows = [], 0
+            share = []
+            rows = 0
         share.append(entry)
         rows += entry[2].height
     if share:
