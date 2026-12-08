@@ -11,7 +11,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - perf(engine): a model with many variables and constraints builds faster ([#2308](https://github.com/fluxopt/specsolve/pull/2308))
 - refactor(api): a constraint row's number is its constant rather than its rhs ([#2356](https://github.com/fluxopt/specsolve/pull/2356))
 - refactor(data): docs and errors say constant instead of constant side ([#2355](https://github.com/fluxopt/specsolve/pull/2355))
-- perf(engine): a constraint reads its coefficients and its right-hand side from the data at once ([#2342](https://github.com/fluxopt/specsolve/pull/2342))
+- perf(engine): a constraint reads its coefficients and its constant from the data at once ([#2342](https://github.com/fluxopt/specsolve/pull/2342))
 - perf(engine): a constraint with no condition of its own builds faster where its variable's condition leaves rows out ([#2341](https://github.com/fluxopt/specsolve/pull/2341))
 - perf(engine): a constraint that sums a variable over the dimensions the variable's condition reads builds faster ([#2339](https://github.com/fluxopt/specsolve/pull/2339))
 - perf(engine): a constraint that sums a variable built at every coordinate builds faster ([#2334](https://github.com/fluxopt/specsolve/pull/2334))
