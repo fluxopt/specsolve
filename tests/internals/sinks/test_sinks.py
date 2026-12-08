@@ -17,8 +17,8 @@ import specsolve as sps
 from specsolve import _sinks as sinks
 from specsolve._sinks import SOLVERS, writers
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.tables import ALL_CAPABILITIES, Capabilities
-from specsolve._sinks.writers import _signed, number
+from specsolve._sinks.tables import CAPABILITIES, Capabilities, Capability, ranges
+from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.conftest import (
     scaled_dispatch,
@@ -209,8 +209,8 @@ def _rendered(render, values: list[float]) -> list[str]:
 
 
 def _signed_text(value: pl.Expr) -> pl.Expr:
-    """The sign and magnitude ``_signed`` hands to ``concat_str``, as one string."""
-    return pl.concat_str(*_signed(value))
+    """The sign and magnitude ``_term`` writes before a column's name, as one string."""
+    return _term(value, pl.lit(0), NUMBERED).str.strip_suffix(' x0')
 
 
 class TestEveryNumberIsWrittenExactly:
@@ -222,7 +222,7 @@ class TestEveryNumberIsWrittenExactly:
 
     @pytest.mark.parametrize('value', AWKWARD, ids=repr)
     def test_signed_coefficient_round_trips(self, value: float) -> None:
-        """``_signed``, how objective and matrix coefficients are written; ``-0.0`` round-trips on magnitude alone."""
+        """``_term``, how objective and matrix coefficients are written; ``-0.0`` round-trips on magnitude alone."""
         (text,) = _rendered(_signed_text, [value])
         assert text[0] in '+-', f'coefficient {text!r} carries no explicit sign'
         assert text[:2] != '+-', f'coefficient {text!r} carries two signs'
@@ -249,7 +249,7 @@ class TestTheSectionsAndTheBytes:
 
         with sps.build(schema, data) as model:
             model.write(tmp_path / 'one.lp')
-            monkeypatch.setattr(writers, 'LP_BUDGET', 3)
+            monkeypatch.setattr(writers, 'ranges', lambda total, budget, width: ranges(total, 3, width))
             model.write(tmp_path / 'many.lp')
 
         assert (tmp_path / 'one.lp').read_bytes() == (tmp_path / 'many.lp').read_bytes()
@@ -301,7 +301,7 @@ class TestTheFormatsOwnSpelling:
         reference = tmp_path / 'reference.mps'
         sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, reference)
 
-        monkeypatch.setattr(writers, 'MPS_BUDGET', budget)
+        monkeypatch.setattr(writers, 'ranges', lambda total, _, width: ranges(total, budget, width))
         chunked = tmp_path / 'chunked.mps'
         sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, chunked)
 
@@ -371,6 +371,10 @@ HIGHS_SHAPED = Capabilities(
 
 
 class TestWhatADescriptorAnswers:
+    def test_every_capability_reads_in_a_sentence(self):
+        """The vocabulary and how a refusal spells it are one table, so a capability added without its words fails here."""
+        assert tuple(CAPABILITIES) == get_args(Capability), 'CAPABILITIES lists every Capability, in its order'
+
     def test_a_capability_left_out_is_absent(self):
         """A descriptor lists only what a sink *can* do."""
         assert 'sos' not in EMPTY.supports
@@ -400,7 +404,7 @@ class TestWhatADescriptorAnswers:
 
     def test_nothing_is_excluded_where_no_exclusion_is_declared(self):
         assert HIGHS_SHAPED.excluded([]) is None
-        assert Capabilities(supports=frozenset({'integrality'})).excluded(ALL_CAPABILITIES) is None
+        assert Capabilities(supports=frozenset({'integrality'})).excluded(CAPABILITIES) is None
 
 
 # --- sink refusal ---

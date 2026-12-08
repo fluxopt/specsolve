@@ -1,11 +1,4 @@
-"""Sinks: how a built model leaves the engine. See README.md.
-
-A *solver* runs the sink tables and is chosen by name (``SOLVERS``); a *writer*
-renders it to a file and is chosen by suffix (``WRITERS``). A solver is one
-module named for it over ``solver.py``, and both writers live in
-``writers.py``. Every sink reads ``tables.py``, and declares there what it
-takes; neither family imports the other.
-"""
+"""Sinks: how a built model leaves the engine, to a solver chosen by name or a file chosen by suffix. See README.md."""
 
 from __future__ import annotations
 
@@ -16,7 +9,7 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import Solver
-from specsolve._sinks.tables import ALL_CAPABILITIES, Capabilities, SinkTables, required, spelled
+from specsolve._sinks.tables import CAPABILITIES, Capabilities, SinkTables
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
 from specsolve.errors import SpecsolveError
@@ -37,18 +30,18 @@ SOLVERS: Mapping[str, type[Solver]] = {member.name: member for member in (Highs,
 
 @dataclass(frozen=True)
 class Writer:
-    """One format: how to render it, and what it can carry."""
+    """One format: how to render it, and what it can carry, which a function has nowhere to hold."""
 
     write: Callable[[SinkTables, Path, Names], None]
     capabilities: Capabilities
 
 
-#: What can be written today, by suffix. Closed. LP text reaches every
-#: construct the language can, though a reader may still refuse a section
-#: (HiGHS's refuses two). The MPS writer writes no quadratic section, so a
-#: quadratic model is refused rather than written without its quadratic part.
+#: Every format, by suffix. Closed. LP text reaches every construct the
+#: language can, though a reader may refuse a section (HiGHS's refuses two).
+#: MPS has no quadratic section, so a quadratic model is refused rather than
+#: written without its quadratic part.
 WRITERS: Mapping[str, Writer] = {
-    '.lp': Writer(write_lp_file, Capabilities(supports=frozenset(ALL_CAPABILITIES))),
+    '.lp': Writer(write_lp_file, Capabilities(supports=frozenset(CAPABILITIES))),
     '.mps': Writer(write_mps_file, Capabilities(supports=frozenset({'integrality', 'sos'}))),
 }
 
@@ -80,13 +73,10 @@ def loaded(
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
 ) -> Solver:
-    """The solver to run *tables* on — *current* where it may keep what it holds.
+    """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
-    *current* is kept exactly when it is the named class holding a model that
-    differs from this one in nothing but numbers — same
-    [`structure`][specsolve._sinks.tables.SinkTables.structure], same options — and
-    then the new numbers are pushed onto it. Otherwise it is closed, after
-    *name* is resolved, and it is closed too when the push raises.
+    Otherwise *current* is closed, after *name* is resolved, and it is closed
+    too when the push raises.
     """
     wanted = solver(name)
     if current is not None:
@@ -115,22 +105,33 @@ def writer(suffix: str) -> Writer:
 def refusal(tables: SinkTables, name: str) -> str | None:
     """The sink called *name*'s refusal of the built model in *tables*, or ``None`` where it takes it.
 
-    *name* is a solver name or a suffix, in either case. The refusal names the
-    construct, the sink, and the sinks that do take it. Answered without
-    importing the sink.
+    *name* is a solver name or a suffix, in either case, and the refusal
+    names the construct, the sink and the sinks that do take it, without
+    importing one. What the model needs is read off what was built: a square
+    the data prices at zero, an integer variable no column is built for, or a
+    set with no members asks for nothing. Convexity never appears: the
+    coefficients' signs decide it, and the sink that meets a nonconvex
+    objective at solve time names the sinks that take one.
 
     Raises:
         SpecsolveError: A name belonging to neither family.
     """
-    needed = required(tables)
+    built: dict[Capability, object] = {
+        'integrality': (tables.cols['vtype'] != 'continuous').any(),
+        'quadratic_objective': tables.quad.height,
+        'quadratic_constraint': tables.qmatrix.height,
+        'sos': tables.sos.height,
+    }
+    needed = frozenset(capability for capability, present in built.items() if present)
     if (refused := _refused(name, needed)) is None:
         return None
     takers = sorted(other for other in (*SOLVERS, *WRITERS) if other != name and _refused(other, needed) is None)
     instead = f'Sinks that do take it: {", ".join(takers)}.' if takers else 'No sink this build has takes it.'
     constructs, together = refused
+    spelled = ', '.join(CAPABILITIES[c] for c in constructs)
     if together:
         return (
-            f'the {name!r} sink takes {spelled(constructs)} separately and refuses them together, '
+            f'the {name!r} sink takes {spelled} separately and refuses them together, '
             f'which is a limit of that solver rather than of the model. {instead}'
         )
     way_out = (
@@ -140,17 +141,13 @@ def refusal(tables: SinkTables, name: str) -> str | None:
         else ''
     )
     return (
-        f'the {name!r} sink cannot take {spelled(constructs)}: it has no such concept, so there is '
+        f'the {name!r} sink cannot take {spelled}: it has no such concept, so there is '
         f'nothing to hand the model to. {instead}{way_out}'
     )
 
 
 def _refused(name: str, needed: frozenset[Capability]) -> tuple[list[Capability], bool] | None:
-    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``.
-
-    The one home for what "takes" means, so a refusal and the takers it names
-    cannot disagree.
-    """
+    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``: the one home for what "takes" means."""
     if name in SOLVERS:
         table = SOLVERS[name].capabilities
     elif name.lower() in WRITERS:

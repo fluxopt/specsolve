@@ -27,7 +27,7 @@ from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
-from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS, BASIS_STATUSES, Basis, seated
+from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -38,8 +38,8 @@ if TYPE_CHECKING:
     from specsolve._answer import Output
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.solver import SolveAnswer
+    from specsolve._sinks.tables import Ints, SinkTables
 
 #: How an expression the caller writes is compiled to a program node.
 type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
@@ -98,16 +98,17 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     )
 
 
-def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
+def infeasible_subsystem(model: BuiltModel, found: tuple[Ints, Ints, Ints]) -> InfeasibleSubsystem:
     """*found*'s solver indices as the entries and coordinates that built them, a row with its sense and constant, a bound with its side and value."""
-    rows = pl.DataFrame({ROW: found.rows}).join(
+    at_rows, lower, upper = found
+    rows = pl.DataFrame({ROW: at_rows}).join(
         model.tables.rows.select(pl.col(ROW).cast(pl.Int64), pl.col('sense').cast(pl.String), 'constant'), on=ROW
     )
     columns = model.tables.cols
     bounds = pl.concat(
         [
             pl.DataFrame({COL: at, VALUE: columns[column].gather(at)}).select(COL, pl.lit(side).alias('bound'), VALUE)
-            for side, column, at in (('lower', 'lb', found.lower), ('upper', 'ub', found.upper))
+            for side, column, at in (('lower', 'lb', lower), ('upper', 'ub', upper))
         ]
     )
     return InfeasibleSubsystem(
@@ -386,7 +387,7 @@ def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: 
         SpecsolveError: No status lands at a coordinate this build holds.
     """
     tables = model.tables
-    status = pl.col(VALUE).cast(BASIS).to_physical()
+    status = pl.col(VALUE).cast(BASIS_STATUSES).to_physical()
     placed_columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
     placed = _place(placed_columns, model.attached, model.variables, columns, status)
     placed_rows = np.full(tables.row_count, BASIC, dtype=np.int8)
@@ -535,7 +536,8 @@ def result(
 
 def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, pl.LazyFrame]:
     """The tables of output *kind*, empty where a vector it needs is absent."""
-    activity, basis, statuses = answer.activity, answer.basis, pl.Series(VALUE, BASIS_STATUSES, dtype=BASIS)
+    activity, basis = answer.activity, answer.basis
+    statuses = BASIS_STATUSES.categories.cast(BASIS_STATUSES).alias(VALUE)
     match kind:
         case 'activity':
             vector, entries = activity, 'constraints'

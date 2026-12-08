@@ -996,9 +996,9 @@ class TestThePositionalHandoff:
         """A short or a long vector is another model's answer, refused by the base's `run` for whichever sink."""
 
         class Crooked(Highs):
-            def _solution(self, tables):
-                objective, primal, activity = super()._solution(tables)
-                return objective, [*primal, *([0.0] * length)][:length], activity
+            def _solution(self, tables, *, dual, basis):
+                objective, primal, *rest = super()._solution(tables, dual=dual, basis=basis)
+                return objective, [*primal, *([0.0] * length)][:length], *rest
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         with (

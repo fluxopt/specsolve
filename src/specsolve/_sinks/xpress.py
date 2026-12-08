@@ -1,28 +1,17 @@
 """The ``xpress`` solver: the model in two calls, straight into the Optimizer.
 
-The objective's constant is the negated objective coefficient of column
-``-1``. ``xpress`` is imported inside the functions, so importing this module
-stays free for a caller who never solves with it.
+The objective's constant is the negated objective coefficient of column ``-1``.
 """
 
 from __future__ import annotations
 
+import contextlib
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
 from specsolve._names import COEFF, COL
-from specsolve._sinks.solver import (
-    AT_LOWER,
-    AT_UPPER,
-    BASIC,
-    FIXED,
-    SUPERBASIC,
-    Basis,
-    InfeasibleSubsystemIndices,
-    Solver,
-    recoded,
-)
+from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, FIXED, SUPERBASIC, Basis, Solver, recoded
 from specsolve._sinks.tables import SENSE_CODES, Capabilities
 
 if TYPE_CHECKING:
@@ -33,7 +22,6 @@ if TYPE_CHECKING:
 
 #: Xpress solution status -> termination condition, copied from linopy's
 #: ``Xpress.CONDITION_MAP``; ``tests/test_solve_status.py`` asserts the copy.
-#: Keyed by value, since the enum is an optional import.
 _CONDITION_OF_SOL_STATUS = {
     0: 'unknown',
     1: 'optimal',
@@ -47,11 +35,7 @@ _XPRESS_SENSE = {'<=': 'L', '>=': 'G', '==': 'E'}
 
 
 class Xpress(Solver):
-    """FICO Xpress, holding one model at ``.handle``, an `xpress.problem`.
-
-    The problem owns its licence and releases it when it is collected or reset. Duals
-    are ``None`` rather than zero-filled on a model that has none.
-    """
+    """FICO Xpress, holding one model at ``.handle``, an `xpress.problem`, which releases its licence when collected or reset."""
 
     name = 'xpress'
     requires = ('xpress',)
@@ -86,8 +70,8 @@ class Xpress(Solver):
 
         ``outputlog`` leads the controls so a caller's options can put the log back.
         """
-        xpress = self.imported()
         import numpy as np
+        import xpress
 
         p = xpress.problem()
         p.setControl({'outputlog': 0, **self._options})
@@ -126,7 +110,7 @@ class Xpress(Solver):
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
-        """``chgMCoef`` for every coefficient in one call, then whole vectors by index; ``chgBounds`` takes both bounds, a letter per element."""
+        """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
         import numpy as np
         import xpress
 
@@ -143,50 +127,29 @@ class Xpress(Solver):
         p.chgObj(np.append(every, -1), np.append(cost, -tables.objective_constant))
         p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity)[1])
 
-    def _basis(self) -> tuple[Any, Any] | None:
-        """``getBasis``, which returns rows first; each status is ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic.
+    def _start(self, given: Any) -> None:
+        """``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
 
-        After a barrier run without crossover it refuses.
+        ``loadBasis`` takes rows first, a row's status its slack's: a binding
+        ``<=`` row holds its slack at ``0`` and a binding ``>=`` row at ``2``.
         """
-        import xpress
-
-        try:
-            rows, columns = self.handle.getBasis()
-        except xpress.SolverError:
-            return None
-        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
-        return recoded(columns, codes), recoded(rows, codes)
-
-    def _start_from_basis(self, basis: Basis) -> None:
-        """``loadBasis``, which takes rows first, with ``keepbasis`` back on.
-
-        A row's status is its slack's, and a binding ``<=`` row holds its
-        slack at ``0`` and a binding ``>=`` row at ``2``.
-        """
-        self.handle.controls.keepbasis = 1
-        self.handle.loadBasis(
-            recoded(basis.rows, {BASIC: 1, AT_LOWER: 2, AT_UPPER: 0, FIXED: 0, SUPERBASIC: 3}),
-            recoded(basis.columns, {BASIC: 1, AT_LOWER: 0, AT_UPPER: 2, FIXED: 0, SUPERBASIC: 3}),
-        )
-
-    def _start_from_values(self, values: Any) -> None:
-        """``addMipSol`` over the columns given a value, or for an LP ``loadLPSol``, which takes only a value for every column."""
         import numpy as np
 
-        if not self._is_discrete:
-            self.handle.loadLPSol(values, None, None, None)
-            return
-        given = np.flatnonzero(~np.isnan(values))
-        self.handle.addMipSol(values[given], given)
+        p = self.handle
+        if isinstance(given, Basis):
+            p.controls.keepbasis = 1
+            p.loadBasis(
+                recoded(given.rows, {BASIC: 1, AT_LOWER: 2, AT_UPPER: 0, FIXED: 0, SUPERBASIC: 3}),
+                recoded(given.columns, {BASIC: 1, AT_LOWER: 0, AT_UPPER: 2, FIXED: 0, SUPERBASIC: 3}),
+            )
+        elif self._is_discrete:
+            at = np.flatnonzero(~np.isnan(given))
+            p.addMipSol(given[at], at)
+        else:
+            p.loadLPSol(given, None, None, None)
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
-        """``optimize``, read on both axes.
-
-        ``solvestatus`` separates a solve that errored, reported as
-        ``internal_solver_error``, from one that found nothing; ``solstatus``
-        alone cannot. The wording is the ``SolStatus`` member's name, so an
-        unknown one still arrives.
-        """
+        """``optimize``, with ``solvestatus`` separating a solve that errored from one that found nothing, as ``solstatus`` cannot."""
         import xpress
 
         self.handle.optimize()
@@ -201,37 +164,34 @@ class Xpress(Solver):
             has_primal=solution in (xpress.SolStatus.OPTIMAL, xpress.SolStatus.FEASIBLE),
         )
 
-    def _solution(self, tables: SinkTables) -> tuple[float, Any, Any]:
-        """``objval``, which holds the constant the objective's fixed column carries, the solution, and ``constant - slack``.
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+        """``objval``, the solution, ``constant - slack`` per row, ``getDuals`` and ``getBasis``.
 
-        Xpress exposes only a row's slack, and ``getSlacks`` raises on a
-        problem with no rows rather than returning an empty array.
+        ``getSlacks`` and ``getDuals`` raise on a problem with no rows rather
+        than return an empty array. ``getDuals`` raises where Xpress has none,
+        and ``getBasis`` after a barrier run without crossover, which read as
+        ``None``. ``getBasis`` returns rows first, each status ``0`` at lower,
+        ``1`` basic, ``2`` at upper, ``3`` superbasic.
         """
-        import numpy as np
-
-        p = self.handle
-        activity = np.subtract(p.getRHS(), p.getSlacks()) if int(p.attributes.rows) else np.empty(0)
-        return float(p.attributes.objval), p.getSolution(), activity
-
-    def _dual(self) -> Any:
-        """``getDuals``, or ``None`` where Xpress refuses it; it raises on a problem with no rows, which has an empty vector of them."""
         import numpy as np
         import xpress
 
-        if not int(self.handle.attributes.rows):
-            return np.empty(0)
-        try:
-            return self.handle.getDuals()
-        except (xpress.SolverError, xpress.ModelError):
-            return None
+        p = self.handle
+        some = int(p.attributes.rows) > 0
+        prices = statuses = None
+        if dual:
+            with contextlib.suppress(xpress.SolverError, xpress.ModelError):
+                prices = p.getDuals() if some else np.empty(0)
+        if basis:
+            with contextlib.suppress(xpress.SolverError):
+                rows, columns = p.getBasis()
+                codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
+                statuses = recoded(columns, codes), recoded(rows, codes)
+        activity = np.subtract(p.getRHS(), p.getSlacks()) if some else np.empty(0)
+        return float(p.attributes.objval), p.getSolution(), activity, prices, statuses
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
-        """``bestbound``, which holds the constant the objective's fixed column carries, where Xpress searched.
-
-        ``mipstatus`` from ``NO_SOL_FOUND`` up says it did, on a discrete
-        model; below it the solve stopped at the relaxation, and an LP's
-        ``bestbound`` is its objective, which no search proved.
-        """
+        """``bestbound``, where ``mipstatus`` from ``NO_SOL_FOUND`` up says a search ran; an LP's is its objective."""
         import xpress
 
         if int(self.handle.attributes.mipstatus) < xpress.MIPStatus.NO_SOL_FOUND:
@@ -239,19 +199,11 @@ class Xpress(Solver):
         return float(self.handle.attributes.bestbound)
 
     def _dual_ray(self) -> Any:
-        """``getDualRay``, signed the way the contract wants.
-
-        ``None`` where presolve found the infeasibility, which is the default;
-        ``solver_options={'presolve': 0}`` gets a ray.
-        """
+        """``getDualRay``, which is ``None`` where presolve found the infeasibility."""
         return self.handle.getDualRay()
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
-        """``firstIIS``, emphasising a small subsystem over a quick one.
-
-        A fixed column is both of its bounds; an integrality restriction or a set
-        is neither a row nor a bound, and is dropped.
-        """
+    def infeasible_subsystem(self) -> tuple[Ints, Ints, Ints] | None:
+        """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
         import numpy as np
 
         if self.handle.firstIIS(1) != 0:
@@ -259,16 +211,12 @@ class Xpress(Solver):
         rows, columns, senses, sides, *_ = self.handle.getIISData(1)
         rows, columns = np.asarray(rows, dtype=np.int64), np.asarray(columns, dtype=np.int64)
         sides = np.asarray(sides, dtype=str)
-        return InfeasibleSubsystemIndices(
+        return (
             rows[np.isin(np.asarray(senses, dtype=str), list(_XPRESS_SENSE.values()))],
             columns[np.isin(sides, ['L', 'F'])],
             columns[np.isin(sides, ['U', 'F'])],
         )
 
     def forget(self) -> None:
-        """``keepbasis = 0``: the next solve ignores the basis this one left.
-
-        ``problem.reset()`` would clear the model too. The control is durable;
-        [`_start_from_basis`][] turns it back on.
-        """
+        """``keepbasis = 0``, which [`_start`][] turns back on: ``problem.reset()`` would clear the model too."""
         self.handle.controls.keepbasis = 0

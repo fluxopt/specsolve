@@ -34,17 +34,14 @@ that evidence at the load; a member owns **the handoff**:
 |---|---|
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
-| `Solver.start_from_basis(basis)` / `start_from_values(values)` | `_start_from_basis` / `_start_from_values`, plus the refusal of either that does not span the model |
+| `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model |
 | `Solver.push(tables)` | only after `keeps` matched the digest: the coefficients that changed, then `_push` |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: the handle, and what releases it |
 | `_push(tables, rows, cols, values)` | new bounds, costs and constants, and existing coefficients set to new values |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
-| `_solution(tables)` | the objective, the primal and the activity off the last solve |
-| `_dual()` | the duals off the last solve, or `None` |
-| `_basis()` | the basis the last run ended on, in `BASIS_STATUSES`' words, or `None` |
-| `_start_from_basis(basis)` | set a `Basis` on the loaded model in the solver's own statuses |
-| `_start_from_values(values)` | hand a value per column to the solver to start from, as a MIP start where `self._is_discrete` |
+| `_solution(tables, dual=, basis=)` | the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
+| `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete` |
 | `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `_dual_ray()` | after an infeasible solve: the certificate, or `None` |
 | `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
@@ -65,12 +62,12 @@ while carrying its progress wins or loses by model.
 
 A **genuine rebuild** loads a fresh solver, which starts cold.
 
-`start_from_basis(basis)` is how a caller carries one anyway. A `Basis` is a code per
+`start(basis)` is how a caller carries one anyway. A `Basis` is a code per
 column and per row in `BASIS_STATUSES`, one vocabulary for every member, so a
 basis HiGHS read warms Gurobi. It is positional, and the engine is what makes
 it fit: `solve(start=)` lays an earlier answer's basis onto the new build by
 coordinate (`readback.matched_basis`), so a cutting-plane master that gained a
-*row* starts from every row it kept. `start_from_values(values)` hands values over the same
+*row* starts from every row it kept. `start(values)` hands values over the same
 way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.
 

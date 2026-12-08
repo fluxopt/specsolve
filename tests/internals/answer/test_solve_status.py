@@ -16,7 +16,7 @@ from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._answer.records import _column_types
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
-from specsolve._sinks.solver import Basis, SolveAnswer, Solver
+from specsolve._sinks.solver import SolveAnswer, Solver
 from specsolve._sinks.tables import Capabilities
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.types import Metrics, Record
@@ -165,25 +165,25 @@ class _Answering(Solver):
     def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
         pass
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray]:
-        self.asked.append('basis')
-        return np.zeros(self._column_count, dtype=np.int8), np.zeros(self._row_count, dtype=np.int8)
-
-    def _start_from_basis(self, basis: Basis) -> None:
-        pass
-
-    def _start_from_values(self, values: Any) -> None:
+    def _start(self, given: Any) -> None:
         pass
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
         return self._status
 
-    def _solution(self, tables: SinkTables) -> tuple[float, pl.Series, pl.Series]:
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
         self.asked.append('solution')
-        return 0.0, self._zeros('primal', self._column_count), self._zeros('activity', self._row_count)
-
-    def _dual(self) -> pl.Series:
-        return self._zeros('dual', self._row_count)
+        statuses = None
+        if basis:
+            self.asked.append('basis')
+            statuses = np.zeros(self._column_count, dtype=np.int8), np.zeros(self._row_count, dtype=np.int8)
+        return (
+            0.0,
+            self._zeros('primal', self._column_count),
+            self._zeros('activity', self._row_count),
+            self._zeros('dual', self._row_count) if dual else None,
+            statuses,
+        )
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         self.asked.append('dual_bound')

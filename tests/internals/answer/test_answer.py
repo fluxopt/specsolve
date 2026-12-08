@@ -87,9 +87,9 @@ class TestTheBasisOfOneSolve:
         from specsolve._sinks.highs import Highs
 
         class Crooked(Highs):
-            def _basis(self):
-                columns, rows = super()._basis()
-                return (columns[:-1], rows) if side == 'columns' else (columns, rows[:-1])
+            def _solution(self, tables, *, dual, basis):
+                *vectors, (columns, rows) = super()._solution(tables, dual=dual, basis=basis)
+                return *vectors, ((columns[:-1], rows) if side == 'columns' else (columns, rows[:-1]))
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         which = {'columns': 'column basis values for a model with 5', 'rows': 'row basis values for a model with 4'}

@@ -38,7 +38,7 @@ from specsolve._engine.assembly import build as build_model
 from specsolve._engine.attaching import attach
 from specsolve._messages import unknown_name_message
 from specsolve._names import VALUE
-from specsolve._sinks.solver import BASIS_STATUSES, Basis
+from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import (
     as_program,
@@ -471,10 +471,8 @@ class Model:
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
             self._solver.forget()
-        if isinstance(matched, Basis):
-            self._solver.start_from_basis(matched)
-        elif matched is not None:
-            self._solver.start_from_values(matched)
+        if matched is not None:
+            self._solver.start(matched)
         lap('handoff', 'start')
         return self._solver, reloaded
 
@@ -1005,10 +1003,10 @@ def refuse_unknown_start(start: object, program: Program) -> None:
 def _refuse_unknown_statuses(kind: str, name: str, table: pl.LazyFrame) -> None:
     """Refuse a basis status outside [`BASIS_STATUSES`][]."""
     statuses = table.select(pl.col(VALUE).cast(pl.String).unique()).pipe(collected)[VALUE]
-    if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES)):
+    if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES.categories)):
         raise SpecsolveError(
             f"{kind} '{name}' gives the basis status {', '.join(map(repr, unknown))}, and a status is one of "
-            f'{", ".join(map(repr, BASIS_STATUSES))}.'
+            f'{", ".join(map(repr, BASIS_STATUSES.categories))}.'
         )
 
 
