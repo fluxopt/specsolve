@@ -25,7 +25,7 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import landing, mapping, shift_keys, translate_term, walk_join, window_term
+from specsolve._engine.relations import landing, mapping, translate_term, walk_join, window_term
 from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
 from specsolve._engine.terms import (
     PRESENT,
@@ -226,7 +226,13 @@ class QueryBuilder:
                 negative = widths.filter(pl.col(VALUE) < 0).unique().sort(VALUE).pipe(collected)
                 if negative.height:
                     raise DataError(negative_window_message(e.width, negative[VALUE].to_list()))
-            return self._shaped(e, shift_keys(self.scope, e), (e.along,))
+            amount = e.offset if isinstance(e, program.Translate) else e.width
+            named = self.scope.program.parameters[amount].dims if isinstance(amount, str) else ()
+            partition = e.partition
+            joined = () if partition is None else partition.joined_dims
+            grouped = set() if partition is None else {partition.dim(role) for role in partition.grouped}
+            keys = dict.fromkeys((e.along, *joined, *(d for d in named if d not in grouped)))
+            return self._shaped(e, tuple(keys), (e.along,))
         if isinstance(e, program.Cases):
             out = ExpressionTerms()
             for region in e.regions:
@@ -450,21 +456,15 @@ class QueryBuilder:
         if isinstance(e, program.WindowSum):
             return self._empty_sums(window_term(self.scope, p, e, self.context))
         if isinstance(e, program.Join):
-            missing = [d for d in e.columns.dropped_dims if d not in p.dims]
-            if missing:
-                refuse_a_term_without_the_dims(p, missing, self.context, 'at(by=)')
+            refuse_a_term_without_the_dims(p, e.columns.dropped_dims, self.context, 'at(by=)')
             return replace(self._remap_term(p, e.columns), presences=self._pulled_back(p, e.columns))
         if isinstance(e.operand, program.Join) and e.operand.columns.axes:
             columns = e.operand.columns
-            missing = [d for d in columns.dropped_dims if d not in p.dims]
-            if missing:
-                over = list(columns.dropped_dims)
-                refuse_a_term_without_the_dims(p, missing, self.context, f'sum(by=) over {over}')
+            over = list(columns.dropped_dims)
+            refuse_a_term_without_the_dims(p, over, self.context, f'sum(by=) over {over}')
             return self._empty_sums(self._remap_term(p, columns))
         over = tuple(axis.dimension for axis in e.over)
-        missing = [d for d in over if d not in p.dims]
-        if missing:
-            refuse_a_term_without_the_dims(p, missing, self.context, f'sum(over={list(over)})')
+        refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
         summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)

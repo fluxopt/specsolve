@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, NoReturn, assert_never
+from typing import TYPE_CHECKING, Literal, assert_never
 
 import polars as pl
 from mathspec import program
@@ -166,12 +166,15 @@ class Term:
         return [*indices, self.value_column]
 
 
-def refuse_a_term_without_the_dims(p: Term, dims: list[str], context: str, operator: str) -> NoReturn:
-    """Refuse a term an operator cannot act on: a constant one is valid YAML this engine cannot build.
+def refuse_a_term_without_the_dims(p: Term, dims: Sequence[str], context: str, operator: str) -> None:
+    """Refuse *p* where it lacks one of *dims*, which the operator acts along: a constant one is valid YAML this engine cannot build.
 
     A linear term was repeated along every dimension the operator reads
     ([`spread_term`][]), so one here is a malformed program.
     """
+    dims = [d for d in dims if d not in p.dims]
+    if not dims:
+        return
     if p.kind == 'constant':
         raise SpecsolveError(
             f'in {context}: {operator} acts along {dims}, which a constant term of the expression '

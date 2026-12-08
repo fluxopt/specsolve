@@ -313,7 +313,7 @@ class _ConditionWalk:
         offset = pl.col(GROUP_RANK) - target
         partition = '' if p.partition is None else f' by {p.partition.name}'
         alias = self._once(
-            f'__where position {p.name}{partition}__',
+            f'__where position {p.position} of {p.name}{partition}__',
             lambda f, alias: f.join(
                 grouping.table.select(pl.col(LABEL).alias(p.name), *grouping.joined, offset.alias(alias)),
                 on=list(grouping.keys),

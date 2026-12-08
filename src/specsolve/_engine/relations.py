@@ -11,7 +11,6 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec import program
 
 from specsolve._collect import collected
 from specsolve._engine.scope import UNIT, join_on
@@ -20,6 +19,8 @@ from specsolve._names import CONSTANT, LABEL, POSITION, VALUE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+
+    from mathspec import program
 
     from specsolve._attached import AttachedSources
     from specsolve._engine.scope import Scope
@@ -65,16 +66,18 @@ class Grouping:
     Attributes:
         dimension: The dimension stepped along.
         joined: The partition's other key dimensions, which the operand carries.
-        groups: The group-making columns.
-        grouped: The dimension each group column is over.
+        key: What identifies a group: *joined*, then the group-making columns.
+        keys: What identifies a coordinate of *dimension*: it, then *joined*.
+        columns: The first group column over each dimension a group is over.
         table: ``(LABEL, POSITION, joined…, groups…, GROUP_RANK, GROUP_SIZE)``,
             with no row for a coordinate in no group.
     """
 
     dimension: str
     joined: tuple[str, ...]
-    groups: tuple[str, ...]
-    grouped: tuple[str, ...]
+    key: tuple[str, ...]
+    keys: tuple[str, ...]
+    columns: Mapping[str, str]
     table: pl.LazyFrame
 
     @classmethod
@@ -89,40 +92,29 @@ class Grouping:
             table = labels.table.with_columns(
                 pl.col(POSITION).alias(GROUP_RANK), pl.lit(labels.size, dtype=pl.Int64).alias(GROUP_SIZE)
             )
-            return cls(dimension, (), (), (), table)
+            return cls(dimension, (), (), (dimension,), {}, table)
         joined = partition.joined_dims
-        groups = tuple(f'__group {role}__' for role in partition.grouped)
+        groups = {f'__group {role}__': role for role in partition.grouped}
         rows = attached.relations[partition.name].select(
             pl.col(partition.along).alias(LABEL),
             *(pl.col(role).alias(dim) for role, dim in zip(partition.joined, joined, strict=True)),
-            *(pl.col(role).alias(column) for role, column in zip(partition.grouped, groups, strict=True)),
+            *(pl.col(role).alias(column) for column, role in groups.items()),
         )
-        key = [*joined, *groups]
+        key = (*joined, *groups)
         table = labels.table.join(rows, on=LABEL, how='inner').with_columns(
             (pl.col(POSITION).rank('ordinal').over(key) - 1).cast(pl.Int64).alias(GROUP_RANK),
             pl.len().over(key).cast(pl.Int64).alias(GROUP_SIZE),
         )
-        return cls(dimension, joined, groups, tuple(partition.dim(role) for role in partition.grouped), table)
-
-    @property
-    def key(self) -> tuple[str, ...]:
-        """What identifies a group."""
-        return (*self.joined, *self.groups)
-
-    @property
-    def keys(self) -> tuple[str, ...]:
-        """What identifies a coordinate of the dimension stepped along."""
-        return (self.dimension, *self.joined)
+        columns: dict[str, str] = {}
+        for column, role in groups.items():
+            columns.setdefault(partition.dim(role), column)
+        return cls(dimension, joined, key, (dimension, *joined), columns, table)
 
     def placed(self) -> tuple[Presence, ...]:
         """The coordinates the partition places in some group, as a presence; none where every coordinate is placed."""
-        if not self.groups:
+        if self.key == self.joined:
             return ()
         return (Presence(self.table.select(pl.col(LABEL).alias(self.dimension), *self.joined).unique(), self.keys),)
-
-    def column_of(self, dim: str) -> str | None:
-        """The first group column over *dim*, or ``None``."""
-        return next((column for column, over in zip(self.groups, self.grouped, strict=True) if over == dim), None)
 
     def remap(
         self,
@@ -148,16 +140,6 @@ class Grouping:
         )
 
 
-def shift_keys(scope: Scope, s: program.Translate | program.WindowSum) -> tuple[str, ...]:
-    """The dimensions a shift or a window keys its operand by; a grouped one is read under its group column."""
-    amount = s.offset if isinstance(s, program.Translate) else s.width
-    named = scope.program.parameters[amount].dims if isinstance(amount, str) else ()
-    partition = s.partition
-    joined = partition.joined_dims if partition is not None else ()
-    grouped = {partition.dim(role) for role in partition.grouped} if partition is not None else set()
-    return tuple(dict.fromkeys((s.along, *joined, *(d for d in named if d not in grouped))))
-
-
 def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Term:
     """A one-to-many remap: a row at *o* contributes at every ``o + lag`` inside the window.
 
@@ -165,8 +147,7 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
     coordinate is one term fewer. The absence reported is a coordinate with no
     window at all: in no group, or without a row of a ``missing: absent`` width.
     """
-    if s.along not in p.dims:
-        refuse_a_term_without_the_dims(p, [s.along], context, f'sum_back(along={s.along!r})')
+    refuse_a_term_without_the_dims(p, [s.along], context, f'sum_back(along={s.along!r})')
     grouping = Grouping.of(scope.attached, s.along, s.partition)
     width = s.width if isinstance(s.width, str) else None
     widths, keys = _named_amount(scope, grouping, width) if width is not None else (None, list[str]())
@@ -203,123 +184,98 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
 
     A fill over a constant is written, ``0`` included, so the vacated
     coordinate has a value; over a linear term it writes nothing, as the
-    program admits only a zero there. *over_a_variable* decides where a fill
-    stands ([`_Edge.vacated`][]).
+    program admits only a zero there. An acyclic shift's edge, the
+    coordinates it vacates, is keyed by the dimensions whether a coordinate is
+    the edge depends on. An operand with no presence gets one at the edge, or
+    its row would survive with the term quietly gone.
     """
-    if s.along not in p.dims:
-        refuse_a_term_without_the_dims(p, [s.along], context, f'shift(along={s.along!r})')
+    refuse_a_term_without_the_dims(p, [s.along], context, f'shift(along={s.along!r})')
     grouping = Grouping.of(scope.attached, s.along, s.partition)
+    offsets, offset_dims = None, ()
     if isinstance(s.offset, str):
-        named = scope.program.parameters[s.offset].dims
-        offset_dims = tuple(d for d in named if grouping.column_of(d) is None)
-        edge = _Edge(grouping, s, offset_dims, _named_amount(scope, grouping, s.offset))
+        offsets = _named_amount(scope, grouping, s.offset)
+        offset_dims = tuple(d for d in scope.program.parameters[s.offset].dims if d not in grouping.columns)
         moved = pl.col(GROUP_RANK) + pl.col('#amount')
     else:
-        edge = _Edge(grouping, s, (), None)
         moved = pl.col(GROUP_RANK) + s.offset
     if s.wrap:
         moved = (moved % pl.col(GROUP_SIZE) + pl.col(GROUP_SIZE)) % pl.col(GROUP_SIZE)
+    edge_keys = tuple(dict.fromkeys((s.along, *offset_dims, *grouping.joined)))
 
     def offsetted(table: pl.LazyFrame) -> pl.LazyFrame:
-        return table if edge.offsets is None else join_on(table, *edge.offsets, 'inner')
+        return table if offsets is None else join_on(table, *offsets, 'inner')
 
     remap = partial(grouping.remap, moved=moved, prepared=offsetted)
+
+    def vacated(keys: tuple[str, ...], beside: pl.LazyFrame | None) -> pl.LazyFrame:
+        """The edge under *keys* in [`Grouping.remap`][]'s order; *beside*, a presence over *keys*, keeps the lines it has a row on."""
+        others = [d for d in keys if d != s.along]
+        edge = _edge(grouping, s, offsets, edge_keys, vacated=True)
+        if beside is None:
+            return scope.widen(edge, edge_keys, (*others, s.along))
+        lines = beside.select(*others).unique() if others else beside.select(pl.col(s.along).alias(UNIT)).head(1)
+        return join_on(lines, edge, [d for d in edge_keys if d in others], 'inner').select(*others, s.along)
 
     def travelled(presence: Presence) -> Presence:
         presence = presence.written_out(scope)
         source, keys = presence.table, presence.keys
-        if not set(edge.keys).issubset(keys):
+        if not set(edge_keys).issubset(keys):
             source, keys = scope.widen(source, keys, p.dims), p.dims
         moved_presence = remap(source, [], keys)
         if s.wrap or s.fill is None:
             return Presence(moved_presence, keys)
-        vacated = edge.vacated(scope, keys, beside=source if over_a_variable else None)
-        return Presence(pl.concat([moved_presence, vacated], how='vertical_relaxed').unique(), keys)
+        left = vacated(keys, source if over_a_variable else None)
+        return Presence(pl.concat([moved_presence, left], how='vertical_relaxed').unique(), keys)
 
     if p.presences:
         presences = tuple(travelled(x) for x in p.presences)
-    elif edge.offsets is not None:
-        presences = (Presence(edge.coordinates(vacated=None), edge.keys),)
+    elif offsets is not None:
+        presences = (Presence(_edge(grouping, s, offsets, edge_keys, vacated=None), edge_keys),)
     elif s.wrap or s.fill is not None:
         presences = grouping.placed()
     else:
-        presences = (Presence(edge.coordinates(vacated=False), edge.keys),)
+        presences = (Presence(_edge(grouping, s, offsets, edge_keys, vacated=False), edge_keys),)
     table = remap(p.table, p.carried, p.dims)
     if not s.wrap and s.fill is not None and p.kind == 'constant':
-        others = tuple(d for d in p.dims if d != s.along)
-        filled = edge.vacated(scope, (*others, s.along), beside=None)
+        filled = vacated((*(d for d in p.dims if d != s.along), s.along), None)
         table = pl.concat(
             [table, filled.with_columns(pl.lit(s.fill, dtype=pl.Float64).alias(CONSTANT))], how='vertical_relaxed'
         )
     return replace(p, table=table, presences=presences)
 
 
-@dataclass(frozen=True)
-class _Edge:
-    """The edge of an acyclic shift: which coordinates it vacates, and what keys them.
+def _edge(
+    grouping: Grouping,
+    s: program.Translate,
+    offsets: tuple[pl.LazyFrame, list[str]] | None,
+    keys: tuple[str, ...],
+    *,
+    vacated: bool | None,
+) -> pl.LazyFrame:
+    """The coordinates shift *s* vacates, keeps, or under ``None`` both, under *keys*.
 
-    An operand with no presence gets one at the edge, or its row would survive
-    with the term quietly gone.
-
-    Attributes:
-        grouping: The groups the shift stays inside.
-        shift: The shift.
-        offset_dims: The ungrouped dimensions a named offset varies over.
-        offsets: A named offset's values and their keys ([`_named_amount`][]),
-            or ``None`` for a number.
+    Exact complements, so a fill and the presence it implies agree on the edge.
     """
-
-    grouping: Grouping
-    shift: program.Translate
-    offset_dims: tuple[str, ...]
-    offsets: tuple[pl.LazyFrame, list[str]] | None
-
-    @property
-    def keys(self) -> tuple[str, ...]:
-        """The dimensions whether a coordinate is the edge depends on."""
-        return tuple(dict.fromkeys((self.grouping.dimension, *self.offset_dims, *self.grouping.joined)))
-
-    def coordinates(self, *, vacated: bool | None) -> pl.LazyFrame:
-        """The coordinates the shift vacates, keeps, or under ``None`` both, under [`keys`][].
-
-        Exact complements, so a fill and the presence it implies agree on the edge.
-        """
-        s = self.shift
-        table, position, span = self.grouping.table, pl.col(GROUP_RANK), pl.col(GROUP_SIZE)
-        if self.offsets is not None:
-            offsets, keys = self.offsets
-            table = join_on(table, offsets, [key for key in keys if key in self.grouping.key], 'inner')
-            offset = pl.col('#amount')
-        else:
-            assert not isinstance(s.offset, str)
-            offset = pl.lit(s.offset, dtype=pl.Int64)
-        source = position - offset
-        reaches = (source % span + span) % span if s.wrap else source
-        outside = (reaches < 0) | (reaches >= span)
-        if vacated is not None:
-            table = table.filter(outside if vacated else ~outside)
-        return table.select(pl.col(LABEL).alias(s.along), *(d for d in self.keys if d != s.along))
-
-    def vacated(self, scope: Scope, keys: tuple[str, ...], *, beside: pl.LazyFrame | None) -> pl.LazyFrame:
-        """The coordinates the shift leaves with nothing to move in, under *keys* in [`Grouping.remap`][]'s order.
-
-        Back in a presence, the row survives with no term. *beside*, a presence
-        over *keys*, keeps the lines along the dimension it has a row on, so an
-        operand with no row has no edge; ``None`` keeps every one.
-        """
-        along = self.shift.along
-        others = [d for d in keys if d != along]
-        edge = self.coordinates(vacated=True)
-        if beside is None:
-            return scope.widen(edge, self.keys, (*others, along))
-        lines = beside.select(*others).unique() if others else beside.select(pl.col(along).alias(UNIT)).head(1)
-        return join_on(lines, edge, [d for d in self.keys if d in others], 'inner').select(*others, along)
+    table, position, span = grouping.table, pl.col(GROUP_RANK), pl.col(GROUP_SIZE)
+    if offsets is not None:
+        amounts, amount_keys = offsets
+        table = join_on(table, amounts, [key for key in amount_keys if key in grouping.key], 'inner')
+        offset = pl.col('#amount')
+    else:
+        assert not isinstance(s.offset, str)
+        offset = pl.lit(s.offset, dtype=pl.Int64)
+    source = position - offset
+    reaches = (source % span + span) % span if s.wrap else source
+    outside = (reaches < 0) | (reaches >= span)
+    if vacated is not None:
+        table = table.filter(outside if vacated else ~outside)
+    return table.select(pl.col(LABEL).alias(s.along), *(d for d in keys if d != s.along))
 
 
 def _named_amount(scope: Scope, grouping: Grouping, name: str) -> tuple[pl.LazyFrame, list[str]]:
     """A named offset's or width's values as ``#amount``, and their keys: a grouped dimension under its group column."""
     dims = scope.program.parameters[name].dims
-    keys = [grouping.column_of(d) or d for d in dims]
+    keys = [grouping.columns.get(d, d) for d in dims]
     table = scope.attached.parameters[name].select(
         *(pl.col(d).alias(key) for d, key in zip(dims, keys, strict=True)),
         pl.col(VALUE).cast(pl.Int64).alias('#amount'),
