@@ -2,6 +2,17 @@
 
 Five verbs take a spec: ``check``, ``build`` (YAML + sources → a [`Model`][]),
 ``solve``, ``write``, and ``evaluate`` for a spec with no variables.
+
+Example::
+
+    import specsolve as sps
+
+    result = sps.solve(
+        'spec.yaml',
+        {'p_max': 'p_max.parquet', 'load': 'load.parquet', 'snapshot': range(8760)},
+    )
+    result.objective
+    result.primal('p')  # tidy polars.DataFrame (coordinates..., value)
 """
 
 from __future__ import annotations
