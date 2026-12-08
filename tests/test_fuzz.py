@@ -1,7 +1,4 @@
-"""The fuzzer in ``tests/fuzz/`` draws models the language accepts, and every reduced finding in ``reduced.yaml`` still fails.
-
-An open finding is a strict ``xfail``: the day its fix lands it XPASSes, the marker comes off, and the case stays.
-"""
+"""The fuzzer draws models the language accepts, and each reduced finding in ``reduced.yaml`` is a case; an open one is a strict ``xfail``."""
 
 from __future__ import annotations
 
@@ -61,16 +58,15 @@ class TestTheFuzzer:
             outcome = check(generate(seed))
             assert outcome.status in {'rejected', 'refused', 'checked'}, f'seed {seed} ended as {outcome.status!r}'
 
-    @pytest.mark.parametrize('seed', [11, 135, 349])
-    def test_a_seed_is_the_whole_reproduction(self, seed: int) -> None:
+    def test_a_seed_is_the_whole_reproduction(self) -> None:
         """A campaign's baseline names seeds, so a seed must draw one case in every process, whatever the hash seed."""
         script = (
-            'import json, sys; from tests.fuzz.generate import generate; c = generate(int(sys.argv[1])); '
-            'print(json.dumps([c.spec, {k: v.to_dicts() if hasattr(v, "to_dicts") else v for k, v in c.sources.items()}, c.reads], default=str))'
+            'import json; from tests.fuzz.generate import generate; cs = [generate(s) for s in (11, 135, 349)]; '
+            'print(json.dumps([[c.spec, {k: v.to_dicts() if hasattr(v, "to_dicts") else v for k, v in c.sources.items()}, c.reads] for c in cs], default=str))'
         )
         drawn = [
             subprocess.run(
-                [sys.executable, '-c', script, str(seed)],
+                [sys.executable, '-c', script],
                 env={**os.environ, 'PYTHONHASHSEED': hash_seed},
                 capture_output=True,
                 text=True,
@@ -78,7 +74,7 @@ class TestTheFuzzer:
             ).stdout
             for hash_seed in ('1', '2')
         ]
-        assert drawn[0] == drawn[1], f'seed {seed} draws a different case under another hash seed'
+        assert drawn[0] == drawn[1], 'seed 11, 135 or 349 draws a different case under another hash seed'
 
     @pytest.mark.parametrize('case', _reduced())
     def test_a_reduced_case_passes_every_oracle(self, case: Case) -> None:

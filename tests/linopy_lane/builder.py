@@ -1,9 +1,4 @@
-"""The model builder, program and data to a linopy Model, in the order a build runs: variables, special-ordered sets,
-constraints, the objective, and what an expression is worth.
-
-``operators.py`` evaluates a built-in, ``where.py`` decides where an entry exists, and ``absence.py`` spells an absent
-value in each position. Which linopy call each construct becomes is the table in ``docs/about/linopy.md``.
-"""
+"""Program and data to a linopy Model, in build order: variables, special-ordered sets, constraints, the objective."""
 
 from __future__ import annotations
 
@@ -20,7 +15,6 @@ import xarray as xr
 from mathspec import program
 
 from specsolve._messages import negative_window_message, non_finite_message
-from specsolve._sinks.capabilities import Capabilities, Capability, spelled
 from specsolve.errors import DataError, SpecsolveError
 from tests.linopy_lane import absence
 from tests.linopy_lane.coverage import check_constant_side_covers, check_divisors_cover
@@ -38,7 +32,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
     import linopy
-    import pandas as pd
 
 _SIGN_MAP = {'==': '=', '<=': '<=', '>=': '>='}
 
@@ -53,16 +46,8 @@ def note(msg: str) -> Iterator[None]:
         raise
 
 
-def build_model(
-    model: linopy.Model,
-    program: program.Program,
-    dataset: xr.Dataset,
-    master_coords: dict[str, pd.Index],
-    relations: dict[tuple[str, str], xr.DataArray],
-    given: Mapping[str, xr.DataArray] | None = None,
-) -> None:
-    """Add *program*'s variables, constraints and objective to *model*; a program is trusted, loading having decided it."""
-    ctx = EvaluationContext(dataset, master_coords, model, relations, program, given=given or {})
+def build_model(ctx: EvaluationContext) -> None:
+    """Add the program's variables, constraints and objective to the model; a program is trusted, loading decided it."""
     _build_variables(ctx)
     _build_sos(ctx)
     _build_constraints(ctx)
@@ -111,10 +96,7 @@ def _bound(bound: program.Expression | None, ctx: EvaluationContext, open_side: 
 
 
 def _whole(bound: Any, inward: Callable[[Any], Any]) -> Any:
-    """An integer variable's bound as the whole number it admits, the nearest within 1e-6, else rounded *inward*.
-
-    linopy hands HiGHS a fractional bound on an integer column as it is, and HiGHS answers it with a value not whole.
-    """
+    """An integer variable's bound as the whole number it admits, as HiGHS answers a fractional one with a fraction."""
     nearest = np.round(bound)
     with np.errstate(invalid='ignore'):  # an open side is infinite, and inf - inf is NaN, which is not close
         close = abs(bound - nearest) <= 1e-6
@@ -127,46 +109,16 @@ def _build_sos(ctx: EvaluationContext) -> None:
     """Attach every ``sos:`` block to the variable it names."""
     for name, sos in ctx.program.sos.items():
         with note(f"while building sos '{name}'"):
-            ctx.model.add_sos_constraints(
-                ctx.model.variables[sos.variable],
-                sos_type=sos.sos_type,
-                sos_dim=sos.along,
-            )
-
-
-#: What this lane can build, in the sinks' vocabulary: ``add_constraints`` refuses a quadratic constraint outright.
-CAPABILITIES = Capabilities(
-    supports=frozenset({'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective'}),
-)
-
-
-def _declared(p: program.Program) -> frozenset[Capability]:
-    """What *p* declares, in the sinks' vocabulary — the file's upper bound, since this lane has no built model to read."""
-    footprint = p.footprint
-    needed: set[Capability] = set()
-    if footprint.domains - {'continuous'}:
-        needed.add('integrality')
-    if 'objective' in footprint.quadratic:
-        needed.add('quadratic_objective')
-    if 'constraint' in footprint.quadratic:
-        needed.add('quadratic_constraint')
-    if footprint.sos_types:
-        needed.add('sos')
-    return frozenset(needed)
-
-
-def _refuse_what_the_lane_cannot_build(p: program.Program) -> None:
-    """Refuse a construct the language accepts and this lane cannot build, before linopy is asked."""
-    if missing := CAPABILITIES.missing(_declared(p)):
-        raise OracleCannotBuildError(
-            f'the linopy lane cannot build {spelled(missing)}, and no reformulation of it is exact. '
-            f'The language accepts it and specsolve builds it, so this is a limit of the lane rather '
-            f'than of the spec.'
-        )
+            ctx.model.add_sos_constraints(ctx.model.variables[sos.variable], sos_type=sos.sos_type, sos_dim=sos.along)
 
 
 def _build_constraints(ctx: EvaluationContext) -> None:
-    _refuse_what_the_lane_cannot_build(ctx.program)
+    if 'constraint' in ctx.program.footprint.quadratic:
+        raise OracleCannotBuildError(
+            'the linopy lane cannot build a quadratic constraint, and no reformulation of it is exact. '
+            'The language accepts it and specsolve builds it, so this is a limit of the lane rather '
+            'than of the spec.'
+        )
     for name, row in ctx.program.constraints.items():
         with note(f"while building constraint '{name}'"):
             mask = evaluate_where(row.where, ctx)
@@ -194,11 +146,7 @@ def _refuse_a_coefficient_that_is_not_finite(
 ) -> tuple[Any, Any]:
     """Refuse a quotient by zero that reaches a row the build keeps, and clear one that reaches none.
 
-    Asked of the built row, where a ``where``, a condition, a shift and an empty sum have each answered; linopy refuses
-    an infinity even in a row it leaves out, so a coefficient there goes to zero and a constant to absent.
-
-    Raises:
-        DataError: A coefficient, or a term's constant, that is not finite in a row the build keeps.
+    linopy refuses an infinity even in a row it leaves out, so a coefficient there goes to zero and a constant absent.
     """
     from linopy.constants import TERM_DIM
 
@@ -231,11 +179,7 @@ def _cleared(side: Any, unbuilt: xr.DataArray) -> Any:
 
 
 def _linear_where_squares_vanish(side: Any, context: str) -> Any:
-    """*side* as a linear expression where every square in it has a zero coefficient, as linopy takes no quadratic row.
-
-    Raises:
-        OracleCannotBuildError: A square with a coefficient that is not zero.
-    """
+    """*side* as a linear expression where every square in it has a zero coefficient, as linopy takes no quadratic row."""
     from linopy.constants import FACTOR_DIM
     from linopy.expressions import LinearExpression, QuadraticExpression
 
@@ -255,7 +199,6 @@ def _linear_where_squares_vanish(side: Any, context: str) -> Any:
     return LinearExpression(linear, side.model)
 
 
-#: What reading a comparison from its other side does to it.
 _FLIPPED: dict[program.ConstraintSense, program.ConstraintSense] = {'==': '==', '<=': '>=', '>=': '<='}
 
 
@@ -267,14 +210,7 @@ def _sides(lhs: Any, rhs: Any, sense: program.ConstraintSense) -> tuple[Any, Any
 
 
 def _holding_every_row(context: str, side: Any, model: linopy.Model) -> Any:
-    """*side* as an expression with a variable at every row it does not leave absent.
-
-    The language keeps a row with no variable, such as ``0 >= 10``, and linopy builds none, so it takes one existing
-    column at coefficient zero, kept under ``sanitize_zeros=False``.
-
-    Raises:
-        OracleCannotBuildError: A row with no variable in a model with no column.
-    """
+    """*side* with an existing column at coefficient zero in every row with no variable, as linopy builds none."""
     from linopy import LinearExpression
 
     held = _a_column(model)
@@ -316,31 +252,16 @@ def _build_objective(ctx: EvaluationContext) -> None:
         return
     with note('while building the objective'):
         check_divisors_cover('objective', (odef.expression,), ctx, None, lambda node: _eval(node, ctx))
-
         expr = _eval(odef.expression, ctx)
-        _refuse_an_objective_constant(expr)
-
+        if bool(np.any(np.asarray(getattr(expr, 'const', 0)) != 0)):
+            raise OracleCannotBuildError(
+                "the objective carries a constant term, and this lane cannot build one: linopy's objective takes no "
+                'constant. The relational lane builds it: run it with `specsolve.solve` / `specsolve.build`.'
+            )
         ctx.model.add_objective(expr, overwrite=True, sense=_LINOPY_SENSE[odef.sense])
 
 
-#: The objective sense as linopy spells it.
 _LINOPY_SENSE: dict[program.ObjectiveSense, str] = {'minimize': 'min', 'maximize': 'max'}
-
-
-#: The one construct this lane accepts and cannot build, as the sentence a user reads.
-OBJECTIVE_CONSTANT_IS_A_LANE_GAP = (
-    "the objective carries a constant term, and this lane cannot build one: linopy's objective "
-    'takes no constant. The relational lane builds it and returns the right number, so the spec '
-    'is in the language and only this lane is short: run it with `specsolve.solve` / `specsolve.build`. '
-    'Dropping the constant here is refused deliberately — it would answer a different model.'
-)
-
-
-def _refuse_an_objective_constant(expr: Any) -> None:
-    """Refuse an objective this lane cannot build, before linopy is asked."""
-    const = getattr(expr, 'const', None)
-    if const is not None and bool(np.any(np.asarray(const) != 0)):
-        raise OracleCannotBuildError(OBJECTIVE_CONSTANT_IS_A_LANE_GAP)
 
 
 def _eval(node: program.Expression, ctx: EvaluationContext) -> Any:
@@ -417,8 +338,7 @@ def _times(left: Any, right: Any) -> Any:
 def _unsupplied_left_out(product: Any, node: program.Multiply, sides: tuple[Any, Any], ctx: EvaluationContext) -> Any:
     """*product* contributing nothing where its value factor is zero only because a ``neutral`` parameter has no row.
 
-    A missing row leaves no term, so a row it leaves with none is not built, while a zero the data gave is a term whose
-    row stands; the factor is evaluated again with the missing rows NaN to tell the two apart.
+    A zero the data gave is a term whose row stands, so the factor is evaluated again with the missing rows NaN.
     """
     if not _terms(product):
         return product
@@ -432,13 +352,9 @@ def _unsupplied_left_out(product: Any, node: program.Multiply, sides: tuple[Any,
     return product
 
 
-def _zero(missing: object) -> bool:
-    return not isinstance(missing, str) and missing == 0
-
-
 def _reads_a_neutral_parameter(node: program.Expression, ctx: EvaluationContext) -> bool:
     return any(
-        isinstance(n, program.ParameterReference) and _zero(ctx.program.parameters[n.name].missing)
+        isinstance(n, program.ParameterReference) and ctx.program.parameters[n.name].missing == 0
         for n in program.walk(node)
     )
 
@@ -451,23 +367,10 @@ def _terms(side: Any) -> int:
 
 
 def _dual(name: str, ctx: EvaluationContext) -> xr.DataArray:
-    """``dual(name)`` at the solve, refused on a model declaring integrality, for which HiGHS stores a zero on every row.
-
-    Raises:
-        SpecsolveError: A variable declares integrality, or the solver stored no duals.
-    """
-    discrete = sorted(n for n, v in ctx.program.variables.items() if v.domain != 'continuous')
-    if discrete:
-        raise SpecsolveError(
-            f'named expression reads dual({name}), and duals are undefined for a mixed-integer model: '
-            f'{", ".join(discrete)} declare integrality. Read it off a continuous model.'
-        )
-    try:
-        return ctx.model.constraints[name].dual
-    except AttributeError:
-        raise SpecsolveError(
-            f'named expression reads dual({name}), and this solve stored no duals — the solver returned none.'
-        ) from None
+    """``dual(name)`` at the solve, refused on a model declaring integrality, for which HiGHS stores a zero on every row."""
+    if discrete := sorted(n for n, v in ctx.program.variables.items() if v.domain != 'continuous'):
+        raise SpecsolveError(f'dual({name}): duals are undefined for a mixed-integer model: {", ".join(discrete)}')
+    return ctx.model.constraints[name].dual
 
 
 def _in_region(value: Any, mask: xr.DataArray) -> Any:
@@ -518,11 +421,7 @@ def _grouped_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationCont
 
 
 def _member_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationContext) -> Any:
-    """A sum through the rows of a relation, each row carrying its dropped columns' term to its added ones.
-
-    Raises:
-        OracleCannotBuildError: The call joins on or groups by a value column while not reading the relation as a map.
-    """
+    """A sum through the rows of a relation, each row carrying its dropped columns' term to its added ones."""
     relation = columns.relation
     if valued := [role for role in (*columns.dropped, *columns.added) if role in relation.values]:
         raise OracleCannotBuildError(

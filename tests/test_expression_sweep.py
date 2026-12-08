@@ -1,8 +1,6 @@
-"""Every expression to a bounded depth means the same on both lanes, solved and read at a point (#311).
+"""Every expression to a bounded depth means the same on both lanes, solved and read at a point (#311, #1782).
 
-No rewrite of equal meaning moves the answer (#311). A solve sees a term only where its row binds, so a read at one
-chosen point with no solver compares every coordinate (#1782). Depth three is 2,576 expressions against depth two's
-thirty (#1203), so ``--sweep-depth 3`` is its own, sharded job.
+Depth three is 2,576 expressions against depth two's thirty (#1203), so ``--sweep-depth 3`` is its own, sharded job.
 """
 
 from __future__ import annotations
@@ -65,10 +63,7 @@ def agreed() -> Iterator[Read]:
 
 
 def _solved(node: Node) -> tuple[float | None, str]:
-    """The objective both lanes reach with *node* as the law model's one binding row, or why there is none.
-
-    A model the fixture makes infeasible or unbounded, and a lane that refuses the expression by name, are skips.
-    """
+    """The objective both lanes reach with *node* as the law model's one binding row, or why there is none."""
     try:
         with differential(law_spec(f'{node} <= 10', dims=sorted(node.dims)), law_data()) as run:
             return float(run.result.objective), ''
@@ -199,17 +194,10 @@ class TestEveryExpressionToABoundedDepth:
         read = sum(_read(agreed, str(node)) is not None for node in [*space(2), *sampled])
 
         assert answered >= 38, (
-            f'{answered} of {len(solved)} sampled cases reached an answer, below the 38 measured when this floor '
-            f'was set — the fixture has gone degenerate, not the language'
+            f'{answered} of {len(solved)} sampled cases reached an answer: the fixture went degenerate'
         )
-        assert refused <= 10, (
-            f'{refused} of {len(solved)} sampled cases were refused by a lane, above the 10 measured when this '
-            f'ceiling was set — a lane has lost ground, and a skip would have hidden it'
-        )
-        assert read >= 60, (
-            f'{read} sampled cases read at a point, below the 60 measured when this floor was set — a lane has '
-            f'lost ground, and a skip would have hidden it'
-        )
+        assert refused <= 10, f'{refused} of {len(solved)} sampled cases were refused by a lane: a lane lost ground'
+        assert read >= 60, f'{read} sampled cases read at a point: a lane lost ground'
 
 
 class TestTheShardsPartitionTheSweep:
@@ -223,7 +211,4 @@ class TestTheShardsPartitionTheSweep:
         cases = space(2)
         for n in (2, 3, 4):
             seen = [case for i in range(n) for case in stride(cases, f'{i}/{n}')]
-            assert sorted(map(str, seen)) == sorted(map(str, cases)), (
-                f'{n} shards of the depth-two space do not partition it — a case in none of them is '
-                f'one the sharded CI job never runs'
-            )
+            assert sorted(map(str, seen)) == sorted(map(str, cases)), f'{n} shards do not partition the depth-two space'

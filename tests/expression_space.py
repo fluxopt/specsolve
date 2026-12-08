@@ -1,8 +1,4 @@
-"""Every expression up to a bounded depth over two dimensions, and the rewrites that must not move it.
-
-Each node carries the dimensions and degree it produces, and a constructor returns None for what the language would
-refuse, so a load error is a failure.
-"""
+"""Every expression up to a bounded depth over two dimensions, and the rewrites that must not move it."""
 
 from __future__ import annotations
 
@@ -31,7 +27,6 @@ class Node:
         return self.text
 
 
-#: The leaves: a total variable, a partly absent one, a parameter, and a literal.
 LEAVES = (
     Node('x', frozenset({'f', 't'}), 1, total=True),
     Node('y', frozenset({'f', 't'}), 1, total=False),
@@ -93,11 +88,7 @@ def space(depth: int) -> tuple[Node, ...]:
 
 
 def stride(cases: tuple, spec: str) -> tuple:
-    """The shard ``i/n`` of *cases*, every n-th offset by i, so consecutive cases of one cost spread over the legs.
-
-    Raises:
-        pytest.UsageError: If *spec* is not ``i/n`` with ``0 <= i < n``; a shard nobody runs is coverage lost.
-    """
+    """The shard ``i/n`` of *cases*, every n-th offset by i; a shard outside ``0 <= i < n`` is refused."""
     i, _, n = spec.partition('/')
     if not (i.isdigit() and n.isdigit() and 0 <= int(i) < int(n)):
         raise pytest.UsageError(f'--sweep-shard takes `i/n` with 0 <= i < n, not {spec!r}')

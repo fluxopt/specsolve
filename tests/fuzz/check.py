@@ -1,10 +1,5 @@
-"""What one generated case is checked against, by oracles that need no expected answer, and what a failure looks like.
-
-**load** accepts or refuses with a ``MathSpecError``; **round trip** reads a written spec back as itself; **typeset**
-prints it in every format; **build** has both lanes accept the data or refuse it in one sentence; **read** values every
-expression alike at one point; **solve**, for a linear case with an objective, reaches one status and objective with
-the same coefficients and LP file; **shuffle** moves nothing when the table rows are shuffled. A gap in either lane
-by design is no finding. :func:`check` returns the findings rather than raising, so a campaign can group them.
+"""The oracles one generated case is checked against, none needing an expected answer: load, round trip, typeset,
+build, read, solve and shuffle. A gap in either lane by design is no finding.
 """
 
 from __future__ import annotations
@@ -26,6 +21,7 @@ from mathspec.errors import MathSpecError
 import specsolve as sps
 from specsolve._names import COEFF, ROW
 from specsolve.errors import DataError, SpecsolveError
+from tests.conftest import solve_written_file
 from tests.differential import RTOL, _hold, _table, by_coordinate
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.oracle import specsolve_linopy
@@ -280,7 +276,10 @@ def _solve(spec: Spec, sources: Mapping[str, Any]) -> tuple[list[Finding], bool]
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / 'model.lp'
                 relational.write(path)
-                written = _resolve(path)
+                try:
+                    written = solve_written_file(path)
+                except AssertionError:
+                    written = None
             if written is None or not _close(written, oracle):
                 findings.append(
                     Finding(
@@ -290,18 +289,6 @@ def _solve(spec: Spec, sources: Mapping[str, Any]) -> tuple[list[Finding], bool]
                     )
                 )
     return findings, True
-
-
-def _resolve(path: Path) -> float | None:
-    import highspy
-
-    h = highspy.Highs()
-    h.setOptionValue('output_flag', False)
-    h.readModel(str(path))
-    h.run()
-    if h.getModelStatus() != highspy.HighsModelStatus.kOptimal:
-        return None
-    return h.getInfo().objective_function_value
 
 
 def _same_matrix(built: BuiltModel, m: Any) -> list[Finding]:
