@@ -128,7 +128,7 @@ class TestWhatTheTwoAxesMean:
         class Unwritable(NamedTuple):
             when: bytes
 
-        with pytest.raises(sps.errors.SpecsolveError, match='_WRITTEN_AS'):
+        with pytest.raises(sps.errors.SpecsolveError, match='_column_types'):
             _column_types(Unwritable)
 
         for row_type in (Record, Metrics):

@@ -1,13 +1,8 @@
-"""The one place that reads and writes parquet: through polars, or through pyarrow where polars has no parquet.
+"""The one place that reads and writes parquet: through polars, or through pyarrow where polars has none, as in Pyodide.
 
-The browser's polars (Pyodide) is built without parquet. There, a file is
-read and written through pyarrow wherever pyarrow can be imported, and
-refused by name where it cannot. pyarrow is not a dependency: a page loads it
-when it first needs a file, so it is looked for at every call rather than
-once.
-
-A table crosses between the two libraries as Arrow IPC bytes, which both write
-and read in the browser; ``DataFrame.to_arrow`` panics on 32-bit WebAssembly.
+pyarrow is not a dependency: a page loads it when it first needs a file, so it
+is looked for at every call. A table crosses between the two libraries as Arrow
+IPC bytes, since ``DataFrame.to_arrow`` panics on 32-bit WebAssembly.
 """
 
 from __future__ import annotations
@@ -31,7 +26,7 @@ if TYPE_CHECKING:
 
 @cache
 def _polars_has_parquet() -> bool:
-    """Whether this polars reads and writes parquet; asked once, since a polars does not change in a process."""
+    """Whether this polars reads and writes parquet; asked once per process."""
     try:
         pl.DataFrame({'probe': [0]}).write_parquet(io.BytesIO())
     except AttributeError:  # a polars built without parquet lacks the binding the call reaches for
@@ -40,12 +35,7 @@ def _polars_has_parquet() -> bool:
 
 
 def require(what: str) -> Literal['polars', 'pyarrow']:
-    """The library that reads and writes parquet here, or a refusal of *what*, which needs it.
-
-    Raises:
-        SpecsolveError: Neither this polars nor an importable pyarrow reads
-            parquet.
-    """
+    """The library that reads and writes parquet here, or a refusal of *what*, which needs it."""
     if _polars_has_parquet():
         return 'polars'
     if find_spec('pyarrow') is not None:
@@ -80,12 +70,7 @@ def columns(path: Path) -> list[str]:
 
 
 def scan(source: str | Path | Sequence[Path]) -> pl.LazyFrame:
-    """*source* as a lazy table, read when it is collected; *source* has to outlive it.
-
-    Through pyarrow the footer is read now and the rows whole at the collect,
-    so nothing is pushed down into the file; a file gone by then raises
-    ``FileNotFoundError``, as polars' own scan does.
-    """
+    """*source* as a lazy table, read when it is collected; through pyarrow, whole, with nothing pushed down."""
     given = _one_or_many(source)
     if require('reading parquet') == 'polars':
         return pl.scan_parquet(given)
@@ -121,10 +106,9 @@ def _one_or_many(source: str | Path | Sequence[Path] | BinaryIO) -> str | Path |
 def _unviewed(kind: pa.DataType) -> pa.DataType:
     """*kind* with a string or binary view, also as a dictionary's values, made a large string or binary.
 
-    The views are cast on the pyarrow side. polars' own oldest IPC, which
-    writes no views, panics on 32-bit WebAssembly for a string column
-    broadcast from one literal, and pyarrow writes no dictionary of string
-    views to parquet.
+    Cast on the pyarrow side: polars' oldest IPC, which writes no views, panics
+    on 32-bit WebAssembly for a string column broadcast from one literal, and
+    pyarrow writes no dictionary of string views to parquet.
     """
     import pyarrow as pa
 

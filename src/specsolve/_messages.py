@@ -1,9 +1,4 @@
-"""The messages two modules raise, written once.
-
-A message raised from one place stays beside its ``raise``. One raised from two
-lives here, so the two cannot drift. The engine may import this module: it is a
-leaf that knows no YAML, schema or program.
-"""
+"""The messages two modules raise, written once so the two cannot drift; a leaf the engine may import."""
 
 from __future__ import annotations
 
@@ -15,18 +10,12 @@ from mathspec.errors import did_you_mean
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-#: How a datetime label prints: without the ``.000000`` that polars casts a
-#: whole second to.
+#: Without the ``.000000`` polars casts a whole second to.
 _DATETIME = '%Y-%m-%d %H:%M:%S%.f'
 
 
 def coordinate_expr(schema: Mapping[str, pl.DataType]) -> pl.Expr:
-    """``t=1, g=gas`` per row of a table holding the columns *schema* names, in its order.
-
-    The one way specsolve writes a coordinate, in a printed row and in a
-    refusal alike. A missing label writes ``null``, and an empty *schema*
-    writes ``''``.
-    """
+    """``t=1, g=gas`` per row of a table holding the columns *schema* names: the one way specsolve writes a coordinate."""
     parts: list[pl.Expr] = []
     for at, (dim, dtype) in enumerate(schema.items()):
         label = pl.col(dim)
@@ -141,12 +130,8 @@ def negative_window_message(name: str, widths: Sequence[int]) -> str:
 
 
 def unknown_name_message(kind: str, name: str, known: Iterable[str]) -> str:
-    """``unknown <kind> '<name>'``, plus the near miss, or every entry the name prefixes.
-
-    Single-line: it is raised as ``KeyError``, whose ``str`` reprs a newline.
-    """
+    """``unknown <kind> '<name>'`` and its near misses, on one line, as a ``KeyError``'s ``str`` reprs a newline."""
     candidates = sorted(known)
-
     family = [c for c in candidates if c.startswith(f'{name}_')]
     if family:
         return (
