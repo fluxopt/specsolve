@@ -243,14 +243,18 @@ def _named(tables: Mapping[str, pl.LazyFrame], name: str, kind: str) -> pl.LazyF
 
 @dataclass(frozen=True)
 class Expressions:
-    """How an answer values an expression: a deferred reader per declared name, and the reader of any other."""
+    """How an answer values an expression: a deferred reader per declared name, why one has none, and the reader of any other."""
 
     declared: Mapping[str, Callable[[], pl.DataFrame]] = field(default_factory=dict)
     #: ``None`` where there is no spec as written to compile one against.
     undeclared: Callable[[str | Mapping[str, object]], pl.DataFrame] | None = None
+    #: Why each declared name with no reader has none: the data it was archived from could not value it.
+    absent: Mapping[str, str] = field(default_factory=dict)
 
     def value(self, expression: str | Mapping[str, object]) -> pl.DataFrame:
         """*expression* valued, a declared name by its own reader first, so it answers off an archive with no model."""
+        if isinstance(expression, str) and expression in self.absent:
+            raise SpecsolveError(self.absent[expression])
         if isinstance(expression, str) and expression in self.declared:
             return self.declared[expression]()
         if self.undeclared is None:
@@ -653,7 +657,8 @@ class Result:
         """
         if not names and checked_kind(kind) == 'expression':
             self._readable('primal', 'the expressions')
-            names = tuple(self._unclosed('the expressions').declared)
+            expressions = self._unclosed('the expressions')
+            names = (*expressions.declared, *expressions.absent)
         elif not names:
             names = tuple(self._carried(kind))
         return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind))
@@ -673,10 +678,10 @@ class Result:
 
     def _whole(self) -> Answer:
         """This answer with every declared expression evaluated now, or the reason this data cannot evaluate it."""
-        declared = self._unclosed('the solution').declared
+        readers = self._unclosed('the solution')
         expressions: dict[str, pl.LazyFrame] = {}
-        absent: dict[str, str] = {}
-        for name, reader in declared.items():
+        absent = dict(readers.absent)
+        for name, reader in readers.declared.items():
             try:
                 expressions[name] = reader().lazy()
             except SpecsolveError as why:
@@ -701,22 +706,12 @@ class Result:
         return False
 
 
-def _absent(reason: str) -> Callable[[], pl.DataFrame]:
-    """A named expression's reader that raises *reason* at the read."""
-
-    def read() -> pl.DataFrame:
-        raise SpecsolveError(reason)
-
-    return read
-
-
 def read_result(out: Path, *, eager: bool) -> Result:
     """The result an archive holds under *out*, read into memory now where *eager*, else scanned, so *out* must outlive it."""
     answer = read_answer(out, eager=eager)
     expressions: dict[str, Callable[[], pl.DataFrame]] = {
         name: (lambda table=table: table.pipe(collected)) for name, table in answer.tables['expression'].items()
     }
-    expressions.update({name: _absent(why) for name, why in named_reasons(answer.reasons, 'expression').items()})
     tables = {kind: named for kind, named in answer.tables.items() if kind != 'expression'}
     no_dual_ray = (
         'a dual ray certifies that a model has no solution, and only the solver that found it infeasible holds one: '
@@ -726,7 +721,7 @@ def read_result(out: Path, *, eager: bool) -> Result:
     spec = out / 'spec.yaml'
     return Result(
         replace(answer, tables=tables),
-        Expressions(expressions),
+        Expressions(expressions, absent=named_reasons(answer.reasons, 'expression')),
         _no_dual_ray=no_dual_ray,
         _spec=to_spec(spec) if spec.is_file() else None,
     )
