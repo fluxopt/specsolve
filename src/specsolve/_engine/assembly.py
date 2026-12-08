@@ -53,6 +53,15 @@ if TYPE_CHECKING:
     from specsolve._sinks.tables import Ints
 
 
+@dataclass(frozen=True)
+class _ConstraintShare:
+    """One constraint's ``rows``, and its shares of the matrix and the quadratic matrix; ``None`` where it has none."""
+
+    rows: pl.DataFrame
+    matrix: pl.DataFrame | None
+    quadratic: pl.DataFrame | None
+
+
 #: The most columns or rows a model may reach for its build to collect in memory.
 IN_MEMORY_REACH = 250_000
 
@@ -219,20 +228,22 @@ class Assembly:
                 else self._timed('objective', None, self._build_objective, o)
             )
 
-        stacked = conditions.in_position_order(_stack([m for _, m, _ in built if m is not None], 'matrix'), ROW)
+        stacked = conditions.in_position_order(
+            _stack([share.matrix for share in built if share.matrix is not None], 'matrix'), ROW
+        )
         matrix_starts = _row_starts(stacked, self.n_rows)
         matrix = stacked.select(COL, COEFF).rechunk()
         self.lap('build', 'matrix', None)
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
         self.measured.nonzeros = matrix.height
-        qmatrix = _stack([q for _, _, q in built if q is not None], 'qmatrix')
+        qmatrix = _stack([share.quadratic for share in built if share.quadratic is not None], 'qmatrix')
         tables = sinks.SinkTables(
             cols=_stack(cols, 'cols'),
             obj=obj,
             quad=quad,
             qmatrix=conditions.in_position_order(qmatrix, ROW),
-            rows=conditions.in_position_order(_stack([r for r, _, _ in built], 'rows'), ROW),
+            rows=conditions.in_position_order(_stack([share.rows for share in built], 'rows'), ROW),
             matrix=matrix,
             sos=_stack(sets, 'sos'),
             row_starts=matrix_starts,
@@ -299,7 +310,8 @@ class Assembly:
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
         affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = self._constant_and_coefficients(name, c, placement, affected)
+        read = self._constant_and_coefficients(name, c, placement, affected)
+        share, coefficients = read.rows, read.matrix
         lo, hi = placement.start, placement.start + placement.height
         at = rows.get_column(ROW)
         first_row, last_row = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
@@ -391,9 +403,7 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
-    def _build_constraint(
-        self, name: str, c: program.Constraint
-    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+    def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
         """One constraint's ``rows``, its share of the matrix and its quadratic share.
 
         A row with no variable term is built: ``0 >= 10`` is infeasible. One
@@ -418,7 +428,7 @@ class Assembly:
         self.constraints[name] = placement
         self.n_rows += placement.height
         if terms is None:
-            return _stack([], 'rows'), None, None
+            return _ConstraintShare(_stack([], 'rows'), None, None)
         return self._constant_and_coefficients(name, c, placement, terms)
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
@@ -437,7 +447,7 @@ class Assembly:
 
     def _constant_and_coefficients(
         self, name: str, c: program.Constraint, placement: Placement, terms: ExpressionTerms
-    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+    ) -> _ConstraintShare:
         """Constraint *name*'s ``rows``, matrix share and quadratic share, read off *terms* of ``lhs - rhs``.
 
         A share is read only for the kinds of term handed over, so an update
@@ -488,7 +498,7 @@ class Assembly:
         rows = conditions.in_position_order(built, ROW)
         self.measured.constant[name] = _magnitude_range(rows, 'constant')
         if not linear and not quadratic:
-            return rows, None, None
+            return _ConstraintShare(rows, None, None)
         collapsed = {
             keys: _collapsed(share, keys, divisors, subject) for keys, share in zip(asked, shares, strict=True)
         }
@@ -496,7 +506,7 @@ class Assembly:
         if computed is not None:
             matrix, magnitudes = computed, (1.0, 1.0)
         self.measured.coefficients[name] = magnitudes
-        return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if quadratic else None
+        return _ConstraintShare(rows, matrix, collapsed[ROW, COL_L, COL_R][0] if quadratic else None)
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
         """*linear* placed on *placement*'s rows as ``(row, col, coeff)``, sorted in its query; ``None`` without a term."""
