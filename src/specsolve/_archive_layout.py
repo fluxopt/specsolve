@@ -152,22 +152,19 @@ def sweep_archive(
     """A sweep's archive at *out*, open for its answer to be written into slice by slice.
 
     Yields the directory the answer goes in and the writer that adds the run.
-    A directory archive is written where it lies: its spec, sources and axis
-    first, ``axis.json`` last of them, so a resume holds the data of the run
-    that finished it. ``catalog.parquet`` lands once the body ends without
-    raising, so an interrupted sweep leaves a directory that reads back the
-    slices it finished. A zip is staged beside *out* and packed at the end; an
-    interrupted one leaves nothing, and is not resumed.
-
     *tables* are as [`write_archive`][] takes them, *axis* as its ``to_dict``
-    writes it, and *key_name* is the column naming each slice.
+    writes it, and *key_name* is the column naming each slice. A directory
+    archive is written where it lies, ``axis.json`` last of its inputs, so a
+    resume holds the data of the run that finished it; ``catalog.parquet``
+    lands once the body ends without raising, so an interrupted sweep reads
+    back the slices it finished. A zip is staged beside *out* and packed at
+    the end; an interrupted one leaves nothing, and is not resumed.
 
-    A resume is refused where *tree* holds another spec, axis or sources than
-    this call passes, before anything is written: the slices on disk were
-    solved from what it holds. ``sweep.json`` names the keys and not the carry
-    or the lookahead, so the axis is compared as ``axis.json`` holds it. A
-    source is compared as the table it is written as, without its run, rather
-    than hashed: encoding it again costs what writing it did.
+    A resume is refused before anything is written where the directory holds
+    another spec, axis or sources, since its slices were solved from what it
+    holds. ``sweep.json`` names the keys and not the carry or the lookahead,
+    so the axis is compared as ``axis.json`` holds it; a source as the table
+    it is written as, since hashing it costs what writing it did.
 
     Raises:
         SpecsolveError: A resume from a spec, an axis or a source that differs, each named.

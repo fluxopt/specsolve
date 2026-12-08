@@ -626,9 +626,9 @@ class Sweep:
             )
             if not isinstance(expression, str):
                 raise SpecsolveError(no_model)
-            held = self._slices.get('expression', {})
+            answered = self._slices.get('expression', {})
             raise SpecsolveError(
-                f'{_nothing_to_read(ENTRIES["expression"], expression, held, self.records)} {no_model}'
+                f'{_nothing_to_read(ENTRIES["expression"], expression, answered, self.records)} {no_model}'
             )
         self._kind('expression', 'anything', per_window=per_window)
         return self._answered(self._evaluate(expression), per_window=per_window)

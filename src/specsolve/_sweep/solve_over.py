@@ -452,13 +452,12 @@ def as_built(
 ) -> Iterator[Slice]:
     """Each slice as it is built: its sources are its cut, and what the slice before it handed on.
 
-    This is the one place a carry is threaded, whether the slices are being
-    solved, read back on a resume, or rebuilt from an archive. *primals_of*
-    gives a slice's primal. It is asked for a slice only when the one after
-    it is asked for, so a caller that solves as it goes has the primal by
-    then, and it is never asked for the last slice, which hands nothing on.
-    A carry that collapses a dimension hands on the row at the horizon end,
-    never a lookahead row.
+    The one place a carry is threaded, whether the slices are solved, read
+    back on a resume, or rebuilt from an archive. *primals_of* is asked for a
+    slice's primal only once the slice after it is wanted, so a caller that
+    solves as it goes has it by then, and never for the last slice. A carry
+    that collapses a dimension hands on the row at the horizon end, never a
+    lookahead row.
     """
     handed: dict[str, pl.DataFrame] = {}
     before: Slice | None = None
@@ -492,14 +491,12 @@ def _tables_over(
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]]:
     """Each source a window cuts, by name: its table, its columns that hold labels of *dim*, and its strangers.
 
-    A parameter over *dim* is cut on its *dim* column, and a relation on every
-    column it declares over *dim*. One number is every window's number and is
-    not cut. A mapping or a sequence is spread over all of *dim*'s labels first, as
-    ``tidy_sources`` reads it, so a window cuts the same table a single solve attaches.
-    The strangers are the rows holding a null or a label *dim* does not have. They
-    are found once, and every window keeps them, so ``tidy_sources`` refuses them as
-    it does for a single solve. A table short of a column it is cut on is left
-    for ``tidy_sources`` to refuse.
+    A parameter over *dim* is cut on that column, a relation on each column it
+    declares over *dim*, and one number not at all. A mapping or a sequence is
+    spread over all of *dim*'s labels first, so a window cuts the table a
+    single solve attaches. The strangers, rows holding a null or a label *dim*
+    lacks, are found once and kept by every window, for ``tidy_sources`` to
+    refuse as it does for one solve; so is a table short of a column it is cut on.
 
     Raises:
         DataError: A label finer than a microsecond, which the cast that
@@ -887,8 +884,8 @@ def _serially(
 
     try:
         for position, current in enumerate(as_built(slices, plan, left)):
-            held = None if on_disk is None else on_disk.read_back(position, carried)
-            if held is None:
+            archived = None if on_disk is None else on_disk.read_back(position, carried)
+            if archived is None:
                 with _named_slice(current.key, position, len(slices)):
                     if model is None:
                         model = build(spec, current.sources)
@@ -896,9 +893,9 @@ def _serially(
                         model.update(current.sources)
                     answer = _answers(model._solve(options, starts[position]))
             else:
-                answer = held
+                answer = archived
             primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
-            if held is None and on_disk is not None:
+            if archived is None and on_disk is not None:
                 answer = on_disk.write(position, current.key, answer)
             last = (position, answer, primals)
             yield current.key, answer
@@ -934,7 +931,7 @@ def _pooled(
     """
     crosses = not isinstance(executor, ThreadPoolExecutor)
     memo: dict[str, tuple[Any, Any]] = {}  # pyrefly: ignore[explicit-any] — a source beside its encoding
-    held = [None if on_disk is None else on_disk.read_back(position) for position in range(len(slices))]
+    archived = [None if on_disk is None else on_disk.read_back(position) for position in range(len(slices))]
     futures = [
         None
         if answer is not None
@@ -946,9 +943,9 @@ def _pooled(
             options,
             starts[position],
         )
-        for position, (current, answer) in enumerate(zip(slices, held, strict=True))
+        for position, (current, answer) in enumerate(zip(slices, archived, strict=True))
     ]
-    for position, (current, answer, future) in enumerate(zip(slices, held, futures, strict=True)):
+    for position, (current, answer, future) in enumerate(zip(slices, archived, futures, strict=True)):
         if future is None:
             assert answer is not None, 'a slice is skipped only where the archive holds it'
             yield current.key, answer
