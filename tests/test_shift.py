@@ -1,11 +1,13 @@
-"""shift over ``examples/storage.yaml``, whose battery recurrence both lanes have to couple alike.
+"""shift and sum_back over models where both lanes have to couple neighbours alike.
 
-The small cases, an edge, a per-entity offset and each refusal, are in ``frozen/shift.yaml``.
+The small cases, an edge, a per-entity offset, a window and each refusal, are in ``frozen/shift.yaml`` and
+``frozen/sum_back.yaml``.
 """
 
 from __future__ import annotations
 
 import numpy as np
+import polars as pl
 import pytest
 
 from tests.conftest import DISPATCH_SPEC, EXAMPLES_DIR, override
@@ -13,6 +15,7 @@ from tests.differential import differential
 from tests.oracle import pd
 
 STORAGE_YAML = EXAMPLES_DIR / 'storage.yaml'
+WRAP = "shift(soc, along=snapshot, offset=1, edge='wrap')"
 
 
 @pytest.fixture
@@ -20,7 +23,6 @@ def storage_inputs():
     """A load that peaks above the fleet's capacity, so the battery is required and soc is coupled."""
     n_s = 48
     p_max = pd.Series({'wind': 80.0, 'gas': 70.0})
-    cost = pd.Series({'wind': 1.0, 'gas': 40.0})
     t = np.arange(n_s)
     load = pd.Series(
         (110 + 60 * np.sin(2 * np.pi * t / 24)).round(3),  # peaks above the fleet's 150
@@ -28,96 +30,53 @@ def storage_inputs():
     )
     return {
         'p_max': p_max,
-        'cost': cost,
+        'cost': pd.Series({'wind': 1.0, 'gas': 40.0}),
         'load': load,
         'snapshot': pd.RangeIndex(n_s, name='snapshot'),
         'generator': pd.Index(p_max.index, name='generator'),
     }
 
 
-def _soc_trace(result):
-    """(soc, prev-contribution inputs) as plain arrays, sorted by snapshot."""
-    return tuple(
-        result.to_pandas(name).set_index('snapshot')['value'].sort_index().to_numpy()
-        for name in ('soc', 'charge', 'discharge')
-    )
-
-
-def _storage_variant(replacement: str) -> str:
-    """``examples/storage.yaml`` with its wrap respelled as *replacement*."""
-    original = STORAGE_YAML.read_text()
-    wrap = "shift(soc, along=snapshot, offset=1, edge='wrap')"
-    assert wrap in original, 'examples/storage.yaml no longer spells the wrap this file rewrites'
-    return original.replace(wrap, replacement)
-
-
-def _dimmed(storage_inputs: dict) -> dict:
-    """The storage instance with its load eased, so an acyclic battery stays feasible."""
-    return {**storage_inputs, 'load': (storage_inputs['load'] * 0.93).round(3)}
-
-
-RAMP_SPEC = override(
-    DISPATCH_SPEC,
-    **{
-        'parameters.ramp_max': {'dims': ['generator']},
-        'constraints.ramp_up': {
-            'dims': ['snapshot', 'generator'],
-            'where': 'snapshot > 0',
-            'expression': 'p - shift(p, along=snapshot, offset=1) <= ramp_max',
-        },
-    },
-)
-
-
 class TestTheEdge:
-    """What a shift reads where it has no predecessor: nothing, the far end, or a fill."""
+    """What a shift reads where it has no neighbour: the far end, nothing, or a fill."""
 
-    def test_a_wrapping_edge_is_cyclic_on_both_lanes(self, storage_inputs):
-        """`edge='wrap'` closes the recurrence, so `soc[0]` reads the last label."""
-        data = storage_inputs
-
-        with differential(STORAGE_YAML, data, lp=True) as run:
-            assert float(run.model.solution['discharge'].max()) > 1e-3, (
-                'the battery must actually cycle for the model to be feasible'
+    @pytest.mark.parametrize(
+        ('shift', 'offset', 'edge_row', 'filled'),
+        [
+            pytest.param(WRAP, 1, None, False, id='wrap-closes-the-cycle'),
+            pytest.param('shift(soc, along=snapshot, offset=1)', 1, 0, False, id='the-first-row-is-dropped-#289'),
+            pytest.param('shift(soc, along=snapshot, offset=-1)', -1, -1, False, id='forward-drops-the-last-row-#837'),
+            pytest.param(
+                'shift(soc, along=snapshot, offset=-1, edge=0)', -1, -1, True, id='a-zero-edge-keeps-the-last-row-#830'
+            ),
+        ],
+    )
+    def test_the_battery_recurrence_holds_wherever_its_neighbour_exists(
+        self, storage_inputs, shift, offset, edge_row, filled
+    ):
+        """Every built row couples soc to its neighbour, and the edge row is dropped unless wrapped or filled."""
+        original = STORAGE_YAML.read_text()
+        assert WRAP in original, 'examples/storage.yaml no longer spells the wrap this test rewrites'
+        if edge_row is None:
+            data = storage_inputs
+        else:
+            data = {**storage_inputs, 'load': (storage_inputs['load'] * 0.93).round(3)}
+        with differential(original.replace(WRAP, shift), data, lp=True) as run:
+            soc, charge, discharge = (
+                run.result.to_pandas(name).set_index('snapshot')['value'].sort_index().to_numpy()
+                for name in ('soc', 'charge', 'discharge')
             )
-
-            soc, charge, discharge = _soc_trace(run.result)
-            assert np.allclose(soc, np.roll(soc, 1) + 0.9 * charge - discharge, atol=1e-6)
-
-    def test_shift_drops_the_row_it_has_no_predecessor_for_on_both_lanes(self, storage_inputs):
-        """``soc[0]`` has no predecessor, so it is absent there and the ``t=0`` row is not built (#289)."""
-        acyclic = _storage_variant('shift(soc, along=snapshot, offset=1)')
-        with differential(acyclic, _dimmed(storage_inputs)) as run:
-            soc, charge, discharge = _soc_trace(run.result)
-            assert np.allclose(soc[1:], soc[:-1] + 0.9 * charge[1:] - discharge[1:], atol=1e-6), (
-                'the recurrence holds from the second snapshot on'
-            )
-            assert run.model.constraints['soc_balance'].labels.values[0] == -1, (
-                't=0 is governed by its own bounds alone, so no row is built for it'
-            )
-
-    def test_a_forward_shift_drops_the_row_at_the_far_end_on_both_lanes(self, storage_inputs):
-        """`by=-1` is the mirror of the test above: the *last* snapshot has no successor (#837)."""
-        forward = _storage_variant('shift(soc, along=snapshot, offset=-1)')
-        with differential(forward, _dimmed(storage_inputs)) as run:
-            soc, charge, discharge = _soc_trace(run.result)
-            assert np.allclose(soc[:-1], soc[1:] + 0.9 * charge[:-1] - discharge[:-1], atol=1e-6), (
-                'the recurrence reads forwards, and holds up to the second-to-last snapshot'
-            )
-            assert run.model.constraints['soc_balance'].labels.values[-1] == -1, (
-                'the last snapshot has no successor, so no row is built for it'
-            )
-
-    def test_a_forward_shift_with_a_zero_edge_keeps_the_far_row_on_both_lanes(self, storage_inputs):
-        """`edge=0` fills what `by=-1` vacates, so the row at the far end survives (#830)."""
-        filled = _storage_variant('shift(soc, along=snapshot, offset=-1, edge=0)')
-        with differential(filled, _dimmed(storage_inputs)) as run:
-            soc, charge, discharge = _soc_trace(run.result)
-            assert run.model.constraints['soc_balance'].labels.values[-1] != -1, (
-                'edge=0 asks for a value at the boundary, so the last row is built rather than dropped'
-            )
-            assert np.allclose(soc[-1], 0.9 * charge[-1] - discharge[-1], atol=1e-6), (
-                'at the last snapshot the vacated successor contributes zero, not a wraparound'
+            neighbour = np.roll(soc, offset)
+            built = run.model.constraints['soc_balance'].labels.values != -1
+            if edge_row is None:
+                assert float(run.model.solution['discharge'].max()) > 1e-3, (
+                    'the battery must actually cycle for the wrapped model to be feasible'
+                )
+            else:
+                assert built[edge_row] == filled, 'the edge row is built exactly when the edge is filled'
+                neighbour[edge_row] = 0.0
+            assert np.allclose((soc - neighbour - 0.9 * charge + discharge)[built], 0.0, atol=1e-6), (
+                'every built row holds, and a filled edge reads zero rather than a wraparound'
             )
 
     def test_shift_semantics_are_positional_not_lexicographic(self, storage_inputs):
@@ -125,7 +84,6 @@ class TestTheEdge:
         labels = pd.Index([f't{i}' for i in range(len(storage_inputs['snapshot']))], name='snapshot')
         assert list(labels.sort_values()) != list(labels), 'the fixture is only a fixture if sorted != positional'
         data = {**storage_inputs, 'load': storage_inputs['load'].set_axis(labels), 'snapshot': labels}
-
         original = STORAGE_YAML.read_text()
         assert 'dtype: int' in original
         with differential(original.replace('dtype: int', 'dtype: str'), data):
@@ -134,21 +92,49 @@ class TestTheEdge:
     def test_a_where_on_dimension_coordinates_means_the_same_on_both_lanes(self):
         """`where: "snapshot > 0"` means the same on both lanes: a ramp that skips the first snapshot."""
         n_s = 12
-        rng = np.random.default_rng(11)
+        spec = override(
+            DISPATCH_SPEC,
+            **{
+                'parameters.ramp_max': {'dims': ['generator']},
+                'constraints.ramp_up': {
+                    'dims': ['snapshot', 'generator'],
+                    'where': 'snapshot > 0',
+                    'expression': 'p - shift(p, along=snapshot, offset=1) <= ramp_max',
+                },
+            },
+        )
         data = {
             'p_max': pd.Series({'wind': 80.0, 'gas': 200.0}),
             'cost': pd.Series({'wind': 1.0, 'gas': 40.0}),
             'ramp_max': pd.Series({'wind': 100.0, 'gas': 25.0}),  # binding on gas
             'load': pd.Series(
-                (rng.uniform(0.3, 0.9, n_s) * 200.0).round(3),
+                (np.random.default_rng(11).uniform(0.3, 0.9, n_s) * 200.0).round(3),
                 index=pd.RangeIndex(n_s, name='snapshot'),
             ),
+            'snapshot': pd.RangeIndex(n_s, name='snapshot'),
+            'generator': ['wind', 'gas'],
         }
-        data |= {'snapshot': pd.RangeIndex(n_s, name='snapshot'), 'generator': ['wind', 'gas']}
-
-        with differential(RAMP_SPEC, data) as run:
+        with differential(spec, data) as run:
             active = int((run.model.constraints['ramp_up'].labels != -1).sum())
             assert active == (n_s - 1) * 2, (
                 'the condition must bite: the first snapshot is dropped per generator, and an absent row on '
                 'the linopy lane carries label -1'
             )
+
+
+class TestAbsenceUnderAWindow:
+    def test_an_operand_carrying_a_constant_owes_the_window_of_constants(self):
+        """`x - p` puts a constant beside the variable in every lag, and each row owes the sum of its window's."""
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+            'parameters': {'p': {'dims': ['t']}},
+            'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
+            'constraints': {'w': {'dims': ['t'], 'expression': 'sum_back(x - p, along=t, window=2) >= 0'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
+        }
+        data = {'t': [0, 1, 2, 3], 'p': pd.DataFrame({'t': [0, 1, 2, 3], 'value': [1.0, 2.0, 3.0, 4.0]})}
+        with differential(spec, data) as run:
+            assert run.oracle == pytest.approx(10.0), 'the optimum pays exactly the constants the windows owe'
+            rows = run.model.constraints['w'].to_polars()
+            rhs = sorted(rows.group_by('labels').agg(pl.col('rhs').first())['rhs'].to_list())
+            assert rhs == [1.0, 3.0, 5.0, 7.0], 'each row owes its own window of constants, moved to the right'

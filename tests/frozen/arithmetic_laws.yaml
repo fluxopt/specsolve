@@ -339,3 +339,18 @@ cases:
     patch: {parameters.d: {dims: [g], missing: 0}, constraints.c: {dims: [t], expression: 'x / sum(w / d, over=g) >= 1'}}
     call: check
     expect: {raises: SchemaError, says: "the divisor contains 'd', which is declared missing: 0"}
+  - id: a-divisor-over-a-missing-row-under-a-folded-coefficient-reads-the-declared-zero
+    why: '`e` is `missing: 0` with no row at 1, so `b / (1 + e)` is 4 / 1 there and the row is `x * (4 + 4) <= 10`.'
+    spec:
+      dimensions: {i: {dtype: int, ordered: true}}
+      parameters: {a: {dims: [i]}, b: {dims: [i]}, e: {dims: [i], missing: 0}}
+      variables: {x: {dims: [i], bounds: {lower: 0, upper: 10}}}
+      constraints: {row: {dims: [i], expression: x * (a + b / (1 + e)) <= 10}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources:
+      i: [0, 1, 2]
+      a: {i: [0, 1, 2], value: [3.0, 4.0, 5.0]}
+      b: {i: [0, 1, 2], value: [1.0, 4.0, 2.0]}
+      e: {i: [0, 2], value: [2.0, 4.0]}
+    call: solve
+    expect: {primal: {x: [3.0, 1.25, 1.8518518518518519]}}

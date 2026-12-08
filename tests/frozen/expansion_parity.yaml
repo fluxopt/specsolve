@@ -1,0 +1,22 @@
+# Expansion: `macros:` and `expressions:` expand into ordinary program nodes before dispatch, so the lanes agree on them.
+# The rules for both live with the language's own suite (#1150); this is the model it expands, copied rather than
+# imported, because that suite travels with the language and this one does not.
+cases:
+  - id: a-macro-and-a-named-expression-mean-the-same-on-both-lanes
+    why: Wind, then solar, then gas meet each load, so the snapshots cost 72, 1220, 4720 and 7220.
+    spec:
+      dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
+      parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, load: {dims: [snapshot]}}
+      expressions: {total_generation: 'sum(p, over=generator)'}
+      macros: {weighted_sum: {args: [array, weights], kwargs: [over], template: 'sum(array * weights, over=over)'}}
+      variables: {p: {dims: [snapshot, generator], where: p_max > 0, bounds: {lower: 0, upper: p_max}}}
+      constraints: {balance: {dims: [snapshot], expression: total_generation == load}}
+      objective: {sense: minimize, expression: 'sum(weighted_sum(p, cost, over=generator))'}
+    sources:
+      snapshot: [0, 1, 2, 3]
+      generator: [wind, solar, gas]
+      p_max: {generator: [wind, solar, gas], value: [100.0, 60.0, 200.0]}
+      cost: {generator: [wind, solar, gas], value: [1.0, 2.0, 50.0]}
+      load: {snapshot: [0, 1, 2, 3], value: [72.0, 180.0, 250.0, 300.0]}
+    call: both
+    expect: {objective: 13232.0}

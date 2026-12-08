@@ -15,6 +15,7 @@ import specsolve as sps
 from specsolve.errors import DataError
 from tests.conftest import EXAMPLES_DIR, primal_by_coordinate, relation
 from tests.differential import RTOL, differential
+from tests.oracle import specsolve_linopy
 
 #: Irregular on purpose: two snapshots in the first period, three in the second,
 #: and one belonging to no period at all. A rectangular grid would let a wrong
@@ -44,19 +45,11 @@ class TestTheBoundaryOfEachGroup:
         path = tmp_path / 'spec.yaml'
         path.write_text(spec)
         sources = _grouped_sources()
-
         with pytest.raises(DataError, match=r'1 of them are shorter than that'):
             sps.solve(pyyaml.safe_load(spec), sources)
-
-        from tests.oracle import specsolve_linopy
-
         with pytest.raises(DataError, match=r'1 of them are shorter than that'):
             specsolve_linopy.build(path, sources)
 
-
-# ---------------------------------------------------------------------------
-# the teaching model
-# ---------------------------------------------------------------------------
 
 SEASONS = EXAMPLES_DIR / 'seasons.yaml'
 SEASONS_PAGE = Path('docs/examples/seasons.md')
@@ -104,8 +97,20 @@ objective:
 """
 
 
-def _partitioned(edge: str) -> str:
-    return PARTITIONED.replace('EDGE', edge)
+GROUPED = 'within=season_of[season]'
+
+
+def _with_strays(sources: dict) -> dict:
+    """The seasons sources with snapshots 98 and 99, which the relation sends to no season."""
+    snapshots = [1, 2, 3, 4, 5, 6, 7, 98, 99]
+    strays = pl.DataFrame({'snapshot': [98, 99], 'value': [1.0, 1.0]})
+    return {
+        **sources,
+        'snapshot': pl.DataFrame({'snapshot': snapshots}),
+        'season_of': relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None]),
+        'inflow': pl.concat([sources['inflow'], strays]),
+        'price': pl.concat([sources['price'], strays]),
+    }
 
 
 class TestTheTeachingModel:
@@ -115,65 +120,36 @@ class TestTheTeachingModel:
             assert run.oracle == pytest.approx(74.0, rel=RTOL), 'winter 50 and summer 24, agreed by both lanes'
             released = primal_by_coordinate(run.result, 'release', 'snapshot')
             held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-
         assert released[3] == pytest.approx(10.0), "winter's inflow leaves at winter's own best price"
         assert held[4] == pytest.approx(0.0), 'and winter closes where it opened, handing summer nothing'
         assert released[5] == pytest.approx(6.0), 'summer sells a snapshot before its inflow arrives'
         assert held[7] == pytest.approx(6.0), 'and closes holding what it opened with, three snapshots later'
-
         assert '74.0' in SEASONS_PAGE.read_text(), 'the page quotes an optimum this test does not hold'
 
-    def test_a_bare_partitioned_shift_vacates_each_group_s_first(self):
-        """Bare, the vacated position is each season's first and takes its row with it, so two rows drop."""
-        spec = _partitioned('within=season_of[season]')
-        with differential(spec, _seasons_sources()) as run:
-            assert run.result.is_ok, 'both lanes reach the same answer with two rows missing from it'
-        with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
-            omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
-        assert omitted['season_balance'] == 2, 'one row per season, not one for the whole axis'
-
-    def test_a_filled_partitioned_edge_builds_every_row(self):
-        """`edge=0` per group: the row survives and its first snapshot starts empty."""
-        spec = _partitioned('edge=0, within=season_of[season]')
-        with differential(spec, _seasons_sources()) as run:
-            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-        with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
-            assert built.diagnostics().omissions.is_empty(), 'a filled edge builds every row'
-        assert held[5] == pytest.approx(0.0), "summer's first snapshot starts from the 0 its own edge was filled with"
-
-    def test_the_axis_wrap_is_a_different_model(self):
-        """Wrapped over the whole axis, winter opens on summer's closing level, which is feasible, higher and wrong."""
-        with differential(_partitioned("edge='wrap'"), _seasons_sources()) as run:
-            assert run.oracle == pytest.approx(80.0, rel=RTOL), 'the whole axis as one cycle, worth 6 more to winter'
-            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-        assert held[1] == pytest.approx(6.0), "winter's first snapshot opens on what summer left"
-
-        with differential(_partitioned("edge='wrap', within=season_of[season]"), _seasons_sources()) as run:
-            assert run.oracle == pytest.approx(74.0, rel=RTOL), 'each season closed on itself, and 6 poorer for it'
-
     @pytest.mark.parametrize(
-        ('edge', 'omissions'),
+        ('edge', 'strays', 'objective', 'omissions', 'held'),
         [
-            pytest.param("edge='wrap', within=season_of[season]", 2, id='wrap'),
-            pytest.param('edge=0, within=season_of[season]', 2, id='zero'),
-            pytest.param('within=season_of[season]', 4, id='bare'),
+            pytest.param(GROUPED, False, 946.0, 2, {}, id='bare-vacates-each-season-s-first'),
+            pytest.param(f'edge=0, {GROUPED}', False, 62.0, 0, {5: 0.0}, id='a-filled-edge-builds-every-row'),
+            pytest.param("edge='wrap'", False, 80.0, 0, {1: 6.0}, id='the-axis-wrap-opens-winter-on-summer'),
+            pytest.param(f"edge='wrap', {GROUPED}", False, 74.0, 0, {}, id='a-grouped-wrap-closes-each-season'),
+            pytest.param(f"edge='wrap', {GROUPED}", True, 274.0, 2, {98: 0.0, 99: 0.0}, id='strays-under-wrap-#1061'),
+            pytest.param(f'edge=0, {GROUPED}', True, 262.0, 2, {98: 0.0, 99: 0.0}, id='strays-under-zero-#1061'),
+            pytest.param(GROUPED, True, 1146.0, 4, {98: 0.0, 99: 0.0}, id='strays-bare-#1061'),
         ],
     )
-    def test_coordinates_in_no_group_translate_from_nothing(self, edge, omissions):
-        """Two snapshots the relation sends nowhere are in no group and reach nothing under any edge (#1061)."""
-        sources = _seasons_sources()
-        snapshots = [1, 2, 3, 4, 5, 6, 7, 98, 99]
-        sources['snapshot'] = pl.DataFrame({'snapshot': snapshots})
-        sources['season_of'] = relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None])
-        for name in ('inflow', 'price'):
-            sources[name] = pl.concat([sources[name], pl.DataFrame({'snapshot': [98, 99], 'value': [1.0, 1.0]})])
-
-        spec = _partitioned(edge)
+    def test_an_edge_drops_the_rows_it_vacates_and_reads_no_group_from_another(
+        self, edge, strays, objective, omissions, held
+    ):
+        """A partitioned edge vacates each season's first, and a snapshot in no season reaches nothing (#1061)."""
+        sources = _with_strays(_seasons_sources()) if strays else _seasons_sources()
+        spec = PARTITIONED.replace('EDGE', edge)
         with differential(spec, sources) as run:
-            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+            assert run.oracle == pytest.approx(objective, rel=RTOL), 'the optimum each edge makes, on both lanes'
+            levels = primal_by_coordinate(run.result, 'soc', 'snapshot')
         with sps.build(pyyaml.safe_load(spec), sources) as built:
             omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
-
-        assert omitted['season_balance'] == omissions, f'{edge}: the two group-less snapshots build no row'
-        assert held[98] == pytest.approx(0.0), f'{edge}: and their levels sit in no balance at all'
-        assert held[99] == pytest.approx(0.0), f'{edge}: neither reads the other'
+        assert omitted.get('season_balance', 0) == omissions, 'one dropped row per vacated position, not per axis'
+        assert {snapshot: levels[snapshot] for snapshot in held} == pytest.approx(held), (
+            'the levels the edge decides: a fill, a wrap, or a stray left in no balance'
+        )

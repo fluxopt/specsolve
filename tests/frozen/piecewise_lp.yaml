@@ -61,7 +61,12 @@ cases:
     call: both
     lp: true
     tolerance: 1.0e-9
-    expect: {objective: 70.0, primal: {op_cost: [5.0, 20.0, 45.0]}}
+    expect: {objective: 70.0, columns: 9, rows: 18, primal: {op_cost: [5.0, 20.0, 45.0]}}
+  - <<: *lines
+    id: lp-and-convex-reach-one-optimum-and-lp-pays-for-its-twelve-weights-in-rows
+    why: Under minimisation both formulations of one convex curve are exact; `lp` declares no weight and writes a row a segment.
+    patch: {piecewise.cost_curve.method: convex, piecewise.cost_curve.links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
+    expect: {objective: 70.0, columns: 21, rows: 12}
   - id: a-curve-that-does-not-start-at-the-origin
     why: The first breakpoint has no predecessor and writes no row; the ray from the origin through it would force 30 for 13.
     spec: tests/frozen/models/piecewise_lp_lines.yaml

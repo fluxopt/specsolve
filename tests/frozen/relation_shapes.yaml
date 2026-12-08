@@ -1,29 +1,73 @@
-# relation shapes: a bare relation on both lanes, two columns over one dimension, and the two refusals.
+# relation shapes: a walk onto a product, a bare relation, two columns over one dimension, and the refusals.
+models:
+  - &gen_bus
+    dimensions: {generator: {dtype: str}, bus: {dtype: str}}
+    relations: {gen_bus: {key: generator, values: bus}}
+    parameters: {load: {dims: [bus]}, cap: {dims: [bus]}}
+    variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
+    constraints: {capped: {dims: [bus], expression: 'sum(load * p, over=generator, by=gen_bus[bus]) <= cap'}}
+    objective: {sense: maximize, expression: sum(p)}
+  # `g1` reaches both buses, `g2` one, and nothing reaches `c`.
+  - &bare
+    dimensions: {generator: {dtype: str}, bus: {dtype: str}}
+    relations: {connection: {key: [generator, bus], missing: absent}}
+    parameters: {limit: {dims: [bus]}, w: {dims: [generator]}}
+    variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
+    constraints: {capped: {dims: [bus], expression: 'sum(p, over=generator, by=connection[bus]) <= limit'}}
+    objective: {sense: maximize, expression: sum(p)}
+data:
+  - &connected
+    generator: [g1, g2]
+    bus: [a, b, c]
+    connection: {generator: [g1, g1, g2], bus: [a, b, b]}
+    limit: {bus: [a, b, c], value: [5.0, 5.0, 5.0]}
+    w: {generator: [g1, g2], value: [1.0, 2.0]}
+
 cases:
   - id: a-walk-onto-a-dimension-the-operand-carries-is-refused-and-names-the-rewrite
     why: A walk brings the dimension it lands on, so an operand that already carries it is refused.
-    spec:
-      dimensions: {generator: {dtype: str}, bus: {dtype: str}}
-      relations: {gen_bus: {key: generator, values: bus}}
-      parameters: {load: {dims: [bus]}, cap: {dims: [bus]}}
-      variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
-      constraints: {capped: {dims: [bus], expression: 'sum(load * p, over=generator, by=gen_bus[bus]) <= cap'}}
-      objective: {sense: maximize, expression: sum(p)}
+    spec: *gen_bus
     call: check
     expect: {raises: DimensionError, says: "sum(by=gen_bus[bus]) groups by ['bus'], which the expression already carries"}
-  - id: both-lanes-keep-the-pairs-a-bare-where-relates
-    why: The linopy lane reads a bare where as the relational lane does, one unit per related pair, rather than crashing (#1897).
-    spec:
-      dimensions: {generator: {dtype: str}, bus: {dtype: str}}
-      relations: {connection: {key: [generator, bus], missing: absent}}
-      parameters: {}
+  - id: the-factor-over-the-landed-dimension-multiplies-outside
+    why: The rewrite the refusal above names; each generator is weighed by its own bus's load, 4 under 1 and 2 under 2.
+    spec: *gen_bus
+    patch: {constraints.capped.expression: 'load * sum(p, over=generator, by=gen_bus[bus]) <= cap'}
+    sources:
+      generator: [g1, g2]
+      bus: [a, b]
+      gen_bus: {generator: [g1, g2], bus: [a, b]}
+      load: {bus: [a, b], value: [1.0, 2.0]}
+      cap: {bus: [a, b], value: [4.0, 4.0]}
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect: {objective: 6.0, primal: {p: {g1: 4.0, g2: 2.0}}}
+  - &bare_case
+    id: a-sum-through-a-bare-relation-counts-a-member-in-every-group-it-is-related-to
+    why: g1 is connected to both buses, so its term is in two sums and bus b holds both generators under one limit.
+    spec: *bare
+    sources: *connected
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect: {objective: 5.0}
+  - <<: *bare_case
+    id: a-constant-summed-through-a-bare-relation-reads-zero-where-nothing-reaches
+    why: The weights land on every bus a label reaches, a reads g1 alone, b both, and c the empty sum.
+    patch:
+      variables.x: {dims: [bus], bounds: {lower: 0, upper: 10}}
+      constraints.under: {dims: [bus], expression: 'x <= sum(w, over=generator, by=connection[bus])'}
+      objective.expression: sum(x)
+    expect: {objective: 4.0, primal: {x: {a: 1.0, b: 3.0, c: 0.0}}}
+  - <<: *bare_case
+    id: both-lanes-keep-the-pairs-a-bare-where-relates
+    why: The linopy lane reads a bare where as the relational lane does, one column per related pair, rather than crashing (#1897).
+    patch:
       variables: {x: {dims: [generator, bus], where: connection, bounds: {lower: 0, upper: 1}}}
       constraints: {}
-      objective: {sense: maximize, expression: sum(x)}
-    sources: {generator: [g1, g2], bus: [a, b], connection: {generator: [g1, g1, g2], bus: [a, b, b]}}
-    call: both
-    tolerance: 1.0e-9
-    expect: {objective: 3.0}
+      objective.expression: sum(x)
+    expect: {objective: 3.0, primal: {x: {'a,g1': 1.0, 'b,g1': 1.0, 'b,g2': 1.0}}}
   - id: both-lanes-carry-a-member-through-a-bare-relation-whose-two-roles-range-over-one-dimension
     why: start and covered are both snapshots, and the one start made opens the cheapest window, from 1 over 1 and 2.
     spec:
@@ -46,23 +90,12 @@ cases:
     expect: {objective: 2.0}
   - id: a-bare-relation-holding-a-pair-twice-is-refused
     why: A table has each coordinate at most once, and a bare relation's coordinate is the whole row.
-    spec:
-      dimensions: {generator: {dtype: str}, bus: {dtype: str}}
-      relations: {connection: {key: [generator, bus], missing: absent}}
-      parameters: {limit: {dims: [bus]}, w: {dims: [generator]}}
-      variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
-      constraints: {capped: {dims: [bus], expression: 'sum(p, over=generator, by=connection[bus]) <= limit'}}
-      objective: {sense: maximize, expression: sum(p)}
-    sources:
-      generator: [g1, g2]
-      bus: [a, b, c]
-      connection: {generator: [g1, g1, g2, g1], bus: [a, b, b, a]}
-      limit: {bus: [a, b, c], value: [5.0, 5.0, 5.0]}
-      w: {generator: [g1, g2], value: [1.0, 2.0]}
+    spec: *bare
+    sources: {<<: *connected, connection: {generator: [g1, g1, g2, g1], bus: [a, b, b, a]}}
     call: solve
     expect: {raises: DataError, says: 'relates 1 tuple(s) more than once: bus=a, generator=g1'}
   - id: a-where-compares-two-columns-of-one-relation-row-by-row
-    why: ends[bus0] != ends[bus1] excludes the self-loop l3 and nothing else.
+    why: ends[bus0] != ends[bus1] excludes the self-loop l3; flow enters at bus1, so the cheap a serves the load at c.
     spec:
       dimensions: {line: {dtype: str}, bus: {dtype: str}}
       relations: {ends: {key: line, values: {bus0: bus, bus1: bus}}}
@@ -79,5 +112,7 @@ cases:
       ends: {line: [l1, l2, l3], bus0: [a, b, c], bus1: [b, c, c]}
       load: {bus: [a, b, c], value: [0.0, 0.0, 5.0]}
       cost: {bus: [a, b, c], value: [1.0, 2.0, 3.0]}
-    call: solve
-    expect: {primal: {f: {l1: 5.0, l2: 5.0}}}
+    call: both
+    lp: true
+    tolerance: 1.0e-9
+    expect: {objective: 5.0, primal: {f: {l1: 5.0, l2: 5.0}, gen: {a: 5.0, b: 0.0, c: 0.0}}}

@@ -98,3 +98,10 @@ cases:
     sources: *two
     call: solve
     expect: {raises: SpecsolveError, says: separately and refuses them together}
+  - id: a-nonconvex-objective-is-refused-at-the-solve
+    why: HiGHS finds the curvature at the run, and its error code must not reach the caller.
+    spec: *cost
+    patch: {objective.expression: '-sum(p * p, over=g)'}
+    sources: *two
+    call: solve
+    expect: {raises: SpecsolveError, matches: not positive semidefinite}

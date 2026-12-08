@@ -24,15 +24,15 @@ RESERVES_YAML = EXAMPLES_DIR / 'reserves.yaml'
 OPTIMUM = 915.0
 
 
-def _drop_line(sources: dict, line: str) -> dict:
+def _drop_l2(sources: dict) -> dict:
     for key in ('line', 'cap', 'neg_cap', 'line_from', 'line_to'):
-        sources[key] = sources[key].filter(pl.col('line') != line)
+        sources[key] = sources[key].filter(pl.col('line') != 'l2')
     return sources
 
 
-def _drop_offer(sources: dict, offer: str) -> dict:
+def _drop_o2(sources: dict) -> dict:
     for key in ('offer', 'offer_cost', 'gen_of', 'market_of', 'tranche_of'):
-        sources[key] = sources[key].filter(pl.col('offer') != offer)
+        sources[key] = sources[key].filter(pl.col('offer') != 'o2')
     return sources
 
 
@@ -53,33 +53,9 @@ def _zero_zone_share(sources: dict) -> dict:
     return sources
 
 
-class TestReserves:
-    def test_both_lanes_and_the_lp_file_reach_the_hand_derived_optimum(self):
-        with differential(RESERVES_YAML, port_sources('reserves'), lp=True) as run:
-            assert run.oracle == pytest.approx(OPTIMUM, rel=RTOL), 'the linopy lane disagrees with the hand derivation'
-
-    @pytest.mark.parametrize(
-        ('mutate', 'direction'),
-        [
-            pytest.param(lambda s: _drop_line(s, 'l2'), 'dearer', id='a-parallel-edge-carries-real-flow'),
-            pytest.param(_uncap_exporter, 'cheaper', id='the-pullback-caps-the-exporting-bus'),
-            pytest.param(_repoint_dangling, 'cheaper', id='a-dangling-leg-carries-nothing-until-pointed'),
-            pytest.param(lambda s: _drop_offer(s, 'o2'), 'dearer', id='a-duplicate-pair-is-real-capacity'),
-            pytest.param(_zero_zone_share, 'dearer', id='an-incidence-weight-binds-the-zone'),
-        ],
-    )
-    def test_each_many_to_many_shape_moves_the_optimum(self, mutate, direction):
-        sources = mutate(dict(port_sources('reserves')))
-        with sps.solve(RESERVES_YAML, sources) as run:
-            assert run.is_ok, 'the mutation must re-price the model, not break it'
-            moved = run.objective > OPTIMUM if direction == 'dearer' else run.objective < OPTIMUM
-            assert moved, (
-                f'objective stayed at {run.objective} — the shape this mutation removes was '
-                f'decoration, and the model proves nothing about it'
-            )
-
-    def test_the_instance_actually_holds_every_shape(self):
-        """The mutations above prove effect; this pins presence, so neither can rot alone."""
+class TestEveryManyToManyShapeIsHeldAndMovesTheOptimum:
+    def test_the_instance_holds_every_shape_and_both_lanes_reach_the_hand_derived_optimum(self):
+        """The mutations below prove effect, this pins presence, and o4 sits at its two-pullback cap 0.25 * 80."""
         program = sps.check(RESERVES_YAML)
         maps = {name for name, r in program.relations.items() if 'offer' in {r.dim(k) for k in r.key}}
         assert maps == {'gen_of', 'market_of', 'tranche_of'}, 'the offer set is three-legged — the k-ary case'
@@ -92,14 +68,32 @@ class TestReserves:
         )
         assert endpoints.count({'from': 'b2', 'to': 'b1'}) == 2, 'l1 and l2 are parallel edges between one bus pair'
         assert any(row['to'] is None for row in endpoints), 'l4 dangles: line_to has no row for it, so its leg is open'
-        zones_of_g2 = port_sources('reserves')['zone_share'].filter(pl.col('generator') == 'g2')
+        zones_of_g2 = sources['zone_share'].filter(pl.col('generator') == 'g2')
         assert zones_of_g2.height == 2, 'g2 backs two zones — membership is many-to-many'
         assert set(zones_of_g2['value'].to_list()) == {0.5, 1.0}, 'and at different weights, so the value is a weight'
-
-    def test_the_offer_cap_is_two_pullbacks_through_two_legs(self):
-        """An offer's cap is ``at()`` through ``tranche_of`` times ``at()`` through ``gen_of``: o4 sits at 0.25 * 80."""
-        with differential(RESERVES_YAML, port_sources('reserves')) as run:
+        with differential(RESERVES_YAML, port_sources('reserves'), lp=True) as run:
+            assert run.oracle == pytest.approx(OPTIMUM, rel=RTOL), 'the linopy lane disagrees with the hand derivation'
             r = run.result.primal('r')
             assert r.filter(pl.col('offer') == 'o4')['value'][0] == pytest.approx(20.0, rel=RTOL), (
                 'o4 must sit at its tranche_frac * p_max cap for the cap to be binding'
+            )
+
+    @pytest.mark.parametrize(
+        ('mutate', 'direction'),
+        [
+            pytest.param(_drop_l2, 'dearer', id='a-parallel-edge-carries-real-flow'),
+            pytest.param(_uncap_exporter, 'cheaper', id='the-pullback-caps-the-exporting-bus'),
+            pytest.param(_repoint_dangling, 'cheaper', id='a-dangling-leg-carries-nothing-until-pointed'),
+            pytest.param(_drop_o2, 'dearer', id='a-duplicate-pair-is-real-capacity'),
+            pytest.param(_zero_zone_share, 'dearer', id='an-incidence-weight-binds-the-zone'),
+        ],
+    )
+    def test_each_many_to_many_shape_moves_the_optimum(self, mutate, direction):
+        sources = mutate(dict(port_sources('reserves')))
+        with sps.solve(RESERVES_YAML, sources) as run:
+            assert run.is_ok, 'the mutation must re-price the model, not break it'
+            moved = run.objective > OPTIMUM if direction == 'dearer' else run.objective < OPTIMUM
+            assert moved, (
+                f'objective stayed at {run.objective} — the shape this mutation removes was '
+                f'decoration, and the model proves nothing about it'
             )
