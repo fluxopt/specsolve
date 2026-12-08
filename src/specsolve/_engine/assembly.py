@@ -246,15 +246,11 @@ class Assembly:
     def splice(self, standing: BuiltModel, changed: Collection[str]) -> BuiltModel:
         """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
 
-        The tables a full build of the same data gives where [`numbers_only`][]
-        holds, each share spliced over its entry's run of indices. The measures
-        are *standing*'s, updated for what was read. The laps are ``splice``, a
-        row per entry read again, the ``objective``, then ``sink_tables``; a
-        constraint's coefficients are spliced within its row.
+        Where [`numbers_only`][] holds, the tables a full build of the data
+        gives. The laps are ``splice``, one per entry read again, ``sink_tables``.
 
         Raises:
-            DataError: A bound, constant, coefficient or objective the new
-                data leaves without a value, as a full build would.
+            DataError: A value the new data leaves out, as a full build would.
         """
         self.variables.update(standing.variables)
         self.constraints.update(standing.constraints)
