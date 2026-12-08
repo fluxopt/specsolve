@@ -15,6 +15,7 @@ from specsolve._archive_layout import _with_run
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve.errors import SpecsolveError
+from tests.conftest import sweep_shapes
 from tests.fixtures import DISPATCH_SPEC
 from tests.models import (
     BASIS_ONLY,
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from specsolve.types import Output, Result
+    from specsolve.types import Output, Result, Sweep
 
 EVERY: frozenset[Output] = frozenset(OUTPUTS)
 ACTIVITY: frozenset[Output] = frozenset({'activity'})
@@ -153,9 +154,12 @@ def alone() -> dict[str, Result]:
 
 class TestEveryShapeAnAnswerTakes:
     @pytest.mark.parametrize('kind', KINDS)
-    def test_a_sweep_reads_each_slice_as_that_slice_solved_alone(self, kind: str, alone: dict[str, Result]) -> None:
-        """Every output of every slice, and a scan collects to the read."""
-        sweep = sps.solve_over(DISPATCH_SPEC, _clear_of_ties(), OUTPUTS_SCENARIO, outputs=EVERY)
+    @pytest.mark.parametrize('swept', sweep_shapes())
+    def test_a_sweep_reads_each_slice_as_that_slice_solved_alone(
+        self, swept: Callable[..., Sweep], kind: str, alone: dict[str, Result], tmp_path: Path
+    ) -> None:
+        """Every output of every slice, whichever way the sweep ran and wherever its answer is read or scanned from."""
+        sweep = swept(tmp_path, DISPATCH_SPEC, _clear_of_ties(), OUTPUTS_SCENARIO, outputs=EVERY)
         read = getattr(sweep, kind)(ENTRY[kind])
         slices = read.partition_by('scenario', as_dict=True, include_key=False)
         assert {key for (key,) in slices} == set(alone), 'the sweep reads every scenario and no other'

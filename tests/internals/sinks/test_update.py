@@ -25,8 +25,10 @@ from tests.conftest import (
     UPDATE_GENERATORS,
     UPDATE_SNAPSHOTS,
     override,
+    port_sources,
     update_sources,
 )
+from tests.fixtures import expanded
 from tests.models import (
     KNAPSACK,
     UPDATE_PER_ROW,
@@ -524,3 +526,46 @@ class TestWhenTheSolverIsLoadedAgain:
             assert len(closed) == 1, 'the solver the push stopped on was closed once'
             got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name).objective
             assert got == pytest.approx(fresh.solve(solver_name).objective), 'a fresh build answers alike'
+
+
+def _moved(given: Any) -> Any | None:
+    """*given* with every number moved, keeping its sign, or ``None`` where it holds no number to move."""
+    if isinstance(given, float):
+        return given * 1.5
+    if not isinstance(given, pl.DataFrame) or 'value' not in given.columns:
+        return None
+    dtype = given.schema['value']
+    if dtype.is_float():
+        return given.with_columns(pl.col('value') * 1.5)
+    return given.with_columns(pl.col('value') * 2) if dtype.is_integer() else None
+
+
+def _first_difference(got: Any, expected: Any, path: Path) -> str | None:
+    """The first line where the files *got* and *expected* write part, or ``None`` where they write the same file."""
+    got.write(path / 'got.lp')
+    expected.write(path / 'expected.lp')
+    lines = [(path / name).read_text().splitlines() for name in ('got.lp', 'expected.lp')]
+    for number, (a, b) in enumerate(zip(*lines, strict=False), start=1):
+        if a != b:
+            return f'line {number}: {a!r}, a fresh build writes {b!r}'
+    return None if len(lines[0]) == len(lines[1]) else f'{len(lines[0])} lines, a fresh build writes {len(lines[1])}'
+
+
+class TestAPortUpdatedAnswersWhatAFreshBuildAnswers:
+    def test_each_number_of_a_port_updated_in_turn_writes_what_a_fresh_build_writes(
+        self, port: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """Each numeric parameter moved in turn on one model, then all put back in one update: a fresh build's LP file."""
+        spec = expanded(port['spec'])
+        given = port_sources(port['name'])
+        moves = {name: moved for name, table in sorted(given.items()) if (moved := _moved(table)) is not None}
+        assert moves, f'{port["name"]} has no number to move, so it checks nothing'
+        current = dict(given)
+        with sps.build(spec, given) as model, sps.build(spec, given) as first:
+            for name, moved in moves.items():
+                current[name] = moved
+                with sps.build(spec, current) as fresh:
+                    difference = _first_difference(model.update({name: moved}), fresh, tmp_path)
+                assert difference is None, f'after updating {name!r}, {difference}'
+            model.update({name: given[name] for name in moves})
+            assert _first_difference(model, first, tmp_path) is None, 'every number put back writes the first file'
