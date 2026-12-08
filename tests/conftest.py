@@ -32,7 +32,6 @@ import specsolve as sps
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
-from specsolve._sources import attachable
 from tests.fixtures import (  # noqa: F401
     DISPATCH_SPEC,
     expanded,
@@ -73,9 +72,10 @@ def port_sources(name: str) -> dict[str, Any]:
     program = expanded(spec if spec.exists() else EXAMPLES_DIR / f'{name}.yaml', 'piecewise').program
     timed = {d for d, dim in program.dimensions.items() if dim.dtype == 'datetime'}
     timed_roles = {name: {r for r, d in rel.columns if d in timed} for name, rel in program.relations.items()}
+    declared = {*program.parameters, *program.dimensions, *program.relations}
     tables = {}
     for key, value in data.items():
-        if key not in attachable(program):
+        if key not in declared:
             continue
         if isinstance(value, dict):
             value = pl.DataFrame(value)

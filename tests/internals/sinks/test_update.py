@@ -16,7 +16,6 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import COL
 from specsolve._sinks import SOLVERS
-from specsolve._sources import attachable
 from tests.conftest import (
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
@@ -71,7 +70,8 @@ NONUNIQUE_PRICES: dict[str, set[str]] = {'multi_period': {'within_cap'}}
 
 def _declared(given: dict[str, Any], program: Any) -> dict[str, Any]:
     """*given* less the names the model never declares, which `update` refuses and `build` ignores."""
-    return {name: value for name, value in given.items() if name in attachable(program)}
+    declared = {*program.parameters, *program.dimensions, *program.relations}
+    return {name: value for name, value in given.items() if name in declared}
 
 
 def _scaled(given: dict[str, Any], by: float) -> dict[str, Any]:
