@@ -7,8 +7,8 @@ place that takes a shortcut.
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import TYPE_CHECKING, assert_never
+from dataclasses import fields, replace
+from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec import program
@@ -196,29 +196,18 @@ def _substituted(node: program.Condition, settled: Mapping[program.Condition, bo
 
 def _regions_specialized(e: program.Expression, settled: Mapping[program.Condition, bool]) -> program.Expression:
     """*e* with each ``cases:`` region specialized, a named expression where it is read."""
-
-    def f(child: program.Expression) -> program.Expression:
-        return _regions_specialized(child, settled)
-
-    if isinstance(e, program.Constant | program.ParameterReference | program.VariableReference | program.Dual):
-        return e
-    if isinstance(e, program.Add | program.Multiply):
-        return replace(e, left=f(e.left), right=f(e.right))
-    if isinstance(e, program.Divide):
-        return replace(e, numerator=f(e.numerator), divisor=f(e.divisor))
-    if isinstance(e, program.Power):
-        return replace(e, base=f(e.base), exponent=f(e.exponent))
-    if isinstance(e, program.Negate | program.Sum | program.Join | program.Translate | program.WindowSum):
-        return replace(e, operand=f(e.operand))
-    if isinstance(e, program.ExpressionReference):
-        return replace(e, body=f(e.body))
     if isinstance(e, program.Cases):
         regions = tuple(
-            program.Region(when, f(r.value))
+            program.Region(when, _regions_specialized(r.value, settled))
             for r in e.regions
             if not _holds(when := program.Mask(_substituted(r.when.root, settled)), value=False)
         )
         if len(regions) == 1 and _holds(regions[0].when, value=True):
             return regions[0].value
         return replace(e, regions=regions)
-    assert_never(e)
+    children = {
+        f.name: _regions_specialized(value, settled)
+        for f in fields(e)
+        if isinstance(value := getattr(e, f.name), program.Expression)
+    }
+    return replace(e, **children) if children else e  # pyrefly: ignore[bad-argument-type] each field keeps its node type

@@ -18,7 +18,7 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension, Positions
 from specsolve._engine import assembly, conditions, queries, readback
-from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
+from specsolve._engine.assembly import Assembly, _collapsed, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term
@@ -793,7 +793,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             program = Spec(**spec).program
             built = model._built
-            builder = QueryBuilder(Scope(built.program, built.attached, built.variables))
+            builder = QueryBuilder(Scope(built.attached.program, built.attached, built.variables))
             terms = builder.expression(next(iter(program.constraints.values())).lhs, 'test').linear
             assert len(terms) == 2
 
@@ -1246,7 +1246,7 @@ class TestAttachingAnIndexToADimension:
             {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
         )
         keys = (ROW, COL_L, COL_R)
-        ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
+        ordered = _sorted_query(share.lazy(), keys, tuple(share.get_column(k).max() + 1 for k in keys)).collect()
         assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
 
 
@@ -1298,14 +1298,13 @@ class TestCollapsingAShare:
     def test_a_share_collapses_to_what_a_sort_and_a_group_by_give(
         self, stacked: pl.DataFrame, keys: tuple[str, ...]
     ) -> None:
-        """The collapse sums the runs its key order lays side by side, so it must match a group-by over them."""
+        """The share's query sorts it and the collapse sums the runs that order lays side by side, so together they match a group-by."""
         nonzero = pl.col(COEFF) != 0
         summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(COEFF).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
-        facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
-
-        share, _ = _collapsed_share(stacked, facts, keys)
+        sizes = tuple(stacked.get_column(k).max() + 1 for k in keys)
+        share, _ = _collapsed(_sorted_query(stacked.lazy(), keys, sizes).collect(), keys, (), 'a share')
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
 

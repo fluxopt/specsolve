@@ -84,14 +84,13 @@ def _matched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     from specsolve._engine import readback
 
     calls: list[str] = []
-    for name in ('matched_basis', 'matched_values'):
-        original = getattr(readback, name)
+    original = readback._place
 
-        def spied(*args: Any, _original: Any = original, _name: str = name, **kwargs: Any) -> Any:
-            calls.append(_name)
-            return _original(*args, **kwargs)
+    def spied(value: Any, *targets: Any) -> None:
+        calls.append('matched_basis' if len(targets) == 2 else 'matched_values')
+        return original(value, *targets)
 
-        monkeypatch.setattr(readback, name, spied)
+    monkeypatch.setattr(readback, '_place', spied)
     return calls
 
 

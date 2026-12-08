@@ -48,7 +48,8 @@ type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
 def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> ConstraintRow:
     """One built constraint row, spelled back out. See [`row`][specsolve._api.Model.row].
 
-    A label is cast to its dimension's type, so a wrong type and an unknown
+    Its terms are in the matrix's order, each coordinate one string, as a
+    row's variables may have different dimensions. A label is cast to its dimension's type, so a wrong type and an unknown
     ``Enum`` label fail alike.
 
     Raises:
@@ -89,10 +90,19 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     starts = model.tables.row_starts
     coefficients = model.tables.matrix.slice(int(starts[at]), int(starts[at + 1] - starts[at]))
     stated = model.tables.rows.slice(at, 1)
+    named = [
+        table.select(
+            pl.lit(variable).alias('variable'),
+            coordinate_expr(table.drop(COEFF).schema).alias('coordinate'),
+            pl.col(COEFF).alias('coefficient'),
+        )
+        for variable, table in _members(model.attached, model.variables, coefficients, COL, (COEFF,)).items()
+    ]
+    empty = pl.DataFrame(schema={'variable': pl.String, 'coordinate': pl.String, 'coefficient': pl.Float64})
     return ConstraintRow(
         name=name,
         coordinate=ordered,
-        terms=_named_terms(model, coefficients),
+        terms=pl.concat(named) if named else empty,
         sense=str(stated.item(0, 'sense')),
         constant=float(stated.item(0, 'constant')),
     )
@@ -141,42 +151,8 @@ def _members(
     return out
 
 
-def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
-    """``(variable, coordinate, coefficient)`` for one row's coefficients, in the matrix's order.
-
-    ``coordinate`` is one string, as a row's variables may have different dimensions.
-    """
-    wanted = coefficients[COL].to_numpy()
-    named = []
-    for variable, placement in model.variables.items():
-        inside = wanted[(wanted >= placement.start) & (wanted < placement.start + placement.height)]
-        if not inside.size:
-            continue
-        at = pl.Series('#position', inside - placement.start, dtype=pl.UInt32)
-        picked = placement.table.select(pl.col(COL), *(pl.col(d) for d in placement.dims)).select(pl.all().gather(at))
-        schema = placement.table.collect_schema()
-        rendered = coordinate_expr({d: schema[d] for d in placement.dims})
-        named.append(
-            picked.select(
-                pl.col(COL).alias(COL),
-                pl.lit(variable).alias('variable'),
-                rendered.alias('coordinate'),
-            ).pipe(collected)
-        )
-    owners = (
-        pl.concat(named)
-        if named
-        else pl.DataFrame(schema={COL: pl.Int64, 'variable': pl.String, 'coordinate': pl.String})
-    )
-    return (
-        coefficients.with_columns(pl.col(COL).cast(pl.Int64))
-        .join(owners.with_columns(pl.col(COL).cast(pl.Int64)), on=COL, how='left', maintain_order='left')
-        .select('variable', 'coordinate', pl.col(COEFF).alias('coefficient'))
-    )
-
-
 def file_names(model: BuiltModel) -> Names:
-    """Every column and row named by its entry at its coordinate, ``p(2030,wind)``.
+    """Every column and row named by its entry at its coordinate, ``p(2030,wind)``, in solver order.
 
     A label keeps the characters both LP and MPS readers take back and writes
     each other one as ``_``, so ``2030-01-01`` becomes ``2030_01_01``. An
@@ -187,42 +163,29 @@ def file_names(model: BuiltModel) -> Names:
         SpecsolveError: Two coordinates of one entry write as one name,
             which a reader would take for one column or refuse as a duplicate row.
     """
-    return Names(
-        columns=_entry_names(model.variables, 'variable'),
-        rows=_entry_names(model.constraints, 'constraint'),
-    )
-
-
-def _entry_names(placements: Mapping[str, conditions.Placement], kind: str) -> pl.Series:
-    """One kind's names in solver order: the entries are in build order, each index table in index order.
-
-    A label keeps only what LP reads back; ``(``, ``)`` and ``,`` are the name's own.
-    """
     names = []
-    for name, placement in placements.items():
-        dims = placement.dims
-        cleaned = [pl.col(d).cast(pl.String).str.replace_all(r"""[^\w!"#$%&'.;?@`{|}~]""", '_') for d in dims]
-        if cleaned:
-            spelled = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
-            frame = placement.table.select(*dims, spelled.alias('#name')).pipe(collected)
-        else:
-            frame = pl.DataFrame({'#name': [f'{name}()'] * placement.height}, schema={'#name': pl.String})
-        shared = frame.filter(pl.col('#name').is_duplicated())
-        if shared.height:
-            first = shared.filter(pl.col('#name') == shared.item(0, '#name')).head(2)
-            a, b = (tuple(first.row(i, named=True)[d] for d in dims) for i in range(2))
-            raise SpecsolveError(
-                f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, '#name')!r}. "
-                'A name keeps letters, digits and !"#$%&\'.;?@`{|}~ from a label and writes any other character '
-                'as _. Relabel one of the two, or write the file without names.'
-            )
-        names.append(frame.get_column('#name'))
-    return pl.concat(names) if names else pl.Series('#name', [], dtype=pl.String)
-
-
-def by_coordinate(attached: AttachedSources, placement: conditions.Placement, values: pl.Series) -> pl.LazyFrame:
-    """*values* [by coordinate][specsolve._engine.conditions.Placement.by_coordinate] of *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
-    return _as_strings(placement.by_coordinate(values), attached, placement.dims)
+    for kind, placements in (('variable', model.variables), ('constraint', model.constraints)):
+        spelled = []
+        for name, placement in placements.items():
+            dims = placement.dims
+            cleaned = [pl.col(d).cast(pl.String).str.replace_all(r"""[^\w!"#$%&'.;?@`{|}~]""", '_') for d in dims]
+            if cleaned:
+                text = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
+                frame = placement.table.select(*dims, text.alias('#name')).pipe(collected)
+            else:
+                frame = pl.DataFrame({'#name': [f'{name}()'] * placement.height}, schema={'#name': pl.String})
+            shared = frame.filter(pl.col('#name').is_duplicated())
+            if shared.height:
+                first = shared.filter(pl.col('#name') == shared.item(0, '#name')).head(2)
+                a, b = (tuple(first.row(i, named=True)[d] for d in dims) for i in range(2))
+                raise SpecsolveError(
+                    f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, '#name')!r}. "
+                    'A name keeps letters, digits and !"#$%&\'.;?@`{|}~ from a label and writes any other character '
+                    'as _. Relabel one of the two, or write the file without names.'
+                )
+            spelled.append(frame.get_column('#name'))
+        names.append(pl.concat(spelled) if spelled else pl.Series('#name', [], dtype=pl.String))
+    return Names(columns=names[0], rows=names[1])
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:
@@ -270,7 +233,7 @@ def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSou
 def reordered(
     attached: AttachedSources, placements: Mapping[str, conditions.Placement], tables: Mapping[str, pl.DataFrame]
 ) -> pl.Series:
-    """A saved solution's value tables back as the positional vector — the inverse of [`by_coordinate`][].
+    """A saved solution's value tables back as the positional vector — the inverse of [`_per_entry`][].
 
     A rebuild over the same spec and sources numbers the solver indices
     identically (docs/development/architecture.md, "The relational lane").
@@ -305,7 +268,6 @@ def reordered(
 
 
 def expressions_of(
-    compiled: program.Program,
     attached: AttachedSources,
     expression_node: ExpressionNode | None,
     variables: Mapping[str, conditions.Placement] | None = None,
@@ -313,11 +275,12 @@ def expressions_of(
 ) -> Expressions:
     """The deferred reads [`evaluate`][specsolve._answer.result.Result.evaluate] values an expression through.
 
-    With no *solution* the *compiled* program is a calculation, with no variables.
-    Without *expression_node* an undeclared expression has no reader.
+    With no *solution* the program *attached* holds is a calculation, with no
+    variables. The placements are a snapshot, which outlives an update or
+    ``close()``. Without *expression_node* an undeclared expression has no reader.
     """
-    builder = QueryBuilder(Scope(compiled, attached, dict(variables or {})), solution)
-    named = compiled.expressions
+    builder = QueryBuilder(Scope(attached.program, attached, dict(variables or {})), solution)
+    named = attached.program.expressions
 
     def reader(name: str, expression: program.Expression) -> Callable[[], pl.DataFrame]:
         return lambda: expression_table(name, expression, builder)
@@ -376,73 +339,38 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     return _as_strings(ordered, builder.scope.attached, dims)
 
 
-def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
-    """Another answer's basis, *columns* and *rows* as its readers return them, laid onto this build by coordinate.
+def _place(
+    value: pl.Expr,
+    *targets: tuple[np.ndarray, Mapping[str, conditions.Placement], Mapping[str, pl.LazyFrame]],
+) -> None:
+    """*value* off each table of a target's tables, written into its array at the same coordinate's solver index.
 
-    A column only this build holds starts at a bound, and a row starts basic,
-    so a row gained enters without moving the vertex. The result is
-    [`_counted`][] and [`seated`][specsolve._sinks.solver.seated].
-
-    Raises:
-        SpecsolveError: No status lands at a coordinate this build holds.
-    """
-    tables = model.tables
-    status = pl.col(VALUE).cast(BASIS_STATUSES).to_physical()
-    placed_columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
-    placed = _place(placed_columns, model.attached, model.variables, columns, status)
-    placed_rows = np.full(tables.row_count, BASIC, dtype=np.int8)
-    placed += _place(placed_rows, model.attached, model.constraints, rows, status)
-    _refuse_nothing_placed(placed)
-    return seated(tables, *_counted(placed_columns, placed_rows))
-
-
-def matched_values(model: BuiltModel, values: Mapping[str, pl.LazyFrame]) -> np.ndarray:
-    """A value per column from *values*' ``(dims…, value)`` tables, laid onto this build by coordinate; NaN where none lands.
+    Both sides join as strings, so ``3`` and ``'3'`` are one label. A table
+    whose columns are not its entry's dimensions and ``value`` is skipped.
 
     Raises:
-        SpecsolveError: No value lands at a coordinate this build holds.
+        SpecsolveError: Nothing lands, which would read as a start taken.
     """
-    out = np.full(model.tables.column_count, np.nan)
-    _refuse_nothing_placed(_place(out, model.attached, model.variables, values, pl.col(VALUE).cast(pl.Float64)))
-    return out
-
-
-def _refuse_nothing_placed(placed: int) -> None:
-    """Refuse a start that lands nowhere, which would read as a start taken."""
+    placed = 0
+    for into, placements, previous in targets:
+        positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
+        for name, placement in placements.items():
+            dims = list(placement.dims)
+            before = previous.get(name)
+            if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
+                continue
+            here = placement.by_coordinate(positions).select(
+                *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias('#order')
+            )
+            given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
+            found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
+            into[found['#order'].to_numpy()] = found[VALUE].to_numpy()
+            placed += found.height
     if not placed:
         raise SpecsolveError(
             'start= gives no value at any coordinate this model holds, so it would start nothing. Name the '
             'entries as the spec declares them, and their coordinates as the readers return them.'
         )
-
-
-def _place(
-    into: np.ndarray,
-    attached: AttachedSources,
-    placements: Mapping[str, conditions.Placement],
-    previous: Mapping[str, pl.LazyFrame],
-    value: pl.Expr,
-) -> int:
-    """*value* off each table of *previous*, written into *into* at the same coordinate's solver index; how many landed.
-
-    Both sides join as strings, so ``3`` and ``'3'`` are one label. A table
-    whose columns are not its entry's dimensions and ``value`` is skipped.
-    """
-    positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
-    placed = 0
-    for name, placement in placements.items():
-        dims = list(placement.dims)
-        before = previous.get(name)
-        if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
-            continue
-        here = by_coordinate(attached, placement, positions).select(
-            *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias('#order')
-        )
-        given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
-        found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
-        into[found['#order'].to_numpy()] = found[VALUE].to_numpy()
-        placed += found.height
-    return placed
 
 
 def _counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -490,12 +418,12 @@ def result(
         )
     )
     status = answer.status
-    quadratic = sorted(n for n, c in model.program.constraints.items() if declares_quadratic(c))
+    quadratic = sorted(n for n, c in model.attached.program.constraints.items() if declares_quadratic(c))
     no_duals = (
         None
         if answer.dual is not None
         else _no_duals_message(
-            discrete_variables(model), sorted(model.program.sos), status.termination_condition, quadratic
+            discrete_variables(model), sorted(model.attached.program.sos), status.termination_condition, quadratic
         )
     )
     if answer.dual_ray is not None:
@@ -511,6 +439,14 @@ def result(
         no_dual_ray = f'the model is infeasible, and the {solver_name} sink returned no dual ray to certify it. ' + (
             f'{ask}.' if ask else 'A ray comes from the simplex, so a run that never reached it has none to give.'
         )
+    solution = (
+        None if answer.primal is None else Solution(answer.primal, answer.dual, dict(model.constraints), no_duals)
+    )
+    expressions = (
+        Expressions()
+        if solution is None
+        else expressions_of(model.attached, expression_node, model.variables, solution)
+    )
     return Result(
         Answer(
             Record.of(
@@ -528,7 +464,7 @@ def result(
             reasons={} if no_duals is None else {'dual': {WHOLE: no_duals}},
             wording=status.solver_wording,
         ),
-        _expressions=_expressions(model, answer.primal, answer.dual, no_duals, expression_node),
+        _expressions=expressions,
         _dual_rays=rays,
         _no_dual_ray=no_dual_ray,
     )
@@ -561,21 +497,10 @@ def _per_entry(
 ) -> dict[str, pl.LazyFrame]:
     """A vector over the columns or the rows as one table per entry, in file order, over the index tables a rebuild replaces."""
     placements = getattr(model, entries)
-    return {name: by_coordinate(model.attached, placements[name], values) for name in getattr(model.program, entries)}
-
-
-def _expressions(
-    model: BuiltModel,
-    primal: pl.Series | None,
-    dual: pl.Series | None,
-    no_duals: str | None,
-    expression_node: ExpressionNode | None,
-) -> Expressions:
-    """[`expressions_of`][] at the solution *primal* and *dual* hold, over a snapshot that outlives an update or ``close()``."""
-    if primal is None:
-        return Expressions()
-    solution = Solution(primal, dual, dict(model.constraints), no_duals)
-    return expressions_of(model.program, model.attached, expression_node, model.variables, solution)
+    return {
+        name: _as_strings(placements[name].by_coordinate(values), model.attached, placements[name].dims)
+        for name in getattr(model.attached.program, entries)
+    }
 
 
 def evaluator(
@@ -588,14 +513,15 @@ def evaluator(
     """The reader of an expression the file never named, for saved *primals* and *duals* put back in *model*'s vector order."""
     primal = reordered(model.attached, model.variables, primals)
     dual = reordered(model.attached, model.constraints, duals) if duals is not None else None
-    evaluate = _expressions(model, primal, dual, no_duals, expression_node).undeclared
+    solution = Solution(primal, dual, dict(model.constraints), no_duals)
+    evaluate = expressions_of(model.attached, expression_node, model.variables, solution).undeclared
     assert evaluate is not None, 'a reader given a way to compile an expression reads an undeclared one'
     return evaluate
 
 
 def discrete_variables(model: BuiltModel) -> list[str]:
     """The variables *model* declared as anything but continuous."""
-    return sorted(n for n, v in model.program.variables.items() if v.domain != 'continuous')
+    return sorted(n for n, v in model.attached.program.variables.items() if v.domain != 'continuous')
 
 
 def _no_duals_message(
@@ -603,28 +529,23 @@ def _no_duals_message(
 ) -> str:
     """Why a solve that left values left no duals; a set prices nothing, even where a solver hands back a vector."""
 
-    def _quoted(names: Sequence[str]) -> str:
-        return ', '.join(f"'{n}'" for n in names)
+    def listed(names: Sequence[str], one: str, many: str) -> str:
+        return f'{", ".join(map(repr, names))} {one if len(names) == 1 else many}'
 
-    if quadratic_rows and not (discrete or sets):
-        return (
-            f"a quadratic constraint prices only under gurobi's QCPDual, which is off by default: "
-            f'{_quoted(quadratic_rows)} {"is" if len(quadratic_rows) == 1 else "are"} quadratic. Asking for those '
-            f'prices makes the solver take the convex path, so a nonconvex row that solves without '
-            f'them fails with them — which is why this is yours to ask for rather than ours to '
-            f"assume. Re-solve with solver_options={{'QCPDual': 1}} if the model is convex."
-        )
     if discrete or sets:
-        reasons = []
-        if discrete:
-            reasons.append(f'{_quoted(discrete)} {"is" if len(discrete) == 1 else "are"} not continuous')
-        if sets:
-            reasons.append(
-                f'{_quoted(sets)} {"is a special-ordered set" if len(sets) == 1 else "are special-ordered sets"}'
-            )
+        reasons = [listed(discrete, 'is not continuous', 'are not continuous')] if discrete else []
+        reasons += [listed(sets, 'is a special-ordered set', 'are special-ordered sets')] if sets else []
         return (
             f'duals are undefined for a mixed-integer model: {", and ".join(reasons)}. '
             f'Drop the integrality{" and the sets" if sets else ""} to price the LP relaxation instead.'
+        )
+    if quadratic_rows:
+        return (
+            f"a quadratic constraint prices only under gurobi's QCPDual, which is off by default: "
+            f'{listed(quadratic_rows, "is", "are")} quadratic. Asking for those '
+            f'prices makes the solver take the convex path, so a nonconvex row that solves without '
+            f'them fails with them — which is why this is yours to ask for rather than ours to '
+            f"assume. Re-solve with solver_options={{'QCPDual': 1}} if the model is convex."
         )
     return (
         f'the solver returned no dual solution, though the solve terminated '
@@ -636,10 +557,13 @@ def _no_duals_message(
 def matched_start(
     model: BuiltModel, start: Result | Mapping[str, Mapping[str, pl.LazyFrame]], solver_name: str
 ) -> Basis | np.ndarray:
-    """*start* laid onto *model*: a basis for an LP given one, else a value per column, NaN where none is given.
+    """*start* laid onto *model* by coordinate: a basis for an LP given one, else a value per column, NaN where none is given.
 
     *start* is an earlier answer, or a [`Start`][specsolve.types.Start]
-    already read. A mixed-integer model starts from values alone. A start of
+    already read. A basis's column only this build holds starts at a bound,
+    and its row starts basic, so a row gained enters without moving the
+    vertex; the basis is [`_counted`][] and [`seated`][specsolve._sinks.solver.seated].
+    A mixed-integer model starts from values alone. A start of
     values for an LP that *solver_name* takes with no known gain is warned of.
 
     Raises:
@@ -648,9 +572,16 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    discrete = model.tables.is_discrete
+    tables, discrete = model.tables, model.tables.is_discrete
     if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
-        return matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
+        columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
+        rows = np.full(tables.row_count, BASIC, dtype=np.int8)
+        _place(
+            pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
+            (columns, model.variables, given.get('variable_basis', {})),
+            (rows, model.constraints, given.get('constraint_basis', {})),
+        )
+        return seated(tables, *_counted(columns, rows))
     if not given.get('primal') and discrete:
         raise SpecsolveError(
             'start= gives this mixed-integer model a basis alone, and a basis starts only an LP. Give values '
@@ -660,7 +591,8 @@ def matched_start(
         raise SpecsolveError(
             "start= gives nothing to start from. Give a table under 'primal', 'variable_basis' or 'constraint_basis'."
         )
-    values = matched_values(model, given['primal'])
+    values = np.full(tables.column_count, np.nan)
+    _place(pl.col(VALUE).cast(pl.Float64), (values, model.variables, given['primal']))
     if discrete:
         return values
     partial = bool(np.isnan(values).any())

@@ -217,7 +217,7 @@ class TestExpressions:
 
     def test_a_dense_variable_is_read_back_with_nothing_to_fill(self) -> None:
         """A numeric `missing:` fills the coordinates a condition leaves out by a join, and a dense variable has none."""
-        term = _dense_under_a_condition(0)._solved_term('r')
+        term = _dense_under_a_condition(0).expression(R, 'test').constant[0]
         assert joins(term.table) == 0, '`r` has a value at every generator, so no join looks for one to fill'
 
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
@@ -380,12 +380,12 @@ class TestShapeOperators:
                 id='a variable by its condition',
             ),
             pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT)._parameter_term('pu'),
+                lambda: _with_pu(_EVERY_SNAPSHOT).expression(PU, 'test').constant[0],
                 ('generator',),
                 id='a parameter whole along one dimension',
             ),
             pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT.slice(1))._parameter_term('pu'),
+                lambda: _with_pu(_EVERY_SNAPSHOT.slice(1)).expression(PU, 'test').constant[0],
                 ('snapshot', 'generator'),
                 id='a parameter with a gap along both',
             ),

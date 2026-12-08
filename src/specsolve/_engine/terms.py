@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, NoReturn, assert_never
+from typing import TYPE_CHECKING, Literal, assert_never
 
 import polars as pl
 from mathspec import program
@@ -26,8 +26,6 @@ from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-
-    from polars._typing import JoinStrategy
 
     from specsolve._engine.scope import Scope
 
@@ -168,12 +166,15 @@ class Term:
         return [*indices, self.value_column]
 
 
-def refuse_a_term_without_the_dims(p: Term, dims: list[str], context: str, operator: str) -> NoReturn:
-    """Refuse a term an operator cannot act on: a constant one is valid YAML this engine cannot build.
+def refuse_a_term_without_the_dims(p: Term, dims: Sequence[str], context: str, operator: str) -> None:
+    """Refuse *p* where it lacks one of *dims*, which the operator acts along: a constant one is valid YAML this engine cannot build.
 
     A linear term was repeated along every dimension the operator reads
     ([`spread_term`][]), so one here is a malformed program.
     """
+    dims = [d for d in dims if d not in p.dims]
+    if not dims:
+        return
     if p.kind == 'constant':
         raise SpecsolveError(
             f'in {context}: {operator} acts along {dims}, which a constant term of the expression '
@@ -334,61 +335,37 @@ def region_over(region: program.Mask | None, dims: Sequence[str]) -> program.Mas
     return region if region is not None and set(region.dims) <= set(dims) else None
 
 
-def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[pl.LazyFrame, tuple[str, ...]]:
-    """*a*'s table joined to *right*, *b*'s renamed, on the dimensions they share, and the dimensions out, *a*'s first."""
-    joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], how)
-    return joined, a.dims + tuple(d for d in b.dims if d not in a.dims)
+def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
+    """``a * b``, ``a / b`` or ``a ** b``, joined on the dimensions they share and broadcast over the rest, *a*'s first.
 
-
-def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
-    """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
-
-    A divide joins left, so a divisor's gap is a null coefficient for the
-    refusal rather than a dropped term. Both sides' presences travel out: at a
-    read *c* may be a variable at its primal.
+    *b* carries a variable only in a product of two, which is one quadratic
+    term, its pairs ordered at assembly. A divide joins left, so a divisor's
+    gap is a null coefficient for the refusal rather than a dropped term; a
+    power joins inner, as a null would poison the coefficient rather than
+    report. Both sides' presences travel out: at a read *b* may be a variable
+    at its primal.
     """
-    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RIGHT}), 'left' if divide else 'inner')
-    if divide:
-        for presence in c.presences:
-            joined = presence.narrow(joined)
-
-    value, right = pl.col(a.value_column), pl.col(_RIGHT)
-    combined = value / right if divide else value * right
-    table = joined.with_columns(combined.alias(a.value_column)).select(*out_dims, *a.carried)
+    quadratic = b.kind == 'linear'
+    right = b.table.rename({COL: COL_2, COEFF: _RIGHT} if quadratic else {CONSTANT: _RIGHT})
+    joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
+    if op == '/':
+        joined = where_present(joined, b.presences)
+    dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
+    value, other = pl.col(a.value_column), pl.col(_RIGHT)
+    result = {'*': value * other, '/': value / other, '**': value.pow(other)}[op]
     if a.kind != 'constant':
         parameters = frozenset[str]()
-    elif divide:
+    elif op == '/':
         parameters = a.parameters
     else:
-        parameters = a.parameters | c.parameters
-    return replace(
-        a,
-        dims=out_dims,
-        table=table,
-        presences=a.presences + c.presences,
-        region=both_regions(a.region, c.region),
-        parameters=parameters,
-    )
-
-
-def to_the_power(a: Term, b: Term) -> Term:
-    """``a ** b``, both constant terms, inner-joined: a null would poison the coefficient rather than report."""
-    joined, out_dims = _paired(a, b, b.table.rename({CONSTANT: _RIGHT}), 'inner')
-    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(_RIGHT)).alias(CONSTANT)).select(*out_dims, CONSTANT)
+        parameters = a.parameters | b.parameters
     return Term(
-        out_dims,
-        table,
-        'constant',
+        dims,
+        joined.with_columns(result.alias(a.value_column)).select(
+            *dims, *([COL, COL_2, COEFF] if quadratic else a.carried)
+        ),
+        'quadratic' if quadratic else a.kind,
         presences=a.presences + b.presences,
         region=both_regions(a.region, b.region),
-        parameters=a.parameters | b.parameters,
-    )
-
-
-def times_variable(a: Term, b: Term) -> Term:
-    """``a * b`` where both carry a variable: one quadratic term, its pairs ordered at assembly."""
-    joined, out_dims = _paired(a, b, b.table.rename({COL: COL_2, COEFF: _RIGHT}), 'inner')
-    table = joined.with_columns((pl.col(COEFF) * pl.col(_RIGHT)).alias(COEFF)).select(*out_dims, COL, COL_2, COEFF)
-    return Term(
-        out_dims, table, 'quadratic', presences=a.presences + b.presences, region=both_regions(a.region, b.region)
+        parameters=parameters,
     )

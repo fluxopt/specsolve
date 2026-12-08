@@ -25,7 +25,7 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import landing, mapping, shift_keys, translate_term, walk_join, window_term
+from specsolve._engine.relations import landing, mapping, translate_term, walk_join, window_term
 from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
 from specsolve._engine.terms import (
     PRESENT,
@@ -33,6 +33,7 @@ from specsolve._engine.terms import (
     Presence,
     Term,
     both_regions,
+    combined,
     constant_scalar,
     fan_in,
     map_terms,
@@ -41,9 +42,6 @@ from specsolve._engine.terms import (
     refuse_a_term_without_the_dims,
     region_over,
     spread_term,
-    times_constant,
-    times_variable,
-    to_the_power,
     where_present,
 )
 from specsolve._messages import negative_window_message
@@ -184,12 +182,7 @@ class QueryBuilder:
         if isinstance(e, program.ParameterReference):
             return ExpressionTerms((self._parameter_term(e.name),))
         if isinstance(e, program.VariableReference):
-            if self.solution is not None:
-                return ExpressionTerms((self._solved_term(e.name),))
-            placement = self.scope.variables[e.name]
-            table = placement.table.select(*placement.dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
-            term = Term(placement.dims, table, 'linear', presences=self._variable_presences(e.name))
-            return ExpressionTerms((term.as_signed_variable(e.name, 1.0),))
+            return ExpressionTerms((self._variable_term(e.name),))
         if isinstance(e, program.Dual):
             assert self.solution is not None, (
                 f'in {self.context}: a dual reached a build — the language keeps one out of the math'
@@ -215,7 +208,7 @@ class QueryBuilder:
                 f'in {self.context}: a power over variables reached the query builder'
             )
             assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
-            return ExpressionTerms((to_the_power(a.constant[0], b.constant[0]),))
+            return ExpressionTerms((combined(a.constant[0], b.constant[0], '**'),))
         if isinstance(e, program.Sum):
             if isinstance(e.operand, program.Join) and e.operand.columns.axes:
                 columns = e.operand.columns
@@ -233,7 +226,13 @@ class QueryBuilder:
                 negative = widths.filter(pl.col(VALUE) < 0).unique().sort(VALUE).pipe(collected)
                 if negative.height:
                     raise DataError(negative_window_message(e.width, negative[VALUE].to_list()))
-            return self._shaped(e, shift_keys(self.scope, e), (e.along,))
+            amount = e.offset if isinstance(e, program.Translate) else e.width
+            named = self.scope.program.parameters[amount].dims if isinstance(amount, str) else ()
+            partition = e.partition
+            joined = () if partition is None else partition.joined_dims
+            grouped = set() if partition is None else {partition.dim(role) for role in partition.grouped}
+            keys = dict.fromkeys((e.along, *joined, *(d for d in named if d not in grouped)))
+            return self._shaped(e, tuple(keys), (e.along,))
         if isinstance(e, program.Cases):
             out = ExpressionTerms()
             for region in e.regions:
@@ -249,54 +248,47 @@ class QueryBuilder:
         assert_never(e)
 
     def _parameter_term(self, name: str) -> Term:
-        """A parameter as a constant term, present only at its rows under ``missing: absent``."""
+        """A parameter as a constant term, present only at its rows under ``missing: absent``.
+
+        The presence is keyed by the dimensions the rows leave a gap along: one
+        keyed by a dimension the rows are complete along is that many times
+        larger, and a ``cases:`` region widens it to the full product. A
+        coordinate has one row, so rows that number the distinct keys of the
+        rest times a dimension's size cover that dimension.
+        """
         dims = self.scope.program.parameters[name].dims
         table = self.scope.attached.parameters[name].select(*dims, pl.col(VALUE).cast(pl.Float64).alias(CONSTANT))
         present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(PRESENT))
         presences = ()
         if self.scope.absent(name):
-            keys = self._sparse_along(name, dims, present) if dims else dims
+            if name not in self._sparse_dims:
+                keys, rows = list(dims), self.scope.attached.parameter_rows[name]
+                for d in reversed(dims):
+                    rest = [k for k in keys if k != d]
+                    if not rest:
+                        continue
+                    distinct = present.select(rest).unique().select(pl.len()).pipe(collected).item()
+                    if distinct * self.scope.attached.dimensions[d].size == rows:
+                        keys, rows = rest, distinct
+                self._sparse_dims[name] = tuple(keys)
+            keys = self._sparse_dims[name]
             rows = present if keys == dims else present.select(*keys).unique()
             presences = (Presence(rows, keys, of=('parameter', name)),)
         return Term(dims, table, 'constant', presences=presences, parameters=frozenset({name}))
 
-    def _sparse_along(self, name: str, dims: tuple[str, ...], present: pl.LazyFrame) -> tuple[str, ...]:
-        """The dimensions parameter *name*'s rows leave a gap along, which alone key its presence.
+    def _variable_term(self, name: str) -> Term:
+        """A variable as a linear term, or at a read as its primal, a constant term with the linear term's presence.
 
-        A presence keyed by a dimension the rows are complete along is that
-        many times larger, and a ``cases:`` region widens it to the full
-        product. A coordinate has one row, so rows that number the distinct
-        keys of the rest times a dimension's size cover that dimension.
+        Only a ``missing: absent`` variable carries its placement's presence.
+        Read under a numeric ``missing:``, it is filled over the full product:
+        a nonlinear read such as ``0.5 ** x`` tells a value from no row.
         """
-        if name in self._sparse_dims:
-            return self._sparse_dims[name]
-        keys, rows = list(dims), self.scope.attached.parameter_rows[name]
-        for d in reversed(dims):
-            rest = [k for k in keys if k != d]
-            if not rest:
-                continue
-            distinct = present.select(rest).unique().select(pl.len()).pipe(collected).item()
-            if distinct * self.scope.attached.dimensions[d].size == rows:
-                keys, rows = rest, distinct
-        self._sparse_dims[name] = tuple(keys)
-        return tuple(keys)
-
-    def _variable_presences(self, name: str) -> tuple[Presence, ...]:
-        """The placement's presence of a ``missing: absent`` variable, keyed by as few dimensions as say it."""
-        present = self.scope.variables[name].present
-        if present is None or self.scope.program.variables[name].missing != 'absent':
-            return ()
-        return (present,)
-
-    def _solved_term(self, name: str) -> Term:
-        """A variable at its primal, as a constant term with its linear term's presence.
-
-        Under a numeric ``missing:`` it is filled over the full product: a
-        nonlinear read such as ``0.5 ** x`` tells a value from no row.
-        """
-        assert self.solution is not None
         placement, entry = self.scope.variables[name], self.scope.program.variables[name]
         dims = placement.dims
+        presences = () if placement.present is None or entry.missing != 'absent' else (placement.present,)
+        if self.solution is None:
+            table = placement.table.select(*dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
+            return Term(dims, table, 'linear', presences=presences).as_signed_variable(name, 1.0)
         keys = dims or (UNIT,)
         share = self.solution.primal.slice(placement.start, placement.height).alias(CONSTANT)
         rows = placement.table.select(*keys).with_columns(share)
@@ -304,7 +296,7 @@ class QueryBuilder:
             everywhere = self.scope.product(dims).select(*keys)
             filled = pl.col(CONSTANT).fill_null(float(entry.missing))
             rows = join_on(everywhere, rows, keys, 'left').with_columns(filled)
-        return Term(dims, rows.select(*dims, CONSTANT), 'constant', presences=self._variable_presences(name))
+        return Term(dims, rows.select(*dims, CONSTANT), 'constant', presences=presences)
 
     def _added_up(
         self, terms: ExpressionTerms, operand: program.Expression, *, absent: Literal['zero', 'spreads']
@@ -383,12 +375,12 @@ class QueryBuilder:
         )
         a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
         a_carrying, b_carrying = a.linear + a.quadratic, b.linear + b.quadratic
-        products = tuple(times_variable(t, u) for t in a.linear for u in b.linear)
-        products += tuple(times_constant(t, c) for t in a_carrying for c in b_one)
-        products += tuple(times_constant(t, c) for t in b_carrying for c in a_one)
+        products = tuple(combined(t, u) for t in a.linear for u in b.linear)
+        products += tuple(combined(t, c) for t in a_carrying for c in b_one)
+        products += tuple(combined(t, c) for t in b_carrying for c in a_one)
         products += tuple(
             replace(
-                times_constant(x, c),
+                combined(x, c),
                 parameters=(frozenset() if b_carrying else x.parameters)
                 | (frozenset() if a_carrying else c.parameters),
             )
@@ -422,7 +414,7 @@ class QueryBuilder:
                 present = pl.LazyFrame({PRESENT: [True]}).join(count, how='cross').filter(pl.col('#zeros') == 0)
                 present = present.select(PRESENT)
             divisor = replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
-        return map_terms(a, lambda p: times_constant(spread_term(self.scope, p, divisor.dims), divisor, divide=True))
+        return map_terms(a, lambda p: combined(spread_term(self.scope, p, divisor.dims), divisor, '/'))
 
     def _shaped(
         self,
@@ -463,22 +455,18 @@ class QueryBuilder:
         """
         if isinstance(e, program.WindowSum):
             return self._empty_sums(window_term(self.scope, p, e, self.context))
-        if isinstance(e, program.Join):
-            missing = [d for d in e.columns.dropped_dims if d not in p.dims]
-            if missing:
-                refuse_a_term_without_the_dims(p, missing, self.context, 'at(by=)')
-            return replace(self._remap_term(p, e.columns), presences=self._pulled_back(p, e.columns))
-        if isinstance(e.operand, program.Join) and e.operand.columns.axes:
-            columns = e.operand.columns
-            missing = [d for d in columns.dropped_dims if d not in p.dims]
-            if missing:
-                over = list(columns.dropped_dims)
-                refuse_a_term_without_the_dims(p, missing, self.context, f'sum(by=) over {over}')
-            return self._empty_sums(self._remap_term(p, columns))
+        joined = e if isinstance(e, program.Join) else e.operand
+        if isinstance(joined, program.Join) and (joined is e or joined.columns.axes):
+            lookup, columns = joined is e, joined.columns
+            operator = 'at(by=)' if lookup else f'sum(by=) over {list(columns.dropped_dims)}'
+            refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, operator)
+            relation = mapping(self.scope.attached.relations, columns)
+            table, dims = walk_join(p.table, relation, columns, p.dims, p.carried)
+            remapped = Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
+            return replace(remapped, presences=self._pulled_back(p, columns)) if lookup else self._empty_sums(remapped)
+        assert isinstance(e, program.Sum), 'a lookup is a join'
         over = tuple(axis.dimension for axis in e.over)
-        missing = [d for d in over if d not in p.dims]
-        if missing:
-            refuse_a_term_without_the_dims(p, missing, self.context, f'sum(over={list(over)})')
+        refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
         summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)
@@ -528,11 +516,6 @@ class QueryBuilder:
             return Presence(*walk_join(widened, table, a, p.dims))
 
         return tuple(pulled(x) for x in p.presences)
-
-    def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
-        table, dims = walk_join(p.table, mapping(self.scope.attached.relations, columns), columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.

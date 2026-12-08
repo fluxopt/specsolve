@@ -19,7 +19,7 @@ from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mappin
 from specsolve._engine.scope import UNIT, join_on, missing_value, position_column
 from specsolve._engine.terms import PRESENT, Presence, where_present
 from specsolve._messages import position_out_of_range_message, short_groups_message
-from specsolve._names import CONSTANT, LABEL, POSITION, VALUE
+from specsolve._names import CONSTANT, LABEL, VALUE
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -147,13 +147,9 @@ class _ConditionWalk:
             lambda f, alias: self.scope.parameter_join(f, parameter, self.dims, alias, subject, how),
         )
 
-    def _assert_inside(self, reading: str, dimension: str) -> None:
-        assert dimension in self.dims, f'where-comparison on {reading} is outside the dimensions {list(self.dims)}'
-
     def _join_relation(self, relation: str, dims: tuple[str, ...], column: str | None) -> str:
         """*relation* read at *dims*: its *column*, or under ``None`` whether it has a row."""
-        for dim in dims:
-            self._assert_inside(f"relation '{relation}' reading dimension '{dim}'", dim)
+        assert set(dims) <= set(self.dims), f"relation '{relation}' is read outside the dimensions {list(self.dims)}"
         shape = self.scope.program.relations[relation]
         roles = shape.key or shape.roles
         assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
@@ -171,14 +167,9 @@ class _ConditionWalk:
 
     def _join_reduction(self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]) -> str:
         """The table a leaf reduces its own product to, joined on by *on*."""
-        for dimension in on:
-            self._assert_inside(f'where {label}', dimension)
+        assert set(on) <= set(self.dims), f'where {label} is read outside the dimensions {list(self.dims)}'
         alias = f'__where {label} {next(self.serial)}__'
         return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
-
-    def _holding(self, operand: program.Mask, dims: tuple[str, ...], alias: str) -> pl.LazyFrame:
-        """``(dims…, alias)``, true where *operand* holds and no row elsewhere."""
-        return narrowed(self.scope, dims, operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
 
     def walk(self, p: program.Condition) -> pl.Expr:
         """*p* as a boolean column of the walk's table, its leaves joined on as they are reached."""
@@ -189,12 +180,17 @@ class _ConditionWalk:
                 column = column.fill_null(fill)
             return _COMPARED[p.op](column, pl.lit(p.value))
         if isinstance(p, program.ExpressionComparison):
-            left, right = (_values(scope, side) for side in (p.left, p.right))
-            columns = tuple(
-                self._join_reduction('value', lambda a, v=values: v.rename({CONSTANT: a}), on)
-                for values, on in (left, right)
-            )
-            return _COMPARED[p.op](pl.col(columns[0]), pl.col(columns[1]))
+            # in-function: the query builder imports this module
+            from specsolve._engine.queries import QueryBuilder
+
+            builder, columns = QueryBuilder(scope), list[str]()
+            for side in (p.left, p.right):
+                terms = builder.expression(side, 'a where comparing expressions')
+                assert not (terms.linear or terms.quadratic), 'a where compares expressions free of variables'
+                on = scope.spanned(terms.constant)
+                values = builder.summed_onto(terms.constant, scope.product(on), absent='spreads').select(*on, CONSTANT)
+                columns.append(self._join_reduction('value', lambda a, v=values: v.rename({CONSTANT: a}), on))
+            return _COMPARED[p.op](*map(pl.col, columns))
         if isinstance(p, program.CountComparison):
             if not scope.attached.dimensions[p.over].size:
                 return _COMPARED[p.op](pl.lit(0), pl.lit(p.value))
@@ -212,25 +208,30 @@ class _ConditionWalk:
         if isinstance(p, program.TranslatedCondition):
             on = scope.in_dimension_order(p.dims)
             assert p.along in on, f"a shift along '{p.along}' is read at a table carrying it"
-            grouping = Grouping.of(scope.attached, p.along, None)
+            grouping, passed = Grouping.of(scope.attached, p.along, None), narrowed(scope, on, p.operand).select(*on)
+            moved = pl.col(GROUP_RANK) + p.offset
             alias = self._join_reduction(
                 f'shift {p.along}',
-                lambda a: grouping.remap(self._holding(p.operand, on, a), [a], on, moved=pl.col(GROUP_RANK) + p.offset),
+                lambda a: grouping.remap(passed.with_columns(pl.lit(value=True).alias(a)), [a], on, moved=moved),
                 on,
             )
             return pl.col(alias).fill_null(value=False)
         if isinstance(p, program.JoinedCondition):
-            on = scope.in_dimension_order(p.dims)
             dims = scope.in_dimension_order(p.operand.dims)
-            relation = mapping(scope.attached.relations, p.columns)
+            relation, passed = (
+                mapping(scope.attached.relations, p.columns),
+                narrowed(scope, dims, p.operand).select(*dims),
+            )
             alias = self._join_reduction(
                 f'at {p.columns.name}',
-                lambda a: walk_join(self._holding(p.operand, dims, a), relation, p.columns, dims, [a])[0],
-                on,
+                lambda a: walk_join(passed.with_columns(pl.lit(value=True).alias(a)), relation, p.columns, dims, [a])[
+                    0
+                ],
+                scope.in_dimension_order(p.dims),
             )
             return pl.col(alias).fill_null(value=False)
         if isinstance(p, program.DimensionComparison):
-            self._assert_inside(f"dimension '{p.name}'", p.name)
+            assert p.name in self.dims, f"dimension '{p.name}' is read outside the dimensions {list(self.dims)}"
             column = pl.col(p.name).cast(pl.String) if isinstance(p.value, str) else pl.col(p.name)
             return _COMPARED[p.op](column, pl.lit(p.value))
         if isinstance(p, program.DimensionPosition):
@@ -286,45 +287,34 @@ class _ConditionWalk:
         assert_never(p)
 
     def _compare_position(self, p: program.DimensionPosition) -> pl.Expr:
-        """``position(d)`` compared, counted from 0 along the dimension or inside each group of its partition.
+        """``position(d)`` compared, counted from 0 inside each group of its partition, the dimension one group without one.
 
-        A position counted from the end resolves against the size of the
-        dimension or of each group, and one no coordinate occupies is refused:
-        a boundary clause that seeds no row leaves the recurrence unanchored.
+        A position counted from the end resolves against the size of its
+        group, and one no coordinate occupies is refused: a boundary clause
+        that seeds no row leaves the recurrence unanchored.
 
         Raises:
             DataError: A position outside the dimension, or outside some group.
         """
         attached = self.scope.attached
-        if p.partition is None:
-            self._assert_inside(f"dimension '{p.name}'", p.name)
-            size = attached.dimensions[p.name].size
-            at = p.position + size if p.position < 0 else p.position
-            if not 0 <= at < size:
-                raise DataError(position_out_of_range_message(p.name, p.op, p.position, at, size))
-            alias = self._once(
-                f'__where position {p.name}__',
-                lambda f, alias: f.join(
-                    attached.dimensions[p.name].table.select(
-                        pl.col(LABEL).alias(p.name), pl.col(POSITION).alias(alias)
-                    ),
-                    on=p.name,
-                    how='left',
-                ),
-            )
-            return _COMPARED[p.op](pl.col(alias), pl.lit(at))
-        grouping = Grouping.of(attached, p.partition.along_dim, p.partition)
-        for dim in grouping.keys:
-            self._assert_inside(f"dimension '{dim}'", dim)
+        grouping = Grouping.of(attached, p.name if p.partition is None else p.partition.along_dim, p.partition)
+        assert set(grouping.keys) <= set(self.dims), f'position({p.name}) is read outside {list(self.dims)}'
         needed = p.position + 1 if p.position >= 0 else -p.position
-        sizes = grouping.table.select(*grouping.key, GROUP_SIZE).unique().pipe(collected)
-        named = (row[0] if len(grouping.key) == 1 else row[:-1] for row in sizes.iter_rows() if row[-1] < needed)
-        if short := sorted(str(group) for group in named):
-            raise DataError(short_groups_message(p.name, p.partition.name, p.op, p.position, short))
+        if p.partition is None:
+            size = attached.dimensions[p.name].size
+            if size < needed:
+                at = p.position + size if p.position < 0 else p.position
+                raise DataError(position_out_of_range_message(p.name, p.op, p.position, at, size))
+        else:
+            sizes = grouping.table.select(*grouping.key, GROUP_SIZE).unique().pipe(collected)
+            named = (row[0] if len(grouping.key) == 1 else row[:-1] for row in sizes.iter_rows() if row[-1] < needed)
+            if short := sorted(str(group) for group in named):
+                raise DataError(short_groups_message(p.name, p.partition.name, p.op, p.position, short))
         target = pl.lit(p.position) if p.position >= 0 else pl.col(GROUP_SIZE) + p.position
         offset = pl.col(GROUP_RANK) - target
+        partition = '' if p.partition is None else f' by {p.partition.name}'
         alias = self._once(
-            f'__where position {p.name} by {p.partition.name}__',
+            f'__where position {p.position} of {p.name}{partition}__',
             lambda f, alias: f.join(
                 grouping.table.select(pl.col(LABEL).alias(p.name), *grouping.joined, offset.alias(alias)),
                 on=list(grouping.keys),
@@ -332,25 +322,6 @@ class _ConditionWalk:
             ),
         )
         return _COMPARED[p.op](pl.col(alias), pl.lit(0)).fill_null(value=False)
-
-
-def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple[str, ...]]:
-    """One side of a comparison of expressions as ``(dims…, CONSTANT)``, and its dimensions.
-
-    Read by the query builder, so it cannot drift from the rows; a null
-    spreads, which the comparison reads as false.
-    """
-    # in-function: the query builder imports this module
-    from specsolve._engine.queries import QueryBuilder
-
-    builder = QueryBuilder(scope)
-    terms = builder.expression(side, 'a where comparing expressions')
-    assert not (terms.linear or terms.quadratic), (
-        'a where compares expressions the language keeps every variable out of'
-    )
-    dims = scope.spanned(terms.constant)
-    added = builder.summed_onto(terms.constant, scope.product(dims), absent='spreads')
-    return added.select(*dims, CONSTANT), dims
 
 
 def _false_without_a_row(mask: program.Mask, name: str, scope: Scope) -> bool:
