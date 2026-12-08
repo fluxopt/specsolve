@@ -1,22 +1,12 @@
 """What every verb takes, and how it is read: a spec through [`as_program`][], its sources through [`tidy_sources`][] and [`encoded`][].
 
-[`as_program`][] is the one function every verb compiles a spec through. An
-expression the file never named passes through it too: [`expression_node`][]
-splices it into the spec as a named one and compiles the whole spec again.
 This sits above both lanes because nothing in the engine or a sink may see the
-spec as written (docs/development/architecture.md, hard rule 2).
-
-A caller's table is read through the Arrow PyCapsule protocol, so neither
-pyarrow nor pandas is a dependency. A ``pandas.Series`` is unwrapped first, and
-only when pandas is already imported. An ``xarray.DataArray`` is not a table
-and is not read.
-
-A source is checked in two halves. Its shape — its columns, their types, no
-null — is asked by [`tidy_sources`][], the one function both lanes read data
-through. Its content — every label one its dimension has, no coordinate
-twice, none missing where the spec refuses that — is asked by [`encoded`][],
-once each label is in its dimension's own type. What the model makes of the
-data after that is [`attach`][specsolve._engine.attaching.attach]'s.
+spec as written (docs/development/architecture.md, hard rule 2). A caller's
+table is read through the Arrow PyCapsule protocol, and pandas only when it is
+already imported, so neither pyarrow nor pandas is a dependency. A source's
+shape is checked by [`tidy_sources`][], the one function both lanes read data
+through, and its content by [`encoded`][], once each label is in its
+dimension's own type.
 """
 
 from __future__ import annotations
@@ -55,19 +45,12 @@ if TYPE_CHECKING:
 # the spec
 # ---------------------------------------------------------------------------
 
-#: Anything a verb takes as the spec: a YAML path, a mapping, or a ``Spec``
-#: with its ``piecewise:`` blocks written out. Not a ``Program``: compiling has
-#: no inverse.
+#: Not a ``Program``: compiling has no inverse.
 type SpecLike = str | Path | Mapping[str, object] | Spec
 
 
 def as_spec(spec: SpecLike) -> Spec:
-    """*spec* as the spec it is, whatever shape it arrived in.
-
-    Raises:
-        SpecsolveError: A compiled ``Program``.
-        LanguageError: Anything the language does not accept.
-    """
+    """*spec* as the spec it is, whatever shape it arrived in."""
     if isinstance(spec, Program):
         raise SpecsolveError(
             'a compiled Program is not a spec this takes. Compiling has no inverse, so an answer from one '
@@ -80,20 +63,7 @@ def as_spec(spec: SpecLike) -> Spec:
 
 
 def as_program(spec: SpecLike) -> Program:
-    """*spec* as a program, refusing what this package cannot build or keep apart.
-
-    Every verb compiles through here. Two names that differ only by case are
-    refused because an entry is written as a file named after it, and a
-    case-insensitive filesystem would fold the two into one.
-
-    Raises:
-        LanguageError: A construct outside the language, a
-            ``piecewise:`` block still to be written out, or a fragment that
-            reads a name under ``given:``.
-        SpecsolveError: Two entries of one namespace whose names differ only
-            by case, a name that starts with ``specsolve_``, or a dimension
-            called ``value``, in any letter case.
-    """
+    """*spec* as a program, refusing what this package cannot build or keep apart; every verb compiles through here."""
     program = as_spec(spec).program
     if program.given:
         given = program.given
@@ -154,16 +124,7 @@ def as_program(spec: SpecLike) -> Program:
 
 
 def expression_node(spec: Spec, expression: str | Mapping[str, object]) -> Expression:
-    """*expression*, what one ``expressions:`` entry takes, as the node it would compile to declared in *spec*.
-
-    It is spliced under ``expressions:`` with a name no section of *spec*
-    declares, so a section added later is covered too.
-
-    Raises:
-        LanguageError: A construct outside the language, or a name *spec* does
-            not declare.
-        SchemaError: Something that is not an expression.
-    """
+    """*expression* as the node it compiles to, spliced into *spec* under a name no section of it declares."""
     written = spec.to_dict()
     taken = {name for section in written.values() if isinstance(section, dict) for name in section}
     name = '_evaluated'
@@ -186,17 +147,10 @@ class ArrowTable(Protocol):
     def __arrow_c_stream__(self, requested_schema: object = None) -> object: ...
 
 
-#: A label along a dimension: the Python type of each dtype a dimension may
-#: declare (`mathspec.program.DimensionDtype`).
+#: The Python type of each dtype a dimension may declare (`mathspec.program.DimensionDtype`).
 type Label = int | float | str | datetime
 
-#: Anything a verb takes under one name of ``sources``. A parameter: a parquet
-#: path, a table — polars, pandas, or any [`ArrowTable`][] — or one of the
-#: plain-Python shapes a hand-written model reaches for, a ``{label: value}``
-#: map, a sequence in the dimension's own label order, and one number for
-#: every coordinate. A dimension's labels: a table carrying a column named
-#: after it, or a bare sequence of its labels. A relation: the table of the
-#: rows it holds, one column per column it declares. A pandas Series is
+#: Anything a verb takes under one name of ``sources``. A pandas Series is
 #: spelled once per dtype because pandas types ``Series`` invariantly.
 type Source = (
     str
@@ -217,19 +171,15 @@ type Source = (
 
 
 def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:
-    """One source as a lazy table: a parquet path scanned, or an in-memory table normalised.
+    """One source as a lazy table, or ``None`` where it is not table-shaped; the one place a string is a parquet path.
 
-    The one place a string is read as a parquet path. A pandas Series over
-    one of *dims* has its index promoted to a column, named after the
-    dimension where it has no name: a named level keeps its name, since
-    renaming it would transpose the data when two dimensions share a label
-    space. A pandas table is read column by column, without pyarrow: an
-    object array through a list, so numpy's ``nan`` becomes a null rather than
-    a string, and a datetime in a unit polars does not read, such as the
-    seconds ``pd.to_datetime`` gives a date, cast to microseconds first.
-
-    Returns:
-        The table, or ``None`` where *obj* is not table-shaped.
+    A pandas Series over one of *dims* has its index promoted to a column,
+    named after the dimension where it has no name: renaming a named level
+    would transpose the data when two dimensions share a label space. A pandas
+    table is read column by column, without pyarrow: an object array through a
+    list, so ``nan`` becomes a null rather than a string, and a datetime in a
+    unit polars does not read, as ``pd.to_datetime`` gives a date, cast to
+    microseconds first.
     """
     if isinstance(obj, (str, Path)):
         parquet.require(f'a source given as the path {str(obj)!r}')
@@ -275,16 +225,12 @@ def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:
 
 
 def attachable(program: Program) -> dict[str, Parameter | DeclaredDimension | Relation]:
-    """Every name data may be attached to — declared parameters, dimensions and relations, one flat namespace."""
+    """Every name data may be attached to, in one flat namespace."""
     return {**program.parameters, **program.dimensions, **program.relations}
 
 
 def refuse_unknown_sources(program: Program, data: Mapping[str, object]) -> None:
-    """Refuse a key of *data* that names no parameter, dimension or relation *program* declares.
-
-    Raises:
-        DataError: A key naming nothing the spec declares.
-    """
+    """Refuse a key of *data* that names nothing *program* declares data for."""
     known = attachable(program)
     if not (unknown := sorted(set(data) - set(known))):
         return
@@ -304,44 +250,12 @@ def tidy_sources(
     last: Mapping[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
 ) -> dict[str, pl.DataFrame]:
-    """Read the caller's ``sources`` into the tables both lanes build against.
-
-    Every source comes back as a table in memory: a parameter as tidy
-    ``(dims…, value)``, a dimension as ``(dim, specsolve_position)``, its labels
-    in the order they arrived beside the ``Int64`` position from 0 that
-    ``shift`` counts, and a relation as one column per declared column. They
-    are the tables [`tidy`][specsolve._api.tidy] returns and an archive holds
-    under ``sources/``. A dimension's labels are of its declared ``dtype``,
-    ``str`` unless declared, and so is every column over it. Two types are
-    converted: a ``str`` dimension's labels are stored as ``String`` whatever
-    encoding they arrived in, and a datetime is stored in microseconds, a date
-    under ``datetime`` as the microsecond its day starts on. A table with no
-    rows reads each column over a dimension in that dimension's label type.
+    """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-
-    Args:
-        program: The compiled spec.
-        data: The caller's sources, by the name each is declared under.
-        lap: Ends a lap of ``tidy`` after each step: ``read``, every path read
-            at once, and ``shape``, one per dimension, relation and parameter
-            and a last one for the refusal that needs every source read. The
-            parameters' lazy shaping runs before the first parameter's check,
-            and is in its row.
-        last: What an earlier call returned.
-        kept: Parameters taken from *last* as they are: a kept parameter's
-            source is neither read nor shaped, and it has no lap.
-
-    Raises:
-        DataError: A key naming nothing the spec declares; a declared
-            dimension, relation or parameter with no data; a source no reader
-            accepts or short of the columns its entry needs; a dimension's
-            labels of another type than its ``dtype``, or holding one twice; a
-            parameter with a null or NaN value, or a column of another type
-            than it declares; a relation with a null; a column over a
-            dimension holding another kind of label than its labels; or a
-            datetime label finer than a microsecond, or in another time zone
-            than its dimension's labels.
+    A parameter in *kept* is taken from *last* unread, with no lap. The
+    parameters' lazy shaping runs before the first parameter's check, and is in
+    its lap.
     """
     refuse_unknown_sources(program, data)
     for name, relation in program.relations.items():
@@ -398,11 +312,9 @@ def tidy_sources(
 
 
 def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[str, Source]:
-    """*data* with every parquet path read into memory, the files in one concurrent pass.
+    """*data* with every parquet path read in one concurrent pass, since a file costs a fixed time however small.
 
-    Reading a file costs a fixed time however few rows it holds, and files read
-    one after the other add those times up. Each file is read for the columns
-    its entry reads. A file short of one stays a path, so the reader that
+    A file short of a column its entry reads stays a path, so the reader that
     names the missing column refuses it.
     """
     wanted = (
@@ -422,7 +334,6 @@ def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[st
 
 
 def _no_labels_message(dim: str) -> str:
-    """A dimension with no labels."""
     return (
         f"dimension '{dim}' has no labels: pass them under key '{dim}' — a table "
         f'carrying that column, a parquet path, or a bare sequence of them. Its labels are what '
@@ -431,8 +342,7 @@ def _no_labels_message(dim: str) -> str:
     )
 
 
-#: The polars types each declared dtype names. A parameter declared ``float``
-#: also takes an ``int`` column, the one widening.
+#: The polars types each declared dtype names.
 _COLUMNS: Mapping[str, tuple[type[pl.DataType], ...]] = {
     'float': (pl.Float32, pl.Float64),
     'int': (
@@ -452,7 +362,6 @@ _COLUMNS: Mapping[str, tuple[type[pl.DataType], ...]] = {
     'datetime': (pl.Datetime,),
 }
 
-#: The declared dimension dtypes as the column an empty labels table becomes.
 _DECLARED: dict[str, pl.DataType] = {
     'int': pl.Int64(),
     'float': pl.Float64(),
@@ -462,22 +371,16 @@ _DECLARED: dict[str, pl.DataType] = {
 
 
 def declared_dtype_of(column: pl.DataType) -> str | None:
-    """The declared dtype a polars column is, of any width, encoding, unit or time zone; ``None`` for none."""
+    """The declared dtype a polars column is, whatever its width, encoding, unit or time zone."""
     return next((name for name, types in _COLUMNS.items() if column in types), None)
 
 
 def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     """One dimension as ``(dim, specsolve_position)``: its labels in the order they arrived, each beside its row.
 
-    Strings come back as plain ``String``: a ``Categorical`` or an ``Enum``
-    holds them in a dictionary of the caller's, which neither joins nor
-    compares with another encoding. No labels take the declared dtype, since
-    polars infers ``Null`` from none and a ``Null`` key joins against nothing.
-
-    Raises:
-        DataError: A table with no column named after the dimension, labels
-            no table can be made of, a null label, labels of another type than
-            the dimension declares, or a label given twice.
+    Strings come back as plain ``String``, since a ``Categorical`` or an
+    ``Enum`` of the caller's neither joins nor compares with another encoding.
+    No labels take the declared dtype, since a ``Null`` key joins nothing.
     """
     table = as_table(source, (dim,))
     given_as_table = table is not None
@@ -537,11 +440,7 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
 
 
 def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> pl.Series:
-    """*dim*'s labels as [`tidy_sources`][] reads them out of *data*, in label order.
-
-    Raises:
-        DataError: No labels for *dim*, or labels [`tidy_sources`][] refuses.
-    """
+    """*dim*'s labels as [`tidy_sources`][] reads them out of *data*, in label order."""
     if dim not in data:
         raise DataError(_no_labels_message(dim))
     _refuse_a_relation_on_the_labels(program, dim, data[dim])
@@ -549,7 +448,7 @@ def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> 
 
 
 def _refuse_a_relation_on_the_labels(program: Program, dim: str, source: Source) -> None:
-    """Refuse the labels *source* of *dim* where it carries a column named for a relation over *dim*."""
+    """Refuse labels of *dim* that carry a column named for a relation over *dim*."""
     table = as_table(source, (dim,))
     carried = frozenset(table.collect_schema().names()) if table is not None else frozenset()
     for name in _relations_over(program, dim):
@@ -568,19 +467,11 @@ def _relations_over(program: Program, dim: str) -> tuple[str, ...]:
 
 
 def in_microseconds(table: pl.DataFrame, owner: str, midnight: Collection[str] = ()) -> pl.DataFrame:
-    """*table* with its datetime columns in microseconds, so a join or a membership test never meets two units.
+    """*table* with its datetime columns in microseconds, so a join never meets two units; *owner* names it in a refusal.
 
-    A table with no column to cast is returned as it came, with no query run.
-
-    Args:
-        table: The table whose datetime columns are cast.
-        owner: What carried *table*, as a refusal names it.
-        midnight: The columns whose dates are labels of a datetime dimension.
-            A date there becomes the microsecond its day starts on, the same
-            instant.
-
-    Raises:
-        DataError: A label with a part below one microsecond, which the cast would drop.
+    A date in a *midnight* column, a label of a datetime dimension, becomes
+    the microsecond its day starts on. A table with nothing to cast is returned
+    with no query run.
     """
     for column, dtype in table.schema.items():
         if isinstance(dtype, pl.Datetime) and dtype.time_unit == 'ns':
@@ -605,17 +496,10 @@ def _as_labels(
 ) -> pl.DataFrame:
     """*table* with each label column, ``(column, dimension)`` in *columns*, of a type its dimension's labels compare with.
 
-    Datetimes are put in microseconds first, and a date becomes a datetime
-    where its dimension's labels are datetimes: a column follows its
-    dimension's labels rather than its entry, so a date beside labels that
-    are dates stays a date. An empty column holds no label to misread, and
-    takes the labels' type. A dimension whose labels are not read yet is
-    checked when they are.
-
-    Raises:
-        DataError: A column of a type its dimension's dtype does not hold, a
-            datetime finer than a microsecond, or datetimes in another time
-            zone than the labels.
+    A column follows its dimension's labels rather than its entry, so a date
+    beside labels that are dates stays a date. An empty column takes the
+    labels' type. A dimension whose labels are not read yet is checked when
+    they are.
     """
     listed = {c: labels_by_dimension[dim].dtype for c, dim in columns if dim in labels_by_dimension}
     table = in_microseconds(table, owner, [c for c, dtype in listed.items() if isinstance(dtype, pl.Datetime)])
@@ -646,12 +530,7 @@ def _as_labels(
 def _read_relation(
     source: Source, name: str, relation: Relation, labels_by_dimension: Mapping[str, pl.Series]
 ) -> pl.DataFrame:
-    """One supplied relation as the table both lanes read: one column per declared column, under its own name.
-
-    Raises:
-        DataError: A source no reader accepts, a table short of a column,
-            carrying a null, or holding a row twice.
-    """
+    """One supplied relation as the table both lanes read: one column per declared column, under its own name."""
     roles = list(relation.roles)
     table = as_table(source, tuple(roles))
     if table is None:
@@ -691,16 +570,9 @@ def parameter_table(
 ) -> pl.LazyFrame:
     """The caller's object for one parameter as a lazy table, whatever shape it took.
 
-    A ``{label: value}`` map, a sequence in the dimension's own label order,
-    and one number standing for every coordinate are spread over the declared
-    dimensions, the labels read from *sources*. One number keeps its Python
-    type, so an int attaches to an ``int`` entry and a bool stays boolean: a
-    condition's truthiness is read off the column type.
-
-    Raises:
-        DataError: A shape no reader accepts or that does not fit the declared
-            dimensions, a sequence of the wrong length, or a dimension whose
-            labels nothing supplies.
+    One number keeps its Python type, so an int attaches to an ``int`` entry
+    and a bool stays boolean: a condition's truthiness is read off the column
+    type.
     """
     dims = p.dims
     xr = sys.modules.get('xarray')
@@ -758,11 +630,7 @@ def parameter_table(
 
 
 def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> list[Label]:
-    """*dim*'s labels, in label order, for a shape that has none of its own.
-
-    Raises:
-        DataError: Nothing supplies the labels.
-    """
+    """*dim*'s labels, in label order, for a shape that has none of its own."""
     source = sources.get(dim)
     if source is None:
         raise DataError(
@@ -775,11 +643,7 @@ def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str)
 
 
 def least_value(program: Program, sources: Mapping[str, Source], name: str) -> int:
-    """The least value parameter *name*'s source holds, read without any labels; ``0`` where it holds no rows.
-
-    Raises:
-        DataError: No source for *name*, or a shape no reader accepts.
-    """
+    """The least value parameter *name*'s source holds, read without any labels; ``0`` where it holds no rows."""
     if name not in sources:
         raise DataError(f"no data provided for parameter '{name}'")
     obj = sources[name]
@@ -806,12 +670,6 @@ def checked_parameter(
     Its value type is asked after its gaps, so a column of nothing but nulls,
     which polars types ``Null``, is told it has no values rather than the
     wrong kind.
-
-    Raises:
-        DataError: The table lacks a declared dimension or ``value``, carries
-            a null or NaN value, types a column differently from the entry or
-            from its dimension's labels, or holds more than one row over no
-            dimension.
     """
     wanted = [*p.dims, VALUE]
     available = table.collect_schema().names()
@@ -870,25 +728,9 @@ def encoded(
 ) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
-    A dimension's labels become its [`Dimension`][specsolve._attached.Dimension],
-    and every column over it is cast to that dimension's type. A ``float``
-    parameter's value becomes a ``Float64``.
-
-    Args:
-        program: The compiled spec.
-        tidy: Its sources, as [`tidy_sources`][] returns them.
-        lap: Ends a lap of ``attach`` after each step: ``encode`` and
-            ``content``, one of each per relation and per parameter.
-        last: What an earlier [`attach`][specsolve._engine.attaching.attach] returned.
-        kept: Parameters taken from *last* as it left them, filled and with
-            the coordinates the data gave: a kept parameter is neither encoded
-            nor checked again, and has no lap. Every one of its dimensions is
-            to hold the labels it had in *last*.
-
-    Raises:
-        DataError: A relation or a parameter holding a label its dimension
-            lacks or one coordinate twice, or lacking a row where it declares
-            ``missing: refused``.
+    A parameter in *kept* is taken from *last* as it left it, filled, and is
+    neither encoded nor checked again; its dimensions must hold the labels
+    they had in *last*.
     """
     dimensions = {d: Dimension.of(d, tidy[d][d]) for d in program.dimensions}
     relations: dict[str, pl.LazyFrame] = {}
@@ -934,15 +776,10 @@ def read_values(
     dimensions: Mapping[str, Dimension],
     dtype: str,
 ) -> pl.DataFrame:
-    """*obj*, ``(dims…, value)`` of *dtype* over *dims*, read and checked as a parameter's source is.
+    """*obj* read and checked as a parameter's source over *dims* is, for values that are no parameter's, such as a start's.
 
-    For values that are no parameter's, such as a start's: *kind* names whose
-    they are in a refusal, *tidy* holds each dimension's labels as they arrived
-    and *dimensions* the same as a build holds them. The table comes back as it
-    was read, in the caller's types.
-
-    Raises:
-        DataError: A table a parameter over the same dimensions would be refused for.
+    The table comes back in the caller's types; *kind* names whose the values
+    are in a refusal.
     """
     declared = Parameter(dims=tuple(dims), dtype=dtype)  # pyrefly: ignore[bad-argument-type] — the two dtypes a start reads
     shaped = parameter_table(name, declared, obj, tidy, kind)
@@ -966,9 +803,8 @@ def _refuse_a_relation_that_does_not_fit(
 ) -> None:
     """Refuse a relation holding a key twice, a label its column's dimension lacks, or no row where it refuses that.
 
-    *tidy* holds the rows as they arrived, which is how a refusal shows them
-    and how a key is told from another, and *rows* the same rows encoded.
-    Offenders are shown as python natives off polars, never numpy scalars,
+    *tidy* holds the rows as they arrived, as a refusal shows them, and *rows*
+    the same rows encoded. Offenders are python natives, never numpy scalars,
     because the message reprs them.
     """
     key = list(relation.key)
@@ -1011,11 +847,10 @@ def _refuse_unknown_or_repeated_coordinates(
     table: pl.DataFrame,
     dimensions: Mapping[str, Dimension],
 ) -> None:
-    """A table of values is a function of its dimensions: one row per coordinate, every label a real one.
+    """Refuse a table of values that is no function of its dimensions: a label they lack, or a coordinate twice.
 
-    *tidy* holds the rows as they arrived, which is how a refusal shows them,
-    and *table* the same rows encoded. A table with no row, or over no
-    dimension, has neither to check, and is not queried.
+    *tidy* holds the rows as they arrived, as a refusal shows them, and *table*
+    the same rows encoded.
     """
     if not dims or not table.height:
         return
@@ -1053,14 +888,12 @@ def _refuse_unknown_or_repeated_coordinates(
 def _coordinate_positions(
     dims: tuple[str, ...], table: pl.DataFrame, dimensions: Mapping[str, Dimension]
 ) -> pl.Series | None:
-    """Each row's coordinate position, row-major over its dimensions' labels, so two rows share one exactly when they share a coordinate.
+    """Each row's coordinate position, row-major, so counting distinct ones replaces hashing every key column.
 
-    Counting distinct positions replaces hashing every key column, which is
-    the check's cost on a large dense table. ``None`` asks the caller to hash
-    instead: for one key column, which hashes once either way, for a table
-    under 50,000 rows, and where a position cannot be formed — a column of
-    another type than its dimension's, a product past 63 bits. Every label is
-    one its dimension has by the time this is asked.
+    ``None`` asks the caller to hash instead: for one key column, which hashes
+    once either way, for a table under 50,000 rows, and where a position cannot
+    be formed — a column of another type than its dimension's, a product past
+    63 bits.
     """
     if len(dims) < 2 or table.height < 50_000:
         return None
@@ -1075,8 +908,8 @@ def _coordinate_positions(
 def _refuse_a_missing_row(kind: str, name: str, rows: pl.DataFrame, columns: Mapping[str, Dimension]) -> None:
     """Refuse *rows* that hold no row at some combination of *columns*' labels, naming the first.
 
-    No coordinate has two rows by now, so a height short of the product is a
-    gap, and only a short table pays for the anti-join that names one.
+    No coordinate has two rows by now, so only a table short of the product
+    pays for the anti-join that names a gap.
     """
     if not columns:
         return

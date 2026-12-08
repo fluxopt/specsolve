@@ -12,16 +12,30 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._answer import Answer
 from specsolve._answer.layout import ANSWER_LAYOUT, METRICS_FILE
-from specsolve._answer.records import Provenance, settings_of
-from specsolve._api import _provenance
+from specsolve._answer.records import Provenance, Record, settings_of
+from specsolve._answer.result import Result
 from specsolve._archive_layout import ANSWER_DIR
 from specsolve._names import RUN
-from specsolve.types import Metrics
+from specsolve.types import Metrics, Model
 from tests.conftest import load_by_scenario
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.fixture
+def model(dispatch_yaml: Path, dispatch_table_inputs) -> Model:
+    return sps.build(dispatch_yaml, dispatch_table_inputs)
+
+
+def _provenance(
+    model: Model, solver_name: str, solver_options: dict[str, object] | None, also_record: tuple[str, ...] = ()
+) -> Provenance:
+    """What a solve on *solver_name* with *solver_options* records, without the solve."""
+    answer = Result(Answer(Record.of('optimal', 0.0, has_primal=True, solved_at=None)))
+    return model._with_record_fields(answer, solver_name, solver_options, also_record).provenance
 
 
 class TestWhatAnArchiveRecordsOfEachSolve:
@@ -143,9 +157,9 @@ class TestTheProvenanceARecordCarries:
             'none by default'
         )
 
-    def test_a_solve_with_no_options_records_an_empty_object(self) -> None:
+    def test_a_solve_with_no_options_records_an_empty_object(self, model: Model) -> None:
         """No options is a fact about the solve, so it is written, not left null."""
-        assert _provenance('highs', None).solver_options == '{}', 'null is kept for a record no solve wrote'
+        assert _provenance(model, 'highs', None).solver_options == '{}', 'null is kept for a record no solve wrote'
 
     @pytest.mark.parametrize(
         ('value', 'decoded'),
@@ -157,9 +171,11 @@ class TestTheProvenanceARecordCarries:
             pytest.param(np.float64(0.5), 0.5, id='numpy-float'),
         ],
     )
-    def test_the_recorded_options_are_json_every_reader_decodes(self, value: object, decoded: object) -> None:
+    def test_the_recorded_options_are_json_every_reader_decodes(
+        self, model: Model, value: object, decoded: object
+    ) -> None:
         """``math.inf``, HiGHS's default, was written as ``Infinity``, not JSON, and a ``numpy.int64`` as ``"4"``."""
-        written = _provenance('highs', {'time_limit': value}).solver_options
+        written = _provenance(model, 'highs', {'time_limit': value}).solver_options
         assert pl.Series([written]).str.json_decode().to_list() == [{'time_limit': decoded}], (
             'a non-finite number is its name as a string, and a numpy scalar is the number it holds'
         )
@@ -178,19 +194,19 @@ class TestTheProvenanceARecordCarries:
             pytest.param('SomeParameterAFutureGurobiAdds', id='unknown-to-specsolve'),
         ],
     )
-    def test_an_option_off_the_solvers_list_is_recorded_by_name_alone(self, option: str) -> None:
+    def test_an_option_off_the_solvers_list_is_recorded_by_name_alone(self, model: Model, option: str) -> None:
         """Gurobi takes licence credentials as options, so only a listed option keeps its value, in any letter case."""
         pytest.importorskip('gurobipy')
-        written = json.loads(_provenance('gurobi', {option: 'hunter2', 'TimeLimit': 60}).solver_options or '')
+        written = json.loads(_provenance(model, 'gurobi', {option: 'hunter2', 'TimeLimit': 60}).solver_options or '')
         assert written == {option: '<not recorded>', 'TimeLimit': 60}, (
             'the value is gone, the key and the listed option stay'
         )
 
 
 class TestSolvingAgainWithTheRecordedSettings:
-    def test_the_settings_are_the_record_with_nothing_converted(self) -> None:
+    def test_the_settings_are_the_record_with_nothing_converted(self, model: Model) -> None:
         """The record writes `time_limit=inf` and a file name `inf` alike, so reading one back as a number guesses."""
-        written = _provenance('highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=['log_file'])
+        written = _provenance(model, 'highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=('log_file',))
 
         assert settings_of(written, 'this answer')['solver_options'] == {'log_file': 'inf', 'time_limit': 'inf'}, (
             'every value as the record holds it'

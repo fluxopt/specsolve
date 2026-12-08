@@ -1,9 +1,4 @@
-"""The clock a model's life is timed on: every lap, the run it belongs to, and the solves each run took.
-
-One mark moves through a call. Each public call starts it, and each step ends
-a lap at it, so the laps tile the call and add up to its wall time
-(docs/development/architecture.md, "The phases").
-"""
+"""The clock a model's life is timed on: each call starts it and each step ends a lap, so the laps tile the call."""
 
 from __future__ import annotations
 
@@ -18,14 +13,10 @@ import polars as pl
 
 from specsolve._answer.records import PHASES, Metrics
 
-#: A name in [`PHASES`][specsolve._answer.records.PHASES], so a lap under a phase no
-#: [`Metrics`][specsolve._answer.records.Metrics] column carries is refused by the
-#: type checker.
+#: [`PHASES`][specsolve._answer.records.PHASES] as a type, so the type checker refuses a lap under no phase.
 Phase = Literal['load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write', 'archive']
 
-#: What a lap did inside its phase: a step of ``tidy``, ``attach``, ``build``
-#: or ``handoff``, as [`Model.timings`][specsolve._api.Model.timings] names them.
-#: A step is not checked against its phase.
+#: A step of ``tidy``, ``attach``, ``build`` or ``handoff``, as [`Model.timings`][specsolve._api.Model.timings] names them.
 Step = Literal[
     'read',
     'shape',
@@ -49,12 +40,11 @@ Step = Literal[
     'start',
 ]
 
-#: How a step ends a lap: ``(phase, step, entry)``, as [`Clock.lap`][] takes them.
 Lap = Callable[[Phase, Step | None, str | None], None]
 
 
 def untimed(phase: Phase, step: Step | None, entry: str | None) -> None:
-    """A lap no clock takes: a step run outside a model."""
+    """A lap no clock takes, for a step run outside a model."""
 
 
 class Clock:
@@ -62,10 +52,8 @@ class Clock:
 
     Each step, ``(phase, step, entry)``, is stored once and a lap holds its
     number: 21.5 bytes a lap stored, where a tuple of the five took 145 (#2207).
-    Each run's seconds per phase are added up as its laps arrive, so a run's
-    clocks are read without the log, and the whole life's are the runs' summed
-    exactly and rounded once, so no run passes the whole, not even in the last
-    place.
+    A run's clocks are summed as its laps arrive, and the whole life's are the
+    runs' summed exactly and rounded once, so no run passes the whole.
     """
 
     def __init__(self) -> None:
@@ -74,9 +62,8 @@ class Clock:
         self._codes = array('I')
         self._seconds = array('d')
         self._totals: list[dict[str, float]] = []
-        #: Per run, how many solves it took and how many solver instances they took.
+        #: Per run, its solves and the solver instances they took.
         self._counts: list[list[int]] = [[0, 0]]
-        #: When the last lap ended, or the call began: where the next lap measures from.
         self._mark = perf_counter()
 
     def start(self) -> None:
@@ -84,13 +71,7 @@ class Clock:
         self._mark = perf_counter()
 
     def lap(self, phase: Phase, step: Step | None = None, entry: str | None = None) -> None:
-        """Log the wall time since the last lap, or since [`start`][], under *phase*.
-
-        Each lap begins where the one before it ended, so the laps of a call
-        add up to the whole call, and a step between two named steps is in the
-        lap after it. *step* names what the lap did inside *phase*, as the
-        build names each entry. A call that raises keeps the laps it finished.
-        """
+        """Log the wall time since the last lap, or since [`start`][]; a call that raises keeps the laps it finished."""
         now = perf_counter()
         run = self.run
         self._runs.append(run)
@@ -108,7 +89,7 @@ class Clock:
         counts[1] += int(reloaded)
 
     def next_run(self) -> None:
-        """End the run: a result has been handed back, so the laps from here on are the next one's."""
+        """End the run: a result has been handed back."""
         self._counts.append([0, 0])
 
     @property
@@ -117,12 +98,7 @@ class Clock:
         return len(self._counts) - 1
 
     def metrics(self, columns: int, rows: int, nonzeros: int, run: int | None = None) -> Metrics:
-        """The sizes given, with the counters and clocks over the whole life, or over *run* alone.
-
-        The one place a [`Metrics`][specsolve._answer.records.Metrics] is built from
-        a model: a result's, an archive's and a sweep slice's row is its
-        run's. The clocks are the laps summed by phase.
-        """
+        """The build's sizes, with the counters and clocks over the whole life or over *run* alone."""
         if run is None:
             clocks = {phase: math.fsum(totals[phase] for totals in self._totals) for phase in PHASES}
             solves, instances = sum(c[0] for c in self._counts), sum(c[1] for c in self._counts)

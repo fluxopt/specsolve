@@ -204,7 +204,7 @@ def _attach_readers(answer: Result, spec: SpecLike, sources: Mapping[str, Source
         return answer
     tables = answer._readable('primal', 'the solution')
     dual_tables = answer._readable('dual', 'the duals')
-    no_duals = answer._no_duals
+    no_duals = whole_kind_reason(answer._answer.reasons, 'dual')
     built: list[Callable[[str | Mapping[str, object]], pl.DataFrame]] = []
 
     def evaluate(written: str | Mapping[str, object]) -> pl.DataFrame:
