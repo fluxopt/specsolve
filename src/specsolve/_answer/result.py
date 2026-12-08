@@ -572,11 +572,8 @@ class Result:
 
     def _start(self) -> dict[str, Mapping[str, pl.LazyFrame]]:
         """What this answer starts a solve from, keyed as [`Start`][specsolve.types.Start] is: its primal, and its basis."""
-        given = {'primal': self._readable('primal', 'the values to start from')}
-        for kind in BASES:
-            if tables := self._answer.tables.get(kind):
-                given[kind] = tables
-        return given
+        primal = self._readable('primal', 'the values to start from')
+        return {'primal': primal, **{kind: tables for kind in BASES if (tables := self._answer.tables.get(kind))}}
 
     def _read(self, kind: str, name: str) -> pl.DataFrame:
         """*name*'s table of *kind*, any kind but an expression."""

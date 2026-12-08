@@ -989,8 +989,8 @@ def slice_starts(
     takes its start as data in memory. A table without the sliced column, or a
     shape that is no table, reaches every slice whole.
     """
-    refuse_unknown_start(start, program)
     if start is None or isinstance(start, str):
+        refuse_unknown_start(start, program)
         return [start] * len(slices)
     column = axis.dim
     if isinstance(start, Result):
@@ -1002,8 +1002,8 @@ def slice_starts(
         given = start._start(column)
     else:
         given = cast('Mapping[str, Mapping[str, Source]]', start)
-    tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
     refuse_unknown_start(given, program)
+    tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
     for reader, named in tables.items():
         for name, (_, table) in named.items():
             if reader != 'primal' and table is not None and VALUE in table.collect_schema().names():

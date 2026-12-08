@@ -407,9 +407,8 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     elif labels.height == 0:
         labels = labels.with_columns(pl.col(dim).cast(_DECLARED[dtype]))
     else:
-        own = declared_dtype_of(given) if declared_dtype_of(given) in _DECLARED else None
-        own = own or ('datetime' if given == pl.Date else None)
-        instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own else 'Convert'
+        own = 'datetime' if given == pl.Date else declared_dtype_of(given)
+        instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own in _DECLARED else 'Convert'
         raise DataError(
             f"the labels of dimension '{dim}' are {given}, and the spec declares `dtype: {dtype}`"
             f'{" (`str` unless it says otherwise)" if dtype == "str" else ""}. {instead} the labels to '
@@ -590,7 +589,7 @@ def parameter_table(
         dtype = pl.Boolean if isinstance(obj, bool) else pl.Int64 if isinstance(obj, int) else pl.Float64
         spread = pl.LazyFrame({'__one__': [0]})
         for dim in dims:
-            spread = spread.join(pl.LazyFrame({dim: _labels(name, dim, sources, kind)}), how='cross')
+            spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
         return spread.drop('__one__').with_columns(pl.lit(obj, dtype=dtype).alias(VALUE))
     if isinstance(obj, Collection) and not isinstance(obj, (str, bytes)):
         if len(dims) != 1:
@@ -620,7 +619,7 @@ def parameter_table(
     )
 
 
-def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> list[Label]:
+def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> pl.Series:
     """*dim*'s labels, in label order, for a shape that has none of its own."""
     source = sources.get(dim)
     if source is None:
@@ -630,7 +629,7 @@ def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str)
             f"of '{dim}'. Pass '{dim}': [...] in sources, or pass '{name}' as a table "
             f"carrying its own '{dim}' column."
         )
-    return source[dim].to_list()
+    return source[dim]
 
 
 def least_value(program: Program, sources: Mapping[str, Source], name: str) -> int:
