@@ -141,6 +141,13 @@ def _column(table: Any, name: str) -> Any:
     return table[name if name in table.columns else f'specsolve_{name}']
 
 
+def _dense_cost(tables: Any) -> np.ndarray:
+    """The objective's linear coefficient per column, zero for a column in no term."""
+    cost = np.zeros(tables.column_count)
+    cost[_column(tables.obj, 'col').to_numpy()] = _column(tables.obj, 'coeff').to_numpy()
+    return cost
+
+
 class _Built:
     """A built model's size, the seconds its build spent in each phase, and its numbers as its fingerprint."""
 
@@ -164,7 +171,7 @@ class _Built:
         return {
             'structure': np.frombuffer(tables.structure, dtype=np.uint8),
             'objective_constant': np.array([tables.objective_constant], dtype=np.float64),
-            'cost': tables._dense_cost(),
+            'cost': _dense_cost(tables),
             **{f'{table}.{column}': _column(getattr(tables, table), column).to_numpy() for table, column in fields},
         }
 
