@@ -15,10 +15,11 @@ the last bits, the cell *differs* and fails however fast it is. Where floats
 differ only within ``LAST_BITS`` of themselves or of the largest number of their
 array, the sums ran in another order: the cell keeps its verdict, marked *last bits*.
 
-A cell's verdict is a two-sided sign test at 5% over its paired rounds: head
-is *faster* or *slower* where enough rounds agree, which takes at least six
-rounds, and *no change* otherwise. The change printed is the median of the
-paired ratios. The exit status is 1 where any cell is slower (or higher, with ``--memory``), differs or fails.
+A cell's verdict is a two-sided t-test on the logs of its paired ratios: head
+is *faster* or *slower* where the p-value passes Benjamini and Hochberg's
+step-up over every cell of the run, which holds the share of chance among the
+verdicts at 5%, and *no change* otherwise. The change printed is the median of
+the paired ratios. The exit status is 1 where any cell is slower (or higher, with ``--memory``), differs or fails.
 
 The table goes to stdout and ``--out`` in markdown, ready for a PR's
 ``<details>``. ``--raw`` writes every round's numbers as one long parquet
@@ -31,6 +32,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import platform
 import statistics
@@ -39,7 +41,6 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from math import comb
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -55,8 +56,11 @@ if TYPE_CHECKING:
 
 ROOT = Path(__file__).resolve().parents[2]
 
-#: The two-sided significance of the sign test a verdict rests on.
+#: The false discovery rate a run's verdicts hold: of the cells it calls faster or slower, the share chance may have made.
 ALPHA = 0.05
+
+#: The fewest rounds whose spread a t-test can estimate.
+MIN_ROUNDS = 3
 
 #: The difference within which two floats are one number summed in another order, relative to the larger of the two or
 #: to the largest number of their array, whichever is greater.
@@ -91,6 +95,8 @@ class Row:
     metric: str = 'seconds'
     #: Whether both sides built one model: ``same``, ``last bits`` where some numbers differ within [`LAST_BITS`][], or ``different``.
     model: str = 'same'
+    #: The p-value at or under which the verdict is *faster* or *slower*: [`ALPHA`][] alone, until [`judge`][] sets it from every row of the run.
+    threshold: float = ALPHA
 
     @property
     def ratios(self) -> list[float]:
@@ -120,29 +126,56 @@ class Row:
             return 'differs'
         if self.base[0]['calls'] == 0 and self.head[0]['calls'] == 0:
             return 'not reached'
-        said = verdict(self.ratios)
+        said = verdict(self.ratios, self.threshold)
         return {'faster': 'lower', 'slower': 'higher'}.get(said, said) if self.metric == 'peak_mb' else said
 
 
-def verdict(ratios: list[float]) -> str:
-    """*faster* where head beats base in enough paired rounds to pass a two-sided sign test, *slower* the other way."""
-    n = len(ratios)
-    wins = sum(r < 1 for r in ratios)
-    losses = sum(r > 1 for r in ratios)
-    if _tail(n, max(wins, losses)) * 2 > ALPHA:
+def verdict(ratios: list[float], threshold: float = ALPHA) -> str:
+    """*faster* where the [`p_value`][] of *ratios* is at or under *threshold* and head is lower, *slower* where it is higher."""
+    if p_value(ratios) > threshold:
         return 'no change'
-    return 'faster' if wins > losses else 'slower'
+    return 'faster' if statistics.fmean(math.log(r) for r in ratios) < 0 else 'slower'
 
 
-def chance(n: int) -> float:
-    """How often a cell of *n* rounds reads *faster* or *slower* when nothing changed."""
-    k = next((k for k in range(n + 1) if _tail(n, k) * 2 <= ALPHA), n + 1)
-    return _tail(n, k) * 2 if k <= n else 0.0
+def p_value(ratios: list[float]) -> float:
+    """The two-sided p-value of a t-test that the mean log of *ratios* is zero: 1 where there are fewer than two."""
+    logs = [math.log(r) for r in ratios]
+    if len(logs) < 2:
+        return 1.0
+    mean, sd = statistics.fmean(logs), statistics.stdev(logs)
+    if sd == 0:
+        return 0.0 if mean else 1.0
+    return _t_tail(abs(mean) / sd * math.sqrt(len(logs)), len(logs) - 1)
 
 
-def _tail(n: int, k: int) -> float:
-    """The chance of *k* or more heads in *n* fair tosses."""
-    return sum(comb(n, i) for i in range(k, n + 1)) / 2**n
+def _t_tail(t: float, df: int) -> float:
+    """The chance that Student's t with *df* degrees of freedom lies beyond ±*t*.
+
+    The closed forms of Abramowitz and Stegun 26.7.3 and 26.7.4, a finite
+    series for each parity of *df*, so the harness needs no scipy.
+    """
+    theta = math.atan(t / math.sqrt(df))
+    sin, cos2 = math.sin(theta), math.cos(theta) ** 2
+    term, series = (math.cos(theta), 0.0) if df % 2 else (1.0, 0.0)
+    for k in range(df % 2, df - 1, 2):
+        series += term
+        term *= cos2 * (k + 1) / (k + 2)
+    inside = 2 / math.pi * (theta + sin * series) if df % 2 else sin * series
+    return max(0.0, 1.0 - inside)
+
+
+def threshold(p_values: list[float]) -> float:
+    """The largest of *p_values* that Benjamini and Hochberg's step-up passes at [`ALPHA`][], or -1 where none does."""
+    ranked = sorted(p_values)
+    return max((p for i, p in enumerate(ranked, 1) if p <= ALPHA * i / len(ranked)), default=-1.0)
+
+
+def judge(rows: list[Row]) -> None:
+    """Set every row's threshold from the p-values of all of them, so a run of many cells holds its false discovery rate."""
+    judged = [r for r in rows if r.verdict not in ('error', 'differs', 'not reached')]
+    cutoff = threshold([p_value(r.ratios) for r in judged])
+    for r in judged:
+        r.threshold = cutoff
 
 
 @contextmanager
@@ -225,7 +258,7 @@ def compare(
 
     Each round starts one fresh worker per side and runs every cell in it, so
     what a process brings to its timings falls in one round and the rounds stay
-    independent, as the sign test needs. With *memory*, every measurement gets
+    independent, as the t-test needs. With *memory*, every measurement gets
     a fresh process instead, which runs the cell once, and the verdict is on
     its peak resident memory.
     """
@@ -233,6 +266,7 @@ def compare(
     rows = {c: Row(c, metric='peak_mb' if memory else 'seconds') for c in cells}
     with tempfile.TemporaryDirectory(prefix='ab-numbers-') as numbers:
         _rounds(rows, trees, Path(numbers), rounds=rounds, op=op, focus=focus, memory=memory)
+    judge(list(rows.values()))
     return list(rows.values())
 
 
@@ -340,8 +374,8 @@ def raw(rows: list[Row], *, base: str, head: str, op: str) -> pl.DataFrame:
     return pl.DataFrame(out, schema=RAW_SCHEMA)
 
 
-def table(rows: list[Row], header: list[str], rounds: int, *, memory: bool = False) -> str:
-    """The rows as markdown, with *header* lines above, and below them a count of verdicts and how many chance alone gives."""
+def table(rows: list[Row], header: list[str], *, memory: bool = False) -> str:
+    """The rows as markdown, with *header* lines above, and below them a count of verdicts and how many chance may have made."""
     unit, scale = ('MB', 1.0) if memory else ('ms', 1e3)
     lines = [*header, '', f'| cell | columns | rows | base {unit} | head {unit} | change | head lower in | verdict |']
     lines.append('|---|--:|--:|--:|--:|--:|--:|---|')
@@ -358,14 +392,11 @@ def table(rows: list[Row], header: list[str], rounds: int, *, memory: bool = Fal
             f'| {change:+.1%} | {sum(x < 1 for x in r.ratios)}/{len(r.ratios)} | {r.verdict}'
             + (' · last bits |' if r.model == 'last bits' else ' |')
         )
-    counts = {v: sum(r.verdict == v for r in rows) for v in dict.fromkeys(r.verdict for r in rows)}
-    rate = chance(rounds)
-    lines += [
-        '',
-        ', '.join(f'{n} {v}' for v, n in counts.items())
-        + f'. With nothing changed, a cell reads {"lower or higher" if memory else "faster or slower"} {rate:.1%} of the time at {rounds} rounds: '
-        f'about {rate * len(rows):.1f} of these {len(rows)}. Re-run a lone verdict with `-k` and more rounds.',
-    ]
+    lines += ['', *_discoveries([r.verdict for r in rows], 'cells')]
+    lines[-1] += (
+        ' A cell left at *no change* may still have moved less than its rounds can tell: re-run it with `-k` and more rounds.'
+    )
+
     if not memory:
         lines += phase_table(rows)
     return '\n'.join(lines)
@@ -388,32 +419,33 @@ def phase_table(rows: list[Row]) -> list[str]:
         '| cell | phase | base ms | head ms | change | head lower in | verdict |',
         '|---|---|--:|--:|--:|--:|---|',
     ]
-    said: list[tuple[str, int]] = []
-    for r in measured:
-        for phase in r.phases:
-            base, head = _phase_median(r.base, phase), _phase_median(r.head, phase)
-            ratios = r.phase_ratios(phase)
-            if base is None or head is None or not ratios:
-                lines.append(f'| `{r.cell}` | {phase} | {_ms(base)} | {_ms(head)} | | | — |')
-                continue
-            said.append((verdict(ratios), len(ratios)))
-            lines.append(
-                f'| `{r.cell}` | {phase} | {_ms(base)} | {_ms(head)} | {statistics.median(ratios) - 1:+.1%} '
-                f'| {sum(x < 1 for x in ratios)}/{len(ratios)} | {said[-1][0]} |'
-            )
-    return lines + _chance_line(said)
+    entries = [
+        (r.cell, phase, _phase_median(r.base, phase), _phase_median(r.head, phase), r.phase_ratios(phase))
+        for r in measured
+        for phase in r.phases
+    ]
+    cutoff = threshold([p_value(ratios) for _, _, base, head, ratios in entries if base and head and ratios])
+    said: list[str] = []
+    for cell_id, phase, base, head, ratios in entries:
+        if base is None or head is None or not ratios:
+            lines.append(f'| `{cell_id}` | {phase} | {_ms(base)} | {_ms(head)} | | | — |')
+            continue
+        said.append(verdict(ratios, cutoff))
+        lines.append(
+            f'| `{cell_id}` | {phase} | {_ms(base)} | {_ms(head)} | {statistics.median(ratios) - 1:+.1%} '
+            f'| {sum(x < 1 for x in ratios)}/{len(ratios)} | {said[-1]} |'
+        )
+    return [*lines, '', *_discoveries(said, 'phases')] if said else lines
 
 
-def _chance_line(said: list[tuple[str, int]]) -> list[str]:
-    """The phase verdicts counted, beside how many of them chance alone gives, so a lone verdict among hundreds is not read as a finding."""
-    if not said:
-        return []
-    counts = {v: sum(s == v for s, _ in said) for v in dict.fromkeys(s for s, _ in said)}
-    expected = sum(chance(n) for _, n in said)
+def _discoveries(said: list[str], noun: str) -> list[str]:
+    """The verdicts counted, and how many of those that moved chance may have made, so a lone verdict is not read as a finding."""
+    counts = {v: said.count(v) for v in dict.fromkeys(said)}
+    moved = sum(v in ('faster', 'slower', 'lower', 'higher') for v in said)
     return [
-        '',
         ', '.join(f'{n} {v}' for v, n in counts.items())
-        + f'. With nothing changed, about {expected:.1f} of these {len(said)} phases read faster or slower.',
+        + f'. The verdicts hold the false discovery rate at {ALPHA:.0%} over these {len(said)} {noun}: '
+        f'of the {moved} that moved, about {ALPHA * moved:.1f} may be chance.'
     ]
 
 
@@ -443,10 +475,8 @@ def main() -> None:
     parser.add_argument('--raw', type=Path, help="every round's numbers as one long parquet table")
     parser.add_argument('--i-know-another-is-running', dest='shared', action='store_true')
     args = parser.parse_args()
-    if not chance(args.rounds):
-        parser.error(
-            f'{args.rounds} rounds can never pass the sign test at {ALPHA:.0%}, so every cell would read no change'
-        )
+    if args.rounds < MIN_ROUNDS:
+        parser.error(f'a t-test needs {MIN_ROUNDS} rounds to estimate their spread, not {args.rounds}')
     if not args.shared:
         try:
             take_lock(BENCH_LOCK)
@@ -484,7 +514,7 @@ def _run(args: argparse.Namespace) -> None:
         f'Machine: {os.cpu_count()} cores, {platform.python_version()}, polars {pl.__version__}; '
         f'load average {before[0]:.2f} before, {after[0]:.2f} after.',
     ]
-    report = table(rows, header, args.rounds, memory=args.memory)
+    report = table(rows, header, memory=args.memory)
     print(report)
     if args.out:
         args.out.write_text(report + '\n')

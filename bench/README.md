@@ -824,7 +824,7 @@ pixi run -e bench ab HEAD HEAD -k tiny                         # an A/A, to see 
 Each ref is checked out as a detached worktree. Each round starts one worker
 process per side, with that checkout's `src/` first on `PYTHONPATH`, and
 measures every cell in it, so a round's two processes fall in that round only
-and the rounds stay independent, as the sign test needs. Nothing is
+and the rounds stay independent, as the t-test needs. Nothing is
 installed, and the worker refuses to run if it imported `specsolve` from
 anywhere else. The base is the PR's own base branch, so a stacked PR proves its
 own change. A claim about memory takes `--memory`: the verdict is on the
@@ -858,9 +858,14 @@ hand, in `ab/carbon_management_unified/`: every component under one dimension,
 `name`, and only what that network builds. It shows what the same model costs
 in another shape; `derive.py` there writes its tables from the capture.
 
-**A cell's verdict** is a two-sided sign test at 5% over its paired rounds.
-Six rounds is the least that can pass, and `compare` refuses fewer. Every
-timed build is warm, and the sides alternate ABBA.
+**A cell's verdict** is a two-sided t-test on the logs of its paired ratios,
+and Benjamini and Hochberg's step-up over every cell of the run decides which
+p-values pass. That holds the false discovery rate at 5%: of the cells a run
+calls *faster* or *slower*, about one in twenty may be chance, however many
+cells it has. A t-test needs three rounds to estimate their spread, and
+`compare` refuses fewer. Every timed build is warm and starts after a full
+garbage collection, so a pass over earlier cells' garbage is billed to neither
+side. The sides alternate ABBA.
 The first round also saves each side's built model, or a solve's objective. A
 difference beyond the last bits fails the cell as *differs*, so a speed-up that
 changes the model is caught. Floats that differ only within `LAST_BITS` of
@@ -870,9 +875,9 @@ holds a sum that cancels to near zero, which carries the last bits of its terms.
 and a cell that never calls it reads *not reached*. The run exits 1 on any
 cell that is *slower*, *differs* or fails.
 
-At six rounds a cell reads *faster* or *slower* by chance 3.1% of the time, and
-the report prints how many such cells to expect. Re-run a lone verdict with
-`-k` and more `--rounds` before you believe it. The run takes the machine lock
+The report counts the verdicts and how many of those that moved chance may
+have made. A cell left at *no change* may still have moved by less than its
+rounds can tell: re-run it with `-k` and more `--rounds`. The run takes the machine lock
 that `pytest bench` takes, and refuses a busy machine.
 
 Paste the table into the PR's `<details>` with its header: the header names
