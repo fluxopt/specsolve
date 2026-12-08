@@ -193,7 +193,7 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
             built.append(build(spec, sources)._evaluator(primals, duals, no_duals))
         return built[0](written)
 
-    return replace(answer, _expressions=replace(answer._open_expressions(), undeclared=evaluate_once_built))
+    return replace(answer, _expressions=replace(answer._unclosed('the solution'), undeclared=evaluate_once_built))
 
 
 def _sweep_evaluator(

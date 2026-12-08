@@ -14,7 +14,7 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
-from specsolve._answer import KINDS
+from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import INPUTS_LAYOUT, _staging_for
 from specsolve._names import RUN
@@ -158,7 +158,7 @@ def _solved(how: str, spec: Path, sources: dict, tmp_path: Path) -> sps.types.Re
 def _held_files(archive: Path) -> set[str]:
     """Every source, and every table of the answer, as its path inside *archive*: a file, or a sweep's directory."""
     held = [*(archive / 'sources').glob('*.parquet')]
-    held += [path for kind in KINDS for path in (archive / 'answer' / kind).glob('*')]
+    held += [path for kind in ENTRIES for path in (archive / 'answer' / kind).glob('*')]
     return {path.relative_to(archive).as_posix() for path in held}
 
 

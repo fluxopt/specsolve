@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._answer import ENTRIES, KINDS, NO_BASIS, OUTPUT_KINDS, OUTPUTS
+from specsolve._answer import ENTRIES, NO_BASIS, OUTPUT_KINDS, OUTPUTS
 from specsolve._archive_layout import _writer_for
 from specsolve.errors import SpecsolveError
 from tests.conftest import sweep_shapes
@@ -124,7 +124,7 @@ class TestTheRequest:
         assert set(OUTPUT_KINDS.values()) == set(OUTPUTS), (
             'an output that carries no kind would be asked for and hold nothing'
         )
-        assert ('primal', 'dual', 'expression', *OUTPUT_KINDS) == KINDS, (
+        assert ('primal', 'dual', 'expression', *OUTPUT_KINDS) == tuple(ENTRIES), (
             'every kind but the three every solve answers with is carried by an output'
         )
 

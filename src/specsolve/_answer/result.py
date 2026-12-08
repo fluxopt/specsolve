@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     import xarray as xr
     from mathspec.spec import Spec
 
-    from specsolve._answer import Tables
     from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import Metrics, Provenance, Record, SolverSettings
     from specsolve._sources import Source
@@ -310,7 +309,8 @@ class Result:
     @property
     def objective(self) -> float:
         """The objective value, or ``nan`` when there is no solution."""
-        return self._answer.objective
+        reached = self._answer.record.objective
+        return float('nan') if reached is None else reached
 
     @property
     def spec(self) -> Spec | None:
@@ -388,8 +388,8 @@ class Result:
         """
         return self._answer.record
 
-    def _unclosed(self, what: str) -> Tables:
-        """Every table by kind, or why nothing here can be read: this result was closed."""
+    def _unclosed(self, what: str) -> Expressions:
+        """The expression readers, or why nothing here can be read: this result was closed."""
         if self._expressions is None:
             raise SpecsolveError(
                 f'cannot read {what}: this result was closed, and closing releases its values and its '
@@ -397,11 +397,11 @@ class Result:
                 f'their own data — so read what you need before close(), or drop the `with` and close '
                 f'when you are done.'
             )
-        return self._answer.tables
+        return self._expressions
 
     def _readable(self, kind: str, what: str) -> Mapping[str, pl.LazyFrame]:
         """The tables of *kind*, one this answer carries, or why they cannot be read: closed first, then the status."""
-        tables = self._unclosed(what)[kind]
+        self._unclosed(what)
         if not self.has_primal:
             wording = f' ({self._answer.wording})' if self._answer.wording else ''
             raise NoSolutionError(
@@ -411,7 +411,7 @@ class Result:
                 f'hands back a full-length vector of zeros either way and it is '
                 f'indistinguishable from an answer.'
             )
-        return tables
+        return self._answer.tables[kind]
 
     def primal(self, name: str) -> pl.DataFrame:
         """The tidy solution of variable *name* — ``(dims…, value)``.
@@ -574,7 +574,7 @@ class Result:
         """What this answer starts a solve from, keyed as [`Start`][specsolve.types.Start] is: its primal, and its basis."""
         given = {'primal': self._readable('primal', 'the values to start from')}
         for kind in BASES:
-            if tables := self._unclosed('the basis to start from').get(kind):
+            if tables := self._answer.tables.get(kind):
                 given[kind] = tables
         return given
 
@@ -589,7 +589,8 @@ class Result:
         reason, then no basis.
         """
         what = f'the {kind.replace("_", " ")}' + (f" of '{name}'" if name is not None else '')
-        if kind not in self._unclosed(what):
+        self._unclosed(what)
+        if kind not in self._answer.tables:
             raise SpecsolveError(not_requested_message(kind, name or 'anything'))
         tables = self._readable(kind, what)
         if (absent := whole_kind_reason(self._answer.reasons, kind)) is not None:
@@ -622,12 +623,7 @@ class Result:
                 read.
         """
         self._readable('primal', 'an expression')
-        return self._open_expressions().value(expression)
-
-    def _open_expressions(self) -> Expressions:
-        """The expression readers of a result every caller has checked is not closed."""
-        assert self._expressions is not None, 'close() releases the expression readers together with the tables'
-        return self._expressions
+        return self._unclosed('an expression').value(expression)
 
     def to_pandas(self, name: str, kind: str = 'primal') -> pd.DataFrame:
         """One name's values as a tidy `pandas.DataFrame`.
@@ -655,7 +651,7 @@ class Result:
         """
         if not names and checked_kind(kind) == 'expression':
             self._readable('primal', 'the expressions')
-            names = tuple(self._open_expressions().declared)
+            names = tuple(self._unclosed('the expressions').declared)
         elif not names:
             names = tuple(self._carried(kind))
         return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind))
@@ -665,8 +661,8 @@ class Result:
 
         The metrics are the archive's to write, once every other member is.
         """
-        carried = self._unclosed('the solution')
-        write_format(out, frozenset(OUTPUT_KINDS[kind] for kind in carried if kind in OUTPUT_KINDS))
+        self._unclosed('the solution')
+        write_format(out, frozenset(OUTPUT_KINDS[kind] for kind in self._answer.tables if kind in OUTPUT_KINDS))
         write_spec(out, self._spec)
         whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
         write_answer(out, replace(whole, metrics=None), write)
@@ -675,16 +671,16 @@ class Result:
 
     def _whole(self) -> Answer:
         """This answer with every declared expression evaluated now, or the reason this data cannot evaluate it."""
-        tables = self._unclosed('the solution')
+        declared = self._unclosed('the solution').declared
         expressions: dict[str, pl.LazyFrame] = {}
         absent: dict[str, str] = {}
-        for name, reader in self._open_expressions().declared.items():
+        for name, reader in declared.items():
             try:
                 expressions[name] = reader().lazy()
             except SpecsolveError as why:
                 absent[name] = str(why)
         reasons = {**self._answer.reasons, **({'expression': absent} if absent else {})}
-        return replace(self._answer, tables={**tables, 'expression': expressions}, reasons=reasons)
+        return replace(self._answer, tables={**self._answer.tables, 'expression': expressions}, reasons=reasons)
 
     def close(self) -> None:
         """Release this result's tables, and its hold on the build's index tables, early. Optional.

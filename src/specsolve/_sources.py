@@ -24,11 +24,13 @@ from mathspec.errors import did_you_mean
 from mathspec.program import Parameter, Program
 
 from specsolve import _parquet as parquet
+from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import POSITION, VALUE, refuse_reserved
+from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -756,27 +758,42 @@ def encoded(
     )
 
 
-def read_values(
-    kind: str,
-    name: str,
-    dims: Sequence[str],
-    obj: Source,
+def read_start(
+    start: Mapping[str, Mapping[str, Source]],
+    program: Program,
     tidy: Mapping[str, pl.DataFrame],
     dimensions: Mapping[str, Dimension],
-    dtype: str,
-) -> pl.DataFrame:
-    """*obj* read and checked as a parameter's source over *dims* is, for values that are no parameter's, such as a start's.
+) -> dict[str, dict[str, pl.LazyFrame]]:
+    """A ``start=``'s tables, each read and checked as a parameter's source is, over its entry's dimensions.
 
-    The table comes back in the caller's types; *kind* names whose the values
-    are in a refusal.
+    The tables come back in the caller's types, not the dimensions'.
     """
-    declared = Parameter(dims=tuple(dims), dtype=dtype)  # pyrefly: ignore[bad-argument-type] — the two dtypes a start reads
-    shaped = parameter_table(name, declared, obj, tidy, kind)
-    table = checked_parameter(name, declared, shaped, {d: tidy[d][d] for d in dims if d in tidy}, kind)
-    _refuse_unknown_or_repeated_coordinates(
-        name, kind, declared.dims, table, _in_dimension_types(table, [(d, d) for d in dims], dimensions), dimensions
-    )
-    return table
+    read: dict[str, dict[str, pl.LazyFrame]] = {}
+    for reader, tables in start.items():
+        per = ENTRIES[reader]
+        declared = program.constraints if per == 'constraint' else program.variables
+        kind = f'start= under {reader!r} for {per}'
+        read[reader] = {}
+        for name, obj in tables.items():
+            values = Parameter(dims=declared[name].dims, dtype='float' if reader == 'primal' else 'str')
+            shaped = parameter_table(name, values, obj, tidy, kind)
+            table = checked_parameter(name, values, shaped, {d: tidy[d][d] for d in values.dims if d in tidy}, kind)
+            encoded = _in_dimension_types(table, [(d, d) for d in values.dims], dimensions)
+            _refuse_unknown_or_repeated_coordinates(name, kind, values.dims, table, encoded, dimensions)
+            if reader != 'primal':
+                refuse_unknown_statuses(kind, name, table)
+            read[reader][name] = table.lazy()
+    return read
+
+
+def refuse_unknown_statuses(kind: str, name: str, table: pl.DataFrame | pl.LazyFrame) -> None:
+    """Refuse a basis status outside [`BASIS_STATUSES`][]."""
+    statuses = table.lazy().select(pl.col(VALUE).cast(pl.String).unique()).pipe(collected)[VALUE]
+    if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES.categories)):
+        raise SpecsolveError(
+            f"{kind} '{name}' gives the basis status {', '.join(map(repr, unknown))}, and a status is one of "
+            f'{", ".join(map(repr, BASIS_STATUSES.categories))}.'
+        )
 
 
 def _in_dimension_types(

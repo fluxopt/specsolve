@@ -10,9 +10,6 @@ from mathspec.errors import did_you_mean
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-#: Without the ``.000000`` polars casts a whole second to.
-_DATETIME = '%Y-%m-%d %H:%M:%S%.f'
-
 
 def coordinate_expr(schema: Mapping[str, pl.DataType]) -> pl.Expr:
     """``t=1, g=gas`` per row of a table holding the columns *schema* names: the one way specsolve writes a coordinate."""
@@ -20,7 +17,8 @@ def coordinate_expr(schema: Mapping[str, pl.DataType]) -> pl.Expr:
     for at, (dim, dtype) in enumerate(schema.items()):
         label = pl.col(dim)
         if isinstance(dtype, pl.Datetime):
-            label = label.dt.to_string(_DATETIME + ('%:z' if dtype.time_zone else ''))
+            zone = '%:z' if dtype.time_zone else ''
+            label = label.dt.to_string(f'%Y-%m-%d %H:%M:%S%.f{zone}')  # not a cast, which writes a whole second .000000
         parts += [pl.lit(f'{", " if at else ""}{dim}='), label.cast(pl.String).fill_null('null')]
     return pl.concat_str(parts) if parts else pl.lit('')
 
