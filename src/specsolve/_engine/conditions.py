@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 
     from polars._typing import JoinStrategy
 
-    from specsolve._attached import AttachedSources
     from specsolve._engine.scope import Scope
 
 
@@ -506,12 +505,6 @@ def placement(
             return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
     coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
     return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
-
-
-def nothing(attached: AttachedSources, dims: tuple[str, ...], index: str) -> pl.DataFrame:
-    """[`table`][]'s answer for an entry that holds no row, without a query."""
-    schema = {d: attached.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
-    return pl.DataFrame(schema=schema | {index: pl.Int64})
 
 
 def in_position_order(materialised: pl.DataFrame, position: str) -> pl.DataFrame:

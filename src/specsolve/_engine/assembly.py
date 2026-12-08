@@ -34,7 +34,7 @@ from specsolve._collect import collected, collected_all, collected_groups, in_me
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty, specialized_on
 from specsolve._engine.queries import QueryBuilder
-from specsolve._engine.scope import Scope, join_on, missing_value
+from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
@@ -163,7 +163,7 @@ class Assembly:
     """
 
     def __init__(self, attached: AttachedSources, measured: Measured, lap: Lap) -> None:
-        """Start a build of the program *attached* holds, the expressions it reads twice held in memory."""
+        """Start a build of the program *attached* holds, the expressions it reads twice collected into memory."""
         self.program = attached.program
         self.lap = lap
         self.attached = attached
@@ -428,7 +428,8 @@ class Assembly:
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """An empty entry's index table, one shared per dimensions and index: building it is most of such an entry's cost."""
         if (dims, index) not in self._empty_tables:
-            self._empty_tables[dims, index] = conditions.nothing(self.attached, dims, index)
+            schema = {d: self.attached.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
+            self._empty_tables[dims, index] = pl.DataFrame(schema=schema | {index: pl.Int64})
         return self._empty_tables[dims, index]
 
     def _lhs_minus_rhs(self, name: str, c: program.Constraint) -> ExpressionTerms:

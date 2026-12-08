@@ -9,6 +9,7 @@ import specsolve as sps
 from specsolve import _sources
 from specsolve._engine import attaching, conditions
 from specsolve._engine import queries as queries_module
+from specsolve._engine.assembly import Assembly
 from specsolve._names import COL, ROW
 from tests.models import (
     EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
@@ -188,19 +189,21 @@ class TestAnEntryThatHoldsNoRow:
 
     def test_entries_that_hold_no_row_over_the_same_dimensions_share_one_empty_table(self, monkeypatch):
         """PyPSA's spec has hundreds of entries without a row, and an empty table for each was a fixed cost each."""
-        built, real = [], conditions.nothing
+        tables, real = {}, Assembly._empty_table
 
-        def counted(scope, dims, index):
-            built.append((tuple(sorted(dims)), index))
-            return real(scope, dims, index)
+        def counted(self, dims, index):
+            table = real(self, dims, index)
+            tables[id(table)] = (tuple(sorted(dims)), index)
+            return table
 
-        monkeypatch.setattr(conditions, 'nothing', counted)
+        monkeypatch.setattr(Assembly, '_empty_table', counted)
         variables = {**EMPTY_ENTRIES_TABLED_SPEC['variables'], 'y': {'dims': ['g', 'e'], 'bounds': {'lower': 0}}}
         constraints = {f'unlabelled_{i}': {'dims': ['g', 'e'], 'expression': 'y >= 0'} for i in range(3)}
         sps.build(
             {**EMPTY_ENTRIES_TABLED_SPEC, 'variables': variables, 'constraints': constraints},
             EMPTY_ENTRIES_TABLED_SOURCES,
         ).close()
+        built = sorted(tables.values())
         assert built == [(('e', 'g'), COL), (('e', 'g'), ROW)], (
             f'empty tables were built for {built}, where one per dimensions and index column is enough'
         )

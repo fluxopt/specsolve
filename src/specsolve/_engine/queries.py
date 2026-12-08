@@ -116,7 +116,7 @@ class QueryBuilder:
     a value there. ``builds`` is set on a build's alone: a build places a term
     by its own dimensions, so one that holds nothing can be left out, where a
     read takes its dimensions from its terms. ``shared`` names the expressions
-    a build reads more than once, held in memory once built.
+    a build reads more than once, collected into memory once built.
     """
 
     scope: Scope
@@ -227,10 +227,8 @@ class QueryBuilder:
         if isinstance(e, program.Join):
             assert not e.columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
             return self._shaped(e, e.columns.joined_dims, e.columns.dropped_dims)
-        if isinstance(e, program.Translate):
-            return self._shaped(e, shift_keys(self.scope, e), (e.along,))
-        if isinstance(e, program.WindowSum):
-            if isinstance(e.width, str):
+        if isinstance(e, program.Translate | program.WindowSum):
+            if isinstance(e, program.WindowSum) and isinstance(e.width, str):
                 widths = self.scope.attached.parameters[e.width].select(pl.col(VALUE))
                 negative = widths.filter(pl.col(VALUE) < 0).unique().sort(VALUE).pipe(collected)
                 if negative.height:

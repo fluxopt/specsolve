@@ -1,14 +1,9 @@
 """The data a program is built against, as the engine reads it: each dimension's labels and positions, and the tables encoded against them.
 
-A label's position is its row among its dimension's labels, and a coordinate's
-is its row in the product of its dimensions, row-major ([`Positions`][]). A
-solver index, a bound's position, a set's position and the check that no
-coordinate has two rows all read that one rule, so two builds of one model
-agree on every index.
-
-[`encoded`][specsolve._sources.encoded] makes an [`AttachedSources`][] out of
-the tidy tables, and [`attach`][specsolve._engine.attaching.attach] completes
-it with what the model makes of the data.
+A label's position is its row among its dimension's labels, and a
+coordinate's is its row in the row-major product ([`Positions`][]). Every
+index and every check of a repeated coordinate reads that one rule, so two
+builds of one model agree on every index.
 """
 
 from __future__ import annotations
@@ -33,13 +28,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Positions:
-    """The product of *dims*, each coordinate at its row-major position.
-
-    The positions are contiguous over the full product, the last dimension
-    running fastest. *sizes* say how many positions each dimension takes, in
-    the order of *dims*: [`AttachedSources.positions`][specsolve._attached.AttachedSources.positions]
-    gives each its label count.
-    """
+    """The product of *dims*, of *sizes* labels each, each coordinate at its row-major position, the last running fastest."""
 
     dims: tuple[str, ...]
     sizes: tuple[int, ...]
@@ -50,18 +39,17 @@ class Positions:
         return math.prod(self.sizes)
 
     def of(self, position: Callable[[str], pl.Expr]) -> pl.Expr:
-        """Each coordinate's position, from *position*, which reads a dimension's own position off the table in hand."""
+        """Each coordinate's position, *position* reading each dimension's off the table in hand."""
         combined: pl.Expr = pl.lit(0, dtype=pl.Int64)
         for dim, size in zip(self.dims, self.sizes, strict=True):
             combined = combined * size + position(dim)
         return combined.cast(pl.Int64)
 
     def grid(self, order: tuple[str, ...]) -> np.ndarray:
-        """Every coordinate's position, the coordinates listed row-major over *order*, the same dimensions.
+        """Every coordinate's position, listed row-major over *order*, the same dimensions reordered.
 
-        An outer sum of one range per dimension, in 32-bit integers as a column
-        index is: a position computed from a coordinate's number divides once per
-        dimension, which costs several times the sum.
+        An outer sum of one 32-bit range per dimension: dividing a coordinate's
+        number once per dimension costs several times as much.
         """
         stride: dict[str, int] = {}
         product = 1
@@ -79,20 +67,15 @@ class Dimension:
     """One dimension's labels, collected once for everything that reads them."""
 
     name: str
-    #: The labels in the order they arrived, as the engine holds them:
-    #: ``String`` labels as an ``Enum`` in that order, so its physical code is
-    #: a label's position, and any other in the type they arrived in.
+    #: The labels in arrival order; ``String`` ones as an ``Enum``, so a physical code is a position.
     labels: pl.Series
-    #: The cast of a column called [`name`][] into [`dtype`][], null where a
-    #: value is none of the labels, or ``None`` where the labels are stored as
-    #: they arrived. Built once and shared by every table that carries the
-    #: dimension, since building a cast to an ``Enum`` of many labels costs a
-    #: fixed time per expression.
+    #: The cast of column [`name`][] into [`dtype`][], null off the labels, or ``None`` where
+    #: none is needed. Shared, as a cast to an ``Enum`` of many labels costs a fixed time per expression.
     encoding: pl.Expr | None
 
     @classmethod
     def of(cls, name: str, labels: pl.Series) -> Dimension:
-        """The dimension *name* over *labels*, as [`tidy_sources`][specsolve._sources.tidy_sources] read them."""
+        """The dimension *name* over *labels*."""
         if labels.dtype != pl.String:
             return cls(name, labels, None)
         ordered = pl.Enum(labels)
@@ -105,12 +88,12 @@ class Dimension:
 
     @property
     def dtype(self) -> pl.DataType:
-        """The type a column over this dimension holds once it is encoded."""
+        """The type an encoded column of this dimension holds."""
         return self.labels.dtype
 
     @cached_property
     def first(self) -> int | None:
-        """The first label where the labels are consecutive ascending integers, so a label less it is its position."""
+        """The first label of consecutive ascending integers, so a label less it is its position, else ``None``."""
         if not self.labels.dtype.is_integer() or self.labels.is_empty():
             return None
         first = int(self.labels[0])
@@ -118,7 +101,7 @@ class Dimension:
 
     @cached_property
     def table(self) -> pl.LazyFrame:
-        """The dimension as ``(LABEL, POSITION)``, a label beside its position."""
+        """The dimension as ``(LABEL, POSITION)``."""
         return pl.LazyFrame({LABEL: self.labels, POSITION: pl.int_range(self.size, dtype=pl.Int64, eager=True)})
 
     def encoded(self, column: str) -> pl.Expr | None:
@@ -128,7 +111,7 @@ class Dimension:
         return self.encoding if column == self.name else pl.col(column).cast(self.labels.dtype, strict=False)
 
     def holds(self, column: pl.Expr) -> pl.Expr:
-        """Whether each value of an encoded *column* is one of this dimension's labels; a null is none."""
+        """Whether each value of an encoded *column* is one of the labels; a null is not."""
         if self.encoding is not None:
             return column.is_not_null()
         if self.first is not None:
@@ -136,7 +119,7 @@ class Dimension:
         return column.is_in(self.labels.implode()).fill_null(False)
 
     def position(self, column: pl.Expr) -> pl.Expr:
-        """An encoded *column* of this dimension's labels as each label's position."""
+        """An encoded *column* as each label's position."""
         if self.labels.dtype == pl.Enum:
             return column.to_physical().cast(pl.Int64)
         if self.first is not None:
@@ -147,7 +130,7 @@ class Dimension:
 
 
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
-    """Every combination of the labels of each of *columns*' dimensions, one column per name, in row-major order."""
+    """The row-major product of *columns*' labels, one column per name."""
     tables = [dimension.table.select(pl.col(LABEL).alias(column)) for column, dimension in columns.items()]
     product = tables[0]
     for table in tables[1:]:
@@ -157,24 +140,15 @@ def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
 
 @dataclass(frozen=True)
 class AttachedSources:
-    """The data a program is built against.
+    """The data a program is built against, every column over a dimension in its [`dtype`][specsolve._attached.Dimension.dtype].
 
-    ``parameters`` are tidy ``(dims…, value)``, a ``float`` parameter's value
-    a ``Float64`` whatever column it arrived in, and a parameter that declares
-    a value for a missing row filled with it; ``dimensions`` hold each
-    dimension's labels and what turns one into its position;
-    ``relations`` hold no row for a key that maps nowhere. Every column over a
-    dimension is in that dimension's [`dtype`][specsolve._attached.Dimension.dtype].
-    ``given`` holds the
-    coordinates the data gave for each filled parameter, which a bare name in
-    a ``where`` still asks about. ``parameter_rows`` are cached table heights.
-    ``settled`` is each atom of a ``where`` that the
-    data settles: ``True`` where it holds everywhere, ``False`` where
-    nowhere ([`settle`][specsolve._engine.conditions.settle]). ``program`` is
-    the program the data is attached to: as compiled until
-    [`attach`][specsolve._engine.attaching.attach] has run, and from then on
-    [`specialized`][specsolve._engine.attaching.specialized] to what the data
-    settled, which is the one a build reads.
+    ``parameters`` are tidy ``(dims…, value)``, a ``float`` one in ``Float64``;
+    ``relations`` hold no row for a key that maps nowhere. ``given`` holds the
+    coordinates the data gave a filled parameter, which a bare name in a
+    ``where`` asks about, and ``settled`` the atoms the data settles
+    ([`settle`][specsolve._engine.conditions.settle]). ``program`` is as
+    compiled until [`attach`][specsolve._engine.attaching.attach] has run,
+    and specialized to the data from then on.
     """
 
     parameters: Mapping[str, pl.LazyFrame]
@@ -190,30 +164,19 @@ class AttachedSources:
         return Positions(dims, tuple(self.dimensions[d].size for d in dims))
 
     def product_size(self, dims: Iterable[str]) -> int:
-        """How many coordinates the product of *dims* holds: one for each combination of their labels."""
+        """How many coordinates the product of *dims* holds."""
         return self.positions(tuple(dims)).size
 
     def is_dense(self, parameter: str) -> bool:
-        """Whether *parameter* has a row at every coordinate of the dimensions it declares.
-
-        [`encoded`][specsolve._sources.encoded] refuses a repeated coordinate
-        and a label its dimension lacks, so a table as tall as the product of
-        its dimensions has one row at each.
-        """
+        """Whether *parameter* has a row at every coordinate: as tall as its product, as no coordinate repeats."""
         return self.parameter_rows[parameter] == self.product_size(self.program.parameters[parameter].dims)
 
     def dense_values(self, name: str) -> pl.Series:
-        """Parameter *name*'s values as numbers, one per position of its dimensions, in position order.
-
-        Read by position: *name* has a row at every coordinate
-        ([`is_dense`][]), so a coordinate's position is its key. A table
-        already in position order is read as it is; any other order is
-        scattered into one.
+        """Dense parameter *name*'s values as numbers in position order, scattered into it where they arrive in another.
 
         Raises:
-            SpecsolveError: The table is as tall as the product and still misses
-                a coordinate, which [`encoded`][specsolve._sources.encoded]'s
-                refusal of a repeated coordinate rules out.
+            SpecsolveError: The table misses a coordinate, which the refusal of
+                a repeated one rules out.
         """
         dims = tuple(self.program.parameters[name].dims)
         size = self.product_size(dims)
