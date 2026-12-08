@@ -129,7 +129,7 @@ class TestOmissions:
             ),
         ],
     )
-    def test_a_declared_row_that_is_not_built_is_counted(self, spec, data, rows: int, objective: float):
+    def test_a_declared_row_that_is_not_built_is_counted(self, spec, data, rows, objective):
         """Each row a presence removed or an absence travelling out of a variable deleted is counted, and is not enforced."""
         with sps.build(spec, data) as model:
             (constraint,) = spec['constraints']
@@ -159,9 +159,7 @@ class TestTheClocks:
             )
 
             model.solve()
-            assert model.metrics().solve_seconds >= ran.solve_seconds, (
-                'the clocks accumulate across solves, the way `solves` counts'
-            )
+            assert model.metrics().solve_seconds >= ran.solve_seconds, 'clocks accumulate as `solves` counts'
 
     def test_a_build_that_raises_reports_the_bind_it_got_through_and_no_size(self):
         with sps.build(
@@ -173,12 +171,8 @@ class TestTheClocks:
                 model.update({'f': ['a', 'b'], 'd': pl.DataFrame({'f': ['a', 'b'], 'value': [2.0, 0.0]})})
             after, size = model.diagnostics(), model.metrics()
 
-        assert (size.columns, size.rows, size.nonzeros) == (0, 0, 0), (
-            "a build that raised reported a size — a partial count, or the released build's"
-        )
-        assert after.sparse_parameters.is_empty(), (
-            'the attach that succeeded is still the one reported: a divisor with a row at every coordinate'
-        )
+        assert (size.columns, size.rows, size.nonzeros) == (0, 0, 0), 'a build that raised reports no size'
+        assert after.sparse_parameters.is_empty(), 'the attach that succeeded is the one reported'
 
 
 class TestTheMagnitudeRanges:
@@ -198,9 +192,7 @@ class TestTheMagnitudeRanges:
         for row in held.coefficient_range.to_dicts():
             name = row['constraint']
             expected = max(abs(theirs.loc[name, 'min']), abs(theirs.loc[name, 'max']))
-            assert row['largest'] == pytest.approx(expected), (
-                f"the lanes disagree on the widest coefficient in '{name}'"
-            )
+            assert row['largest'] == pytest.approx(expected), f"lanes differ on the widest in '{name}'"
         assert held.objective_range == (0.5, 2.0), 'the objective is read off `obj`, never off the matrix'
 
         released = run.relational.diagnostics()
@@ -239,7 +231,7 @@ class TestTheSparsityReport:
         with sps.build(SPARSE_SOURCE, SPARSE_SOURCES) as model:
             held = model.diagnostics().sparse_parameters
         assert held.to_dicts() == [{'parameter': 'avail', 'coordinates': 6, 'rows': 3, 'missing': 3}], (
-            'the complete parameter is not a row here'
+            'a complete parameter is no row'
         )
         assert model.diagnostics().sparse_parameters.equals(held), 'a released model still says what arrived short'
 

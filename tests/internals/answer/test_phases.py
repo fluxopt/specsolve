@@ -1,8 +1,4 @@
-"""The phases a solve is clocked in add up to the call, and each step is clocked in the phase that names it.
-
-[`Metrics`][specsolve._answer.records.Metrics] defines the phases. The model's own clocks are checked against the
-process's CPU time over a whole call; the archived row, written before the archive lands, to at most what the model kept.
-"""
+"""The phases a solve is clocked in add up to the call, and each step is clocked in the phase that names it."""
 
 from __future__ import annotations
 
@@ -163,7 +159,7 @@ class TestThePhasesAddUpToTheCall:
         assert taken == result.metrics._replace(specsolve_run='case'), 'read_archive reads the row back, with its run'
         assert taken.phases['phase'].to_list() == list(PHASES), 'the table a report pastes: one row per phase, in order'
         assert taken.phases['seconds'].to_list() == [getattr(taken, f'{phase}_seconds') for phase in PHASES], (
-            "each row's seconds are its Metrics column"
+            "a row's seconds are its column"
         )
 
     @pytest.mark.parametrize('suffix', [pytest.param('.zip', id='a zip'), pytest.param('', id='a directory')])
@@ -224,7 +220,7 @@ class TestThePhasesAddUpToTheCall:
         ), 'every second outside the archive is in exactly one answer'
         assert shared['archive'] <= timed.kept['archive'], 'the landing comes after the row, so only the model holds it'
         assert second == sps.read_archive(out).metrics._replace(specsolve_run=None), (
-            'the answer handed back carries the row its archive recorded'
+            'the answer carries its archived row'
         )
 
     @pytest.mark.parametrize(

@@ -50,7 +50,7 @@ def _terms(row: ConstraintRow) -> list[tuple[str, str, float]]:
 
 
 class TestWhatARowSays:
-    def test_a_row_is_its_terms_its_comparison_and_its_constant_on_the_current_build(self) -> None:
+    def test_a_row_is_its_terms_its_comparison_and_its_constant_on_the_current_build(self):
         """A model too wrong to solve is the one whose rows need reading, so no solve is required, and none survives a close."""
         with sps.build(DISPATCH_SPEC, DATA) as model:
             assert model.metrics().solves == 0, 'nothing has been solved, and the row still reads'
@@ -59,13 +59,13 @@ class TestWhatARowSays:
             moved = {**DATA, 'load': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [7.0, 7.0, 7.0, 7.0]})}
             assert model.update(moved).row('balance', snapshot=0).constant == 7.0, 'read off the current build'
         assert _terms(row) == [('p', 'generator=wind, snapshot=2', 1.0), ('p', 'generator=gas, snapshot=2', 1.0)], (
-            'one term per generator at the coordinate'
+            'a term per generator'
         )
         assert (row.sense, row.constant) == ('==', 100.0), 'the constant is the bound value, not the parameter name'
         with pytest.raises(SpecsolveError, match="no built model to read 'balance' out of"):
             model.row('balance', snapshot=0)
 
-    def test_a_row_spanning_two_entries_names_both_with_the_coefficient_the_data_produced(self) -> None:
+    def test_a_row_spanning_two_entries_names_both_with_the_coefficient_the_data_produced(self):
         """``p <= p_max * u``: the file says ``p_max``, the row says 40 for wind and -200 for gas, which `typeset` cannot."""
         with sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model:
             by_name = model.row('commit', g='gas', t=1)
@@ -78,7 +78,7 @@ class TestWhatARowSays:
         assert str(by_name) == str(row), 'one row, one spelling, whatever order its coordinate was given in'
         assert list(row.coordinate) == ['g', 't'], "the dimensions sorted by name, not the call's order"
 
-    def test_a_term_whose_variable_is_absent_is_absent_from_the_row(self) -> None:
+    def test_a_term_whose_variable_is_absent_is_absent_from_the_row(self):
         """A variable left absent leaves a *shorter* row: the file sums over both generators, the row has one."""
         spec = override(ROW_READER_COMMITMENT, **{'variables.p.where': 'p_max > 100'})
         with sps.build(spec, ROW_READER_COMMITMENT_DATA) as model:
@@ -106,9 +106,7 @@ class TestHowARowPrints:
             ),
         ],
     )
-    def test_a_term_prints_its_coordinate_as_the_row_prints_its_own(
-        self, dim: str, dtype: str, labels: list[object], at: object, printed: str
-    ) -> None:
+    def test_a_term_prints_its_coordinate_as_the_row_prints_its_own(self, dim, dtype, labels, at, printed):
         """One way of writing a coordinate; ``name`` is a legal dimension, so the constraint's name is positional."""
         spec = {
             'dimensions': {dim: {'dtype': dtype, 'ordered': True}},
@@ -121,7 +119,7 @@ class TestHowARowPrints:
         with sps.build(spec, sources) as model:
             assert str(model.row('demand', **{dim: at})) == printed
 
-    def test_a_row_too_wide_to_spell_out_summarises_instead_of_truncating(self) -> None:
+    def test_a_row_too_wide_to_spell_out_summarises_instead_of_truncating(self):
         """Twelve terms of three hundred are arbitrary, so a wide row prints each entry's count and coefficient span."""
         generators = [f'g{i}' for i in range(300)]
         spec = {
@@ -158,7 +156,7 @@ class TestHowARowPrints:
                 'a single magnitude prints as itself, not as a range against itself'
             )
 
-    def test_a_row_prints_every_digit_no_zero_term_and_no_empty_bracket(self) -> None:
+    def test_a_row_prints_every_digit_no_zero_term_and_no_empty_bracket(self):
         """``%g`` rounds at six digits; a zero coefficient is pruned, not ``+0``; a scalar is ``z``, not ``z[]``."""
         with sps.build(PRECISE, PRECISE_DATA) as model:
             assert str(model.row('balance', t=0)) == (
@@ -197,9 +195,7 @@ class TestWhatARowReadRefuses:
             ),
         ],
     )
-    def test_a_row_that_is_not_one_row_is_refused_in_our_own_words(
-        self, name: str, coordinate: dict[str, Any], refused: type[Exception], says: str
-    ) -> None:
+    def test_a_row_that_is_not_one_row_is_refused_in_our_own_words(self, name, coordinate, refused, says):
         """A legal coordinate with no row, a partial one, and a label the dimension cannot hold, told in our words."""
         spec = override(ROW_READER_COMMITMENT, **{'constraints.commit.where': 'p_max > 100'})
         with sps.build(spec, ROW_READER_COMMITMENT_DATA) as model, pytest.raises(refused, match=says):

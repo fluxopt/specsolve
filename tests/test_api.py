@@ -1,7 +1,4 @@
-"""Native API: YAML → streaming engine → solver, with linopy never imported, which a subprocess asserts.
-
-This module is pandas-free, and what a model or a source is refused for at load is in ``frozen/api.yaml``.
-"""
+"""Native API: YAML → streaming engine → solver, with linopy never imported; load-time refusals are in ``frozen/api.yaml``."""
 
 from __future__ import annotations
 
@@ -24,11 +21,13 @@ from tests.conftest import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
+    DISPATCH_SPEC,
     _dispatch_load,
     expanded,
     port_sources,
     port_spec,
 )
+from tests.models import LP
 
 #: ``examples/dispatch.yaml``'s numbers in another shape than a table, with what they stand for spelled as one.
 SHAPES = [
@@ -62,14 +61,7 @@ TWO_DIMS = {
 }
 
 #: A model whose variables `p` and `P` differ only by case.
-CASE_PAIR = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {name: {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}} for name in ('p', 'P')},
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-    'expressions': {'spend': '2 * p'},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+CASE_PAIR = {**LP.spec, 'variables': {**LP.spec['variables'], 'P': LP.spec['variables']['p']}}
 
 SCALAR_SPEC = {
     'dimensions': {'f': {'dtype': 'str'}},
@@ -84,25 +76,6 @@ SCALAR_SPEC = {
 }
 
 SCALAR_SOURCES = {'f': ['a', 'b', 'c'], 'cost': {'a': 1.0, 'b': 2.0, 'c': 3.0}, 'budget': 120.0}
-
-TWO_VARIABLE_SPEC = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-    'parameters': {'p_max': {'dims': ['generator']}, 'load': {'dims': ['snapshot']}},
-    'variables': {
-        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'shed': {'dims': ['snapshot'], 'bounds': {'lower': 0}},
-    },
-    'constraints': {'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) + shed == load'}},
-    'expressions': {'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'},
-    'objective': {'sense': 'minimize', 'expression': 'sum(shed)'},
-}
-
-TWO_VARIABLE_SOURCES = {
-    'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [100.0, 200.0]}),
-    'load': pl.DataFrame({'snapshot': list(range(4)), 'value': [90.0] * 4}),
-    'snapshot': range(4),
-    'generator': ['wind', 'gas'],
-}
 
 
 def _over(name: str) -> dict:
@@ -137,9 +110,7 @@ def _archived(spec, sources, tmp_path):
 
 
 def _swept(spec, sources, tmp_path):
-    cost = pl.DataFrame(
-        {'draw': [0] * len(sources['cost']), 'f': list(sources['cost']), 'value': sources['cost'].values()}
-    )
+    cost = pl.DataFrame({'draw': 0, 'f': list(sources['cost']), 'value': list(sources['cost'].values())})
     return sps.solve_over(spec, {**sources, 'cost': cost}, sps.EachLabel('draw')).evaluate('twice').drop('draw')
 
 
@@ -158,19 +129,13 @@ class TestTheVerbs:
         for lib in {absent!r}:
             assert lib not in sys.modules, f"package import pulled in {{lib}}"
 
-        result = sps.solve(
-            {str(dispatch_yaml)!r},
-            {{
-                "p_max": pl.DataFrame({{"generator": ["wind", "solar", "gas"],
-                                       "value": [100.0, 60.0, 200.0]}}),
-                "cost": pl.DataFrame({{"generator": ["wind", "solar", "gas"],
-                                      "value": [1.0, 2.0, 50.0]}}),
-                "load": pl.DataFrame({{"snapshot": [0, 1, 2],
-                                      "value": [80.0, 120.0, 150.0]}}),
-                "snapshot": range(3),
-                "generator": ["wind", "solar", "gas"],
-            }},
-        )
+        g = ["wind", "solar", "gas"]
+        result = sps.solve({str(dispatch_yaml)!r}, {{
+            "p_max": pl.DataFrame({{"generator": g, "value": [100.0, 60.0, 200.0]}}),
+            "cost": pl.DataFrame({{"generator": g, "value": [1.0, 2.0, 50.0]}}),
+            "load": pl.DataFrame({{"snapshot": [0, 1, 2], "value": [80.0, 120.0, 150.0]}}),
+            "snapshot": range(3), "generator": g,
+        }})
         assert result.is_ok
         assert isinstance(result.primal("p"), pl.DataFrame), "no dataframe on either side"
         assert result.primal("p").height == 9
@@ -210,7 +175,7 @@ class TestTheVerbs:
         runs = sps.solve_over(spec, one_draw, sps.EachLabel('draw'))
         assert runs.keys == [0], 'a sweep of one slice still runs, whatever the model arrived as'
         assert runs.records['objective'].to_list() == pytest.approx([expected], rel=1e-9), (
-            'and the sweep reaches the answer the one-shot verbs do'
+            'the sweep reaches the same answer'
         )
 
     def test_check_needs_no_data_and_every_refusal_is_one_catchable_tree(self, dispatch_yaml, dispatch_table_inputs):
@@ -247,7 +212,7 @@ class TestTheVerbs:
             ),
         ],
     )
-    def test_a_wrong_model_raises_one_tree(self, raw: dict[str, object], tmp_path):
+    def test_a_wrong_model_raises_one_tree(self, raw, tmp_path):
         """Every documented function answers with `SpecsolveError` (#527)."""
         functions = {
             'to_spec': lambda: to_spec(raw),
@@ -278,7 +243,7 @@ class TestTheShapesASourceArrivesIn:
             with model.solve() as after, sps.solve(dispatch_yaml, dispatch_table_inputs) as before:
                 assert after.is_ok
                 assert after.objective == pytest.approx(before.objective, rel=1e-9), (
-                    'the solve read the files as they were at the build'
+                    'the solve read the files as at the build'
                 )
                 assert after.evaluate('sum(p * cost)')['value'].sum() == pytest.approx(
                     before.evaluate('sum(p * cost)')['value'].sum(), rel=1e-9
@@ -294,7 +259,7 @@ class TestTheShapesASourceArrivesIn:
             sps.solve(expanded(port_spec('piecewise_ragged')), tables) as from_tables,
         ):
             assert from_paths.objective == pytest.approx(from_tables.objective, rel=1e-9), (
-                'a points parameter read from a file keeps its own curve length'
+                'a points file keeps its curve length'
             )
 
     @pytest.mark.parametrize(('given', 'spelled'), SHAPES)
@@ -374,7 +339,7 @@ class TestTheNamesAModelMayNotTake:
     @pytest.mark.parametrize('verb', ['check', 'build', 'solve', 'archive'], ids=str)
     def test_every_verb_refuses_a_case_pair_rather_than_only_the_front_one(self, verb, tmp_path):
         """A rule only `check` enforced is one `solve` walks past."""
-        sources = {'t': range(2), 'load': [1.0, 2.0]}
+        sources = LP.sources
         call = {
             'check': lambda: sps.check(CASE_PAIR),
             'build': lambda: sps.build(CASE_PAIR, sources),
@@ -463,13 +428,16 @@ class TestAResultAndItsBridges:
             'all of one kind by default, as to_dataset() is all of the variables'
         )
 
-    def test_a_dataset_holds_every_variable_or_expression_by_default_each_over_its_own_dims(self):
+    def test_a_dataset_holds_every_variable_or_expression_by_default_each_over_its_own_dims(
+        self, dispatch_table_inputs
+    ):
         pytest.importorskip('xarray')
-        with sps.solve(TWO_VARIABLE_SPEC, TWO_VARIABLE_SOURCES) as result:
-            variables = result.to_dataset()
-            subset = result.to_dataset('shed')
-            expressions = result.to_dataset(kind='expression')
-            named = result.to_dataset('total', kind='expression')
+        shed = {'dims': ['snapshot'], 'bounds': {'lower': 0}}
+        spec = DISPATCH_SPEC | {'variables': DISPATCH_SPEC['variables'] | {'shed': shed}}
+        spec['expressions'] = {'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'}
+        with sps.solve(spec, dispatch_table_inputs) as result:
+            variables, subset = result.to_dataset(), result.to_dataset('shed')
+            expressions, named = result.to_dataset(kind='expression'), result.to_dataset('total', kind='expression')
         assert set(variables.data_vars) == {'p', 'shed'}, 'every variable, none named'
         assert sorted(variables['p'].dims) == ['generator', 'snapshot'], 'each variable keeps its own dimensions'
         assert list(variables['shed'].dims) == ['snapshot'], 'each variable keeps its own dimensions'

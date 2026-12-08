@@ -1,12 +1,8 @@
-"""What a solve reads back per entry: the activity, the slack, the duals, the reduced costs and the basis.
-
-Each is checked against an oracle: linopy, a finite difference of the optimum, or a vertex worked out by hand.
-"""
+"""What a solve reads back per entry: the activity, the slack, the duals, the reduced costs and the basis."""
 
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
@@ -30,14 +26,10 @@ from tests.models import (
     REDUCED_COST_RTOL,
     REDUCED_COST_SOURCES,
     VERTEX,
-    Model,
     reduced_cost_objective,
     reduced_cost_spec,
     slack_spec,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 DUAL_RTOL = 1e-9
 
@@ -109,14 +101,12 @@ class TestWhatEachReaderReads:
             activity = run.result.activity('power_balance').sort('snapshot')['value'].to_numpy()
             assert activity == pytest.approx(np.asarray(oracle.lhs.solution), rel=ACTIVITY_RTOL), 'lhs at solution'
             assert activity == pytest.approx(data['load'].to_numpy(), rel=ACTIVITY_RTOL), (
-                'an == row holds at the solution, so its activity is its constant'
+                'an == row holds, so its activity is its constant'
             )
 
     @pytest.mark.parametrize('sense', ['minimize', 'maximize'])
     @pytest.mark.parametrize(('row', 'moves'), DUAL_ROWS)
-    def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(
-        self, solver_name: str, row: str, moves: int, sense: str
-    ) -> None:
+    def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(self, solver_name, row, moves, sense):
         """`dual(c)` is the rate in `d` where `lhs <= rhs` reads `lhs <= rhs + d`, for every comparator and sense."""
         step = 1e-3
 
@@ -128,13 +118,11 @@ class TestWhatEachReaderReads:
         objective, dual = solved(1.0)
         rate = (solved(1.0 + step)[0] - objective) / step
         assert dual == pytest.approx(moves * rate, abs=1e-6), (
-            f'{row} under {sense}: the dual is {dual}, and the optimum moves {rate} per unit of b'
+            f'{row} under {sense}: dual {dual}, optimum moves {rate} per unit of b'
         )
 
     @pytest.mark.parametrize(('sense', 'balance'), REDUCED_COST_CASES)
-    def test_the_reduced_cost_is_what_the_objective_pays_per_unit_of_binding_bound(
-        self, solver_name: str, sense: str, balance: str
-    ) -> None:
+    def test_the_reduced_cost_is_what_the_objective_pays_per_unit_of_binding_bound(self, solver_name, sense, balance):
         """Raise a binding bound by a step and the objective moves by the reduced cost; by hand at two totals."""
         step = 1e-3
         model_spec = reduced_cost_spec(sense, balance)
@@ -170,7 +158,7 @@ class TestWhatEachReaderReads:
             'at a total of 9 a second generator meets its cap and the marginal one moves, so every reduced cost moves'
         )
 
-    def test_a_quadratic_row_contributes_its_gradient_weighted_by_its_dual(self) -> None:
+    def test_a_quadratic_row_contributes_its_gradient_weighted_by_its_dual(self):
         """``p·q >= 4`` holds both columns strictly inside their bounds, so each reduced cost is zero."""
         pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
         with sps.solve(
@@ -210,17 +198,13 @@ class TestWhatEachReaderReads:
             ),
         ],
     )
-    def test_the_slack_is_the_distance_to_binding_however_the_row_is_written(
-        self, solver_name: str, rows, domain: str, expected: dict[str, float]
-    ) -> None:
+    def test_the_slack_is_the_distance_to_binding_however_the_row_is_written(self, solver_name, rows, domain, expected):
         """Like the activity, and unlike a dual, the slack exists at a mixed-integer incumbent too."""
         with sps.solve(slack_spec(rows, domain), {}, solver_name=solver_name, outputs={'slack'}) as answer:
             got = {name: answer.slack(name)['value'].item() for name in rows}
         assert got == pytest.approx(expected, abs=1e-9), 'a binding row reads zero, a loose one how far it is'
 
-    def test_every_sink_reads_the_same_basis_and_an_archive_keeps_both_halves(
-        self, solver_name: str, tmp_path: Path
-    ) -> None:
+    def test_every_sink_reads_the_same_basis_and_an_archive_keeps_both_halves(self, solver_name, tmp_path):
         """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
         constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
         spec = {**VERTEX.spec, 'constraints': constraints}
@@ -253,9 +237,7 @@ class TestWhereThereIsNoneToRead:
             pytest.param('reduced_cost', 'p', id='reduced-cost'),
         ],
     )
-    def test_a_solve_that_left_no_values_refuses_every_reader_in_the_solvers_wording(
-        self, solver_name: str, reader: str, name: str
-    ) -> None:
+    def test_a_solve_that_left_no_values_refuses_every_reader_in_the_solvers_wording(self, solver_name, reader, name):
         """HiGHS returns a full-length vector of zeros whatever the status, so handing it back would read as an answer."""
         with sps.solve(*INFEASIBLE.inputs, solver_name, outputs={'activity', 'reduced_cost'}) as result:
             assert (result.status, result.termination_condition) == ('warning', 'infeasible')
@@ -294,7 +276,7 @@ class TestWhereThereIsNoneToRead:
             getattr(sol, reader)(asked)
 
     @pytest.mark.parametrize('model', [MIP, KNAPSACK, INTEGER_NO_ROWS], ids=str)
-    def test_a_mixed_integer_model_prices_nothing_and_names_the_variable(self, model: Model, solver_name: str) -> None:
+    def test_a_mixed_integer_model_prices_nothing_and_names_the_variable(self, model, solver_name):
         """A solver refuses the read or hands back a vector, and neither is a price; integrality is decidable (#78)."""
         (variable,) = model.spec['variables']
         refusal = f"mixed-integer model: '{variable}' is not continuous"
@@ -306,7 +288,7 @@ class TestWhereThereIsNoneToRead:
                 with pytest.raises(SpecsolveError, match=refusal):
                     result.dual(row)
 
-    def test_an_archived_integer_answer_gives_the_duals_reason_to_every_reader(self, tmp_path: Path) -> None:
+    def test_an_archived_integer_answer_gives_the_duals_reason_to_every_reader(self, tmp_path):
         """The reason is archived once, and the reduced costs and the bridges read it back."""
         with sps.solve(INTEGER_RC, REDUCED_COST_SOURCES, outputs=REDUCED_COST_ONLY, archive=tmp_path) as live:
             assert not (tmp_path / 'answer' / 'reduced_cost').exists(), 'nothing to write where there are no duals'
@@ -322,7 +304,7 @@ class TestWhereThereIsNoneToRead:
                     answer.to_dataset(kind='reduced_cost')
 
     @pytest.mark.parametrize('swept', sweep_shapes('in-memory', 'archiving', 'archived'))
-    def test_an_integer_sweep_gives_the_duals_reason(self, tmp_path: Path, swept) -> None:
+    def test_an_integer_sweep_gives_the_duals_reason(self, tmp_path, swept):
         scenarios = {**REDUCED_COST_SOURCES, 'total': pl.DataFrame({'scenario': ['low', 'high'], 'value': [5.0, 9.0]})}
         sweep = swept(tmp_path, INTEGER_RC, scenarios, sps.EachLabel('scenario'), outputs=REDUCED_COST_ONLY)
         with pytest.raises(SpecsolveError, match='mixed-integer'):

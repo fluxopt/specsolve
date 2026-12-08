@@ -1,8 +1,4 @@
-"""Every lap of a model's life, one row each, in `Model.timings`.
-
-The laps tile each call, so a phase's rows add up to its clock in the metrics,
-and a run's rows to what the model took between handing back two results.
-"""
+"""Every lap of a model's life, one row each, in `Model.timings`."""
 
 from __future__ import annotations
 
@@ -71,7 +67,7 @@ class TestTheLapsOfABuildAndItsRuns:
     @pytest.mark.parametrize(
         'objective', [pytest.param(True, id='with-an-objective'), pytest.param(False, id='with-no-objective')]
     )
-    def test_a_build_logs_each_entry_and_its_stacking_in_build_order(self, objective: bool):
+    def test_a_build_logs_each_entry_and_its_stacking_in_build_order(self, objective):
         """Each entry, then the two stacking steps; nothing for an objective the spec does not declare."""
         spec = TIMINGS_SPEC if objective else {k: v for k, v in TIMINGS_SPEC.items() if k != 'objective'}
         with sps.build(spec, TIMINGS_DATA) as model:
@@ -99,13 +95,11 @@ class TestTheLapsOfABuildAndItsRuns:
         )
         assert timings.get_column('run').unique().sort().to_list() == [0, 1, 2], 'one run per result handed back'
         for run, result in enumerate(results):
-            assert _by_phase(timings.filter(run=run)) == pytest.approx(_clocks(result.metrics), rel=1e-12), (
-                f'run {run} is its result'
-            )
+            assert _by_phase(timings.filter(run=run)) == pytest.approx(_clocks(result.metrics), rel=1e-12), f'run {run}'
         assert _by_phase(timings) == pytest.approx(_clocks(metrics), rel=1e-12), 'the metrics are the log summed'
         assert timings.filter(run=2, phase='build', step='matrix').height == 3, 'three builds, every one logged'
         assert timings.filter(step='solver_instance').height == metrics.solver_instances == 2, (
-            'the first load and the reload, and not the push between them'
+            'the load and reload, not the push'
         )
         solve = timings.filter(phase='solve')
         assert solve.height == 3, 'one lap per solve'
@@ -121,7 +115,7 @@ class TestTheLapsOfABuildAndItsRuns:
         assert run == pytest.approx(whole, rel=1e-12), 'the run, with its landing, is the life of a model solved once'
         others = {k: v for k, v in _clocks(result.metrics).items() if k != 'archive'}
         assert {k: v for k, v in run.items() if k != 'archive'} == pytest.approx(others, rel=1e-12), (
-            'every other phase is the result'
+            'the rest is the result'
         )
 
     @pytest.mark.parametrize(
@@ -145,7 +139,7 @@ class TestTheLapsOfABuildAndItsRuns:
             clock.next_run()
         whole = clock.metrics(0, 0, 0).build_seconds
         assert all(clock.metrics(0, 0, 0, run).build_seconds <= whole for run in laps), (
-            "each run's share is no more than the whole"
+            "a run's share is within the whole"
         )
 
 
@@ -185,7 +179,7 @@ class TestTheStepsOfEachPhase:
             refused = _steps(model, 'attach')[len(attach) + len(again[1]) :]
 
         assert (sums['tidy'], sums['attach']) == pytest.approx((whole['tidy'], whole['attach']), rel=1e-12), (
-            'the tidy and the attach add up'
+            'tidy and attach add up'
         )
         assert tidy == [
             ('read', None),
@@ -277,7 +271,7 @@ class TestASlowStepShowsInItsOwnRow:
             pytest.param('_linear_query', {'eff': EFF.with_columns(pl.col('value') * 0.5)}, id='a-coefficient'),
         ],
     )
-    def test_an_entry_read_again_shows_in_its_own_row(self, delay, slowed: str, update) -> None:
+    def test_an_entry_read_again_shows_in_its_own_row(self, delay, slowed, update):
         """Ten seconds added to re-reading `balance` on the old indices land in its row, not in the splice or a `matrix`."""
         with sps.build(SCALED, TIMINGS_DATA | {'eff': EFF}) as model:
             delay(assembly.Assembly, slowed)
@@ -302,6 +296,4 @@ class TestASlowStepShowsInItsOwnRow:
             with pytest.raises(RuntimeError, match='the build fails here'):
                 model.update(TIMINGS_DATA)
             rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
-        assert rebuilt == TIMINGS_BUILD[:4], (
-            'the second build logs up to the entry that raised, it included, and nothing after'
-        )
+        assert rebuilt == TIMINGS_BUILD[:4], 'the second build logs up to the raising entry, nothing after'

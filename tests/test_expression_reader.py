@@ -1,7 +1,4 @@
-"""`result.evaluate`: a declared name (#562) or an expression the file never named, at the solution.
-
-The reads that are one solve and one table are in ``frozen/expression_reader.yaml``.
-"""
+"""`result.evaluate`: a declared name (#562) or an expression the file never named, at the solution."""
 
 from __future__ import annotations
 

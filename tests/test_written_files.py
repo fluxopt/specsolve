@@ -1,8 +1,4 @@
-"""A written ``.lp`` or ``.mps`` file is the model the engine solves, the same bytes every time (#109).
-
-The file is checked by solving it, since MPS is column-major and the claim is "the same model", not "these bytes"; with
-``names=True`` each row read back by name holds the terms [`Model.row`][] reads off the build at that coordinate.
-"""
+"""A written ``.lp`` or ``.mps`` file is the model the engine solves, the same bytes every time (#109)."""
 
 from __future__ import annotations
 
@@ -150,8 +146,8 @@ class TestTheFileIsTheModel:
         ],
     )
     def test_a_numbered_and_a_named_file_reach_the_engines_optimum_and_name_every_row_rightly(
-        self, spec: Any, data: Any, suffix: str, tmp_path: Path
-    ) -> None:
+        self, spec, data, suffix, tmp_path
+    ):
         """Names against [`Model.row`][], by coordinate: a name list shifted by one names some row's terms wrongly."""
         numbered, named = tmp_path / f'numbered{suffix}', tmp_path / f'named{suffix}'
         with sps.build(spec, data) as model:
@@ -174,9 +170,7 @@ class TestTheFileIsTheModel:
 
     @pytest.mark.parametrize('suffix', SUFFIXES)
     @pytest.mark.parametrize('name', sorted(PORT_REFERENCES), ids=str)
-    def test_every_referenced_model_reaches_its_optimum_through_the_file(
-        self, name: str, suffix: str, tmp_path: Path
-    ) -> None:
+    def test_every_referenced_model_reaches_its_optimum_through_the_file(self, name, suffix, tmp_path):
         """The corpus at its own sizes, written out so a set reaches HiGHS as binaries, where a collision would turn up."""
         for names in (False, True):
             path = sps.write(expanded(port_spec(name)), port_sources(name), tmp_path / f'{names}{suffix}', names=names)
@@ -186,20 +180,18 @@ class TestTheFileIsTheModel:
 
     @pytest.mark.parametrize('suffix', SUFFIXES)
     @pytest.mark.parametrize('sos_type', [1, 2])
-    def test_a_set_survives_the_file(self, sos_type: int, suffix: str, tmp_path: Path) -> None:
+    def test_a_set_survives_the_file(self, sos_type, suffix, tmp_path):
         """SOS against the enumerated optimum, read by Gurobi since HiGHS refuses the section."""
         for names in (False, True):
             path = sps.write(sos_spec(sos_type), SOS_DATA, tmp_path / f'{names}{suffix}', names=names)
             assert _gurobi_objective(path) == pytest.approx(sos_best(sos_type)), (
-                f'the sets, names={names}, do not restrict what they should'
+                f'the sets, names={names}, restrict wrongly'
             )
 
     @pytest.mark.parametrize(
         'first', [pytest.param(False, id='declared-last'), pytest.param(True, id='declared-first')]
     )
-    def test_a_named_quadratic_constraint_reaches_the_numbered_optimum_under_its_own_name(
-        self, first: bool, tmp_path: Path
-    ) -> None:
+    def test_a_named_quadratic_constraint_reaches_the_numbered_optimum_under_its_own_name(self, first, tmp_path):
         """A quadratic row is built after every linear one, so the names follow the build, not the file."""
         coupled = {'coupled': MPS_TEXT_QUADRATIC_ROW_SPEC['constraints']['coupled']}
         linear = QUADRATIC_COST.spec['constraints']
@@ -215,7 +207,7 @@ class TestTheFileIsTheModel:
         assert quadratic == {'coupled'}, "a quadratic row carries a linear constraint's name"
         assert 'coupled' not in rows, "a linear row carries the quadratic constraint's name"
 
-    def test_each_named_column_reads_back_the_value_the_engine_solved(self, tmp_path: Path) -> None:
+    def test_each_named_column_reads_back_the_value_the_engine_solved(self, tmp_path):
         """The dispatch optimum is unique, so HiGHS's value under a name is the engine's value at that coordinate."""
         with sps.build(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA) as model:
             model.write(tmp_path / 'model.lp', names=True)
@@ -227,7 +219,7 @@ class TestTheFileIsTheModel:
         assert read == pytest.approx(expected), 'a column name labels another coordinate'
 
     @pytest.mark.parametrize('suffix', sorted(WRITERS))
-    def test_one_model_writes_the_same_bytes_every_time(self, suffix: str, tmp_path) -> None:
+    def test_one_model_writes_the_same_bytes_every_time(self, suffix, tmp_path):
         """A model sized well past one morsel is written to the same bytes every time, in every format (#109)."""
         spec, sources = scaled_dispatch(n_generators=20, n_snapshots=200)
         written = set()
@@ -238,7 +230,7 @@ class TestTheFileIsTheModel:
 
 
 class TestEveryNumberIsWrittenExactly:
-    def test_written_bounds_and_costs_are_bit_exact(self, tmp_path: Path) -> None:
+    def test_written_bounds_and_costs_are_bit_exact(self, tmp_path):
         """End to end: awkward data in, the same doubles back out of the LP text."""
         upper = [1 / 3, 1e-17]
         cost = [2 / 3, 1.7976931348623157e308]
@@ -258,7 +250,7 @@ class TestEveryNumberIsWrittenExactly:
         assert coefficients == sorted(cost), 'every cost reads back as the double it was'
 
     @pytest.mark.parametrize('suffix', SUFFIXES)
-    def test_a_solver_reads_back_every_number_the_file_holds(self, suffix: str, tmp_path: Path) -> None:
+    def test_a_solver_reads_back_every_number_the_file_holds(self, suffix, tmp_path):
         """Through HiGHS's own reader, from both sinks: costs, bounds, coefficients and constant."""
         g = ['a', 'b', 'c']
         data = {
@@ -289,7 +281,7 @@ class TestTheFormatsOwnSpelling:
             pytest.param('maximize', '.mps', 'NAME\nOBJSENSE\n    MAX\n', id='mps-maximize-before-rows'),
         ],
     )
-    def test_the_direction_is_the_files_own_word(self, sense: str | None, suffix: str, opening: str, tmp_path) -> None:
+    def test_the_direction_is_the_files_own_word(self, sense, suffix, opening, tmp_path):
         """LP opens with a direction even over nothing; MPS minimises unless ``OBJSENSE`` says otherwise."""
         schema, data = scaled_dispatch(n_generators=2, n_snapshots=3)
         if sense is None:
@@ -299,7 +291,7 @@ class TestTheFormatsOwnSpelling:
         text = sps.write(schema, data, tmp_path / f'model{suffix}').read_text()
         assert text.startswith(opening), 'the opening keyword is the direction the file asked for'
 
-    def test_section_keywords_survive_sections_far_larger_than_a_buffer(self, tmp_path: Path) -> None:
+    def test_section_keywords_survive_sections_far_larger_than_a_buffer(self, tmp_path):
         """The sink writes the keywords and polars the sections, on one handle, which megabyte sections would show."""
         n_generators, n_snapshots = 50, 2000
         lp = sps.write(*scaled_dispatch(n_generators, n_snapshots), tmp_path / 'model.lp')
@@ -313,7 +305,7 @@ class TestTheFormatsOwnSpelling:
         assert sum(1 for line in lines[at[1] + 1 : at[2]] if line.startswith(('+', '-'))) == variables, 'every cost'
         assert sum(1 for line in lines[at[3] + 1 : at[4]] if ' <= x' in line) == variables, 'every bound'
 
-    def test_quadratic_rows_keep_their_order_and_their_parts_in_place(self, tmp_path: Path) -> None:
+    def test_quadratic_rows_keep_their_order_and_their_parts_in_place(self, tmp_path):
         """The quadratic rows are one sorted stream, so its key decides every line's place: a term, a pair, a row."""
         schema = {
             'dimensions': {'g': {'dtype': 'str'}},
@@ -336,7 +328,7 @@ class TestTheFormatsOwnSpelling:
             'c2:', '+ [', '+1.0 x0 ^ 2', '+1.0 x1 ^ 2', '] <= 40.0',
         ], 'each row is header, linear terms by column, bracketed pairs, then its footer, in row order'  # fmt: skip
 
-    def test_an_objective_constant_is_written_negated_in_mps(self, tmp_path: Path) -> None:
+    def test_an_objective_constant_is_written_negated_in_mps(self, tmp_path):
         """MPS carries the constant as the objective row's ``RHS`` entry, sign flipped."""
         spec = DISPATCH_SPEC | {'objective': DISPATCH_SPEC['objective'] | {'expression': 'sum(p * cost) + 12.5'}}
         with sps.build(spec, MPS_TEXT_DISPATCH_DATA) as model:
@@ -345,7 +337,7 @@ class TestTheFormatsOwnSpelling:
         assert '    rhs obj -12.5\n' in (tmp_path / 'model.mps').read_text(), 'the objective row RHS, negated'
         assert solve_written_file(tmp_path / 'model.mps') == pytest.approx(direct)
 
-    def test_only_the_integer_columns_are_wrapped_in_markers(self, tmp_path: Path) -> None:
+    def test_only_the_integer_columns_are_wrapped_in_markers(self, tmp_path):
         """The markers are positional, so what they enclose is checked against the LP file's own ``binary`` section."""
         with sps.build(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA) as model:
             model.write(tmp_path / 'model.mps')
@@ -363,7 +355,7 @@ class TestTheFormatsOwnSpelling:
         binaries = (tmp_path / 'model.lp').read_text().split('\nbinary\n')[1].split('\n\n')[0]
         assert wrapped == set(binaries.split()), 'the two writers disagree about which columns are integral'
 
-    def test_every_column_reaches_mps_with_both_bounds_in_the_formats_own_spelling(self, tmp_path: Path) -> None:
+    def test_every_column_reaches_mps_with_both_bounds_in_the_formats_own_spelling(self, tmp_path):
         """``MI``/``PL`` rather than a number MPS cannot write, and a column in no row is named all the same."""
         text = sps.write(MPS_TEXT_FREE_SPEC, MPS_TEXT_FREE_DATA, tmp_path / 'model.mps').read_text()
         bounds = text.split('BOUNDS\n')[1].split('ENDATA')[0]
@@ -371,7 +363,7 @@ class TestTheFormatsOwnSpelling:
             'every column is written with both its bounds, infinite or not'
         )
         assert bounds.index(' UP ') > bounds.rindex(' MI '), (
-            'every lower bound precedes every upper, so no reader has to guess one from a negative UP'
+            'every lower bound precedes every upper, not guessed from a negative UP'
         )
         named = {line.split()[0] for line in text.split('COLUMNS\n')[1].split('RHS\n')[0].splitlines()}
         bounded = {line.split()[2] for line in bounds.strip().splitlines()}
@@ -379,7 +371,7 @@ class TestTheFormatsOwnSpelling:
 
 
 class TestWhatAFileCannotSpell:
-    def test_a_format_nothing_writes_names_both_of_the_ones_that_do(self, tmp_path: Path) -> None:
+    def test_a_format_nothing_writes_names_both_of_the_ones_that_do(self, tmp_path):
         """The registry's error is where a caller learns MPS shipped."""
         with pytest.raises(ValueError, match=r"unknown output format '\.nc' — this build writes \.lp, \.mps"):
             sps.write(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA, tmp_path / 'model.nc')
@@ -391,7 +383,7 @@ class TestWhatAFileCannotSpell:
             pytest.param(MPS_TEXT_QUADRATIC_ROW_SPEC, id='a-quadratic-constraint'),
         ],
     )
-    def test_a_construct_mps_cannot_spell_is_refused_rather_than_written(self, spec: Any, tmp_path: Path) -> None:
+    def test_a_construct_mps_cannot_spell_is_refused_rather_than_written(self, spec, tmp_path):
         """Written without its quadratic section the file parses, solves, and is a different model: 30.0 against 9.0."""
         with pytest.raises(SpecsolveError, match=r"the '\.mps' sink cannot take a quadratic"):
             sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'model.mps')
@@ -414,8 +406,8 @@ class TestWhatAFileCannotSpell:
         ],
     )
     def test_a_label_the_format_cannot_hold_is_written_with_an_underscore(
-        self, label: object, dtype: str, written: str, suffix: str, tmp_path: Path
-    ) -> None:
+        self, label, dtype, written, suffix, tmp_path
+    ):
         spec = {
             'dimensions': {'g': {'dtype': dtype}},
             'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 1, 'upper': 5}}},
@@ -425,7 +417,7 @@ class TestWhatAFileCannotSpell:
         assert _highs(path).getLp().col_names_ == [written], f'{label!r} did not come back as {written!r}'
 
     @pytest.mark.parametrize('suffix', SUFFIXES)
-    def test_an_entry_named_like_a_keyword_still_reads_back(self, suffix: str, tmp_path: Path) -> None:
+    def test_an_entry_named_like_a_keyword_still_reads_back(self, suffix, tmp_path):
         """``end`` and ``st`` close and open LP sections; the parentheses of an entry with no dimensions keep them names."""
         spec = {
             'variables': {'end': {'dims': [], 'bounds': {'lower': 0}}},
@@ -439,8 +431,8 @@ class TestWhatAFileCannotSpell:
     @pytest.mark.parametrize('suffix', SUFFIXES)
     @pytest.mark.parametrize(('variables', 'constraints', 'objective', 'named'), SHARED)
     def test_two_labels_that_write_as_one_name_are_refused_by_check_and_by_write(
-        self, variables: dict[str, Any], constraints: dict[str, Any], objective: str, named: str, suffix, tmp_path
-    ) -> None:
+        self, variables, constraints, objective, named, suffix, tmp_path
+    ):
         """A reader takes one name twice as one column, or refuses the file; a numbered file has no label to share."""
         spec = {
             'dimensions': {'g': {'dtype': 'str'}},
