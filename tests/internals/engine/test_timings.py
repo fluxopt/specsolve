@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import time
+
 import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
+from specsolve._engine import attaching
 from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
 
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
@@ -117,3 +121,44 @@ class TestTheStepsOfEachPhase:
         assert refused == [('encode', 'gen_bus'), ('content', 'gen_bus'), ('encode', 'p_max')], (
             'the rows up to the refused content check, none for it or after it, and none for the kept load'
         )
+
+
+class TestTheStepsOfATidy:
+    @pytest.mark.parametrize(
+        ('owner', 'slowed', 'row'),
+        [
+            pytest.param(_sources, '_read_paths_at_once', ('tidy', 'read', None), id='reading-the-paths'),
+            pytest.param(_sources, '_labels_table', ('tidy', 'shape', 'bus'), id='a-dimension-s-labels'),
+            pytest.param(_sources, '_read_relation', ('tidy', 'shape', 'gen_bus'), id='a-relation'),
+            pytest.param(_sources, 'checked_parameter', ('tidy', 'shape', 'load'), id='a-parameter-s-shape'),
+            pytest.param(_encoding, '_in_dimension_types', ('attach', 'encode', 'gen_bus'), id='encoding-a-table'),
+            pytest.param(
+                _encoding,
+                '_refuse_unknown_or_repeated_coordinates',
+                ('attach', 'content', 'load'),
+                id='a-parameter-s-content',
+            ),
+            pytest.param(attaching, 'filled_parameters', ('attach', 'fill', None), id='the-fill'),
+            pytest.param(attaching, 'settle', ('attach', 'specialize', None), id='the-conditions-settled'),
+            pytest.param(attaching, 'specialized', ('attach', 'specialize', None), id='the-program-rewritten'),
+            pytest.param(attaching, 'check_assumptions', ('attach', 'assumptions', None), id='the-assumptions'),
+        ],
+    )
+    def test_a_slow_step_of_a_tidy_or_an_attach_lands_in_its_own_row(self, monkeypatch, owner, slowed, row):
+        """Ten seconds added to one step of a tidy or an attach land in that step's row and in no other."""
+        added = [0.0]
+        monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+        real = getattr(owner, slowed)
+        seen = []
+
+        def slow(*args, **kwargs):
+            seen.append(slowed)
+            if len(seen) == 1:
+                added[0] += 10.0
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, slowed, slow)
+        with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
+            took = model.timings().select('phase', 'step', 'entry', 'seconds').rows()
+        slowest = [(phase, step, entry) for phase, step, entry, seconds in took if seconds >= 10.0]
+        assert slowest == [row], 'the slowed step, the first of its kind, holds the ten seconds alone'

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import zipfile
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
@@ -12,6 +13,7 @@ from mathspec import to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
+from specsolve import _archive_layout as archive_layout
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._answer.outputs import KINDS
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
@@ -37,6 +39,9 @@ from tests.models import (
     archive_written,
     scenario_sources,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: An integer variable, which leaves the duals undefined, and an expression that reads one, which cannot be evaluated.
 INTEGER = {
@@ -223,6 +228,44 @@ class TestAnArchiveLandsWhole:
         with pytest.raises(RuntimeError, match='went away'):
             sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'later.zip')
         assert not list(tmp_path.glob('later*')), 'a write that did not finish leaves nothing under either name'
+
+    @pytest.mark.parametrize(
+        'archive',
+        [
+            pytest.param(lambda spec, sources, out: archive_written(spec, sources, out), id='solve'),
+            pytest.param(
+                lambda spec, sources, out: sps.solve_over(
+                    spec,
+                    {**sources, 'load': load_by_scenario(['low', 'high'])},
+                    sps.EachLabel('scenario'),
+                    archive=out.with_suffix('.zip'),
+                ),
+                id='solve_over-zip',
+            ),
+        ],
+    )
+    def test_a_directory_of_archives_never_globs_one_still_being_written(
+        self, archive, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
+        staged: list[Path] = []
+        catalogs = archive_layout._write_catalogs
+
+        def watched(*args, **kwargs):
+            staged.extend(p.relative_to(tmp_path) for p in tmp_path.rglob('*') if p.is_file())
+            return catalogs(*args, **kwargs)
+
+        monkeypatch.setattr(archive_layout, '_write_catalogs', watched)
+        archive(dispatch_yaml, dispatch_table_inputs, tmp_path / 'study')
+        (out,) = tmp_path.iterdir()
+        assert out.stem == 'study', 'and nothing staged is left beside the archive'
+        if out.is_dir():
+            members = {p.relative_to(out).as_posix() for p in out.rglob('*') if p.is_file()}
+        else:
+            with zipfile.ZipFile(out) as packed:
+                members = set(packed.namelist())
+        globbed = sorted(str(p) for p in staged if len(p.parts) > 1 and p.relative_to(p.parts[0]).as_posix() in members)
+        assert globbed == [], f'staged where <dir>/*/<member> reads them, before the archive landed: {globbed}'
 
     def test_a_compiled_program_is_refused_before_a_sweep_opens_its_archive(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path

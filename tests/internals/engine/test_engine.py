@@ -16,7 +16,16 @@ from specsolve._engine import assembly, queries
 from specsolve._names import COEFF, ROW
 from specsolve._sinks.highs import Highs
 from specsolve.errors import DataError, LanguageError, SpecsolveError
-from tests.conftest import PORT_REFERENCES, build_program, dispatch_spec_path, expanded, port_sources, port_spec
+from tests.conftest import (
+    EXPRESSION_READER_SPEC,
+    PORT_REFERENCES,
+    build_program,
+    dispatch_spec_path,
+    expanded,
+    expression_reader_sources,
+    port_sources,
+    port_spec,
+)
 from tests.differential import RTOL, differential
 from tests.fixtures import raw_of
 from tests.linopy_lane.loader import OracleCannotBuildError
@@ -199,6 +208,78 @@ class TestWhatABuildSkips:
         capped = programs[0].constraints['capped']
         left = [e for e in mp.walk(capped.lhs, capped.rhs) if isinstance(e, mp.Cases)]
         assert not left, f'the build reads {left}, where the data settled every region of it'
+
+
+#: `a` is zero at `i = 1` and `z` is zero everywhere, so a product with either leaves exact zeros.
+ZERO_TERMS_SPEC = {
+    'dimensions': {'i': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'a': {'dims': ['i']}, 'z': {'dims': ['i']}},
+    'variables': {
+        'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
+        'v': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(v)'},
+}
+ZERO_TERMS_SOURCES = {
+    'i': [0, 1, 2],
+    'a': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 0.0, 2.0]}),
+    'z': pl.DataFrame({'i': [0, 1, 2], 'value': [0.0, 0.0, 0.0]}),
+}
+
+
+def _stacked(monkeypatch: pytest.MonkeyPatch, spec: dict, sources: dict, rows: bool) -> list[int]:
+    """Per constraint share, the terms stacked: as rows of the placed query, or as tables handed in."""
+    stacked, query = [], assembly.Assembly._linear_query
+
+    def spied(self, held, linear):
+        placed = query(self, held, linear)
+        stacked.append(placed.collect().height if rows else len(linear))
+        return placed
+
+    monkeypatch.setattr(assembly.Assembly, '_linear_query', spied)
+    sps.build(spec, sources).close()
+    return stacked
+
+
+class TestWhatABuildStacks:
+    @pytest.mark.parametrize(('expression', 'terms'), [
+        pytest.param('x >= a * v', 5, id='held-by-x-the-zero-at-1-left-out'),
+        pytest.param('x >= z * v', 3, id='held-by-x-a-zero-factor-stacks-nothing'),
+        pytest.param('a * v >= 1', 2, id='no-bare-variable-the-zero-left-out-too'),
+    ])  # fmt: skip
+    def test_a_zero_term_is_not_stacked(self, monkeypatch, expression, terms):
+        """The matrix share stacks the terms a row is built from; a zero left out is one fewer."""
+        spec = ZERO_TERMS_SPEC | {'constraints': {'row': {'dims': ['i'], 'expression': expression}}}
+        stacked = _stacked(monkeypatch, spec, ZERO_TERMS_SOURCES, rows=True)
+        assert stacked == [terms], f'{expression} stacked {stacked} terms, not {terms}'
+
+    def test_a_variable_times_a_difference_stacks_one_term_per_cell(self, monkeypatch):
+        """Distributed, the row stacked one table per parameter and summed the copies at assembly."""
+        spec = {**COEFFICIENT_FOLD_SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'x * (a - b) <= 10'}}}
+        stacked = _stacked(monkeypatch, spec, COEFFICIENT_FOLD_SOURCES, rows=False)
+        assert stacked == [1], f'x * (a - b) stacked {stacked} tables, not one'
+
+    def test_a_build_queries_no_expression_and_a_read_queries_exactly_one(self, monkeypatch):
+        """Fifty declared expressions and none read must cost a build nothing; a read queries the one it reads."""
+        queried, original = [], queries.QueryBuilder.expression
+
+        def counting(self, expr, context, **kwargs):
+            queried.append(context)
+            return original(self, expr, context, **kwargs)
+
+        def named() -> list[str]:
+            return [c for c in queried if c.startswith('named expression')]
+
+        monkeypatch.setattr(queries.QueryBuilder, 'expression', counting)
+        with sps.build(EXPRESSION_READER_SPEC, expression_reader_sources()) as model:
+            assert named() == [], 'a build queries no named expression'
+            assert len(queried) == 2 * len(EXPRESSION_READER_SPEC['constraints']) + 1, (
+                'a model declaring expressions queries what one without them queries: each constraint side, the objective'
+            )
+            outcome = model.solve()
+            assert named() == [], 'a solve queries none either: the readers it hands out are thunks'
+            outcome.evaluate('spend')
+            assert named() == ["named expression 'spend'"], 'reading one expression queries that one expression'
 
 
 # --- shortcuts ---

@@ -18,6 +18,7 @@ from polars.testing import assert_frame_equal
 
 import specsolve as sps
 from specsolve import _api
+from specsolve._engine import assembly
 from specsolve._names import COL
 from specsolve._sinks import SOLVERS
 from tests.conftest import (
@@ -465,6 +466,27 @@ class TestAChangeOfNumbersAlone:
             assert got == pytest.approx(reference.solve('gurobi').objective, rel=1e-6), 'a fresh build answers alike'
             assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
         assert not spliced, 'a quadratic row was read again on the old indices'
+
+    def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
+        """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
+        read: list[str] = []
+        terms, columns = assembly.Assembly._lhs_minus_rhs, assembly.Assembly._bounds
+
+        def spied_terms(self, name, *args, **kwargs):
+            read.append(name)
+            return terms(self, name, *args, **kwargs)
+
+        def spied_columns(self, name, *args, **kwargs):
+            read.append(name)
+            return columns(self, name, *args, **kwargs)
+
+        before = _by_g(floor=1.0, ceiling=5.0, cap=[2.0, 3.0])
+        after = {'floor': _by_g(floor=0.5)['floor'], 'ceiling': _by_g(ceiling=9.0)['ceiling']}
+        with sps.build(IDLE, before) as model:
+            monkeypatch.setattr(assembly.Assembly, '_lhs_minus_rhs', spied_terms)
+            monkeypatch.setattr(assembly.Assembly, '_bounds', spied_columns)
+            model.update(after)
+        assert not {'idle', 'unmet'} & set(read), f'the splice read {sorted(set(read))}, which hold no index'
 
 
 def _reach_tables(spec: Any) -> Any:

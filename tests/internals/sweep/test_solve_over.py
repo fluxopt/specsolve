@@ -7,7 +7,7 @@ import datetime
 import json
 import multiprocessing
 import re
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import replace
 from itertools import accumulate
 from unittest import mock
@@ -17,6 +17,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._inputs import as_program
+from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import axis_from
 from tests.conftest import EXECUTORS, Inline, answer_of, entered, override
 from tests.models import (
@@ -390,6 +391,69 @@ class Elsewhere(Inline):
 
 
 class TestExecutors:
+    def test_a_thread_pool_does_not_encode_for_a_boundary_it_never_crosses(self, monkeypatch):
+        """In-process, so a parquet round trip would be paid for nothing: 31% of a thread-pool sweep, measured."""
+        seen: list[str] = []
+        original = driver._encode
+
+        def spy(sources, memo, **kwargs):
+            seen.append('encoded')
+            return original(sources, memo, **kwargs)
+
+        monkeypatch.setattr(driver, '_encode', spy)
+        with ThreadPoolExecutor(2) as pool:
+            sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=pool)
+        assert seen == [], 'a thread pool encoded its sources'
+
+        with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('spawn')) as pool:
+            sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=pool)
+        assert seen, 'a process pool did not encode its sources'
+
+    def test_a_path_crosses_to_any_executor_as_the_path(self, tmp_path, monkeypatch):
+        """A path is never read here and shipped: the workers read it, whichever executor runs them."""
+        monkeypatch.chdir(tmp_path)
+        sources, _ = solve_over_p_max_as_a_path(tmp_path)
+        crossed: list[object] = []
+        original = driver._encode
+
+        def spy(sliced, memo):
+            """Record what `p_max` crossed as; the same helper also encodes answers back."""
+            encoded = original(sliced, memo)
+            if 'p_max' in encoded:
+                crossed.append(encoded['p_max'])
+            return encoded
+
+        monkeypatch.setattr(driver, '_encode', spy)
+        with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('spawn')) as pool:
+            pooled = sps.solve_over(SOLVE_OVER_DISPATCH, sources, sps.EachLabel('scenario'), executor=pool)
+        inline = sps.solve_over(SOLVE_OVER_DISPATCH, sources, sps.EachLabel('scenario'), executor=Inline())
+
+        assert len(crossed) == 6, 'p_max crosses once per slice, three slices under each executor'
+        assert set(crossed) == {'p_max.parquet'}, 'a path was read here and shipped as bytes'
+        assert answer_of(inline).equals(answer_of(pooled)), 'both executors read the same file'
+
+    @pytest.mark.parametrize('make_executor', EXECUTORS[:2])
+    def test_a_pooled_sweep_parses_the_spec_once(self, make_executor, monkeypatch):
+        """A worker receives the document already read, so no slice reads the YAML again, counted at `to_spec`."""
+        from mathspec import _validation as validation
+        from mathspec.spec import Spec
+
+        from specsolve import _inputs as inputs
+
+        parsed: list[object] = []
+        original = validation.to_spec
+
+        def spy(spec):
+            if not isinstance(spec, Spec):
+                parsed.append(spec)
+            return original(spec)
+
+        monkeypatch.setattr(validation, 'to_spec', spy)
+        monkeypatch.setattr(inputs, 'to_spec', spy)
+        with entered(make_executor()) as executor:
+            sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=executor)
+        assert len(parsed) == 1, f'the model was parsed {len(parsed)} times for three slices'
+
     @pytest.mark.parametrize('make_executor', [pytest.param(None, id='serial'), EXECUTORS[2]])
     def test_a_failing_slice_is_named(self, make_executor):
         """Slice three of three fails to build, and the engine's own error carries a note that says so."""

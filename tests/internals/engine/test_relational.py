@@ -12,7 +12,7 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension
-from specsolve._engine import positional
+from specsolve._engine import indices, positional
 from specsolve._engine.assembly import _sorted_query
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term
@@ -162,3 +162,69 @@ class TestWhereTheLanesDifferByDesign:
         assert "constraint 'bal'" in str(refusal.value), 'a refusal names where in the file it happened'
         assert 'Declare the parameter over' in str(refusal.value), 'and the rewrite that reaches the same number'
         assert not isinstance(refusal.value, LanguageError), 'a lane gap is not a language error'
+
+
+def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[dict, dict]:
+    """`x` and the constraint `c` over ``(a, b, c)`` under *where*, which reads `level` over *reads*.
+
+    `level` is 1 or 2, by the parity of the coordinate's sum, so ``level > 1`` keeps half the coordinates.
+    """
+    sizes = {'a': 3, 'b': 4, 'c': 5}
+    entry = {'dims': ['c', 'a', 'b']} | ({'where': where} if where else {})
+    spec = {
+        'dimensions': {d: {'dtype': 'int'} for d in sizes},
+        'parameters': {'level': {'dims': list(reads)}} if where else {},
+        'variables': {'x': entry | {'bounds': {'lower': 0}}, 'y': {'dims': ['a', 'b', 'c'], 'bounds': {'lower': 0}}},
+        'constraints': {'c': entry | {'expression': 'x + 2 * y + x * y <= 1'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
+    }
+    sources: dict[str, object] = {d: list(range(n)) for d, n in sizes.items()}
+    if where:
+        sources['level'] = pl.DataFrame(
+            [
+                dict(zip(reads, k, strict=True)) | {'value': 1.0 + sum(k) % 2}
+                for k in np.ndindex(*(sizes[d] for d in reads))
+            ]
+        )
+    return spec, sources
+
+
+class TestTheIndexSpace:
+    @pytest.mark.parametrize(
+        ('where', 'read', 'rows'),
+        [
+            pytest.param(None, {'b'}, 30, id='no-condition-of-its-own'),
+            pytest.param('level > 1', {'b'}, 30, id='the-condition-its-variable-has'),
+            pytest.param('share > 1', {'a', 'b'}, 20, id='a-condition-on-another-dimension'),
+        ],
+    )
+    def test_a_constraint_its_terms_narrow_is_indexed_over_the_dimensions_they_and_its_condition_read(
+        self, where: str | None, read: set[str], rows: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A row whose terms are all absent is not built, and an absent `x` reads only `b`: the rows are the survivors over the dimensions read, once per coordinate of the rest, and the full product is never narrowed."""
+        spec, sources = _under_a_condition('level > 1', ('b',))
+        spec['parameters']['share'] = {'dims': ['a']}
+        sources['share'] = pl.DataFrame({'a': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
+        spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'} | (
+            {'where': where} if where else {}
+        )
+        narrowed: list[set[str]] = []
+        real = indices.where_present
+
+        def recording(table: pl.LazyFrame, presences: object) -> pl.LazyFrame:
+            narrowed.append({'a', 'b', 'c'} & set(table.collect_schema().names()))
+            return real(table, presences)
+
+        def index_table() -> pl.DataFrame:
+            with sps.build(spec, sources) as model:
+                return model._built.constraints['c'].table.collect()
+
+        monkeypatch.setattr(indices, 'where_present', recording)
+        built = index_table()
+        assert narrowed == [read], (
+            'the presence narrowed the dimensions it and the condition read, not the product of all'
+        )
+        assert built.height == rows, 'the survivors over the dimensions read, at each coordinate of the rest'
+
+        monkeypatch.setattr(indices, '_condition_dims', lambda dims, condition, presences=(): dims)
+        assert built.equals(index_table()), 'the index table narrowing the full product gives'
