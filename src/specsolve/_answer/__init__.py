@@ -58,9 +58,6 @@ OUTPUT_KINDS: Mapping[str, Output] = MappingProxyType(
     }
 )
 
-#: The kinds ``basis`` carries, which exist only where the solve ended on a basis.
-BASES = frozenset(kind for kind, output in OUTPUT_KINDS.items() if output == 'basis')
-
 NO_BASIS = (
     'the solve ended on no basis, so there is no basis status to read. Only an LP solved by simplex, or by '
     'an interior-point method followed by crossover, ends on one: a mixed-integer model, a model with a '

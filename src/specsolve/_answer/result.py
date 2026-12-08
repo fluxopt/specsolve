@@ -6,18 +6,20 @@ import importlib.util
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
+from mathspec import to_spec
+
 from specsolve._answer import (
-    BASES,
     ENTRIES,
     NO_BASIS,
     OUTPUT_KINDS,
     Answer,
     checked_kind,
+    kinds_of,
     named_reasons,
     not_requested_message,
     whole_kind_reason,
 )
-from specsolve._answer.layout import read_answer, read_spec, write_answer, write_format, write_reasons, write_spec
+from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons, write_spec
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, unknown_name_message
@@ -573,7 +575,10 @@ class Result:
     def _start(self) -> dict[str, Mapping[str, pl.LazyFrame]]:
         """What this answer starts a solve from, keyed as [`Start`][specsolve.types.Start] is: its primal, and its basis."""
         primal = self._readable('primal', 'the values to start from')
-        return {'primal': primal, **{kind: tables for kind in BASES if (tables := self._answer.tables.get(kind))}}
+        return {
+            'primal': primal,
+            **{kind: tables for kind in kinds_of({'basis'}) if (tables := self._answer.tables.get(kind))},
+        }
 
     def _read(self, kind: str, name: str) -> pl.DataFrame:
         """*name*'s table of *kind*, any kind but an expression."""
@@ -592,7 +597,7 @@ class Result:
         tables = self._readable(kind, what)
         if (absent := whole_kind_reason(self._answer.reasons, kind)) is not None:
             raise SpecsolveError(absent)
-        if kind in BASES and not tables:
+        if OUTPUT_KINDS.get(kind) == 'basis' and not tables:
             raise SpecsolveError(NO_BASIS)
         return tables
 
@@ -718,6 +723,10 @@ def read_result(out: Path, *, eager: bool) -> Result:
         'an archive holds none. Solve the archived spec and sources again, sps.solve(result.spec, result.sources), '
         'and read dual_ray() off that answer.'
     )
+    spec = out / 'spec.yaml'
     return Result(
-        replace(answer, tables=tables), Expressions(expressions), _no_dual_ray=no_dual_ray, _spec=read_spec(out)
+        replace(answer, tables=tables),
+        Expressions(expressions),
+        _no_dual_ray=no_dual_ray,
+        _spec=to_spec(spec) if spec.is_file() else None,
     )

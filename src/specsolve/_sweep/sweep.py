@@ -12,12 +12,12 @@ import polars as pl
 
 from specsolve import _parquet as parquet
 from specsolve._answer import (
-    BASES,
     ENTRIES,
     NO_BASIS,
     OUTPUT_KINDS,
     Answer,
     checked_kind,
+    kinds_of,
     merged_reasons,
     named_reasons,
     not_requested_message,
@@ -223,7 +223,7 @@ class Sweep:
         """The primal and any basis as a [`Start`][specsolve.types.Start] for a sweep cut by *column*, read as [`scan`][] reads them, the key renamed to *column*."""
         rename = {} if self._horizon is not None else {self.key_name: column}
         given: dict[str, dict[str, pl.DataFrame]] = {}
-        for kind in ('primal', *(sorted(BASES) if 'basis' in self._outputs else ())):
+        for kind in ('primal', *sorted(kinds_of(self._outputs & {'basis'}))):
             for name, table in self._slices.get(kind, {}).items():
                 if not self._unstitchable(table):
                     given.setdefault(kind, {})[name] = self.scan(name, kind).rename(rename).pipe(collected)
@@ -520,7 +520,7 @@ def _nothing_to_read(
     """
     if (why := whole_kind_reason(reasons, kind)) is not None:
         return why
-    if kind in BASES and not answered and records['has_primal'].any():
+    if OUTPUT_KINDS.get(kind) == 'basis' and not answered and records['has_primal'].any():
         return NO_BASIS
     entry = ENTRIES[kind]
     if left_out:
