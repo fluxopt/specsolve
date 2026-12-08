@@ -12,14 +12,24 @@ import polars as pl
 from specsolve._answer import SolveStatus
 from specsolve._collect import collected
 from specsolve._names import COEFF, COL, COL_L, COL_R
-from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, FIXED, SUPERBASIC, Basis, Solver, recoded
+from specsolve._sinks.solver import (
+    AT_LOWER,
+    AT_UPPER,
+    BASIC,
+    FIXED,
+    SUPERBASIC,
+    Basis,
+    InfeasibleSubsystemIndices,
+    Solver,
+    recoded,
+)
 from specsolve._sinks.tables import SENSE_CODES, Capabilities
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     import numpy as np
 
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -52,6 +62,10 @@ _SMALLEST_MATRIX_VALUE = 1e-12
 
 class Highs(Solver):
     """HiGHS, holding one model at ``.handle``, a `highspy.Highs`."""
+
+    #: The column and row vectors the loaded model holds now, so [`_push`][] sends only what moved.
+    _columns: ColumnVectors
+    _rows: RowVectors
 
     name = 'highs'
     requires = ('highspy',)
@@ -109,10 +123,8 @@ class Highs(Solver):
             h.setOptionValue(option, value)
         _warn_dropped(h, tables.matrix[COEFF], tables.matrix[COEFF], 'constraint')
 
-        lb, ub, cost, integral = tables.dense_columns(inf)
-        self._columns = lb, ub, cost
-        self._rows = tables.dense_rows(inf)
-        lower, upper = _row_bounds(*self._rows, inf)
+        self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
+        lower, upper = _row_bounds(self._rows, inf)
         sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
         empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
         _accepted(
@@ -126,9 +138,9 @@ class Highs(Solver):
                 int(highspy.HessianFormat.kTriangular),
                 int(sense),
                 0.0,
-                cost,
-                lb,
-                ub,
+                self._columns.cost,
+                self._columns.lb,
+                self._columns.ub,
                 lower,
                 upper,
                 tables.row_starts.astype(np.int32),
@@ -137,7 +149,7 @@ class Highs(Solver):
                 empty_i,
                 empty_i,
                 empty_f,
-                integral.astype(np.int32),
+                self._columns.integral.astype(np.int32),
             ),
             'the model',
         )
@@ -162,16 +174,16 @@ class Highs(Solver):
             _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
 
         inf = highspy.kHighsInf
-        (lb, ub, cost, _), (was_lb, was_ub, was_cost) = tables.dense_columns(inf), self._columns
-        (sense, constant), (had_sense, had_constant) = tables.dense_rows(inf), self._rows
-        at = np.flatnonzero(cost != was_cost).astype(np.int32)
-        _accepted(h, h.changeColsCost(len(at), at, cost[at]), 'new costs')
-        at = np.flatnonzero((lb != was_lb) | (ub != was_ub)).astype(np.int32)
-        _accepted(h, h.changeColsBounds(len(at), at, lb[at], ub[at]), 'new bounds')
-        at = np.flatnonzero((sense != had_sense) | (constant != had_constant)).astype(np.int32)
-        lower, upper = _row_bounds(sense, constant, inf)
+        columns, was = tables.dense_columns(inf), self._columns
+        row_vectors, had = tables.dense_rows(inf), self._rows
+        at = np.flatnonzero(columns.cost != was.cost).astype(np.int32)
+        _accepted(h, h.changeColsCost(len(at), at, columns.cost[at]), 'new costs')
+        at = np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)).astype(np.int32)
+        _accepted(h, h.changeColsBounds(len(at), at, columns.lb[at], columns.ub[at]), 'new bounds')
+        at = np.flatnonzero((row_vectors.sense != had.sense) | (row_vectors.constant != had.constant)).astype(np.int32)
+        lower, upper = _row_bounds(row_vectors, inf)
         _accepted(h, h.changeRowsBounds(len(at), at, lower[at], upper[at]), 'new constants')
-        self._columns, self._rows = (lb, ub, cost), (sense, constant)
+        self._columns, self._rows = columns, row_vectors
         _pass_hessian(h, tables)
 
     def _start(self, given: Any) -> None:
@@ -248,7 +260,7 @@ class Highs(Solver):
         _, has_ray, values = self.handle.getDualRay()
         return values if has_ray else None
 
-    def infeasible_subsystem(self) -> tuple[Ints, Ints, Ints] | None:
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
         import highspy
         import numpy as np
@@ -259,10 +271,10 @@ class Highs(Solver):
         bound = highspy.IisBoundStatus
         columns = np.asarray(found.col_index_, dtype=np.int64)
         sides = np.asarray(found.col_bound_, dtype=np.int64)
-        return (
-            np.asarray(found.row_index_, dtype=np.int64),
-            columns[np.isin(sides, [int(bound.kIisBoundStatusLower), int(bound.kIisBoundStatusBoxed)])],
-            columns[np.isin(sides, [int(bound.kIisBoundStatusUpper), int(bound.kIisBoundStatusBoxed)])],
+        return InfeasibleSubsystemIndices(
+            rows=np.asarray(found.row_index_, dtype=np.int64),
+            lower=columns[np.isin(sides, [int(bound.kIisBoundStatusLower), int(bound.kIisBoundStatusBoxed)])],
+            upper=columns[np.isin(sides, [int(bound.kIisBoundStatusUpper), int(bound.kIisBoundStatusBoxed)])],
         )
 
 
@@ -322,13 +334,13 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
     )
 
 
-def _row_bounds(sense: Any, constant: Any, inf: float) -> tuple[Any, Any]:
+def _row_bounds(rows: RowVectors, inf: float) -> tuple[Any, Any]:
     """HiGHS's ``(lower, upper)`` for a sense code and constant."""
     import numpy as np
 
     return (
-        np.where(sense == SENSE_CODES['<='], -inf, constant),
-        np.where(sense == SENSE_CODES['>='], inf, constant),
+        np.where(rows.sense == SENSE_CODES['<='], -inf, rows.constant),
+        np.where(rows.sense == SENSE_CODES['>='], inf, rows.constant),
     )
 
 

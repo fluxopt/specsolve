@@ -67,6 +67,17 @@ class SolveAnswer:
     dual_bound: float | None = None
 
 
+@dataclass(frozen=True)
+class InfeasibleSubsystemIndices:
+    """An irreducible infeasible subsystem, in the solver's own row and column indices."""
+
+    rows: Ints
+    #: The columns whose lower bound is in it.
+    lower: Ints
+    #: The columns whose upper bound is in it.
+    upper: Ints
+
+
 class Solver(ABC):
     """One solver holding one model, subclassed once per member of ``SOLVERS``.
 
@@ -285,12 +296,11 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def infeasible_subsystem(self) -> tuple[Ints, Ints, Ints] | None:
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """The rows and bounds that cannot hold together, after an infeasible solve, or ``None`` where none was proved.
 
-        Solver indices: the rows, the columns whose lower bound is in it, and
-        those whose upper bound is. Integrality, and any constraint that is
-        neither a row nor a bound, is left out.
+        Integrality, and any constraint that is neither a row nor a bound, is
+        left out.
         """
 
 
@@ -305,14 +315,14 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
     """
     import numpy as np
 
-    lb, ub, _, _ = tables.dense_columns(np.inf)
+    cols = tables.dense_columns(np.inf)
+    lb, ub = cols.lb, cols.ub
     lower, upper = np.isfinite(lb), np.isfinite(ub)
     side = np.where(upper & ((columns == AT_UPPER) | ~lower), AT_UPPER, np.where(lower, AT_LOWER, SUPERBASIC))
     side = np.where(lb == ub, FIXED, side)
     columns = np.where(np.isin(columns, (AT_LOWER, AT_UPPER, FIXED)), side, columns)
     bound = np.asarray([{'<=': AT_UPPER, '>=': AT_LOWER, '==': FIXED}[sense] for sense in SENSE_CODES])
-    sense, _ = tables.dense_rows(np.inf)
-    rows = np.where(np.isin(rows, (BASIC, SUPERBASIC)), rows, bound[sense])
+    rows = np.where(np.isin(rows, (BASIC, SUPERBASIC)), rows, bound[tables.dense_rows(np.inf).sense])
     return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
 

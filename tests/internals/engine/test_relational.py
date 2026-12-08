@@ -1065,10 +1065,10 @@ class TestThePositionalHandoff:
         """Two solvers spell infinity differently, and replacing one in place would hand the second the first's."""
         with sps.build(RHS_SPEC, {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [1.0, 2.0]})}) as model:
             tables = model._built.tables
-            first, _, _, _ = tables.dense_columns(1e30)
+            first = tables.dense_columns(1e30).lb
             ub_after_first = tables.cols['ub'].to_list()
 
-            _, second_ub, _, _ = tables.dense_columns(1e100)
+            second_ub = tables.dense_columns(1e100).ub
 
             assert ub_after_first == tables.cols['ub'].to_list(), 'the projection edited the model'
             assert all(v == float('inf') for v in tables.cols['ub'].to_list()), 'the table lost its infinities'

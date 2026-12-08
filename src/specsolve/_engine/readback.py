@@ -38,8 +38,8 @@ if TYPE_CHECKING:
     from specsolve._answer import Output
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._sinks.solver import SolveAnswer
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
+    from specsolve._sinks.tables import SinkTables
 
 #: How an expression the caller writes is compiled to a program node.
 type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
@@ -108,17 +108,16 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     )
 
 
-def infeasible_subsystem(model: BuiltModel, found: tuple[Ints, Ints, Ints]) -> InfeasibleSubsystem:
+def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
     """*found*'s solver indices as the entries and coordinates that built them, a row with its sense and constant, a bound with its side and value."""
-    at_rows, lower, upper = found
-    rows = pl.DataFrame({ROW: at_rows}).join(
+    rows = pl.DataFrame({ROW: found.rows}).join(
         model.tables.rows.select(pl.col(ROW).cast(pl.Int64), pl.col('sense').cast(pl.String), 'constant'), on=ROW
     )
     columns = model.tables.cols
     bounds = pl.concat(
         [
             pl.DataFrame({COL: at, VALUE: columns[column].gather(at)}).select(COL, pl.lit(side).alias('bound'), VALUE)
-            for side, column, at in (('lower', 'lb', lower), ('upper', 'ub', upper))
+            for side, column, at in (('lower', 'lb', found.lower), ('upper', 'ub', found.upper))
         ]
     )
     return InfeasibleSubsystem(
@@ -219,8 +218,9 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
 
 def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
     """Each row's distance to binding at *activity*, non-negative wherever it holds and ``-|gap|`` for ``==``."""
-    sense, constant = tables.dense_rows(np.inf)
-    gap = constant - activity.to_numpy()
+    rows = tables.dense_rows(np.inf)
+    gap = rows.constant - activity.to_numpy()
+    sense = rows.sense
     slack = np.where(sense == SENSE_CODES['<='], gap, np.where(sense == SENSE_CODES['>='], -gap, -np.abs(gap)))
     return pl.Series(VALUE, slack, dtype=pl.Float64)
 

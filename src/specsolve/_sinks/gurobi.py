@@ -9,7 +9,17 @@ from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
 from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
-from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, FIXED, SUPERBASIC, Basis, Solver, recoded
+from specsolve._sinks.solver import (
+    AT_LOWER,
+    AT_UPPER,
+    BASIC,
+    FIXED,
+    SUPERBASIC,
+    Basis,
+    InfeasibleSubsystemIndices,
+    Solver,
+    recoded,
+)
 from specsolve._sinks.tables import CAPABILITIES, SENSE_CODES, Capabilities
 from specsolve.errors import SpecsolveError
 
@@ -92,38 +102,35 @@ class Gurobi(Solver):
         with contextlib.ExitStack() as started:
             environment = gurobipy.Env(params={'OutputFlag': 0, **self._options})
             started.callback(environment.dispose)
-            lb, ub, cost, integral = tables.dense_columns(grb.INFINITY)
-            sense, constant = tables.dense_rows(grb.INFINITY)
+            cols, rows = tables.dense_columns(grb.INFINITY), tables.dense_rows(grb.INFINITY)
             spelling = np.array(
                 [{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES]
             )
-            linear = tables.linear_row_count
-            starts = tables.row_starts[: linear + 1]
-            coefficients = tables.matrix.slice(0, int(starts[-1]))
+            linear = tables.row_chunk(0, tables.linear_row_count)
             matrix = scipy.sparse.csr_matrix(
-                (coefficients[COEFF].to_numpy(), coefficients[COL].to_numpy(), starts),
-                shape=(linear, tables.column_count),
+                (linear.coefficients[COEFF].to_numpy(), linear.coefficients[COL].to_numpy(), linear.starts),
+                shape=(linear.height, tables.column_count),
             ).tocsc()
             quad = tables.quad
             m = gurobipy.loadModel(
                 env=environment,
                 numvars=tables.column_count,
-                numconstrs=linear,
+                numconstrs=linear.height,
                 modelsense=grb.MAXIMIZE if tables.objective_sense == 'maximize' else grb.MINIMIZE,
                 objcon=tables.objective_constant,
-                obj=cost,
-                lb=lb,
-                ub=ub,
-                vtype=np.where(integral, 'I', 'C') if integral.any() else None,
+                obj=cols.cost,
+                lb=cols.lb,
+                ub=cols.ub,
+                vtype=np.where(cols.integral, 'I', 'C') if cols.integral.any() else None,
                 constr_csc=(matrix.data, matrix.indices, matrix.indptr),
-                sense=spelling.astype('S1')[sense[:linear]],
-                rhs=constant[:linear],
+                sense=spelling.astype('S1')[rows.sense[: linear.height]],
+                rhs=rows.constant[: linear.height],
                 qobj_coo=(quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
             )
             started.callback(m.dispose)
             m.update()
             if tables.sos.height or tables.qmatrix.height:
-                _completed(m, tables, spelling[sense], constant, grb)
+                _completed(m, tables, spelling[rows.sense], rows.constant, grb)
             release = started.pop_all()
         return m, weakref.finalize(self, release.close)
 
@@ -144,17 +151,17 @@ class Gurobi(Solver):
             constraints, variables = m.getConstrs(), m.getVars()
             for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
                 m.chgCoeff(constraints[row], variables[col], value)
-        lb, ub, cost, _ = tables.dense_columns(infinity)
-        for attribute, vector in (('LB', lb), ('UB', ub), ('Obj', cost)):
+        vectors = tables.dense_columns(infinity)
+        for attribute, vector in (('LB', vectors.lb), ('UB', vectors.ub), ('Obj', vectors.cost)):
             m.setAttr(attribute, vector)
-        m.setAttr('RHS', tables.dense_rows(infinity)[1][: m.NumConstrs])
+        m.setAttr('RHS', tables.dense_rows(infinity).constant[: m.NumConstrs])
         m.ObjCon = tables.objective_constant
         if (quad := tables.quad).height:
             pairs = scipy.sparse.csr_matrix(
                 (quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
                 shape=(tables.column_count, tables.column_count),
             )
-            m.setMObjective(pairs, cost, tables.objective_constant)
+            m.setMObjective(pairs, vectors.cost, tables.objective_constant)
         m.update()
 
     def _start(self, given: Any) -> None:
@@ -255,7 +262,7 @@ class Gurobi(Solver):
         except (AttributeError, gurobipy.GurobiError):
             return None
 
-    def infeasible_subsystem(self) -> tuple[Ints, Ints, Ints] | None:
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal, which a search a limit stops is not."""
         import gurobipy
         import numpy as np
@@ -267,10 +274,10 @@ class Gurobi(Solver):
                 return None
         except (AttributeError, gurobipy.GurobiError):
             return None
-        return (
-            np.flatnonzero(m.getAttr('IISConstr') + m.getAttr('IISQConstr')),
-            np.flatnonzero(m.getAttr('IISLB')),
-            np.flatnonzero(m.getAttr('IISUB')),
+        return InfeasibleSubsystemIndices(
+            rows=np.flatnonzero(m.getAttr('IISConstr') + m.getAttr('IISQConstr')),
+            lower=np.flatnonzero(m.getAttr('IISLB')),
+            upper=np.flatnonzero(m.getAttr('IISUB')),
         )
 
 
