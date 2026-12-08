@@ -26,17 +26,13 @@ from specsolve._answer import (
     whole_kind_reason,
 )
 from specsolve._answer.layout import (
-    ANSWER_LAYOUT,
-    other_layout,
     read_outputs,
     read_reasons,
     read_spec,
     row_of,
     stored,
     write_answer,
-    write_format,
     write_reasons,
-    write_spec,
 )
 from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
@@ -59,55 +55,12 @@ if TYPE_CHECKING:
     from specsolve._sweep.solve_over import Axis
 
 
-def refuse_another_sweep(
-    directory: Path, keys: pl.Series, horizon: pl.DataFrame | None, outputs: frozenset[Output]
-) -> dict[str, object] | None:
-    """The ``sweep.json`` that stamps *directory* for the sweep keyed by *keys*, or ``None`` where it holds that sweep.
-
-    Another sweep, or this one in another layout or with other outputs, is
-    refused. Called before anything is written, so a refused directory is left
-    as it was found.
-    """
-    manifest: dict[str, object] = {
-        'key_name': keys.name,
-        'keys': [str(key) for key in keys.to_list()],
-        'stitch': None if horizon is None else {'dim': horizon.columns[1]},
-        'outputs': sorted(outputs),
-    }
-    record = directory / 'sweep.json'
-    if not record.exists():
-        return manifest
-    if (other := other_layout(directory)) is not None:
-        raise LayoutError(
-            f'{str(directory)!r} holds a sweep answer {other} and this package writes layout {ANSWER_LAYOUT}, '
-            f'so it does not resume it. The layout changes before 1.0 and nothing reads another one back: '
-            f'point archive= at an empty directory, or delete this one to solve it again.'
-        )
-    found = json.loads(record.read_text())
-    if {**found, 'outputs': None} != {**manifest, 'outputs': None}:
-        raise SpecsolveError(
-            f'{str(directory)!r} holds a sweep keyed by {found["key_name"]!r} over {found["keys"]}, and '
-            f'this one is keyed by {manifest["key_name"]!r} over {manifest["keys"]}. An archive holds one '
-            f'sweep: point archive= at an empty directory, or delete this one to solve it again.'
-        )
-    if found['outputs'] != manifest['outputs']:
-        raise SpecsolveError(
-            f'{str(directory)!r} holds this sweep solved with outputs={found["outputs"]}, and this '
-            f'run asks for outputs={manifest["outputs"]}. A slice on disk carries only what it was '
-            f'solved with, so the two could not be read as one sweep: ask for the same outputs to '
-            f'resume it, or point archive= at an empty directory.'
-        )
-    return None
-
-
 @dataclass(frozen=True)
 class SliceFiles:
     """A sweep's answer being written to disk, one file per slice and name.
 
     The rows name their slice as text, and ``keys.parquet`` holds the keys as
-    their own type. A slice's record file is written last and marks it done;
-    ``sweep.json`` lands after the files a scan reads beside it and marks the
-    directory stamped.
+    their own type. A slice's record file is written last and marks it done.
     """
 
     directory: Path
@@ -115,26 +68,6 @@ class SliceFiles:
     #: Decided once over the sweep's keys, never per file.
     key_dtype: pl.DataType
     writer: TableWriter
-
-    @classmethod
-    def opened(
-        cls,
-        directory: Path,
-        keys: pl.Series,
-        horizon: pl.DataFrame | None,
-        outputs: frozenset[Output],
-        spec: Spec,
-        writer: TableWriter,
-    ) -> SliceFiles:
-        """*directory* ready to take the sweep keyed by *keys*: stamped if it holds none, checked and never re-stamped if it does."""
-        if (manifest := refuse_another_sweep(directory, keys, horizon, outputs)) is not None:
-            write_format(directory, outputs)
-            write_spec(directory, spec)
-            writer(keys.to_frame(), directory / 'keys.parquet')
-            if horizon is not None:
-                writer(horizon, directory / 'horizon.parquet')
-            (directory / 'sweep.json').write_text(json.dumps(manifest))
-        return cls(directory, keys.name, keys.dtype, writer)
 
     def write(self, position: int, key: Label, answer: Answer) -> Answer:
         """*answer* keyed and on disk, returned with its tables released.
@@ -294,9 +227,9 @@ class Sweep:
         rename = {} if self._horizon is not None else {self.key_name: column}
         given: dict[str, dict[str, pl.DataFrame]] = {}
         for kind in ('primal', *(sorted(BASES) if 'basis' in self._outputs else ())):
-            answered, _ = self._answerable(kind, per_window=False)
-            if answered:
-                given[kind] = {name: self.scan(name, kind).rename(rename).pipe(collected) for name in answered}
+            for name, table in self._slices.get(kind, {}).items():
+                if not self._unstitchable(table):
+                    given.setdefault(kind, {})[name] = self.scan(name, kind).rename(rename).pipe(collected)
         return given
 
     def _kind(self, kind: str, name: str, *, per_window: bool) -> Mapping[str, pl.LazyFrame]:
@@ -357,15 +290,12 @@ class Sweep:
                 reader, an output the sweep was not asked for, or
                 ``per_window`` where there are no windows to read.
         """
-        kind = checked_kind(kind)
-        if kind == 'expression' and not self._holds_expression(name):
-            return self.evaluate(name, per_window=per_window).lazy()
-        produced = self._kind(kind, name, per_window=per_window)
+        produced = self._kind(checked_kind(kind), name, per_window=per_window)
         if (table := produced.get(name)) is None:
-            absent = named_reasons(self._reasons, kind).get(name) or _whole_kind_absent(
-                kind, produced, self._reasons, self.records
-            )
-            raise SpecsolveError(absent or _nothing_to_read(ENTRIES[kind], name, produced, self.records))
+            named = named_reasons(self._reasons, kind)
+            if kind == 'expression' and name not in named:
+                return self.evaluate(name, per_window=per_window).lazy()
+            raise SpecsolveError(named.get(name) or _nothing_to_read(kind, name, produced, self._reasons, self.records))
         return self._answered(table, per_window=per_window)
 
     def primal(self, name: str, *, per_window: bool = False) -> pl.DataFrame:
@@ -508,7 +438,10 @@ class Sweep:
             LanguageError: A construct outside the language, or a name the spec
                 does not declare.
         """
-        if isinstance(expression, str) and self._holds_expression(expression):
+        held = self._slices.get('expression', {})
+        if isinstance(expression, str) and (
+            expression in held or expression in named_reasons(self._reasons, 'expression')
+        ):
             return self.scan(expression, 'expression', per_window=per_window).pipe(collected)
         if self._evaluate is None:
             no_model = (
@@ -519,16 +452,11 @@ class Sweep:
             )
             if not isinstance(expression, str):
                 raise SpecsolveError(no_model)
-            answered = self._slices.get('expression', {})
             raise SpecsolveError(
-                f'{_nothing_to_read(ENTRIES["expression"], expression, answered, self.records)} {no_model}'
+                f'{_nothing_to_read("expression", expression, held, self._reasons, self.records)} {no_model}'
             )
         self._kind('expression', 'anything', per_window=per_window)
         return self._answered(self._evaluate(expression), per_window=per_window)
-
-    def _holds_expression(self, name: str) -> bool:
-        """Whether *name* is a declared expression the sweep holds, or says why it lacks."""
-        return name in self._slices.get('expression', {}) or name in named_reasons(self._reasons, 'expression')
 
     def to_pandas(self, name: str, kind: str = 'primal', *, per_window: bool = False) -> pd.DataFrame:
         """One name's answer as a tidy `pandas.DataFrame`; [`scan`][]'s arguments.
@@ -567,66 +495,55 @@ class Sweep:
                 [`primal`][] raises.
         """
         if not names:
-            kind = checked_kind(kind)
-            self._kind(kind, 'anything', per_window=per_window)
-            answered, left_out = self._answerable(kind, per_window=per_window)
-            if not answered:
-                entry = ENTRIES[kind]
-                none = '\n'.join(f'  {name}: {why}' for name, why in sorted(left_out.items()))
-                raise SpecsolveError(
-                    _whole_kind_absent(kind, answered, self._reasons, self.records)
-                    or (f'no {entry} of this sweep has an answer, and each one says why:\n{none}' if left_out else None)
-                    or _nothing_to_read(entry, 'anything', answered, self.records)
-                )
-            names = tuple(sorted(answered))
+            produced = self._kind(checked_kind(kind), 'anything', per_window=per_window)
+            names = tuple(
+                name for name, table in sorted(produced.items()) if per_window or not self._unstitchable(table)
+            )
+            if not names:
+                unstitchable = {name: why for name, table in produced.items() if (why := self._unstitchable(table))}
+                left_out = named_reasons(self._reasons, kind) | unstitchable
+                raise SpecsolveError(_nothing_to_read(kind, 'anything', {}, self._reasons, self.records, left_out))
         return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind, per_window=per_window))
-
-    def _answerable(self, kind: str, *, per_window: bool) -> tuple[dict[str, object], dict[str, str]]:
-        """Every name of *kind* there is an answer for, and why each one left out is."""
-        left_out = named_reasons(self._reasons, kind)
-        answered: dict[str, object] = {}
-        for name, table in self._slices.get(kind, {}).items():
-            if not per_window and (why := self._unstitchable(table)):
-                left_out[name] = why
-            else:
-                answered[name] = table
-        return answered, left_out
 
     def __len__(self) -> int:
         return self.records.height
 
 
-def _whole_kind_absent(
-    kind: str, answered: Mapping[str, object], reasons: Reasons, records: pl.DataFrame
-) -> str | None:
-    """Why no slice holds *kind*, or ``None``."""
-    if (why := whole_kind_reason(reasons, kind)) is not None:
-        return why
-    if kind in BASES and not answered and records['has_primal'].any():
-        return NO_BASIS
-    return None
-
-
-def _nothing_to_read(kind: str, name: str, answered: Mapping[str, object], records: pl.DataFrame) -> str:
-    """The message for *name* having no table, whether undeclared or produced by no slice.
+def _nothing_to_read(
+    kind: str,
+    name: str,
+    answered: Mapping[str, object],
+    reasons: Reasons,
+    records: pl.DataFrame,
+    left_out: Mapping[str, str] | None = None,
+) -> str:
+    """Why *name* has no table: the whole kind is absent, each name *left_out* says why, or it is undeclared or produced by no slice.
 
     A sweep with no table of a kind solved nothing only where no slice left
     values: a spec that declares no expression leaves none however it solved.
     """
+    if (why := whole_kind_reason(reasons, kind)) is not None:
+        return why
+    if kind in BASES and not answered and records['has_primal'].any():
+        return NO_BASIS
+    entry = ENTRIES[kind]
+    if left_out:
+        none = '\n'.join(f'  {left}: {reason}' for left, reason in sorted(left_out.items()))
+        return f'no {entry} of this sweep has an answer, and each one says why:\n{none}'
     conditions = ', '.join(sorted(set(records['termination_condition'].to_list())))
     if answered:
         listed = ', '.join(repr(k) for k in sorted(answered))
         return (
-            f'no {kind} {name!r} in this sweep — it holds {listed}. '
+            f'no {entry} {name!r} in this sweep — it holds {listed}. '
             f'If the spec declares it, no slice produced one: all {records.height} terminated {conditions}.'
         )
     if solved := records['has_primal'].sum():
         return (
-            f'this sweep holds no {kind} tables, though {solved} of its {records.height} slices left values '
+            f'this sweep holds no {entry} tables, though {solved} of its {records.height} slices left values '
             f'(they terminated {conditions}). If the spec declares one, no slice produced it.'
         )
     return (
-        f'this sweep holds no {kind} tables at all — every one of its {records.height} slices '
+        f'this sweep holds no {entry} tables at all — every one of its {records.height} slices '
         f'terminated {conditions}. The fold ran; the models did not solve. '
         f'sweep.records carries the status of each slice.'
     )

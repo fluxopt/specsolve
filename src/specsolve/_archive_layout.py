@@ -22,7 +22,7 @@ import polars.selectors as cs
 
 from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES, OUTPUT_KINDS
-from specsolve._answer.layout import other_layout, write_format, write_whole
+from specsolve._answer.layout import ANSWER_LAYOUT, other_layout, write_format, write_spec, write_whole
 from specsolve._collect import collected
 from specsolve._names import RESERVED_PREFIX, RUN, VALUE
 from specsolve._sources import as_program
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from mathspec.program import Program
     from mathspec.spec import Spec
 
+    from specsolve._answer import Output
     from specsolve._answer.layout import TableWriter
 
 #: The layout of the spec and the data an archive holds: ``spec.yaml``,
@@ -128,9 +129,11 @@ def sweep_archive(
     spec: Spec,
     tables: Mapping[str, pl.DataFrame | pl.LazyFrame],
     axis: Mapping[str, object],
-    key_name: str,
+    keys: pl.Series,
+    horizon: pl.DataFrame | None,
+    outputs: frozenset[Output],
 ) -> Generator[tuple[Path, TableWriter], None, None]:
-    """A sweep's archive at *out*, yielding the directory its answer goes in and the writer that adds the run.
+    """A sweep's archive at *out*, yielding its stamped answer directory and the writer that adds the run.
 
     A directory archive is written where it lies, ``axis.json`` last of its
     inputs, so a resume holds the data of the run that finished it;
@@ -138,17 +141,47 @@ def sweep_archive(
     staged and packed at the end; an interrupted one leaves nothing.
 
     A resume is refused before anything is written where the directory holds
-    another spec, axis or sources, since its slices were solved from those.
-    ``sweep.json`` names the keys and not the carry or the lookahead, so the
-    axis is compared as ``axis.json`` holds it; a source as the table it is
-    written as, since hashing it costs what writing it did.
+    another sweep, this one in another layout or with other outputs, or this
+    one solved from another spec, axis or sources. ``sweep.json`` names the
+    keys and not the carry or the lookahead, so the axis is compared as
+    ``axis.json`` holds it; a source as the table it is written as, since
+    hashing it costs what writing it did. ``sweep.json`` lands after the files
+    a scan reads beside it, and marks the answer stamped.
     """
     zipped = out.suffix == '.zip'
     run = out.name.removesuffix('.zip')
     write = _writer_for(run)
     staging = _staging_for(out) if zipped else None
     tree = out if staging is None else staging / 'tree'
+    answer = tree / 'answer'
+    manifest: dict[str, object] = {
+        'key_name': keys.name,
+        'keys': [str(key) for key in keys.to_list()],
+        'stitch': None if horizon is None else {'dim': horizon.columns[1]},
+        'outputs': sorted(outputs),
+    }
+    stamped = (answer / 'sweep.json').exists()
     try:
+        if stamped and (other := other_layout(answer)) is not None:
+            raise LayoutError(
+                f'{str(answer)!r} holds a sweep answer {other} and this package writes layout {ANSWER_LAYOUT}, '
+                f'so it does not resume it. The layout changes before 1.0 and nothing reads another one back: '
+                f'point archive= at an empty directory, or delete this one to solve it again.'
+            )
+        found = json.loads((answer / 'sweep.json').read_text()) if stamped else manifest
+        if {**found, 'outputs': None} != {**manifest, 'outputs': None}:
+            raise SpecsolveError(
+                f'{str(answer)!r} holds a sweep keyed by {found["key_name"]!r} over {found["keys"]}, and '
+                f'this one is keyed by {manifest["key_name"]!r} over {manifest["keys"]}. An archive holds one '
+                f'sweep: point archive= at an empty directory, or delete this one to solve it again.'
+            )
+        if found['outputs'] != manifest['outputs']:
+            raise SpecsolveError(
+                f'{str(answer)!r} holds this sweep solved with outputs={found["outputs"]}, and this '
+                f'run asks for outputs={manifest["outputs"]}. A slice on disk carries only what it was '
+                f'solved with, so the two could not be read as one sweep: ask for the same outputs to '
+                f'resume it, or point archive= at an empty directory.'
+            )
         if staging is None and (tree / 'axis.json').is_file():
             differ = ['spec.yaml'] if (tree / 'spec.yaml').read_text() != spec.to_yaml() else []
             stored_axis, asked_axis = json.loads((tree / 'axis.json').read_text()), json.loads(json.dumps(axis))
@@ -170,9 +203,16 @@ def sweep_archive(
                 )
         else:
             _write_inputs(tree, spec, tables, axis, write)
-        yield tree / 'answer', write
+        if not stamped:
+            write_format(answer, outputs)
+            write_spec(answer, spec)
+            write(keys.to_frame(), answer / 'keys.parquet')
+            if horizon is not None:
+                write(horizon, answer / 'horizon.parquet')
+            (answer / 'sweep.json').write_text(json.dumps(manifest))
+        yield answer, write
         dim = str(axis['dim'])
-        _write_catalog(as_program(spec), tree, run, {dim: dim, key_name: dim})
+        _write_catalog(as_program(spec), tree, run, {dim: dim, keys.name: dim})
         if staging is not None:
             _pack(tree, staging / out.name)
             (staging / out.name).replace(out)

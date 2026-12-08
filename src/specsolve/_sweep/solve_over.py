@@ -40,7 +40,7 @@ from specsolve._sources import (
     least_value,
     parameter_table,
 )
-from specsolve._sweep.sweep import SliceFiles, Sweep, refuse_another_sweep, rekeyed, slice_tables
+from specsolve._sweep.sweep import SliceFiles, Sweep, rekeyed, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -656,8 +656,6 @@ def solve_over(
 
     if out is None:
         return folded(None)
-    if out.suffix != '.zip':
-        refuse_another_sweep(out / 'answer', keys, horizon, options.outputs)
     if isinstance(axis, EachWindow):
         tables: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, sources)[0])
     else:
@@ -666,8 +664,8 @@ def solve_over(
             entry = program.parameters.get(name)
             tables[name] = table.select(axis.dim, *([*entry.dims, VALUE] if entry else program.relations[name].roles))
         tables = {name: tables[name] for name in sources}
-    with sweep_archive(out, spec, tables, axis.to_dict(), keys.name) as (answer, write):
-        on_disk = SliceFiles.opened(answer, keys, horizon, options.outputs, spec, write)
+    with sweep_archive(out, spec, tables, axis.to_dict(), keys, horizon, options.outputs) as (answer, write):
+        on_disk = SliceFiles(answer, keys.name, keys.dtype, write)
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
