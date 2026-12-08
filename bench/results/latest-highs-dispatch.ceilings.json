@@ -21,6 +21,6 @@
   "budget": 30.0,
   "memory_budget": 16.0,
   "stopped_by": "time",
-  "reason": "pyomo took 4.22 s on dispatch/m, so the next rung projects to 42.2 s \u2014 over the 30 s budget"
+  "reason": "pyomo took 4.21 s on dispatch/m, so the next rung projects to 42.1 s \u2014 over the 30 s budget"
  }
 ]

@@ -116,10 +116,10 @@ process builds the model, hands it to HiGHS and exits, without a solve.
 <div class="bench"><div class="bench-table"><table class="bench-heat">
 <thead><tr><th>launch to exit</th><th>dispatch<br>10k columns</th><th>network<br>10k columns</th><th>nodal<br>3k columns</th><th>sector<br>3k columns</th></tr></thead>
 <tbody>
-<tr><td>specsolve</td><td class="own">0.49 s</td><td class="own">0.53 s</td><td class="own">0.49 s</td><td class="own">0.49 s</td></tr>
-<tr><td>specsolve-in-memory</td><td data-ratio="0.990">0.49 s · 1.0x</td><td data-ratio="1.008">0.54 s · 1.0x</td><td data-ratio="0.977">0.48 s · 1.0x</td><td data-ratio="1.066">0.52 s · 1.1x</td></tr>
-<tr><td>linopy</td><td data-ratio="1.929">0.95 s · 1.9x</td><td data-ratio="2.121">1.13 s · 2.1x</td><td data-ratio="1.927">0.94 s · 1.9x</td><td data-ratio="1.935">0.95 s · 1.9x</td></tr>
-<tr><td>pyomo</td><td data-ratio="1.349">0.66 s · 1.3x</td><td data-ratio="1.697">0.91 s · 1.7x</td><td data-ratio="1.332">0.65 s · 1.3x</td><td data-ratio="1.657">0.81 s · 1.7x</td></tr>
+<tr><td>specsolve</td><td class="own">0.49 s</td><td class="own">0.53 s</td><td class="own">0.48 s</td><td class="own">0.50 s</td></tr>
+<tr><td>specsolve-in-memory</td><td data-ratio="0.964">0.48 s · 1.0x</td><td data-ratio="0.986">0.52 s · 1.0x</td><td data-ratio="0.977">0.47 s · 1.0x</td><td data-ratio="0.992">0.49 s · 1.0x</td></tr>
+<tr><td>linopy</td><td data-ratio="1.942">0.96 s · 1.9x</td><td data-ratio="2.075">1.10 s · 2.1x</td><td data-ratio="1.955">0.93 s · 2.0x</td><td data-ratio="1.909">0.95 s · 1.9x</td></tr>
+<tr><td>pyomo</td><td data-ratio="1.367">0.68 s · 1.4x</td><td data-ratio="1.653">0.87 s · 1.7x</td><td data-ratio="1.360">0.65 s · 1.4x</td><td data-ratio="1.492">0.74 s · 1.5x</td></tr>
 </tbody></table></div></div>
 
 <!-- bench:/fresh -->
@@ -142,10 +142,10 @@ first. A phase a run did not clock reads `—`.
 
 | phase | 200 columns | 1k columns | 5k columns | 10k columns | 50k columns | 100k columns | 500k columns | 1M columns | 5M columns | 10M columns |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| load | 0.835 ms | 0.86 ms | 0.841 ms | 0.802 ms | 0.855 ms | 0.827 ms | 0.931 ms | 0.916 ms | 0.954 ms | 0.888 ms |
-| tidy | 4.63 ms | 4.9 ms | 4.9 ms | 4.64 ms | 4.94 ms | 3.61 ms | 5.56 ms | 6.02 ms | 6.84 ms | 18.7 ms |
-| attach | 2.48 ms | 2.74 ms | 2.62 ms | 2.64 ms | 2.48 ms | 1.35 ms | 3.41 ms | 3.41 ms | 3.81 ms | 8.12 ms |
-| build | 12.7 ms | 10.3 ms | 10.3 ms | 11.1 ms | 14.5 ms | 17.2 ms | 48.3 ms | 45.9 ms | 232 ms | 295 ms |
+| load | 0.811 ms | 0.889 ms | 0.881 ms | 0.868 ms | 0.861 ms | 0.873 ms | 0.868 ms | 0.939 ms | 0.974 ms | 0.892 ms |
+| tidy | 4.63 ms | 3.66 ms | 3.47 ms | 4.4 ms | 3.46 ms | 5.11 ms | 3.82 ms | 5.43 ms | 9.76 ms | 15.9 ms |
+| attach | 2.58 ms | 1.53 ms | 1.98 ms | 2.5 ms | 1.33 ms | 2.45 ms | 2.01 ms | 2.32 ms | 5 ms | 7.92 ms |
+| build | 11.2 ms | 9.04 ms | 10 ms | 10.6 ms | 9.42 ms | 14.4 ms | 37.5 ms | 63.6 ms | 208 ms | 284 ms |
 
 </details>
 
@@ -154,10 +154,10 @@ first. A phase a run did not clock reads `—`.
 
 | phase | 800 columns | 4k columns | 10k columns | 50k columns | 100k columns | 500k columns | 1M columns | 5M columns | 10M columns |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| load | 1.82 ms | 1.84 ms | 1.85 ms | 1.85 ms | 1.82 ms | 1.92 ms | 1.91 ms | 1.89 ms | 2.06 ms |
-| tidy | 11.5 ms | 15 ms | 10.2 ms | 17.1 ms | 17.3 ms | 21.8 ms | 26.8 ms | 33.6 ms | 37.7 ms |
-| attach | 8.81 ms | 13.4 ms | 10.5 ms | 15.7 ms | 15.7 ms | 27.2 ms | 47.3 ms | 127 ms | 181 ms |
-| build | 44.3 ms | 36.6 ms | 45.8 ms | 49.7 ms | 79.8 ms | 215 ms | 294 ms | 516 ms | 993 ms |
+| load | 1.82 ms | 1.8 ms | 1.83 ms | 1.87 ms | 1.88 ms | 1.87 ms | 1.87 ms | 1.93 ms | 1.89 ms |
+| tidy | 9.62 ms | 14.5 ms | 10.4 ms | 13.8 ms | 13.5 ms | 16.2 ms | 33.5 ms | 22.9 ms | 33.8 ms |
+| attach | 7.3 ms | 12.3 ms | 9.69 ms | 11.4 ms | 16.3 ms | 19.5 ms | 43.9 ms | 144 ms | 181 ms |
+| build | 29.8 ms | 30.3 ms | 37.5 ms | 44.8 ms | 40.4 ms | 149 ms | 248 ms | 476 ms | 796 ms |
 
 </details>
 
@@ -166,10 +166,10 @@ first. A phase a run did not clock reads `—`.
 
 | phase | 300 columns | 1.5k columns | 3k columns | 15k columns | 30k columns | 150k columns | 300k columns | 1.5M columns | 3M columns |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| load | 0.888 ms | 0.976 ms | 0.913 ms | 0.855 ms | 0.872 ms | 0.911 ms | 0.87 ms | 0.898 ms | 0.898 ms |
-| tidy | 6.19 ms | 4.29 ms | 6.85 ms | 4.74 ms | 6.33 ms | 5.28 ms | 9.67 ms | 16.4 ms | 26.7 ms |
-| attach | 2.92 ms | 1.86 ms | 3.56 ms | 2.42 ms | 4.57 ms | 5.08 ms | 10.2 ms | 18.2 ms | 69.6 ms |
-| build | 17.3 ms | 15.9 ms | 19.1 ms | 23.9 ms | 20.3 ms | 45.6 ms | 74.4 ms | 168 ms | 278 ms |
+| load | 0.832 ms | 0.884 ms | 0.891 ms | 0.863 ms | 0.855 ms | 0.882 ms | 0.892 ms | 0.917 ms | 1.04 ms |
+| tidy | 5.3 ms | 5.89 ms | 6.15 ms | 4.44 ms | 5.21 ms | 6.64 ms | 7.28 ms | 17.7 ms | 15 ms |
+| attach | 3.46 ms | 3.11 ms | 2.93 ms | 3.08 ms | 5.16 ms | 6.37 ms | 9.63 ms | 19.7 ms | 65.7 ms |
+| build | 15 ms | 15.9 ms | 17.7 ms | 18.8 ms | 19.9 ms | 39.4 ms | 61 ms | 176 ms | 226 ms |
 
 </details>
 
@@ -178,10 +178,10 @@ first. A phase a run did not clock reads `—`.
 
 | phase | 300 columns | 1.5k columns | 3k columns | 15k columns | 30k columns | 150k columns | 300k columns | 1.5M columns | 3M columns |
 | --- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| load | 0.994 ms | 0.981 ms | 1.04 ms | 0.969 ms | 1.05 ms | 1.03 ms | 1.04 ms | 1.06 ms | 1.31 ms |
-| tidy | 7.98 ms | 4.59 ms | 5.1 ms | 6.73 ms | 5.24 ms | 5.88 ms | 11.1 ms | 15.8 ms | 31.8 ms |
-| attach | 4.87 ms | 4.23 ms | 4.71 ms | 4.49 ms | 5.4 ms | 12.1 ms | 17.7 ms | 84.3 ms | 117 ms |
-| build | 24 ms | 17.8 ms | 22.5 ms | 26.4 ms | 39.7 ms | 97 ms | 138 ms | 297 ms | 568 ms |
+| load | 0.953 ms | 1.03 ms | 0.947 ms | 0.983 ms | 0.957 ms | 0.949 ms | 0.975 ms | 1.04 ms | 1.07 ms |
+| tidy | 4.04 ms | 5.2 ms | 4.76 ms | 8.34 ms | 5.92 ms | 12.8 ms | 8.39 ms | 10.3 ms | 28.6 ms |
+| attach | 2.47 ms | 3.32 ms | 5.28 ms | 6.11 ms | 6.74 ms | 8.94 ms | 9.54 ms | 60.1 ms | 86.2 ms |
+| build | 10.4 ms | 21.6 ms | 25.1 ms | 31.6 ms | 32.9 ms | 93.4 ms | 99.7 ms | 309 ms | 506 ms |
 
 </details>
 

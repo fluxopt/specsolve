@@ -9,7 +9,7 @@
   "budget": 30.0,
   "memory_budget": 16.0,
   "stopped_by": "time",
-  "reason": "pyomo took 26.4 s on sector/m, so the next rung projects to 132 s \u2014 over the 30 s budget"
+  "reason": "pyomo took 26.2 s on sector/m, so the next rung projects to 131 s \u2014 over the 30 s budget"
  },
  {
   "record": "ceiling",
