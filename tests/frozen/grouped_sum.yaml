@@ -78,3 +78,20 @@ cases:
       cap: {value: [60.0]}
     call: both
     expect: {objective: 40.0}
+  - id: a-partial-coordinate-places-its-orphans-nowhere
+    why: '`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0.'
+    spec:
+      dimensions: {g: {dtype: str}, item: {dtype: str}}
+      relations: {grp: {key: item, values: g, missing: absent}}
+      parameters: {cap: {dims: [item]}, target: {dims: [g]}}
+      variables: {x: {dims: [item], bounds: {lower: 0, upper: cap}}}
+      constraints: {meet: {dims: [g], expression: 'sum(x, over=item, by=grp[g]) >= target'}}
+      objective: {sense: minimize, expression: 'sum(x, over=item)'}
+    sources:
+      item: [i0, i1, i2]
+      grp: {item: [i0, i1], g: [g0, g0]}
+      g: [g0]
+      cap: {item: [i0, i1, i2], value: [5.0, 5.0, 5.0]}
+      target: {g: [g0], value: [3.0]}
+    call: both
+    expect: {objective: 3.0}

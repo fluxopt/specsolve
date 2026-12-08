@@ -822,7 +822,7 @@ def cases_tables(sources):
 
 
 # ---------------------------------------------------------------------------
-# coefficient_fold: what tests/test_coefficient_fold.py shares with its tests of the inside
+# coefficient_fold: the model tests/internals/engine/test_engine.py folds
 # ---------------------------------------------------------------------------
 
 COEFFICIENT_FOLD_SPEC = {
@@ -925,7 +925,7 @@ DATA_PARITY_MAP = {'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
 
 
 # ---------------------------------------------------------------------------
-# dense_sources: what tests/test_dense_sources.py shares with its tests of the inside
+# dense_sources: what tests/test_data_parity.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 #: 300 by 200, 60,000 rows, enough to take the large-table path.
@@ -1021,7 +1021,7 @@ EMPTY_ENTRIES_EVERYWHERE_PARAMETERS = {
 
 
 # ---------------------------------------------------------------------------
-# evaluate: what tests/test_evaluate.py shares with its tests of the inside
+# evaluate: what tests/test_grouped_sum.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 EVALUATE_SPEC = {
@@ -1200,7 +1200,7 @@ def quadratic_constraint_spec(**patch) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# quadratic_objective: what tests/test_quadratic_objective.py shares with its tests of the inside
+# quadratic_objective: what tests/test_objective.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 

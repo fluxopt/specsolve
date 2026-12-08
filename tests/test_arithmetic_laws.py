@@ -28,85 +28,69 @@ def _objective_of(expression: str, objective: str = 'sum(x)') -> float:
         return float(run.result.objective)
 
 
-#: Rewrites that must build the same model. ``reduction-is-linear`` holds only
-#: while nothing is absent; ``commutative-add-under-absence`` holds because both
-#: spellings carry the same absence.
-LAWS = [
+#: Rewrites that must build the same model, and the non-laws that must not. ``reduction-is-linear`` holds only
+#: while nothing is absent; ``commutative-add-under-absence`` holds because both spellings carry the same absence.
+SPELLINGS = [
+    pytest.param('sum(x + w * x, over=f) <= 120', 'sum(w * x + x, over=f) <= 120', True, id='commutative-add'),
     pytest.param(
-        'sum(x + w * x, over=f) <= 120',
-        'sum(w * x + x, over=f) <= 120',
-        id='commutative-add',
-    ),
-    pytest.param(
-        'sum((x + w * x) + x, over=f) <= 120',
-        'sum(x + (w * x + x), over=f) <= 120',
-        id='associative-add',
+        'sum((x + w * x) + x, over=f) <= 120', 'sum(x + (w * x + x), over=f) <= 120', True, id='associative-add'
     ),
     pytest.param(
         'sum(x - w * x, over=f) <= 120',
         'sum(x + (-1) * w * x, over=f) <= 120',
+        True,
         id='subtraction-is-negated-addition',
     ),
     pytest.param(
         'sum(w * (x + x), over=f) <= 120',
         'sum(w * x + w * x, over=f) <= 120',
+        True,
         id='distributive-over-a-variable-free-factor',
     ),
     pytest.param(
-        'sum((x + x) / w, over=f) <= 120',
-        'sum(x / w + x / w, over=f) <= 120',
-        id='distributive-over-a-divisor',
+        'sum((x + x) / w, over=f) <= 120', 'sum(x / w + x / w, over=f) <= 120', True, id='distributive-over-a-divisor'
     ),
     pytest.param(
         'sum(x + w * x, over=f) <= 120',
         'sum(x, over=f) + sum(w * x, over=f) <= 120',
+        True,
         id='reduction-is-linear-when-every-operand-is-total',
     ),
     pytest.param(
         "sum(shift(shift(x, along=t, offset=1, edge='wrap'), along=t, offset=-1, edge='wrap'), over=f) <= 120",
         'sum(x, over=f) <= 120',
+        True,
         id='cyclic-shift-is-invertible',
     ),
     pytest.param(
-        'sum(y + w * y, over=f) <= 120',
-        'sum(w * y + y, over=f) <= 120',
-        id='commutative-add-under-absence',
+        'sum(y + w * y, over=f) <= 120', 'sum(w * y + y, over=f) <= 120', True, id='commutative-add-under-absence'
+    ),
+    pytest.param(
+        'sum(x - shift(x, along=t, offset=1), over=f) <= 10',
+        'sum(x - shift(x, along=t, offset=1, edge=0), over=f) <= 10',
+        False,
+        id='a-bare-shift-drops-the-first-row-a-filled-one-keeps-it-#289',
     ),
 ]
 
 
-class TestLaws:
-    """Two spellings ordinary algebra equates build one model."""
-
-    @pytest.mark.parametrize(('left', 'right'), LAWS)
-    def test_the_two_spellings_build_the_same_model(self, left, right):
-        assert _objective_of(left) == pytest.approx(_objective_of(right), rel=RTOL)
-
-
-class TestNonLaws:
-    """Equal in ordinary algebra, and deliberately unequal here."""
+class TestTwoSpellingsBuildOneModelExactlyWhereAbsenceAgrees:
+    @pytest.mark.parametrize(('left', 'right', 'same'), SPELLINGS)
+    def test_the_two_spellings_agree_exactly_when_they_are_one_model(self, left, right, same):
+        """A law builds the same model; a non-law, equal in ordinary algebra, deliberately does not."""
+        agree = _objective_of(left) == pytest.approx(_objective_of(right), rel=RTOL)
+        assert agree is same, 'a law agrees, and a non-law cannot, since its spellings carry different absences'
 
     def test_absence_zero_does_not_disturb_a_reduction(self):
         """A reduction sums the y's that exist, so ``missing: 0`` changes nothing there."""
         total = 'sum(y, over=f) <= 40'
         undefined = _objective_of(total, objective='sum(y)')
-
         spec = _spec(total, objective='sum(y)')
         spec['variables']['y']['missing'] = 0
         with differential(spec, DATA, lp=True) as run:
             zero = float(run.result.objective)
-
         assert zero == pytest.approx(undefined, rel=RTOL), (
             'a reduction sums what exists under either reading — missing: 0 adds zeros to it'
-        )
-
-    def test_shift_and_a_filled_shift_are_different_operators(self):
-        """Bare, the vacated coordinate is absent and the row goes with it (#289); filled, the row survives."""
-        bare = _objective_of('sum(x - shift(x, along=t, offset=1), over=f) <= 10')
-        filled = _objective_of('sum(x - shift(x, along=t, offset=1, edge=0), over=f) <= 10')
-
-        assert bare != pytest.approx(filled, rel=RTOL), (
-            'a bare shift drops the first row; a filled one keeps it, so these cannot agree'
         )
 
 

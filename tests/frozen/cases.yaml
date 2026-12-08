@@ -164,3 +164,34 @@ cases:
     call: both
     tolerance: 1.0e-9
     expect: {objective: 2.0}
+  - id: a-read-through-a-cased-divisor-whose-otherwise-is-missing-zero-is-refused-at-load
+    why: '`b` answers where `a` is not positive and is `missing: 0`, so a read of `v / e` is refused at load.'
+    spec:
+      dimensions: {h: {dtype: int}}
+      parameters: {a: {dims: [h]}, b: {dims: [h], missing: 0}}
+      variables: {v: {dims: [h], bounds: {lower: 0, upper: 1}}}
+      expressions: {e: {dims: [h], cases: {flagged: {when: a > 0, expression: a}}, otherwise: b}}
+      objective: {sense: maximize, expression: sum(v)}
+    sources: {h: [1, 2, 3], a: {h: [1, 2, 3], value: [2.0, -1.0, -1.0]}, b: {h: [2], value: [4.0]}}
+    call: solve
+    expect: {raises: SchemaError, says: "the divisor contains 'b', which is declared missing: 0", expression: {v / e: {}}}
+  - &spans_only_g
+    id: an-expression-read-from-a-solve-keeps-the-dimension-only-a-region-that-claims-nothing-spans
+    why: '`flat` claims every step, so `otherwise`, the one region over `g`, claims none, and a read still has `g`.'
+    spec:
+      dimensions: {g: {}, h: {dtype: int, ordered: true}}
+      parameters: {'on': {dims: [h], dtype: bool}, w: {dims: [h, g]}}
+      variables: {v: {dims: [h, g], bounds: {lower: 0, upper: 5}}}
+      expressions: {e: {dims: [g, h], cases: {flat: {when: 'on', expression: '0.5'}}, otherwise: v}}
+      objective: {sense: maximize, expression: sum(v)}
+    sources: {g: [a, b], h: [7], 'on': {h: [7], value: [true]}, w: {h: [7, 7], g: [a, b], value: [1.0, 2.0]}}
+    call: solve
+    expect: {expression: {e: {'a,7': 0.5, 'b,7': 0.5}}}
+  - <<: *spans_only_g
+    id: a-calculation-evaluated-without-a-solve-keeps-the-dimension-only-a-region-that-claims-nothing-spans
+    spec:
+      dimensions: {g: {}, h: {dtype: int, ordered: true}}
+      parameters: {'on': {dims: [h], dtype: bool}, w: {dims: [h, g]}}
+      expressions: {e: {dims: [g, h], cases: {flat: {when: 'on', expression: '0.5'}}, otherwise: w}}
+    call: {evaluate: e}
+    expect: {value: {'a,7': 0.5, 'b,7': 0.5}}

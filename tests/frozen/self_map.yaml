@@ -32,6 +32,12 @@ cases:
     sources: {<<: *three, cap: {snapshot: [0, 1, 2], value: [4.0, 9.0, 6.0]}}
     expect: {objective: 23.0, primal: {p: [0.0, 4.0, 5.0]}}
   - <<: *self_map
+    id: a-shift-partitioned-by-a-self-map-walks-inside-each-representatives-group
+    why: The snapshots one representative stands for are one group, so the pair ramps 1 then 2 and the singleton stays at 1.
+    patch: {constraints.capped.expression: 'p <= shift(p, along=snapshot, offset=1, edge=0, within=rep_of[rep]) + 1'}
+    lp: true
+    expect: {objective: 8.0, primal: {p: [1.0, 2.0, 1.0]}}
+  - <<: *self_map
     id: a-where-reads-a-self-map-at-its-key
     why: A self-map read as a condition compares at its key, so `p` exists at the two snapshots the map sends to 0.
     patch:

@@ -61,9 +61,7 @@ MISREADINGS = [
 
 class TestThePortsAgainstTheirReferences:
     def test_port_reaches_the_reference_optimum(self, port: dict[str, Any], solver_name: str) -> None:
-        """The objective, never the primal — ``transport_dantzig`` reaches 153.675 at a different vertex than the source
-        prints, so a corpus pinned to a solution would fail on a solver upgrade that broke nothing.
-        """
+        """The objective, never the primal: ``transport_dantzig`` reaches 153.675 at another vertex than its source."""
         if port['name'] in OVER_THE_LICENCE.get(solver_name, ()):
             pytest.skip(f'{port["name"]} exceeds the bundled {solver_name} licence — see OVER_THE_LICENCE')
         with sps.solve(_as_handed_to(solver_name, port), sources(port['name']), solver_name=solver_name) as result:
@@ -72,20 +70,13 @@ class TestThePortsAgainstTheirReferences:
                 f'{port["name"]} disagrees with {port["provenance"]}'
             )
 
-    def test_port_is_inside_the_language(self, port: dict[str, Any]) -> None:
-        """Compiles with no data attached, so a language regression fails separately
-        from a semantics one: this breaks when compiling stops accepting the model,
-        the test above when it compiles and misses the number."""
+    def test_port_is_inside_the_language_and_reaches_the_reference_duals(self, port: dict[str, Any]) -> None:
+        """Compiles with no data attached, apart from a semantics failure; then the prices a port records, a MILP none."""
         sps.check(expanded(port['spec']))
-
-    def test_port_reaches_the_reference_duals(self, port: dict[str, Any]) -> None:
-        """The shadow prices, against the same outside implementation."""
-        expected = port.get('duals')
-        if not expected:
-            pytest.skip(f'{port["name"]} records no duals (a MILP has none)')
-
+        if not port.get('duals'):
+            return
         with sps.solve(expanded(port['spec']), sources(port['name'])) as result:
-            for constraint, table in expected.items():
+            for constraint, table in port['duals'].items():
                 dims = [c for c in table if c != 'value']
                 got = result.dual(constraint).sort(dims)
                 want = pl.DataFrame(table).with_columns(pl.col(d).cast(got.schema[d]) for d in dims).sort(dims)
