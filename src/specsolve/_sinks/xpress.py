@@ -100,13 +100,14 @@ class Xpress(Solver):
             p.chgColType(at, ['I'] * at.size)
 
         rows = tables.dense_rows(xpress.infinity)
-        linear = tables.row_chunk(0, tables.linear_row_count)
+        linear = tables.linear_row_count
+        coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
-            rowtype=np.array([_XPRESS_SENSE[s] for s in SENSE_CODES])[rows.sense[: linear.height]].tolist(),
-            rhs=rows.constant[: linear.height],
-            start=linear.starts,
-            colind=linear.coefficients[COL].to_numpy(),
-            rowcoef=linear.coefficients[COEFF].to_numpy(),
+            rowtype=np.array([_XPRESS_SENSE[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
+            rhs=rows.constant[:linear],
+            start=starts,
+            colind=coefficients[COL].to_numpy(),
+            rowcoef=coefficients[COEFF].to_numpy(),
         )
         for members in tables.sos.partition_by('set', maintain_order=True):
             p.addSOS(members[COL].to_list(), members['weight'].cast(float).to_list(), type=members.item(0, 'type'))

@@ -24,8 +24,6 @@ if TYPE_CHECKING:
 type Ints = np.ndarray[tuple[int, ...], np.dtype[np.int64]]
 #: A number per column or per row.
 type Floats = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
-#: A flag per column.
-type Bools = np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
 #: ``sense`` as a number, which a solver indexes its own spelling with.
 SENSE_CODES: Mapping[program.ConstraintSense, int] = {
@@ -43,7 +41,7 @@ class ColumnVectors:
     lb: Floats
     ub: Floats
     cost: Floats
-    integral: Bools
+    integral: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
 
 @dataclass(frozen=True)
@@ -52,26 +50,6 @@ class RowVectors:
 
     sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
     constant: Floats
-
-
-@dataclass(frozen=True)
-class MatrixChunk:
-    """Rows ``[lo, hi)`` and the ``(col, coeff)`` coefficients those rows own, as a solver's CSR API takes them.
-
-    ``starts`` is the offset of each row's coefficients within the chunk, ending
-    in the chunk's coefficient count. A row with no coefficients takes the next
-    row's offset, and so occupies no span.
-    """
-
-    lo: int
-    hi: int
-    coefficients: pl.DataFrame
-    starts: Ints
-
-    @property
-    def height(self) -> int:
-        """How many rows the chunk spans, coefficients or not."""
-        return self.hi - self.lo
 
 
 @dataclass(frozen=True)
@@ -194,19 +172,25 @@ class SinkTables:
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
 
-    def row_chunk(self, lo: int, hi: int) -> MatrixChunk:
-        """Rows ``[lo, hi)`` with the coefficients they own, sliced by ``row_starts`` so nothing is sorted or searched."""
+    def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
+        """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(col, coeff)`` coefficients they own, and the starts.
+
+        A start is the offset of a row's coefficients within the chunk, the
+        last one the chunk's coefficient count. A row with no coefficients
+        takes the next row's offset, and so occupies no span. Sliced by
+        ``row_starts``, so nothing is sorted or searched.
+        """
         first = int(self.row_starts[lo])
         coefficients = self.matrix.slice(first, int(self.row_starts[hi]) - first)
-        return MatrixChunk(lo, hi, coefficients, self.row_starts[lo : hi + 1] - first)
+        return coefficients, self.row_starts[lo : hi + 1] - first
 
     def matrix_chunk(self, lo: int, hi: int) -> pl.DataFrame:
         """Rows ``[lo, hi)`` of the matrix with their ``ROW`` indices spelled back out of ``row_starts``."""
         import numpy as np
 
-        chunk = self.row_chunk(lo, hi)
-        rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(chunk.starts))
-        return chunk.coefficients.with_columns(pl.Series(ROW, rows))
+        coefficients, starts = self.row_chunk(lo, hi)
+        rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(starts))
+        return coefficients.with_columns(pl.Series(ROW, rows))
 
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's

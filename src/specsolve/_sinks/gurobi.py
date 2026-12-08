@@ -107,16 +107,17 @@ class Gurobi(Solver):
             spelling = np.array(
                 [{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES]
             )
-            linear = tables.row_chunk(0, tables.linear_row_count)
+            linear = tables.linear_row_count
+            coefficients, starts = tables.row_chunk(0, linear)
             matrix = scipy.sparse.csr_matrix(
-                (linear.coefficients[COEFF].to_numpy(), linear.coefficients[COL].to_numpy(), linear.starts),
-                shape=(linear.height, tables.column_count),
+                (coefficients[COEFF].to_numpy(), coefficients[COL].to_numpy(), starts),
+                shape=(linear, tables.column_count),
             ).tocsc()
             quad = tables.quad
             m = gurobipy.loadModel(
                 env=environment,
                 numvars=tables.column_count,
-                numconstrs=linear.height,
+                numconstrs=linear,
                 modelsense=grb.MAXIMIZE if tables.objective_sense == 'maximize' else grb.MINIMIZE,
                 objcon=tables.objective_constant,
                 obj=cols.cost,
@@ -124,8 +125,8 @@ class Gurobi(Solver):
                 ub=cols.ub,
                 vtype=np.where(cols.integral, 'I', 'C') if cols.integral.any() else None,
                 constr_csc=(matrix.data, matrix.indices, matrix.indptr),
-                sense=spelling.astype('S1')[rows.sense[: linear.height]],
-                rhs=rows.constant[: linear.height],
+                sense=spelling.astype('S1')[rows.sense[:linear]],
+                rhs=rows.constant[:linear],
                 qobj_coo=(quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
             )
             started.callback(m.dispose)
