@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build time across the December engine stack, by model and size · specsolve</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<style>
+  :root {
+    color-scheme: light;
+    --font-anthropic-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-anthropic-serif: Georgia, "Times New Roman", serif;
+    --color-fg: #191919; --color-fg-muted: #666666; --color-bg: #f9f9f9; --color-panel: #ffffff;
+    --color-border-line: rgba(11, 11, 11, 0.10); --color-bad: #b3261e;
+    --cds-font-size-caption: 12px; --cds-font-size-body: 14px; --cds-font-size-heading: 17px; --cds-font-size-title: 28px;
+    --cds-font-weight-medium: 600;
+    --cds-gap-sm: 6px; --cds-gap-md: 12px; --cds-gap-lg: 20px; --cds-gap-xl: 32px;
+    --cds-pad-sm: 6px; --cds-pad-md: 10px; --cds-pad-lg: 16px; --cds-radius: 8px;
+    --cds-chart-grid: #e7e7e7; --cds-chart-axis: #c2c2c2; --cds-chart-reference: #8f8f8f; --cds-chart-muted: #b4b4b4;
+    --cds-text-secondary: #666666;
+    --cds-surface-popover: #ffffff; --cds-border: rgba(11, 11, 11, 0.14); --cds-shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --color-fg: #efefef; --color-fg-muted: #9c9c9c; --color-bg: #0b0b0b; --color-panel: #191919;
+      --color-border-line: rgba(255, 255, 255, 0.10); --color-bad: #f2b8b5;
+      --cds-chart-grid: #303030; --cds-chart-axis: #474747; --cds-chart-reference: #7a7a7a; --cds-chart-muted: #5c5c5c;
+      --cds-text-secondary: #9c9c9c;
+      --cds-surface-popover: #222222; --cds-border: rgba(255, 255, 255, 0.14); --cds-shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.5);
+    }
+  }
+  body { margin: 0; background: var(--color-bg); }
+  .ab { max-width: 1180px; margin: 0 auto; padding: 32px 20px 48px; line-height: 1.45; }
+  .ab code { font-size: 0.92em; }
+  .ab { font-family: var(--font-anthropic-sans); color: var(--color-fg); display: grid; gap: var(--cds-gap-xl); }
+  .ab h1 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; }
+  .ab h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0; }
+  .ab h3 { font-size: var(--cds-font-size-body); font-weight: var(--cds-font-weight-medium); margin: 0; }
+  .ab p { margin: 0; max-width: 72ch; }
+  .ab-lede { font-size: var(--cds-font-size-heading); }
+  .ab-muted { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .ab-nav { display: flex; flex-wrap: wrap; gap: var(--cds-gap-sm) var(--cds-gap-md); font-size: var(--cds-font-size-caption); }
+  .ab-nav a { color: var(--color-fg-muted); }
+  .ab-card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); display: grid; gap: var(--cds-gap-md); align-content: start; min-width: 0; }
+  .ab-section { display: grid; gap: var(--cds-gap-md); scroll-margin-top: var(--cds-gap-lg); }
+  .ab-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--cds-gap-md); }
+  .ab-chart { position: relative; min-height: 220px; min-width: 0; }
+  .ab-chart svg { display: block; overflow: visible; }
+  .ab-chart text { font-family: var(--font-anthropic-sans); }
+  .ab-axis text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+  .ab-axis path, .ab-axis line { stroke: var(--cds-chart-axis); }
+  .ab-grid line { stroke: var(--cds-chart-grid); }
+  .ab-label { fill: var(--color-fg); font-size: var(--cds-font-size-caption); }
+  .ab-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cds-gap-sm) var(--cds-gap-lg); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .ab-legend svg { vertical-align: middle; }
+  .ab-ramp { display: inline-block; width: 140px; height: 10px; border-radius: 2px; vertical-align: middle; }
+  .ab-tip { position: absolute; pointer-events: none; z-index: 2; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-sm) var(--cds-pad-md); font-size: var(--cds-font-size-caption); line-height: 1.45; max-width: 280px; }
+  .ab-tip b { font-weight: var(--cds-font-weight-medium); }
+  .ab-tip .ab-tip-k { color: var(--cds-text-secondary); }
+  .ab-fail { color: var(--color-bad); font-size: var(--cds-font-size-caption); }
+  .ab-stats b, .ab-lede b { font-variant-numeric: tabular-nums; font-weight: var(--cds-font-weight-medium); }
+  .ab details { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .ab details p { margin-top: var(--cds-gap-sm); }
+</style>
+</head>
+<body>
+
+<main class="ab">
+  <header class="ab-section">
+    <h1>Build time across the December engine stack, by model and size</h1>
+    <p class="ab-lede">Against <code>main</code>, the whole stack builds <b data-draw="stat" data-field="faster" data-where="run=stack">—</b> of <b data-draw="stat" data-field="total" data-where="run=stack">—</b> models faster, and <b data-draw="stat" data-field="slower_after_rerun" data-where="run=stack">—</b> stay slower after a re-run. The gains come from #2342, #2308 and #2300; the chores and the rename change nothing beyond noise.</p>
+    <p class="ab-muted">Each PR is measured against its base, the PR under it in the stack. What is counted: <code>sps.build</code> wall time, warm, 6 rounds per side in ABBA order, a fresh process per side per round. The change is the median of the six paired head ÷ base ratios. A verdict of faster or slower needs all six rounds to agree (a two-sided sign test at 5%). With nothing changed, about 5 of the 165 models read faster or slower by chance, so each slower one was re-run alone at 12 rounds. Measured on a 4-core cloud container, not an idle box.</p>
+    <p class="ab-muted">The reports, the re-runs and the script that writes this page: <a href="https://github.com/fluxopt/specsolve/tree/main/bench/ab/stack-2026-12-08"><code>bench/ab/stack-2026-12-08/</code></a>.</p>
+    <nav class="ab-nav" aria-label="Sections">
+      <a href="#overview">Overview</a><a href="#run-stack">Whole stack</a><a href="#run-chores">#2350 + #2344 + #2352</a><a href="#run-2342">#2342</a><a href="#run-2356">#2356</a><a href="#run-2308">#2308</a><a href="#run-2300">#2300</a>
+    </nav>
+  </header>
+
+  <section class="ab-section" id="overview">
+    <h2>Median change in build time, per PR and model size</h2>
+    <p class="ab-muted">Grid models at four sizes, the six ladder cases at size s, and the 43 ports. Blue is faster, red is slower; the number is the median change of the models in that box.</p>
+    <div class="ab-card">
+      <div class="ab-chart" data-draw="overview" style="min-height: 260px"></div>
+      <div class="ab-legend">
+        <span>faster <span class="ab-ramp" data-draw="ramp"></span> slower, −40% to +40%</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="ab-section" id="run-stack" data-run="stack">
+    <h2>Whole stack against <code>main</code></h2>
+    <p class="ab-muted">Base <code>eaf6312</code> (<code>main</code> at #2349), head <code>6a33679</code> (#2300, with every PR under it).</p>
+    <p class="ab-stats"><b data-draw="stat" data-field="faster" data-where="run=stack">—</b> faster, <b data-draw="stat" data-field="nochange" data-where="run=stack">—</b> no change, <b data-draw="stat" data-field="slower" data-where="run=stack">—</b> slower in the first pass, <b data-draw="stat" data-field="slower_after_rerun" data-where="run=stack">—</b> still slower after its re-run.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="stack"></div></div>
+      <div class="ab-card"><h3>Ladder cases and ports, ranked by change</h3><div class="ab-chart" data-draw="models" data-run="stack"></div></div>
+    </div>
+    <div class="ab-card"><h3>Every model: change against its size</h3><div class="ab-chart" data-draw="scatter" data-run="stack" style="min-height: 320px"></div></div>
+  </section>
+
+  <section class="ab-section" id="run-chores" data-run="chores">
+    <h2>#2350, #2344 and #2352 together: the engine chores</h2>
+    <p class="ab-muted">Base <code>eaf6312</code> (<code>main</code> at #2349), head <code>a21059d</code> (#2352, which holds all three). They change no model, call or result, so no change is the expected outcome.</p>
+    <p class="ab-stats"><b data-draw="stat" data-field="faster" data-where="run=chores">—</b> faster, <b data-draw="stat" data-field="nochange" data-where="run=chores">—</b> no change, <b data-draw="stat" data-field="slower" data-where="run=chores">—</b> slower in the first pass, <b data-draw="stat" data-field="slower_after_rerun" data-where="run=chores">—</b> still slower after its re-run.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="chores"></div></div>
+      <div class="ab-card"><h3>Ladder cases and ports, ranked by change</h3><div class="ab-chart" data-draw="models" data-run="chores"></div></div>
+    </div>
+    <div class="ab-card"><h3>Every model: change against its size</h3><div class="ab-chart" data-draw="scatter" data-run="chores" style="min-height: 320px"></div></div>
+  </section>
+
+  <section class="ab-section" id="run-2342" data-run="2342">
+    <h2>#2342: a constraint reads its coefficients and its constant from the data at once</h2>
+    <p class="ab-muted">Base <code>a21059d</code> (#2352), head <code>1525f55</code>.</p>
+    <p class="ab-stats"><b data-draw="stat" data-field="faster" data-where="run=2342">—</b> faster, <b data-draw="stat" data-field="nochange" data-where="run=2342">—</b> no change, <b data-draw="stat" data-field="slower" data-where="run=2342">—</b> slower in the first pass, <b data-draw="stat" data-field="slower_after_rerun" data-where="run=2342">—</b> still slower after its re-run.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2342"></div></div>
+      <div class="ab-card"><h3>Ladder cases and ports, ranked by change</h3><div class="ab-chart" data-draw="models" data-run="2342"></div></div>
+    </div>
+    <div class="ab-card"><h3>Every model: change against its size</h3><div class="ab-chart" data-draw="scatter" data-run="2342" style="min-height: 320px"></div></div>
+  </section>
+
+  <section class="ab-section" id="run-2356" data-run="2356">
+    <h2>#2356: a constraint row's number is its constant rather than its rhs</h2>
+    <p class="ab-muted">Base <code>3a8e9b3</code> (#2355), head <code>bd70bc9</code>. A rename, so no change is the expected outcome. #2355 itself was not measured alone.</p>
+    <p class="ab-stats"><b data-draw="stat" data-field="faster" data-where="run=2356">—</b> faster, <b data-draw="stat" data-field="nochange" data-where="run=2356">—</b> no change, <b data-draw="stat" data-field="slower" data-where="run=2356">—</b> slower in the first pass, <b data-draw="stat" data-field="slower_after_rerun" data-where="run=2356">—</b> still slower after its re-run.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2356"></div></div>
+      <div class="ab-card"><h3>Ladder cases and ports, ranked by change</h3><div class="ab-chart" data-draw="models" data-run="2356"></div></div>
+    </div>
+    <div class="ab-card"><h3>Every model: change against its size</h3><div class="ab-chart" data-draw="scatter" data-run="2356" style="min-height: 320px"></div></div>
+  </section>
+
+  <section class="ab-section" id="run-2308" data-run="2308">
+    <h2>#2308: a model with many variables and constraints builds faster</h2>
+    <p class="ab-muted">Base <code>bd70bc9</code> (#2356), head <code>8eee380</code>. The PR's head is now <code>79ad153</code>, which changes a docstring only.</p>
+    <p class="ab-stats"><b data-draw="stat" data-field="faster" data-where="run=2308">—</b> faster, <b data-draw="stat" data-field="nochange" data-where="run=2308">—</b> no change, <b data-draw="stat" data-field="slower" data-where="run=2308">—</b> slower in the first pass, <b data-draw="stat" data-field="slower_after_rerun" data-where="run=2308">—</b> still slower after its re-run.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2308"></div></div>
+      <div class="ab-card"><h3>Ladder cases and ports, ranked by change</h3><div class="ab-chart" data-draw="models" data-run="2308"></div></div>
+    </div>
+    <div class="ab-card"><h3>Every model: change against its size</h3><div class="ab-chart" data-draw="scatter" data-run="2308" style="min-height: 320px"></div></div>
+  </section>
+
+  <section class="ab-section" id="run-2300" data-run="2300">
+    <h2>#2300: data with a value at every coordinate is read by position</h2>
+    <p class="ab-muted">Base <code>8eee380</code> (#2308), head <code>6a33679</code>. The PR's head is now <code>2770963</code>, which changes a docstring only.</p>
+    <p class="ab-stats"><b data-draw="stat" data-field="faster" data-where="run=2300">—</b> faster, <b data-draw="stat" data-field="nochange" data-where="run=2300">—</b> no change, <b data-draw="stat" data-field="slower" data-where="run=2300">—</b> slower in the first pass, <b data-draw="stat" data-field="slower_after_rerun" data-where="run=2300">—</b> still slower after its re-run.</p>
+    <div class="ab-pair">
+      <div class="ab-card"><h3>Grid models: change at each size</h3><div class="ab-chart" data-draw="grid" data-run="2300"></div></div>
+      <div class="ab-card"><h3>Ladder cases and ports, ranked by change</h3><div class="ab-chart" data-draw="models" data-run="2300"></div></div>
+    </div>
+    <div class="ab-card"><h3>Every model: change against its size</h3><div class="ab-chart" data-draw="scatter" data-run="2300" style="min-height: 320px"></div></div>
+  </section>
+
+  <div class="ab-legend" aria-label="How to read the charts">
+    <span><svg width="22" height="14" aria-hidden="true"><rect x="1" y="1" width="20" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"></rect></svg> outlined: faster or slower in all 6 rounds</span>
+    <span>faded: no change, the rounds disagree</span>
+    <span>↻ re-run alone at 12 rounds; the tooltip gives its result</span>
+    <span><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="4.5" fill="currentColor"></circle></svg> grid model</span>
+    <span><svg width="12" height="12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"></rect></svg> ladder case</span>
+    <span><svg width="12" height="12" aria-hidden="true"><path d="M6 0.5L11.5 6L6 11.5L0.5 6Z" fill="currentColor"></path></svg> port</span>
+  </div>
+
+  <details>
+    <summary>What the models are</summary>
+    <p>Grid models start from one baseline, a constraint <code>p + u + … &gt;= demand</code> over every dimension with a cost on every variable, and each moves one thing a change may assume: the number of dimensions or terms, a broadcast, a <code>where</code> mask, row order, string labels, bounds, a shift, a quadratic term, integer domains, and so on. <code>worst</code> moves all of them. Sizes are total columns: tiny 24, s 24,000, below 240,000 and above 260,000, either side of the in-memory reach.</p>
+    <p>Ladder cases are the benchmark page's own models at size s. Ports are small models carried over from other modelling libraries' examples, mostly PyPSA's.</p>
+    <p>Not measured: sizes l and pypsa, and peak memory. The two pairs that span #2356's rename read the row's <code>rhs</code> on the side before it, in a local patch to the harness's model check that is not committed.</p>
+  </details>
+</main>
+
+<script type="application/json" id="ab-cells">__CELLS__</script>
+<script>
+const CELLS = JSON.parse(document.getElementById('ab-cells').textContent);
+
+const page = (() => {
+  const sources = { cells: { status: 'ok', data: CELLS } };
+  const calcs = {};
+  const drawings = {};
+  const widths = new WeakMap();
+  const redraw = (el) => {
+    const fn = drawings[el.dataset.draw];
+    if (fn) fn(el);
+    widths.set(el, el.clientWidth);
+  };
+  const all = () => document.querySelectorAll('[data-draw]').forEach(redraw);
+  const resized = new ResizeObserver((entries) => {
+    for (const { target } of entries) if (widths.get(target) !== target.clientWidth) redraw(target);
+  });
+  return {
+    calc(id, { inputs, fn }) { calcs[id] = () => fn(...inputs.map((i) => page.data(i).data)); },
+    data(id) {
+      if (!sources[id] && calcs[id]) sources[id] = { status: 'ok', data: calcs[id]() };
+      return sources[id] || { status: 'error', data: [] };
+    },
+    draw(name, fn) { drawings[name] = fn; },
+    start() {
+      all();
+      document.querySelectorAll('[data-draw]').forEach((el) => resized.observe(el));
+      matchMedia('(prefers-color-scheme: dark)').addEventListener('change', all);
+    },
+  };
+})();
+
+const RUNS = ['chores', '2342', '2356', '2308', '2300', 'stack'];
+const RUN_LABEL = { chores: '#2350 + #2344 + #2352', 2342: '#2342', 2356: '#2356', 2308: '#2308', 2300: '#2300', stack: 'Whole stack' };
+const SIZES = ['tiny', 's', 'below', 'above'];
+const BUCKETS = [...SIZES.map((s) => ({ key: s, label: s })), { key: 'case', label: 'ladder cases' }, { key: 'port', label: 'ports' }];
+const LIMIT = 40;
+
+page.calc('summary', {
+  title: 'Verdicts per run',
+  description: 'How many of the models each A/B run found faster, slower or unchanged, and how many stayed slower after their 12-round re-run.',
+  inputs: ['cells'],
+  fn: (cells) => {
+    const runs = [...new Set(cells.map((c) => c.run))];
+    return runs.map((run) => {
+      const own = cells.filter((c) => c.run === run);
+      const slower = own.filter((c) => c.verdict === 'slower');
+      return {
+        run,
+        total: own.length,
+        faster: own.filter((c) => c.verdict === 'faster').length,
+        nochange: own.filter((c) => c.verdict === 'no change').length,
+        slower: slower.length,
+        slower_after_rerun: slower.filter((c) => c.rerun_verdict === null || c.rerun_verdict === 'slower').length,
+      };
+    });
+  },
+});
+
+page.calc('overview', {
+  title: 'Median change per run and model size',
+  description: 'The median change in build time of the grid models at each size, of the six ladder cases and of the ports, for each A/B run.',
+  inputs: ['cells'],
+  fn: (cells) => {
+    const bucketOf = (c) => (c.family === 'grid' ? c.size : c.family);
+    const out = [];
+    for (const run of [...new Set(cells.map((c) => c.run))]) {
+      for (const bucket of ['tiny', 's', 'below', 'above', 'case', 'port']) {
+        const own = cells.filter((c) => c.run === run && bucketOf(c) === bucket);
+        const changes = own.map((c) => c.change_pct).sort((a, b) => a - b);
+        const mid = changes.length / 2;
+        const median = changes.length % 2 ? changes[Math.floor(mid)] : (changes[mid - 1] + changes[mid]) / 2;
+        out.push({
+          run, bucket, models: own.length, median_change_pct: Math.round(median * 10) / 10,
+          faster: own.filter((c) => c.verdict === 'faster').length,
+          slower: own.filter((c) => c.verdict === 'slower').length,
+        });
+      }
+    }
+    return out;
+  },
+});
+
+function theme(el) {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--color-bg)';
+  probe.style.display = 'none';
+  el.appendChild(probe);
+  const bg = d3.color(getComputedStyle(probe).color);
+  probe.remove();
+  const dark = bg ? d3.lab(bg).l < 50 : false;
+  return dark
+    ? { faster: '#519ced', slower: '#eb6263', mid: '#383838', dark }
+    : { faster: '#1757ac', slower: '#c42f30', mid: '#efefef', dark };
+}
+
+function scale(t) {
+  const s = d3.scaleDiverging().domain([-LIMIT, 0, LIMIT]).clamp(true)
+    .interpolator(d3.piecewise(d3.interpolateLab, [t.faster, t.mid, t.slower]));
+  return s;
+}
+
+const pct = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1) + '%';
+const short = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(Math.round(v));
+const ms = (v) => (v == null ? '—' : v >= 100 ? d3.format(',.0f')(v) : d3.format('.3~g')(v)) + ' ms';
+const cols = (v) => (v == null ? '—' : d3.format(',')(v));
+const inkOn = (fill) => (d3.lab(fill).l > 58 ? '#111111' : '#ffffff');
+
+function tipFor(el) {
+  let tip = el.querySelector(':scope > .ab-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.className = 'ab-tip';
+    tip.hidden = true;
+    el.appendChild(tip);
+  }
+  return {
+    show(event, lines) {
+      tip.replaceChildren(...lines.map(([k, v]) => {
+        const row = document.createElement('div');
+        if (k) { const a = document.createElement('span'); a.className = 'ab-tip-k'; a.textContent = k + ' '; row.appendChild(a); }
+        const b = document.createElement(k ? 'span' : 'b'); b.textContent = v; row.appendChild(b);
+        return row;
+      }));
+      tip.hidden = false;
+      const box = el.getBoundingClientRect();
+      const x = event.clientX - box.left, y = event.clientY - box.top;
+      const w = tip.offsetWidth, h = tip.offsetHeight;
+      tip.style.left = Math.max(0, Math.min(box.width - w, x + 12)) + 'px';
+      tip.style.top = (y + 14 + h > box.height ? Math.max(0, y - h - 10) : y + 14) + 'px';
+    },
+    hide() { tip.hidden = true; },
+  };
+}
+
+function cellLines(c) {
+  const lines = [
+    ['', c.cell],
+    ['columns', cols(c.columns) + (c.rows != null ? ' · rows ' + cols(c.rows) : '')],
+    ['base → head', ms(c.base_ms) + ' → ' + ms(c.head_ms)],
+    ['change', pct(c.change_pct) + ' · ' + c.verdict + (c.last_bits ? ' · last bits' : '')],
+    ['head lower in', c.head_lower_in + ' rounds'],
+  ];
+  if (c.rerun_verdict) lines.push(['re-run, 12 rounds', pct(c.rerun_change_pct) + ' · ' + c.rerun_verdict]);
+  return lines;
+}
+
+function failed(el, d) {
+  if (d.status === 'ok') return false;
+  if (d.status === 'error') {
+    const p = document.createElement('p'); p.className = 'ab-fail'; p.textContent = 'The A/B results did not load.';
+    el.replaceChildren(p);
+  } else {
+    el.replaceChildren();
+  }
+  return true;
+}
+
+function fit(svg, text, room) {
+  if (measure(svg, [text]) <= room) return text;
+  let cut = text.length - 1;
+  while (cut > 3 && measure(svg, [text.slice(0, cut) + '…']) > room) cut -= 1;
+  return text.slice(0, cut) + '…';
+}
+
+function measure(svg, texts) {
+  const probe = svg.append('g').attr('class', 'ab-axis');
+  let w = 0;
+  for (const t of texts) w = Math.max(w, probe.append('text').text(t).node().getComputedTextLength());
+  probe.remove();
+  return Math.ceil(w);
+}
+
+page.draw('ramp', (el) => {
+  const t = theme(el);
+  el.style.background = `linear-gradient(90deg, ${t.faster}, ${t.mid}, ${t.slower})`;
+});
+
+page.draw('stat', (el) => {
+  const d = page.data('summary');
+  if (d.status !== 'ok') { el.textContent = '—'; return; }
+  const run = (el.dataset.where || '').split('=')[1];
+  const row = d.data.find((r) => r.run === run);
+  el.textContent = row ? String(row[el.dataset.field]) : '—';
+});
+
+page.draw('overview', (el) => {
+  const d = page.data('overview');
+  if (failed(el, d)) return;
+  el.replaceChildren();
+  const t = theme(el), color = scale(t), tip = tipFor(el);
+  const width = el.clientWidth;
+  const svg = d3.select(el).append('svg').attr('role', 'img')
+    .attr('aria-label', 'Median change in build time per PR and model size, blue faster and red slower');
+  const left = measure(svg, RUNS.map((r) => RUN_LABEL[r])) + 12;
+  const top = 26, rowH = 34, gap = 2;
+  const colW = Math.max(44, (width - left) / BUCKETS.length);
+  const height = top + RUNS.length * rowH;
+  svg.attr('width', width).attr('height', height);
+  const g = svg.append('g').attr('class', 'ab-axis');
+  BUCKETS.forEach((b, i) => g.append('text').attr('x', left + i * colW + colW / 2).attr('y', top - 9).attr('text-anchor', 'middle').text(b.label));
+  RUNS.forEach((r, j) => g.append('text').attr('x', left - 10).attr('y', top + j * rowH + rowH / 2).attr('dy', '0.35em').attr('text-anchor', 'end')
+    .style('fill', 'var(--color-fg)').style('font-weight', r === 'stack' ? 600 : 400).text(RUN_LABEL[r]));
+  const byKey = new Map(d.data.map((r) => [r.run + '|' + r.bucket, r]));
+  RUNS.forEach((run, j) => BUCKETS.forEach((b, i) => {
+    const r = byKey.get(run + '|' + b.key);
+    if (!r) return;
+    const fill = color(r.median_change_pct);
+    const x = left + i * colW + gap / 2, y = top + j * rowH + gap / 2, w = colW - gap, h = rowH - gap;
+    const cell = svg.append('g');
+    cell.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', h).attr('rx', 3).style('fill', fill);
+    cell.append('text').attr('x', x + w / 2).attr('y', y + h / 2).attr('dy', '0.35em').attr('text-anchor', 'middle')
+      .style('fill', inkOn(fill)).style('font-size', 'var(--cds-font-size-caption)').style('font-variant-numeric', 'tabular-nums')
+      .text(pct(r.median_change_pct));
+    cell.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', h).style('fill', 'transparent')
+      .on('pointermove', (e) => tip.show(e, [['', RUN_LABEL[run] + ' · ' + b.label], ['median change', pct(r.median_change_pct)],
+        ['models', String(r.models)], ['faster', String(r.faster)], ['slower, first pass', String(r.slower)]]))
+      .on('pointerleave', () => tip.hide());
+  }));
+});
+
+function runCells(run) {
+  const d = page.data('cells');
+  return { d, rows: d.status === 'ok' ? d.data.filter((c) => c.run === run) : [] };
+}
+
+function outlineFor(c) {
+  return c.verdict === 'faster' || c.verdict === 'slower';
+}
+
+page.draw('grid', (el) => {
+  const { d, rows } = runCells(el.dataset.run);
+  if (failed(el, d)) return;
+  el.replaceChildren();
+  const t = theme(el), color = scale(t), tip = tipFor(el);
+  const grid = rows.filter((c) => c.family === 'grid');
+  const shapes = [...new Set(grid.map((c) => c.shape))];
+  const width = el.clientWidth;
+  const svg = d3.select(el).append('svg').attr('role', 'img')
+    .attr('aria-label', 'Heatmap of the change in build time of each grid model at each size');
+  const left = measure(svg, shapes) + 10;
+  const top = 22, rowH = 22, gap = 2;
+  const colW = Math.max(40, Math.min(90, (width - left) / SIZES.length));
+  svg.attr('width', width).attr('height', top + shapes.length * rowH);
+  const ax = svg.append('g').attr('class', 'ab-axis');
+  SIZES.forEach((s, i) => ax.append('text').attr('x', left + i * colW + colW / 2).attr('y', top - 8).attr('text-anchor', 'middle').text(s));
+  shapes.forEach((s, j) => ax.append('text').attr('x', left - 8).attr('y', top + j * rowH + rowH / 2).attr('dy', '0.35em').attr('text-anchor', 'end').text(s));
+  for (const c of grid) {
+    const i = SIZES.indexOf(c.size), j = shapes.indexOf(c.shape);
+    const x = left + i * colW + gap / 2, y = top + j * rowH + gap / 2, w = colW - gap, h = rowH - gap;
+    const strong = outlineFor(c);
+    const fill = color(c.change_pct);
+    const g = svg.append('g');
+    g.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', h).attr('rx', 3)
+      .style('fill', fill).style('opacity', strong ? 1 : 0.45);
+    if (strong) g.append('rect').attr('x', x + 1).attr('y', y + 1).attr('width', w - 2).attr('height', h - 2).attr('rx', 2.5)
+      .style('fill', 'none').style('stroke', 'var(--color-fg)').style('stroke-width', 1.5);
+    g.append('text').attr('x', x + w / 2).attr('y', y + h / 2).attr('dy', '0.35em').attr('text-anchor', 'middle')
+      .style('fill', strong ? inkOn(fill) : 'var(--color-fg)').style('font-size', '11px').style('font-variant-numeric', 'tabular-nums')
+      .text(short(c.change_pct) + (c.rerun_verdict ? ' ↻' : ''));
+    g.append('rect').attr('x', x).attr('y', y).attr('width', w).attr('height', h).style('fill', 'transparent')
+      .on('pointermove', (e) => tip.show(e, cellLines(c))).on('pointerleave', () => tip.hide());
+  }
+});
+
+page.draw('models', (el) => {
+  const { d, rows } = runCells(el.dataset.run);
+  if (failed(el, d)) return;
+  el.replaceChildren();
+  const t = theme(el), tip = tipFor(el);
+  const list = rows.filter((c) => c.family !== 'grid').sort((a, b) => a.change_pct - b.change_pct);
+  const width = el.clientWidth;
+  const svg = d3.select(el).append('svg').attr('role', 'img')
+    .attr('aria-label', 'Change in build time of each ladder case and port, ranked from most faster to most slower');
+  const names = list.map((c) => (c.family === 'case' ? '▪ ' : '') + c.shape);
+  const valueW = measure(svg, ['▸ +000.0% ↻']) + 6;
+  const room = Math.max(60, Math.floor(width * 0.42));
+  const fitted = names.map((n) => fit(svg, n, room));
+  const left = measure(svg, fitted) + 10;
+  const rowH = 15, top = 18;
+  const extent = Math.min(60, Math.max(20, d3.max(list, (c) => Math.abs(c.change_pct)) || 20));
+  const x = d3.scaleLinear().domain([-extent, extent]).range([left + 4, Math.max(left + 80, width - valueW - 8)]);
+  svg.attr('width', width).attr('height', top + list.length * rowH + 4);
+  const ax = svg.append('g').attr('class', 'ab-axis ab-grid');
+  for (const v of x.ticks(width < 480 ? 2 : 4)) {
+    ax.append('line').attr('x1', x(v)).attr('x2', x(v)).attr('y1', top - 4).attr('y2', top + list.length * rowH)
+      .style('stroke', v === 0 ? 'var(--cds-chart-reference)' : 'var(--cds-chart-grid)');
+    ax.append('text').attr('x', x(v)).attr('y', top - 7).attr('text-anchor', 'middle').text(v === 0 ? '0' : short(v) + '%');
+  }
+  list.forEach((c, j) => {
+    const y = top + j * rowH;
+    const v = Math.max(-extent, Math.min(extent, c.change_pct));
+    const strong = outlineFor(c);
+    const fill = c.change_pct < 0 ? t.faster : t.slower;
+    const g = svg.append('g');
+    g.append('text').attr('class', 'ab-axis').attr('x', left - 8).attr('y', y + rowH / 2).attr('dy', '0.35em').attr('text-anchor', 'end')
+      .style('fill', 'var(--cds-text-secondary)').style('font-size', '11px').text(fitted[j]);
+    const x0 = Math.min(x(0), x(v)), w = Math.max(1, Math.abs(x(v) - x(0)));
+    g.append('rect').attr('x', x0).attr('y', y + 3).attr('width', w).attr('height', rowH - 6).attr('rx', 2)
+      .style('fill', fill).style('opacity', strong ? 1 : 0.4);
+    const clipped = Math.abs(c.change_pct) > extent;
+    g.append('text').attr('x', width - 2).attr('y', y + rowH / 2).attr('dy', '0.35em')
+      .attr('text-anchor', 'end')
+      .style('fill', 'var(--color-fg)').style('font-size', '11px').style('font-variant-numeric', 'tabular-nums')
+      .style('font-weight', strong ? 600 : 400)
+      .text((clipped ? '▸ ' : '') + pct(c.change_pct) + (c.rerun_verdict ? ' ↻' : ''));
+    g.append('rect').attr('x', 0).attr('y', y).attr('width', width).attr('height', rowH).style('fill', 'transparent')
+      .on('pointermove', (e) => tip.show(e, cellLines(c))).on('pointerleave', () => tip.hide());
+  });
+});
+
+page.draw('scatter', (el) => {
+  const { d, rows } = runCells(el.dataset.run);
+  if (failed(el, d)) return;
+  el.replaceChildren();
+  const t = theme(el), tip = tipFor(el);
+  const width = el.clientWidth, height = 320;
+  const svg = d3.select(el).append('svg').attr('role', 'img').attr('width', width).attr('height', height)
+    .attr('aria-label', 'Change in build time of every model against its number of columns, on a log scale');
+  const top = 12, bottom = 34;
+  const lo = Math.min(-20, d3.min(rows, (c) => c.change_pct)), hi = Math.max(20, d3.max(rows, (c) => c.change_pct));
+  const yMin = Math.max(-70, Math.floor(lo / 10) * 10), yMax = Math.min(70, Math.ceil(hi / 10) * 10);
+  const y = d3.scaleLinear().domain([yMin, yMax]).range([height - bottom, top]);
+  const left = measure(svg, y.ticks(6).map((v) => short(v) + '%')) + 14;
+  const x = d3.scaleLog().domain([10, 2e6]).range([left, width - 12]);
+  const grid = svg.append('g').attr('class', 'ab-grid');
+  for (const v of y.ticks(6)) grid.append('line').attr('x1', left).attr('x2', width - 12).attr('y1', y(v)).attr('y2', y(v))
+    .style('stroke', v === 0 ? 'var(--cds-chart-reference)' : 'var(--cds-chart-grid)');
+  const ax = svg.append('g').attr('class', 'ab-axis');
+  for (const v of y.ticks(6)) ax.append('text').attr('x', left - 8).attr('y', y(v)).attr('dy', '0.35em').attr('text-anchor', 'end').text(v === 0 ? '0' : short(v) + '%');
+  const xt = width < 480 ? [10, 1e3, 1e5] : [10, 100, 1e3, 1e4, 1e5, 1e6];
+  for (const v of xt) ax.append('text').attr('x', x(v)).attr('y', height - bottom + 16).attr('text-anchor', 'middle').text(d3.format('~s')(v));
+  ax.append('text').attr('x', width - 12).attr('y', height - 4).attr('text-anchor', 'end').text('columns of the model, log scale');
+  ax.append('text').attr('x', width - 12).attr('y', top - 2).attr('text-anchor', 'end').text('↓ faster · slower ↑');
+  const symbol = { grid: d3.symbolCircle, case: d3.symbolSquare, port: d3.symbolDiamond };
+  const ordered = [...rows].sort((a, b) => (outlineFor(a) ? 1 : 0) - (outlineFor(b) ? 1 : 0));
+  for (const c of ordered) {
+    const v = c.change_pct, clipped = v < yMin || v > yMax;
+    const cx = x(Math.max(10, c.columns || 10)), cy = y(Math.max(yMin, Math.min(yMax, v)));
+    const strong = outlineFor(c);
+    const fill = c.verdict === 'faster' ? t.faster : c.verdict === 'slower' ? t.slower : 'var(--cds-chart-muted)';
+    const g = svg.append('g').attr('transform', `translate(${cx},${cy})`);
+    g.append('path').attr('d', d3.symbol(clipped ? d3.symbolTriangle : symbol[c.family], strong ? 64 : 44)())
+      .attr('transform', clipped && v < yMin ? 'rotate(180)' : null)
+      .style('fill', fill).style('opacity', strong ? 1 : 0.7)
+      .style('stroke', 'var(--color-panel)').style('stroke-width', 1.5);
+    if (c.rerun_verdict) g.append('text').attr('x', 7).attr('y', -6).style('fill', 'var(--color-fg)').style('font-size', '10px').text('↻');
+    g.append('circle').attr('r', 9).style('fill', 'transparent')
+      .on('pointermove', (e) => tip.show(e, cellLines(c))).on('pointerleave', () => tip.hide());
+  }
+});
+
+page.start();
+</script>
+</body>
+</html>
