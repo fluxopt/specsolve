@@ -1,26 +1,11 @@
-"""One word per meaning: the words the glossary does not use stay out of specsolve's prose.
+"""One word per meaning: the words the glossary does not use stay out of specsolve's prose and names.
 
-Two tables list each word this project does not use and the word to write
-instead: the one that ends ``docs/reference/glossary.md``, for the words a
-caller meets, and the one under ARCHITECTURE's Internal names, for the code's
-own parts. This module reads them from there, so those pages are the one home
-of both.
-
-Prose is a docstring, a comment or a string literal in ``src/`` and ``tests/``,
-the ``why:`` and ``xfail:`` of a case under ``tests/frozen/``,
-and the text of a page under ``docs/`` or at the top of the tree, outside code
-spans, code fences, link targets and generated blocks. A word is matched whole,
-in any letter case, and so is its plural.
-
-A name is one ``src/`` defines: a class, a function, a parameter, a variable or
-attribute it assigns, or an exception it catches ``as``. A word is matched as one
-of its parts, split at ``_`` and where a capital starts a word, so ``slot_index``,
-``SlotIndex`` and ``LPSlot`` all use ``slot``.
-
-A word with no other meaning here is refused outright. A word that keeps a second,
-legitimate meaning, such as a dtype *declaration*, is capped by a ratchet:
-its ceiling is the count left in the tree, so a new use fails until a reviewer
-lowers it with the count.
+The tables of words not used end ``docs/reference/glossary.md`` and stand under ARCHITECTURE's Internal names,
+and this module reads them there. Prose is a docstring, comment or string in ``src/`` and ``tests/``, a case's
+``why:`` and ``xfail:``, and a page under ``docs/`` or at the top of the tree, outside code and generated blocks;
+a word matches whole, in any case, plural included. A name is one ``src/`` defines, split at ``_`` and capitals,
+so ``slot_index``, ``SlotIndex`` and ``LPSlot`` all use ``slot``. A word with a second, legitimate meaning is
+capped by a ratchet at the count left in the tree.
 """
 
 from __future__ import annotations
@@ -30,6 +15,8 @@ import io
 import re
 import tokenize
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -62,25 +49,10 @@ INSTEAD = _instead()
 
 #: Uses left in another sense, such as a dtype declaration.
 #: A ratchet: lower it in the PR that lowers the count.
-CEILING = {
-    'declaration': 5,
-    'declarations': 1,
-    'dim': 1,
-    'dims': 2,
-    'lhs': 2,
-    'lowered': 1,
-    'lowers': 2,
-    'rhs': 5,
-}
+CEILING = {'declaration': 5, 'declarations': 1, 'dim': 1, 'dims': 2, 'lhs': 2, 'lowered': 1, 'lowers': 2, 'rhs': 5}
 
 #: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
-NAME_CEILING = {
-    'frame': 4,
-    'lhs': 2,
-    'owned': 3,
-    'rhs': 2,
-    'slots': 3,
-}
+NAME_CEILING = {'frame': 4, 'lhs': 2, 'owned': 3, 'rhs': 2, 'slots': 3}
 
 #: Words a name keeps: ``dims`` is mathspec's own attribute and key.
 NAMES_KEPT = frozenset({'dim', 'dims'})
@@ -190,42 +162,23 @@ def _name_uses() -> dict[str, list[str]]:
 
 
 class TestOneWordPerMeaning:
-    def test_a_retired_word_is_not_written_where_its_replacement_is_meant(self) -> None:
-        """A word over its ceiling is a new use; the message names the word to write instead."""
-        uses = _uses()
-        over = {word: found for word, found in uses.items() if len(found) > CEILING.get(word, 0)}
-        assert not over, 'prose uses a word the glossary does not use — write its replacement:\n' + '\n'.join(
-            f'  {word!r} → {INSTEAD[word]} ({len(found)} uses, ceiling {CEILING.get(word, 0)}): {", ".join(found)}'
-            for word, found in sorted(over.items())
+    @pytest.mark.parametrize(
+        ('uses', 'ceilings'),
+        [
+            pytest.param(_uses, CEILING, id='in-prose'),
+            pytest.param(_name_uses, NAME_CEILING, id='in-a-name-src-defines'),
+        ],
+    )
+    def test_a_retired_word_stays_at_its_ceiling(self, uses, ceilings) -> None:
+        """Over its ceiling a word has a new use; under it, the ceiling comes down with the count."""
+        found = uses()
+        over = {word: where for word, where in found.items() if len(where) > ceilings.get(word, 0)}
+        assert not over, 'a word the glossary does not use — write its replacement:\n' + '\n'.join(
+            f'  {word!r} → {INSTEAD[word]} ({len(where)} uses, ceiling {ceilings.get(word, 0)}): {", ".join(where)}'
+            for word, where in sorted(over.items())
         )
-
-    def test_each_ceiling_is_the_count_left_in_the_tree(self) -> None:
-        """Below its ceiling a word left headroom for a new use, so the ceiling comes down with the count."""
-        counts = {word: len(found) for word, found in _uses().items()}
-        stale = {
-            word: (ceiling, counts.get(word, 0)) for word, ceiling in CEILING.items() if counts.get(word, 0) != ceiling
-        }
+        stale = {word: (ceiling, len(found.get(word, []))) for word, ceiling in ceilings.items()}
+        stale = {word: counts for word, counts in stale.items() if counts[0] != counts[1]}
         assert not stale, 'set each ceiling to the count the tree holds: ' + ', '.join(
-            f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
-        )
-
-    def test_a_name_does_not_use_a_retired_word(self) -> None:
-        """A name over its word's ceiling is a new use; the message names the word to write instead."""
-        uses = _name_uses()
-        over = {word: found for word, found in uses.items() if len(found) > NAME_CEILING.get(word, 0)}
-        assert not over, 'a name uses a word the glossary does not use — name it with the replacement:\n' + '\n'.join(
-            f'  {word!r} → {INSTEAD[word]} ({len(found)} uses, ceiling {NAME_CEILING.get(word, 0)}): {", ".join(found)}'
-            for word, found in sorted(over.items())
-        )
-
-    def test_each_name_ceiling_is_the_count_left_in_the_tree(self) -> None:
-        """Below its ceiling a word left headroom for a new name, so the ceiling comes down with the count."""
-        counts = {word: len(found) for word, found in _name_uses().items()}
-        stale = {
-            word: (ceiling, counts.get(word, 0))
-            for word, ceiling in NAME_CEILING.items()
-            if counts.get(word, 0) != ceiling
-        }
-        assert not stale, 'set each name ceiling to the count the tree holds: ' + ', '.join(
             f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
         )

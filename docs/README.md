@@ -29,6 +29,6 @@ that run.
 
 **What stays hand-written, and what checks it.** A model page opens with a
 summary sentence, which the catalogue quotes. On six pages it also gives the
-math as that field writes it, and `tests/test_typeset_gallery.py` requires
+math as that field writes it, and `tests/test_models_gallery.py` requires
 each to use only symbols the generator can reach, or to name why it deviates.
 A page in neither list fails.

@@ -1,15 +1,7 @@
 """The assertion-message rule, checked rather than reviewed.
 
-Only assertions whose claim is not visible in the expression need a message:
-
-- **a literal collection** — ``== ['high', 'low', 'mid']`` claims an order and a
-  completeness, and neither is on the line;
-- **a count** — ``len(rows) == 4`` never says why four;
-- **a tolerance** — ``approx(x, rel=1e-9)`` is a chosen precision;
-- **an absence** — ``assert not offenders`` says what is empty, never why it
-  must be.
-
-The count in breach is a ratchet that falls as files are touched.
+An assertion needs a message where its claim is not on the line: a literal collection (an order and a
+completeness), a count, a tolerance, an absence. The count in breach is a ratchet that falls as files are touched.
 """
 
 from __future__ import annotations

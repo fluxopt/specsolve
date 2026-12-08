@@ -6,7 +6,7 @@ this page.
 
 [The walkthrough](walkthrough.md) runs the pipeline stage by stage. Its output,
 [walkthrough.out](https://github.com/fluxopt/specsolve/blob/main/examples/walkthrough/walkthrough.out),
-is asserted line for line by `tests/test_walkthrough.py`.
+is asserted line for line by `tests/test_examples.py`.
 
 ## The pipeline
 
