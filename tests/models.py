@@ -953,7 +953,7 @@ def dense_sources_dense() -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# empty_entries: what tests/test_empty_entries.py shares with its tests of the inside
+# empty_entries: what tests/internals/engine/test_empty_entries.py reads
 # ---------------------------------------------------------------------------
 
 #: `e` has no label: `y`, `over_nothing` and `sized` span it. `cap` never
@@ -1189,7 +1189,7 @@ OUTPUTS_SWEEPS = [pytest.param(outputs_a_sweep(shape), id=f'{name}-sweep') for n
 
 
 # ---------------------------------------------------------------------------
-# quadratic_constraint: what tests/test_quadratic_constraint.py shares with its tests of the inside
+# quadratic_constraint: what tests/internals/engine/test_quadratic_constraint.py reads
 # ---------------------------------------------------------------------------
 
 QUADRATIC_CONSTRAINT_RTOL = 1e-6
@@ -1264,7 +1264,7 @@ def reduced_cost_objective(model_spec: dict, sources: dict, solver_name: str) ->
 
 
 # ---------------------------------------------------------------------------
-# relational: what tests/test_relational.py shares with its tests of the inside
+# relational: what tests/internals/engine/test_relational.py reads
 # ---------------------------------------------------------------------------
 
 

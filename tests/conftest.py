@@ -687,8 +687,34 @@ def expression_reader_archived(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# relational: what tests/test_relational.py shares with its tests of the inside
+# spy: what the engine's tests of the inside share
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def spy(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Wrap ``owner.name`` for one test, and hand back the list of what *record* makes of each call, None left out.
+
+    *record* reads the call's arguments, and with ``returned=True`` what it returned ahead of them.
+    """
+
+    def wrap(owner: Any, name: str, record: Any = lambda *args, **kwargs: args, *, returned: bool = False) -> list:
+        real, calls = getattr(owner, name), []
+
+        def spied(*args: Any, **kwargs: Any) -> Any:
+            seen = None if returned else record(*args, **kwargs)
+            out = real(*args, **kwargs)
+            if returned:
+                seen = record(out, *args, **kwargs)
+            if seen is not None:
+                calls.append(seen)
+            return out
+
+        monkeypatch.setattr(owner, name, spied)
+        return calls
+
+    return wrap
+
 
 # ---------------------------------------------------------------------------
 # model 1: dispatch (the spec example)
