@@ -29,9 +29,7 @@ import pytest
 import yaml as pyyaml
 
 import specsolve as sps
-from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks import SOLVERS
-from specsolve._sinks.highs import Highs
 from specsolve._sources import attachable
 from tests.fixtures import (  # noqa: F401
     DISPATCH_SPEC,
@@ -46,7 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from specsolve._engine.assembly import BuiltModel
-    from specsolve.types import Result, Sweep
+    from specsolve.types import Sweep
 
 EXAMPLES_DIR = Path(__file__).parent.parent / 'examples'
 
@@ -421,31 +419,6 @@ def transport_data():
     return gens, lines, load
 
 
-def recomputed_row_values(built, result) -> Any:
-    """The value of every row's terms at the solution, recomputed from the model.
-
-    ``Ax`` for a linear row and ``xᵀQx + Ax`` for a quadratic one, from the
-    built tables and the primal alone. Scattered rather than ``reduceat``-ed: a
-    purely quadratic row owns no linear coefficients, and ``reduceat`` repeats the
-    previous row on an empty span.
-    """
-    tables = built.tables
-    x = np.zeros(tables.column_count)
-    for name, indexed in built.variables.items():
-        x[indexed.start : indexed.start + indexed.height] = result.primal(name)['value'].to_numpy()
-
-    values = np.zeros(tables.row_count)
-    spans = np.diff(tables.row_starts)
-    rows = np.repeat(np.arange(tables.row_count), spans)
-    np.add.at(values, rows, tables.matrix[COEFF].to_numpy() * x[tables.matrix[COL].to_numpy()])
-
-    quadratic = tables.qmatrix
-    if quadratic.height:
-        pairs = quadratic[COEFF].to_numpy() * x[quadratic[COL_L].to_numpy()] * x[quadratic[COL_R].to_numpy()]
-        np.add.at(values, quadratic[ROW].to_numpy(), pairs)
-    return values
-
-
 #: Three columns and three rows, every declared row built.
 SOLVER_VECTOR_SPEC = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
@@ -481,14 +454,6 @@ def build_program(program, sources) -> BuiltModel:
     from specsolve._engine import assembly
 
     return assembly.build(attach_sources(program, sources)[1], assembly.Measured(), untimed)
-
-
-def solve_built(built: BuiltModel) -> Result:
-    """*built* solved by HiGHS and read back, with no model around it."""
-    from specsolve._engine import readback
-
-    with Highs(built.tables) as solver:
-        return readback.result(built, solver.run(built.tables), 'highs', None)
 
 
 # ---------------------------------------------------------------------------
@@ -719,30 +684,6 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> Any:
 # ---------------------------------------------------------------------------
 # model 1: dispatch (the spec example)
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def relational_dispatch_data():
-    """The spec's dispatch instance, with one generator retired to `p_max = 0`, which the `where` leaves absent."""
-    from tests.oracle import pd
-
-    rng = np.random.default_rng(7)
-    n_s, n_g = 40, 6
-    gens = pd.DataFrame(
-        {
-            'generator': [f'g{i}' for i in range(n_g)],
-            'p_max': rng.uniform(50, 200, n_g).round(3),
-            'cost': rng.uniform(5, 100, n_g).round(3),
-        }
-    )
-    gens.loc[1, 'p_max'] = 0.0
-    load = pd.DataFrame(
-        {
-            'snapshot': np.arange(n_s),
-            'value': (rng.uniform(0.2, 0.7, n_s) * gens['p_max'].sum()).round(3),
-        }
-    )
-    return gens, load
 
 
 # ---------------------------------------------------------------------------

@@ -25,22 +25,6 @@ import numpy as np
 import polars as pl
 import pytest
 import yaml as pyyaml
-from mathspec.program import (
-    Axis,
-    Constant,
-    Constraint,
-    Dimension,
-    Mask,
-    Multiply,
-    Objective,
-    Parameter,
-    ParameterComparison,
-    ParameterReference,
-    Program,
-    Sum,
-    Variable,
-    VariableReference,
-)
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
@@ -56,8 +40,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from mathspec import Spec
-
-    from tests.oracle import pd
 
 
 @dataclass(frozen=True)
@@ -724,7 +706,6 @@ MODELS = tuple(model for model in list(globals().values()) if isinstance(model, 
 # ---------------------------------------------------------------------------
 
 ACTIVITY_RTOL = 1e-9
-ACTIVITY_ONLY = frozenset({'activity'})
 
 
 # ---------------------------------------------------------------------------
@@ -953,7 +934,7 @@ def dense_sources_dense() -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# empty_entries: what tests/internals/engine/test_empty_entries.py reads
+# empty_entries: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
 #: `e` has no label: `y`, `over_nothing` and `sized` span it. `cap` never
@@ -1189,17 +1170,6 @@ OUTPUTS_SWEEPS = [pytest.param(outputs_a_sweep(shape), id=f'{name}-sweep') for n
 
 
 # ---------------------------------------------------------------------------
-# quadratic_constraint: what tests/internals/engine/test_quadratic_constraint.py reads
-# ---------------------------------------------------------------------------
-
-QUADRATIC_CONSTRAINT_RTOL = 1e-6
-
-
-def quadratic_constraint_spec(**patch) -> dict:
-    return {**QUADRATIC_ROW.spec, **patch}
-
-
-# ---------------------------------------------------------------------------
 # quadratic_objective: what tests/test_objective.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
@@ -1261,70 +1231,6 @@ REDUCED_COST_CASES = [
 def reduced_cost_objective(model_spec: dict, sources: dict, solver_name: str) -> float:
     with sps.solve(model_spec, sources, solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer:
         return answer.objective
-
-
-# ---------------------------------------------------------------------------
-# relational: what tests/internals/engine/test_relational.py reads
-# ---------------------------------------------------------------------------
-
-
-def relational_dispatch_program() -> Program:
-    return Program(
-        parameters={
-            'p_max': Parameter(('generator',)),
-            'cost': Parameter(('generator',)),
-            'load': Parameter(('snapshot',)),
-        },
-        variables={
-            'p': Variable(
-                ('snapshot', 'generator'),
-                where=Mask(ParameterComparison('p_max', '>', 0, ('generator',))),
-                lower=Constant(0.0, dims=()),
-                upper=ParameterReference('p_max', dims=('generator',)),
-            )
-        },
-        constraints={
-            'power_balance': Constraint(
-                ('snapshot',),
-                lhs=Sum(
-                    VariableReference('p', dims=('generator', 'snapshot')),
-                    over=(Axis('generator'),),
-                    dims=('snapshot',),
-                ),
-                sense='==',
-                rhs=ParameterReference('load', dims=('snapshot',)),
-            )
-        },
-        objective=Objective('minimize', relational_total_cost()),
-        dimensions={'snapshot': Dimension(dtype='int', ordered=True), 'generator': Dimension()},
-    )
-
-
-def relational_dispatch_sources(gens: pd.DataFrame, load: pd.DataFrame) -> dict:
-    return {
-        'p_max': gens[['generator', 'p_max']].rename(columns={'p_max': 'value'}),
-        'cost': gens[['generator', 'cost']].rename(columns={'cost': 'value'}),
-        'load': load,
-        'snapshot': load[['snapshot']],
-        'generator': gens[['generator']],
-    }
-
-
-#: The smallest string-dimension model: `x` bounded by `cap` over `node`, forced to it by `k`, minimized.
-RELATIONAL_NODE_CAP_SPEC = {
-    'dimensions': {'node': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['node']}},
-    'variables': {'x': {'dims': ['node'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'k': {'dims': ['node'], 'expression': 'x >= cap'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=node)'},
-}
-
-
-def relational_total_cost() -> Sum:
-    """``sum(p * cost, over=[generator, snapshot])``, the objective both programs here minimize."""
-    p = VariableReference('p', dims=('generator', 'snapshot'))
-    product = Multiply(p, ParameterReference('cost', dims=('generator',)), dims=p.dims)
-    return Sum(product, over=(Axis('generator'), Axis('snapshot')), dims=())
 
 
 # ---------------------------------------------------------------------------
