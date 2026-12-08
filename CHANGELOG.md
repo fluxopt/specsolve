@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- refactor(data): docs and errors say constant instead of constant side ([#2355](https://github.com/fluxopt/specsolve/pull/2355))
 - perf(engine): a constraint reads its coefficients and its constant from the data at once ([#2342](https://github.com/fluxopt/specsolve/pull/2342))
 - docs(benchmarks): the benchmarks page shows numbers measured after 0.13.0 ([#2349](https://github.com/fluxopt/specsolve/pull/2349))
 - perf(engine): a constraint with no condition of its own builds faster where its variable's condition leaves rows out ([#2341](https://github.com/fluxopt/specsolve/pull/2341))

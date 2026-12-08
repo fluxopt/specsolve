@@ -235,7 +235,7 @@ class Assembly:
         return model
 
     def splice(self, standing: BuiltModel, changed: Collection[str]) -> BuiltModel:
-        """*standing* with every bound, constant side, linear coefficient and objective that reads *changed* read again.
+        """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
 
         The build takes up *standing*'s index tables and counts, and each
         share read again is spliced over the run of indices its entry owns;
@@ -740,7 +740,7 @@ def spliced_model(
     measured: Measured,
     lap: Lap,
 ) -> BuiltModel:
-    """*built* with every bound, constant side, linear coefficient and objective that reads *changed* read again.
+    """*built* with every bound, constant, linear coefficient and objective that reads *changed* read again.
 
     The tables a full build of the same data gives, where [`numbers_only`][]
     holds: the indices, the quadratic rows and the sets are *built*'s, and each
@@ -754,7 +754,7 @@ def spliced_model(
     spliced in within its own row.
 
     Raises:
-        DataError: A bound, constant side, coefficient or objective the new
+        DataError: A bound, constant, coefficient or objective the new
             data leaves without a value, as a full build would.
     """
     return Assembly(attached, measured, lap).splice(built, changed)
@@ -766,7 +766,7 @@ def _structural_parameters(compiled: Program) -> frozenset[str]:
     Those a ``where`` reads, or a ``cases`` region's condition, or a shift or a
     window as its amount, decide which coordinates exist. A coefficient of a
     quadratic constraint is part of a row a sink takes whole. Every other use
-    is a bound, a constant side, a linear coefficient or the objective, which
+    is a bound, a constant, a linear coefficient or the objective, which
     [`spliced_model`][] reads again.
     """
     names: set[str] = set()

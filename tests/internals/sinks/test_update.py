@@ -304,7 +304,7 @@ class TestAChangeOfNumbersAlone:
         ('entries', 'change', 'skips', 'loads'),
         [
             pytest.param({}, {'cap': [8.0, 9.0]}, True, 1, id='a bound'),
-            pytest.param({}, {'demand': [5.0]}, True, 1, id='a constant side'),
+            pytest.param({}, {'demand': [5.0]}, True, 1, id='a constant'),
             pytest.param({}, {'price': [3.0, 1.0]}, True, 1, id='a cost'),
             pytest.param(
                 {'constraints.meet.expression': COEFFICIENT}, {'eff': [0.5, 2.0]}, True, 1, id='a coefficient'
@@ -343,7 +343,7 @@ class TestAChangeOfNumbersAlone:
     def test_new_numbers_are_read_again_on_the_old_indices_only_where_nothing_else_can_change(
         self, spliced, entries, change, skips, loads
     ):
-        """Numbers that feed bounds, constant sides, linear coefficients and costs, at the coordinates they had, skip the build; a change that can move a column or a row builds in full."""
+        """Numbers that feed bounds, constants, linear coefficients and costs, at the coordinates they had, skip the build; a change that can move a column or a row builds in full."""
         spec = override(UPDATE_ROLES, **entries)
         new = {
             name: UPDATE_ROLE_DATA[name].with_columns(pl.Series('value', value))

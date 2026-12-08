@@ -42,7 +42,7 @@ from tests.models import (
 )
 from tests.oracle import pd
 
-#: The smallest model with a parameter on the constant side: `x >= rhs` over
+#: The smallest model with a parameter in the constant: `x >= rhs` over
 #: two coordinates, `x` minimized and unbounded above.
 RHS_SPEC = {
     'dimensions': {'i': {'dtype': 'int'}},
