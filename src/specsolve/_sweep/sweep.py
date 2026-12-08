@@ -253,7 +253,7 @@ class Sweep:
             f'{dim!r} and aggregate its answer.'
         )
 
-    def _answered[F: (pl.DataFrame, pl.LazyFrame)](self, table: F, *, per_window: bool) -> F:
+    def _answered(self, table: pl.LazyFrame, *, per_window: bool) -> pl.LazyFrame:
         """*table* as the caller reads it: an EachWindow answer drops its key and lookahead rows, sorted on the cut dimension."""
         if per_window or self._horizon is None:
             return table
@@ -261,9 +261,8 @@ class Sweep:
             raise SpecsolveError(why)
         dim = self._horizon.columns[1]
         rest = [column for column in table.collect_schema().names() if column not in (self.key_name, dim, VALUE)]
-        kept = table.lazy().join(self._horizon.lazy(), on=[self.key_name, dim], how='semi')
-        stitched = kept.drop(self.key_name).sort(dim, *rest)
-        return stitched if isinstance(table, pl.LazyFrame) else stitched.pipe(collected)  # pyrefly: ignore[bad-return]  — the branch matches the frame's own kind
+        kept = table.join(self._horizon.lazy(), on=[self.key_name, dim], how='semi')
+        return kept.drop(self.key_name).sort(dim, *rest)
 
     def scan(self, name: str, kind: str = 'primal', *, per_window: bool = False) -> pl.LazyFrame:
         """One name's answer as a `polars.LazyFrame`: [`primal`][], [`dual`][], [`evaluate`][] or an output, not collected.
@@ -436,9 +435,9 @@ class Sweep:
             LanguageError: A construct outside the language, or a name the spec
                 does not declare.
         """
-        held = self._slices.get('expression', {})
+        answered = self._slices.get('expression', {})
         if isinstance(expression, str) and (
-            expression in held or expression in named_reasons(self._reasons, 'expression')
+            expression in answered or expression in named_reasons(self._reasons, 'expression')
         ):
             return self.scan(expression, 'expression', per_window=per_window).pipe(collected)
         if self._evaluate is None:
@@ -451,10 +450,10 @@ class Sweep:
             if not isinstance(expression, str):
                 raise SpecsolveError(no_model)
             raise SpecsolveError(
-                f'{_nothing_to_read("expression", expression, held, self._reasons, self.records)} {no_model}'
+                f'{_nothing_to_read("expression", expression, answered, self._reasons, self.records)} {no_model}'
             )
         self._kind('expression', 'anything', per_window=per_window)
-        return self._answered(self._evaluate(expression), per_window=per_window)
+        return self._answered(self._evaluate(expression).lazy(), per_window=per_window).pipe(collected)
 
     def to_pandas(self, name: str, kind: str = 'primal', *, per_window: bool = False) -> pd.DataFrame:
         """One name's answer as a tidy `pandas.DataFrame`; [`scan`][]'s arguments.
