@@ -728,7 +728,7 @@ ACTIVITY_ONLY = frozenset({'activity'})
 
 
 # ---------------------------------------------------------------------------
-# archive: what tests/test_archive.py shares with its tests of the inside
+# archive: what tests/internals/answer/test_archive.py builds its archives from
 # ---------------------------------------------------------------------------
 
 
@@ -1436,7 +1436,7 @@ def slack_spec(rows: dict[str, str], domain: str = 'continuous') -> dict:
 
 
 # ---------------------------------------------------------------------------
-# solve_over: what tests/test_solve_over.py shares with its tests of the inside
+# solve_over: what tests/internals/sweep/test_solve_over.py sweeps
 # ---------------------------------------------------------------------------
 
 #: Dispatch, declaring no scenario: the slice column never appears in the model.
@@ -1453,16 +1453,11 @@ def solve_over_p_max_as_a_path(directory) -> tuple[dict[str, object], pl.DataFra
 
 
 # ---------------------------------------------------------------------------
-# solve_over_archive: what tests/test_solve_over_archive.py shares with its tests of the inside
+# solve_over_archive: what tests/internals/sweep/test_solve_over_archive.py archives
 # ---------------------------------------------------------------------------
 
 SOLVE_OVER_ARCHIVE_PRICED_AXIS = sps.EachWindow('snapshot', horizon=3, lookahead=3)
 SOLVE_OVER_ARCHIVE_CARRIED = replace(SOLVE_OVER_ARCHIVE_PRICED_AXIS, carry={'soc_initial': 'soc'})
-
-
-def solve_over_archive_scenarios(spec: dict = DISPATCH_SPEC, sources: dict | None = None):
-    """The scenario sweep of *spec* over *sources*, archived where it is given."""
-    return lambda out: sps.solve_over(spec, sources or scenario_sources(), sps.EachLabel('scenario'), archive=out)
 
 
 # ---------------------------------------------------------------------------

@@ -492,7 +492,7 @@ def solve_built(built: BuiltModel) -> Result:
 
 
 # ---------------------------------------------------------------------------
-# sweeps: what test_solve_over.py and test_solve_over_archive.py share
+# sweeps: the sweeps every module that reads one shares
 # ---------------------------------------------------------------------------
 
 
