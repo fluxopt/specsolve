@@ -158,7 +158,7 @@ def sink_tables(program: Any) -> BuiltModel:
     ):
         print(f'    {name:<20} {table.height:>4} rows')
     print('\n    cols/obj/rows/A = the LP itself:')
-    print('    a column is its bounds, obj a cost per column, a row a sense and a rhs,')
+    print('    a column is its bounds, obj a cost per column, a row a sense and a constant,')
     print('    and A is every nonzero coefficient as (col, coeff), row after row.')
 
     variables = built.variables['p'].table.collect()

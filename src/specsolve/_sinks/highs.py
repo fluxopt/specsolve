@@ -221,7 +221,7 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
 class Highs(Solver):
     """HiGHS, holding one model at ``.handle``, a `highspy.Highs`.
 
-    A re-solve pushes bounds, costs, right-hand sides and changed coefficients
+    A re-solve pushes bounds, costs, constants and changed coefficients
     onto the loaded model and starts from the basis the last solve ended on.
     """
 
@@ -292,9 +292,9 @@ class Highs(Solver):
         _loaded(h, h.changeColsCost(len(cost), cost, cols.cost[cost]), 'new costs')
         bounds = np.flatnonzero((cols.lb != was.lb) | (cols.ub != was.ub)).astype(np.int32)
         _loaded(h, h.changeColsBounds(len(bounds), bounds, cols.lb[bounds], cols.ub[bounds]), 'new bounds')
-        moved = np.flatnonzero((rows.sense != had.sense) | (rows.rhs != had.rhs)).astype(np.int32)
+        moved = np.flatnonzero((rows.sense != had.sense) | (rows.constant != had.constant)).astype(np.int32)
         lower, upper = _row_bounds(rows, inf)
-        _loaded(h, h.changeRowsBounds(len(moved), moved, lower[moved], upper[moved]), 'new right-hand sides')
+        _loaded(h, h.changeRowsBounds(len(moved), moved, lower[moved], upper[moved]), 'new constants')
         self._column_vectors, self._row_vectors = cols, rows
         _pass_hessian(h, tables)
 
@@ -417,12 +417,12 @@ class Highs(Solver):
 
 
 def _row_bounds(rows: RowVectors, inf: float) -> tuple[Any, Any]:
-    """HiGHS's ``(lower, upper)`` spelling of a sense code and right-hand side."""
+    """HiGHS's ``(lower, upper)`` spelling of a sense code and constant."""
     import numpy as np
 
     return (
-        np.where(rows.sense == SENSE_CODES['<='], -inf, rows.rhs),
-        np.where(rows.sense == SENSE_CODES['>='], inf, rows.rhs),
+        np.where(rows.sense == SENSE_CODES['<='], -inf, rows.constant),
+        np.where(rows.sense == SENSE_CODES['>='], inf, rows.constant),
     )
 
 

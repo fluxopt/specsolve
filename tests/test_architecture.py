@@ -381,7 +381,7 @@ def _families() -> dict[str, set[str]]:
 
 
 def type_alias_value(path: Path, name: str) -> str:
-    """The right-hand side of ``type <name> = ...`` in *path*, as source text."""
+    """What follows the ``=`` of ``type <name> = ...`` in *path*, as source text."""
     module = ast.parse(path.read_text())
     for node in module.body:
         if isinstance(node, ast.TypeAlias) and node.name.id == name:

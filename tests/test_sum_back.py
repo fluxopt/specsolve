@@ -29,6 +29,4 @@ class TestAbsenceUnderAWindow:
             assert run.oracle == pytest.approx(10.0), 'the optimum pays exactly the constants the windows owe'
             rows = run.model.constraints['w'].to_polars()
             rhs = sorted(rows.group_by('labels').agg(pl.col('rhs').first())['rhs'].to_list())
-            assert rhs == [1.0, 3.0, 5.0, 7.0], (
-                'each row owes its own window of constants, moved to the right-hand side'
-            )
+            assert rhs == [1.0, 3.0, 5.0, 7.0], 'each row owes its own window of constants, moved to the right'

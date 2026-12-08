@@ -367,10 +367,10 @@ def _keyed_model(model) -> dict[str, object]:
     starts = list(tables.row_starts)
     matrix = tables.matrix
     terms = {}
-    for r, (sense, rhs) in enumerate(zip(tables.rows['sense'], tables.rows['rhs'], strict=True)):
+    for r, (sense, constant) in enumerate(zip(tables.rows['sense'], tables.rows['constant'], strict=True)):
         span = matrix.slice(starts[r], starts[r + 1] - starts[r])
         pairs = frozenset((columns[c], round(v, 9)) for c, v in zip(span[COL], span[COEFF], strict=True) if v)
-        terms[rows[tables.rows[ROW][r]]] = (str(sense), round(float(rhs), 9), pairs)
+        terms[rows[tables.rows[ROW][r]]] = (str(sense), round(float(constant), 9), pairs)
     return {
         'columns': {
             columns[i]: (float(lb), float(ub), str(vtype)) for i, (lb, ub, vtype) in enumerate(tables.cols.iter_rows())

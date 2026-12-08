@@ -218,11 +218,11 @@ def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.Dat
 
 
 def _footer() -> pl.Expr:
-    """A row's comparison and right-hand side, ``>= 4``, off its ``sense`` and ``rhs`` columns."""
+    """A row's comparison and constant, ``>= 4``, off its ``sense`` and ``constant`` columns."""
     return pl.concat_str(
         pl.col('sense').replace_strict(_LP_SENSE, return_dtype=pl.String),
         pl.lit(' '),
-        number(pl.col('rhs')),
+        number(pl.col('constant')),
     )
 
 

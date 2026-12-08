@@ -79,8 +79,8 @@ def _agrees_with_csr(run) -> None:
     for name, indexed in run.relational._built.constraints.items():
         got = run.result.activity(name)['value'].to_numpy()
         assert got == pytest.approx(recomputed[indexed.start : indexed.start + indexed.height], rel=ACTIVITY_RTOL), (
-            f'the solver judged feasibility against a different {name!r} LHS than its CSR rows hold. '
-            f'Activity is the *whole* left-hand side, which is Ax on a linear row and x^T Q x + Ax '
+            f'the solver judged feasibility against different {name!r} row values than its CSR rows hold. '
+            f'Activity is the value of *all* the terms of a row, which is Ax on a linear row and x^T Q x + Ax '
             f'on a quadratic one — `recomputed_row_values` adds both, and this disagreement is that '
             f'invariant failing.'
         )
@@ -597,9 +597,7 @@ class TestTheObjectivesOwnKey:
 
 #: Ports whose model moves when the rows of a table are shuffled, and why.
 MOVES = {
-    'osemosys_utopia': (
-        'a cost or a right-hand side summed over rows in no fixed order differs in its last bit (#1898)'
-    ),
+    'osemosys_utopia': ('a cost or a constant summed over rows in no fixed order differs in its last bit (#1898)'),
 }
 
 #: polars 1.x runs ``auto`` in memory, so only polars 2 streams a build above the limit.
@@ -628,7 +626,7 @@ def _built(port: dict[str, Any], given: Mapping[str, Any]) -> tuple[bytes, ...]:
             tables.cols['ub'],
             tables.quad[COEFF],
             tables.rows[ROW],
-            tables.rows['rhs'],
+            tables.rows['constant'],
         )
         return (
             tables.structure,
@@ -859,7 +857,7 @@ class TestWhatARowSays:
 
 
 class TestTheSlackOfOneSolve:
-    def test_an_equality_off_its_right_hand_side_reads_below_zero_either_way(self) -> None:
+    def test_an_equality_off_its_constant_reads_below_zero_either_way(self) -> None:
         """``==`` holds only at zero, so a residual of either sign is a violation of that size."""
         with sps.build(slack_spec({'fixed': 'y == 2'}), {}) as model:
             tables = model._built.tables
