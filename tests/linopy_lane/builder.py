@@ -1,15 +1,8 @@
-"""Model builder: program + data → linopy Model.
+"""The model builder, program and data to a linopy Model, in the order a build runs: variables, special-ordered sets,
+constraints, the objective, and what an expression is worth.
 
-**One section per kind of translation**, in the order a build performs them:
-the four kinds of entry (``Variables``, ``Special-ordered sets``,
-``Constraints``, ``Objectives``) each ending in the ``model.add_*`` call they
-exist to make, then ``Program evaluation`` for what an expression is worth.
-
-Two questions a build asks are answered beside it: ``operators.py`` evaluates
-a built-in once its operands are values, and ``where.py`` turns a condition
-into the boolean array that narrows an entry. The positions an absent
-value is spelled differently in are ``absence.py``. *Which* linopy call each
-construct becomes is the table in ``docs/about/linopy.md``.
+``operators.py`` evaluates a built-in, ``where.py`` decides where an entry exists, and ``absence.py`` spells an absent
+value in each position. Which linopy call each construct becomes is the table in ``docs/about/linopy.md``.
 """
 
 from __future__ import annotations
@@ -18,6 +11,7 @@ import functools
 import graphlib
 import math
 import operator
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, assert_never
 
@@ -29,7 +23,6 @@ from specsolve._messages import negative_window_message, non_finite_message
 from specsolve._sinks.capabilities import Capabilities, Capability, spelled
 from specsolve.errors import DataError, SpecsolveError
 from tests.linopy_lane import absence
-from tests.linopy_lane._notes import note
 from tests.linopy_lane.coverage import check_constant_side_covers, check_divisors_cover
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.linopy_lane.operators import (
@@ -39,15 +32,25 @@ from tests.linopy_lane.operators import (
     operator_sum,
     operator_sum_back,
 )
-from tests.linopy_lane.where import EvaluationContext, as_linopy_mask, bound_relation, evaluate_where
+from tests.linopy_lane.where import EvaluationContext, as_linopy_mask, bound_relation, evaluate_where, walked_arrays
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
     import linopy
     import pandas as pd
 
 _SIGN_MAP = {'==': '=', '<=': '<=', '>=': '>='}
+
+
+@contextmanager
+def note(msg: str) -> Iterator[None]:
+    """Attach *msg* as a note to any exception raised inside the block, which is re-raised unchanged."""
+    try:
+        yield
+    except Exception as exc:
+        exc.add_note(msg)
+        raise
 
 
 def build_model(
@@ -58,25 +61,12 @@ def build_model(
     relations: dict[tuple[str, str], xr.DataArray],
     given: Mapping[str, xr.DataArray] | None = None,
 ) -> None:
-    """Populate a linopy Model from a compiled program and loaded parameters.
-
-    This mutates *model* in-place, adding variables, constraints and the
-    objective as declared in *program*. Nothing is re-checked here: a program
-    is trusted by construction, loading having decided every rule the
-    language can decide without data. *given* is
-    :func:`~tests.linopy_lane.loader.given_rows`' answer, for a bare name in a
-    ``where``.
-    """
+    """Add *program*'s variables, constraints and objective to *model*; a program is trusted, loading having decided it."""
     ctx = EvaluationContext(dataset, master_coords, model, relations, program, given=given or {})
     _build_variables(ctx)
     _build_sos(ctx)
     _build_constraints(ctx)
     _build_objective(ctx)
-
-
-# ---------------------------------------------------------------------------
-# Variables
-# ---------------------------------------------------------------------------
 
 
 def _build_variables(ctx: EvaluationContext) -> None:
@@ -108,10 +98,7 @@ def _in_build_order(variables: Mapping[str, program.Variable]) -> tuple[str, ...
 
 
 def _bound(bound: program.Expression | None, ctx: EvaluationContext, open_side: float) -> Any:
-    """A bound as linopy takes it: the literal, the named parameter's array, or *open_side* where it is open.
-
-    A gap is open under ``missing: absent``; under a value it reads as that value.
-    """
+    """A bound as linopy takes it: the literal, the parameter's array, or *open_side*, where a gap is open under ``absent``."""
     if bound is None:
         return open_side
     if isinstance(bound, program.Constant):
@@ -124,10 +111,9 @@ def _bound(bound: program.Expression | None, ctx: EvaluationContext, open_side: 
 
 
 def _whole(bound: Any, inward: Callable[[Any], Any]) -> Any:
-    """An integer variable's bound as the whole number it admits: the nearest within 1e-6, else rounded *inward*.
+    """An integer variable's bound as the whole number it admits, the nearest within 1e-6, else rounded *inward*.
 
-    linopy hands HiGHS a fractional bound on an integer column as it is, and
-    HiGHS answers it with a value that is not whole.
+    linopy hands HiGHS a fractional bound on an integer column as it is, and HiGHS answers it with a value not whole.
     """
     nearest = np.round(bound)
     with np.errstate(invalid='ignore'):  # an open side is infinite, and inf - inf is NaN, which is not close
@@ -135,11 +121,6 @@ def _whole(bound: Any, inward: Callable[[Any], Any]) -> Any:
     if isinstance(bound, xr.DataArray):
         return nearest.where(close, inward(bound))
     return nearest if close else inward(bound)
-
-
-# ---------------------------------------------------------------------------
-# Special-ordered sets
-# ---------------------------------------------------------------------------
 
 
 def _build_sos(ctx: EvaluationContext) -> None:
@@ -153,15 +134,7 @@ def _build_sos(ctx: EvaluationContext) -> None:
             )
 
 
-# ---------------------------------------------------------------------------
-# Constraints
-# ---------------------------------------------------------------------------
-
-
-#: What this lane can build, in the sinks' vocabulary: it accepts the same
-#: language, and cannot build a quadratic constraint —
-#: ``linopy.Model.add_constraints`` refuses a ``QuadraticExpression`` outright
-#: and no reformulation of it is exact.
+#: What this lane can build, in the sinks' vocabulary: ``add_constraints`` refuses a quadratic constraint outright.
 CAPABILITIES = Capabilities(
     supports=frozenset({'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective'}),
 )
@@ -221,17 +194,11 @@ def _refuse_a_coefficient_that_is_not_finite(
 ) -> tuple[Any, Any]:
     """Refuse a quotient by zero that reaches a row the build keeps, and clear one that reaches none.
 
-    A zero under a term is asked of the row rather than of the divisor's own
-    coordinates: a ``where``, a condition on the dividend, a shift and a sum with
-    no terms each decide whether the quotient lands in a row, and the built
-    row is where all four have answered. Asked only of a row that divides, so
-    an infinite limit on a side with no divisor stays the limit that never
-    binds. linopy refuses an infinity even in a row it then leaves out, so what
-    reaches no row is cleared: a coefficient to zero, a constant to absent.
+    Asked of the built row, where a ``where``, a condition, a shift and an empty sum have each answered; linopy refuses
+    an infinity even in a row it leaves out, so a coefficient there goes to zero and a constant to absent.
 
     Raises:
-        DataError: A coefficient, or a term's constant, that is not finite in
-            a row the build keeps.
+        DataError: A coefficient, or a term's constant, that is not finite in a row the build keeps.
     """
     from linopy.constants import TERM_DIM
 
@@ -264,11 +231,7 @@ def _cleared(side: Any, unbuilt: xr.DataArray) -> Any:
 
 
 def _linear_where_squares_vanish(side: Any, context: str) -> Any:
-    """*side* as a linear expression where every square in it carries a zero coefficient.
-
-    A file can write a square into a row its data never prices — a cost the
-    assumptions hold at zero wherever the row stands — and linopy takes no
-    quadratic row at all.
+    """*side* as a linear expression where every square in it has a zero coefficient, as linopy takes no quadratic row.
 
     Raises:
         OracleCannotBuildError: A square with a coefficient that is not zero.
@@ -297,17 +260,8 @@ _FLIPPED: dict[program.ConstraintSense, program.ConstraintSense] = {'==': '==', 
 
 
 def _sides(lhs: Any, rhs: Any, sense: program.ConstraintSense) -> tuple[Any, Any, program.ConstraintSense]:
-    """The comparison with a term on the left, which is the only side linopy takes one on.
-
-    Either side may carry the terms — ``cap >= p`` and ``p <= cap`` both build
-    — and ``add_constraints`` accepts an expression as its ``lhs`` alone,
-    answering anything else with a ``TypeError`` naming a linopy type. Reading
-    the row from the other side reverses the comparison.
-
-    Where neither side carries a term, the ``rhs`` comes back on the left, for
-    [`_holding_every_row`][] to make an expression of.
-    """
-    if not _term_free(lhs):
+    """The comparison with a term on the left, the only side ``add_constraints`` takes one on, its sense flipped if moved."""
+    if _terms(lhs):
         return lhs, rhs, sense
     return rhs, lhs, _FLIPPED[sense]
 
@@ -315,11 +269,8 @@ def _sides(lhs: Any, rhs: Any, sense: program.ConstraintSense) -> tuple[Any, Any
 def _holding_every_row(context: str, side: Any, model: linopy.Model) -> Any:
     """*side* as an expression with a variable at every row it does not leave absent.
 
-    The language keeps a row that a sum or the data leaves with no variable,
-    such as ``0 >= 10``, and drops only a row absence reaches. linopy builds
-    no row without a variable, so such a row takes one existing column at
-    coefficient zero, which the solve keeps under ``sanitize_zeros=False``. A
-    row arithmetic made absent is null under v1, and stays out.
+    The language keeps a row with no variable, such as ``0 >= 10``, and linopy builds none, so it takes one existing
+    column at coefficient zero, kept under ``sanitize_zeros=False``.
 
     Raises:
         OracleCannotBuildError: A row with no variable in a model with no column.
@@ -358,32 +309,8 @@ def _a_column(model: linopy.Model) -> Any:
     return None
 
 
-def _term_free(side: Any) -> bool:
-    """Whether *side* has nowhere for a variable term to sit.
-
-    A bare ``Variable`` is a term; a ``LinearExpression`` over an empty axis has
-    a term dimension of length zero; anything else is data, such as a sum over
-    a dimension with no labels.
-    """
-    if hasattr(side, 'to_linexpr'):
-        return False
-    return getattr(side, 'nterm', 0) == 0
-
-
-# ---------------------------------------------------------------------------
-# Objectives
-# ---------------------------------------------------------------------------
-
-
 def _build_objective(ctx: EvaluationContext) -> None:
-    """Build the declared objective, if any, onto the model.
-
-    An objective has no ``where``, so its divisor check runs with no row condition.
-    The expression is scalar by the time it gets here, the language having
-    refused one carrying dimensions, so it is evaluated like any other; linopy's
-    ``*`` answers a product of two variables with a ``QuadraticExpression`` on
-    its own.
-    """
+    """Build the declared objective, if any; it has no ``where``, and the language has made it scalar."""
     odef = ctx.program.objective
     if odef is None:
         return
@@ -416,66 +343,44 @@ def _refuse_an_objective_constant(expr: Any) -> None:
         raise OracleCannotBuildError(OBJECTIVE_CONSTANT_IS_A_LANE_GAP)
 
 
-# ---------------------------------------------------------------------------
-# Program evaluation
-# ---------------------------------------------------------------------------
-
-
 def _eval(node: program.Expression, ctx: EvaluationContext) -> Any:
-    """One program node as a linopy term, an array, or a number.
-
-    One node kind per branch: a variable is its linopy term, a parameter its
-    filled array, arithmetic the Python operator linopy overloads, and an
-    operator its function in ``operators.py``.
-    """
+    """One program node as a linopy term, an array, or a number."""
     if isinstance(node, program.Constant):
         return node.value
-
     if isinstance(node, program.VariableReference):
         variable, declared = ctx.model.variables[node.name], ctx.program.variables[node.name].missing
         return absence.variable_value(variable, declared) if ctx.solved else absence.variable_term(variable, declared)
-
     if isinstance(node, program.Dual):
         assert ctx.solved, 'a dual reached a build — the language keeps one out of the math'
         return _dual(node.constraint, ctx)
-
     if isinstance(node, program.ParameterReference):
         values = ctx.dataset[node.name]
         return values if ctx.absent(node.name) else ctx.absent_parameter(values)
-
     if isinstance(node, program.Negate):
         return -_eval(node.operand, ctx)
-
     if isinstance(node, program.Add):
         return absence.combined(operator.add, _eval(node.left, ctx), _eval(node.right, ctx))
-
     if isinstance(node, program.Multiply):
         left, right = _eval(node.left, ctx), _eval(node.right, ctx)
         return _unsupplied_left_out(absence.combined(_times, left, right), node, (left, right), ctx)
-
     if isinstance(node, program.Divide):
         numerator, divisor = _eval(node.numerator, ctx), _eval(node.divisor, ctx)
         if ctx.solved:
             return absence.combined(operator.truediv, numerator, absence.divisor(divisor), neutral=1.0)
         return absence.quotient(numerator, divisor)
-
     if isinstance(node, program.Power):
         return absence.power(_eval(node.base, ctx), _eval(node.exponent, ctx))
-
     if isinstance(node, program.Sum) and isinstance(node.operand, program.Join) and node.operand.columns.axes:
         return _grouped_sum(_eval(node.operand.operand, ctx), node.operand.columns, ctx)
-
     if isinstance(node, program.Sum):
         summed = _eval(node.operand, ctx)
         for axis in node.over:
             summed = operator_sum(summed, axis.dimension)
         return summed
-
     if isinstance(node, program.Join):
         columns = node.columns
-        read = _walked_arrays(columns, columns.dropped, ctx)
+        read = walked_arrays(columns, columns.dropped, ctx)
         return operator_at(_eval(node.operand, ctx), read, into=columns.dropped_dims)
-
     if isinstance(node, program.Translate):
         return operator_shift(
             _eval(node.operand, ctx),
@@ -485,7 +390,6 @@ def _eval(node: program.Expression, ctx: EvaluationContext) -> Any:
             fill=node.fill,
             by=_partition(node, ctx),
         )
-
     if isinstance(node, program.WindowSum):
         if isinstance(node.width, str):
             _refuse_a_negative_window(node.width, ctx)
@@ -496,24 +400,15 @@ def _eval(node: program.Expression, ctx: EvaluationContext) -> Any:
             wrap=node.wrap,
             by=_partition(node, ctx),
         )
-
     if isinstance(node, program.Cases):
         return _cases(node, ctx)
-
     if isinstance(node, program.ExpressionReference):
         return _eval(node.body, ctx)
-
     assert_never(node)
 
 
 def _times(left: Any, right: Any) -> Any:
-    """``left * right``, the factor with more terms first.
-
-    linopy multiplies an expression by a factor of one term at most, and
-    refuses a wider one even where the other factor has a single term — a
-    ``cases:`` block, an addition or a sum each makes one — so the order is
-    what lets the product be taken.
-    """
+    """``left * right``, the factor with more terms first, as linopy multiplies by a factor of one term at most."""
     if _terms(right) > _terms(left):
         return right * left
     return left * right
@@ -522,11 +417,8 @@ def _times(left: Any, right: Any) -> Any:
 def _unsupplied_left_out(product: Any, node: program.Multiply, sides: tuple[Any, Any], ctx: EvaluationContext) -> Any:
     """*product* contributing nothing where its value factor is zero only because a ``neutral`` parameter has no row.
 
-    A missing ``neutral`` row leaves no term to multiply, so a row it leaves
-    with none is not built (the absence page), while a zero the data gave is a
-    term whose row stands. Filled with zero, the two read alike, so the factor
-    is evaluated again with the missing rows kept NaN to tell them apart. A
-    coordinate already absent stays absent.
+    A missing row leaves no term, so a row it leaves with none is not built, while a zero the data gave is a term whose
+    row stands; the factor is evaluated again with the missing rows NaN to tell the two apart.
     """
     if not _terms(product):
         return product
@@ -559,16 +451,10 @@ def _terms(side: Any) -> int:
 
 
 def _dual(name: str, ctx: EvaluationContext) -> xr.DataArray:
-    """``dual(name)`` at the solve — linopy's own ``.dual`` on the constraint.
-
-    Refused on a model declaring integrality before linopy is asked: HiGHS
-    hands a MIP back with a dual of zero on every row, and linopy stores it,
-    so the number would be read rather than the absence the other lane
-    reports.
+    """``dual(name)`` at the solve, refused on a model declaring integrality, for which HiGHS stores a zero on every row.
 
     Raises:
-        SpecsolveError: A variable declares integrality, so the duals are
-            undefined; or the solver stored none.
+        SpecsolveError: A variable declares integrality, or the solver stored no duals.
     """
     discrete = sorted(n for n, v in ctx.program.variables.items() if v.domain != 'continuous')
     if discrete:
@@ -585,12 +471,7 @@ def _dual(name: str, ctx: EvaluationContext) -> xr.DataArray:
 
 
 def _in_region(value: Any, mask: xr.DataArray) -> Any:
-    """*value* where the region holds, and a hard zero everywhere else.
-
-    A **fill**, not a multiplication: inside the mask absence still stands, and
-    outside it the value is a hard zero. A bare number has no absence to
-    protect, so there the mask multiplies.
-    """
+    """*value* where the region holds and a hard zero elsewhere — a fill, so absence inside still stands."""
     if hasattr(value, 'to_linexpr'):
         value = value.to_linexpr()
     if hasattr(value, 'where'):
@@ -599,22 +480,13 @@ def _in_region(value: Any, mask: xr.DataArray) -> Any:
 
 
 def _cases(node: program.Cases, ctx: EvaluationContext) -> Any:
-    """A value defined by region, as the regions added.
-
-    The regions are disjoint and total — the language proved that before any
-    data attached — so each one filled with zero outside itself and the lot
-    added gives every coordinate exactly one region's value.
-    """
+    """A value defined by region, as the regions added, each filled with zero outside itself: they are disjoint and total."""
     filled = (_in_region(_eval(region.value, ctx), evaluate_where(region.when, ctx)) for region in node.regions)
     return functools.reduce(functools.partial(absence.combined, operator.add), filled)
 
 
 def _amount(amount: int | str, ctx: EvaluationContext) -> Any:
-    """An offset or a width: the number, or the integer parameter naming it.
-
-    Read through :func:`absence.coefficient` like any other parameter — a step
-    nobody supplied is a step of nothing, which is what a zero offset means.
-    """
+    """An offset or a width: the number, or the integer parameter naming it, a missing row a step of nothing."""
     return absence.coefficient(ctx.dataset[amount]) if isinstance(amount, str) else amount
 
 
@@ -632,18 +504,12 @@ def _refuse_a_negative_window(name: str, ctx: EvaluationContext) -> None:
 
 
 def _grouped_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationContext) -> Any:
-    """``sum(x, over=a, by=relation[b])``: the join and the sum over the axes it opens, as one grouping.
-
-    Where the call sums key columns away and groups by value columns, the
-    relation is a map read at its key, and a ``groupby`` on the value arrays
-    is the whole of it; every other shape is a membership sum
-    (:func:`_member_sum`).
-    """
+    """``sum(x, over=a, by=relation[b])``: a ``groupby`` where the relation is a map read at its key, else a membership sum."""
     relation = columns.relation
     if relation.values and set(columns.dropped) <= set(relation.key) and set(columns.added) <= set(relation.values):
         return operator_grouped_sum(
             operand,
-            _walked_arrays(columns, columns.added, ctx),
+            walked_arrays(columns, columns.added, ctx),
             into=columns.added_dims,
             joined=tuple(columns.dim(role) for role in columns.kept),
             labels=ctx.master_coords,
@@ -652,16 +518,10 @@ def _grouped_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationCont
 
 
 def _member_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationContext) -> Any:
-    """A sum through the rows of a relation: every row carries its dropped columns' term to its added ones.
-
-    The operand's dimensions become the relation's roles, so two roles over one
-    dimension stay apart; the membership array multiplies in, a pair it does
-    not relate leaves no term rather than a zero one, the dropped roles sum
-    out, and the added roles take their dimensions back.
+    """A sum through the rows of a relation, each row carrying its dropped columns' term to its added ones.
 
     Raises:
-        OracleCannotBuildError: The call joins on or groups by a value
-            column while not reading the relation as a map at its key.
+        OracleCannotBuildError: The call joins on or groups by a value column while not reading the relation as a map.
     """
     relation = columns.relation
     if valued := [role for role in (*columns.dropped, *columns.added) if role in relation.values]:
@@ -680,11 +540,7 @@ def _member_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationConte
 
 
 def _membership(columns: program.JoinColumns, ctx: EvaluationContext) -> xr.DataArray:
-    """One where the relation has a row and zero elsewhere, over its key's roles.
-
-    A bare relation arrives as that array; a keyed one has a row wherever one
-    of its value columns holds a value at the key.
-    """
+    """One where the relation has a row and zero elsewhere, over its key's roles."""
     relation = columns.relation
     if not relation.values:
         return bound_relation(columns.name, '', ctx.relations)
@@ -694,19 +550,8 @@ def _membership(columns: program.JoinColumns, ctx: EvaluationContext) -> xr.Data
     return held.rename({relation.dim(r): r for r in relation.key if relation.dim(r) != r}).astype(float)
 
 
-def _walked_arrays(columns: program.JoinColumns, roles: tuple[str, ...], ctx: EvaluationContext) -> tuple[Any, ...]:
-    """The relation's value columns *roles* as arrays over the dimensions its key names, in the order given."""
-    return tuple(bound_relation(columns.name, role, ctx.relations) for role in roles)
-
-
 def _partition(node: program.Translate | program.WindowSum, ctx: EvaluationContext) -> Any:
-    """The relation a windowed operator may not reach across, as its values.
-
-    **Named for the dimension its values are labels of**, not for itself: an
-    amount declared over the group's own dimension is read through this array by
-    :func:`~tests.linopy_lane.operators._per_group`, which pairs the two by that
-    name.
-    """
+    """The relation a windowed operator may not reach across, as its values, named for the dimension they are labels of."""
     if node.partition is None:
         return None
     (column,) = node.partition.grouped

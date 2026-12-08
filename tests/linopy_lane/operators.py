@@ -1,10 +1,6 @@
-"""Eager evaluation of the language's built-in operators, on xarray and linopy.
+"""Eager evaluation of the language's built-in operators on values: an ``xr.DataArray``, or a linopy term.
 
-Each public function takes an operand that is already a value — an ``xr.DataArray``
-for a parameter, a linopy ``Variable`` or ``LinearExpression`` for anything
-carrying one — and returns the same. Nothing here reads the schema, the program or
-the model: ``builder.py`` evaluates the operands and the keywords, and calls in.
-Each public function comes first and its own machinery after.
+Nothing here reads the program or the model: ``builder.py`` evaluates the operands and the keywords, and calls in.
 """
 
 from __future__ import annotations
@@ -26,25 +22,14 @@ if TYPE_CHECKING:
 
 
 def operator_sum(array: Any, over: str) -> Any:
-    """Sum *array* over dimension *over*, which compiling has checked it carries.
-
-    The one sum linopy cannot take — a term carrying a dimension the data left
-    empty — is built directly (:func:`_empty_sum`).
-    """
+    """Sum *array* over *over*, building directly the sum linopy cannot take beside an empty dimension."""
     if not isinstance(array, xr.DataArray) and any(not array.sizes[dim] for dim in array.coord_dims if dim != over):
         return _empty_sum(array, over)
     return array.sum(over)
 
 
 def _empty_sum(array: Any, over: str) -> Any:
-    """*over* reduced while a dimension beside it is empty — the sum linopy refuses to take.
-
-    linopy's own ``sum`` stacks the summed dimension into its term axis, and once any
-    remaining dimension is zero-sized the reshape cannot infer the term count
-    (``cannot reshape array of size 0``, PyPSA/linopy#906). Every coordinate of
-    the result is empty, so it is built as the constant zero over the
-    coordinates linopy's sum would keep.
-    """
+    """*over* reduced beside an empty dimension, as the constant zero linopy's reshape cannot infer (PyPSA/linopy#906)."""
     from linopy.expressions import LinearExpression
 
     kept = [dim for dim in array.coord_dims if dim != over]
@@ -64,32 +49,12 @@ def operator_grouped_sum(
     joined: tuple[str, ...] = (),
     labels: Mapping[str, pd.Index],
 ) -> Any:
-    """Sum *array* through a declared relation, producing dimensions *into*.
+    """Sum *array* through a relation, ``sum(p, over=generator, by=gen_bus[bus])``, producing dimensions *into*.
 
-    YAML: ``sum(p, over=generator, by=gen_bus[bus])``. *mappings* are the
-    walked columns' values as arrays over the dimensions the relation's key
-    names — one dimension for a plain map, and one more per condition where the
-    key is several columns. The walked dimension is summed out and *into* holds
-    the group labels, one dimension per column walked to, so a walk to two columns is
-    one grouping onto their pair.
-
-    A null value says the key belongs to no group, so its terms contribute
-    nowhere. linopy refuses to group by NaN at all, so the operand is made
-    absent at those keys and a declared label stands in for them — which is
-    what lets a key of several columns leave one combination out without
-    dropping a whole label of any one dimension. A key missing *any* walked
-    column belongs to no group.
-
-    *joined* names the dimensions the key holds beside the one walked: they
-    are group keys too, so a group is a (value, condition) pair rather than a
-    value summed across conditions — which is what the whole two-dimensional
-    label array would otherwise collapse into.
-
-    *labels* holds each group dimension's declared index, and the result is
-    reindexed onto them: a groupby yields only the labels some key actually
-    points at, in xarray's sort order, and linopy v1 aligns on membership *and*
-    order. A map's values are validated against their target's labels when they
-    are loaded, so this only ever adds a label, never drops a term.
+    *mappings* are the walked columns' values over the key's dimensions; a null puts its key in no group, so the operand
+    is made absent there, as linopy refuses to group by NaN. *joined* names the key's other dimensions, which are group
+    keys too, and the result is reindexed onto *labels*, as a groupby yields only the labels a key points at and v1
+    aligns on order.
     """
     if any(not len(labels[target]) for target in into):
         return _into_nothing(array, mappings, into=into, joined=joined, labels=labels)
@@ -112,11 +77,7 @@ def _into_nothing(
     joined: tuple[str, ...],
     labels: Mapping[str, pd.Index],
 ) -> Any:
-    """A grouped sum onto a dimension with no labels: zero over the dimensions kept, and none along the empty one.
-
-    The fill a null group takes needs a label to stand in, and an empty
-    dimension has none to offer.
-    """
+    """A grouped sum onto a dimension with no labels: zero over the dimensions kept, with no label to stand in for a null."""
     from linopy.expressions import LinearExpression
 
     walked = {dim for mapping in mappings for dim in mapping.dims} - set(joined)
@@ -131,31 +92,11 @@ def _into_nothing(
 
 
 def operator_at(array: Any, mappings: tuple[Any, ...], *, into: tuple[str, ...]) -> Any:
-    """Read *array* through a declared relation — the adjoint of a group.
+    """Read *array* through a relation, ``at(on, by=component[bus])``, the adjoint of a group, by vectorised selection.
 
-    YAML: ``at(on, by=component[bus])``. *mappings* are the same
-    arrays ``sum`` takes; grouping sums *along* them, this indexes *through*
-    them, so the operand must carry every dimension in ``into`` and the result carries
-    the mappings' own dimensions. xarray's vectorised selection is the pullback exactly
-    — one ``into`` label read once per fine key pointing at it, pointwise
-    along a condition the operand already carries.
-
-    A null value reads nothing and its row is absent, the same reading
-    ``sum`` gives a null group. It cannot be selected, so a declared label, or
-    one made up where the dimension has none, stands in for it and the result is made absent again at exactly those
-    coordinates, which leaves them holding the operand's own **absence**
-    rather than a zero: absence propagates and takes the row with it, where a
-    zero would leave a row asserting ``x <= 0`` at a coordinate the model said
-    nothing about.
-
-    **The coordinates come back as the fine labels**, which a selection
-    through a map onto the fine dimension's own dimension would otherwise
-    leave as the labels it read: a self-map reads ``snapshot`` at
-    ``snapshot``, and the row the value lands at is the one that read it, not
-    the one it read. **The labels it read are dropped**: a selection leaves
-    them behind as a coordinate over the fine dimension, and a term that
-    carries the read dimension, or a lag of the same read, then meets a
-    coordinate of the same name with other values.
+    A null value reads nothing and its row is absent: a label stands in for the selection and the result is made absent
+    again there. The coordinates come back as the fine labels, and the labels read are dropped, so a term that carries
+    the read dimension meets no coordinate of the same name with other values.
     """
     mappings = _renamed(mappings, into)
     present = _present(mappings)
@@ -193,21 +134,10 @@ class _Edge:
 
 
 def operator_shift(array: Any, *, over: str, offset: Any, wrap: bool, fill: float | None, by: Any = None) -> Any:
-    """Translate *array* along one dimension — the value at *t - offset*.
+    """Translate *array* along *over*, the value at *t - offset*: ``shift(soc, along=snapshot, offset=1)``.
 
-    YAML: ``shift(soc, along=snapshot, offset=1)``. *wrap* is cyclic and vacates
-    nothing; *fill* is what the vacated positions contribute; neither leaves
-    them **absent**, which propagates and drops the row — what linopy v1's own
-    ``shift`` already answers.
-
-    A DataArray shift always fills, absence not being representable in data, so
-    compiling refuses a bare shift over a variable-free operand and that branch
-    is only reached under a numeric fill.
-
-    *offset* arrives as an array where the model named a parameter — an offset
-    that differs per entity, which is a gather rather than a shift
-    (:func:`_gather_by_offset`), and absent where it has no value
-    (:func:`_absent_where_unread`).
+    *wrap* vacates nothing, *fill* is what a vacated position takes, and otherwise it is **absent**, as v1's own ``shift``
+    answers. An *offset* array, a parameter that differs per entity, is a gather (:func:`_gather_by_offset`).
     """
     edge = _Edge(wrap, fill)
     if by is not None:
@@ -227,27 +157,11 @@ def operator_shift(array: Any, *, over: str, offset: Any, wrap: bool, fill: floa
 
 
 def operator_sum_back(array: Any, *, over: str, within: Any, wrap: bool, by: Any = None) -> Any:
-    """Sum *array* over a trailing window along one dimension.
+    """Sum *array* over the trailing window from *t - within + 1* through *t*: ``sum_back(x, along=t, window=w)``.
 
-    YAML: ``sum_back(started, along=snapshot, window=min_up)``. The result at
-    *t* is the sum from *t - within + 1* through *t*, so a width of 1 is the
-    operand itself and *wrap* lets the window reach around the axis.
-
-    Written as a sum of scalar gathers, one per position of the widest window
-    the data asks for — a bound read from data, sound because it decides how
-    many *terms* are added rather than what the program does.
-
-    A position the window cannot reach, or an absent coordinate it reaches,
-    contributes a **zero**, never an absence: a window is a sum, so an absent
-    term is one term fewer and a window at the first position is short,
-    not empty. A window that reaches nothing, a width of zero or only absent
-    coordinates, is an empty sum and reads zero; a row it leaves with no variable
-    stays, with its constants alone.
-
-    ``by=`` stops the window at each group's edge. A coordinate with no
-    window is absent: one the relation places in no group, or one a
-    ``missing: absent`` width arrives NaN at. A width declared over the
-    group's own dimension is read through the relation first (:func:`_per_group`).
+    A sum of scalar gathers, one per lag of the widest window the data asks for. A position the window cannot reach, or
+    an absent coordinate in it, contributes a zero, never an absence; a coordinate with no window — in no group under
+    ``by=``, or at a NaN width — is absent.
     """
     within = _per_group(within, by) if by is not None else within
     asked = _widest(within)
@@ -273,15 +187,7 @@ def operator_sum_back(array: Any, *, over: str, within: Any, wrap: bool, by: Any
 
 
 def _widest(within: Any) -> int:
-    """The widest window the data asks for, which bounds how many lags are gathered.
-
-    A coordinate the relation maps nowhere asks for no window: a width read
-    through one carries the operand's own absence there (:func:`_per_group`),
-    so the maximum skips the gaps rather than coming back absent itself, and
-    a width no coordinate carries at all is a window of nothing. The lag loop
-    takes it from there — ``within > lag`` is false at a gap, so the
-    coordinate contributes no term and keeps no row.
-    """
+    """The widest window the data asks for, a coordinate with no width skipped, which bounds how many lags are gathered."""
     if not isinstance(within, xr.DataArray):
         return int(within)
     widths = np.asarray(within, dtype=float)
@@ -311,35 +217,15 @@ def _present(mappings: tuple[Any, ...]) -> Any:
 
 
 def _reindexed(summed: Any, *, into: tuple[str, ...], labels: Mapping[str, pd.Index]) -> Any:
-    """*summed* over exactly the declared labels, empty groups filled with an empty sum.
-
-    Reindexing onto a label no key reached creates an **absent** coordinate, and
-    the unstacked multi-key groupby invents the combinations no key lands on
-    the same way. Neither is an absence in this language: a group with no
-    labels holds the empty sum, which is 0. ``fillna`` reaches the constant of
-    a ``LinearExpression`` and the value of the ``DataArray`` a grouped
-    parameter is, so one call serves both, and it comes after the reindex
-    because the invented combinations sit at *present* labels.
-    """
+    """*summed* over exactly the declared labels, a group no key reaches holding the empty sum, 0, rather than absence."""
     return summed.reindex({d: labels[d] for d in into}).fillna(0.0)
 
 
 def _gather_by_offset(array: Any, over: str, offset: Any, *, edge: _Edge) -> Any:
-    """Translate *array* along *over* by an offset that differs per entity.
+    """Translate *array* along *over* by an offset per entity: a gather, each position reading a source of its own.
 
-    A scalar shift is one call; a per-entity one is a **gather**: every output
-    position reads a source position of its own, so the index is an array over
-    the offset's dimensions and *over* rather than a number.
-
-    Selection is by *label* rather than by position, because that is what linopy
-    passes through to its own labels — which also keeps a non-integer axis (a
-    datetime snapshot) working for free.
-
-    Out-of-range positions are clipped so the gather stays on the axis, then
-    emptied again by ``where``, so an edge means the same thing it does for a
-    scalar shift: absent by default, and :func:`~tests.linopy_lane.absence.vacated`
-    fills it where the model asked. Under ``wrap`` nothing is out of range and
-    the modulo is the whole of it.
+    By label, as linopy passes labels through; an out-of-range source is clipped onto the axis and emptied again, so the
+    edge means what it does for a scalar shift.
     """
     card = int(array.sizes[over])
     labels = np.asarray(array.indexes[over])
@@ -359,27 +245,14 @@ def _gather_by_offset(array: Any, over: str, offset: Any, *, edge: _Edge) -> Any
 
 
 def _absent_where_unread(offset: Any, gather: Callable[[Any], Any]) -> Any:
-    """*gather* at *offset*, absent wherever *offset* is NaN — a ``missing: absent`` row — whatever the edge.
-
-    The gather takes a stand-in of 0 there and is emptied after, so no edge
-    fills the coordinate: a NaN in the arithmetic would read as off the axis, which a
-    fill writes.
-    """
+    """*gather* at *offset*, absent wherever *offset* is NaN, whatever the edge, rather than read as off the axis."""
     if not isinstance(offset, xr.DataArray) or bool(offset.notnull().all()):
         return gather(offset)
     return gather(offset.fillna(0)).where(offset.notnull())
 
 
 def _per_group(offset: Any, groups: Any) -> Any:
-    """*offset* at every coordinate, where it is declared over the group's own dimension.
-
-    One lag per group — a lead time that differs by period, which a
-    ``(period, timestep)`` model writes as an offset over ``period`` because
-    ``period`` is not the axis it walks. The group *is* the relation's value, so
-    the lag a coordinate moves by is its group's, read through that relation:
-    the pullback ``at()`` already is. Every other offset is returned as it
-    came.
-    """
+    """*offset* at every coordinate, where it is declared over the group's own dimension, read through the relation."""
     target = getattr(groups, 'name', None)
     if not isinstance(offset, xr.DataArray) or target not in offset.dims:
         return offset
@@ -388,21 +261,7 @@ def _per_group(offset: Any, groups: Any) -> Any:
 
 @dataclass(frozen=True)
 class _Groups:
-    """How one relation partitions an axis, as the arrays every in-group gather reads.
-
-    Computed once per operand and shared across a window's lags: the partition
-    does not depend on the lag.
-
-    Attributes:
-        labels: The axis's own labels, in order.
-        grouped: Whether each coordinate belongs to any group.
-        belongs: The group ordinal of each coordinate, 0 where it has none.
-        within: Each coordinate's position inside its group.
-        size: Each coordinate's group size, 1 where it has none.
-        roster: The label position at each ``(group, position)``.
-        names: Each group's key, by group ordinal.
-        counts: Each group's label count, by group ordinal.
-    """
+    """How one relation partitions an axis, computed once per operand and shared across a window's lags."""
 
     labels: np.ndarray
     grouped: xr.DataArray
@@ -415,12 +274,7 @@ class _Groups:
 
 
 def _grouped(over: str, labels: np.ndarray, groups: Any) -> _Groups:
-    """The partition *groups* makes of the axis *over* carrying *labels*.
-
-    A coordinate the relation sends nowhere belongs to no group: its ``within``
-    is 0, its ``size`` 1 and its ``grouped`` False, and every gather reads the
-    last of those first.
-    """
+    """The partition *groups* makes of the axis *over*; a coordinate in no group has ``within`` 0, ``size`` 1."""
     keys = np.asarray(groups.sel({over: labels}).values, dtype=object)
 
     peers: dict[object, list[int]] = {}
@@ -458,22 +312,9 @@ def _grouped(over: str, labels: np.ndarray, groups: Any) -> _Groups:
 
 
 def _gather_in_groups(array: Any, over: str, offset: Any, *, groups: _Groups, edge: _Edge) -> Any:
-    """Translate *array* inside each group *groups* makes, not along the axis.
+    """Translate *array* inside each group *groups* makes, by a source position computed per group.
 
-    The neighbour of a coordinate is the one *offset* back among the coordinates
-    sharing its group, so the gather is by a source position computed per group:
-    a position past the group's start is vacated where the axis edge would
-    vacate, and under *wrap* it comes round to that group's own last.
-
-    *offset* is a number, or an array where the model named a parameter — per
-    entity, per group (:func:`_per_group`), or both — so the source position is
-    computed from the within-group position rather than looked up label by
-    label, and carries the offset's own dimensions.
-
-    A coordinate in no group reaches nothing — the null reading a partial
-    relation gets everywhere else. That is not the same as reaching *off* a
-    group's edge, which is what a policy speaks for, so the two are tracked
-    apart and only the second is filled.
+    A coordinate in no group reaches nothing, which is not reaching off a group's edge: only the second is filled.
     """
     reached = groups.within - offset
     if edge.wrap:
@@ -493,23 +334,12 @@ def _gather_in_groups(array: Any, over: str, offset: Any, *, groups: _Groups, ed
 
 
 def _off_the_axis(array: Any, over: str, offset: float) -> Any:
-    """Which positions along *over* a scalar shift of *offset* leaves vacated.
-
-    The source a position reads, off both ends, so one expression covers a
-    shift in either direction — the same verdict :func:`_gather_by_offset`
-    reaches with ``inside`` negated.
-    """
+    """Which positions along *over* a scalar shift of *offset* leaves vacated, off either end."""
     labels = np.asarray(array.indexes[over])
     source = xr.DataArray(np.arange(len(labels)), coords={over: labels}, dims=[over]) - int(offset)
     return (source < 0) | (source >= len(labels))
 
 
 def _labelled(labels: Any, positions: Any, over: str) -> Any:
-    """*positions* as the coordinate labels they stand for, keeping their dimensions.
-
-    Carries no coordinates of its own: an indexer that keeps the axis's own
-    coordinate asserts the values it holds *are* that axis, and after a gather
-    they are not — which xarray reports as a size conflict rather than a
-    mislabelling.
-    """
+    """*positions* as the labels they stand for, with no coordinates, which xarray would read as a size conflict."""
     return xr.DataArray(labels[positions.transpose(*positions.dims).values], dims=positions.dims)

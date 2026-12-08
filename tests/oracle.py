@@ -1,12 +1,7 @@
-"""Guarded access to the linopy lane, which every build is checked against.
+"""Guarded access to the linopy lane: importing this skips the importing module where linopy, xarray or pandas is absent.
 
-Importing this module skips the importing test module when the linopy lane's
-dependencies (the ``dev`` group's linopy, and xarray and pandas) are absent.
-Import linopy, xarray and pandas through here, so import ordering cannot bypass
-the guard.
-
-The linopy lane is linopy's v1 convention only: legacy fills every absent coordinate with
-0 (PyPSA/linopy#712). A linopy without it raises rather than skips.
+Import the three through here, so import ordering cannot bypass the guard. The lane speaks linopy's v1 convention
+only, since legacy fills every absent coordinate with 0 (PyPSA/linopy#712), so a linopy without it raises.
 """
 
 from __future__ import annotations
@@ -53,20 +48,14 @@ def transport_linopy_objective(gens, lines, load) -> float:
     cost = xr.DataArray.from_series(gi['cost'])
     cap = xr.DataArray.from_series(li['cap'])
 
-    gen_at = xr.DataArray(
-        (gi['bus'].to_numpy()[None, :] == buses.to_numpy()[:, None]).astype(float),
-        coords={'bus': buses, 'generator': gi.index},
-        dims=['bus', 'generator'],
-    )
-    line_in = xr.DataArray(
-        (li['to_bus'].to_numpy()[None, :] == buses.to_numpy()[:, None]).astype(float),
-        coords={'bus': buses, 'line': li.index},
-        dims=['bus', 'line'],
-    )
-    line_out = xr.DataArray(
-        (li['from_bus'].to_numpy()[None, :] == buses.to_numpy()[:, None]).astype(float),
-        coords={'bus': buses, 'line': li.index},
-        dims=['bus', 'line'],
+    def incidence(at: pd.Series, index: pd.Index) -> xr.DataArray:
+        matches = (at.to_numpy()[None, :] == buses.to_numpy()[:, None]).astype(float)
+        return xr.DataArray(matches, coords={'bus': buses, index.name: index}, dims=['bus', index.name])
+
+    gen_at, line_in, line_out = (
+        incidence(gi['bus'], gi.index),
+        incidence(li['to_bus'], li.index),
+        incidence(li['from_bus'], li.index),
     )
 
     m = linopy.Model()
