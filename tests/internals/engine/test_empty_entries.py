@@ -301,14 +301,14 @@ class TestAWhereTheDataSettles:
     )
     def test_an_atom_is_counted_over_its_parameter_without_joining_it_onto_itself(self, monkeypatch, where, joins):
         """Attach counts each atom of a `where` over its parameter's own table, with no join back onto it (#2132)."""
-        plans, real = [], conditions.passing
+        plans, real = [], conditions.collected_all
 
-        def planned(scope, atom):
-            query = real(scope, atom)
-            plans.append(query.explain(optimized=False).count('JOIN:'))
-            return query
+        def planned(queries):
+            queries = list(queries)
+            plans.extend(query.explain(optimized=False).count('JOIN:') for query in queries)
+            return real(queries)
 
-        monkeypatch.setattr(conditions, 'passing', planned)
+        monkeypatch.setattr(conditions, 'collected_all', planned)
         spec = {
             **EMPTY_ENTRIES_TABLED_SPEC,
             'parameters': {**EMPTY_ENTRIES_EVERYWHERE_PARAMETERS, 'filled': {'dims': ['g', 't'], 'missing': 3.0}},
@@ -363,13 +363,14 @@ class TestAssumptions:
 
     def test_an_atom_the_assumptions_and_the_build_share_is_read_once(self, monkeypatch):
         """The assumptions and the entries specialize their `where` to one read of each atom, made at attach."""
-        reads, real = [], conditions.passing
+        reads, real = [], conditions.collected_all
 
-        def counted(scope, atom):
-            reads.append(atom)
-            return real(scope, atom)
+        def counted(queries):
+            queries = list(queries)
+            reads.extend(queries)
+            return real(queries)
 
-        monkeypatch.setattr(conditions, 'passing', counted)
+        monkeypatch.setattr(conditions, 'collected_all', counted)
         spec = {
             **EMPTY_ENTRIES_TABLED_SPEC,
             'constraints': {'probe': {'dims': ['g', 't'], 'where': 'cap > 2', 'expression': 'x >= 0'}},

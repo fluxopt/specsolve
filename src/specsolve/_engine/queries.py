@@ -70,14 +70,14 @@ def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
             for u in x.unclaimed:
                 tables.setdefault(id(u.table), u.table)
     kept = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
-
-    def presence(x: Presence) -> Presence:
-        unclaimed = tuple(replace(u, table=kept[id(u.table)]) for u in x.unclaimed)
-        return replace(x, table=kept[id(x.table)], unclaimed=unclaimed)
-
-    return map_terms(
-        terms, lambda p: replace(p, table=kept[id(p.table)], presences=tuple(presence(x) for x in p.presences))
-    )
+    out = []
+    for p in terms.every:
+        presences = []
+        for x in p.presences:
+            unclaimed = tuple(replace(u, table=kept[id(u.table)]) for u in x.unclaimed)
+            presences.append(replace(x, table=kept[id(x.table)], unclaimed=unclaimed))
+        out.append(replace(p, table=kept[id(p.table)], presences=tuple(presences)))
+    return ExpressionTerms(tuple(out))
 
 
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:

@@ -51,17 +51,6 @@ def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) ->
     return joined.filter(condition.fill_null(value=False))
 
 
-def passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison) -> pl.LazyFrame:
-    """How many rows of *atom*'s parameter it holds at, as one value."""
-    keys = tuple(atom.dims)
-    if not keys:
-        joined, condition = query_condition(scope, scope.product(()), program.Mask(atom), keys)
-    else:
-        own = scope.attached.parameters[atom.name].rename({VALUE: _parameter_alias(atom.name)})
-        joined, condition = query_condition(scope, own, program.Mask(atom), keys, (atom.name,))
-    return joined.filter(condition.fill_null(value=False)).select(pl.len())
-
-
 def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Condition, bool]:
     """Each atom of *conditions* the data settles: ``True`` where it holds everywhere, ``False`` where nowhere.
 
@@ -73,17 +62,19 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
     """
     attached = scope.attached
     out: dict[program.Condition, bool] = {}
-    queried: list[program.ParameterDefined | program.ParameterComparison] = []
+    queried: dict[program.ParameterDefined | program.ParameterComparison, pl.LazyFrame] = {}
     for atom in {atom for condition in conditions for atom in condition.atoms}:
         if isinstance(atom, program.CountComparison) and not attached.dimensions[atom.over].size:
             out[atom] = pl.select(_COMPARED[atom.op](pl.lit(0), pl.lit(atom.value))).item()
         elif isinstance(atom, program.ParameterDefined | program.ParameterComparison):
             if attached.parameter_rows[atom.name]:
-                queried.append(atom)
+                own = attached.parameters[atom.name].rename({VALUE: _parameter_alias(atom.name)})
+                joined, holds = query_condition(scope, own, program.Mask(atom), tuple(atom.dims), (atom.name,))
+                queried[atom] = joined.filter(holds.fill_null(value=False)).select(pl.len())
             else:
                 out[atom] = not _false_without_a_row(program.Mask(atom), atom.name, scope)
     with in_memory():
-        counts = collected_all(passing(scope, atom) for atom in queried)
+        counts = collected_all(queried.values())
     for atom, passed in zip(queried, counts, strict=True):
         everywhere = attached.product_size(atom.dims)
         count = passed.item()

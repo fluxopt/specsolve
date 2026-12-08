@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -199,9 +200,6 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
     def summed(cols: pl.Series, weights: np.ndarray) -> np.ndarray:
         return np.bincount(cols.to_numpy(), weights=weights, minlength=tables.column_count)
 
-    def index(column: pl.Series) -> np.ndarray:
-        return column.to_numpy().astype(np.int64)
-
     obj, quad, matrix, qmatrix = tables.obj, tables.quad, tables.matrix, tables.qmatrix
     coefficient_rows = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts))
     reduced = np.zeros(tables.column_count, dtype=np.float64)
@@ -209,10 +207,10 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
     reduced -= summed(matrix[COL], matrix[COEFF].to_numpy() * y[coefficient_rows])
     for table, weights in (
         (quad, quad[COEFF].to_numpy()),
-        (qmatrix, -qmatrix[COEFF].to_numpy() * y[index(qmatrix[ROW])]),
+        (qmatrix, -qmatrix[COEFF].to_numpy() * y[qmatrix[ROW].to_numpy()]),
     ):
-        reduced += summed(table[COL_L], weights * x[index(table[COL_R])])
-        reduced += summed(table[COL_R], weights * x[index(table[COL_L])])
+        reduced += summed(table[COL_L], weights * x[table[COL_R].to_numpy()])
+        reduced += summed(table[COL_R], weights * x[table[COL_L].to_numpy()])
     return pl.Series(VALUE, reduced, dtype=pl.Float64)
 
 
@@ -282,10 +280,7 @@ def expressions_of(
     builder = QueryBuilder(Scope(attached.program, attached, dict(variables or {})), solution)
     named = attached.program.expressions
 
-    def reader(name: str, expression: program.Expression) -> Callable[[], pl.DataFrame]:
-        return lambda: expression_table(name, expression, builder)
-
-    declared = {name: reader(name, e.expression) for name, e in named.items()}
+    declared = {name: partial(expression_table, name, e.expression, builder) for name, e in named.items()}
     if expression_node is None:
         return Expressions(declared)
 
