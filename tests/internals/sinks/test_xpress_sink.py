@@ -50,7 +50,7 @@ class TestWhatXpressTakesAndAnswers:
         problem = Xpress(_tables(sos_spec(2), SOS_DATA)).handle
         assert int(problem.attributes.sets) == 2, 'both declared sets reached the solver as sets'
         problem.optimize()
-        assert float(problem.attributes.objval) == pytest.approx(sos_best(2))
+        assert float(problem.attributes.objval) == pytest.approx(sos_best(2)), 'the enumerated optimum'
 
     def test_a_solve_that_errored_is_not_reported_as_unknown(self) -> None:
         """A failure and a model nobody solved differ on the second status axis; no solve fails reliably, so a probe."""
@@ -95,6 +95,8 @@ class TestStartingOptionsAndLoading:
         """The handoff `bench/` measures: a loaded problem, unsolved, with options forwarded verbatim as controls."""
         tables = _tables(*LP.inputs)
         problem = Xpress(tables, solver_options={'timelimit': 42}).handle
-        assert (problem.attributes.rows, problem.attributes.cols) == (tables.row_count, tables.column_count)
+        assert (problem.attributes.rows, problem.attributes.cols) == (tables.row_count, tables.column_count), (
+            'every row and column reached the solver'
+        )
         assert int(problem.attributes.solvestatus) == 0, 'constructing Xpress loads the model and does not solve it'
         assert int(problem.controls.timelimit) == 42, 'the option did not reach the problem'

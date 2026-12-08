@@ -182,7 +182,7 @@ class TestTheVerbs:
         """One ``except`` covers the package; a list of models, an unknown solver and a registry are not offered."""
         for program in (sps.check(dispatch_yaml), to_spec(dispatch_yaml).program):
             assert program.variables['p'].dims == ('generator', 'snapshot'), 'the dimensions sorted by name'
-            assert program.parameters['load'].dims == ('snapshot',)
+            assert program.parameters['load'].dims == ('snapshot',), 'load varies along snapshot alone'
         for cls in (sps.errors.LanguageError, sps.errors.DataError):
             assert issubclass(cls, sps.errors.SpecsolveError)
         for cls in (sps.errors.SchemaError, sps.errors.DimensionError):
@@ -271,7 +271,7 @@ class TestTheShapesASourceArrivesIn:
             sps.solve(dispatch_yaml, dispatch_table_inputs | spelled) as tables,
             sps.solve(dispatch_yaml, dispatch_table_inputs | given) as plain,
         ):
-            assert plain.objective == pytest.approx(tables.objective, rel=1e-9)
+            assert plain.objective == pytest.approx(tables.objective, rel=1e-9), 'both spellings solve to one objective'
 
     @pytest.mark.parametrize(
         ('source', 'match'),
@@ -401,8 +401,8 @@ class TestAResultAndItsBridges:
         tidy = dispatch_result.to_pandas('p')
         assert isinstance(tidy, pandas.DataFrame)
         assert list(tidy.columns) == table.columns
-        assert len(tidy) == table.height
-        assert table['value'].sum() == pytest.approx(tidy['value'].sum())
+        assert len(tidy) == table.height, 'one pandas row per table row'
+        assert table['value'].sum() == pytest.approx(tidy['value'].sum()), 'the same values'
         constraint = next(iter(sps.check(dispatch_yaml).constraints))
         assert dispatch_result.to_pandas(constraint, 'dual')['value'].tolist() == (
             dispatch_result.dual(constraint)['value'].to_list()
@@ -423,7 +423,7 @@ class TestAResultAndItsBridges:
         first = tidy.iloc[0]
         assert float(ds['p'].sel(snapshot=first['snapshot'], generator=first['generator'])) == pytest.approx(
             first['value']
-        )
+        ), 'the dataset holds the value the table does'
         assert set(dispatch_result.to_dataset(kind='dual').data_vars) == set(sps.check(dispatch_yaml).constraints), (
             'all of one kind by default, as to_dataset() is all of the variables'
         )

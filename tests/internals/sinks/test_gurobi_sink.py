@@ -78,7 +78,9 @@ class TestOptionsLoadingAndDisposal:
             tables = model._built.tables
             with Gurobi(tables, solver_options={'TimeLimit': 5.0}) as solver:
                 m = solver.handle
-                assert (m.NumVars, m.NumConstrs) == (tables.column_count, tables.row_count)
+                assert (m.NumVars, m.NumConstrs) == (tables.column_count, tables.row_count), (
+                    'every column and row reached the solver'
+                )
                 assert m.NumIntVars == tables.cols.filter(pl.col('vtype') != 'continuous').height
                 assert m.ModelSense == gurobipy.GRB.MAXIMIZE
                 assert m.SolCount == 0

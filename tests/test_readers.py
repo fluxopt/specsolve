@@ -240,7 +240,9 @@ class TestWhereThereIsNoneToRead:
     def test_a_solve_that_left_no_values_refuses_every_reader_in_the_solvers_wording(self, solver_name, reader, name):
         """HiGHS returns a full-length vector of zeros whatever the status, so handing it back would read as an answer."""
         with sps.solve(*INFEASIBLE.inputs, solver_name, outputs={'activity', 'reduced_cost'}) as result:
-            assert (result.status, result.termination_condition) == ('warning', 'infeasible')
+            assert (result.status, result.termination_condition) == ('warning', 'infeasible'), (
+                "an infeasible stop is a warning, in the solver's wording"
+            )
             assert not result.is_ok, 'an infeasible stop is not ok'
             assert not result.has_primal, 'and left no values'
             assert result.objective != result.objective, 'nan, not 0.0'

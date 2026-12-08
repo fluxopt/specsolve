@@ -175,7 +175,9 @@ class TestTheRecordOfASolve:
             with pytest.raises(NoSolutionError, match='time_limit'):
                 result.primal('take')
         with sps.solve(KNAPSACK.spec, HARD_KNAPSACK) as result:
-            assert (result.termination_condition, result.is_ok, result.has_primal) == ('optimal', True, True)
+            assert (result.termination_condition, result.is_ok, result.has_primal) == ('optimal', True, True), (
+                'a proven optimum is ok and has a primal'
+            )
             assert result.primal('take')['value'].sum() > 0
 
     @pytest.mark.parametrize(
@@ -252,7 +254,9 @@ class TestWhatAnAnswerKeepsOfTheSearch:
         pytest.importorskip(LIBRARY[solver_name])
         with sps.solve(*model, solver_name, solver_options=options) as result:
             record = result.record
-        assert (record.termination_condition, record.dual_bound, record.optimality_gap) == (termination, None, None)
+        assert (record.termination_condition, record.dual_bound, record.optimality_gap) == (termination, None, None), (
+            'no branch-and-bound, so no bound and no gap'
+        )
         assert record.objective == pytest.approx(objective), 'the objective reached, or none where there is none'
 
     @pytest.mark.parametrize(
@@ -278,7 +282,9 @@ class TestWhatAnAnswerKeepsOfTheSearch:
         pytest.importorskip(LIBRARY[solver_name])
         with sps.solve(*model(), solver_name, solver_options=options) as result:
             record = result.record
-        assert (record.termination_condition, record.has_primal) == (termination, has_primal)
+        assert (record.termination_condition, record.has_primal) == (termination, has_primal), (
+            'the termination, and a primal only where one was found'
+        )
         assert record.dual_bound is not None, 'the search proved a bound'
         if has_primal:
             assert record.dual_bound > record.objective, 'a maximum bounded from above, short of closing the gap'

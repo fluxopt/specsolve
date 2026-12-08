@@ -95,7 +95,7 @@ class TestAResultAndItsBridges:
             second = model.solve()
             assert not second.primal('p').sort(key).equals(before), 'the second solve really moved'
             assert first.primal('p').sort(key).equals(before), 'and the first still reports its own'
-            assert first.objective != pytest.approx(second.objective)
+            assert first.objective != pytest.approx(second.objective), 'the two solves answered differently'
 
 
 class TestADenseParameterTable:

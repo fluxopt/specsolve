@@ -109,7 +109,7 @@ class TestEachLabel:
         options = {'time_limit': math.inf, 'presolve': 'on'}
         runs = shape(tmp_path, SPEND, scenario_sources(), sps.EachLabel('scenario'), solver_options=options)
 
-        assert len(runs) == 3
+        assert len(runs) == 3, 'one run per scenario'
         assert runs.keys == ['high', 'low', 'mid'], 'keys come back sorted, not in data order'
         assert runs.records.columns == [
             'scenario', 'status', 'termination_condition', 'objective', 'has_primal', 'dual_bound', 'optimality_gap',
@@ -126,7 +126,9 @@ class TestEachLabel:
             'every slice names the solver, its options and the versions that answered it'
         )
         assert runs.metrics.columns == ['scenario', *Metrics._fields], 'the key, then the columns a single solve writes'
-        assert set(runs.primal('p').columns) == {'scenario', 'snapshot', 'generator', 'value'}
+        assert set(runs.primal('p').columns) == {'scenario', 'snapshot', 'generator', 'value'}, (
+            'the key, then the columns a single solve writes'
+        )
         assert runs.primal('p').height == 3 * 4 * 2, 'three scenarios, four snapshots, two generators'
         assert runs.scan('p').collect().equals(runs.primal('p')), '`scan` means what `primal` does, in memory or not'
         prices = runs.dual('balance')
@@ -217,13 +219,17 @@ class TestEachLabel:
     def test_a_serial_fold_builds_once_and_updates_unless_a_slice_may_cross_a_process(self, builds):
         """Nothing after the first slice pays for the YAML or a fresh solver, a carry included; a pooled slice builds."""
         built = builds(driver)
-        assert len(sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))) == 3
+        assert len(sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))) == 3, (
+            'one run per scenario'
+        )
         assert len(built) == 1, f'{len(built)} builds for three slices — the fold stopped updating'
         seen = built[0].metrics()
         assert (seen.solver_instances, seen.solves) == (1, 3), 'one solver load, the slices differing only in numbers'
 
         built.clear()
-        assert sps.solve_over(WINDOW, span_sources(), CARRIED).keys == [0, 4, 8]
+        assert sps.solve_over(WINDOW, span_sources(), CARRIED).keys == [0, 4, 8], (
+            'three windows of four, keyed where each starts'
+        )
         assert len(built) == 1, f'{len(built)} builds for three windows — the carry cost the fold its fast path'
 
         built.clear()
@@ -247,13 +253,15 @@ class TestEachWindow:
         """Three contiguous windows, each opening on the `soc` the one before ended on, keyed by `snapshot_start`."""
         runs = sps.solve_over(WINDOW, span_sources(), CARRIED)
 
-        assert runs.keys == [0, 4, 8]
+        assert runs.keys == [0, 4, 8], 'three windows of four, keyed where each starts'
         assert runs.primal('p', per_window=True).height == 3 * 4 * 2, 'three windows, four snapshots, two generators'
         assert runs.primal('soc', per_window=True).columns == ['snapshot_start', 'snapshot', 'value'], (
             'the key, then the window in its own labels, so the key column cannot be called `snapshot`'
         )
         assert runs.records.columns[0] == 'snapshot_start', 'both tables key the same way'
-        assert runs.records['objective'].to_list() == pytest.approx([2270.0, 2770.0, 2655.0])
+        assert runs.records['objective'].to_list() == pytest.approx([2270.0, 2770.0, 2655.0]), (
+            'each window solves to its own objective'
+        )
 
     @pytest.mark.parametrize(('periods', 'horizon', 'lookahead'), GEOMETRIES)
     def test_a_window_geometry_covers_every_coordinate_exactly_once_and_a_carry_finds_its_horizon_end(
@@ -275,7 +283,7 @@ class TestEachWindow:
         runs = sps.solve_over(
             WINDOW, span_sources(12), sps.EachWindow('snapshot', horizon=3, lookahead=3, carry={'soc_initial': 'soc'})
         )
-        assert runs.keys == [0, 3, 6, 9]
+        assert runs.keys == [0, 3, 6, 9], 'windows advance by their horizon, not by horizon and lookahead'
         windows = runs.primal('soc', per_window=True)
         assert windows.filter(pl.col('snapshot_start') == 9).height == 3, 'the tail is short, not padded'
         assert windows.height == 21, 'per window keeps every row every window solved'
@@ -284,7 +292,7 @@ class TestEachWindow:
             assert answer.columns == ['snapshot', 'value'], 'the slice bookkeeping is gone'
             assert answer['snapshot'].to_list() == list(range(12)), 'and every coordinate is present once'
         prices = runs.dual('balance', per_window=True)
-        assert prices.columns == ['snapshot_start', 'snapshot', 'value']
+        assert prices.columns == ['snapshot_start', 'snapshot', 'value'], 'the key, then the window in its own labels'
         assert prices.height > 12, (
             'the overlap is priced twice before the answer takes the window whose horizon holds it'
         )
@@ -294,7 +302,7 @@ class TestNamedExpressionsAcrossASweep:
     def test_an_expression_is_stitched_through_each_horizon_and_one_reduced_over_it_reads_per_window(self, priced):
         """The answer of an expression is its dispatch priced by hand, without the lookahead the windows count twice."""
         stitched = priced.evaluate('spend')
-        assert stitched.columns == ['snapshot', 'value']
+        assert stitched.columns == ['snapshot', 'value'], 'a stitched expression reads like a stitched primal'
         assert stitched['snapshot'].to_list() == list(range(12)), 'one value per coordinate, like a stitched primal'
         by_hand = (
             priced.primal('p')
@@ -303,13 +311,15 @@ class TestNamedExpressionsAcrossASweep:
             .agg((pl.col('value') * pl.col('cost')).sum())
             .sort('snapshot')
         )
-        assert stitched['value'].to_list() == pytest.approx(by_hand['value'].to_list())
+        assert stitched['value'].to_list() == pytest.approx(by_hand['value'].to_list()), (
+            'the stitched expression is the dispatch priced by hand'
+        )
         assert priced.evaluate('spend', per_window=True)['value'].sum() > stitched['value'].sum(), (
             'the per-window tables still carry the lookahead rows, so their sum double-counts'
         )
 
         keyed = priced.evaluate('window_spend', per_window=True)
-        assert keyed.columns == ['snapshot_start', 'value']
+        assert keyed.columns == ['snapshot_start', 'value'], 'a reduced expression is one total per window, keyed'
         assert keyed.height == len(priced), 'one total per window, keyed like objective'
         with pytest.raises(sps.errors.SpecsolveError, match=r'not over the windowed dimension.*per_window=True'):
             priced.evaluate('window_spend')
@@ -412,7 +422,7 @@ class TestTheCoordinatesAWindowCuts:
         runs = sps.solve_over(
             windowed(labels), coordinate_sources(coordinates), sps.EachWindow('snapshot', horizon=2, lookahead=0)
         )
-        assert len(runs) == 3
+        assert len(runs) == 3, 'six coordinates in windows of two'
         assert runs.keys == labels[::2], 'a window is keyed by its first coordinate'
         soc = runs.primal('soc', per_window=True)
         assert soc.height == 6, 'three windows of two'
@@ -762,8 +772,10 @@ class TestTheCarry:
             'efficiency': pl.DataFrame({'storage': STORES, 'value': [0.9, 0.75]}),
         }
         runs = sps.solve_over(MULTI_STORE, sources, CARRIED)
-        assert runs.keys == [0, 4, 8]
-        assert set(runs.primal('soc', per_window=True).columns) == {'snapshot_start', 'snapshot', 'storage', 'value'}
+        assert runs.keys == [0, 4, 8], 'three windows of four, keyed where each starts'
+        assert set(runs.primal('soc', per_window=True).columns) == {'snapshot_start', 'snapshot', 'storage', 'value'}, (
+            'the key, then the window and the store'
+        )
 
         def at(name, start, t, store):
             on = (pl.col('snapshot_start') == start) & (pl.col('snapshot') == start + t) & (pl.col('storage') == store)
@@ -809,7 +821,9 @@ class TestTheSliceKey:
         """The caller's word wins over the derived name, unless it is a declared dimension the tables already carry."""
         runs = sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name='case'))
         assert runs.records.columns[0] == 'case'
-        assert set(runs.primal('p').columns) == {'case', 'snapshot', 'generator', 'value'}
+        assert set(runs.primal('p').columns) == {'case', 'snapshot', 'generator', 'value'}, (
+            "the caller's key name, then the columns a single solve writes"
+        )
         with pytest.raises(sps.errors.SpecsolveError, match=r"key_name='generator' is a dimension the spec declares"):
             sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name='generator'))
 

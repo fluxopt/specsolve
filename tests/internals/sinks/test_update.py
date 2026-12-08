@@ -173,7 +173,9 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
         """The loop `update` exists for, where a result owns its read-back and a released model still says its size."""
         before = update_model.solve()
         seen = update_model.metrics()
-        assert (seen.columns, seen.rows) == (len(UPDATE_SNAPSHOTS) * len(UPDATE_GENERATORS), len(UPDATE_SNAPSHOTS))
+        assert (seen.columns, seen.rows) == (len(UPDATE_SNAPSHOTS) * len(UPDATE_GENERATORS), len(UPDATE_SNAPSHOTS)), (
+            'one column per generator and snapshot, one row per snapshot'
+        )
         assert seen.nonzeros == seen.columns, 'one balance row per snapshot, one coefficient per generator in it'
         assert update_model.diagnostics().omissions.is_empty(), 'every declared row reached the solver'
         kept, prices = before.primal('p'), before.dual('power_balance')

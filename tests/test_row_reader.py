@@ -72,7 +72,7 @@ class TestWhatARowSays:
             row = model.row('commit', t=1, g='gas')
             wind = model.row('commit', t=0, g='wind').terms
         assert _terms(row) == [('p', 'g=gas, t=1', 1.0), ('u', 'g=gas, t=1', -200.0)], 'p - p_max*u <= 0'
-        assert (row.sense, row.constant) == ('<=', 0.0)
+        assert (row.sense, row.constant) == ('<=', 0.0), 'a <= row with nothing on its constant side'
         assert dict(zip(wind['variable'], wind['coefficient'], strict=True))['u'] == -40.0, "wind's own bound"
         assert repr(row) == str(row) == COMMIT_GAS, 'a row prints, and echoes at a prompt, as one line'
         assert str(by_name) == str(row), 'one row, one spelling, whatever order its coordinate was given in'

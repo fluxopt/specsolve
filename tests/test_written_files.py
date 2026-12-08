@@ -335,7 +335,9 @@ class TestTheFormatsOwnSpelling:
             direct = model.solve().objective
             model.write(tmp_path / 'model.mps')
         assert '    rhs obj -12.5\n' in (tmp_path / 'model.mps').read_text(), 'the objective row RHS, negated'
-        assert solve_written_file(tmp_path / 'model.mps') == pytest.approx(direct)
+        assert solve_written_file(tmp_path / 'model.mps') == pytest.approx(direct), (
+            'the written file solves to the direct optimum'
+        )
 
     def test_only_the_integer_columns_are_wrapped_in_markers(self, tmp_path):
         """The markers are positional, so what they enclose is checked against the LP file's own ``binary`` section."""

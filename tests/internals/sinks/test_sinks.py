@@ -458,7 +458,7 @@ class TestHowARefusalNamesTheSinks:
     def test_a_solver_whose_package_is_missing_says_what_to_install(self, name: str, monkeypatch) -> None:
         """The table answers without the package, and a solve is told what to do before a model is handed over."""
         monkeypatch.setattr(SOLVERS[name], 'requires', ('a_package_nothing_installs',))
-        assert not SOLVERS[name].is_available()
+        assert not SOLVERS[name].is_available(), 'a package that is not installed makes the solver unavailable'
         assert (sink_refusal_of(SINK_REFUSAL_WITH_A_SET, name) is None) is (name != 'highs'), 'the table still answers'
         what_to_do = {
             'highs': 'highspy ships with specsolve, so a build without it is broken',
