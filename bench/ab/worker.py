@@ -136,9 +136,9 @@ class _Clock:
         self.calls = 0
 
 
-def _column(table: Any, name: str) -> Any:
-    """*name*, or its ``specsolve_`` spelling: a ref before the engine's columns took the prefix names them bare."""
-    return table[name if name in table.columns else f'specsolve_{name}']
+def _column(table: Any, spellings: tuple[str, ...]) -> Any:
+    """The column one of *spellings* names, bare or under ``specsolve_``: the refs an A/B compares spell it as their time did."""
+    return table[next(name for s in spellings for name in (s, f'specsolve_{s}') if name in table.columns)]
 
 
 class _Built:
@@ -153,19 +153,20 @@ class _Built:
     def numbers(self) -> dict[str, np.ndarray]:
         """The fields ``tests/test_order.py`` holds two builds of one model to."""
         tables = _tables(self.model)
+        #: Each field's spellings, oldest first; the first keys the fingerprint, so two refs compare.
         fields = (
-            ('matrix', 'coeff'),
-            ('cols', 'lb'),
-            ('cols', 'ub'),
-            ('quad', 'coeff'),
-            ('rows', 'row'),
-            ('rows', 'constant'),
+            ('matrix', ('coeff', 'coefficient')),
+            ('cols', ('lb',)),
+            ('cols', ('ub',)),
+            ('quad', ('coeff', 'coefficient')),
+            ('rows', ('row',)),
+            ('rows', ('constant',)),
         )
         return {
             'structure': np.frombuffer(tables.structure, dtype=np.uint8),
             'objective_constant': np.array([tables.objective_constant], dtype=np.float64),
             'cost': tables._dense_cost(),
-            **{f'{table}.{column}': _column(getattr(tables, table), column).to_numpy() for table, column in fields},
+            **{f'{table}.{names[0]}': _column(getattr(tables, table), names).to_numpy() for table, names in fields},
         }
 
 

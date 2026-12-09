@@ -12,7 +12,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _parquet as parquet
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from tests.models import BASIS_ONLY, VERTEX
 
 if TYPE_CHECKING:
@@ -164,7 +164,9 @@ class TestEveryFileGoesThroughPyarrowOrIsRefused:
             again = sps.solve_over(study.spec, study.sources, study.axis)
         finally:
             parquet._polars_has_parquet.cache_clear()
-        assert study.records.drop(RUN).equals(runs.records.drop(RUN)), 'every record, its timestamp included'
+        assert study.records.drop(InternalColumn.RUN).equals(runs.records.drop(InternalColumn.RUN)), (
+            'every record, its timestamp included'
+        )
         assert study.primal('p').equals(runs.primal('p')), 'and every value'
         assert again.records['objective'].to_list() == pytest.approx(runs.records['objective'].to_list()), (
             'and it solves again from what the archive holds'

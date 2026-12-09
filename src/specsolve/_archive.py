@@ -34,7 +34,7 @@ from specsolve._archive_layout import (
 )
 from specsolve._collect import collected
 from specsolve._inputs import as_program, expression_node
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sweep.axes import as_built, axis_from, carry_plan
 from specsolve._sweep.sweep import Sweep, read_sweep_answer, with_key
 from specsolve.errors import LayoutError, SpecsolveError
@@ -159,7 +159,7 @@ def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
     _refuse_other_inputs(under, archive)
     spec = to_spec(under / SPEC_MEMBER)
     sources: dict[str, Source] = {
-        member.stem: parquet.read(member).drop(RUN, strict=False) if eager else member
+        member.stem: parquet.read(member).drop(InternalColumn.RUN, strict=False) if eager else member
         for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
     }
     axis_member = under / AXIS_MEMBER

@@ -28,7 +28,7 @@ from specsolve._api import attach_sources
 from specsolve._clock import untimed
 from specsolve._engine import readback
 from specsolve._engine.assembly import Measured, build
-from specsolve._names import COL
+from specsolve._names import InternalColumn
 from specsolve._sinks import WRITERS
 from specsolve._sinks.highs import Highs
 
@@ -165,7 +165,7 @@ def sink_tables(program: Any) -> BuiltModel:
     n_full = 6 * 4
     print('\n    where "p_max > 0" is not a mask array — it is row absence:')
     print(f'    p has {variables.height} rows, not {n_full}: retired oil never becomes a column.')
-    print(_indent(variables.sort(COL).head(4)))
+    print(_indent(variables.sort(InternalColumn.COL).head(4)))
     return built
 
 
