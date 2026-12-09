@@ -184,28 +184,18 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced; one that raises returns no model.
 
-        A variable builds after the variables its ``where:`` reads, a cycle
-        ending the walk, and in the program's order otherwise. Quadratic
-        constraints build last, so their rows are a contiguous tail a sink
-        takes as a slice. The matrix and ``rows`` leave in ``(row, col)``
-        order, as ``SinkTables`` promises its sinks.
+        Variables build in [`_variable_order`][]. Quadratic constraints build
+        last, so their rows are a contiguous tail a sink takes as a slice. The
+        matrix and ``rows`` leave in ``(row, col)`` order, as ``SinkTables`` promises.
         """
-        variables, seen, order = self.program.variables, set[str](), list[str]()
-
-        def place(name: str) -> None:
-            if name not in seen:
-                seen.add(name)
-                where = variables[name].where
-                for read in [n for n in variables if where is not None and n in where.names_read]:
-                    place(read)
-                order.append(name)
-
-        for name in variables:
-            place(name)
+        variables = self.program.variables
         with in_memory(self.collects_in_memory):
-            cols = [self._timed('variables', name, self._build_variable, name, variables[name]) for name in order]
+            cols = [
+                self._timed('variables', name, self._build_variable, name, variables[name])
+                for name in _variable_order(variables)
+            ]
             sets = [
-                self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
+                self._timed('sos', name, self._build_sos, s, variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
@@ -217,20 +207,19 @@ class Assembly:
                 else self._timed('objective', None, self._build_objective, o)
             )
 
-        stacked = conditions.in_position_order(_stack([m for _, m, _ in built if m is not None], 'matrix'), ROW)
+        stacked = _in_row_order([m for _, m, _ in built], 'matrix')
         matrix_starts = _row_starts(stacked, self.n_rows)
         matrix = stacked.select(COL, COEFF).rechunk()
         self.lap('build', 'matrix', None)
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
         self.measured.nonzeros = matrix.height
-        qmatrix = _stack([q for _, _, q in built if q is not None], 'qmatrix')
         tables = sinks.SinkTables(
             cols=_stack(cols, 'cols'),
             obj=obj,
             quad=quad,
-            qmatrix=conditions.in_position_order(qmatrix, ROW),
-            rows=conditions.in_position_order(_stack([r for r, _, _ in built], 'rows'), ROW),
+            qmatrix=_in_row_order([q for _, _, q in built], 'qmatrix'),
+            rows=_in_row_order([r for r, _, _ in built], 'rows'),
             matrix=matrix,
             sos=_stack(sets, 'sos'),
             row_starts=matrix_starts,
@@ -262,12 +251,9 @@ class Assembly:
             self.lap('build', 'splice', None)
             for name, v in self.program.variables.items():
                 placement = self.variables[name]
-                bounds = (b for b in (v.lower, v.upper) if b is not None)
-                if placement.height and program.parameters_of(*bounds) & set(changed):
+                if placement.height and _bound_parameters(v) & set(changed):
                     share = self._timed('variables', name, self._bounds, name, v, placement)
-                    cols = pl.concat(
-                        [cols.slice(0, placement.start), share, cols.slice(placement.start + placement.height)]
-                    )
+                    cols = _spliced(cols, placement.start, placement.start + placement.height, share)
             for name, c in self.program.constraints.items():
                 if self.constraints[name].height and program.parameters_of(c.lhs, c.rhs) & set(changed):
                     rows, matrix, starts = self._timed(
@@ -295,11 +281,7 @@ class Assembly:
     def _spliced_constraint(
         self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
     ) -> tuple[pl.DataFrame, pl.DataFrame, Ints]:
-        """*rows*, *matrix* and its row *starts* with constraint *name*'s share read again, its coefficients where *changed* scales one.
-
-        A coefficient that falls to zero leaves the matrix, so the rows after
-        the share move by the difference.
-        """
+        """*rows*, *matrix* and its row *starts* with constraint *name*'s share read again, its coefficients where *changed* scales one."""
         placement, c = self.constraints[name], self.program.constraints[name]
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
@@ -308,12 +290,9 @@ class Assembly:
         lo, hi = placement.start, placement.start + placement.height
         at = rows.get_column(ROW)
         first_row, last_row = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
-        rows = pl.concat([rows.slice(0, first_row), share, rows.slice(last_row)])
+        rows = _spliced(rows, first_row, last_row, share)
         if coefficients is not None:
-            first, last = int(starts[lo]), int(starts[hi])
-            matrix = pl.concat([matrix.slice(0, first), coefficients.select(COL, COEFF), matrix.slice(last)]).rechunk()
-            owned = _row_starts(coefficients.with_columns(pl.col(ROW) - lo), hi - lo) + first
-            starts = np.concatenate([starts[:lo], owned, starts[hi + 1 :] + (int(owned[-1]) - last)])
+            matrix, starts = _respliced(matrix, starts, lo, hi, coefficients)
         return rows, matrix, starts
 
     def _timed[**P, R](
@@ -459,38 +438,17 @@ class Assembly:
         linear, quadratic = terms.linear, terms.quadratic
         subject = f"constraint '{name}'"
         divisors = divisor_parameters(c.lhs, c.rhs)
-        built_rows = [
-            p.table.join(placement.table.select(*p.dims), on=list(p.dims), how='semi')
-            if p.dims
-            else p.table.join(placement.table.select(ROW).head(1), how='cross')
-            for p in terms.constant
-        ]
+        counted = undefined_constant_counts(_narrowed_to_rows(placement.table, terms.constant), divisors)
         rows_query, gaps = constant_query(self.scope, placement.table, terms.constant, c)
-        computed = (
-            self._computed_coefficients(c, placement.start, linear[0]) if placement.dense and len(linear) == 1 else None
+        computed = self._computed_coefficients(c, placement, linear)
+        queries = (
+            ((ROW, COL), None if computed is not None else self._linear_query(placement, linear)),
+            ((ROW, COL_L, COL_R), self._quadratic_query(placement, quadratic)),
         )
-        asked: dict[tuple[str, ...], pl.LazyFrame] = {}
-        if computed is None and (query := self._linear_query(placement, linear)) is not None:
-            asked[ROW, COL] = query
-        if quadratic:
-            stacked = pl.concat(
-                self._placed(placement, p).select(ROW, *_ordered_pair(), pl.col(COEFF).cast(pl.Float64))
-                for p in quadratic
-            )
-            sizes = (placement.start + placement.height, self.n_cols, self.n_cols)
-            asked[ROW, COL_L, COL_R] = _sorted_query(stacked, (ROW, COL_L, COL_R), sizes)
-        constants, (built,), shares = collected_groups(
-            undefined_constant_counts(built_rows, divisors), [rows_query], asked.values()
-        )
+        asked = {keys: query for keys, query in queries if query is not None}
+        constants, (built,), shares = collected_groups(counted, [rows_query], asked.values())
         refuse_undefined(constants, divisors, subject)
-        if gaps:
-            owed = [parameters for column, parameters in gaps.items() if built.get_column(column).any()]
-            if owed:
-                uncovered = int(built.select(pl.any_horizontal(list(gaps)).sum()).item())
-                names = ', '.join(sorted(frozenset[str]().union(*owed)))
-                raise DataError(uncovered_constant_message(names, uncovered, subject))
-            built = built.drop(list(gaps))
-        rows = conditions.in_position_order(built, ROW)
+        rows = conditions.in_position_order(_refuse_uncovered(built, gaps, subject), ROW)
         self.measured.constant[name] = _magnitude_range(rows, 'constant')
         if not linear and not quadratic:
             return rows, None, None
@@ -515,40 +473,54 @@ class Assembly:
         ]
         return _sorted_query(pl.concat(tables), (ROW, COL), (placement.start + placement.height, self.n_cols))
 
-    def _computed_coefficients(self, c: program.Constraint, start: int, p: Term) -> pl.DataFrame | None:
-        """The coefficients of *c*, whose one term *p* is a signed variable or a sum of one, computed in row order.
+    def _quadratic_query(self, placement: Placement, quadratic: Sequence[Term]) -> pl.LazyFrame | None:
+        """*quadratic* placed on *placement*'s rows as ``(row, col_l, col_r, coeff)``, one row per unordered pair, sorted in its query; ``None`` without a term."""
+        if not quadratic:
+            return None
+        stacked = pl.concat(
+            self._placed(placement, p).select(ROW, *_ordered_pair(), pl.col(COEFF).cast(pl.Float64)) for p in quadratic
+        )
+        sizes = (placement.start + placement.height, self.n_cols, self.n_cols)
+        return _sorted_query(stacked, (ROW, COL_L, COL_R), sizes)
 
-        ``None`` unless *p* has *c*'s dimensions and the variable has a column
-        and is dense, or its presence is keyed by adjacent dimensions the sum
-        removes. Then a row and a column are both row-major positions, listed
-        by [`Positions.grid`][specsolve._attached.Positions.grid] with no join
-        and no sort; the kept coordinates count as one digit, on the first
-        dimension the condition reads.
+    def _computed_coefficients(
+        self, c: program.Constraint, rows: Placement, linear: Sequence[Term]
+    ) -> pl.DataFrame | None:
+        """The coefficients of *c*, built at every coordinate of *rows*, whose one *linear* term is a signed variable or a sum of one, computed in row order.
+
+        ``None`` unless that term has *c*'s dimensions and the variable's
+        columns list in row order under the sum ([`_listed_in_row_order`][]).
         """
-        signed = p.signed_variable
-        if signed is None or set(p.dims) != set(c.dims):
+        if not rows.dense or len(linear) != 1:
+            return None
+        signed = linear[0].signed_variable
+        if signed is None or set(linear[0].dims) != set(c.dims):
             return None
         name, sign = signed
         placement = self.variables[name]
-        condition_dims = () if placement.present is None else placement.present.keys
-        over = tuple(d for d in placement.dims if d not in c.dims)
-        first = placement.dims.index(condition_dims[0]) if condition_dims else 0
-        if (
-            not placement.height
-            or not set(condition_dims) <= set(over)
-            or placement.dims[first : first + len(condition_dims)] != condition_dims
-        ):
+        if not _listed_in_row_order(placement, c.dims):
             return None
+        return self._coefficient_grid(placement, c.dims, rows.start, sign)
+
+    def _coefficient_grid(self, placement: Placement, dims: tuple[str, ...], start: int, sign: float) -> pl.DataFrame:
+        """Each column of *placement* beside the row over *dims* it sums into, from *start*, at coefficient *sign*.
+
+        A row and a column are both row-major positions, listed by
+        [`Positions.grid`][specsolve._attached.Positions.grid] with no join
+        and no sort; the coordinates a condition keeps count as one digit, on
+        the first dimension it reads.
+        """
+        condition_dims = () if placement.present is None else placement.present.keys
+        over = tuple(d for d in placement.dims if d not in dims)
         sizes = {d: self.attached.dimensions[d].size for d in placement.dims}
         kept = placement.height // math.prod(sizes[d] for d in placement.dims if d not in condition_dims)
         sizes |= dict.fromkeys(condition_dims[1:], 1) | dict.fromkeys(condition_dims[:1], kept)
+        rows = np.arange(start, start + math.prod(sizes[d] for d in dims))
         return pl.DataFrame(
             {
-                ROW: np.repeat(
-                    np.arange(start, start + math.prod(sizes[d] for d in c.dims)), math.prod(sizes[d] for d in over)
-                ),
+                ROW: np.repeat(rows, math.prod(sizes[d] for d in over)),
                 COL: placement.start
-                + Positions(placement.dims, tuple(sizes[d] for d in placement.dims)).grid((*c.dims, *over)),
+                + Positions(placement.dims, tuple(sizes[d] for d in placement.dims)).grid((*dims, *over)),
                 COEFF: np.full(placement.height, sign),
             }
         )
@@ -583,18 +555,7 @@ class Assembly:
         divisors = divisor_parameters(o.expression)
         counted = undefined_constant_counts([p.table for p in terms.constant], divisors)
         sums = [p.table.select(pl.col(CONSTANT).sum()) for p in terms.constant]
-        parts = {
-            (COL_L, COL_R): [_without_zeros(p.table).select(*_ordered_pair(), pl.col(COEFF)) for p in terms.quadratic],
-            (COL,): [
-                _without_zeros(p.table).select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF))
-                for p in terms.linear
-            ],
-        }
-        asked = {
-            keys: pl.concat(tables) if keys == (COL,) else _sorted_query(pl.concat(tables), keys, (self.n_cols,) * 2)
-            for keys, tables in parts.items()
-            if tables
-        }
+        asked = self._objective_queries(terms)
         constants, totals, shares = collected_groups(counted, sums, asked.values())
         refuse_undefined(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
@@ -605,6 +566,21 @@ class Assembly:
         linear, self.measured.objective_range = collapsed.get((COL,), (_stack([], 'obj'), None))
         quad, _ = collapsed.get((COL_L, COL_R), (_stack([], 'quad'), None))
         return linear, quad, constant
+
+    def _objective_queries(self, terms: ExpressionTerms) -> dict[tuple[str, ...], pl.LazyFrame]:
+        """The objective's quadratic part sorted by its pair, and its linear part in no order, each only where it has a term."""
+        parts = {
+            (COL_L, COL_R): [_without_zeros(p.table).select(*_ordered_pair(), pl.col(COEFF)) for p in terms.quadratic],
+            (COL,): [
+                _without_zeros(p.table).select(pl.col(COL).cast(_DTYPES[COL]).alias(COL), pl.col(COEFF))
+                for p in terms.linear
+            ],
+        }
+        return {
+            keys: pl.concat(tables) if keys == (COL,) else _sorted_query(pl.concat(tables), keys, (self.n_cols,) * 2)
+            for keys, tables in parts.items()
+            if tables
+        }
 
 
 def numbers_only(
@@ -624,35 +600,102 @@ def numbers_only(
     and a constraint it feeds must have built every row it indexed, as its
     checks ran on those rows.
     """
-    structural: set[str] = set(specialized_on(compiled))
-    for c in compiled.constraints.values():
-        if declares_quadratic(c):
-            structural |= _coefficient_parameters(c)
-        for node in program.walk(c.lhs, c.rhs):
-            if isinstance(node, program.Translate | program.WindowSum):
-                amount = node.offset if isinstance(node, program.Translate) else node.width
-                if isinstance(amount, str):
-                    structural.add(amount)
     specialized = built.attached.program
-    if not set(changed) <= set(specialized.parameters) or set(changed) & structural:
+    if not set(changed) <= set(specialized.parameters) or set(changed) & _structural_parameters(compiled):
         return False
     if any(
         name in measured.omitted and program.parameters_of(c.lhs, c.rhs) & set(changed)
         for name, c in specialized.constraints.items()
     ):
         return False
+    return all(_same_coordinates(built.attached, attached, name, specialized.parameters[name].dims) for name in changed)
 
-    def same_coordinates(name: str) -> bool:
-        dims = specialized.parameters[name].dims
-        if built.attached.parameter_rows[name] != attached.parameter_rows[name]:
-            return False
-        if not dims:
-            return True
-        before = built.attached.parameters[name].select(*dims)
-        new = attached.parameters[name].select(*dims).join(before, on=list(dims), how='anti')
-        return new.select(pl.len()).pipe(collected).item() == 0
 
-    return all(same_coordinates(name) for name in changed)
+def _structural_parameters(compiled: Program) -> frozenset[str]:
+    """The parameters that decide which coordinates exist or scale a quadratic row, which a splice cannot read again.
+
+    Those *compiled* is [`specialized_on`][], the amount of a shift or a
+    window, and a coefficient of a quadratic constraint.
+    """
+    names: set[str] = set(specialized_on(compiled))
+    for c in compiled.constraints.values():
+        if declares_quadratic(c):
+            names |= _coefficient_parameters(c)
+        for node in program.walk(c.lhs, c.rhs):
+            if isinstance(node, program.Translate | program.WindowSum):
+                amount = node.offset if isinstance(node, program.Translate) else node.width
+                if isinstance(amount, str):
+                    names.add(amount)
+    return frozenset(names)
+
+
+def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, dims: tuple[str, ...]) -> bool:
+    """Whether parameter *name* is attached at the coordinates it was: a repeated coordinate is refused, so equal heights and nothing new is the same set."""
+    if before.parameter_rows[name] != now.parameter_rows[name]:
+        return False
+    if not dims:
+        return True
+    new = now.parameters[name].select(*dims).join(before.parameters[name].select(*dims), on=list(dims), how='anti')
+    return new.select(pl.len()).pipe(collected).item() == 0
+
+
+def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
+    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
+
+    A ``where:`` that names a variable reads the coordinates it was built at,
+    so it cannot build first. A name is placed once, so a cycle ends the walk.
+    """
+    seen, order = set[str](), list[str]()
+
+    def place(name: str) -> None:
+        if name not in seen:
+            seen.add(name)
+            where = variables[name].where
+            for read in [n for n in variables if where is not None and n in where.names_read]:
+                place(read)
+            order.append(name)
+
+    for name in variables:
+        place(name)
+    return order
+
+
+def _bound_parameters(v: program.Variable) -> frozenset[str]:
+    """The parameters *v*'s bounds read."""
+    return program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
+
+
+def _listed_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
+    """Whether a variable's columns, summed onto *dims*, list in row order with no join and no sort.
+
+    It must have a column, and be built at every coordinate or have its
+    presence keyed by adjacent dimensions the sum removes.
+    """
+    condition_dims = () if placement.present is None else placement.present.keys
+    over = tuple(d for d in placement.dims if d not in dims)
+    first = placement.dims.index(condition_dims[0]) if condition_dims else 0
+    return (
+        bool(placement.height)
+        and set(condition_dims) <= set(over)
+        and placement.dims[first : first + len(condition_dims)] == condition_dims
+    )
+
+
+def _spliced(table: pl.DataFrame, lo: int, hi: int, share: pl.DataFrame) -> pl.DataFrame:
+    """*table* with its rows ``[lo, hi)`` replaced by *share*."""
+    return pl.concat([table.slice(0, lo), share, table.slice(hi)])
+
+
+def _respliced(matrix: pl.DataFrame, starts: Ints, lo: int, hi: int, share: pl.DataFrame) -> tuple[pl.DataFrame, Ints]:
+    """The CSR *matrix* and its *starts* with rows ``[lo, hi)`` owning *share*, ``(row, col, coeff)`` in that order.
+
+    A coefficient that falls to zero leaves the matrix, so the rows after
+    *hi* move by the difference.
+    """
+    first, last = int(starts[lo]), int(starts[hi])
+    spliced = pl.concat([matrix.slice(0, first), share.select(COL, COEFF), matrix.slice(last)]).rechunk()
+    owned = _row_starts(share.with_columns(pl.col(ROW) - lo), hi - lo) + first
+    return spliced, np.concatenate([starts[:lo], owned, starts[hi + 1 :] + (int(owned[-1]) - last)])
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
@@ -733,6 +776,32 @@ def constant_query(
         *gaps,
     )
     return built, gaps
+
+
+def _narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyFrame]:
+    """Each constant term cut to the *rows* built, before a sum hides a null; one with no dimensions only where a row is."""
+    return [
+        p.table.join(rows.select(*p.dims), on=list(p.dims), how='semi')
+        if p.dims
+        else p.table.join(rows.select(ROW).head(1), how='cross')
+        for p in terms
+    ]
+
+
+def _refuse_uncovered(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]], subject: str) -> pl.DataFrame:
+    """[`constant_query`][]'s rows, collected, without their gap columns.
+
+    Raises:
+        DataError: A constant term with no value at a row it is owed.
+    """
+    if not gaps:
+        return built
+    owed = [parameters for column, parameters in gaps.items() if built.get_column(column).any()]
+    if owed:
+        uncovered = int(built.select(pl.any_horizontal(list(gaps)).sum()).item())
+        names = ', '.join(sorted(frozenset[str]().union(*owed)))
+        raise DataError(uncovered_constant_message(names, uncovered, subject))
+    return built.drop(list(gaps))
 
 
 def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
@@ -819,6 +888,11 @@ def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:
     rows = ordered.get_column(ROW).cast(pl.Int64).rechunk()
     wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
     return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
+
+
+def _in_row_order(shares: Sequence[pl.DataFrame | None], kind: str) -> pl.DataFrame:
+    """Every constraint's share of sink table *kind* stacked, then put in row order; a constraint without one adds none."""
+    return conditions.in_position_order(_stack([share for share in shares if share is not None], kind), ROW)
 
 
 def _stack(tables: list[pl.DataFrame], kind: str) -> pl.DataFrame:
