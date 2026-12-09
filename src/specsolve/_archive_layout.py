@@ -304,7 +304,7 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     ``path`` and ``column`` are the key, because a constraint may share its
     name with a parameter. A sweep's directory of slices is read off its first
     slice. A column's dimension is the one the spec declares for it, else the
-    one *axis_dims* gives, else the dimension of its own name.
+    one *axis_dims* gives.
     ``answer/horizon.parquet`` has a row though the spec declares nothing for it.
     """
     files = _catalog_files(program, tree)
@@ -312,14 +312,13 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     if (tree / horizon).is_file():
         why = "the labels of the windowed dimension in each window's horizon, by window"
         files.append((horizon, _Cataloged('horizon', 'window', why, None, {})))
-    named = {name: name for name in program.dimensions}
     rows = [
         row
         for path, entry in files
         for row in _rows(
             (run, path, entry.name, entry.kind, entry.description, entry.dtype),
             tree / path,
-            {**named, **axis_dims, **entry.dims},
+            {**axis_dims, **entry.dims},
         )
     ]
     schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
