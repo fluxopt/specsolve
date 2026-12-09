@@ -234,7 +234,7 @@ class TestMakingACarriedBasisOneASolverTakes:
         self, columns: list[int], rows: list[int], expected: tuple
     ) -> None:
         counted = _counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
-        assert ([*counted[0]], [*counted[1]]) == expected, (
+        assert ([*counted.columns], [*counted.rows]) == expected, (
             'a surplus leaves from the columns, a shortfall enters as rows'
         )
 

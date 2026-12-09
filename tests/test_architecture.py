@@ -823,7 +823,7 @@ class TestEveryPlanNode:
 DELIBERATE_LAZY_IMPORTS: dict[tuple[str, str], str] = {
     ('_engine/conditions.py', 'specsolve._engine.queries'): (
         'the same comparison on the relational lane, and the query builder reads this module for the condition '
-        'walk and the carrier both of its walks join on'
+        'query and the carrier both of its relation joins join on'
     ),
 }
 

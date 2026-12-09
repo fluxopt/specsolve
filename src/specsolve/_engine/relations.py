@@ -1,4 +1,4 @@
-"""A relation's table as a walk reads it, and the shifts along a dimension's own order.
+"""A relation's table as a relation join reads it, and the shifts along a dimension's own order.
 
 A `JoinColumns` names roles and an operand carries dimension names: this
 module is the one place a role becomes a column.
@@ -29,7 +29,7 @@ GROUP_SIZE = '__group size__'
 
 
 def landing(dim: str) -> str:
-    """The column a dimension a walk adds waits under until the one it drops is gone, as a self-map needs."""
+    """The column a dimension a relation join adds waits under until the one it drops is gone, as a self-map needs."""
     return f'__landing {dim}__'
 
 
@@ -41,7 +41,7 @@ def mapping(relations: Mapping[str, pl.LazyFrame], columns: program.JoinColumns)
     )
 
 
-def walk_join(
+def relation_join(
     table: pl.LazyFrame,
     mapping: pl.LazyFrame,
     columns: program.JoinColumns,
@@ -143,7 +143,7 @@ def shift_keys(scope: Scope, s: program.Translate | program.WindowSum) -> tuple[
 
     The dimension stepped along, a partition's joined dimensions, and a named
     offset's or width's own dimensions, less the ones a partition groups into,
-    which it reads under the group column ([`_named_amount`][]).
+    which it reads under the group column ([`_Amount`][]).
     """
     amount = s.offset if isinstance(s, program.Translate) else s.width
     named = scope.program.parameters[amount].dims if isinstance(amount, str) else ()
@@ -164,7 +164,7 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
     refuse_a_term_without_the_dims(p, [s.along], context, f'sum_back(along={s.along!r})')
     grouping = Grouping.of(scope.attached, s.along, s.partition)
     width = s.width if isinstance(s.width, str) else None
-    widths, keys = _named_amount(scope, grouping, width) if width is not None else (None, list[str]())
+    widths = _Amount.of(scope, grouping, width) if width is not None else None
     lags = _lags(scope, s)
     moved = pl.col(GROUP_RANK) + pl.col('#lag')
     if s.wrap:
@@ -174,7 +174,7 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
         table = table.join(lags, how='cross')
         if widths is None:
             return table
-        return join_on(table, widths, keys, 'inner').filter(pl.col('#lag') < pl.col('#amount'))
+        return join_on(table, widths.table, widths.keys, 'inner').filter(pl.col('#lag') < pl.col('#amount'))
 
     table = grouping.remap(p.table, p.carried, p.dims, moved=moved, prepared=lagged)
     if width is None or not scope.absent(width):
@@ -199,9 +199,9 @@ def _widths_defined(scope: Scope, grouping: Grouping, name: str) -> Presence:
     Read off the grouping's table, which holds only the coordinates a
     partition places, and through the group column for a per-group width.
     """
-    widths, keys = _named_amount(scope, grouping, name)
-    own = [key for key in keys if key not in grouping.key]
-    defined = join_on(grouping.table, widths, [key for key in keys if key in grouping.key], 'inner')
+    widths = _Amount.of(scope, grouping, name)
+    own = [key for key in widths.keys if key not in grouping.key]
+    defined = join_on(grouping.table, widths.table, [key for key in widths.keys if key in grouping.key], 'inner')
     coordinates = defined.select(pl.col(LABEL).alias(grouping.dimension), *grouping.joined, *own).unique()
     return Presence(coordinates, (*grouping.keys, *own))
 
@@ -238,7 +238,8 @@ class _Edge:
     scope: Scope
     shift: program.Translate
     grouping: Grouping
-    offsets: tuple[pl.LazyFrame, list[str]] | None
+    #: ``None`` for an offset that is a number.
+    offsets: _Amount | None
     keys: tuple[str, ...]
 
     @classmethod
@@ -249,7 +250,7 @@ class _Edge:
             return cls(scope, s, grouping, None, tuple(dict.fromkeys((s.along, *grouping.joined))))
         offset_dims = tuple(d for d in scope.program.parameters[s.offset].dims if d not in grouping.columns)
         keys = tuple(dict.fromkeys((s.along, *offset_dims, *grouping.joined)))
-        return cls(scope, s, grouping, _named_amount(scope, grouping, s.offset), keys)
+        return cls(scope, s, grouping, _Amount.of(scope, grouping, s.offset), keys)
 
     def remap(self, source: pl.LazyFrame, carried: Sequence[str], dims: tuple[str, ...]) -> pl.LazyFrame:
         """*source* moved by the offset inside its group; a named offset is one more join, on keys *source* carries."""
@@ -259,7 +260,7 @@ class _Edge:
             moved = (moved % pl.col(GROUP_SIZE) + pl.col(GROUP_SIZE)) % pl.col(GROUP_SIZE)
 
         def offsetted(table: pl.LazyFrame) -> pl.LazyFrame:
-            return table if offsets is None else join_on(table, *offsets, 'inner')
+            return table if offsets is None else join_on(table, offsets.table, offsets.keys, 'inner')
 
         return self.grouping.remap(source, carried, dims, moved=moved, prepared=offsetted)
 
@@ -311,8 +312,8 @@ class _Edge:
         s, grouping = self.shift, self.grouping
         table, position, span = grouping.table, pl.col(GROUP_RANK), pl.col(GROUP_SIZE)
         if self.offsets is not None:
-            amounts, amount_keys = self.offsets
-            table = join_on(table, amounts, [key for key in amount_keys if key in grouping.key], 'inner')
+            on = [key for key in self.offsets.keys if key in grouping.key]
+            table = join_on(table, self.offsets.table, on, 'inner')
             offset = pl.col('#amount')
         else:
             assert not isinstance(s.offset, str)
@@ -325,12 +326,23 @@ class _Edge:
         return table.select(pl.col(LABEL).alias(s.along), *(d for d in self.keys if d != s.along))
 
 
-def _named_amount(scope: Scope, grouping: Grouping, name: str) -> tuple[pl.LazyFrame, list[str]]:
-    """A named offset's or width's values as ``#amount``, and their keys: a grouped dimension under its group column."""
-    dims = scope.program.parameters[name].dims
-    keys = [grouping.columns.get(d, d) for d in dims]
-    table = scope.attached.parameters[name].select(
-        *(pl.col(d).alias(key) for d, key in zip(dims, keys, strict=True)),
-        pl.col(VALUE).cast(pl.Int64).alias('#amount'),
-    )
-    return table, keys
+@dataclass(frozen=True)
+class _Amount:
+    """A named offset's or width's values as ``#amount``, and the keys a [`Grouping`][]'s table reads them by.
+
+    A grouped dimension is read under its group column, since no table
+    carries it.
+    """
+
+    table: pl.LazyFrame
+    keys: list[str]
+
+    @classmethod
+    def of(cls, scope: Scope, grouping: Grouping, name: str) -> _Amount:
+        dims = scope.program.parameters[name].dims
+        keys = [grouping.columns.get(d, d) for d in dims]
+        table = scope.attached.parameters[name].select(
+            *(pl.col(d).alias(key) for d, key in zip(dims, keys, strict=True)),
+            pl.col(VALUE).cast(pl.Int64).alias('#amount'),
+        )
+        return cls(table, keys)

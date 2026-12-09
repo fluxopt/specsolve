@@ -15,7 +15,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, walk_join
+from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, relation_join
 from specsolve._engine.scope import UNIT, join_on, missing_value, position_column
 from specsolve._engine.terms import PRESENT, Presence, where_present
 from specsolve._messages import position_out_of_range_message, short_groups_message
@@ -103,7 +103,7 @@ def _settled(scope: Scope, atom: program.ParameterDefined | program.ParameterCom
 
 
 def _parameter_alias(parameter: str) -> str:
-    """The column a parameter's value is joined onto a walk's table under."""
+    """The column a parameter's value is joined onto a condition query's table under."""
     return f'__where {parameter}__'
 
 
@@ -119,13 +119,13 @@ def query_condition(
     atoms = (program.ParameterComparison, program.ParameterDefined, program.VariableDefined)
     names = {a.name for a in mask.conjuncts if isinstance(a, atoms)}
     certain = frozenset(name for name in names if _false_without_a_row(mask, name, scope))
-    walker = _ConditionWalk(scope, table, dims, certain, {_parameter_alias(name) for name in carried})
-    condition = walker.walk(mask.root)
-    return walker.table, condition
+    query = _ConditionQuery(scope, table, dims, certain, {_parameter_alias(name) for name in carried})
+    condition = query.condition(mask.root)
+    return query.table, condition
 
 
 @dataclass
-class _ConditionWalk:
+class _ConditionQuery:
     """One call of [`query_condition`][]: each leaf joins what it compares onto *table* once, under an alias.
 
     *certain* are the names the condition is false without; *serial* numbers
@@ -183,8 +183,8 @@ class _ConditionWalk:
         """A true-only reduction joined on by *on*: a coordinate it has no row for reads as false."""
         return pl.col(self._join_reduction(label, build, on)).fill_null(value=False)
 
-    def walk(self, p: program.Condition) -> pl.Expr:
-        """*p* as a boolean column of the walk's table, its leaves joined on as they are reached."""
+    def condition(self, p: program.Condition) -> pl.Expr:
+        """*p* as a boolean column of the query's table, its leaves joined on as they are reached."""
         scope = self.scope
         if isinstance(p, program.ParameterComparison):
             return _COMPARED[p.op](self._parameter_value(p.name), pl.lit(p.value))
@@ -218,13 +218,13 @@ class _ConditionWalk:
         if isinstance(p, program.BooleanLiteral):
             return pl.lit(value=p.value)
         if isinstance(p, program.ConditionReference):
-            return self.walk(p.body)
+            return self.condition(p.body)
         if isinstance(p, program.And):
-            return self.walk(p.left) & self.walk(p.right)
+            return self.condition(p.left) & self.condition(p.right)
         if isinstance(p, program.Or):
-            return self.walk(p.left) | self.walk(p.right)
+            return self.condition(p.left) | self.condition(p.right)
         if isinstance(p, program.Not):
-            return ~self.walk(p.operand).fill_null(value=False)
+            return ~self.condition(p.operand).fill_null(value=False)
         assert_never(p)
 
     def _parameter_value(self, name: str) -> pl.Expr:
@@ -308,7 +308,7 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
     """One side of a comparison of expressions as ``(dims…, CONSTANT)``, and the dimensions it is keyed by.
 
     Read by the query builder, so it cannot drift from the rows; its terms
-    are added so that a null spreads, which the walk reads as false.
+    are added so that a null spreads, which the join reads as false.
     """
     # in-function: the query builder imports this module
     from specsolve._engine.queries import QueryBuilder
@@ -340,7 +340,7 @@ def _joined(scope: Scope, p: program.JoinedCondition, alias: str) -> pl.LazyFram
     """Where the operand holds at the coordinate the relation maps each one to, true-only: an unmapped one has no row."""
     dims = scope.in_dimension_order(p.operand.dims)
     relation, passed = mapping(scope.attached.relations, p.columns), narrowed(scope, dims, p.operand).select(*dims)
-    return walk_join(passed.with_columns(pl.lit(value=True).alias(alias)), relation, p.columns, dims, [alias])[0]
+    return relation_join(passed.with_columns(pl.lit(value=True).alias(alias)), relation, p.columns, dims, [alias])[0]
 
 
 def _defined(column: pl.Expr, dtype: program.ParameterDtype) -> pl.Expr:

@@ -601,7 +601,7 @@ class Result:
         tables = self._readable(kind, what)
         if (absent := whole_kind_reason(self._answer.reasons, kind)) is not None:
             raise SpecsolveError(absent)
-        if OUTPUT_KINDS.get(kind) == 'basis' and not tables:
+        if kind in kinds_of({'basis'}) and not tables:
             raise SpecsolveError(NO_BASIS)
         return tables
 
@@ -669,7 +669,7 @@ class Result:
         The metrics are the archive's to write, once every other member is.
         """
         self._unclosed('the solution')
-        write_format(out, frozenset(OUTPUT_KINDS[kind] for kind in self._answer.tables if kind in OUTPUT_KINDS))
+        write_format(out, frozenset(OUTPUT_KINDS[kind].output for kind in self._answer.tables if kind in OUTPUT_KINDS))
         write_spec(out, self._spec)
         whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
         write_answer(out, replace(whole, metrics=None), write)

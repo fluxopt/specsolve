@@ -16,7 +16,7 @@ from mathspec import program
 import specsolve as sps
 from specsolve import _sinks as sinks
 from specsolve._sinks import SOLVERS, writers
-from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Capability
+from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Capability, Refusal
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.tables import ranges
 from specsolve._sinks.writers import NUMBERED, _term, number
@@ -382,18 +382,20 @@ class TestWhatADescriptorAnswers:
         assert 'quadratic_constraint' not in HIGHS_SHAPED.supports
 
     def test_missing_names_only_what_is_required_and_absent(self, monkeypatch):
-        assert _refused_by(HIGHS_SHAPED, {'sos', 'quadratic_objective'}, monkeypatch) == (['sos'], False), (
-            'the supported half of the requirement is not named'
-        )
-        assert _refused_by(HIGHS_SHAPED, {'quadratic_constraint'}, monkeypatch) == (['quadratic_constraint'], False), (
-            'an absent capability is named on its own'
-        )
+        assert _refused_by(HIGHS_SHAPED, {'sos', 'quadratic_objective'}, monkeypatch) == Refusal(
+            ['sos'], together=False
+        ), 'the supported half of the requirement is not named'
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_constraint'}, monkeypatch) == Refusal(
+            ['quadratic_constraint'], together=False
+        ), 'an absent capability is named on its own'
 
     def test_missing_reads_in_vocabulary_order_not_the_callers(self, monkeypatch):
         """A refusal naming two capabilities reads the same whichever order the requirements were collected in."""
         ordered = ['nonconvex_quadratic_objective', 'quadratic_constraint']
-        assert _refused_by(EMPTY, ordered, monkeypatch) == (ordered, False), 'both are named, in vocabulary order'
-        assert _refused_by(EMPTY, ordered[::-1], monkeypatch) == (ordered, False), (
+        assert _refused_by(EMPTY, ordered, monkeypatch) == Refusal(ordered, together=False), (
+            'both are named, in vocabulary order'
+        )
+        assert _refused_by(EMPTY, ordered[::-1], monkeypatch) == Refusal(ordered, together=False), (
             'the caller collected them the other way round'
         )
 
@@ -401,17 +403,15 @@ class TestWhatADescriptorAnswers:
         """The case a flat feature set cannot express: both halves supported, the pair refused."""
         assert _refused_by(HIGHS_SHAPED, {'quadratic_objective'}, monkeypatch) is None
         assert _refused_by(HIGHS_SHAPED, {'integrality'}, monkeypatch) is None
-        assert _refused_by(HIGHS_SHAPED, {'quadratic_objective', 'integrality'}, monkeypatch) == (
-            ['integrality', 'quadratic_objective'],
-            True,
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_objective', 'integrality'}, monkeypatch) == Refusal(
+            ['integrality', 'quadratic_objective'], together=True
         ), 'the pair is refused together, not either half'
 
     def test_an_exclusion_fires_inside_a_larger_requirement(self, monkeypatch):
         """A model needing a third thing as well is still the refused pair, once the third is taken."""
         everything = Capabilities(supports=frozenset(CAPABILITIES), excludes=HIGHS_SHAPED.excludes)
-        assert _refused_by(everything, {'quadratic_objective', 'integrality', 'sos'}, monkeypatch) == (
-            ['integrality', 'quadratic_objective'],
-            True,
+        assert _refused_by(everything, {'quadratic_objective', 'integrality', 'sos'}, monkeypatch) == Refusal(
+            ['integrality', 'quadratic_objective'], together=True
         ), 'the third requirement does not hide the refused pair'
 
     def test_nothing_is_excluded_where_no_exclusion_is_declared(self, monkeypatch):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -351,11 +352,17 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     return _as_strings(ordered, builder.scope.attached, dims)
 
 
-def _place(
-    value: pl.Expr,
-    *targets: tuple[np.ndarray, Mapping[str, conditions.Placement], Mapping[str, pl.LazyFrame]],
-) -> None:
-    """*value* off each table of a target's tables, written into its array at the same coordinate's solver index.
+@dataclass(frozen=True)
+class _StartTarget:
+    """Where a start lands: one solver array, the placements that index it, and the tables given for them."""
+
+    into: np.ndarray
+    placements: Mapping[str, conditions.Placement]
+    given: Mapping[str, pl.LazyFrame]
+
+
+def _place(value: pl.Expr, *targets: _StartTarget) -> None:
+    """*value* off each table a target is given, written into its array at the same coordinate's solver index.
 
     Both sides join as strings, so ``3`` and ``'3'`` are one label. A table
     whose columns are not its entry's dimensions and ``value`` is skipped.
@@ -364,11 +371,12 @@ def _place(
         SpecsolveError: Nothing lands, which would read as a start taken.
     """
     placed = 0
-    for into, placements, previous in targets:
+    for target in targets:
+        into = target.into
         positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
-        for name, placement in placements.items():
+        for name, placement in target.placements.items():
             dims = list(placement.dims)
-            before = previous.get(name)
+            before = target.given.get(name)
             if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
                 continue
             here = placement.by_coordinate(positions).select(
@@ -385,7 +393,7 @@ def _place(
         )
 
 
-def _counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _counted(columns: np.ndarray, rows: np.ndarray) -> Basis:
     """*columns* and *rows* with exactly as many basic statuses as rows, the count every solver's simplex needs.
 
     The surplus leaves from the last basic columns, the shortfall from the
@@ -399,7 +407,7 @@ def _counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndar
     elif surplus < 0:
         entering = np.flatnonzero(rows != BASIC)[surplus:]
         rows[entering] = BASIC
-    return columns, rows
+    return Basis(columns, rows)
 
 
 def result(
@@ -585,7 +593,7 @@ def matched_start(
     if not given.get('primal'):
         raise SpecsolveError(_nothing_to_start_message(discrete))
     values = np.full(model.tables.column_count, np.nan)
-    _place(pl.col(VALUE).cast(pl.Float64), (values, model.variables, given['primal']))
+    _place(pl.col(VALUE).cast(pl.Float64), _StartTarget(values, model.variables, given['primal']))
     if not discrete:
         _refuse_an_lp_start_the_solver_cannot_take(solver_name, values)
     return values
@@ -602,10 +610,11 @@ def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows:
     row_statuses = np.full(tables.row_count, BASIC, dtype=np.int8)
     _place(
         pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
-        (column_statuses, model.variables, columns),
-        (row_statuses, model.constraints, rows),
+        _StartTarget(column_statuses, model.variables, columns),
+        _StartTarget(row_statuses, model.constraints, rows),
     )
-    return seated(tables, *_counted(column_statuses, row_statuses))
+    counted = _counted(column_statuses, row_statuses)
+    return seated(tables, counted.columns, counted.rows)
 
 
 def _nothing_to_start_message(discrete: bool) -> str:

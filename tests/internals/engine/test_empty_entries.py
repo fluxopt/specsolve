@@ -172,14 +172,14 @@ class TestAnEntryThatHoldsNoRow:
     def test_a_count_over_a_dimension_without_a_label_is_zero_without_a_query(self, monkeypatch, where, columns):
         """`breakpoint` is empty for most of PyPSA's components, and each curve's assumptions count along it."""
         counted = []
-        real = conditions._ConditionWalk._join_reduction
+        real = conditions._ConditionQuery._join_reduction
 
         def spied(self, label, build, on):
             if label == 'count':
                 counted.append(on)
             return real(self, label, build, on)
 
-        monkeypatch.setattr(conditions._ConditionWalk, '_join_reduction', spied)
+        monkeypatch.setattr(conditions._ConditionQuery, '_join_reduction', spied)
         spec = {**COUNTED_SPEC, 'variables': {'x': {**COUNTED_SPEC['variables']['x'], 'where': where}}}
         with sps.build(spec, COUNTED_SOURCES) as model:
             assert model.metrics().columns == columns, (

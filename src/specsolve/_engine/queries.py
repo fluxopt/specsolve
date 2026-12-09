@@ -25,7 +25,7 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import landing, mapping, shift_keys, translate_term, walk_join, window_term
+from specsolve._engine.relations import landing, mapping, relation_join, shift_keys, translate_term, window_term
 from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
 from specsolve._engine.terms import (
     PRESENT,
@@ -151,9 +151,6 @@ class QueryBuilder:
     solution: Solution | None = None
     builds: bool = False
     shared: frozenset[str] = frozenset()
-    context: str = ''
-    admits_quadratic: bool = False
-    reported: bool = False
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
 
@@ -201,135 +198,7 @@ class QueryBuilder:
         wherever its divisor is zero. The asserts back ``mathspec.degree`` up.
         No join maintains order; a table's reader verifies it.
         """
-        walk = replace(self, context=context, admits_quadratic=admits_quadratic, reported=reported)
-        return walk.terms(expr)
-
-    def terms(self, e: program.Expression) -> ExpressionTerms:
-        """*e*'s terms, one operator at a time, in the position [`expression`][] set."""
-        if isinstance(e, program.Constant):
-            table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
-            return ExpressionTerms((Term((), table, 'constant'),))
-        if isinstance(e, program.ParameterReference):
-            return ExpressionTerms((self._parameter_term(e.name),))
-        if isinstance(e, program.VariableReference):
-            return ExpressionTerms((self._variable_term(e.name),))
-        if isinstance(e, program.Dual):
-            return ExpressionTerms((self._dual_term(e.constraint),))
-        if isinstance(e, program.Negate):
-            return -self.terms(e.operand)
-        if isinstance(e, program.Add):
-            return self.terms(e.left) + self.terms(e.right)
-        if isinstance(e, program.Multiply):
-            return self._product(e)
-        if isinstance(e, program.Divide):
-            return self._quotient(e)
-        if isinstance(e, program.Power):
-            return self._power(e)
-        if isinstance(e, program.Sum):
-            return self._sum(e)
-        if isinstance(e, program.Join):
-            return self._lookup(e)
-        if isinstance(e, program.Translate):
-            return self._translate(e)
-        if isinstance(e, program.WindowSum):
-            return self._window(e)
-        if isinstance(e, program.Cases):
-            return self._cases(e)
-        if isinstance(e, program.ExpressionReference):
-            return self._shared_terms(e)
-        assert_never(e)
-
-    def _dual_term(self, constraint: str) -> Term:
-        """``dual(constraint)`` at the solve's row duals: one value per row the constraint built, present exactly there.
-
-        Raises:
-            SpecsolveError: The solve left no duals.
-        """
-        assert self.solution is not None, (
-            f'in {self.context}: a dual reached a build — the language keeps one out of the math'
-        )
-        if self.solution.dual is None:
-            assert self.solution.no_duals is not None, 'a solve without duals says why'
-            raise SpecsolveError(self.solution.no_duals)
-        placement = self.solution.constraints[constraint]
-        table = placement.by_coordinate(self.solution.dual.alias(CONSTANT))
-        presences = () if placement.present is None else (placement.present,)
-        return Term(placement.dims, table, 'constant', presences=presences)
-
-    def _power(self, e: program.Power) -> ExpressionTerms:
-        """``a ** b``, where neither side carries a variable; each side is added up first ([`_added_up`][])."""
-        a, b = (self._added_up(self.terms(side), side, absent='zero') for side in (e.base, e.exponent))
-        assert not (a.linear or a.quadratic or b.linear or b.quadratic), (
-            f'in {self.context}: a power over variables reached the query builder'
-        )
-        assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
-        return ExpressionTerms((combined(a.constant[0], b.constant[0], '**'),))
-
-    def _sum(self, e: program.Sum) -> ExpressionTerms:
-        """A sum over dimensions, or through a relation, which sums exactly the axes the join under it opens."""
-        if isinstance(e.operand, program.Join) and e.operand.columns.axes:
-            columns = e.operand.columns
-            assert e.over == columns.axes, 'a sum through a relation sums exactly the axes its join opens'
-            inner = self.terms(e.operand.operand)
-            return self._shaped(
-                e, lambda p: self._group_term(p, columns), columns.joined_dims, columns.dropped_dims, inner
-            )
-        assert all(axis.column is None for axis in e.over), 'an axis a join opens is summed under that join'
-        over = tuple(axis.dimension for axis in e.over)
-        return self._shaped(e, lambda p: self._sum_term(p, over), over, over)
-
-    def _lookup(self, e: program.Join) -> ExpressionTerms:
-        """``at(by=)``: each term read at the coordinates the relation maps it to."""
-        columns = e.columns
-        assert not columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
-        return self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
-
-    def _translate(self, e: program.Translate) -> ExpressionTerms:
-        """A shift along one dimension; whether its operand carries a variable decides what a fill writes."""
-        inner = self.terms(e.operand)
-        over_a_variable = bool(inner.linear or inner.quadratic)
-        keys = shift_keys(self.scope, e)
-        return self._shaped(
-            e,
-            lambda p: translate_term(self.scope, p, e, self.context, over_a_variable=over_a_variable),
-            keys,
-            (e.along,),
-            inner,
-        )
-
-    def _window(self, e: program.WindowSum) -> ExpressionTerms:
-        """A ``sum_back`` along one dimension, one over a negative named width refused before its operand is read."""
-        if isinstance(e.width, str):
-            _refuse_a_negative_window(self.scope, e.width)
-        keys = shift_keys(self.scope, e)
-        return self._shaped(
-            e, lambda p: self._empty_sums(window_term(self.scope, p, e, self.context)), keys, (e.along,)
-        )
-
-    def _cases(self, e: program.Cases) -> ExpressionTerms:
-        """Every region added; the language proved them disjoint at load, so nothing is ranked or subtracted.
-
-        A region worth the literal zero builds no term: a term would carry its
-        region's claim, and be owed at every row it lands on.
-        """
-        out = ExpressionTerms()
-        for region in e.regions:
-            if not (isinstance(region.value, program.Constant) and float(region.value.value) == 0):
-                out += self._region(region)
-        return out
-
-    def _shared_terms(self, e: program.ExpressionReference) -> ExpressionTerms:
-        """The named expression's terms, built once and collected into memory where it is [`shared`][].
-
-        A term is a query, so two entries reading one expression would run it
-        twice. Read once, it stays a query, so the entry's own joins still push
-        down into it.
-        """
-        if e.name not in self.shared:
-            return self.terms(e.body)
-        if e.name not in self._collected_terms:
-            self._collected_terms[e.name] = _collected_in_memory(self.terms(e.body))
-        return self._collected_terms[e.name]
+        return _ExpressionQuery(self, context, admits_quadratic, reported).terms(expr)
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, present only at its rows under ``missing: absent``.
@@ -435,6 +304,198 @@ class QueryBuilder:
             total = pl.when(pl.any_horizontal([pl.col(c).is_not_null() for c in columns])).then(total).otherwise(None)
         return rows.select(pl.exclude(columns), total.alias(CONSTANT))
 
+    def _empty_sums(self, p: Term) -> Term:
+        """Reduced constant *p* with a zero row at every coordinate no label lands in, inside its presences.
+
+        An empty sum is zero, and the coverage check cannot tell a missing row
+        from a gap. A window whose width is absent is no window, so its zero
+        stays out.
+        """
+        if p.kind != 'constant':
+            return p
+        if not p.dims:
+            zero = pl.LazyFrame({CONSTANT: [0.0]}, schema={CONSTANT: pl.Float64})
+            return replace(p, table=pl.concat([p.table.select(*p.carried), zero.select(*p.carried)]))
+        first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(LABEL).alias(p.dims[0]))
+        universe = self.scope.widen(first, p.dims[:1], p.dims)
+        empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
+        zeros = where_present(empty, p.presences).with_columns(pl.lit(0.0, dtype=pl.Float64).alias(CONSTANT))
+        return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros.select(*p.dims, *p.carried)]))
+
+    def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[Presence, ...]:
+        """Where a lookup's variables exist, over the fine dimensions they now span.
+
+        The remap's inner join swallows the operand's absence and the
+        relation's; unreported, the row would assert ``x <= 0`` where the model
+        said nothing.
+        """
+        kept = tuple(a.dim(role) for role in a.kept)
+        fine = (*kept, *a.added_dims)
+        table = mapping(self.scope.attached.relations, a)
+        reachable = table.select(*kept, *(pl.col(landing(d)).alias(d) for d in a.added_dims)).unique()
+        if not p.presences:
+            total = self.scope.attached.product_size(fine)
+            reached = reachable.select(pl.len()).pipe(collected).item()
+            return () if reached == total else (Presence(reachable, fine),)
+
+        def pulled(presence: Presence) -> Presence:
+            presence = presence.written_out(self.scope)
+            if not presence.keys:
+                return Presence(presence.narrow(reachable), fine)
+            if all(i in presence.keys for i in a.joined_dims):
+                return Presence(*relation_join(presence.table, table, a, presence.keys))
+            widened = self.scope.widen(presence.table, presence.keys, p.dims)
+            return Presence(*relation_join(widened, table, a, p.dims))
+
+        return tuple(pulled(x) for x in p.presences)
+
+
+@dataclass(frozen=True)
+class _ExpressionQuery:
+    """One call of [`QueryBuilder.expression`][]: the builder, and where the expression stands.
+
+    Every operator reads the same three facts of that position: the context a
+    message names, whether a product of two variables is admitted, and
+    whether a quotient is reported. One query holds them, one method per
+    operator.
+    """
+
+    builder: QueryBuilder
+    context: str
+    admits_quadratic: bool
+    reported: bool
+
+    @property
+    def scope(self) -> Scope:
+        return self.builder.scope
+
+    def terms(self, e: program.Expression) -> ExpressionTerms:
+        """*e*'s terms, one operator at a time, in the position [`expression`][specsolve._engine.queries.QueryBuilder.expression] set."""
+        if isinstance(e, program.Constant):
+            table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
+            return ExpressionTerms((Term((), table, 'constant'),))
+        if isinstance(e, program.ParameterReference):
+            return ExpressionTerms((self.builder._parameter_term(e.name),))
+        if isinstance(e, program.VariableReference):
+            return ExpressionTerms((self.builder._variable_term(e.name),))
+        if isinstance(e, program.Dual):
+            return ExpressionTerms((self._dual_term(e.constraint),))
+        if isinstance(e, program.Negate):
+            return -self.terms(e.operand)
+        if isinstance(e, program.Add):
+            return self.terms(e.left) + self.terms(e.right)
+        if isinstance(e, program.Multiply):
+            return self._product(e)
+        if isinstance(e, program.Divide):
+            return self._quotient(e)
+        if isinstance(e, program.Power):
+            return self._power(e)
+        if isinstance(e, program.Sum):
+            return self._sum(e)
+        if isinstance(e, program.Join):
+            return self._lookup(e)
+        if isinstance(e, program.Translate):
+            return self._translate(e)
+        if isinstance(e, program.WindowSum):
+            return self._window(e)
+        if isinstance(e, program.Cases):
+            return self._cases(e)
+        if isinstance(e, program.ExpressionReference):
+            return self._shared_terms(e)
+        assert_never(e)
+
+    def _dual_term(self, constraint: str) -> Term:
+        """``dual(constraint)`` at the solve's row duals: one value per row the constraint built, present exactly there.
+
+        Raises:
+            SpecsolveError: The solve left no duals.
+        """
+        assert self.builder.solution is not None, (
+            f'in {self.context}: a dual reached a build — the language keeps one out of the math'
+        )
+        if self.builder.solution.dual is None:
+            assert self.builder.solution.no_duals is not None, 'a solve without duals says why'
+            raise SpecsolveError(self.builder.solution.no_duals)
+        placement = self.builder.solution.constraints[constraint]
+        table = placement.by_coordinate(self.builder.solution.dual.alias(CONSTANT))
+        presences = () if placement.present is None else (placement.present,)
+        return Term(placement.dims, table, 'constant', presences=presences)
+
+    def _power(self, e: program.Power) -> ExpressionTerms:
+        """``a ** b``, where neither side carries a variable; each side is added up first ([`_added_up`][specsolve._engine.queries.QueryBuilder._added_up])."""
+        a, b = (self.builder._added_up(self.terms(side), side, absent='zero') for side in (e.base, e.exponent))
+        assert not (a.linear or a.quadratic or b.linear or b.quadratic), (
+            f'in {self.context}: a power over variables reached the query builder'
+        )
+        assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
+        return ExpressionTerms((combined(a.constant[0], b.constant[0], '**'),))
+
+    def _sum(self, e: program.Sum) -> ExpressionTerms:
+        """A sum over dimensions, or through a relation, which sums exactly the axes the join under it opens."""
+        if isinstance(e.operand, program.Join) and e.operand.columns.axes:
+            columns = e.operand.columns
+            assert e.over == columns.axes, 'a sum through a relation sums exactly the axes its join opens'
+            inner = self.terms(e.operand.operand)
+            return self._shaped(
+                e, lambda p: self._group_term(p, columns), columns.joined_dims, columns.dropped_dims, inner
+            )
+        assert all(axis.column is None for axis in e.over), 'an axis a join opens is summed under that join'
+        over = tuple(axis.dimension for axis in e.over)
+        return self._shaped(e, lambda p: self._sum_term(p, over), over, over)
+
+    def _lookup(self, e: program.Join) -> ExpressionTerms:
+        """``at(by=)``: each term read at the coordinates the relation maps it to."""
+        columns = e.columns
+        assert not columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
+        return self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
+
+    def _translate(self, e: program.Translate) -> ExpressionTerms:
+        """A shift along one dimension; whether its operand carries a variable decides what a fill writes."""
+        inner = self.terms(e.operand)
+        over_a_variable = bool(inner.linear or inner.quadratic)
+        keys = shift_keys(self.scope, e)
+        return self._shaped(
+            e,
+            lambda p: translate_term(self.scope, p, e, self.context, over_a_variable=over_a_variable),
+            keys,
+            (e.along,),
+            inner,
+        )
+
+    def _window(self, e: program.WindowSum) -> ExpressionTerms:
+        """A ``sum_back`` along one dimension, one over a negative named width refused before its operand is read."""
+        if isinstance(e.width, str):
+            _refuse_a_negative_window(self.scope, e.width)
+        keys = shift_keys(self.scope, e)
+        return self._shaped(
+            e, lambda p: self.builder._empty_sums(window_term(self.scope, p, e, self.context)), keys, (e.along,)
+        )
+
+    def _cases(self, e: program.Cases) -> ExpressionTerms:
+        """Every region added; the language proved them disjoint at load, so nothing is ranked or subtracted.
+
+        A region worth the literal zero builds no term: a term would carry its
+        region's claim, and be owed at every row it lands on.
+        """
+        out = ExpressionTerms()
+        for region in e.regions:
+            if not (isinstance(region.value, program.Constant) and float(region.value.value) == 0):
+                out += self._region(region)
+        return out
+
+    def _shared_terms(self, e: program.ExpressionReference) -> ExpressionTerms:
+        """The named expression's terms, built once and collected into memory where it is [`shared`][specsolve._engine.queries.QueryBuilder.shared].
+
+        A term is a query, so two entries reading one expression would run it
+        twice. Read once, it stays a query, so the entry's own joins still push
+        down into it.
+        """
+        if e.name not in self.builder.shared:
+            return self.terms(e.body)
+        if e.name not in self.builder._collected_terms:
+            self.builder._collected_terms[e.name] = _collected_in_memory(self.terms(e.body))
+        return self.builder._collected_terms[e.name]
+
     def _product(self, e: program.Multiply) -> ExpressionTerms:
         """``a * b``, every pairing of both operands' terms formed once.
 
@@ -476,7 +537,7 @@ class QueryBuilder:
         still reaches the refusal.
         """
         a = self.terms(e.numerator)
-        b = self._added_up(self.terms(e.divisor), e.divisor, absent='spreads')
+        b = self.builder._added_up(self.terms(e.divisor), e.divisor, absent='spreads')
         assert not (b.linear or b.quadratic), (
             f'in {self.context}: a divisor carrying a variable reached the query builder'
         )
@@ -529,69 +590,26 @@ class QueryBuilder:
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
         summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)
-        return self._empty_sums(summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable))
+        return self.builder._empty_sums(
+            summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable)
+        )
 
     def _group_term(self, p: Term, columns: program.JoinColumns) -> Term:
         """*p* through a sum through a relation: the dimensions the join drops relabelled to the ones it adds."""
         over = columns.dropped_dims
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(by=) over {list(over)}')
-        return self._empty_sums(self._remap_term(p, columns))
+        return self.builder._empty_sums(self._remap_term(p, columns))
 
     def _at_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """*p* through a lookup, which is pointwise, so it reports absence ([`_pulled_back`][])."""
+        """*p* through a lookup, which is pointwise, so it reports absence ([`_pulled_back`][specsolve._engine.queries.QueryBuilder._pulled_back])."""
         refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, 'at(by=)')
-        return replace(self._remap_term(p, columns), presences=self._pulled_back(p, columns))
+        return replace(self._remap_term(p, columns), presences=self.builder._pulled_back(p, columns))
 
     def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
         """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
         relation = mapping(self.scope.attached.relations, columns)
-        table, dims = walk_join(p.table, relation, columns, p.dims, p.carried)
+        table, dims = relation_join(p.table, relation, columns, p.dims, p.carried)
         return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
-
-    def _empty_sums(self, p: Term) -> Term:
-        """Reduced constant *p* with a zero row at every coordinate no label lands in, inside its presences.
-
-        An empty sum is zero, and the coverage check cannot tell a missing row
-        from a gap. A window whose width is absent is no window, so its zero
-        stays out.
-        """
-        if p.kind != 'constant':
-            return p
-        if not p.dims:
-            zero = pl.LazyFrame({CONSTANT: [0.0]}, schema={CONSTANT: pl.Float64})
-            return replace(p, table=pl.concat([p.table.select(*p.carried), zero.select(*p.carried)]))
-        first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(LABEL).alias(p.dims[0]))
-        universe = self.scope.widen(first, p.dims[:1], p.dims)
-        empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
-        zeros = where_present(empty, p.presences).with_columns(pl.lit(0.0, dtype=pl.Float64).alias(CONSTANT))
-        return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros.select(*p.dims, *p.carried)]))
-
-    def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[Presence, ...]:
-        """Where a lookup's variables exist, over the fine dimensions they now span.
-
-        The remap's inner join swallows the operand's absence and the
-        relation's; unreported, the row would assert ``x <= 0`` where the model
-        said nothing.
-        """
-        kept = tuple(a.dim(role) for role in a.kept)
-        fine = (*kept, *a.added_dims)
-        table = mapping(self.scope.attached.relations, a)
-        reachable = table.select(*kept, *(pl.col(landing(d)).alias(d) for d in a.added_dims)).unique()
-        if not p.presences:
-            total = self.scope.attached.product_size(fine)
-            reached = reachable.select(pl.len()).pipe(collected).item()
-            return () if reached == total else (Presence(reachable, fine),)
-
-        def pulled(presence: Presence) -> Presence:
-            presence = presence.written_out(self.scope)
-            if not presence.keys:
-                return Presence(presence.narrow(reachable), fine)
-            if all(i in presence.keys for i in a.joined_dims):
-                return Presence(*walk_join(presence.table, table, a, presence.keys))
-            widened = self.scope.widen(presence.table, presence.keys, p.dims)
-            return Presence(*walk_join(widened, table, a, p.dims))
-
-        return tuple(pulled(x) for x in p.presences)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.
@@ -607,7 +625,7 @@ class QueryBuilder:
         when = r.when
         on = tuple(d for d in self.scope.program.dimensions if d in when.dims)
         truth = admitted(self.scope, on, when) if on else None
-        if truth is not None and not truth.height and self.builds:
+        if truth is not None and not truth.height and self.builder.builds:
             return ExpressionTerms()
         claimed = truth.lazy() if truth is not None else None
 

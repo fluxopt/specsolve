@@ -6,6 +6,7 @@ The objective's constant is the negated objective coefficient of column ``-1``.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,8 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
+    Loaded,
+    SolutionVectors,
     Solver,
     recoded,
 )
@@ -76,7 +79,7 @@ class Xpress(Solver):
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'refused'})
     capabilities = Capabilities(supports=frozenset({'integrality', 'sos'}))
 
-    def _load(self, tables: SinkTables) -> tuple[Any, Any]:
+    def _load(self, tables: SinkTables) -> Loaded:
         """Columns with no coefficients, every linear row in one ``addRows`` call, then each set: ``addSOS`` has no bulk form.
 
         ``outputlog`` leads the controls so a caller's options can put the log back.
@@ -115,7 +118,7 @@ class Xpress(Solver):
             p.chgObjSense(xpress.ObjSense.MAXIMIZE)
         if tables.objective_constant:
             p.chgObj([-1], [-tables.objective_constant])
-        return p, p.reset
+        return Loaded(p, p.reset)
 
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
@@ -177,7 +180,7 @@ class Xpress(Solver):
             has_primal=solution in (xpress.SolStatus.OPTIMAL, xpress.SolStatus.FEASIBLE),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
         """``objval``, the solution, ``constant - slack`` per row, ``getDuals`` and ``getBasis``.
 
         ``getSlacks`` and ``getDuals`` raise on a problem with no rows rather
@@ -191,17 +194,17 @@ class Xpress(Solver):
 
         p = self.handle
         some = int(p.attributes.rows) > 0
-        prices = statuses = None
+        activity = np.subtract(p.getRHS(), p.getSlacks()) if some else np.empty(0)
+        read = SolutionVectors(float(p.attributes.objval), p.getSolution(), activity)
         if dual:
             with contextlib.suppress(xpress.SolverError, xpress.ModelError):
-                prices = p.getDuals() if some else np.empty(0)
+                read = replace(read, dual=p.getDuals() if some else np.empty(0))
         if basis:
             with contextlib.suppress(xpress.SolverError):
                 rows, columns = p.getBasis()
                 codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
-                statuses = recoded(columns, codes), recoded(rows, codes)
-        activity = np.subtract(p.getRHS(), p.getSlacks()) if some else np.empty(0)
-        return float(p.attributes.objval), p.getSolution(), activity, prices, statuses
+                read = replace(read, column_basis=recoded(columns, codes), row_basis=recoded(rows, codes))
+        return read
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``bestbound``, where ``mipstatus`` from ``NO_SOL_FOUND`` up says a search ran; an LP's is its objective."""

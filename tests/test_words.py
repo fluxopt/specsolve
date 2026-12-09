@@ -71,6 +71,9 @@ CEILING = {
     'lowered': 1,
     'lowers': 2,
     'rhs': 5,
+    'walk': 14,
+    'walked': 1,
+    'walks': 4,
 }
 
 #: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.

@@ -12,10 +12,10 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal
 
 import polars as pl
 
@@ -28,7 +28,7 @@ from specsolve._archive_layout import carried_sources, check_the_target, sweep_a
 from specsolve._collect import collected
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import VALUE, refuse_reserved
-from specsolve._sweep.axes import Axis, EachWindow, Slice, as_built, axis_from
+from specsolve._sweep.axes import Axis, CarryRule, EachWindow, Slice, Stitch, as_built, axis_from
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
 from specsolve.errors import DataError, SpecsolveError
 
@@ -152,7 +152,8 @@ def solve_over(
         parquet.require('archive=')
         check_the_target(out, resumable=True)
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
-    spec, sources, program, carry, keys, slices, horizon = slice_sources(spec, sources, axis)
+    slicing = slice_sources(spec, sources, axis)
+    spec, sources, program, keys, slices = slicing.spec, slicing.sources, slicing.program, slicing.keys, slicing.slices
     starts = slice_starts(start, axis, slices, program)
 
     def folded(on_disk: SliceFiles | None) -> Sweep:
@@ -163,7 +164,7 @@ def solve_over(
         slices it reads back.
         """
         if executor is None:
-            answered = _serially(spec, slices, options, carry, on_disk, starts)
+            answered = _serially(spec, slices, options, slicing.carry, on_disk, starts)
         else:
             answered = _pooled(executor, spec, slices, options, on_disk, starts)
         rows: list[Record] = []
@@ -197,14 +198,14 @@ def solve_over(
             axis=axis,
             _slices=per_name,
             _reasons=reasons,
-            _horizon=horizon,
+            _stitch=slicing.stitch,
             _outputs=options.outputs,
         )
 
     if out is None:
         return folded(None)
     tables = _archived_sources(program, axis, sources, slices[0].sources)
-    with sweep_archive(out, spec, tables, axis.to_dict(), keys, horizon, options.outputs) as (answer, write):
+    with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as (answer, write):
         on_disk = SliceFiles(answer, keys, write)
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
         if out.suffix == '.zip':
@@ -310,7 +311,7 @@ def build_slice(
     position = keys.index(key)
     if sweep is None or position == 0:
         return build(spec, slices[position].sources)
-    carried = sorted({variable for variable, _ in slicing.carry.values()})
+    carried = sorted({rule.variable for rule in slicing.carry.values()})
     left = partial(_left_in, sweep, carried, isinstance(axis, EachWindow), key)
     *_, current = as_built(slices[position - 1 : position + 1], slicing.carry, left)
     return build(spec, current.sources)
@@ -349,24 +350,20 @@ def _listed(keys: Sequence[Label]) -> str:
     return shown if len(keys) <= 5 else f'{shown} and {len(keys) - 5} more'
 
 
-class Slicing(NamedTuple):
-    """A sweep's sources sliced along its axis: the spec, the sources, its program, the carry, the keys, the slices and the horizon.
-
-    ``sources`` holds a one-shot iterator read into a list, since every slice
-    reads a source the axis does not cut. ``carry`` is ``{parameter:
-    (variable, dropped)}``, ``dropped`` being the one dimension the carry
-    collapses, the one an [`EachWindow`][] advances along, or ``None`` where
-    the whole table moves forward. ``horizon`` is the labels each window
-    keeps, or ``None`` for an [`EachLabel`][specsolve.EachLabel].
-    """
+@dataclass(frozen=True)
+class Slicing:
+    """A sweep's sources sliced along its axis, with what sliced them."""
 
     spec: Spec
+    #: A one-shot iterator read into a list, since every slice reads a source the axis does not cut.
     sources: dict[str, Source]
     program: Program
-    carry: dict[str, tuple[str, str | None]]
+    #: Each carry by the parameter it writes.
+    carry: dict[str, CarryRule]
     keys: pl.Series
     slices: list[Slice]
-    horizon: pl.DataFrame | None
+    #: ``None`` for an [`EachLabel`][specsolve.EachLabel], whose slices are the answer.
+    stitch: Stitch | None
 
 
 def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> Slicing:
@@ -381,75 +378,13 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
     program = check(spec)
     windowed = axis.dim if isinstance(axis, EachWindow) else None
     carry = {
-        parameter: _carried(program, sources, windowed, parameter, variable)
+        parameter: CarryRule.resolved(program, sources, parameter, variable, windowed)
         for parameter, variable in axis.carry.items()
     }
     default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
     key_name = default if axis.key_name is None else axis.key_name
-    slices, horizon = axis._slice(program, sources, key_name)
-    return Slicing(spec, sources, program, carry, _slice_keys(program, key_name, slices), slices, horizon)
-
-
-def _carried(
-    program: Program, sources: Mapping[str, Source], windowed: str | None, parameter: str, variable: str
-) -> tuple[str, str | None]:
-    """The carry of *variable* into *parameter*: the variable, and the one dimension it collapses, or ``None``.
-
-    A carry hands on the row at a slice's horizon end, so it collapses at most
-    the dimension *windowed*, the one an [`EachWindow`][] advances along. Its
-    parameter needs a seed in *sources* for the first slice.
-    """
-    dropped = _collapsed(program, parameter, variable)
-    over = list(program.parameters[parameter].dims)
-    if parameter not in sources:
-        raise SpecsolveError(
-            f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
-            f'start from: supply {parameter!r} in sources as the seed.'
-        )
-    if windowed in over:
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
-            f'and no two windows hold the same labels: the rows one window solved are at labels the next '
-            f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
-            f"a window's horizon end."
-        )
-    if dropped is not None and dropped != windowed:
-        advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} collapses {dropped!r}, and {advance}: a carry hands '
-            f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
-            f'along. Reduce {dropped!r} in the YAML — a derived variable is where the linopy lane can see '
-            f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
-        )
-    return variable, dropped
-
-
-def _collapsed(program: Program, parameter: str, variable: str) -> str | None:
-    """The one dimension a carry of *variable* into *parameter* collapses, or ``None``; refuses one the spec cannot line up.
-
-    Asked of the spec alone, before the carry's seed and the axis are.
-    """
-    if parameter not in program.parameters:
-        raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
-    if variable not in program.variables:
-        raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
-    over = list(program.parameters[parameter].dims)
-    source = list(program.variables[variable].dims)
-    if missing := [d for d in over if d not in source]:
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
-            f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
-            f'parameter, so the parameter cannot be over more than the variable is.'
-        )
-    dropped = [d for d in source if d not in over]
-    if len(dropped) > 1:
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
-            f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
-            f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
-            f'can see the math.'
-        )
-    return dropped[0] if dropped else None
+    slices, stitch = axis._slice(program, sources, key_name)
+    return Slicing(spec, sources, program, carry, _slice_keys(program, key_name, slices), slices, stitch)
 
 
 def _slice_keys(program: Program, key_name: str, slices: Sequence[Slice]) -> pl.Series:
@@ -500,13 +435,13 @@ def _serially(
     spec: Spec,
     slices: Sequence[Slice],
     options: SolveOptions,
-    carry: Mapping[str, tuple[str, str | None]],
+    carry: Mapping[str, CarryRule],
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
 ) -> Generator[tuple[Label, Answer], None, None]:
     """Each slice's answer, off one model updated in place; the caller closes the generator to release the model."""
     model: Model | None = None
-    carried = {variable for variable, _ in carry.values()}
+    carried = {rule.variable for rule in carry.values()}
     last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None = None
 
     def left(before: Slice) -> Mapping[str, pl.DataFrame]:

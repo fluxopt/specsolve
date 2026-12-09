@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -21,6 +22,8 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
+    Loaded,
+    SolutionVectors,
     Solver,
     recoded,
 )
@@ -96,7 +99,7 @@ class Highs(Solver):
         excludes=(frozenset({'quadratic_objective', 'integrality'}),),
     )
 
-    def _load(self, tables: SinkTables) -> tuple[Any, Any]:
+    def _load(self, tables: SinkTables) -> Loaded:
         """``passModel``, then ``passHessian``, keeping the vectors loaded so [`_push`][] sends only what moved.
 
         The integrality vector spans every column even where none is integer:
@@ -141,7 +144,7 @@ class Highs(Solver):
             'the model',
         )
         _pass_hessian(h, tables)
-        return h, h.clear
+        return Loaded(h, h.clear)
 
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
@@ -222,20 +225,24 @@ class Highs(Solver):
             has_primal=h.getInfo().primal_solution_status == int(highspy.SolutionStatus.kSolutionStatusFeasible),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
         """``getSolution``, its objective plus the constant HiGHS never stores, and ``getBasis``, each part where HiGHS says it is valid.
 
         A basis status is ``kLower``, ``kBasic``, ``kUpper``, ``kZero`` or ``kNonbasic``.
         """
         h = self.handle
         solution, read = h.getSolution(), h.getBasis() if basis else None
-        statuses = None
-        if read is not None and read.valid:
-            codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
-            statuses = tuple(recoded([s.value for s in side], codes) for side in (read.col_status, read.row_status))
         objective = h.getInfo().objective_function_value + tables.objective_constant
         prices = solution.row_dual if dual and solution.dual_valid else None
-        return objective, solution.col_value, solution.row_value, prices, statuses
+        read_back = SolutionVectors(objective, solution.col_value, solution.row_value, prices)
+        if read is None or not read.valid:
+            return read_back
+        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
+        return replace(
+            read_back,
+            column_basis=recoded([s.value for s in read.col_status], codes),
+            row_basis=recoded([s.value for s in read.row_status], codes),
+        )
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``mip_dual_bound`` plus the constant, where a MIP search ran: ``solve_relaxation`` leaves the field at 0."""

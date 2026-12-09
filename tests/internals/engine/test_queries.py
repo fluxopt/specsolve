@@ -12,7 +12,7 @@ from mathspec import program
 
 from specsolve._attached import AttachedSources, Dimension
 from specsolve._engine.conditions import Placement, admitted, narrowed
-from specsolve._engine.queries import QueryBuilder, Solution
+from specsolve._engine.queries import QueryBuilder, Solution, _ExpressionQuery
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
 from specsolve._names import COEFF, COL, CONSTANT
@@ -432,15 +432,15 @@ class TestShapeOperators:
         self, monkeypatch: pytest.MonkeyPatch, entries: int, built: int
     ) -> None:
         """Each entry runs its own query, so an expression two of them read is collected into memory once; one entry's stays a query its joins push into."""
-        builder, calls, real = _reading_cost_p(entries), [], QueryBuilder.terms
+        builder, calls, real = _reading_cost_p(entries), [], _ExpressionQuery.terms
 
-        def counted(self: QueryBuilder, e: program.Expression) -> ExpressionTerms:
+        def counted(self: _ExpressionQuery, e: program.Expression) -> ExpressionTerms:
             if e is COST_P.body:
                 calls.append(1)
             return real(self, e)
 
-        monkeypatch.setattr(QueryBuilder, 'terms', counted)
-        first, second = builder.terms(COST_P), builder.terms(COST_P)
+        monkeypatch.setattr(_ExpressionQuery, 'terms', counted)
+        first, second = builder.expression(COST_P, 'first'), builder.expression(COST_P, 'second')
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 

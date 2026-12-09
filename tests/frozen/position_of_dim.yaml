@@ -145,7 +145,7 @@ cases:
       constraints.pin.where: 'position(snapshot, within=plant_period[period]) == 0'
     expect: {raises: LanguageError, says: "'plant_period' has no key column over 'snapshot'"}
   - id: a-relation-over-another-dimension-cannot-partition-a-translation
-    why: within= groups the axis being walked, or no coordinate has a neighbour in a group.
+    why: within= groups the axis being stepped along, or no coordinate has a neighbour in a group.
     spec:
       dimensions: {snapshot: {dtype: int, ordered: true}, season: {dtype: str}, plant: {dtype: str}}
       relations:

@@ -438,7 +438,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
 | `_engine/queries.py` | program → lazy queries, as terms |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, and where each is present |
-| `_engine/relations.py` | a relation's table as a walk reads it, and `shift` and `sum_back` |
+| `_engine/relations.py` | a relation's table as a relation join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
@@ -494,11 +494,17 @@ The names the code uses for its own parts. The names a caller meets are in
   columns, or by position, keyed by that position, where it is dense
   (`AttachedSources.dense_values`).
 
-**Query builder** and **walk**
+**Query builder**, **expression query**, **condition query** and **relation join**
 : `QueryBuilder` (`queries.py`) turns a program's expressions into polars
-  lazy queries, as an expression's terms (`ExpressionTerms`). A walk reads a
-  table through a relation, which trades the dimensions the relation joins on
-  for the ones it adds (`relations.walk_join`); it is mathspec's word.
+  lazy queries, as an expression's terms (`ExpressionTerms`). An expression
+  query is one call of it: the builder, and where the expression stands —
+  the context a message names, whether a product of two variables is
+  admitted, whether a quotient is reported (`_ExpressionQuery`). A condition
+  query turns one `where` into a boolean column of a table, joining each
+  leaf's parameter or relation onto the table once (`_ConditionQuery`,
+  `conditions.py`). A relation join matches a table to a relation on the
+  dimensions the call joins on, and trades them for the ones it adds
+  (`relations.relation_join`); join is mathspec's word.
 
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
@@ -535,6 +541,13 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`), and a `BuiltModel` freezes it. The standing build is the
   `BuiltModel` an update starts from.
 
+**Share**
+: What one entry adds to the sink tables: a constraint's rows, its part of
+  the matrix and of the quadratic matrix; the objective's linear and
+  quadratic parts and its constant (`_ConstraintShare`, `_ObjectiveShare`,
+  `assembly.py`). A share is collapsed once its repeats are summed and its
+  zeros dropped (`_CollapsedShare`).
+
 **Splice**, **push** and **structure digest**
 : An update that changes only bounds, costs, constants and linear
   coefficients splices them into the standing build's sink tables, in place
@@ -552,7 +565,8 @@ The names the code uses for its own parts. The names a caller meets are in
 : What one solve answered, as plain data: its record, its metrics, its tables
   by kind and name, and the reason a table is not there (`Answer`,
   `_answer/`). A kind is one table family of an answer: `primal`, `dual`,
-  `expression`, and each output `outputs=` asked for (`ENTRIES`). A `Result`
+  `expression`, and each output `outputs=` asked for (`ENTRIES`, each output's an
+  `OutputKind` in `OUTPUT_KINDS`). A `Result`
   reads an answer, a sweep keeps one per slice, and an archive's `answer/`
   holds one.
 
@@ -567,13 +581,16 @@ The names the code uses for its own parts. The names a caller meets are in
   answer on disk, one file per slice and name, written as the fold goes
   (`SliceFiles`, `_sweep/sweep.py`).
 
-**Carry** and **the wire**
-: One slice's answer copied into the next slice's data; how a slice's sources
-  cross to a worker (`_sweep/solve_over.py`).
+**Carry**, **stitch** and **the wire**
+: One slice's answer copied into the next slice's data, checked against the
+  program before a slice is cut (`CarryRule`, `_sweep/axes.py`); the way from
+  a windowed sweep's tables back to one answer over the dimension it cut
+  (`Stitch`, `_sweep/axes.py`); how a slice's sources cross to a worker
+  (`_sweep/solve_over.py`).
 
 **Slicing**
 : A sweep's sources sliced along its axis, with the spec, its program, the
-  carry, the keys and the horizon table checked on the way: what a sweep, a
+  carry, the keys and the stitch checked on the way: what a sweep, a
   slice built alone and an archive read back all start from (`Slicing`,
   `_sweep/solve_over.py`).
 
@@ -602,6 +619,7 @@ Each word on the left is a retired name for a part of the code.
 | `left-hand side`, `left-hand sides` | the row's terms; activity, for their value at the solution |
 | `lhs` | the row's terms; `lhs` only for a constraint's left side as written |
 | `rhs` | constant, for a row's number; `rhs` only for a constraint's right side as written |
+| `walk`, `walked` | join, for reading a table through a relation (`relation_join`) |
 
 ## Extension checklists
 

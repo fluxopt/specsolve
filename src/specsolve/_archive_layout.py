@@ -14,8 +14,9 @@ import shutil
 import tempfile
 import zipfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 import polars as pl
 import polars.selectors as cs
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Output
     from specsolve._answer.layout import TableWriter
+    from specsolve._sweep.axes import Stitch
 
 #: The layout of the spec and the data an archive holds: ``spec.yaml``,
 #: ``sources/`` and ``axis.json``. A change to any of them raises it; any other
@@ -130,7 +132,7 @@ def sweep_archive(
     tables: Mapping[str, pl.DataFrame | pl.LazyFrame],
     axis: Mapping[str, object],
     keys: pl.Series,
-    horizon: pl.DataFrame | None,
+    stitch: Stitch | None,
     outputs: frozenset[Output],
 ) -> Generator[tuple[Path, TableWriter], None, None]:
     """A sweep's archive at *out*, yielding its stamped answer directory and the writer that adds the run.
@@ -147,7 +149,7 @@ def sweep_archive(
     staging = _staging_for(out) if zipped else None
     tree = out if staging is None else staging / 'tree'
     answer = tree / 'answer'
-    manifest = _sweep_manifest(keys, horizon, outputs)
+    manifest = _sweep_manifest(keys, stitch, outputs)
     stamped = (answer / 'sweep.json').exists()
     try:
         _refuse_another_answer(answer, manifest)
@@ -158,8 +160,8 @@ def sweep_archive(
             write_format(answer, outputs)
             write_spec(answer, spec)
             write(keys.to_frame(), answer / 'keys.parquet')
-            if horizon is not None:
-                write(horizon, answer / 'horizon.parquet')
+            if stitch is not None:
+                write(stitch.horizon, answer / 'horizon.parquet')
             (answer / 'sweep.json').write_text(json.dumps(manifest))
         yield answer, write
         dim = str(axis['dim'])
@@ -172,12 +174,12 @@ def sweep_archive(
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _sweep_manifest(keys: pl.Series, horizon: pl.DataFrame | None, outputs: frozenset[Output]) -> dict[str, object]:
+def _sweep_manifest(keys: pl.Series, stitch: Stitch | None, outputs: frozenset[Output]) -> dict[str, object]:
     """What ``sweep.json`` names: the key, the keys as text, the stitched dimension and the outputs."""
     return {
         'key_name': keys.name,
         'keys': [str(key) for key in keys.to_list()],
-        'stitch': None if horizon is None else {'dim': horizon.columns[1]},
+        'stitch': None if stitch is None else {'dim': stitch.dim},
         'outputs': sorted(outputs),
     }
 
@@ -285,6 +287,17 @@ def carried_sources(
     return {name: out / 'sources' / f'{name}.parquet' for name in tables}
 
 
+@dataclass(frozen=True)
+class _Cataloged:
+    """What the catalog says of one file: the name and kind it is written for, and the dimension of each column the spec declares."""
+
+    name: str
+    kind: str
+    description: str | None
+    dtype: str | None
+    dims: Mapping[str, str]
+
+
 def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[str, str]) -> None:
     """``catalog.parquet``: what each file of *tree* holds, one row per column of labels as the file is written.
 
@@ -298,25 +311,19 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     horizon = 'answer/horizon.parquet'
     if (tree / horizon).is_file():
         why = "the labels of the windowed dimension in each window's horizon, by window"
-        files.append((horizon, _Declared('horizon', 'window', why, None, {})))
+        files.append((horizon, _Cataloged('horizon', 'window', why, None, {})))
     named = {name: name for name in program.dimensions}
     rows = [
         row
-        for path, declared in files
-        for row in _rows((run, path, *declared[:4]), tree / path, {**named, **axis_dims, **declared.columns})
+        for path, entry in files
+        for row in _rows(
+            (run, path, entry.name, entry.kind, entry.description, entry.dtype),
+            tree / path,
+            {**named, **axis_dims, **entry.dims},
+        )
     ]
     schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
     write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / 'catalog.parquet')
-
-
-class _Declared(NamedTuple):
-    """What the catalog says of one name the spec declares, and the dimension of each of its columns of labels."""
-
-    name: str
-    kind: str
-    description: str | None
-    dtype: str | None
-    columns: Mapping[str, str]
 
 
 #: The directories that hold one file per name of each kind: the sources, and each answer kind's own.
@@ -329,33 +336,33 @@ _STORED_UNDER: Mapping[str, tuple[str, ...]] = {
 }
 
 
-def _catalog_files(program: Program, tree: Path) -> list[tuple[str, _Declared]]:
+def _catalog_files(program: Program, tree: Path) -> list[tuple[str, _Cataloged]]:
     """Each file of *tree* that holds a name the spec declares, by its path.
 
     A name is stored as one file or as a sweep's directory of slices, and a
     name with neither has no file.
     """
     return [
-        (path, declared)
-        for declared in _declared_files(program)
-        for directory in _STORED_UNDER[declared.kind]
-        for path in (f'{directory}/{declared.name}.parquet', f'{directory}/{declared.name}')
+        (path, entry)
+        for entry in _declared_files(program)
+        for directory in _STORED_UNDER[entry.kind]
+        for path in (f'{directory}/{entry.name}.parquet', f'{directory}/{entry.name}')
         if (tree / path).exists()
     ]
 
 
-def _declared_files(program: Program) -> Iterator[_Declared]:
+def _declared_files(program: Program) -> Iterator[_Cataloged]:
     """Every name the spec declares, in the order it declares them."""
     for name, dimension in program.dimensions.items():
-        yield _Declared(name, 'dimension', dimension.description, dimension.dtype, {name: name})
+        yield _Cataloged(name, 'dimension', dimension.description, dimension.dtype, {name: name})
     for name, relation in program.relations.items():
-        yield _Declared(name, 'relation', relation.description, None, dict(relation.columns))
+        yield _Cataloged(name, 'relation', relation.description, None, dict(relation.columns))
     for name, parameter in program.parameters.items():
-        yield _Declared(name, 'parameter', parameter.description, parameter.dtype, {d: d for d in parameter.dims})
+        yield _Cataloged(name, 'parameter', parameter.description, parameter.dtype, {d: d for d in parameter.dims})
     answered = {'variable': program.variables, 'constraint': program.constraints, 'expression': program.expressions}
     for kind, entries in answered.items():
         for name, entry in entries.items():
-            yield _Declared(name, kind, entry.description, None, {d: d for d in entry.dims})
+            yield _Cataloged(name, kind, entry.description, None, {d: d for d in entry.dims})
 
 
 def _rows(head: tuple[object, ...], file: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:

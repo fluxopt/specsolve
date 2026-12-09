@@ -154,8 +154,8 @@ class TestTheCoordinatesAWindowCuts:
         """A probe: only the last horizon can overshoot and its carry is never read, so no solved sweep shows it."""
         axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
 
-        slices, horizon = axis._slice(as_program(WINDOW), span_sources(periods), 'snapshot_start')
-        horizons = horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
+        slices, stitch = axis._slice(as_program(WINDOW), span_sources(periods), 'snapshot_start')
+        horizons = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
         assert horizons == expected, 'each horizon is trimmed to what the axis has left'
         assert sum(horizons) == periods, 'and together they cover it exactly once'
         for current in slices:

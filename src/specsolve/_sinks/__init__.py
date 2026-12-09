@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from specsolve._messages import unknown_name_message
-from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, required
+from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal, required
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import Solver
@@ -119,9 +119,8 @@ def refusal(tables: SinkTables, name: str) -> str | None:
         return None
     takers = sorted(other for other in (*SOLVERS, *WRITERS) if other != name and _refused(other, needed) is None)
     instead = f'Sinks that do take it: {", ".join(takers)}.'
-    constructs, together = refused
-    spelled = ', '.join(CAPABILITIES[c] for c in constructs)
-    if together:
+    spelled = ', '.join(CAPABILITIES[c] for c in refused.capabilities)
+    if refused.together:
         return (
             f'the {name!r} sink takes {spelled} separately and refuses them together, '
             f'which is a limit of that solver rather than of the model. {instead}'
@@ -129,7 +128,7 @@ def refusal(tables: SinkTables, name: str) -> str | None:
     way_out = (
         ' Or write the sets out: mathspec.to_spec(...).expand() states each as binaries and linking '
         'rows, which every sink takes.'
-        if 'sos' in constructs
+        if 'sos' in refused.capabilities
         else ''
     )
     return (
@@ -138,8 +137,8 @@ def refusal(tables: SinkTables, name: str) -> str | None:
     )
 
 
-def _refused(name: str, needed: frozenset[Capability]) -> tuple[list[Capability], bool] | None:
-    """What of *needed* the sink called *name* refuses, and whether only together, or ``None``."""
+def _refused(name: str, needed: frozenset[Capability]) -> Refusal | None:
+    """What of *needed* the sink called *name* refuses, or ``None``."""
     if name in SOLVERS:
         return SOLVERS[name].capabilities.refused(needed)
     if name.lower() in WRITERS:

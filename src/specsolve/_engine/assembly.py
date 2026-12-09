@@ -53,6 +53,38 @@ if TYPE_CHECKING:
     from specsolve._sinks.tables import Ints
 
 
+@dataclass(frozen=True)
+class _ConstraintShare:
+    """A constraint's share of the sink tables: its ``rows``, and its parts of the matrix and the quadratic matrix, ``None`` where it has none."""
+
+    rows: pl.DataFrame
+    matrix: pl.DataFrame | None
+    quadratic: pl.DataFrame | None
+
+
+@dataclass(frozen=True)
+class _ObjectiveShare:
+    """The objective's share of the sink tables: its linear part ``(col, coeff)``, quadratic part ``(col_l, col_r, coeff)`` and constant."""
+
+    linear: pl.DataFrame
+    quadratic: pl.DataFrame
+    constant: float
+
+    @classmethod
+    def empty(cls) -> _ObjectiveShare:
+        """The share of a spec that declares no objective."""
+        return cls(_stack([], 'obj'), _stack([], 'quad'), 0.0)
+
+
+@dataclass(frozen=True)
+class _CollapsedShare:
+    """A part of a share with its repeats summed and its zeros dropped, and the range of its coefficients' magnitudes."""
+
+    table: pl.DataFrame
+    #: ``None`` where it has no coefficient.
+    magnitude_range: tuple[float, float] | None
+
+
 #: The most columns or rows a model may reach for its build to collect in memory.
 IN_MEMORY_REACH = 250_000
 
@@ -201,13 +233,11 @@ class Assembly:
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
             built = [self._timed('constraints', name, self._build_constraint, name, c) for name, c in ordered]
             o = self.program.objective
-            obj, quad, constant = (
-                (_stack([], 'obj'), _stack([], 'quad'), 0.0)
-                if o is None
-                else self._timed('objective', None, self._build_objective, o)
+            objective = (
+                _ObjectiveShare.empty() if o is None else self._timed('objective', None, self._build_objective, o)
             )
 
-        stacked = _stacked_in_row_order([m for _, m, _ in built], 'matrix')
+        stacked = _stacked_in_row_order([share.matrix for share in built], 'matrix')
         matrix_starts = _row_starts(stacked, self.n_rows)
         matrix = stacked.select(COL, COEFF).rechunk()
         self.lap('build', 'matrix', None)
@@ -216,17 +246,17 @@ class Assembly:
         self.measured.nonzeros = matrix.height
         tables = sinks.SinkTables(
             cols=_stack(cols, 'cols'),
-            obj=obj,
-            quad=quad,
-            qmatrix=_stacked_in_row_order([q for _, _, q in built], 'qmatrix'),
-            rows=_stacked_in_row_order([r for r, _, _ in built], 'rows'),
+            obj=objective.linear,
+            quad=objective.quadratic,
+            qmatrix=_stacked_in_row_order([share.quadratic for share in built], 'qmatrix'),
+            rows=_stacked_in_row_order([share.rows for share in built], 'rows'),
             matrix=matrix,
             sos=_stack(sets, 'sos'),
             row_starts=matrix_starts,
             column_count=self.n_cols,
             row_count=self.n_rows,
             objective_sense=None if o is None else o.sense,
-            objective_constant=constant,
+            objective_constant=objective.constant,
         )
         model = BuiltModel(self.attached, self.variables, self.constraints, tables)
         self.lap('build', 'sink_tables', None)
@@ -246,7 +276,7 @@ class Assembly:
         tables = standing.tables
         self.n_cols, self.n_rows = tables.column_count, tables.row_count
         cols, rows, matrix, starts = tables.cols, tables.rows, tables.matrix, tables.row_starts
-        obj, quad, constant = tables.obj, tables.quad, tables.objective_constant
+        objective = _ObjectiveShare(tables.obj, tables.quad, tables.objective_constant)
         with in_memory(self.collects_in_memory):
             self.lap('build', 'splice', None)
             for name, v in self.program.variables.items():
@@ -262,7 +292,7 @@ class Assembly:
                     )
             o = self.program.objective
             if o is not None and program.parameters_of(o.expression) & set(changed):
-                obj, quad, constant = self._timed('objective', None, self._build_objective, o)
+                objective = self._timed('objective', None, self._build_objective, o)
 
         self.measured.nonzeros = matrix.height
         spliced = replace(
@@ -271,9 +301,9 @@ class Assembly:
             rows=rows,
             matrix=matrix,
             row_starts=starts,
-            obj=obj,
-            quad=quad,
-            objective_constant=constant,
+            obj=objective.linear,
+            quad=objective.quadratic,
+            objective_constant=objective.constant,
         )
         model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
         self.lap('build', 'sink_tables', None)
@@ -287,7 +317,8 @@ class Assembly:
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
         affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        share, coefficients, _ = self._constant_and_coefficients(name, c, placement, affected)
+        read = self._constant_and_coefficients(name, c, placement, affected)
+        share, coefficients = read.rows, read.matrix
         lo, hi = placement.start, placement.start + placement.height
         at = rows.get_column(ROW)
         first_row, last_row = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
@@ -376,9 +407,7 @@ class Assembly:
             self.n_sets = built.item(-1, 'set') + 1
         return built
 
-    def _build_constraint(
-        self, name: str, c: program.Constraint
-    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+    def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
         """One constraint's ``rows``, its share of the matrix and its quadratic share.
 
         A row with no variable term is built: ``0 >= 10`` is infeasible. One
@@ -403,7 +432,7 @@ class Assembly:
         self.constraints[name] = placement
         self.n_rows += placement.height
         if terms is None:
-            return _stack([], 'rows'), None, None
+            return _ConstraintShare(_stack([], 'rows'), None, None)
         return self._constant_and_coefficients(name, c, placement, terms)
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
@@ -422,7 +451,7 @@ class Assembly:
 
     def _constant_and_coefficients(
         self, name: str, c: program.Constraint, placement: Placement, terms: ExpressionTerms
-    ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]:
+    ) -> _ConstraintShare:
         """Constraint *name*'s ``rows``, matrix share and quadratic share, read off *terms* of ``lhs - rhs``.
 
         A share is read only for the kinds of term handed over, so an update
@@ -452,15 +481,15 @@ class Assembly:
         rows = conditions.in_position_order(_without_gap_columns(built, gaps, subject), ROW)
         self.measured.constant[name] = _magnitude_range(rows, 'constant')
         if not linear and not quadratic:
-            return rows, None, None
+            return _ConstraintShare(rows, None, None)
         collapsed = {
             keys: _collapsed(share, keys, divisors, subject) for keys, share in zip(asked, shares, strict=True)
         }
-        matrix, magnitudes = collapsed.get((ROW, COL), (_stack([], 'matrix'), None))
+        coefficients = collapsed.get((ROW, COL), _CollapsedShare(_stack([], 'matrix'), None))
         if computed is not None:
-            matrix, magnitudes = computed, (1.0, 1.0)
-        self.measured.coefficients[name] = magnitudes
-        return rows, matrix, collapsed[ROW, COL_L, COL_R][0] if quadratic else None
+            coefficients = _CollapsedShare(computed, (1.0, 1.0))
+        self.measured.coefficients[name] = coefficients.magnitude_range
+        return _ConstraintShare(rows, coefficients.table, collapsed[ROW, COL_L, COL_R].table if quadratic else None)
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
         """*linear* placed on *placement*'s rows as ``(row, col, coeff)``, sorted in its query; ``None`` without a term."""
@@ -539,8 +568,8 @@ class Assembly:
             return terms.with_columns((pl.lit(placement.start, dtype=pl.Int64) + position).alias(ROW))
         return join_on(placement.table, terms, p.dims, 'inner')
 
-    def _build_objective(self, o: program.Objective) -> tuple[pl.DataFrame, pl.DataFrame, float]:
-        """The objective's linear part ``(col, coeff)``, quadratic part ``(col_l, col_r, coeff)`` and constant.
+    def _build_objective(self, o: program.Objective) -> _ObjectiveShare:
+        """The objective's share of the sink tables.
 
         A column's rows are summed here, as the sinks' scatter keeps the last
         write. The linear part needs no order; the quadratic part is sorted for
@@ -564,9 +593,10 @@ class Assembly:
             keys: _collapsed(share, keys, divisors, 'objective', self.n_cols if keys == (COL,) else None)
             for keys, share in zip(asked, shares, strict=True)
         }
-        linear, self.measured.objective_range = collapsed.get((COL,), (_stack([], 'obj'), None))
-        quad, _ = collapsed.get((COL_L, COL_R), (_stack([], 'quad'), None))
-        return linear, quad, constant
+        linear = collapsed.get((COL,), _CollapsedShare(_stack([], 'obj'), None))
+        self.measured.objective_range = linear.magnitude_range
+        quadratic = collapsed.get((COL_L, COL_R), _CollapsedShare(_stack([], 'quad'), None))
+        return _ObjectiveShare(linear.table, quadratic.table, constant)
 
     def _objective_queries(self, terms: ExpressionTerms) -> dict[tuple[str, ...], pl.LazyFrame]:
         """The objective's quadratic part sorted by its pair, and its linear part in no order, each only where it has a term."""
@@ -644,7 +674,7 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
     """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
 
     A ``where:`` that names a variable reads the coordinates it was built at,
-    so it cannot build first. A name is placed once, so a cycle ends the walk.
+    so it cannot build first. A name is placed once, so a cycle ends the ordering.
     """
     seen, order = set[str](), list[str]()
 
@@ -844,8 +874,8 @@ def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], sizes: tuple[int, 
 
 def _collapsed(
     share: pl.DataFrame, keys: tuple[str, ...], divisors: Collection[str], subject: str, space: int | None = None
-) -> tuple[pl.DataFrame, tuple[float, float] | None]:
-    """*share*, with repeats summed and zeros dropped, and its magnitude range.
+) -> _CollapsedShare:
+    """*share* collapsed.
 
     Without *space*, *share* runs in key order and a run of tied keys is summed
     off neighbouring rows, since a group-by would hand them back in no order.
@@ -876,7 +906,7 @@ def _collapsed(
         share = share.select(*keys).filter(starts).with_columns(pl.Series(COEFF, sums, dtype=pl.Float64))
     if repeated or facts.item(0, '#zero'):
         share = share.filter(coeff != 0)
-    return share, _magnitude_range(share, COEFF)
+    return _CollapsedShare(share, _magnitude_range(share, COEFF))
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:
