@@ -251,7 +251,8 @@ class Assembly:
             self.lap('build', 'splice', None)
             for name, v in self.program.variables.items():
                 placement = self.variables[name]
-                if placement.height and _bound_parameters(v) & set(changed):
+                bounds = program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
+                if placement.height and bounds & set(changed):
                     share = self._timed('variables', name, self._bounds, name, v, placement)
                     cols = _spliced(cols, placement.start, placement.start + placement.height, share)
             for name, c in self.program.constraints.items():
@@ -658,11 +659,6 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
     for name in variables:
         place(name)
     return order
-
-
-def _bound_parameters(v: program.Variable) -> frozenset[str]:
-    """The parameters *v*'s bounds read."""
-    return program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
 
 
 def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:

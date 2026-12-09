@@ -495,11 +495,6 @@ def _expressions(
     return expressions_of(model.attached, expression_node, model.variables, solution)
 
 
-def _quadratic_constraints(model: BuiltModel) -> list[str]:
-    """The constraints *model* declared quadratic, which price only under a solver option."""
-    return sorted(n for n, c in model.attached.program.constraints.items() if declares_quadratic(c))
-
-
 def _no_dual_ray_message(termination_condition: str, solver_name: str) -> str:
     """Why a solve that ended in *termination_condition* carries no certificate of infeasibility.
 
@@ -552,7 +547,7 @@ def _no_duals_message(model: BuiltModel, termination_condition: str) -> str:
             f'duals are undefined for a mixed-integer model: {", and ".join(reasons)}. '
             f'Drop the integrality{" and the sets" if sets else ""} to price the LP relaxation instead.'
         )
-    quadratic_rows = _quadratic_constraints(model)
+    quadratic_rows = sorted(n for n, c in model.attached.program.constraints.items() if declares_quadratic(c))
     if quadratic_rows:
         return (
             f"a quadratic constraint prices only under gurobi's QCPDual, which is off by default: "
