@@ -28,7 +28,7 @@ from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from mathspec.program import Program
+    from mathspec.program import Program, Separability
 
     from specsolve._inputs import Label, Source
 
@@ -249,9 +249,14 @@ class EachWindow:
                 f'the windows would come from the row order of the data. Declare '
                 f"'{dim}: {{ordered: true}}' under dimensions:."
             )
-        verdict = program.separability[dim]
-        named = {reach.name for reach in verdict.undecided if reach.kind == 'offset'}
-        verdict = verdict.resolved({name: least_value(program, sources, name) for name in named})
+        self._refuse_rows_a_window_splits(_resolved_separability(program, sources, dim))
+
+    def _refuse_rows_a_window_splits(self, verdict: Separability) -> None:
+        """Refuse a *verdict* that ties rows along *dim*, reaches along it through a relation, or ahead past the lookahead.
+
+        A window that splits such rows would build each of them short of what it reads.
+        """
+        dim = self.dim
         if verdict.coupled:
             coupled = '\n'.join(f'  {label}: {reason}' for label, reason in verdict.coupled.items())
             raise SpecsolveError(
@@ -279,10 +284,25 @@ class EachWindow:
 Axis = EachLabel | EachWindow
 
 
+def _resolved_separability(program: Program, sources: Mapping[str, Source], dim: str) -> Separability:
+    """What cutting *dim* into windows breaks, a reach the data decides resolved from the parameter's least value."""
+    verdict = program.separability[dim]
+    named = {reach.name for reach in verdict.undecided if reach.kind == 'offset'}
+    return verdict.resolved({name: least_value(program, sources, name) for name in named})
+
+
 def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[explicit-any] — plain data, as JSON reads it
     """*given* as the axis it is or names, plain data read as [`EachLabel.to_dict`][] and [`EachWindow.to_dict`][] write it."""
     if isinstance(given, (EachLabel, EachWindow)):
         return given
+    kind = _kind_named(given)
+    keys = {key: value for key, value in given.items() if key != 'each'}
+    _refuse_keys_the_axis_does_not_take(kind, keys)
+    return kind(**keys)
+
+
+def _kind_named(given: object) -> type[EachLabel] | type[EachWindow]:
+    """The kind of axis *given*, plain data, names under ``each``; refuses what is no mapping or names no kind."""
     if not isinstance(given, Mapping):
         raise SpecsolveError(
             f"over= takes EachLabel or EachWindow, or the mapping an axis's to_dict writes (got {type(given).__name__})."
@@ -292,9 +312,12 @@ def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[expli
         raise SpecsolveError(
             f"an axis given as a mapping names its kind under 'each', one of {sorted(each)} (got {named!r})"
         )
-    kind = each[named]
+    return each[named]
+
+
+def _refuse_keys_the_axis_does_not_take(kind: type[EachLabel] | type[EachWindow], keys: Mapping[str, object]) -> None:
+    """Refuse a key *kind* does not take, or one it needs that *keys* lacks; the message names the keys it takes."""
     taken = {f.name: f for f in fields(kind)}
-    keys = {key: value for key, value in given.items() if key != 'each'}
     needed = [name for name, f in taken.items() if f.default is MISSING and f.default_factory is MISSING]
     if (unknown := sorted(set(keys) - set(taken))) or (missing := [name for name in needed if name not in keys]):
         wrong = f'{unknown} is not one of them' if unknown else f'{missing} is missing'
@@ -302,7 +325,6 @@ def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[expli
             f"{kind.__name__} given as a mapping takes 'each' and {list(taken)}, of which {needed} are "
             f'required: {wrong}.'
         )
-    return kind(**keys)
 
 
 def as_built(
@@ -367,13 +389,7 @@ def _labels_along(dim: str, carrying: Mapping[str, pl.LazyFrame]) -> list[Label]
             f'EachLabel names a dimension the data has and the spec does not; a span of consecutive labels '
             f'of a dimension the spec declares is EachWindow.'
         )
-    kinds = {name: _label_kind(table.collect_schema()[dim]) for name, table in carrying.items()}
-    first, kind = next(iter(kinds.items()))
-    if apart := next((name for name, other in kinds.items() if other != kind), None):
-        raise DataError(
-            f"sources '{first}' and '{apart}' carry '{dim}' as {kind} and {kinds[apart]}, and a sweep keys "
-            f"its slices by one type. Cast '{dim}' in one of them to match the other."
-        )
+    _refuse_types_apart(carrying, dim)
     unique = {name: table.select(pl.col(dim).unique()).pipe(collected) for name, table in carrying.items()}
     if unlabelled := next((name for name, labels in unique.items() if labels[dim].null_count()), None):
         raise DataError(
@@ -382,6 +398,30 @@ def _labels_along(dim: str, carrying: Mapping[str, pl.LazyFrame]) -> list[Label]
         )
     per_source = {name: set(in_microseconds(labels, f"source '{name}'")[dim]) for name, labels in unique.items()}
     labels = sorted(set().union(*per_source.values()))
+    _warn_of_missing_labels(dim, per_source, labels)
+    return labels
+
+
+def _refuse_types_apart(carrying: Mapping[str, pl.LazyFrame], dim: str) -> None:
+    """Refuse sources that carry *dim* as two kinds of column, from their schemas alone.
+
+    The labels of every source become one sorted list of keys, written as one
+    column type.
+    """
+    kinds = {name: _label_kind(table.collect_schema()[dim]) for name, table in carrying.items()}
+    first, kind = next(iter(kinds.items()))
+    if apart := next((name for name, other in kinds.items() if other != kind), None):
+        raise DataError(
+            f"sources '{first}' and '{apart}' carry '{dim}' as {kind} and {kinds[apart]}, and a sweep keys "
+            f"its slices by one type. Cast '{dim}' in one of them to match the other."
+        )
+
+
+def _warn_of_missing_labels(dim: str, per_source: Mapping[str, set[Label]], labels: Sequence[Label]) -> None:
+    """Warn of a source short of a label another holds, once per source, naming the first label it lacks.
+
+    The slice at that label builds the source empty, which reads as absent.
+    """
     for name, mine in per_source.items():
         if missing := sorted(set(labels) - mine):
             other = next(o for o, theirs in per_source.items() if missing[0] in theirs)
@@ -390,9 +430,8 @@ def _labels_along(dim: str, carrying: Mapping[str, pl.LazyFrame]) -> list[Label]
                 f"{missing[0]!r} builds '{name}' empty and every row of it reads as absent. Supply the rows "
                 f'if a value was meant; where the absence is, this is the record of it.',
                 SpecsolveWarning,
-                stacklevel=4,
+                stacklevel=5,
             )
-    return labels
 
 
 def _tables_over(
@@ -406,21 +445,37 @@ def _tables_over(
     window cuts the table a single solve attaches. A table short of a column it
     is cut on is left out.
     """
-    listed = {dim: pl.DataFrame({dim: labels})}
-    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
-    for name, parameter in program.parameters.items():
-        if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
-            found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
-    for name, relation in program.relations.items():
-        columns = tuple(role for role, over in relation.columns if over == dim)
-        if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
-            found[name] = (table, columns, 'relation')
+    found = {**_parameters_over(program, sources, dim, labels), **_relations_over(program, sources, dim)}
     tables: dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]] = {}
     for name, (table, columns, kind) in found.items():
         if set(columns) <= set(table.collect_schema().names()):
             shaped, strangers = _with_strangers(table, columns, labels, f"{kind} '{name}'")
             tables[name] = (shaped, columns, strangers)
     return tables
+
+
+def _parameters_over(
+    program: Program, sources: Mapping[str, Source], dim: str, labels: Sequence[Label]
+) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
+    """Each parameter over *dim* that *sources* gives as more than one number, as the table a single solve attaches."""
+    listed = {dim: pl.DataFrame({dim: labels})}
+    return {
+        name: (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
+        for name, parameter in program.parameters.items()
+        if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float))
+    }
+
+
+def _relations_over(
+    program: Program, sources: Mapping[str, Source], dim: str
+) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
+    """Each relation *sources* gives as a table, with the columns it declares over *dim*, where it declares one."""
+    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
+    for name, relation in program.relations.items():
+        columns = tuple(role for role, over in relation.columns if over == dim)
+        if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
+            found[name] = (table, columns, 'relation')
+    return found
 
 
 def _label_kind(column: pl.DataType) -> str:

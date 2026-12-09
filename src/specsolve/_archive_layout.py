@@ -29,7 +29,7 @@ from specsolve._names import RESERVED_PREFIX, RUN, VALUE
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Mapping
+    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 
     from mathspec.program import Program
     from mathspec.spec import Spec
@@ -147,15 +147,11 @@ def sweep_archive(
     staging = _staging_for(out) if zipped else None
     tree = out if staging is None else staging / 'tree'
     answer = tree / 'answer'
-    manifest: dict[str, object] = {
-        'key_name': keys.name,
-        'keys': [str(key) for key in keys.to_list()],
-        'stitch': None if horizon is None else {'dim': horizon.columns[1]},
-        'outputs': sorted(outputs),
-    }
+    manifest = _sweep_manifest(keys, horizon, outputs)
     stamped = (answer / 'sweep.json').exists()
     try:
-        _refuse_another_sweep(tree, manifest, spec, axis, tables)
+        _refuse_another_answer(answer, manifest)
+        _refuse_other_inputs(tree, spec, tables, axis)
         if not (tree / 'axis.json').is_file():
             _write_inputs(tree, spec, tables, axis, write)
         if not stamped:
@@ -176,39 +172,54 @@ def sweep_archive(
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _refuse_another_sweep(
-    tree: Path,
-    manifest: Mapping[str, object],
-    spec: Spec,
-    axis: Mapping[str, object],
-    tables: Mapping[str, pl.DataFrame | pl.LazyFrame],
-) -> None:
-    """Refuse a resume into *tree* where it holds another sweep, this one in another layout, outputs or inputs.
+def _sweep_manifest(keys: pl.Series, horizon: pl.DataFrame | None, outputs: frozenset[Output]) -> dict[str, object]:
+    """What ``sweep.json`` names: the key, the keys as text, the stitched dimension and the outputs."""
+    return {
+        'key_name': keys.name,
+        'keys': [str(key) for key in keys.to_list()],
+        'stitch': None if horizon is None else {'dim': horizon.columns[1]},
+        'outputs': sorted(outputs),
+    }
 
-    A source is compared as the table it is written as, since hashing it costs what writing it did.
+
+def _refuse_another_answer(answer: Path, manifest: Mapping[str, object]) -> None:
+    """Refuse a resume into *answer* where it holds another sweep, or this one in another layout or outputs.
+
+    Called before anything is written, so a refused directory is left as it was found.
     """
-    answer = tree / 'answer'
-    if (answer / 'sweep.json').exists():
-        if (other := other_layout(answer)) is not None:
-            raise LayoutError(
-                f'{str(answer)!r} holds a sweep answer {other} and this package writes layout {ANSWER_LAYOUT}, '
-                f'so it does not resume it. The layout changes before 1.0 and nothing reads another one back: '
-                f'point archive= at an empty directory, or delete this one to solve it again.'
-            )
-        found = json.loads((answer / 'sweep.json').read_text())
-        if {**found, 'outputs': None} != {**manifest, 'outputs': None}:
-            raise SpecsolveError(
-                f'{str(answer)!r} holds a sweep keyed by {found["key_name"]!r} over {found["keys"]}, and '
-                f'this one is keyed by {manifest["key_name"]!r} over {manifest["keys"]}. An archive holds one '
-                f'sweep: point archive= at an empty directory, or delete this one to solve it again.'
-            )
-        if found['outputs'] != manifest['outputs']:
-            raise SpecsolveError(
-                f'{str(answer)!r} holds this sweep solved with outputs={found["outputs"]}, and this '
-                f'run asks for outputs={manifest["outputs"]}. A slice on disk carries only what it was '
-                f'solved with, so the two could not be read as one sweep: ask for the same outputs to '
-                f'resume it, or point archive= at an empty directory.'
-            )
+    if not (answer / 'sweep.json').exists():
+        return
+    if (other := other_layout(answer)) is not None:
+        raise LayoutError(
+            f'{str(answer)!r} holds a sweep answer {other} and this package writes layout {ANSWER_LAYOUT}, '
+            f'so it does not resume it. The layout changes before 1.0 and nothing reads another one back: '
+            f'point archive= at an empty directory, or delete this one to solve it again.'
+        )
+    found = json.loads((answer / 'sweep.json').read_text())
+    if {**found, 'outputs': None} != {**manifest, 'outputs': None}:
+        raise SpecsolveError(
+            f'{str(answer)!r} holds a sweep keyed by {found["key_name"]!r} over {found["keys"]}, and '
+            f'this one is keyed by {manifest["key_name"]!r} over {manifest["keys"]}. An archive holds one '
+            f'sweep: point archive= at an empty directory, or delete this one to solve it again.'
+        )
+    if found['outputs'] != manifest['outputs']:
+        raise SpecsolveError(
+            f'{str(answer)!r} holds this sweep solved with outputs={found["outputs"]}, and this '
+            f'run asks for outputs={manifest["outputs"]}. A slice on disk carries only what it was '
+            f'solved with, so the two could not be read as one sweep: ask for the same outputs to '
+            f'resume it, or point archive= at an empty directory.'
+        )
+
+
+def _refuse_other_inputs(
+    tree: Path, spec: Spec, tables: Mapping[str, pl.DataFrame | pl.LazyFrame], axis: Mapping[str, object]
+) -> None:
+    """Refuse a resume of the sweep archived at *tree* from another spec, axis or sources than it holds.
+
+    The slices on disk were solved from what *tree* holds. A source is
+    compared as the table it is written as, since hashing it costs what
+    writing it did.
+    """
     if not (tree / 'axis.json').is_file():
         return
     differ = ['spec.yaml'] if (tree / 'spec.yaml').read_text() != spec.to_yaml() else []
@@ -283,47 +294,66 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     one *axis_dims* gives, else the dimension of its own name.
     ``answer/horizon.parquet`` has a row though the spec declares nothing for it.
     """
-    under = {kind: ['sources'] for kind in ('dimension', 'relation', 'parameter')}
-    for kind, entry in ENTRIES.items():
-        under.setdefault(entry.removeprefix('named '), []).append(f'answer/{kind}')
-    declared: list[tuple[str, str, str | None, str | None, Iterable[tuple[str, str]]]] = [
-        *((name, 'dimension', d.description, d.dtype, [(name, name)]) for name, d in program.dimensions.items()),
-        *((name, 'relation', r.description, None, r.columns) for name, r in program.relations.items()),
-        *(
-            (name, 'parameter', p.description, p.dtype, [(d, d) for d in p.dims])
-            for name, p in program.parameters.items()
-        ),
-    ]
-    for kind, entries in (
-        ('variable', program.variables),
-        ('constraint', program.constraints),
-        ('expression', program.expressions),
-    ):
-        declared += [
-            (name, kind, entry.description, None, [(d, d) for d in entry.dims]) for name, entry in entries.items()
-        ]
-    files = [
-        (path, name, kind, description, dtype, dict(columns))
-        for name, kind, description, dtype, columns in declared
-        for directory in under[kind]
-        for path in (f'{directory}/{name}.parquet', f'{directory}/{name}')
-        if (tree / path).exists()
-    ]
+    files = _catalog_files(program, tree)
     horizon = 'answer/horizon.parquet'
     if (tree / horizon).is_file():
         why = "the labels of the windowed dimension in each window's horizon, by window"
         files.append((horizon, 'horizon', 'window', why, None, {}))
     named = {name: name for name in program.dimensions}
-    rows: list[tuple[object, ...]] = []
-    for path, name, kind, description, dtype, columns in files:
-        file = tree / path
-        written = parquet.scan(min(file.glob('*.parquet')) if file.is_dir() else file).collect_schema().names()
-        labels = [column for column in written if column != VALUE and not column.startswith(RESERVED_PREFIX)]
-        dims = {**named, **axis_dims, **columns}
-        head = (run, path, name, kind, description, dtype)
-        rows.extend([(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)])
+    rows = [
+        row
+        for path, name, kind, description, dtype, columns in files
+        for row in _rows((run, path, name, kind, description, dtype), tree / path, {**named, **axis_dims, **columns})
+    ]
     schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
     write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / 'catalog.parquet')
+
+
+def _catalog_files(program: Program, tree: Path) -> list[tuple[str, str, str, str | None, str | None, dict[str, str]]]:
+    """``(path, name, kind, description, dtype, dimension per column)`` per file of *tree* the spec declares.
+
+    A name is stored as one file or as a sweep's directory of slices, and a
+    name with neither has no file.
+    """
+    under = _stored_under()
+    return [
+        (path, name, kind, description, dtype, dict(columns))
+        for name, kind, description, dtype, columns in _declared_files(program)
+        for directory in under[kind]
+        for path in (f'{directory}/{name}.parquet', f'{directory}/{name}')
+        if (tree / path).exists()
+    ]
+
+
+def _stored_under() -> dict[str, list[str]]:
+    """The directories that hold one file per name of each kind, each output beside the kind it is per."""
+    under = {kind: ['sources'] for kind in ('dimension', 'relation', 'parameter')}
+    for kind, entry in ENTRIES.items():
+        under.setdefault(entry.removeprefix('named '), []).append(f'answer/{kind}')
+    return under
+
+
+def _declared_files(
+    program: Program,
+) -> Iterator[tuple[str, str, str | None, str | None, Iterable[tuple[str, str]]]]:
+    """``(name, kind, description, dtype, (column, dim) pairs)`` per name, in the order the spec declares them."""
+    for name, dimension in program.dimensions.items():
+        yield name, 'dimension', dimension.description, dimension.dtype, [(name, name)]
+    for name, relation in program.relations.items():
+        yield name, 'relation', relation.description, None, relation.columns
+    for name, parameter in program.parameters.items():
+        yield name, 'parameter', parameter.description, parameter.dtype, [(d, d) for d in parameter.dims]
+    answered = {'variable': program.variables, 'constraint': program.constraints, 'expression': program.expressions}
+    for kind, declared in answered.items():
+        for name, entry in declared.items():
+            yield name, kind, entry.description, None, [(d, d) for d in entry.dims]
+
+
+def _rows(head: tuple[object, ...], file: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
+    """*head* once per column of labels *file* is written with, and once with no column where it has none."""
+    written = parquet.scan(min(file.glob('*.parquet')) if file.is_dir() else file).collect_schema().names()
+    labels = [column for column in written if column != VALUE and not column.startswith(RESERVED_PREFIX)]
+    return [(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)]
 
 
 def _pack(tree: Path, into: Path) -> None:
@@ -342,16 +372,30 @@ def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
     is *into* for a directory, which is read where it lies.
     """
     parquet.require('reading an archive')
+    if path.is_dir() and into is not None:
+        raise LayoutError(
+            f'{str(path)!r} is a directory archive, so it is read where it lies and into= has nothing to '
+            f'do. Drop into=; it is for unpacking a .zip.'
+        )
+    _refuse_stray_or_missing_members(path, _members(path))
     if path.is_dir():
-        if into is not None:
-            raise LayoutError(
-                f'{str(path)!r} is a directory archive, so it is read where it lies and into= has nothing to '
-                f'do. Drop into=; it is for unpacking a .zip.'
-            )
-        found = sorted(file.relative_to(path).as_posix() for file in path.rglob('*') if file.is_file())
-    else:
-        with zipfile.ZipFile(path) as zipped:
-            found = sorted(name for name in zipped.namelist() if not name.endswith('/'))
+        yield path
+        return
+    with zipfile.ZipFile(path) as zipped, tempfile.TemporaryDirectory() as scratch:
+        zipped.extractall(scratch if into is None else into)
+        yield Path(scratch if into is None else into)
+
+
+def _members(path: Path) -> list[str]:
+    """The files of the archive at *path*, a directory or a zip, as paths from its root."""
+    if path.is_dir():
+        return sorted(file.relative_to(path).as_posix() for file in path.rglob('*') if file.is_file())
+    with zipfile.ZipFile(path) as zipped:
+        return sorted(name for name in zipped.namelist() if not name.endswith('/'))
+
+
+def _refuse_stray_or_missing_members(path: Path, found: Sequence[str]) -> None:
+    """Refuse anything that is not this layout, before a byte is unpacked."""
     strays = [
         member
         for member in found
@@ -367,9 +411,3 @@ def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
             f"'catalog.parquet' saying what each file holds, 'answer/' holding what the solve returned, "
             f"'axis.json' where its sources are sliced, and 'format.json' stamping its layout."
         )
-    if path.is_dir():
-        yield path
-        return
-    with zipfile.ZipFile(path) as zipped, tempfile.TemporaryDirectory() as scratch:
-        zipped.extractall(scratch if into is None else into)
-        yield Path(scratch if into is None else into)

@@ -188,13 +188,7 @@ class Solver(ABC):
             SpecsolveError: A solver vector that does not span the model.
         """
         status = self._solve(tables)
-        continuous = not self._is_discrete
-        if status.is_readable:
-            objective, primal, activity, dual, read = self._solution(
-                tables, dual=continuous, basis=basis and continuous
-            )
-        else:
-            objective, primal, activity, dual, read = float('nan'), None, None, None, None
+        objective, primal, activity, dual, read = self._read_back(tables, status, basis=basis)
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
         bound = self._dual_bound(tables) if status.is_ok else None
         columns, rows = read or (None, None)
@@ -207,20 +201,27 @@ class Solver(ABC):
             ('row basis', rows, tables.row_count),
         ):
             self._spans(what, values, expected)
-        primal, dual, activity, ray = (
-            None if values is None else pl.Series(VALUE, values, dtype=pl.Float64)
-            for values in (primal, dual, activity, ray)
-        )
         return SolveAnswer(
             status,
             objective,
-            primal,
-            dual,
-            activity,
-            dual_ray=ray,
+            _solver_vector(primal),
+            _solver_vector(dual),
+            _solver_vector(activity),
+            dual_ray=_solver_vector(ray),
             basis=None if read is None else seated(tables, *read),
-            dual_bound=bound if bound is not None and math.isfinite(bound) else None,
+            dual_bound=_finite(bound),
         )
+
+    def _read_back(self, tables: SinkTables, status: SolveStatus, *, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+        """What [`_solution`][] reads, asked only where the solve left a primal: a ``nan`` objective and nothing else where not.
+
+        A discrete model is not asked for a dual or a basis, which
+        [`SolveAnswer`][] does not carry for one.
+        """
+        if not status.is_readable:
+            return float('nan'), None, None, None, None
+        continuous = not self._is_discrete
+        return self._solution(tables, dual=continuous, basis=basis and continuous)
 
     def _spans(self, what: str, values: Sized | None, expected: int) -> None:
         if values is not None and len(values) != expected:
@@ -303,6 +304,16 @@ class Solver(ABC):
         Integrality, and any constraint that is neither a row nor a bound, is
         left out.
         """
+
+
+def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
+    """One quantity a solver produced, in its own index, as a float column; ``None`` where it produced none."""
+    return None if values is None else pl.Series(VALUE, values, dtype=pl.Float64)
+
+
+def _finite(bound: float | None) -> float | None:
+    """*bound* unless it is infinite or ``nan``: what a search reports before it has proved anything."""
+    return bound if bound is not None and math.isfinite(bound) else None
 
 
 def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:

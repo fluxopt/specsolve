@@ -13,6 +13,7 @@ from collections.abc import Iterator, Mapping
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -177,26 +178,21 @@ def solve_over(
                     assert named.metrics is not None, 'a slice is solved, and a solve always hands back its metrics'
                     rows.append(named.record)
                     taken.append(named.metrics)
-                    for kind, produced in answer.tables.items() if on_disk is None else ():
-                        for name, table in produced.items():
-                            keyed = table.select(pl.lit(key, dtype=keys.dtype).alias(keys.name), pl.all())
-                            tables[kind][name].append(keyed)
+                    for kind, name, keyed in _keyed_tables(answer, keys, key) if on_disk is None else ():
+                        tables[kind][name].append(keyed)
             except Exception as exc:
                 exc.add_note(f'in slice {slices[len(rows)].key!r} ({len(rows) + 1} of {len(slices)})')
                 raise
         ran = keys[: len(rows)]
         if on_disk is None:
-            per_name = {
-                kind: {name: pl.concat(parts).pipe(collected).lazy() for name, parts in named.items()}
-                for kind, named in tables.items()
-            }
+            per_name = _concatenated(tables)
         else:
             per_name = slice_tables(on_disk.directory, eager=False)
             reasons = read_reasons(on_disk.directory)
         return Sweep(
             key_name=keys.name,
-            records=pl.DataFrame([row._asdict() for row in rows], schema=RECORD_SCHEMA).insert_column(0, ran),
-            metrics=pl.DataFrame([row._asdict() for row in taken], schema=METRICS_SCHEMA).insert_column(0, ran),
+            records=_by_slice(rows, RECORD_SCHEMA, ran),
+            metrics=_by_slice(taken, METRICS_SCHEMA, ran),
             spec=spec,
             axis=axis,
             _slices=per_name,
@@ -207,23 +203,60 @@ def solve_over(
 
     if out is None:
         return folded(None)
-    if isinstance(axis, EachWindow):
-        tables: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, sources)[0])
-    else:
-        tables = dict(attach_sources(program, slices[0].sources)[0])
-        for name, obj in sources.items():
-            if (table := as_table(obj)) is not None and axis.dim in table.collect_schema().names():
-                entry = program.parameters.get(name)
-                tables[name] = table.select(
-                    axis.dim, *([*entry.dims, VALUE] if entry else program.relations[name].roles)
-                )
-        tables = {name: tables[name] for name in sources}
+    tables = _archived_sources(program, axis, sources, slices[0].sources)
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, horizon, options.outputs) as (answer, write):
         on_disk = SliceFiles(answer, keys, write)
         sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
     return sweep
+
+
+def _keyed_tables(answer: Answer, keys: pl.Series, key: Label) -> Iterator[tuple[str, str, pl.LazyFrame]]:
+    """Each table of one slice's answer, by kind and name, with the slice's *key* as its first column, typed as *keys*."""
+    for kind, produced in answer.tables.items():
+        for name, table in produced.items():
+            yield kind, name, table.select(pl.lit(key, dtype=keys.dtype).alias(keys.name), pl.all())
+
+
+def _concatenated(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
+    """Each name's keyed slices concatenated and collected into one table, by kind and name."""
+    return {
+        kind: {name: pl.concat(parts).pipe(collected).lazy() for name, parts in named.items()}
+        for kind, named in tables.items()
+    }
+
+
+def _by_slice(
+    rows: Sequence[Record] | Sequence[Metrics], schema: Mapping[str, pl.DataType | type[pl.DataType]], ran: pl.Series
+) -> pl.DataFrame:
+    """*rows*, one per slice that ran, as a table whose first column is the slice's key."""
+    return pl.DataFrame([row._asdict() for row in rows], schema=schema).insert_column(0, ran)
+
+
+def _archived_sources(
+    program: Program, axis: Axis, sources: Mapping[str, Source], one_slice: Mapping[str, Source]
+) -> dict[str, pl.DataFrame | pl.LazyFrame]:
+    """The tidy table each source of the sweep is archived as, keyed as *sources* are.
+
+    A windowed sweep's sources are the ones a single solve attaches, so they
+    are tidied whole. An [`EachLabel`][] sweep's are tidied from *one_slice*,
+    except the ones the axis cuts, which are archived whole. Either is refused
+    where a build would refuse it, before the archive is written from it.
+    """
+    if isinstance(axis, EachWindow):
+        return dict(attach_sources(program, sources)[0])
+    tables: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, one_slice)[0])
+    for name, obj in sources.items():
+        if (table := as_table(obj)) is not None and axis.dim in table.collect_schema().names():
+            tables[name] = _uncut(program, axis.dim, name, table)
+    return {name: tables[name] for name in sources}
+
+
+def _uncut(program: Program, dim: str, name: str, table: pl.LazyFrame) -> pl.LazyFrame:
+    """A source an [`EachLabel`][] sweep cuts, as its tidy columns with the axis column *dim* first."""
+    entry = program.parameters.get(name)
+    return table.select(dim, *([*entry.dims, VALUE] if entry else program.relations[name].roles))
 
 
 def build_slice(
@@ -269,48 +302,51 @@ def build_slice(
     slicing = slice_sources(spec, sources, axis)
     spec, slices = slicing.spec, slicing.slices
     keys = [current.key for current in slices]
-
-    def listed(keys: Sequence[Label]) -> str:
-        shown = ', '.join(repr(key) for key in keys[:5])
-        return shown if len(keys) <= 5 else f'{shown} and {len(keys) - 5} more'
-
     if key not in keys:
         raise SpecsolveError(
-            f'key={key!r} is no slice of this axis, whose {len(keys)} slices are keyed {listed(keys)}. A key is '
+            f'key={key!r} is no slice of this axis, whose {len(keys)} slices are keyed {_listed(keys)}. A key is '
             f'the label of an EachLabel slice, or the first label of an EachWindow window.'
         )
     position = keys.index(key)
     if sweep is None or position == 0:
         return build(spec, slices[position].sources)
     carried = sorted({variable for variable, _ in slicing.carry.values()})
-
-    def left(before: Slice) -> dict[str, pl.DataFrame]:
-        """What *before* left in *sweep*; a carried sweep stopped at the first slice that left nothing, and built none after it."""
-        column = sweep.key_name
-        ran = sweep.records.filter(pl.col(column) == before.key)
-        if ran.is_empty():
-            raise SpecsolveError(
-                f'sweep= did not run slice {before.key!r}, the one before {key!r}, so it holds no {carried} '
-                f'to build slice {key!r} from. It ran {len(sweep)} slice(s), keyed {listed(sweep.keys)}. Without '
-                f'sweep=, the slice is built from the sources as given.'
-            )
-        if not ran['has_primal'][0]:
-            raise SpecsolveError(
-                f'slice {before.key!r} terminated {ran["termination_condition"][0]} in sweep=, so it left no '
-                f'{carried} to build slice {key!r} from. A carried sweep stops at the first slice that '
-                f'leaves nothing to carry, so slice {before.key!r} is the one to build.'
-            )
-        per_window = isinstance(axis, EachWindow)
-        return {
-            name: sweep.scan(name, per_window=per_window)
-            .filter(pl.col(column) == before.key)
-            .drop(column)
-            .pipe(collected)
-            for name in carried
-        }
-
+    left = partial(_left_in, sweep, carried, isinstance(axis, EachWindow), key)
     *_, current = as_built(slices[position - 1 : position + 1], slicing.carry, left)
     return build(spec, current.sources)
+
+
+def _left_in(
+    sweep: Sweep, carried: Sequence[str], per_window: bool, key: Label, before: Slice
+) -> dict[str, pl.DataFrame]:
+    """What the slice *before* left in *sweep* of each *carried* variable, for the slice *key* to be built from.
+
+    A carried sweep stopped at the first slice that left nothing, and built none after it.
+    """
+    column = sweep.key_name
+    ran = sweep.records.filter(pl.col(column) == before.key)
+    if ran.is_empty():
+        raise SpecsolveError(
+            f'sweep= did not run slice {before.key!r}, the one before {key!r}, so it holds no {carried} '
+            f'to build slice {key!r} from. It ran {len(sweep)} slice(s), keyed {_listed(sweep.keys)}. Without '
+            f'sweep=, the slice is built from the sources as given.'
+        )
+    if not ran['has_primal'][0]:
+        raise SpecsolveError(
+            f'slice {before.key!r} terminated {ran["termination_condition"][0]} in sweep=, so it left no '
+            f'{carried} to build slice {key!r} from. A carried sweep stops at the first slice that '
+            f'leaves nothing to carry, so slice {before.key!r} is the one to build.'
+        )
+    return {
+        name: sweep.scan(name, per_window=per_window).filter(pl.col(column) == before.key).drop(column).pipe(collected)
+        for name in carried
+    }
+
+
+def _listed(keys: Sequence[Label]) -> str:
+    """*keys* as a message names them: the first five, and how many follow."""
+    shown = ', '.join(repr(key) for key in keys[:5])
+    return shown if len(keys) <= 5 else f'{shown} and {len(keys) - 5} more'
 
 
 class Slicing(NamedTuple):
@@ -363,6 +399,36 @@ def _carried(
     the dimension *windowed*, the one an [`EachWindow`][] advances along. Its
     parameter needs a seed in *sources* for the first slice.
     """
+    dropped = _collapsed(program, parameter, variable)
+    over = list(program.parameters[parameter].dims)
+    if parameter not in sources:
+        raise SpecsolveError(
+            f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
+            f'start from: supply {parameter!r} in sources as the seed.'
+        )
+    if windowed in over:
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
+            f'and no two windows hold the same labels: the rows one window solved are at labels the next '
+            f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
+            f"a window's horizon end."
+        )
+    if dropped is not None and dropped != windowed:
+        advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} collapses {dropped!r}, and {advance}: a carry hands '
+            f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
+            f'along. Reduce {dropped!r} in the YAML — a derived variable is where the linopy lane can see '
+            f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
+        )
+    return variable, dropped
+
+
+def _collapsed(program: Program, parameter: str, variable: str) -> str | None:
+    """The one dimension a carry of *variable* into *parameter* collapses, or ``None``; refuses one the spec cannot line up.
+
+    Asked of the spec alone, before the carry's seed and the axis are.
+    """
     if parameter not in program.parameters:
         raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
     if variable not in program.variables:
@@ -383,27 +449,7 @@ def _carried(
             f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
             f'can see the math.'
         )
-    if parameter not in sources:
-        raise SpecsolveError(
-            f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
-            f'start from: supply {parameter!r} in sources as the seed.'
-        )
-    if windowed in over:
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
-            f'and no two windows hold the same labels: the rows one window solved are at labels the next '
-            f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
-            f"a window's horizon end."
-        )
-    if dropped and dropped[0] != windowed:
-        advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} collapses {dropped[0]!r}, and {advance}: a carry hands '
-            f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
-            f'along. Reduce {dropped[0]!r} in the YAML — a derived variable is where the linopy lane can see '
-            f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
-        )
-    return variable, dropped[0] if dropped else None
+    return dropped[0] if dropped else None
 
 
 def _keys(program: Program, key_name: str, slices: Sequence[Slice]) -> pl.Series:

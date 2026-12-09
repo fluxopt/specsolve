@@ -28,6 +28,8 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import numpy as np
 
     from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
@@ -97,31 +99,15 @@ class Highs(Solver):
     def _load(self, tables: SinkTables) -> tuple[Any, Any]:
         """``passModel``, then ``passHessian``, keeping the vectors loaded so [`_push`][] sends only what moved.
 
-        ``iis_strategy`` leads the caller's options: the default checks bounds
-        alone, and returns an empty subsystem on a conflict between rows.
-        ``small_matrix_value`` leads them too, at the lowest value HiGHS
-        accepts: HiGHS drops a matrix or Hessian entry at or below it, which
-        ``sps.write`` keeps. The integrality vector spans every column even
-        where none is integer: HiGHS reads an empty one as whatever the memory
-        contained (1.15.1).
+        The integrality vector spans every column even where none is integer:
+        HiGHS reads an empty one as whatever the memory contained (1.15.1).
         """
         import highspy
         import numpy as np
 
-        if tables.qmatrix.height:
-            raise SpecsolveError(
-                'HiGHS has no quadratic-constraint concept at all — no method of its API takes one — and '
-                f'this model has {tables.row_count - tables.linear_row_count} such rows. Solving through '
-                'sps.solve() refuses this earlier and names the sinks that do take it; constructing Highs '
-                'directly skips that, and loading the rows without their quadratic part would be a '
-                'different model that solves.'
-            )
+        _refuse_quadratic_rows(tables)
         inf = highspy.kHighsInf
-        h = highspy.Highs()
-        strategy = int(highspy.IisStrategy.kIisStrategyFromLp) | int(highspy.IisStrategy.kIisStrategyIrreducible)
-        leading = {'output_flag': False, 'iis_strategy': strategy, 'small_matrix_value': _SMALLEST_MATRIX_VALUE}
-        for option, value in {**leading, **self._options}.items():
-            h.setOptionValue(option, value)
+        h = _configured(self._options)
         _warn_dropped(h, tables.matrix[COEFF], tables.matrix[COEFF], 'constraint')
 
         self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
@@ -277,6 +263,36 @@ class Highs(Solver):
             lower=columns[np.isin(sides, [int(bound.kIisBoundStatusLower), int(bound.kIisBoundStatusBoxed)])],
             upper=columns[np.isin(sides, [int(bound.kIisBoundStatusUpper), int(bound.kIisBoundStatusBoxed)])],
         )
+
+
+def _refuse_quadratic_rows(tables: SinkTables) -> None:
+    """Refuse a model with a quadratic row, which no method of the HiGHS API takes, when Highs is constructed directly."""
+    if tables.qmatrix.height:
+        raise SpecsolveError(
+            'HiGHS has no quadratic-constraint concept at all — no method of its API takes one — and '
+            f'this model has {tables.row_count - tables.linear_row_count} such rows. Solving through '
+            'sps.solve() refuses this earlier and names the sinks that do take it; constructing Highs '
+            'directly skips that, and loading the rows without their quadratic part would be a '
+            'different model that solves.'
+        )
+
+
+def _configured(options: Mapping[str, Any]) -> Any:
+    """A new ``Highs`` with the options that lead the caller's set, then the caller's *options*.
+
+    ``iis_strategy`` leads: the default checks bounds alone, and returns an
+    empty subsystem on a conflict between rows. ``small_matrix_value`` leads
+    too, at the lowest value HiGHS accepts: HiGHS drops a matrix or Hessian
+    entry at or below it, which ``sps.write`` keeps.
+    """
+    import highspy
+
+    h = highspy.Highs()
+    strategy = int(highspy.IisStrategy.kIisStrategyFromLp) | int(highspy.IisStrategy.kIisStrategyIrreducible)
+    leading = {'output_flag': False, 'iis_strategy': strategy, 'small_matrix_value': _SMALLEST_MATRIX_VALUE}
+    for option, value in {**leading, **options}.items():
+        h.setOptionValue(option, value)
+    return h
 
 
 def _pass_hessian(h: Any, tables: SinkTables) -> None:

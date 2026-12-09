@@ -21,6 +21,8 @@ from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
 from specsolve._sinks.tables import ranges
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from specsolve._sinks.tables import SinkTables
 
 
@@ -205,22 +207,12 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
         append_lines(tables.rows.lazy().select(constant), f)
 
         f.write(b'BOUNDS\n')
-        name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(COL)))
-        for keyword, unbounded, side in (('LO', 'MI', 'lb'), ('UP', 'PL', 'ub')):
-            bound = (
-                pl.when(pl.col(side).is_infinite())
-                .then(pl.concat_str(pl.lit(f' {unbounded}'), name))
-                .otherwise(pl.concat_str(pl.lit(f' {keyword}'), name, pl.lit(' '), number(pl.col(side))))
-            )
-            append_lines(tables.cols.lazy().with_row_index(COL).select(bound), f)
+        for bounds in _bound_lines(tables, names):
+            append_lines(bounds, f)
 
         if tables.sos.height:
             f.write(b'SOS\n')
-            members = tables.sos.lazy().with_row_index('ord')
-            headers = members.group_by('set', maintain_order=True).agg(pl.col('type').first(), pl.col('ord').min())
-            header = pl.concat_str(pl.lit(' S'), digits(pl.col('type')), pl.lit(' s'), digits(pl.col('set')))
-            member = pl.concat_str(pl.lit('    '), names.column(pl.col(COL)), pl.lit(' '), digits(pl.col('weight')))
-            append_lines(_in_key_order('ord', 0, 2, [(headers, 0, header), (members, 1, member)]), f)
+            append_lines(_set_lines(tables, names), f)
 
         f.write(b'ENDATA\n')
 
@@ -258,6 +250,27 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
             (integral, stride - 1, pl.lit("    MARKER 'MARKER' 'INTEND'")),
         ],
     )
+
+
+def _bound_lines(tables: SinkTables, names: Names) -> Iterator[pl.LazyFrame]:
+    """The ``BOUNDS`` section: every column's lower bound, then every column's upper, an infinite one as ``MI`` or ``PL``."""
+    name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(COL)))
+    for keyword, unbounded, side in (('LO', 'MI', 'lb'), ('UP', 'PL', 'ub')):
+        bound = (
+            pl.when(pl.col(side).is_infinite())
+            .then(pl.concat_str(pl.lit(f' {unbounded}'), name))
+            .otherwise(pl.concat_str(pl.lit(f' {keyword}'), name, pl.lit(' '), number(pl.col(side))))
+        )
+        yield tables.cols.lazy().with_row_index(COL).select(bound)
+
+
+def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
+    """The ``SOS`` section: each set's header, keyed before its first member, then its members and their weights."""
+    members = tables.sos.lazy().with_row_index('ord')
+    headers = members.group_by('set', maintain_order=True).agg(pl.col('type').first(), pl.col('ord').min())
+    header = pl.concat_str(pl.lit(' S'), digits(pl.col('type')), pl.lit(' s'), digits(pl.col('set')))
+    member = pl.concat_str(pl.lit('    '), names.column(pl.col(COL)), pl.lit(' '), digits(pl.col('weight')))
+    return _in_key_order('ord', 0, 2, [(headers, 0, header), (members, 1, member)])
 
 
 def _in_key_order(
