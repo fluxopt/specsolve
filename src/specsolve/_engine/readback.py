@@ -50,8 +50,8 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     """One built constraint row, spelled back out. See [`row`][specsolve._api.Model.row].
 
     Its terms are in the matrix's order, each coordinate one string, as a
-    row's variables may have different dimensions. A label is cast to its dimension's type, so a wrong type and an unknown
-    ``Enum`` label fail alike.
+    row's variables may have different dimensions. A label is cast to its
+    dimension's type ([`_label`][]).
 
     Raises:
         KeyError: No constraint of that name.
@@ -60,34 +60,7 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     """
     if name not in model.constraints:
         raise KeyError(unknown_name_message('constraint', name, sorted(model.constraints)))
-    dims = model.constraints[name].dims
-    if set(coordinate) != set(dims):
-        raise SpecsolveError(
-            f"constraint '{name}' is declared over {list(dims)}, and a row is read at all of them "
-            f'— got {sorted(coordinate)}. A row is one coordinate: name every dimension once, and '
-            'no dimension the constraint does not have.'
-        )
-    table = model.constraints[name].table
-    schema = table.collect_schema()
-    ordered = {d: coordinate[d] for d in dims}
-    matches = []
-    for d, value in ordered.items():
-        try:
-            matches.append(pl.col(d) == pl.lit(pl.Series([value], dtype=schema[d]).item(0), dtype=schema[d]))
-        except (pl.exceptions.PolarsError, TypeError, OverflowError) as refused:
-            raise SpecsolveError(
-                f"constraint '{name}' is declared over '{d}', which holds {schema[d]}, and {value!r} is "
-                f'not one of its labels. Read the row at a label the dimension has.'
-            ) from refused
-    found = table.filter(matches).pipe(collected) if matches else table.pipe(collected)
-    if not found.height:
-        raise SpecsolveError(
-            f"constraint '{name}' built no row at {ordered}. Either a `where` left the "
-            'coordinate out, every term it had was absent, or the labels are not ones the '
-            'dimension holds — and which of those it is, is what diagnostics() reports as an '
-            'omission.'
-        )
-    at = int(found.item(0, ROW))
+    at, ordered = _row_index(model, name, coordinate)
     starts = model.tables.row_starts
     coefficients = model.tables.matrix.slice(int(starts[at]), int(starts[at + 1] - starts[at]))
     stated = model.tables.rows.slice(at, 1)
@@ -107,6 +80,50 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
         sense=str(stated.item(0, 'sense')),
         constant=float(stated.item(0, 'constant')),
     )
+
+
+def _row_index(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> tuple[int, dict[str, object]]:
+    """The solver row constraint *name* built at *coordinate*, and that coordinate in dimension order.
+
+    Raises:
+        SpecsolveError: A coordinate the entry cannot name, or one it built
+            no row at.
+    """
+    dims = model.constraints[name].dims
+    if set(coordinate) != set(dims):
+        raise SpecsolveError(
+            f"constraint '{name}' is declared over {list(dims)}, and a row is read at all of them "
+            f'— got {sorted(coordinate)}. A row is one coordinate: name every dimension once, and '
+            'no dimension the constraint does not have.'
+        )
+    table = model.constraints[name].table
+    schema = table.collect_schema()
+    ordered = {d: coordinate[d] for d in dims}
+    matches = [pl.col(d) == _label(name, d, value, schema[d]) for d, value in ordered.items()]
+    found = table.filter(matches).pipe(collected) if matches else table.pipe(collected)
+    if not found.height:
+        raise SpecsolveError(
+            f"constraint '{name}' built no row at {ordered}. Either a `where` left the "
+            'coordinate out, every term it had was absent, or the labels are not ones the '
+            'dimension holds — and which of those it is, is what diagnostics() reports as an '
+            'omission.'
+        )
+    return int(found.item(0, ROW)), ordered
+
+
+def _label(name: str, dim: str, value: object, dtype: pl.DataType) -> pl.Expr:
+    """*value* as a literal of *dim*'s own type: the cast is the check, so a wrong type and an unknown ``Enum`` label fail alike.
+
+    Raises:
+        SpecsolveError: *value* is not one of *dim*'s labels.
+    """
+    try:
+        return pl.lit(pl.Series([value], dtype=dtype).item(0), dtype=dtype)
+    except (pl.exceptions.PolarsError, TypeError, OverflowError) as refused:
+        raise SpecsolveError(
+            f"constraint '{name}' is declared over '{dim}', which holds {dtype}, and {value!r} is "
+            f'not one of its labels. Read the row at a label the dimension has.'
+        ) from refused
 
 
 def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
@@ -404,43 +421,12 @@ def result(
     assert (answer.activity is None) == (answer.primal is None), (
         'activity travels with the primal: every sink reads it whenever a solution exists, mixed-integer included'
     )
-    primals, duals, rays = (
-        dict[str, pl.LazyFrame]() if vector is None else _per_entry(model, entries, vector)
-        for vector, entries in (
-            (answer.primal, 'variables'),
-            (answer.dual, 'constraints'),
-            (answer.dual_ray, 'constraints'),
-        )
-    )
+    primals = _per_entry(model, 'variables', answer.primal)
+    duals, rays = (_per_entry(model, 'constraints', vector) for vector in (answer.dual, answer.dual_ray))
     status = answer.status
-    quadratic = sorted(n for n, c in model.attached.program.constraints.items() if declares_quadratic(c))
-    no_duals = (
-        None
-        if answer.dual is not None
-        else _no_duals_message(
-            discrete_variables(model), sorted(model.attached.program.sos), status.termination_condition, quadratic
-        )
-    )
-    if answer.dual_ray is not None:
-        no_dual_ray = None
-    elif status.termination_condition != 'infeasible':
-        no_dual_ray = (
-            f'a dual ray certifies that a model has no solution, and this solve terminated '
-            f'{status.termination_condition!r} rather than infeasible. Read dual() for the prices of a '
-            f'model that does have one.'
-        )
-    else:
-        ask = sinks.SOLVERS[solver_name].dual_ray_advice
-        no_dual_ray = f'the model is infeasible, and the {solver_name} sink returned no dual ray to certify it. ' + (
-            f'{ask}.' if ask else 'A ray comes from the simplex, so a run that never reached it has none to give.'
-        )
-    solution = (
-        None if answer.primal is None else Solution(answer.primal, answer.dual, dict(model.constraints), no_duals)
-    )
-    expressions = (
-        Expressions()
-        if solution is None
-        else expressions_of(model.attached, expression_node, model.variables, solution)
+    no_duals = None if answer.dual is not None else _no_duals_message(model, status.termination_condition)
+    no_dual_ray = (
+        None if answer.dual_ray is not None else _no_dual_ray_message(status.termination_condition, solver_name)
     )
     return Result(
         Answer(
@@ -459,7 +445,7 @@ def result(
             reasons={} if no_duals is None else {'dual': {WHOLE: no_duals}},
             wording=status.solver_wording,
         ),
-        _expressions=expressions,
+        _expressions=_expressions(model, answer, no_duals, expression_node),
         _dual_rays=rays,
         _no_dual_ray=no_dual_ray,
     )
@@ -471,31 +457,64 @@ def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, p
     statuses = BASIS_STATUSES.categories.cast(BASIS_STATUSES).alias(VALUE)
     match kind:
         case 'activity':
-            vector, entries = activity, 'constraints'
+            return _per_entry(model, 'constraints', activity)
         case 'reduced_cost':
             primal, dual = answer.primal, answer.dual
             vector = None if primal is None or dual is None else reduced_costs(model.tables, primal, dual)
-            entries = 'variables'
+            return _per_entry(model, 'variables', vector)
         case 'slack':
-            vector, entries = None if activity is None else slacks(model.tables, activity), 'constraints'
+            return _per_entry(model, 'constraints', None if activity is None else slacks(model.tables, activity))
         case 'variable_basis':
-            vector, entries = None if basis is None else statuses.gather(basis.columns), 'variables'
+            return _per_entry(model, 'variables', None if basis is None else statuses.gather(basis.columns))
         case 'constraint_basis':
-            vector, entries = None if basis is None else statuses.gather(basis.rows), 'constraints'
+            return _per_entry(model, 'constraints', None if basis is None else statuses.gather(basis.rows))
         case _:
             raise AssertionError(f'{kind!r} is none of the OUTPUT_KINDS, which kinds_of draws from')
-    return {} if vector is None else _per_entry(model, entries, vector)
 
 
 def _per_entry(
-    model: BuiltModel, entries: Literal['variables', 'constraints'], values: pl.Series
+    model: BuiltModel, entries: Literal['variables', 'constraints'], values: pl.Series | None
 ) -> dict[str, pl.LazyFrame]:
-    """A vector over the columns or the rows as one table per entry, in file order, over the index tables a rebuild replaces."""
+    """A vector over the columns or the rows as one table per entry, in file order, over the index tables a rebuild replaces; none without a vector."""
+    if values is None:
+        return {}
     placements = getattr(model, entries)
     return {
         name: _as_strings(placements[name].by_coordinate(values), model.attached, placements[name].dims)
         for name in getattr(model.attached.program, entries)
     }
+
+
+def _expressions(
+    model: BuiltModel, answer: SolveAnswer, no_duals: str | None, expression_node: ExpressionNode | None
+) -> Expressions:
+    """What a result reads an expression through: at the solve's values, and none where the solve left no primal."""
+    if answer.primal is None:
+        return Expressions()
+    solution = Solution(answer.primal, answer.dual, dict(model.constraints), no_duals)
+    return expressions_of(model.attached, expression_node, model.variables, solution)
+
+
+def _quadratic_constraints(model: BuiltModel) -> list[str]:
+    """The constraints *model* declared quadratic, which price only under a solver option."""
+    return sorted(n for n, c in model.attached.program.constraints.items() if declares_quadratic(c))
+
+
+def _no_dual_ray_message(termination_condition: str, solver_name: str) -> str:
+    """Why a solve that ended in *termination_condition* carries no certificate of infeasibility.
+
+    It takes the sink's name rather than the sink, whose session may be gone.
+    """
+    if termination_condition != 'infeasible':
+        return (
+            f'a dual ray certifies that a model has no solution, and this solve terminated '
+            f'{termination_condition!r} rather than infeasible. Read dual() for the prices of a '
+            f'model that does have one.'
+        )
+    ask = sinks.SOLVERS[solver_name].dual_ray_advice
+    return f'the model is infeasible, and the {solver_name} sink returned no dual ray to certify it. ' + (
+        f'{ask}.' if ask else 'A ray comes from the simplex, so a run that never reached it has none to give.'
+    )
 
 
 def evaluator(
@@ -519,14 +538,13 @@ def discrete_variables(model: BuiltModel) -> list[str]:
     return sorted(n for n, v in model.attached.program.variables.items() if v.domain != 'continuous')
 
 
-def _no_duals_message(
-    discrete: Sequence[str], sets: Sequence[str], termination_condition: str, quadratic_rows: Sequence[str]
-) -> str:
+def _no_duals_message(model: BuiltModel, termination_condition: str) -> str:
     """Why a solve that left values left no duals; a set prices nothing, even where a solver hands back a vector."""
 
     def listed(names: Sequence[str], one: str, many: str) -> str:
         return f'{", ".join(map(repr, names))} {one if len(names) == 1 else many}'
 
+    discrete, sets = discrete_variables(model), sorted(model.attached.program.sos)
     if discrete or sets:
         reasons = [listed(discrete, 'is not continuous', 'are not continuous')] if discrete else []
         reasons += [listed(sets, 'is a special-ordered set', 'are special-ordered sets')] if sets else []
@@ -534,6 +552,7 @@ def _no_duals_message(
             f'duals are undefined for a mixed-integer model: {", and ".join(reasons)}. '
             f'Drop the integrality{" and the sets" if sets else ""} to price the LP relaxation instead.'
         )
+    quadratic_rows = _quadratic_constraints(model)
     if quadratic_rows:
         return (
             f"a quadratic constraint prices only under gurobi's QCPDual, which is off by default: "
@@ -555,11 +574,9 @@ def matched_start(
     """*start* laid onto *model* by coordinate: a basis for an LP given one, else a value per column, NaN where none is given.
 
     *start* is an earlier answer, or a [`Start`][specsolve.types.Start]
-    already read. A basis's column only this build holds starts at a bound,
-    and its row starts basic, so a row gained enters without moving the
-    vertex; the basis is [`_counted`][] and [`seated`][specsolve._sinks.solver.seated].
-    A mixed-integer model starts from values alone. A start of
-    values for an LP that *solver_name* takes with no known gain is warned of.
+    already read. A basis is laid on by [`_matched_basis`][]. A mixed-integer
+    model starts from values alone. A start of values for an LP that
+    *solver_name* takes with no known gain is warned of.
 
     Raises:
         SpecsolveError: A start that gives this model nothing it starts
@@ -567,29 +584,51 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    tables, discrete = model.tables, model.tables.is_discrete
+    discrete = model.tables.is_discrete
     if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
-        columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
-        rows = np.full(tables.row_count, BASIC, dtype=np.int8)
-        _place(
-            pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
-            (columns, model.variables, given.get('variable_basis', {})),
-            (rows, model.constraints, given.get('constraint_basis', {})),
-        )
-        return seated(tables, *_counted(columns, rows))
-    if not given.get('primal') and discrete:
-        raise SpecsolveError(
+        return _matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
+    if not given.get('primal'):
+        raise SpecsolveError(_nothing_to_start_message(discrete))
+    values = np.full(model.tables.column_count, np.nan)
+    _place(pl.col(VALUE).cast(pl.Float64), (values, model.variables, given['primal']))
+    if not discrete:
+        _check_lp_values(solver_name, values)
+    return values
+
+
+def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
+    """A basis given by coordinate laid onto *model*: a column only this build holds starts at a bound, a row basic.
+
+    A row gained enters without moving the vertex; the basis is [`_counted`][]
+    and [`seated`][specsolve._sinks.solver.seated].
+    """
+    tables = model.tables
+    column_statuses = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
+    row_statuses = np.full(tables.row_count, BASIC, dtype=np.int8)
+    _place(
+        pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
+        (column_statuses, model.variables, columns),
+        (row_statuses, model.constraints, rows),
+    )
+    return seated(tables, *_counted(column_statuses, row_statuses))
+
+
+def _nothing_to_start_message(discrete: bool) -> str:
+    """Why a start gives a model nothing it starts from: a basis alone for a mixed-integer model, or no table at all."""
+    if discrete:
+        return (
             'start= gives this mixed-integer model a basis alone, and a basis starts only an LP. Give values '
             "under 'primal' as well."
         )
-    if not given.get('primal'):
-        raise SpecsolveError(
-            "start= gives nothing to start from. Give a table under 'primal', 'variable_basis' or 'constraint_basis'."
-        )
-    values = np.full(tables.column_count, np.nan)
-    _place(pl.col(VALUE).cast(pl.Float64), (values, model.variables, given['primal']))
-    if discrete:
-        return values
+    return "start= gives nothing to start from. Give a table under 'primal', 'variable_basis' or 'constraint_basis'."
+
+
+def _check_lp_values(solver_name: str, values: np.ndarray) -> None:
+    """Refuse a start of *values* for an LP that *solver_name* cannot take, and warn of one it takes with no known gain.
+
+    Raises:
+        SpecsolveError: *solver_name* cannot take values that leave a column out.
+    """
     partial = bool(np.isnan(values).any())
     match sinks.solver(solver_name).lp_values['partial' if partial else 'complete']:
         case 'refused':
@@ -607,4 +646,3 @@ def matched_start(
                 SpecsolveWarning,
                 skip_file_prefixes=(str(Path(__file__).parents[1]),),
             )
-    return values
