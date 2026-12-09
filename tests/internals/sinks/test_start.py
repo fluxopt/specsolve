@@ -161,7 +161,6 @@ class TestAMixedIntegerModelStartsFromValues:
         ('take', 'objective'),
         [
             pytest.param(None, None, id='nothing-the-control'),
-            pytest.param({item: float(item in ('item1', 'item2')) for item in ITEMS}, 10.0, id='two-items-in'),
             pytest.param(0.0, 0.0, id='one-number-starts-every-coordinate'),
             pytest.param('an-earlier-answer', 56.0, id='an-earlier-answer-at-its-optimum'),
         ],
@@ -179,6 +178,31 @@ class TestAMixedIntegerModelStartsFromValues:
             assert not answer.has_primal, 'with heuristics off, no incumbent is found at the root'
         else:
             assert answer.objective == pytest.approx(objective), 'the start is the incumbent'
+
+    @pytest.mark.parametrize('shape', ['polars', 'pandas', 'parquet', 'mapping', 'sequence'])
+    def test_a_start_takes_every_shape_a_parameter_takes(self, solver_name: str, shape: str, tmp_path: Path) -> None:
+        """Read by the same reader as a parameter's source, whatever its shape."""
+        answer = sps.solve(
+            *KNAPSACK.inputs,
+            solver_name=solver_name,
+            solver_options=ROOT_ONLY[solver_name],
+            start={'primal': {'take': _shaped(shape, tmp_path)}},
+        )
+        assert answer.objective == pytest.approx(10.0), 'the start, worth 8 + 2, is the incumbent'
+
+
+def _shaped(shape: str, tmp_path: Path) -> object:
+    """Two items in, the rest out, in *shape*."""
+    two_in = {item: float(item in ('item1', 'item2')) for item in ITEMS}
+    table = pl.DataFrame({'item': list(two_in), 'value': list(two_in.values())})
+    if shape == 'parquet':
+        table.write_parquet(tmp_path / 'take.parquet')
+        return str(tmp_path / 'take.parquet')
+    if shape == 'pandas':
+        pytest.importorskip('pandas')
+        pytest.importorskip('pyarrow')
+        return table.to_pandas()
+    return {'polars': table, 'mapping': two_in, 'sequence': list(two_in.values())}[shape]
 
 
 #: The knapsack's one row, not binding.

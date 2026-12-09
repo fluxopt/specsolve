@@ -412,9 +412,13 @@ class TestEveryReferencedModelOnBothLanes:
 AUTO_STREAMS = int(pl.__version__.split('.')[0]) >= 2
 
 
-def _built(name: str, given: dict[str, Any]) -> tuple[bytes, ...]:
+#: A model whose build moves when its rows do, and why.
+MOVES = {'osemosys_utopia': 'a cost or a constant summed over rows in no fixed order differs in its last bit (#1898)'}
+
+
+def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
     """The built model to the last bit, the objective through the dense cost vector, since ``obj`` has no order."""
-    with sps.build(expanded(port_spec(name)), given) as model:
+    with sps.build(expanded(spec), given) as model:
         tables = model._built.tables
         numbers = (tables.matrix[COEFF], tables.cols['lb'], tables.cols['ub'], tables.quad[COEFF], tables.rows[ROW])
         return (
@@ -426,27 +430,56 @@ def _built(name: str, given: dict[str, Any]) -> tuple[bytes, ...]:
 
 
 class TestRowOrderCarriesNoMeaning:
-    @pytest.mark.parametrize(('name', 'above_the_limit', 'seed'), [
-        pytest.param('pypsa_storage', False, 0, id='shuffled'),
-        pytest.param('pypsa_storage', True, None, id='above-the-limit'),
-        pytest.param('osemosys_utopia', False, 0, id='a-sum-in-no-fixed-order-shuffled', marks=pytest.mark.xfail(
-            reason='a cost or a constant summed over rows in no fixed order differs in its last bit (#1898)')),
-        pytest.param('osemosys_utopia', True, None, id='a-sum-in-no-fixed-order-above-the-limit', marks=pytest.mark.xfail(
-            AUTO_STREAMS, reason='a cost or a constant summed over rows in no fixed order differs in its last bit (#1898)',
-            strict=True)),
-    ])  # fmt: skip
-    def test_the_same_sources_build_the_same_model(self, monkeypatch, name, above_the_limit, seed) -> None:
-        given = port_sources(name)
+    @pytest.mark.parametrize(
+        ('above_the_limit', 'seed'),
+        [
+            pytest.param(False, None, id='below-the-limit'),
+            pytest.param(True, None, id='above-the-limit'),
+            pytest.param(False, 0, id='shuffled-0'),
+            pytest.param(False, 1, id='shuffled-1'),
+        ],
+    )
+    def test_the_same_sources_build_the_same_model(self, port, above_the_limit, seed, monkeypatch, request) -> None:
+        """Every port holds below `IN_MEMORY_REACH`, where the build runs in memory, and with its rows shuffled."""
+        if reason := MOVES.get(port['name']):
+            if seed is not None:
+                request.applymarker(pytest.mark.xfail(reason=reason))
+            elif above_the_limit and AUTO_STREAMS:
+                request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+        given = port_sources(port['name'])
         if above_the_limit:
             monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
-        dimensions = sps.check(expanded(port_spec(name))).dimensions
+        dimensions = sps.check(expanded(port['spec'])).dimensions
         again = {
             key: table.sample(fraction=1.0, shuffle=True, seed=seed)
             if seed is not None and isinstance(table, pl.DataFrame) and key not in dimensions
             else table
             for key, table in given.items()
         }
-        assert _built(name, again) == _built(name, given), 'the rows of a table built another model'
+        assert _built(port['spec'], again) == _built(port['spec'], given), 'the rows of a table built another model'
+
+    def test_a_parameter_filled_with_its_declared_value_builds_the_same_model(self) -> None:
+        """The rows that fill a missing value come back from two joins in no fixed order, and the build still holds."""
+        rng = np.random.default_rng(0)
+        items, periods = 200, 50
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}, 't': {'dtype': 'int'}},
+            'parameters': {'cost': {'dims': ['i', 't'], 'missing': 1}},
+            'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}}},
+            'constraints': {'budget': {'dims': [], 'expression': 'sum(x) <= 10'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(cost * x)'},
+        }
+        rows = rng.random(items * periods) < 0.5
+        cost = pl.DataFrame(
+            {
+                'i': np.repeat(np.arange(items), periods)[rows],
+                't': np.tile(np.arange(periods), items)[rows],
+                'value': rng.uniform(0.0, 1e3, rows.sum()) * 10.0 ** rng.integers(-6, 6, rows.sum()),
+            }
+        )
+        given = {'i': list(range(items)), 't': list(range(periods)), 'cost': cost}
+        builds = {_built(spec, given) for _ in range(5)}
+        assert len(builds) == 1, 'five builds from the same sources gave more than one model'
 
 
 # --- what the plan refuses ---

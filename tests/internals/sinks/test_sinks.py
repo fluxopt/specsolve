@@ -25,6 +25,7 @@ from tests.models import (
     LP,
     MPS_TEXT_COMMITMENT,
     MPS_TEXT_COMMITMENT_DATA,
+    REDUCED_COST_CASES,
     REDUCED_COST_ONLY,
     REDUCED_COST_RTOL,
     REDUCED_COST_SOURCES,
@@ -87,8 +88,26 @@ class TestWhereThereIsNoSubsystemToRead:
 # --- lp and mps text ---
 
 
+#: Doubles that break naive formatters: repeating binary fractions, the
+#: extremes of the exponent range, a denormal, and the signed zeros.
+AWKWARD = [
+    0.1,
+    1 / 3,
+    2 / 3,
+    0.3,
+    1e-17,
+    1.7976931348623157e308,
+    2.2250738585072014e-308,
+    5e-324,
+    123456789.12345679,
+    1e20,
+    -0.0,
+    0.0,
+]
+
+
 class TestWhatTheTextWritersWrite:
-    @pytest.mark.parametrize('value', [1 / 3, 1e20, 1.7976931348623157e308, 5e-324, -0.0], ids=repr)
+    @pytest.mark.parametrize('value', AWKWARD, ids=repr)
     def test_every_number_round_trips(self, value: float) -> None:
         """``number`` writes bounds and constants bit for bit; ``_signed`` writes a coefficient with exactly one sign."""
         table = pl.DataFrame({'v': [value]}, schema={'v': pl.Float64})
@@ -120,7 +139,29 @@ class TestWhatTheTextWritersWrite:
 # --- reduced cost ---
 
 
+def _native_reduced_costs(solver_name: str, handle: Any) -> list[float]:
+    """The loaded solver's own reduced costs, in column order."""
+    if solver_name == 'highs':
+        return list(handle.getSolution().col_dual)
+    if solver_name == 'gurobi':
+        return handle.getAttr('RC', handle.getVars())
+    return list(handle.getRedCosts())
+
+
 class TestWhatAReducedCostIs:
+    @pytest.mark.parametrize(('sense', 'balance'), REDUCED_COST_CASES)
+    def test_the_reduced_cost_agrees_with_the_solvers_own(self, solver_name: str, sense: str, balance: str) -> None:
+        """Every sink's native reduced costs carry the same convention, so a sink whose duals drifted shows here."""
+        with (
+            sps.build(reduced_cost_spec(sense, balance), REDUCED_COST_SOURCES) as model,
+            model.solve(solver_name, outputs=REDUCED_COST_ONLY) as answer,
+        ):
+            computed = answer.reduced_cost('p')['value'].to_list()
+            own = _native_reduced_costs(solver_name, model._solver.handle)
+        assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), (
+            f"{solver_name}'s own reduced costs agree with the computed ones"
+        )
+
     @pytest.mark.parametrize(
         ('sense', 'objective'),
         [
@@ -135,9 +176,8 @@ class TestWhatAReducedCostIs:
         spec = reduced_cost_spec(sense, 'sum(p, over=g) == total', objective)
         with sps.build(spec, REDUCED_COST_SOURCES) as model, model.solve(solver_name, outputs=REDUCED_COST_ONLY) as got:
             computed = got.reduced_cost('p')['value'].to_list()
-            handle = model._solver.handle
-            own = handle.getAttr('RC', handle.getVars()) if solver_name == 'gurobi' else handle.getSolution().col_dual
-        assert computed == pytest.approx(list(own), abs=REDUCED_COST_RTOL), f"{solver_name}'s own reduced costs agree"
+            own = _native_reduced_costs(solver_name, model._solver.handle)
+        assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), f"{solver_name}'s own reduced costs agree"
         assert computed[2] != pytest.approx(0.0, abs=REDUCED_COST_RTOL), 'c sits at its floor, so its bound has a price'
 
 

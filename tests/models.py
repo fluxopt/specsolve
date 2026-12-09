@@ -1080,6 +1080,17 @@ REDUCED_COST_SOURCES = {
 }
 
 
+#: The balance written each way round, under each sense: who holds the price may not move its sign.
+REDUCED_COST_CASES = [
+    pytest.param('minimize', 'sum(p, over=g) >= total', id='min-ge'),
+    pytest.param('minimize', 'total <= sum(p, over=g)', id='min-le-reversed'),
+    pytest.param('minimize', 'sum(p, over=g) == total', id='min-eq'),
+    pytest.param('maximize', 'sum(p, over=g) <= total', id='max-le'),
+    pytest.param('maximize', 'total >= sum(p, over=g)', id='max-ge-reversed'),
+    pytest.param('maximize', 'total == sum(p, over=g)', id='max-eq'),
+]
+
+
 def reduced_cost_spec(
     sense: str, balance: str, objective: str = 'sum(price * p, over=g)', domain: str = 'continuous'
 ) -> dict:

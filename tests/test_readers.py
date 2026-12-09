@@ -18,6 +18,7 @@ from tests.models import (
     INFEASIBLE_SUBSYSTEM_SHORT,
     INFEASIBLE_SUBSYSTEM_SOURCES,
     QUADRATIC_ROW,
+    REDUCED_COST_CASES,
     REDUCED_COST_G,
     REDUCED_COST_ONLY,
     REDUCED_COST_RTOL,
@@ -63,47 +64,82 @@ class TestWhatEachReaderReads:
         [
             pytest.param('p >= 2 + b', 1, id='b-on-the-right'),
             pytest.param('2 + b <= p', -1, id='b-on-the-left'),
+            pytest.param('-p <= -2 - b', -1, id='negated'),
+            pytest.param('p - b >= 2', 1, id='b-moved-to-the-left'),
+            pytest.param('p == 2 + b', 1, id='an-equality'),
             pytest.param('2 + b == p', -1, id='an-equality-the-other-way-round'),
         ],
     )
     def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(
         self, solver_name: str, row: str, moves: int, sense: str
     ) -> None:
-        """`dual(c)` is the rate in `d` where `lhs <= rhs` reads `lhs <= rhs + d`, for every comparator and sense."""
+        """`dual(c)` is the rate in `d` where `lhs <= rhs` reads `lhs <= rhs + d`, for every comparator and sense.
+
+        ``moves`` is how raising `b` moves the row's right side against its left: `+1` where it raises `rhs - lhs`.
+        """
         model = {
-            'parameters': {'b': {'dims': []}},
-            'variables': {'p': {'dims': [], 'bounds': {'lower': 0}}},
-            'constraints': {'floor': {'dims': [], 'expression': row}},
-            'objective': {'sense': sense, 'expression': '3 * p' if sense == 'minimize' else '-3 * p'},
+            'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
+            'parameters': {'b': {'dims': ['snapshot']}},
+            'variables': {'p': {'dims': ['snapshot'], 'bounds': {'lower': 0}}},
+            'constraints': {'floor': {'dims': ['snapshot'], 'expression': row}},
+            'objective': {'sense': sense, 'expression': 'sum(3 * p)' if sense == 'minimize' else 'sum(-3 * p)'},
         }
 
         def solved(b: float) -> tuple[float, float]:
-            with sps.solve(model, {'b': b}, solver_name) as answer:
+            sources = {'snapshot': pl.DataFrame({'snapshot': [0]}), 'b': pl.DataFrame({'snapshot': [0], 'value': [b]})}
+            with sps.solve(model, sources, solver_name) as answer:
                 return answer.objective, answer.dual('floor')['value'].item()
 
         objective, dual = solved(1.0)
         rate = (solved(1.001)[0] - objective) / 0.001
         assert dual == pytest.approx(moves * rate, abs=1e-6), f'{row} under {sense}: the optimum moves at the dual'
 
-    @pytest.mark.parametrize(
-        ('sense', 'balance'),
-        [
-            pytest.param('minimize', 'sum(p, over=g) >= total', id='minimize'),
-            pytest.param('maximize', 'sum(p, over=g) <= total', id='maximize'),
-        ],
-    )
+    @pytest.mark.parametrize(('sense', 'balance'), REDUCED_COST_CASES)
     def test_the_reduced_cost_is_what_the_objective_pays_per_unit_of_binding_bound(
         self, solver_name: str, sense: str, balance: str
     ) -> None:
-        """What the objective pays per unit of each binding bound, by hand."""
-        model_spec = reduced_cost_spec(sense, balance)
-        with sps.solve(model_spec, REDUCED_COST_SOURCES, solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer:
+        """By hand: ``b`` is marginal at a price of 2, so ``a`` at its bound is worth 1 less and ``c`` 1 more."""
+        with sps.solve(
+            reduced_cost_spec(sense, balance), REDUCED_COST_SOURCES, solver_name=solver_name, outputs=REDUCED_COST_ONLY
+        ) as answer:
             table = answer.reduced_cost('p')
         assert table.columns == ['g', 'value'], 'the primal table shape: the dimensions, then the value'
         assert table['g'].to_list() == REDUCED_COST_G, 'rows come back in label order'
         assert table['value'].to_list() == pytest.approx([-1.0, 0.0, 1.0], abs=REDUCED_COST_RTOL), (
-            '`b` is marginal at a price of 2, so `a` at its bound is worth 1 less and `c` 1 more'
+            'however the balance is written, `b` is marginal at a price of 2'
         )
+
+    @pytest.mark.parametrize(('sense', 'balance'), REDUCED_COST_CASES)
+    def test_a_binding_bound_moved_a_step_moves_the_objective_by_its_reduced_cost(
+        self, solver_name: str, sense: str, balance: str
+    ) -> None:
+        """Raise each generator's binding bound by a step, and the objective rises by the reduced cost times it."""
+        step = 1e-3
+        model_spec = reduced_cost_spec(sense, balance)
+
+        def objective(sources: dict) -> float:
+            with sps.solve(model_spec, sources, solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer:
+                return answer.objective
+
+        with sps.solve(model_spec, REDUCED_COST_SOURCES, solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer:
+            base = answer.objective
+            primal = answer.primal('p')['value'].to_list()
+            reduced = answer.reduced_cost('p')['value'].to_list()
+        floor, cap = REDUCED_COST_SOURCES['floor']['value'].to_list(), REDUCED_COST_SOURCES['cap']['value'].to_list()
+        for i, (x, rc) in enumerate(zip(primal, reduced, strict=True)):
+            binding = 'cap' if x == pytest.approx(cap[i]) else 'floor' if x == pytest.approx(floor[i]) else None
+            if binding is None:
+                assert rc == pytest.approx(0.0, abs=REDUCED_COST_RTOL), (
+                    f'{REDUCED_COST_G[i]} is between its bounds, so no bound prices it'
+                )
+                continue
+            moved = REDUCED_COST_SOURCES[binding].with_columns(
+                pl.when(pl.col('g') == REDUCED_COST_G[i]).then(pl.col('value') + step).otherwise('value')
+            )
+            rate = (objective({**REDUCED_COST_SOURCES, binding: moved}) - base) / step
+            assert rc == pytest.approx(rate, rel=REDUCED_COST_RTOL, abs=REDUCED_COST_RTOL), (
+                f"{REDUCED_COST_G[i]}'s {binding} moves the objective at its reduced cost"
+            )
 
     def test_a_quadratic_row_contributes_its_gradient_weighted_by_its_dual(self) -> None:
         """``p·q >= 4`` holds both columns strictly inside their bounds, so each reduced cost is zero."""

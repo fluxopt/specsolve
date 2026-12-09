@@ -35,6 +35,35 @@ if TYPE_CHECKING:
     from specsolve.types import Output, Result, Sweep
 
 EVERY: frozenset[Output] = frozenset(OUTPUTS)
+
+
+def _answered_live(outputs: frozenset[Output], tmp_path: Path) -> Result:
+    return sps.solve(*DISPATCH.inputs, outputs=outputs)
+
+
+def _answered_scanned(outputs: frozenset[Output], tmp_path: Path) -> Result:
+    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run')
+    return sps.scan_archive(tmp_path / 'run')
+
+
+def _answered_archived(outputs: frozenset[Output], tmp_path: Path) -> Result:
+    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run.zip')
+    return sps.read_archive(tmp_path / 'run.zip')
+
+
+def _answered_by_a_sweep(shape: Callable[..., Sweep]) -> Callable[[frozenset[Output], Path], Sweep]:
+    return lambda outputs, tmp_path: shape(
+        tmp_path, DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs
+    )
+
+
+#: Every shape an answer takes, as ``answered(outputs, tmp_path)``: a result live, scanned or archived, and each sweep.
+ANSWERED = [
+    pytest.param(_answered_live, id='result'),
+    pytest.param(_answered_scanned, id='scanned-result'),
+    pytest.param(_answered_archived, id='archived-result'),
+    *(pytest.param(_answered_by_a_sweep(p.values[0]), id=f'{p.id}-sweep') for p in sweep_shapes()),
+]
 ACTIVITY: frozenset[Output] = frozenset({'activity'})
 
 #: An entry of the dispatch model for each kind of table an output carries: its one constraint, or its one variable.
@@ -176,27 +205,44 @@ class TestEveryShapeAnAnswerTakes:
         )
 
     @pytest.mark.parametrize('kind', KINDS)
-    def test_an_archive_holds_an_output_asked_for_and_names_one_not_asked_for(self, kind: str, tmp_path: Path) -> None:
-        """Asked for, an output reads back as the live solve read it; not asked for, every way to read it names it."""
-        with sps.solve(*DISPATCH.inputs, outputs=EVERY, archive=tmp_path / 'every') as answer:
+    @pytest.mark.parametrize(
+        'opened', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scanned')]
+    )
+    def test_an_archive_holds_each_output_as_the_solve_read_it(self, opened, kind: str, tmp_path: Path) -> None:
+        with sps.solve(*DISPATCH.inputs, outputs=EVERY, archive=tmp_path / 'run') as answer:
             live = getattr(answer, kind)(ENTRY[kind])
-        assert getattr(sps.read_archive(tmp_path / 'every'), kind)(ENTRY[kind]).equals(live), f'the archived {kind}'
+        assert getattr(opened(tmp_path / 'run'), kind)(ENTRY[kind]).equals(live), (
+            f'the {kind} table read off the archive is the one the solve read'
+        )
 
-        sweep = sps.solve_over(DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=NO_OUTPUTS)
+    @pytest.mark.parametrize('answered', ANSWERED)
+    def test_an_answer_not_asked_for_an_output_writes_none(self, answered, tmp_path: Path) -> None:
+        """The default answer stays the size it was asked to be."""
+        answered(NO_OUTPUTS, tmp_path)
+        assert not list(tmp_path.rglob('activity')), 'no activity directory anywhere an answer was written'
+
+    @pytest.mark.parametrize('answered', ANSWERED)
+    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize(
+        'read',
+        [
+            pytest.param(lambda answer, kind: getattr(answer, kind)(ENTRY[kind]), id='reader'),
+            pytest.param(lambda answer, kind: answer.to_pandas(ENTRY[kind], kind=kind), id='to-pandas'),
+            pytest.param(lambda answer, kind: answer.to_dataset(kind=kind), id='to-dataset'),
+        ],
+    )
+    def test_an_output_not_asked_for_is_refused_by_name(self, answered, kind: str, read, tmp_path: Path) -> None:
+        """Every kind of table, read every way off every shape of answer, names the output that carries it."""
+        answer = answered(NO_OUTPUTS, tmp_path)
+        asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind].output}'}}")
+        with pytest.raises(sps.errors.SpecsolveError, match=asked):
+            read(answer, kind)
+
+    def test_an_archive_not_asked_for_an_output_stamps_none(self, tmp_path: Path) -> None:
+        """What a reader refuses as not asked for, rather than as absent."""
         sps.solve(*DISPATCH.inputs, outputs=NO_OUTPUTS, archive=tmp_path / 'none')
         stamp = json.loads((tmp_path / 'none' / 'answer' / 'format.json').read_text())
-        assert stamp['outputs'] == [], 'what a reader refuses as not asked for, rather than as absent'
-        assert not list((tmp_path / 'none').rglob(kind)), f'no {kind} directory where it was not asked for'
-        archived = sps.read_archive(tmp_path / 'none')
-        asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind].output}'}}")
-        reads = [
-            lambda: getattr(archived, kind)(ENTRY[kind]),
-            lambda: archived.to_pandas(ENTRY[kind], kind=kind),
-            lambda: sweep.to_dataset(kind=kind),
-        ]
-        for read in reads:
-            with pytest.raises(sps.errors.SpecsolveError, match=asked):
-                read()
+        assert stamp['outputs'] == [], 'an archive asked for no output names none'
 
 
 class TestOnDisk:

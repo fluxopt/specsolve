@@ -7,11 +7,13 @@ The refusals and dtypes that plain tables reach are in ``frozen/data_parity.yaml
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 import pytest
+import yaml as pyyaml
 
 import specsolve as sps
 from specsolve._answer.outputs import OUTPUTS
@@ -29,6 +31,145 @@ from tests.models import (
     dense_sources_sources,
 )
 from tests.oracle import pd, specsolve_linopy
+
+#: One dimension, one variable, a coefficient and a bound.
+SPEC = {
+    'dimensions': {'f': {'dtype': 'str'}},
+    'parameters': {'cost': {'dims': ['f'], 'missing': 0}, 'cap': {'dims': ['f']}},
+    'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+    'constraints': {'k': {'dims': ['f'], 'expression': 'x <= cap'}},
+    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
+}
+
+ACCEPTED = 'accepted'
+
+
+@dataclass(frozen=True)
+class Case:
+    """One malformed (or valid) attachment, in both representations."""
+
+    label: str
+    relational: dict[str, Any]
+    linopy_lane: dict[str, Any]
+    #: `DataError` for a refusal both lanes owe the caller, or `ACCEPTED`.
+    verdict: type[Exception] | str
+
+
+def _cases() -> list[Case]:
+    labels = {'f': ['a', 'b']}
+    good_r = {
+        **labels,
+        'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, 2.0]),
+        'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0]),
+    }
+    good_e = {**labels, 'cost': pd.Series({'a': 1.0, 'b': 2.0}), 'cap': pd.Series({'a': 5.0, 'b': 5.0})}
+    return [
+        Case('valid', good_r, good_e, ACCEPTED),
+        Case(
+            'parameter missing entirely',
+            {**labels, 'cost': good_r['cost']},
+            {**labels, 'cost': good_e['cost']},
+            DataError,
+        ),
+        Case(
+            'bound parameter sparse',
+            {**good_r, 'cap': data_parity_tidy(f=['a'], value=[5.0])},
+            {**good_e, 'cap': pd.Series({'a': 5.0})},
+            DataError,  # a missing bound has no reading, so law 8 refuses rather than guessing
+        ),
+        Case(
+            'coefficient sparse',
+            {**good_r, 'cost': data_parity_tidy(f=['a'], value=[1.0])},
+            {**good_e, 'cost': pd.Series({'a': 1.0})},
+            # The ordinary case: a missing row is a zero coefficient (the data-attachment rules).
+            ACCEPTED,
+        ),
+        Case(
+            'duplicated coordinate row',
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'a', 'b'], value=[1.0, 9.0, 2.0])},
+            {**good_e, 'cost': pd.Series([1.0, 9.0, 2.0], index=pd.Index(['a', 'a', 'b'], name='f'))},
+            # Which value applies is undefined, so neither lane may pick one.
+            DataError,
+        ),
+        Case(
+            'label the dimension does not have',
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'zz'], value=[1.0, 2.0])},
+            {**good_e, 'cost': pd.Series({'a': 1.0, 'zz': 2.0})},
+            # Present and unaddressable is a typo, not sparsity (#350).
+            DataError,
+        ),
+        Case(
+            'a null value',
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, None])},
+            {**good_e, 'cost': pd.Series({'a': 1.0, 'b': None})},
+            # A row claiming the coordinate while its value denies it says both at once.
+            DataError,
+        ),
+        Case(
+            'a NaN value',
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, float('nan')])},
+            {**good_e, 'cost': pd.Series({'a': 1.0, 'b': float('nan')})},
+            # The same gap, in the only spelling pandas has for one.
+            DataError,
+        ),
+        Case(
+            'labels holding a label twice',
+            {**good_r, 'f': ['a', 'b', 'a']},
+            {**good_e, 'f': ['a', 'b', 'a']},
+            # A label's row is its position, so a second row gives it two.
+            DataError,
+        ),
+        Case(
+            'a gap in a bound',
+            {**good_r, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, None])},
+            {**good_e, 'cap': pd.Series({'a': 5.0, 'b': None})},
+            DataError,
+        ),
+    ]
+
+
+CASES = _cases()
+
+
+@pytest.fixture(scope='module')
+def spec_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The linopy lane only takes a path, so the model has to hit disk once."""
+    path = tmp_path_factory.mktemp('data-parity') / 'm.yaml'
+    path.write_text(pyyaml.safe_dump(SPEC))
+    return path
+
+
+def _verdict_relational(path: Path, data: dict[str, Any]) -> type[Exception] | str:
+    try:
+        sps.solve(path, data)
+    except DataError:
+        return DataError
+    return ACCEPTED
+
+
+def _verdict_linopy(path: Path, data: dict[str, Any]) -> type[Exception] | str:
+    try:
+        m = specsolve_linopy.build(path, data)
+        m.solve(solver_name='highs', output_flag=False)
+    except DataError:
+        return DataError
+    return ACCEPTED
+
+
+class TestTheVerdictTable:
+    @pytest.mark.parametrize('case', CASES, ids=lambda c: c.label)
+    def test_both_lanes_reach_the_same_verdict(self, case: Case, spec_path: Path):
+        """And it is the verdict the table names, not merely the same one."""
+        relational = _verdict_relational(spec_path, case.relational)
+        linopy_lane = _verdict_linopy(spec_path, case.linopy_lane)
+
+        assert relational == case.verdict, f'{case.label}: relational lane'
+        assert linopy_lane == case.verdict, f'{case.label}: linopy lane'
+
+    def test_the_table_covers_both_verdicts(self):
+        """A table drifted to one verdict would still pass every assertion above."""
+        verdicts = {c.verdict for c in CASES}
+        assert verdicts == {ACCEPTED, DataError}, f'expected both verdicts to be exercised; got {verdicts}'
 
 
 class TestADenseTable:
@@ -164,6 +305,10 @@ def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
     return str(path)
 
 
+#: Five spellings of one day, as a caller holds them.
+SPELLINGS = ['pandas-date', 'pandas-datetime64', 'polars-date', 'polars-datetime-ns', 'parquet-datetime-ns']
+
+
 def _instants(unit: str, time_zone: str | None = None, *, nanoseconds: int = 0) -> pl.Series:
     """Two instants a day apart, stored in *unit*, the first *nanoseconds* past midnight."""
     midnight = pl.Series([dt.datetime(2030, 1, 1), dt.datetime(2030, 1, 2)]).cast(pl.Datetime('ns'))
@@ -187,14 +332,8 @@ UTC = _instants('us', 'UTC')
 
 
 class TestADatetimeLabel:
-    @pytest.mark.parametrize(
-        ('labels', 'column'),
-        [
-            pytest.param('pandas-date', 'pandas-datetime64', id='pandas-dates-and-pandas-datetimes'),
-            pytest.param('polars-date', 'parquet-datetime-ns', id='polars-dates-and-a-parquet-file'),
-            pytest.param('polars-datetime-ns', 'polars-date', id='polars-datetimes-and-polars-dates'),
-        ],
-    )
+    @pytest.mark.parametrize('column', SPELLINGS, ids=[f'column-{s}' for s in SPELLINGS])
+    @pytest.mark.parametrize('labels', SPELLINGS, ids=[f'labels-{s}' for s in SPELLINGS])
     def test_a_relation_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
         """A date and a midnight datetime are one instant, whichever spells the labels or the columns (#1630)."""
         days = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
@@ -211,7 +350,10 @@ class TestADatetimeLabel:
     @pytest.mark.parametrize(
         ('labels', 'column', 'zone'),
         [
+            pytest.param('ns', 'ns', None, id='nanoseconds-both'),
+            pytest.param('ms', 'ms', None, id='milliseconds-both'),
             pytest.param('ns', 'us', None, id='nanosecond-labels-microsecond-column'),
+            pytest.param('us', 'ns', None, id='microsecond-labels-nanosecond-column'),
             pytest.param('ns', 'ms', 'Europe/Berlin', id='zone-aware-both'),
         ],
     )

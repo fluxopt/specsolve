@@ -172,6 +172,15 @@ def _keyed_by_datetime(keys):
     return {**sources, 'load': load}
 
 
+#: Axis lengths, horizons and lookaheads, each tail included: a horizon of one, and one that does not divide.
+GEOMETRIES = [
+    pytest.param(periods, horizon, lookahead, id=f'n{periods}-h{horizon}-la{lookahead}')
+    for periods in (1, 2, 5, 7, 12)
+    for horizon in (1, 2, 3, 6)
+    for lookahead in range(7 - horizon)
+]
+
+
 class TestTheCoordinatesAWindowCuts:
     @pytest.mark.parametrize(
         'coordinates',
@@ -248,6 +257,21 @@ class TestTheCoordinatesAWindowCuts:
         assert runs.records['termination_condition'].to_list() == ['optimal'] * len(runs), 'every window solved'
         tail = runs.primal('soc', per_window=True).filter(pl.col('snapshot_start') == runs.keys[-1])
         assert tail.height == lengths[-1], 'the short tail is kept whole and carries off its own last row'
+
+    @pytest.mark.parametrize(
+        'carry', [pytest.param({}, id='no-carry'), pytest.param({'soc_initial': 'soc'}, id='carry')]
+    )
+    @pytest.mark.parametrize(('periods', 'horizon', 'lookahead'), GEOMETRIES)
+    def test_every_window_geometry_covers_every_coordinate_once(self, periods, horizon, lookahead, carry):
+        """A final window's horizon is whatever is left, which can be one, and a carry still finds its end."""
+        axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=lookahead, carry=carry)
+        runs = sps.solve_over(WINDOW, span_sources(periods), axis)
+        assert runs.primal('soc')['snapshot'].to_list() == list(range(periods)), (
+            'the answer reproduces the coordinate list, whatever the tail'
+        )
+        assert runs.primal('soc', per_window=True)['snapshot_start'].n_unique() == len(range(0, periods, horizon)), (
+            'one slice per window start'
+        )
 
     def test_the_lookahead_the_model_needs_is_one_number_whatever_the_horizons(self):
         """A shift by -1 reads one label ahead, so a lookahead of zero is refused and one is enough at any horizon."""

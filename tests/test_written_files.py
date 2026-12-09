@@ -14,7 +14,9 @@ from specsolve._sinks import WRITERS
 from specsolve.errors import SpecsolveError
 from tests.conftest import (
     DISPATCH_SPEC,
+    expanded,
     override,
+    port_sources,
     scaled_dispatch,
     solve_written_file,
 )
@@ -138,6 +140,16 @@ class TestTheFileIsTheModel:
         assert solve_written_file(numbered) == pytest.approx(direct.objective), 'the file is not the solved model'
         assert solve_written_file(named) == pytest.approx(direct.objective), 'naming changed the model'
         assert _rows_by_name(named) == expected, 'a row name labels another row, or its terms'
+
+    @pytest.mark.parametrize('suffix', SUFFIXES)
+    def test_every_referenced_model_reaches_its_optimum_through_a_named_file(
+        self, port: dict[str, Any], suffix: str, tmp_path: Path
+    ) -> None:
+        """The corpus at its own sizes, where a collision or a keyword would first turn up."""
+        path = sps.write(expanded(port['spec']), port_sources(port['name']), tmp_path / f'model{suffix}', names=True)
+        assert solve_written_file(path) == pytest.approx(port['objective'], rel=1e-6), (
+            'the named file misses the published optimum to 1e-6'
+        )
 
     @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
     @pytest.mark.parametrize('sos_type', [1, 2])
