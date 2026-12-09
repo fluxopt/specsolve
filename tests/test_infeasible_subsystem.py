@@ -130,12 +130,12 @@ def _two_rows_over(dim: str) -> tuple[dict, dict]:
 
 class TestTheColumnsBesideTheDimensions:
     def test_the_columns_of_its_own_are_under_the_reserved_prefix(self) -> None:
-        """A name no spec may declare, so no dimension can take it."""
+        """A name no spec may declare, so no dimension can take it (#2376)."""
         assert (SENSE, BOUND) == ('specsolve_sense', 'specsolve_bound'), 'a column of its own is reserved'
 
     @pytest.mark.parametrize('dim', ['sense', 'constant', 'bound'])
     def test_a_dimension_may_be_named_like_a_column_the_subsystem_once_wrote(self, dim: str) -> None:
-        """Three words the tables once wrote beside the dimensions; a dimension of that name collided with them."""
+        """Three words the tables once wrote beside the dimensions; a dimension of that name collided with them (#2376)."""
         with sps.build(*_two_rows_over(dim)) as model:
             model.solve()
             found = model.infeasible_subsystem()
