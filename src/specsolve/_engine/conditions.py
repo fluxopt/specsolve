@@ -292,7 +292,7 @@ class _ConditionQuery:
         _refuse_an_unoccupied_position(attached, p, grouping)
         target = pl.lit(p.position) if p.position >= 0 else pl.col(GROUP_SIZE) + p.position
         offset = pl.col(GROUP_RANK) - target
-        partition = '' if p.partition is None else f' by {p.partition.name}'
+        partition = '' if p.partition is None else f' by {p.partition.name}{list(p.partition.grouped)}'
         alias = self._once(
             f'__where position {p.position} of {p.name}{partition}__',
             lambda f, alias: f.join(
