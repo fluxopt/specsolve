@@ -448,7 +448,7 @@ class Assembly:
         asked = {keys: query for keys, query in queries if query is not None}
         constants, (built,), shares = collected_groups(counted, [rows_query], asked.values())
         refuse_undefined(constants, divisors, subject)
-        rows = conditions.in_position_order(_refuse_uncovered(built, gaps, subject), ROW)
+        rows = conditions.in_position_order(_without_gap_columns(built, gaps, subject), ROW)
         self.measured.constant[name] = _magnitude_range(rows, 'constant')
         if not linear and not quadratic:
             return rows, None, None
@@ -489,7 +489,7 @@ class Assembly:
         """The coefficients of *c*, built at every coordinate of *rows*, whose one *linear* term is a signed variable or a sum of one, computed in row order.
 
         ``None`` unless that term has *c*'s dimensions and the variable's
-        columns list in row order under the sum ([`_listed_in_row_order`][]).
+        columns list in row order under the sum ([`_sums_in_row_order`][]).
         """
         if not rows.dense or len(linear) != 1:
             return None
@@ -498,7 +498,7 @@ class Assembly:
             return None
         name, sign = signed
         placement = self.variables[name]
-        if not _listed_in_row_order(placement, c.dims):
+        if not _sums_in_row_order(placement, c.dims):
             return None
         return self._coefficient_grid(placement, c.dims, rows.start, sign)
 
@@ -665,7 +665,7 @@ def _bound_parameters(v: program.Variable) -> frozenset[str]:
     return program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
 
 
-def _listed_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
+def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
     """Whether a variable's columns, summed onto *dims*, list in row order with no join and no sort.
 
     It must have a column, and be built at every coordinate or have its
@@ -788,7 +788,7 @@ def _narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.Lazy
     ]
 
 
-def _refuse_uncovered(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]], subject: str) -> pl.DataFrame:
+def _without_gap_columns(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]], subject: str) -> pl.DataFrame:
     """[`constant_query`][]'s rows, collected, without their gap columns.
 
     Raises:

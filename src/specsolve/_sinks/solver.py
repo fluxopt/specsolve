@@ -188,7 +188,7 @@ class Solver(ABC):
             SpecsolveError: A solver vector that does not span the model.
         """
         status = self._solve(tables)
-        objective, primal, activity, dual, read = self._read_back(tables, status, basis=basis)
+        objective, primal, activity, dual, read = self._solution_if_readable(tables, status, basis=basis)
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
         bound = self._dual_bound(tables) if status.is_ok else None
         columns, rows = read or (None, None)
@@ -212,7 +212,9 @@ class Solver(ABC):
             dual_bound=_finite(bound),
         )
 
-    def _read_back(self, tables: SinkTables, status: SolveStatus, *, basis: bool) -> tuple[float, Any, Any, Any, Any]:
+    def _solution_if_readable(
+        self, tables: SinkTables, status: SolveStatus, *, basis: bool
+    ) -> tuple[float, Any, Any, Any, Any]:
         """What [`_solution`][] reads, asked only where the solve left a primal: a ``nan`` objective and nothing else where not.
 
         A discrete model is not asked for a dual or a basis, which

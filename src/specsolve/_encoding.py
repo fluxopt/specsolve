@@ -160,15 +160,15 @@ def _refuse_a_relation_that_does_not_fit(
     for role, dim in relation.columns:
         strays = tidy.filter(~rows.select(dimensions[dim].holds(pl.col(role))).to_series())
         if strays.height:
-            _raise_unknown_relation_labels(name, role, dim, strays[role], dimensions[dim])
+            _refuse_unknown_relation_labels(name, role, dim, strays[role], dimensions[dim])
     if relation.missing == 'refused':
         wanted = relation.key or relation.roles
         columns = {column: dimensions[relation.dim(column)] for column in wanted}
         _refuse_a_missing_row('relation', name, rows.select(*wanted).unique(), columns)
 
 
-def _raise_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
-    """The refusal of a relation column holding values that are no label of its dimension.
+def _refuse_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
+    """Refuse a relation column holding values that are no label of its dimension.
 
     Offenders are python natives, never numpy scalars, because the message
     reprs them.
@@ -202,7 +202,7 @@ def _refuse_unknown_or_repeated_coordinates(
     for d in dims:
         known = table.select(dimensions[d].holds(pl.col(d))).to_series()
         if not known.all():
-            _raise_unknown_labels(name, kind, d, tidy.filter(~known)[d], dimensions[d])
+            _refuse_unknown_labels(name, kind, d, tidy.filter(~known)[d], dimensions[d])
     positions = _coordinate_positions(dims, table, dimensions)
     repeated = table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
     if not repeated:
@@ -219,8 +219,8 @@ def _refuse_unknown_or_repeated_coordinates(
     )
 
 
-def _raise_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
-    """The refusal of a table of values holding labels its dimension *dim* does not have."""
+def _refuse_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
+    """Refuse a table of values holding labels its dimension *dim* does not have."""
     unknown = strays.unique().to_list()
     more = f' (and {len(unknown) - 5} more)' if len(unknown) > 5 else ''
     raise DataError(

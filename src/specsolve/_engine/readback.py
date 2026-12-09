@@ -592,7 +592,7 @@ def matched_start(
     values = np.full(model.tables.column_count, np.nan)
     _place(pl.col(VALUE).cast(pl.Float64), (values, model.variables, given['primal']))
     if not discrete:
-        _check_lp_values(solver_name, values)
+        _refuse_an_lp_start_the_solver_cannot_take(solver_name, values)
     return values
 
 
@@ -623,7 +623,7 @@ def _nothing_to_start_message(discrete: bool) -> str:
     return "start= gives nothing to start from. Give a table under 'primal', 'variable_basis' or 'constraint_basis'."
 
 
-def _check_lp_values(solver_name: str, values: np.ndarray) -> None:
+def _refuse_an_lp_start_the_solver_cannot_take(solver_name: str, values: np.ndarray) -> None:
     """Refuse a start of *values* for an LP that *solver_name* cannot take, and warn of one it takes with no known gain.
 
     Raises:

@@ -185,7 +185,7 @@ def solve_over(
                 raise
         ran = keys[: len(rows)]
         if on_disk is None:
-            per_name = _concatenated(tables)
+            per_name = _collected_per_name(tables)
         else:
             per_name = slice_tables(on_disk.directory, eager=False)
             reasons = read_reasons(on_disk.directory)
@@ -219,7 +219,7 @@ def _keyed_tables(answer: Answer, keys: pl.Series, key: Label) -> Iterator[tuple
             yield kind, name, table.select(pl.lit(key, dtype=keys.dtype).alias(keys.name), pl.all())
 
 
-def _concatenated(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
+def _collected_per_name(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
     """Each name's keyed slices concatenated and collected into one table, by kind and name."""
     return {
         kind: {name: pl.concat(parts).pipe(collected).lazy() for name, parts in named.items()}

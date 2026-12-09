@@ -203,7 +203,7 @@ class EachWindow:
         is kept whole, for attach to refuse as it does for one solve.
         """
         dim = self.dim
-        self._refuse(program, sources)
+        self._refuse_an_uncuttable_program(program, sources)
         labels = dimension_labels(program, sources, dim).to_list()
         horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
         if sum(horizons) < len(labels):
@@ -230,7 +230,7 @@ class EachWindow:
             start += length
         return out, pl.DataFrame(kept)
 
-    def _refuse(self, program: Program, sources: Mapping[str, Source]) -> None:
+    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, Source]) -> None:
         """Refuse a *program* no window can hold whole: *dim* undeclared or unordered, or its rows tied along *dim*.
 
         Read off the program's separability; a reach the data decides is
@@ -297,7 +297,7 @@ def axis_from(given: Axis | Mapping[str, Any]) -> Axis:  # pyrefly: ignore[expli
         return given
     kind = _kind_named(given)
     keys = {key: value for key, value in given.items() if key != 'each'}
-    _refuse_keys_the_axis_does_not_take(kind, keys)
+    _refuse_unknown_or_missing_keys(kind, keys)
     return kind(**keys)
 
 
@@ -315,7 +315,7 @@ def _kind_named(given: object) -> type[EachLabel] | type[EachWindow]:
     return each[named]
 
 
-def _refuse_keys_the_axis_does_not_take(kind: type[EachLabel] | type[EachWindow], keys: Mapping[str, object]) -> None:
+def _refuse_unknown_or_missing_keys(kind: type[EachLabel] | type[EachWindow], keys: Mapping[str, object]) -> None:
     """Refuse a key *kind* does not take, or one it needs that *keys* lacks; the message names the keys it takes."""
     taken = {f.name: f for f in fields(kind)}
     needed = [name for name, f in taken.items() if f.default is MISSING and f.default_factory is MISSING]
