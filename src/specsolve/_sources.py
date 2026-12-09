@@ -520,34 +520,52 @@ def checked_parameter(
         )
     over = [(d, d) for d in p.dims]
     checked = _as_labels(f"{kind} '{name}'", table.select(wanted).pipe(collected), over, labels_by_dimension)
-    if not p.dims and (checked.height > 1 or (checked.height == 0 and p.missing == 'refused')):
+    _refuse_rows_over_no_dimension(name, p, checked, kind)
+    _refuse_absent_values(name, p, checked, kind)
+    _refuse_another_value_dtype(name, p, checked, kind)
+    return checked
+
+
+def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
+    """Refuse a parameter over no dimension that holds more than its one value, or none where it refuses that."""
+    if not p.dims and (table.height > 1 or (table.height == 0 and p.missing == 'refused')):
         raise DataError(
             f"{kind} '{name}' is declared with no dimensions, which means one value "
-            f'broadcast everywhere — but its source has {checked.height} rows. '
+            f'broadcast everywhere — but its source has {table.height} rows. '
             f'Declare the dimensions it is indexed by, reduce the source to a single row, or declare '
             f'`missing:` to say what no row means.'
         )
-    values = checked.get_column(VALUE)
-    if gaps := values.null_count() + (int(values.is_nan().sum()) if values.dtype.is_float() else 0):
-        value = pl.col(VALUE)
-        gap = value.is_null() | value.is_nan() if values.dtype.is_float() else value.is_null()
-        shown = coordinates_text(p.dims, checked.filter(gap).select(p.dims).head(3).rows()) if p.dims else ''
-        at = f': {shown}' if shown else ''
-        raise DataError(
-            f"{kind} '{name}' carries {gaps} row(s) with no value — null or NaN{at}. "
-            f'In long form the absence of a value is the absence of the row, and such a row '
-            f'says the coordinate exists and denies it in the same breath.\n'
-            f'  Drop them     polars .drop_nulls({VALUE!r}).drop_nans({VALUE!r}), pandas .dropna(subset=[{VALUE!r}])\n'
-            f'  Supply them   if a number was what was meant'
-        )
-    arrived = declared_dtype_of(values.dtype)
-    if arrived != p.dtype and not (arrived == 'int' and p.dtype == 'float'):
-        arrived = arrived or str(values.dtype)
-        raise DataError(
-            f"{kind} '{name}' is declared '{p.dtype}' and its values arrived as '{arrived}'. "
-            f'A declared dtype is a claim about the values, and it is checked here — the file '
-            f'says what the column is, or the column is not attached.\n'
-            f'  Cast the column to {p.dtype}, if the declared dtype is what you meant\n'
-            f'  Or declare what the data has: {{dtype: {arrived}}}'
-        )
-    return checked
+
+
+def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
+    """Refuse a row with a null or NaN value: the absence of a value is the absence of its row."""
+    values = table.get_column(VALUE)
+    if not (gaps := values.null_count() + (int(values.is_nan().sum()) if values.dtype.is_float() else 0)):
+        return
+    value = pl.col(VALUE)
+    gap = value.is_null() | value.is_nan() if values.dtype.is_float() else value.is_null()
+    shown = coordinates_text(p.dims, table.filter(gap).select(p.dims).head(3).rows()) if p.dims else ''
+    at = f': {shown}' if shown else ''
+    raise DataError(
+        f"{kind} '{name}' carries {gaps} row(s) with no value — null or NaN{at}. "
+        f'In long form the absence of a value is the absence of the row, and such a row '
+        f'says the coordinate exists and denies it in the same breath.\n'
+        f'  Drop them     polars .drop_nulls({VALUE!r}).drop_nans({VALUE!r}), pandas .dropna(subset=[{VALUE!r}])\n'
+        f'  Supply them   if a number was what was meant'
+    )
+
+
+def _refuse_another_value_dtype(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
+    """Refuse values of another type than the entry declares; an ``int`` serving a ``float`` is the one widening."""
+    column = table.schema[VALUE]
+    arrived = declared_dtype_of(column)
+    if arrived == p.dtype or (arrived == 'int' and p.dtype == 'float'):
+        return
+    arrived = arrived or str(column)
+    raise DataError(
+        f"{kind} '{name}' is declared '{p.dtype}' and its values arrived as '{arrived}'. "
+        f'A declared dtype is a claim about the values, and it is checked here — the file '
+        f'says what the column is, or the column is not attached.\n'
+        f'  Cast the column to {p.dtype}, if the declared dtype is what you meant\n'
+        f'  Or declare what the data has: {{dtype: {arrived}}}'
+    )
