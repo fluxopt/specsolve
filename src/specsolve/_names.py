@@ -118,10 +118,10 @@ class InternalColumn(enum.StrEnum):
     """True where a row is in a presence's own table, before the regions that relax it are read."""
 
     CLAIMED = f'{RESERVED_PREFIX}claimed'
-    """True where a ``cases:`` region claims the coordinate, and null where it does not; one per region."""
+    """True where a ``cases:`` region claims the coordinate, and null where it does not: by the region's number, or bare where one region is read alone."""
 
     POSITION_OF = f'{RESERVED_PREFIX}position_of'
-    """A dimension's position in its declared order, beside the label, for a sort by position."""
+    """A label's [`POSITION`][specsolve._names.InternalColumn.POSITION], by its dimension's name, beside the label in a product of dimensions."""
 
     LANDING = f'{RESERVED_PREFIX}landing'
     """A dimension a walk adds, by its name, until the one the walk drops is gone: a self-map adds the one it drops."""
@@ -193,7 +193,7 @@ class InternalColumn(enum.StrEnum):
     """A variable's values at the solution, read back in the order of its coordinates."""
 
     INDEX_ORDER = f'{RESERVED_PREFIX}index_order'
-    """A row's place among the coordinates a read asked for, kept through a join that does not keep order."""
+    """A coordinate's place in solver index order, kept through a join that does not keep order."""
 
     EXPRESSION_ROW = f'{RESERVED_PREFIX}expression_row'
     """A row's number in an expression read at the solution, which puts the read back in position order."""
@@ -221,7 +221,7 @@ class InternalColumn(enum.StrEnum):
     """How many values of a column are not finite."""
 
     ZERO = f'{RESERVED_PREFIX}zero'
-    """Whether a coefficient is exactly zero."""
+    """Whether any coefficient of a share is exactly zero."""
 
     ORDERED = f'{RESERVED_PREFIX}ordered'
     """Whether a table's rows run in key order."""
