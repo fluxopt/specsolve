@@ -1,38 +1,30 @@
 # a dimension's labels are of the type its dtype declares, str unless declared, or refused at load on both lanes.
-models:
-  - &one_dimension
+one_dimension:
+  spec:
     dimensions: {d: {dtype: int}}
     parameters: {cap: {dims: [d]}}
     variables: {x: {dims: [d], bounds: {lower: 0, upper: cap}}}
     objective: {sense: maximize, expression: sum(x)}
-
-cases:
-  - &refused
-    id: labels-of-another-type-than-the-declared-dtype-are-refused/int-given-strings
-    why: The refusal names the dimension, the type given and the type declared, str where the spec declares none.
-    spec: *one_dimension
-    sources: {d: {d: ['1', '2']}, cap: {d: ['1', '2'], value: [1.0, 2.0]}}
-    call: both
-    expect: {raises: DataError, says: [declares, 'dtype: int'], matches: "^the labels of dimension 'd' are String"}
-  - <<: *refused
-    id: labels-of-another-type-than-the-declared-dtype-are-refused/str-by-default-given-integers
-    patch: {dimensions.d: {}}
-    sources: {d: {d: [1, 2]}, cap: {d: [1, 2], value: [1.0, 2.0]}}
-    expect: {raises: DataError, says: [declares, 'dtype: str'], matches: "^the labels of dimension 'd' are Int64"}
-  - <<: *refused
-    id: labels-of-another-type-than-the-declared-dtype-are-refused/str-given-datetimes
-    patch: {dimensions.d.dtype: str}
-    sources:
-      d: {d: [2030-01-01 00:00:00, 2030-01-02 00:00:00]}
-      cap: {d: [2030-01-01 00:00:00, 2030-01-02 00:00:00], value: [1.0, 2.0]}
-    expect: {raises: DataError, says: [declares, 'dtype: str'], matches: "^the labels of dimension 'd' are Datetime"}
-  - <<: *refused
-    id: labels-of-another-type-than-the-declared-dtype-are-refused/float-given-integers
-    patch: {dimensions.d.dtype: float}
-    sources: {d: {d: [1, 2]}, cap: {d: [1, 2], value: [1.0, 2.0]}}
-    expect: {raises: DataError, says: [declares, 'dtype: float'], matches: "^the labels of dimension 'd' are Int64"}
-  - <<: *refused
-    id: labels-of-another-type-than-the-declared-dtype-are-refused/str-given-dates
-    patch: {dimensions.d.dtype: str}
-    sources: {d: {d: [2030-01-01, 2030-01-02]}, cap: {d: [2030-01-01, 2030-01-02], value: [1.0, 2.0]}}
-    expect: {raises: DataError, says: [declares, 'dtype: str'], matches: "^the labels of dimension 'd' are Date,"}
+  cases:
+    labels-of-another-type-than-the-declared-dtype-are-refused/int-given-strings:
+      why: The refusal names the dimension, the type given and the type declared, str where the spec declares none.
+      sources: {d: {d: ['1', '2']}, cap: {d: ['1', '2'], value: [1.0, 2.0]}}
+      both: {raises: DataError, says: [declares, 'dtype: int'], matches: ^the labels of dimension 'd' are String}
+    labels-of-another-type-than-the-declared-dtype-are-refused/str-by-default-given-integers:
+      patch: {dimensions.d: {}}
+      sources: {d: {d: [1, 2]}, cap: {d: [1, 2], value: [1.0, 2.0]}}
+      both: {raises: DataError, says: [declares, 'dtype: str'], matches: ^the labels of dimension 'd' are Int64}
+    labels-of-another-type-than-the-declared-dtype-are-refused/str-given-datetimes:
+      patch: {dimensions.d.dtype: str}
+      sources:
+        d: {d: [!!timestamp '2030-01-01 00:00:00', !!timestamp '2030-01-02 00:00:00']}
+        cap: {d: [!!timestamp '2030-01-01 00:00:00', !!timestamp '2030-01-02 00:00:00'], value: [1.0, 2.0]}
+      both: {raises: DataError, says: [declares, 'dtype: str'], matches: ^the labels of dimension 'd' are Datetime}
+    labels-of-another-type-than-the-declared-dtype-are-refused/float-given-integers:
+      patch: {dimensions.d.dtype: float}
+      sources: {d: {d: [1, 2]}, cap: {d: [1, 2], value: [1.0, 2.0]}}
+      both: {raises: DataError, says: [declares, 'dtype: float'], matches: ^the labels of dimension 'd' are Int64}
+    labels-of-another-type-than-the-declared-dtype-are-refused/str-given-dates:
+      patch: {dimensions.d.dtype: str}
+      sources: {d: {d: [2030-01-01, 2030-01-02]}, cap: {d: [2030-01-01, 2030-01-02], value: [1.0, 2.0]}}
+      both: {raises: DataError, says: [declares, 'dtype: str'], matches: '^the labels of dimension ''d'' are Date,'}

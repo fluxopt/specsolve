@@ -1,127 +1,125 @@
 # relational: what attaching refuses and takes, which rows exist, and where this lane differs from the linopy one by design.
-models:
-  # A scalar parameter in a bound and in the objective, the two places a silent row multiplication is least visible.
-  - &scalar
+a-bound-parameter-short-of-a-coordinate-reads-its-declared-zero:
+  spec:
+    dimensions: {i: {dtype: int}}
+    parameters: {cap: {dims: [i], missing: 0}}
+    variables: {x: {dims: [i], bounds: {lower: 0, upper: cap}}}
+    constraints: {c: {dims: [i], expression: x >= 0}}
+    objective: {sense: maximize, expression: 'sum(x, over=i)'}
+  cases:
+    a-bound-parameter-short-of-a-coordinate-reads-its-declared-zero:
+      why: 'cap is missing: 0, so x runs to 5 and 6, and at i=2, where cap has no row, is capped at 0.'
+      sources: {i: [0, 1, 2], cap: {i: [0, 1], value: [5.0, 6.0]}}
+      solve: {objective: 11.0, primal: {x: [5.0, 6.0, 0.0]}}
+
+scalar:
+  spec:
     dimensions: {i: {dtype: int}}
     parameters: {s: {dims: []}}
     variables: {x: {dims: [i], bounds: {lower: 0, upper: s}}}
     constraints: {floor: {dims: [i], expression: x >= 1}}
     objective: {sense: minimize, expression: 'sum(x * s, over=i)'}
-  - &named_n
+  cases:
+    a-dimensionless-parameter-must-be-one-row/2:
+      why: No dimensions means one value broadcast by joining on nothing, so a second row would multiply rows and is refused (#166).
+      sources: {s: {value: [1.0, 1.0]}}
+      build: {raises: DataError, matches: parameter 's' .* its source has 2 rows}
+    a-dimensionless-parameter-must-be-one-row/0:
+      sources: {s: {value: []}}
+      build: {raises: DataError, matches: parameter 's' .* its source has 0 rows}
+    a-dimensionless-parameter-of-one-row-still-builds:
+      why: The control, the shape the check exists to let through; x is 1 at both coordinates of i, times s.
+      sources: {i: [0, 1], s: {value: [10.0]}}
+      solve: {objective: 20.0, primal: {x: [1.0, 1.0]}}
+
+named_n:
+  spec:
     dimensions: {n: {dtype: int}}
     parameters: {cost: {dims: [n]}}
     variables: {x: {dims: [n], bounds: {lower: 0, upper: 5}}}
     constraints: {c: {dims: [n], expression: x <= 5}}
     objective: {sense: maximize, expression: sum(x * cost)}
-  - &labelled
+  cases:
+    a-dimension-named-n-is-still-a-legal-dimension/a-doubled-row-is-still-refused:
+      why: The check the column belongs to still catches its own case.
+      sources: {n: [1, 2], cost: {n: [1, 1, 2], value: [1.0, 9.0, 2.0]}}
+      build: {raises: DataError, says: parameter 'cost'}
+
+labelled:
+  spec:
     dimensions: {f: {dtype: str}}
     parameters: {cost: {dims: [f], missing: 0}, cap: {dims: [f]}}
     variables: {x: {dims: [f], bounds: {lower: 0, upper: cap}}}
     constraints: {k: {dims: [f], expression: x <= cap}}
     objective: {sense: maximize, expression: sum(x * cost)}
-data:
-  - &two_caps {f: [a, b], value: [5.0, 5.0]}
-  - &two_costs {f: [a, b], value: [1.0, 2.0]}
-cases:
-  - id: a-bound-parameter-short-of-a-coordinate-reads-its-declared-zero
-    why: 'cap is missing: 0, so x runs to 5 and 6, and at i=2, where cap has no row, is capped at 0.'
-    spec:
-      dimensions: {i: {dtype: int}}
-      parameters: {cap: {dims: [i], missing: 0}}
-      variables: {x: {dims: [i], bounds: {lower: 0, upper: cap}}}
-      constraints: {c: {dims: [i], expression: x >= 0}}
-      objective: {sense: maximize, expression: 'sum(x, over=i)'}
-    sources: {i: [0, 1, 2], cap: {i: [0, 1], value: [5.0, 6.0]}}
-    call: solve
-    expect: {objective: 11.0, primal: {x: [5.0, 6.0, 0.0]}}
-  - &one_row
-    id: a-dimensionless-parameter-must-be-one-row/2
-    why: No dimensions means one value broadcast by joining on nothing, so a second row would multiply rows and is refused (#166).
-    spec: *scalar
-    sources: {s: {value: [1.0, 1.0]}}
-    call: build
-    expect: {raises: DataError, matches: "parameter 's' .* its source has 2 rows"}
-  - <<: *one_row
-    id: a-dimensionless-parameter-must-be-one-row/0
-    sources: {s: {value: []}}
-    expect: {raises: DataError, matches: "parameter 's' .* its source has 0 rows"}
-  - id: a-dimensionless-parameter-of-one-row-still-builds
-    why: The control, the shape the check exists to let through; x is 1 at both coordinates of i, times s.
-    spec: *scalar
-    sources: {i: [0, 1], s: {value: [10.0]}}
-    call: solve
-    expect: {objective: 20.0, primal: {x: [1.0, 1.0]}}
-  - id: a-dimension-named-n-is-still-a-legal-dimension/a-doubled-row-is-still-refused
-    why: The check the column belongs to still catches its own case.
-    spec: *named_n
-    sources: {n: [1, 2], cost: {n: [1, 1, 2], value: [1.0, 9.0, 2.0]}}
-    call: build
-    expect: {raises: DataError, says: parameter 'cost'}
-  - id: a-dimension-with-no-labels-is-refused-rather-than-taking-them-from-the-data/refused
-    why: Labels read out of the parameters would be the definition, so a mistyped one could not be told from a new one.
-    spec: *labelled
-    sources: {cost: *two_costs, cap: *two_caps}
-    call: solve
-    expect: {raises: DataError, says: dimension 'f' has no labels}
-  - id: a-where-naming-an-undeclared-label-admits-nothing
-    why: A quoted label the dimension does not carry holds nowhere, compared as a string since the Enum would refuse the stranger.
-    spec:
-      dimensions: {node: {dtype: str}}
-      parameters: {cap: {dims: [node]}}
-      variables: {x: {dims: [node], bounds: {lower: 0, upper: cap}}}
-      constraints: {k: {dims: [node], where: node == 'zzz', expression: x >= cap}}
-      objective: {sense: minimize, expression: 'sum(x, over=node)'}
-    sources: {node: [a, b], cap: {node: [a, b], value: [1.0, 2.0]}}
-    call: solve
-    tolerance: 0
-    expect: {rows: 0, objective: 0.0}
-  - id: a-variable-and-a-constraint-may-share-a-name
-    why: Columns and rows are numbered apart, and pad pushes the variable's columns off the rows of the constraint named like it.
-    spec:
-      dimensions: {i: {dtype: int}}
-      parameters: {cap: {dims: [i]}}
-      variables: {pad: {dims: [i], bounds: {lower: 0, upper: 0}}, x: {dims: [i], bounds: {lower: 0}}}
-      constraints: {x: {dims: [i], expression: x >= cap}}
-      objective: {sense: minimize, expression: 'sum(x, over=i)'}
-    sources: {i: [0, 1, 2], cap: {i: [0, 1, 2], value: [1.0, 2.0, 3.0]}}
-    call: solve
-    expect: {primal: {x: [1.0, 2.0, 3.0], pad: [0.0, 0.0, 0.0]}, dual: {x: [1.0, 1.0, 1.0]}}
-  - id: a-label-the-dimension-does-not-have-is-refused/a-typo
-    why: b mistyped as zz would leave b a zero cost and solve to 5.0 where 15.0 is right, so the refusal names the label (#350).
-    spec: *labelled
-    sources: {f: [a, b], cost: {f: [a, zz], value: [1.0, 2.0]}, cap: *two_caps}
-    call: solve
-    expect: {raises: DataError, says: ["'zz'", typo]}
-  - id: a-missing-row-is-still-only-sparse
-    why: A row that is absent reads as a zero coefficient; only a row that is present and unaddressable is a typo.
-    spec: *labelled
-    sources: {f: [a, b], cost: {f: [a], value: [1.0]}, cap: *two_caps}
-    call: solve
-    expect: {objective: 5.0}
-  - id: every-multi-valued-coordinate-is-named-at-once
-    why: The pass is over the relation's rows, so both lines it maps twice arrive in one count and one refusal (#273).
-    spec:
-      dimensions: {bus: {dtype: str}, line: {}}
-      relations: {from: {key: line, values: bus}, to: {key: line, values: bus}}
-      parameters: {cap: {dims: [line]}}
-      variables: {f: {dims: [line], bounds: {lower: 0, upper: cap}}}
-      constraints: {k: {dims: [line], expression: f <= cap}}
-      objective: {sense: maximize, expression: sum(f)}
-    sources:
-      cap: {line: [l1, l2], value: [1.0, 1.0]}
-      line: {line: [l1, l2]}
-      bus: [b1, b2]
-      from: {line: [l1, l1, l2, l2], bus: [b1, b2, b1, b2]}
-      to: {line: [l1, l2], bus: [b2, b1]}
-    call: solve
-    expect: {raises: DataError, says: [l1, l2]}
-  - id: a-column-name-outside-the-declared-dims-is-an-error
-    why: Refused by attaching, which asks it of a parquet path as well as a table, in one wording.
-    spec:
-      dimensions: {from_bus: {dtype: str}, to_bus: {dtype: str}}
-      parameters: {cap: {dims: [from_bus, to_bus]}}
-      variables: {f: {dims: [from_bus, to_bus], bounds: {lower: 0, upper: cap}}}
-      objective: {sense: maximize, expression: sum(f)}
-    sources: {cap: {banana: [n1, n2, n1, n2], to_bus: [n1, n1, n2, n2], value: [1.0, 5.0, 500.0, 1.0]}}
-    call: build
-    expect: {raises: DataError, says: is missing columns}
+  cases:
+    a-dimension-with-no-labels-is-refused-rather-than-taking-them-from-the-data/refused:
+      why: Labels read out of the parameters would be the definition, so a mistyped one could not be told from a new one.
+      sources: {cost: {f: [a, b], value: [1.0, 2.0]}, cap: {f: [a, b], value: [5.0, 5.0]}}
+      solve: {raises: DataError, says: dimension 'f' has no labels}
+    a-label-the-dimension-does-not-have-is-refused/a-typo:
+      why: b mistyped as zz would leave b a zero cost and solve to 5.0 where 15.0 is right, so the refusal names the label (#350).
+      sources: {f: [a, b], cost: {f: [a, zz], value: [1.0, 2.0]}, cap: {f: [a, b], value: [5.0, 5.0]}}
+      solve: {raises: DataError, says: ['''zz''', typo]}
+    a-missing-row-is-still-only-sparse:
+      why: A row that is absent reads as a zero coefficient; only a row that is present and unaddressable is a typo.
+      sources: {f: [a, b], cost: {f: [a], value: [1.0]}, cap: {f: [a, b], value: [5.0, 5.0]}}
+      solve: {objective: 5.0}
+
+a-where-naming-an-undeclared-label-admits-nothing:
+  spec:
+    dimensions: {node: {dtype: str}}
+    parameters: {cap: {dims: [node]}}
+    variables: {x: {dims: [node], bounds: {lower: 0, upper: cap}}}
+    constraints: {k: {dims: [node], where: node == 'zzz', expression: x >= cap}}
+    objective: {sense: minimize, expression: 'sum(x, over=node)'}
+  cases:
+    a-where-naming-an-undeclared-label-admits-nothing:
+      why: A quoted label the dimension does not carry holds nowhere, compared as a string since the Enum would refuse the stranger.
+      sources: {node: [a, b], cap: {node: [a, b], value: [1.0, 2.0]}}
+      tolerance: 0
+      solve: {rows: 0, objective: 0.0}
+
+a-variable-and-a-constraint-may-share-a-name:
+  spec:
+    dimensions: {i: {dtype: int}}
+    parameters: {cap: {dims: [i]}}
+    variables: {pad: {dims: [i], bounds: {lower: 0, upper: 0}}, x: {dims: [i], bounds: {lower: 0}}}
+    constraints: {x: {dims: [i], expression: x >= cap}}
+    objective: {sense: minimize, expression: 'sum(x, over=i)'}
+  cases:
+    a-variable-and-a-constraint-may-share-a-name:
+      why: Columns and rows are numbered apart, and pad pushes the variable's columns off the rows of the constraint named like it.
+      sources: {i: [0, 1, 2], cap: {i: [0, 1, 2], value: [1.0, 2.0, 3.0]}}
+      solve: {primal: {x: [1.0, 2.0, 3.0], pad: [0.0, 0.0, 0.0]}, dual: {x: [1.0, 1.0, 1.0]}}
+
+every-multi-valued-coordinate-is-named-at-once:
+  spec:
+    dimensions: {bus: {dtype: str}, line: {}}
+    relations: {from: {key: line, values: bus}, to: {key: line, values: bus}}
+    parameters: {cap: {dims: [line]}}
+    variables: {f: {dims: [line], bounds: {lower: 0, upper: cap}}}
+    constraints: {k: {dims: [line], expression: f <= cap}}
+    objective: {sense: maximize, expression: sum(f)}
+  cases:
+    every-multi-valued-coordinate-is-named-at-once:
+      why: The pass is over the relation's rows, so both lines it maps twice arrive in one count and one refusal (#273).
+      sources:
+        cap: {line: [l1, l2], value: [1.0, 1.0]}
+        line: {line: [l1, l2]}
+        bus: [b1, b2]
+        from: {line: [l1, l1, l2, l2], bus: [b1, b2, b1, b2]}
+        to: {line: [l1, l2], bus: [b2, b1]}
+      solve: {raises: DataError, says: [l1, l2]}
+
+a-column-name-outside-the-declared-dims-is-an-error:
+  spec:
+    dimensions: {from_bus: {dtype: str}, to_bus: {dtype: str}}
+    parameters: {cap: {dims: [from_bus, to_bus]}}
+    variables: {f: {dims: [from_bus, to_bus], bounds: {lower: 0, upper: cap}}}
+    objective: {sense: maximize, expression: sum(f)}
+  cases:
+    a-column-name-outside-the-declared-dims-is-an-error:
+      why: Refused by attaching, which asks it of a parquet path as well as a table, in one wording.
+      sources: {cap: {banana: [n1, n2, n1, n2], to_bus: [n1, n1, n2, n2], value: [1.0, 5.0, 500.0, 1.0]}}
+      build: {raises: DataError, says: is missing columns}

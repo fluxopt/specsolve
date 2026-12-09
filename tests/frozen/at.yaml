@@ -1,6 +1,6 @@
 # at(): the pullback, read through a reduction, through a relation that leaves a label out, and where it cannot be written.
-models:
-  - &dangling
+dangling:
+  spec:
     dimensions: {flow: {dtype: str}, component: {dtype: str}}
     relations: {component_of: {key: flow, values: component, missing: absent}}
     variables:
@@ -8,39 +8,35 @@ models:
       take: {dims: [flow], bounds: {lower: 0, upper: 10}}
     constraints: {link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}}
     objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(level, over=component)'}
-data:
-  - &f3_maps_nowhere
-    flow: {flow: [f1, f2, f3]}
-    component_of: {flow: [f1, f2], component: [c1, c1]}
-    component: [c1, c2]
+  sources: {flow: {flow: [f1, f2, f3]}, component_of: {flow: [f1, f2], component: [c1, c1]}, component: [c1, c2]}
+  cases:
+    at-through-a-null-relation-takes-the-row-with-it:
+      why: A flow mapping nowhere has no value to read, so its row is not built and take[f3] is limited by its own bound (#897).
+      both: {objective: 10.0, linopy: {link: {rows: 2, absent: [2]}}}
 
-cases:
-  - &nowhere
-    id: at-through-a-null-relation-takes-the-row-with-it
-    why: A flow mapping nowhere has no value to read, so its row is not built and take[f3] is limited by its own bound (#897).
-    spec: *dangling
-    sources: *f3_maps_nowhere
-    call: both
-    expect: {objective: 10.0, linopy: {link: {rows: 2, absent: [2]}}}
-  - <<: *nowhere
-    id: at-over-a-narrowed-variable-takes-the-row-with-it
-    why: A pullback carries the condition under it and not only the relation's own gaps, so f3 reads an absent level (#968).
-    patch: {parameters.usable: {dims: [component]}, variables.level.where: usable > 0}
-    sources:
-      flow: {flow: [f1, f2, f3]}
-      component_of: {flow: [f1, f2, f3], component: [c1, c1, c2]}
-      component: [c1, c2]
-      usable: {component: [c1, c2], value: [1.0, 0.0]}
-    lp: true
-    expect: {objective: 10.0, rows: 2}
-  - id: a-constant-without-the-looked-up-dimension-is-refused-by-name
-    why: A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator.
-    spec:
-      dimensions: {h: {dtype: str}, k: {dtype: str}}
-      relations: {r: {key: k, values: h}}
-      variables: {x: {dims: [h], bounds: {lower: 0, upper: 1}}}
-      constraints: {c: {dims: [k], expression: 'at(x + 3, by=r[h]) <= 5'}}
-      objective: {sense: maximize, expression: sum(x)}
-    sources: {h: [h1], k: [k1, k2], r: {k: [k1, k2], h: [h1, h1]}}
-    call: solve
-    expect: {raises: SpecsolveError, matches: 'at\(by=\) acts along \[''h''\].*specsolve cannot build that'}
+dangling-with-own-sources:
+  spec: dangling
+  cases:
+    at-over-a-narrowed-variable-takes-the-row-with-it:
+      why: A pullback carries the condition under it and not only the relation's own gaps, so f3 reads an absent level (#968).
+      patch: {parameters.usable: {dims: [component]}, variables.level.where: usable > 0}
+      sources:
+        flow: {flow: [f1, f2, f3]}
+        component_of: {flow: [f1, f2, f3], component: [c1, c1, c2]}
+        component: [c1, c2]
+        usable: {component: [c1, c2], value: [1.0, 0.0]}
+      lp: true
+      both: {objective: 10.0, rows: 2}
+
+a-constant-without-the-looked-up-dimension-is-refused-by-name:
+  spec:
+    dimensions: {h: {dtype: str}, k: {dtype: str}}
+    relations: {r: {key: k, values: h}}
+    variables: {x: {dims: [h], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [k], expression: 'at(x + 3, by=r[h]) <= 5'}}
+    objective: {sense: maximize, expression: sum(x)}
+  cases:
+    a-constant-without-the-looked-up-dimension-is-refused-by-name:
+      why: A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator.
+      sources: {h: [h1], k: [k1, k2], r: {k: [k1, k2], h: [h1, h1]}}
+      solve: {raises: SpecsolveError, matches: 'at\(by=\) acts along \[''h''\].*specsolve cannot build that'}

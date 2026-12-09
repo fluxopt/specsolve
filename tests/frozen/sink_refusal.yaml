@@ -1,17 +1,14 @@
 # sink_refusal: what a solve says where its sink cannot take the model that was built.
-models:
-  - &with_a_set
+with_a_set:
+  spec:
     dimensions: {g: {dtype: str}}
     parameters: {cost: {dims: [g]}}
     variables: {p: {dims: [g], bounds: {lower: 0, upper: 10}}}
     constraints: {total: {dims: [], expression: 'sum(p, over=g) <= 5'}}
     sos: {pick: {variable: p, along: g, type: 1}}
     objective: {sense: minimize, expression: 'sum(p * cost, over=g)'}
-
-cases:
-  - id: a-set-on-highs-is-refused-before-the-load-naming-the-expansion
-    why: Nothing is rewritten at the handoff, so the refusal names the sinks that take a set and the expansion that writes one out.
-    spec: *with_a_set
-    sources: {g: [a, b], cost: {g: [a, b], value: [1.0, 3.0]}}
-    call: solve
-    expect: {raises: SpecsolveError, says: ["'highs' sink cannot take special-ordered sets", gurobi, expand()]}
+  cases:
+    a-set-on-highs-is-refused-before-the-load-naming-the-expansion:
+      why: Nothing is rewritten at the handoff, so the refusal names the sinks that take a set and the expansion that writes one out.
+      sources: {g: [a, b], cost: {g: [a, b], value: [1.0, 3.0]}}
+      solve: {raises: SpecsolveError, says: ['''highs'' sink cannot take special-ordered sets', gurobi, expand()]}

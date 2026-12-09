@@ -1,130 +1,128 @@
 # api: what a model or a source is refused for at load, and the names a model may not take.
-models:
-  - &named
+dispatch:
+  spec: examples/dispatch.yaml
+  sources:
+    generator: {generator: [wind, solar, gas]}
+    snapshot: {snapshot: [0, 1, 2]}
+    p_max: {generator: [wind, solar, gas], value: [100.0, 60.0, 200.0]}
+    cost: {generator: [wind, solar, gas], value: [1.0, 2.0, 50.0]}
+    load: {snapshot: [0, 1, 2], value: [80.0, 120.0, 150.0]}
+  cases:
+    check-reports-language-errors-before-any-data-is-bound/a-power-over-a-variable:
+      why: check enforces the ceiling with no data attached, and the refusal is the language's.
+      patch: {objective: {sense: minimize, expression: sum(p ** 2)}}
+      check: {raises: LanguageError, says: has a variable in its base or exponent}
+    check-reports-language-errors-before-any-data-is-bound/a-power-over-a-variable-through-build:
+      why: build reports the refusal check does, with the data attached.
+      patch: {objective: {sense: minimize, expression: sum(p ** 2)}}
+      build: {raises: LanguageError, says: has a variable in its base or exponent}
+    check-catches-a-dim-error-with-no-sources-bound:
+      why: check reaches a dimension rule without a byte of data.
+      patch: {constraints.stray: {dims: [snapshot], expression: p <= p_max}}
+      check: {raises: DimensionError}
+    a-plain-python-source-that-does-not-fit-is-refused/a-sequence-of-the-wrong-length:
+      why: A sequence is positional against the dimension's labels, so one short of them is refused.
+      sources: {p_max: [100.0, 60.0]}
+      build: {raises: DataError, says: one value per label}
+    a-plain-python-source-that-does-not-fit-is-refused/labels-that-are-one-number:
+      why: One number is no list of labels.
+      sources: {snapshot: 3.0}
+      build: {raises: DataError, says: cannot read labels out of float}
+
+a-positional-source-needs-the-labels-it-is-written-against:
+  spec:
+    dimensions: {g: {}}
+    parameters: {cap: {dims: [g]}}
+    variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
+    objective: {sense: maximize, expression: 'sum(x, over=g)'}
+  cases:
+    a-positional-source-needs-the-labels-it-is-written-against:
+      why: A sequence says what the values are and not what they are labelled, and no lane reads labels off the parameters.
+      sources: {cap: [1.0, 2.0]}
+      build: {raises: DataError, says: nothing else supplies the labels}
+
+named:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}}
     parameters: {load: {dims: [t]}}
     variables: {p: {dims: [t], bounds: {lower: 0, upper: 10}}}
     constraints: {meet: {dims: [t], expression: p >= load}}
     expressions: {spend: 2 * p}
     objective: {sense: minimize, expression: sum(p)}
-data:
-  - &dispatch
-    generator: {generator: [wind, solar, gas]}
-    snapshot: {snapshot: [0, 1, 2]}
-    p_max: {generator: [wind, solar, gas], value: [100.0, 60.0, 200.0]}
-    cost: {generator: [wind, solar, gas], value: [1.0, 2.0, 50.0]}
-    load: {snapshot: [0, 1, 2], value: [80.0, 120.0, 150.0]}
-
-cases:
-  - &over_the_ceiling
-    id: check-reports-language-errors-before-any-data-is-bound/a-power-over-a-variable
-    why: check enforces the ceiling with no data attached, and the refusal is the language's.
-    spec: examples/dispatch.yaml
-    patch: {objective: {sense: minimize, expression: sum(p ** 2)}}
-    call: check
-    expect: {raises: LanguageError, says: has a variable in its base or exponent}
-  - <<: *over_the_ceiling
-    id: check-reports-language-errors-before-any-data-is-bound/a-power-over-a-variable-through-build
-    why: build reports the refusal check does, with the data attached.
-    sources: *dispatch
-    call: build
-  - id: check-catches-a-dim-error-with-no-sources-bound
-    why: check reaches a dimension rule without a byte of data.
-    spec: examples/dispatch.yaml
-    patch: {constraints.stray: {dims: [snapshot], expression: p <= p_max}}
-    call: check
-    expect: {raises: DimensionError}
-  - &does_not_fit
-    id: a-plain-python-source-that-does-not-fit-is-refused/a-sequence-of-the-wrong-length
-    why: A sequence is positional against the dimension's labels, so one short of them is refused.
-    spec: examples/dispatch.yaml
-    sources: {<<: *dispatch, p_max: [100.0, 60.0]}
-    call: build
-    expect: {raises: DataError, says: one value per label}
-  - <<: *does_not_fit
-    id: a-plain-python-source-that-does-not-fit-is-refused/labels-that-are-one-number
-    why: One number is no list of labels.
-    sources: {<<: *dispatch, snapshot: 3.0}
-    expect: {raises: DataError, says: cannot read labels out of float}
-  - id: a-positional-source-needs-the-labels-it-is-written-against
-    why: A sequence says what the values are and not what they are labelled, and no lane reads labels off the parameters.
-    spec:
-      dimensions: {g: {}}
-      parameters: {cap: {dims: [g]}}
-      variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
-      objective: {sense: maximize, expression: 'sum(x, over=g)'}
-    sources: {cap: [1.0, 2.0]}
-    call: build
-    expect: {raises: DataError, says: nothing else supplies the labels}
-  - id: two-names-in-one-namespace-differing-only-by-case-are-refused/two-variables
-    why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
-    spec: *named
-    patch: {variables.P: {dims: [t], bounds: {lower: 0, upper: 10}}}
-    call: check
-    expect: {raises: SpecsolveError, says: differ only by case}
-  - id: a-case-pair-across-two-namespaces-is-allowed
-    why: The rule is per namespace, so a constraint named as a variable is built beside meet, two rows each.
-    spec: *named
-    patch: {constraints.P: {dims: [t], expression: p >= load}}
-    sources: {t: [0, 1], load: [1.0, 2.0]}
-    call: build
-    expect: {rows: 4, columns: 2}
-  - &reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-dimension
-    why: Every column specsolve adds starts with specsolve_, so a declared name that does could collide with one.
-    spec: *named
-    patch: {dimensions.specsolve_t: {dtype: int}}
-    call: check
-    expect: {raises: SpecsolveError, matches: "^dimension 'specsolve_t' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-dimension-named-as-the-column-that-numbers-its-labels
-    patch: {dimensions.specsolve_position: {dtype: int}}
-    expect: {raises: SpecsolveError, matches: "^dimension 'specsolve_position' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-parameter
-    patch: {parameters.specsolve_load: {dims: [t]}}
-    expect: {raises: SpecsolveError, matches: "^parameter 'specsolve_load' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-variable
-    patch: {variables.specsolve_p: {dims: [t], bounds: {lower: 0, upper: 10}}}
-    expect: {raises: SpecsolveError, matches: "^variable 'specsolve_p' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-constraint
-    patch: {constraints.specsolve_meet: {dims: [t], expression: p >= load}}
-    expect: {raises: SpecsolveError, matches: "^constraint 'specsolve_meet' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-named-expression
-    patch: {expressions.specsolve_spend: 3 * p}
-    expect: {raises: SpecsolveError, matches: "^named expression 'specsolve_spend' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-relation
-    patch: {relations: {specsolve_next: {key: {here: t}, values: {there: t}, missing: absent}}}
-    expect: {raises: SpecsolveError, matches: "^relation 'specsolve_next' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-column-of-a-relation
-    patch: {relations: {next: {key: {specsolve_here: t}, values: {there: t}, missing: absent}}}
-    expect:
-      raises: SpecsolveError
-      matches: "^column 'specsolve_here' of relation 'next' starts with 'specsolve_', which is reserved"
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/an-sos-set
-    patch: {sos: {specsolve_pick: {variable: p, along: t, type: 1}}}
-    expect: {raises: SpecsolveError, matches: "^sos set 'specsolve_pick' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/an-assumption
-    patch: {assumptions: {specsolve_positive: load >= 0}}
-    expect: {raises: SpecsolveError, matches: "^assumption 'specsolve_positive' starts with 'specsolve_', which is reserved"}
-  - &any_letter_case
-    <<: *reserved
-    id: the-reserved-prefix-is-refused-in-any-letter-case/Specsolve_run
-    why: SQL, DuckDB and Power BI read column names without case, so a capital does not pass the reserved prefix.
-    patch: {variables.Specsolve_run: {dims: [t], bounds: {lower: 0, upper: 10}}}
-    expect: {raises: SpecsolveError, matches: "^variable 'Specsolve_run' starts with 'specsolve_', which is reserved"}
-  - <<: *any_letter_case
-    id: the-reserved-prefix-is-refused-in-any-letter-case/SPECSOLVE_RUN
-    patch: {variables.SPECSOLVE_RUN: {dims: [t], bounds: {lower: 0, upper: 10}}}
-    expect: {raises: SpecsolveError, matches: "^variable 'SPECSOLVE_RUN' starts with 'specsolve_', which is reserved"}
-  - <<: *any_letter_case
-    id: the-reserved-prefix-is-refused-in-any-letter-case/specSolve_p
-    patch: {variables.specSolve_p: {dims: [t], bounds: {lower: 0, upper: 10}}}
-    expect: {raises: SpecsolveError, matches: "^variable 'specSolve_p' starts with 'specsolve_', which is reserved"}
+  cases:
+    two-names-in-one-namespace-differing-only-by-case-are-refused/two-variables:
+      why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
+      patch: {variables.P: {dims: [t], bounds: {lower: 0, upper: 10}}}
+      check: {raises: SpecsolveError, says: differ only by case}
+    a-case-pair-across-two-namespaces-is-allowed:
+      why: The rule is per namespace, so a constraint named as a variable is built beside meet, two rows each.
+      patch: {constraints.P: {dims: [t], expression: p >= load}}
+      sources: {t: [0, 1], load: [1.0, 2.0]}
+      build: {rows: 4, columns: 2}
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-dimension:
+      why: Every column specsolve adds starts with specsolve_, so a declared name that does could collide with one.
+      patch: {dimensions.specsolve_t: {dtype: int}}
+      check:
+        raises: SpecsolveError
+        matches: ^dimension 'specsolve_t' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-dimension-named-as-the-column-that-numbers-its-labels:
+      patch: {dimensions.specsolve_position: {dtype: int}}
+      check:
+        raises: SpecsolveError
+        matches: ^dimension 'specsolve_position' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-parameter:
+      patch: {parameters.specsolve_load: {dims: [t]}}
+      check:
+        raises: SpecsolveError
+        matches: ^parameter 'specsolve_load' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-variable:
+      patch: {variables.specsolve_p: {dims: [t], bounds: {lower: 0, upper: 10}}}
+      check:
+        raises: SpecsolveError
+        matches: ^variable 'specsolve_p' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-constraint:
+      patch: {constraints.specsolve_meet: {dims: [t], expression: p >= load}}
+      check:
+        raises: SpecsolveError
+        matches: ^constraint 'specsolve_meet' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-named-expression:
+      patch: {expressions.specsolve_spend: 3 * p}
+      check:
+        raises: SpecsolveError
+        matches: ^named expression 'specsolve_spend' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-relation:
+      patch: {relations: {specsolve_next: {key: {here: t}, values: {there: t}, missing: absent}}}
+      check:
+        raises: SpecsolveError
+        matches: ^relation 'specsolve_next' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/a-column-of-a-relation:
+      patch: {relations: {next: {key: {specsolve_here: t}, values: {there: t}, missing: absent}}}
+      check:
+        raises: SpecsolveError
+        matches: ^column 'specsolve_here' of relation 'next' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/an-sos-set:
+      patch: {sos: {specsolve_pick: {variable: p, along: t, type: 1}}}
+      check:
+        raises: SpecsolveError
+        matches: ^sos set 'specsolve_pick' starts with 'specsolve_', which is reserved
+    a-name-that-starts-with-the-reserved-prefix-is-refused/an-assumption:
+      patch: {assumptions: {specsolve_positive: load >= 0}}
+      check:
+        raises: SpecsolveError
+        matches: ^assumption 'specsolve_positive' starts with 'specsolve_', which is reserved
+    the-reserved-prefix-is-refused-in-any-letter-case/Specsolve_run:
+      why: SQL, DuckDB and Power BI read column names without case, so a capital does not pass the reserved prefix.
+      patch: {variables.Specsolve_run: {dims: [t], bounds: {lower: 0, upper: 10}}}
+      check:
+        raises: SpecsolveError
+        matches: ^variable 'Specsolve_run' starts with 'specsolve_', which is reserved
+    the-reserved-prefix-is-refused-in-any-letter-case/SPECSOLVE_RUN:
+      patch: {variables.SPECSOLVE_RUN: {dims: [t], bounds: {lower: 0, upper: 10}}}
+      check:
+        raises: SpecsolveError
+        matches: ^variable 'SPECSOLVE_RUN' starts with 'specsolve_', which is reserved
+    the-reserved-prefix-is-refused-in-any-letter-case/specSolve_p:
+      patch: {variables.specSolve_p: {dims: [t], bounds: {lower: 0, upper: 10}}}
+      check:
+        raises: SpecsolveError
+        matches: ^variable 'specSolve_p' starts with 'specsolve_', which is reserved
