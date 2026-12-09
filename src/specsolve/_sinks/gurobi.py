@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from specsolve._answer.status import SolveStatus
-from specsolve._names import COEFF, COL, COL_L, COL_R
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
@@ -327,7 +327,11 @@ def _loaded(tables: SinkTables, environment: Any, gurobipy: Any) -> Any:
     (linear,) = tables.row_chunks(None)
     coefficients = linear.coefficients
     matrix = scipy.sparse.csr_matrix(
-        (coefficients[COEFF].to_numpy(), coefficients[COL].to_numpy(), np.append(linear.starts, coefficients.height)),
+        (
+            coefficients[InternalColumn.COEFFICIENT].to_numpy(),
+            coefficients[InternalColumn.COL].to_numpy(),
+            np.append(linear.starts, coefficients.height),
+        ),
         shape=(linear.height, tables.column_count),
     ).tocsc()
     quad = tables.quad
@@ -344,7 +348,10 @@ def _loaded(tables: SinkTables, environment: Any, gurobipy: Any) -> Any:
         constr_csc=(matrix.data, matrix.indices, matrix.indptr),
         sense=_spelled(gurobipy).astype('S1')[rows.sense[: linear.height]],
         rhs=rows.constant[: linear.height],
-        qobj_coo=(quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
+        qobj_coo=(
+            quad[InternalColumn.COEFFICIENT].to_numpy(),
+            (quad[InternalColumn.SMALLER_COL].to_numpy(), quad[InternalColumn.LARGER_COL].to_numpy()),
+        ),
     )
     m.update()
     return m
@@ -371,16 +378,20 @@ def _add_quadratic_rows(m: Any, columns: list[Any], tables: SinkTables, rows: Ro
     import scipy.sparse
 
     for row, pairs in tables.quadratic_rows():
-        used, at = np.unique(np.concatenate([pairs[COL_L].to_numpy(), pairs[COL_R].to_numpy()]), return_inverse=True)
+        used, at = np.unique(
+            np.concatenate([pairs[InternalColumn.SMALLER_COL].to_numpy(), pairs[InternalColumn.LARGER_COL].to_numpy()]),
+            return_inverse=True,
+        )
         quadratic = scipy.sparse.csr_matrix(
-            (pairs[COEFF].to_numpy(), (at[: pairs.height], at[pairs.height :])), shape=(used.size, used.size)
+            (pairs[InternalColumn.COEFFICIENT].to_numpy(), (at[: pairs.height], at[pairs.height :])),
+            shape=(used.size, used.size),
         )
         on = [columns[col] for col in used]
         coefficients = tables.matrix_chunk(row, row + 1)
-        linear = [columns[col] for col in coefficients[COL]]
+        linear = [columns[col] for col in coefficients[InternalColumn.COL]]
         m.addMQConstr(
             quadratic,
-            coefficients[COEFF].to_numpy() if linear else None,
+            coefficients[InternalColumn.COEFFICIENT].to_numpy() if linear else None,
             spelling[rows.sense[row]],
             float(rows.constant[row]),
             on,
@@ -400,8 +411,8 @@ def _set_quadratic(m: Any, tables: SinkTables, cost: Any) -> None:
 
     pairs = scipy.sparse.csr_matrix(
         (
-            tables.quad[COEFF].to_numpy(),
-            (tables.quad[COL_L].to_numpy(), tables.quad[COL_R].to_numpy()),
+            tables.quad[InternalColumn.COEFFICIENT].to_numpy(),
+            (tables.quad[InternalColumn.SMALLER_COL].to_numpy(), tables.quad[InternalColumn.LARGER_COL].to_numpy()),
         ),
         shape=(tables.column_count, tables.column_count),
     )

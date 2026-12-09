@@ -39,7 +39,7 @@ from mathspec import advice, to_spec, typeset
 from mathspec.errors import MathSpecError
 
 import specsolve as sps
-from specsolve._names import COEFF, ROW
+from specsolve._names import InternalColumn
 from specsolve.errors import DataError, SpecsolveError
 from tests.differential import RTOL, _hold, _table, by_coordinate
 from tests.linopy_lane.loader import OracleCannotBuildError
@@ -379,7 +379,12 @@ def _up_to_sign(row: list[float]) -> tuple[float, ...]:
 
 
 def _canonical(matrix: pl.DataFrame, height: int) -> list[tuple[float, ...]]:
-    rows = matrix.group_by(ROW).agg(pl.col(COEFF)).get_column(COEFF).to_list()
+    rows = (
+        matrix.group_by(InternalColumn.ROW)
+        .agg(pl.col(InternalColumn.COEFFICIENT))
+        .get_column(InternalColumn.COEFFICIENT)
+        .to_list()
+    )
     return sorted([_up_to_sign(r) for r in rows] + [()] * (height - len(rows)))
 
 

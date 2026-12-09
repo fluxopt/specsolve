@@ -22,7 +22,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import as_table, is_dense_array, is_multi_indexed
 from specsolve._messages import coordinates_text
-from specsolve._names import POSITION, VALUE, Internal
+from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -236,7 +236,7 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     _refuse_null_labels(dim, labels[dim])
     labels = _of_declared_dtype(dim, labels, dtype)
     _refuse_repeated_labels(dim, labels[dim], given_as_table=given is not None)
-    return labels.with_row_index(POSITION).select(dim, pl.col(POSITION).cast(pl.Int64))
+    return labels.with_row_index(InternalColumn.POSITION).select(dim, pl.col(InternalColumn.POSITION).cast(pl.Int64))
 
 
 def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> pl.Series:
@@ -649,10 +649,10 @@ def _broadcast(
     name: str, value: pl.Expr, dims: Sequence[str], sources: Mapping[str, pl.DataFrame], kind: str
 ) -> pl.LazyFrame:
     """One number over every coordinate of *dims*."""
-    table = pl.LazyFrame({Internal.UNIT: [0]})
+    table = pl.LazyFrame({InternalColumn.UNIT: [0]})
     for dim in dims:
         table = table.join(pl.LazyFrame({dim: _labels(name, dim, sources, kind)}), how='cross')
-    return table.drop(Internal.UNIT).with_columns(value.alias(VALUE))
+    return table.drop(InternalColumn.UNIT).with_columns(value.alias(VALUE))
 
 
 def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> list[Label]:

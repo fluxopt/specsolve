@@ -10,7 +10,7 @@ from specsolve import _collect as collect
 from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope
-from specsolve._names import COL, Internal
+from specsolve._names import InternalColumn
 
 
 def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
@@ -62,7 +62,7 @@ class TestTheOrderATableIsCollectedIn:
         with sps.build(spec, {'a': list(range(2)), 'b': list(range(50))}) as model:
             built = model._built
             product = Scope(built.program, built.attached, built.variables).product(('a', 'b')).pipe(collected)
-        positions = product.select(Internal.POSITION_OF.of('a'), Internal.POSITION_OF.of('b')).rows()
+        positions = product.select(InternalColumn.POSITION.of('a'), InternalColumn.POSITION.of('b')).rows()
         assert positions == sorted(positions), 'row-major: `a` varies slowest'
 
     def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
@@ -135,7 +135,7 @@ class TestTheEngineACollectRunsOn:
 
         monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
         sps.solve(dispatch_yaml, dispatch_table_inputs)
-        assert engines[(COL, 'lb', 'ub')] == {'in-memory'}, (
+        assert engines[(InternalColumn.COL, InternalColumn.LB, InternalColumn.UB)] == {'in-memory'}, (
             f'every bounds collect names the in-memory engine: {engines}'
         )
 
