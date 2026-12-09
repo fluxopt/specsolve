@@ -251,6 +251,13 @@ def where_present(table: pl.LazyFrame, presences: Sequence[Presence]) -> pl.Lazy
     return table
 
 
+def acted_along(expression: program.Sum | program.WindowSum) -> tuple[str, ...]:
+    """The dimensions a node that is not one-to-one sums along, a join's axis by the dimension it runs over."""
+    if isinstance(expression, program.Sum):
+        return tuple(axis.dimension for axis in expression.over)
+    return (expression.along,)
+
+
 def fan_in(expression: program.Expression) -> Literal['one-to-one', 'many-to-one', 'one-to-many']:
     """How *expression*'s output rows relate to its operand's; [`propagate_absence`][] runs before a fan-in."""
     if isinstance(expression, program.ExpressionReference):

@@ -11,6 +11,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import polars as pl
+from mathspec import program
 
 from specsolve._collect import collected
 from specsolve._engine.scope import UNIT, join_on
@@ -19,8 +20,6 @@ from specsolve._names import CONSTANT, LABEL, POSITION, VALUE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
-
-    from mathspec import program
 
     from specsolve._attached import AttachedSources
     from specsolve._engine.scope import Scope
@@ -138,6 +137,21 @@ class Grouping:
             .join(outgoing, on=['#rank out', *self.key], how='inner')
             .select(*(d for d in dims if d != dimension), dimension, *carried)
         )
+
+
+def shift_keys(scope: Scope, s: program.Translate | program.WindowSum) -> tuple[str, ...]:
+    """The dimensions a shift or a window keys each row of its operand by.
+
+    The dimension stepped along, a partition's joined dimensions, and a named
+    offset's or width's own dimensions, less the ones a partition groups into,
+    which it reads under the group column ([`_named_amount`][]).
+    """
+    amount = s.offset if isinstance(s, program.Translate) else s.width
+    named = scope.program.parameters[amount].dims if isinstance(amount, str) else ()
+    partition = s.partition
+    joined = () if partition is None else partition.joined_dims
+    grouped = set() if partition is None else {partition.dim(role) for role in partition.grouped}
+    return tuple(dict.fromkeys((s.along, *joined, *(d for d in named if d not in grouped))))
 
 
 def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Term:
