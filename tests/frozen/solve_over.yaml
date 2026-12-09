@@ -174,17 +174,17 @@ cases:
     over: {each: window, dim: snapshot, horizon: 4, lookahead: 3}
   - <<: *delayed
     id: an-offset-the-data-decides-is-read-off-the-data/a-delay-with-no-source-is-refused-by-name
-    why: The reach is read before the build, so the refusal of a parameter with no source comes from that read.
+    why: The reach is read before the build, so the refusal of a parameter with no source comes from that read (#2372).
     sources: *span8
     expect: {raises: DataError, says: "no data provided for parameter 'delay'"}
   - <<: *delayed
     id: an-offset-the-data-decides-is-read-off-the-data/a-delay-sequence-with-no-values-is-refused-by-its-count
-    why: A sequence with no values reaches nowhere, and the build then refuses it for its count.
+    why: A sequence with no values reaches nowhere, and the build then refuses it for its count (#2372).
     sources: {<<: *span8, delay: []}
     expect: {raises: DataError, says: "0 values against 2 'generator' labels"}
   - <<: *delayed
     id: an-offset-the-data-decides-is-read-off-the-data/a-delay-only-the-default-gives-needs-the-overlap
-    why: A default reaches as far as a stated value, so a default of -3 reads 3 ahead even where every row reads behind.
+    why: A default reaches as far as a stated value, so a default of -3 reads 3 ahead even where every row reads behind (#2372).
     patch:
       parameters.delay: {dims: [generator], dtype: int, missing: -3}
       constraints.extra: {dims: [snapshot, generator], expression: 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100'}

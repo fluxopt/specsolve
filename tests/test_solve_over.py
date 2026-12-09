@@ -679,7 +679,7 @@ class TestTheModelIsAskedBeforeItIsSliced:
             sps.solve_over(spec, {**span_sources(8), 'delay': delay}, WINDOW_AXIS)
 
     def test_an_offset_table_with_no_rows_reaches_nowhere(self):
-        """A table with no rows has no least value, so a default of 0 needs no overlap; YAML cannot type its columns."""
+        """A table with no rows has no least value, so a default of 0 needs no overlap; YAML cannot type its columns (#2372)."""
         spec = _window_with(
             {
                 'dims': ['snapshot', 'generator'],
