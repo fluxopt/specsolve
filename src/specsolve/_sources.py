@@ -189,24 +189,9 @@ def declared_dtype_of(column: pl.DataType) -> str | None:
 
 
 def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
-    """One dimension as ``(dim, specsolve_position)``: its labels in the order they arrived, each beside its row.
-
-    Strings come back as plain ``String``, since a ``Categorical`` or an
-    ``Enum`` of the caller's neither joins nor compares with another encoding.
-    No labels take the declared dtype, since a ``Null`` key joins nothing.
-    """
-    table = as_table(source, (dim,))
-    given_as_table = table is not None
-    if table is None:
-        try:
-            labels = list(cast('Iterable[Label]', source))
-            table = pl.LazyFrame({dim: labels}) if labels else pl.LazyFrame(schema={dim: _DECLARED[dtype]})
-        except (TypeError, pl.exceptions.PolarsError) as exc:
-            raise DataError(
-                f"dimension '{dim}': cannot read labels out of "
-                f'{type(source).__name__} — pass a sequence of labels, a table '
-                f'polars can read with a {dim!r} column, or a parquet path'
-            ) from exc
+    """One dimension as ``(dim, specsolve_position)``: its labels in the order they arrived, each beside its row."""
+    given = as_table(source, (dim,))
+    table = given if given is not None else _labels_from_sequence(dim, source, dtype)
     available = table.collect_schema().names()
     if dim not in available:
         raise DataError(
@@ -218,37 +203,69 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
         f"the labels table of dimension '{dim}'",
         (dim,) if dtype == 'datetime' else (),
     )
-    if nulls := labels[dim].null_count():
+    _refuse_null_labels(dim, labels[dim])
+    labels = _of_declared_dtype(dim, labels, dtype)
+    _refuse_repeated_labels(dim, labels[dim], given_as_table=given is not None)
+    return labels.with_row_index(POSITION).select(dim, pl.col(POSITION).cast(pl.Int64))
+
+
+def _labels_from_sequence(dim: str, source: Source, dtype: str) -> pl.LazyFrame:
+    """A one-column labels table from a plain sequence of labels; no labels take *dtype*, since a ``Null`` key joins nothing."""
+    try:
+        labels = list(cast('Iterable[Label]', source))
+        return pl.LazyFrame({dim: labels}) if labels else pl.LazyFrame(schema={dim: _DECLARED[dtype]})
+    except (TypeError, pl.exceptions.PolarsError) as exc:
+        raise DataError(
+            f"dimension '{dim}': cannot read labels out of "
+            f'{type(source).__name__} — pass a sequence of labels, a table '
+            f'polars can read with a {dim!r} column, or a parquet path'
+        ) from exc
+
+
+def _refuse_null_labels(dim: str, labels: pl.Series) -> None:
+    """Refuse labels holding a null: a coordinate is a label, and a null names none."""
+    if nulls := labels.null_count():
         raise DataError(
             f"the labels of dimension '{dim}' hold a null ({nulls} row(s)). A coordinate is a label, and a "
             'null names none. Drop it: polars .drop_nulls(), pandas .dropna().'
         )
+
+
+def _of_declared_dtype(dim: str, labels: pl.DataFrame, dtype: str) -> pl.DataFrame:
+    """*labels* if their type is one *dtype* names; an empty table, holding no label to misread, takes it.
+
+    Strings come back as plain ``String``, since a ``Categorical`` or an
+    ``Enum`` of the caller's neither joins nor compares with another encoding.
+    """
     given = labels.schema[dim]
     if declared_dtype_of(given) == dtype:
-        labels = labels.with_columns(pl.col(dim).cast(pl.String)) if dtype == 'str' else labels
-    elif labels.height == 0:
-        labels = labels.with_columns(pl.col(dim).cast(_DECLARED[dtype]))
-    else:
-        own = 'datetime' if given == pl.Date else declared_dtype_of(given)
-        instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own in _DECLARED else 'Convert'
-        raise DataError(
-            f"the labels of dimension '{dim}' are {given}, and the spec declares `dtype: {dtype}`"
-            f'{" (`str` unless it says otherwise)" if dtype == "str" else ""}. {instead} the labels to '
-            f'{_DECLARED[dtype]} before attaching.'
-        )
-    if twice := labels[dim].filter(labels[dim].is_duplicated()).unique(maintain_order=True).to_list():
-        shown = ', '.join(repr(label) for label in twice[:5]) + (' …' if len(twice) > 5 else '')
-        rewrite = (
-            f'Pass the label column alone, each label once: table.select({dim!r}).unique(maintain_order=True)'
-            if given_as_table
-            else 'Pass each label once: list(dict.fromkeys(labels))'
-        )
-        raise DataError(
-            f"the labels of dimension '{dim}' hold {len(twice)} label(s) more than once: {shown}. A dimension's "
-            f"labels list each label once, and a label's row is the position `shift` counts. {rewrite} keeps the "
-            f'first occurrence of each.'
-        )
-    return labels.with_row_index(POSITION).select(dim, pl.col(POSITION).cast(pl.Int64))
+        return labels.with_columns(pl.col(dim).cast(pl.String)) if dtype == 'str' else labels
+    if labels.height == 0:
+        return labels.with_columns(pl.col(dim).cast(_DECLARED[dtype]))
+    own = 'datetime' if given == pl.Date else declared_dtype_of(given)
+    instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own in _DECLARED else 'Convert'
+    raise DataError(
+        f"the labels of dimension '{dim}' are {given}, and the spec declares `dtype: {dtype}`"
+        f'{" (`str` unless it says otherwise)" if dtype == "str" else ""}. {instead} the labels to '
+        f'{_DECLARED[dtype]} before attaching.'
+    )
+
+
+def _refuse_repeated_labels(dim: str, labels: pl.Series, *, given_as_table: bool) -> None:
+    """Refuse labels that hold one twice: a label's position is the row it is on."""
+    if not (twice := labels.filter(labels.is_duplicated()).unique(maintain_order=True).to_list()):
+        return
+    shown = ', '.join(repr(label) for label in twice[:5]) + (' …' if len(twice) > 5 else '')
+    rewrite = (
+        f'Pass the label column alone, each label once: table.select({dim!r}).unique(maintain_order=True)'
+        if given_as_table
+        else 'Pass each label once: list(dict.fromkeys(labels))'
+    )
+    raise DataError(
+        f"the labels of dimension '{dim}' hold {len(twice)} label(s) more than once: {shown}. A dimension's "
+        f"labels list each label once, and a label's row is the position `shift` counts. {rewrite} keeps the "
+        f'first occurrence of each.'
+    )
 
 
 def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> pl.Series:
@@ -313,30 +330,33 @@ def _as_labels(
     labels' type. A dimension whose labels are not read yet is checked when
     they are.
     """
-    listed = {c: labels_by_dimension[dim].dtype for c, dim in columns if dim in labels_by_dimension}
-    table = in_microseconds(table, owner, [c for c, dtype in listed.items() if isinstance(dtype, pl.Datetime)])
+    listed = {column: dim for column, dim in columns if dim in labels_by_dimension}
+    midnight = [c for c, dim in listed.items() if isinstance(labels_by_dimension[dim].dtype, pl.Datetime)]
+    table = in_microseconds(table, owner, midnight)
     casts = []
-    for column, dim in columns:
-        if column not in listed:
-            continue
-        given, labels = table.schema[column], listed[column]
-        if table.height == 0 or given == pl.Null:
-            if given != labels:
-                casts.append(pl.col(column).cast(labels))
-            continue
-        if declared_dtype_of(given) != declared_dtype_of(labels):
-            raise DataError(
-                f"{owner} holds '{column}' as {given}, and the labels of dimension '{dim}' are {labels}. "
-                f'A label compares only with labels of its own type, so a row of another would match '
-                f'none of them. Convert the column to theirs before attaching it.'
-            )
-        if isinstance(given, pl.Datetime) and isinstance(labels, pl.Datetime) and given.time_zone != labels.time_zone:
-            raise DataError(
-                f"{owner} holds '{column}' in {given.time_zone or 'no time zone'}, and the labels of dimension "
-                f"'{dim}' are in {labels.time_zone or 'no time zone'}. Put it on theirs first: polars "
-                f'.dt.convert_time_zone, or .dt.replace_time_zone for a column without one.'
-            )
+    for column, dim in listed.items():
+        given, labels = table.schema[column], labels_by_dimension[dim].dtype
+        if table.height and given != pl.Null:
+            _refuse_another_label_type(owner, column, dim, given, labels)
+        elif given != labels:
+            casts.append(pl.col(column).cast(labels))
     return table.with_columns(casts) if casts else table
+
+
+def _refuse_another_label_type(owner: str, column: str, dim: str, given: pl.DataType, labels: pl.DataType) -> None:
+    """Refuse a column of labels that cannot compare with its dimension's: another kind of label, or another clock."""
+    if declared_dtype_of(given) != declared_dtype_of(labels):
+        raise DataError(
+            f"{owner} holds '{column}' as {given}, and the labels of dimension '{dim}' are {labels}. "
+            f'A label compares only with labels of its own type, so a row of another would match '
+            f'none of them. Convert the column to theirs before attaching it.'
+        )
+    if isinstance(given, pl.Datetime) and isinstance(labels, pl.Datetime) and given.time_zone != labels.time_zone:
+        raise DataError(
+            f"{owner} holds '{column}' in {given.time_zone or 'no time zone'}, and the labels of dimension "
+            f"'{dim}' are in {labels.time_zone or 'no time zone'}. Put it on theirs first: polars "
+            f'.dt.convert_time_zone, or .dt.replace_time_zone for a column without one.'
+        )
 
 
 def _read_relation(
