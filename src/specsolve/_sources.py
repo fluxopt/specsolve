@@ -8,7 +8,7 @@ own type.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -165,13 +165,14 @@ def _no_labels_message(dim: str) -> str:
     )
 
 
-#: The polars types each declared dtype names.
-_COLUMNS: Mapping[str, tuple[type[pl.DataType], ...]] = {
-    'float': (pl.Float32, pl.Float64),
-    'int': (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.Int128, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.UInt128),
-    'bool': (pl.Boolean,),
-    'str': (pl.String, pl.Categorical, pl.Enum),
-    'datetime': (pl.Datetime,),
+#: Whether a polars column is of each declared dtype: any width of integer or float, any encoding of string, any
+#: unit or time zone of datetime.
+_COLUMNS: Mapping[str, Callable[[pl.DataType], bool]] = {
+    'float': lambda column: column.is_float(),
+    'int': lambda column: column.is_integer(),
+    'bool': lambda column: column == pl.Boolean,
+    'str': lambda column: column == pl.String or isinstance(column, (pl.Categorical, pl.Enum)),
+    'datetime': lambda column: isinstance(column, pl.Datetime),
 }
 
 _DECLARED: dict[str, pl.DataType] = {
@@ -184,7 +185,7 @@ _DECLARED: dict[str, pl.DataType] = {
 
 def declared_dtype_of(column: pl.DataType) -> str | None:
     """The declared dtype a polars column is, whatever its width, encoding, unit or time zone."""
-    return next((name for name, types in _COLUMNS.items() if column in types), None)
+    return next((name for name, holds in _COLUMNS.items() if holds(column)), None)
 
 
 def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
