@@ -200,20 +200,9 @@ def _refuse_unknown_or_repeated_coordinates(
     if not dims or not table.height:
         return
     for d in dims:
-        dimension = dimensions[d]
-        known = table.select(dimension.holds(pl.col(d))).to_series()
-        if known.all():
-            continue
-        unknown = tidy.filter(~known)[d].unique().to_list()
-        more = f' (and {len(unknown) - 5} more)' if len(unknown) > 5 else ''
-        raise DataError(
-            f"{kind} '{name}' has label(s) in dimension '{d}' that are not labels "
-            f'of it: {", ".join(repr(s) for s in unknown[:5])}{more}.\n'
-            f'  {d} has: {sorted(str(k) for k in dimension.labels.to_list())[:10]}\n'
-            f'A missing row means no value there, but a label the dimension does not have is a '
-            f'typo: its row joins nothing, so the coordinate it was meant for silently reads '
-            f'as absent. Fix the label, or add it to the labels of {d}.'
-        )
+        known = table.select(dimensions[d].holds(pl.col(d))).to_series()
+        if not known.all():
+            _raise_unknown_labels(name, kind, d, tidy.filter(~known)[d], dimensions[d])
     positions = _coordinate_positions(dims, table, dimensions)
     repeated = table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
     if not repeated:
@@ -227,6 +216,20 @@ def _refuse_unknown_or_repeated_coordinates(
         f"{kind} '{name}' has more than one row for a coordinate: {shown}. "
         f'It holds one value per coordinate, so which value applies is undefined — '
         f'aggregate the source to one row per {list(dims)} before attaching it.'
+    )
+
+
+def _raise_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
+    """The refusal of a table of values holding labels its dimension *dim* does not have."""
+    unknown = strays.unique().to_list()
+    more = f' (and {len(unknown) - 5} more)' if len(unknown) > 5 else ''
+    raise DataError(
+        f"{kind} '{name}' has label(s) in dimension '{dim}' that are not labels "
+        f'of it: {", ".join(repr(s) for s in unknown[:5])}{more}.\n'
+        f'  {dim} has: {sorted(str(k) for k in dimension.labels.to_list())[:10]}\n'
+        f'A missing row means no value there, but a label the dimension does not have is a '
+        f'typo: its row joins nothing, so the coordinate it was meant for silently reads '
+        f'as absent. Fix the label, or add it to the labels of {dim}.'
     )
 
 
