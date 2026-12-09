@@ -180,7 +180,7 @@ class QueryBuilder:
             if isinstance(e, program.Constant):
                 return pl.lit(float(e.value), dtype=pl.Float64)
             if isinstance(e, program.ParameterReference):
-                alias = carrier.once(f'__bound {e.name}__', lambda f, a: attach_bound(f, a, e.name))
+                alias = carrier.once(('bound', e.name), lambda f, a: attach_bound(f, a, e.name))
                 read = pl.col(alias).cast(pl.Float64)
                 if self.scope.absent(e.name):
                     return read.fill_null(open_side)
