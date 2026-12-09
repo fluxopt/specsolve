@@ -22,7 +22,7 @@ from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term, presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
-from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
+from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, SUBSYSTEM_BOUND, SUBSYSTEM_SENSE, VALUE
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.text import Names
@@ -80,18 +80,25 @@ def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -
     read off the sink tables the solver was given.
     """
     rows = pl.DataFrame({ROW: found.rows}).join(
-        model.tables.rows.select(pl.col(ROW).cast(pl.Int64), pl.col('sense').cast(pl.String), 'constant'), on=ROW
+        model.tables.rows.select(
+            pl.col(ROW).cast(pl.Int64),
+            pl.col('sense').cast(pl.String).alias(SUBSYSTEM_SENSE),
+            pl.col('constant').alias(VALUE),
+        ),
+        on=ROW,
     )
     columns = model.tables.cols
     bounds = pl.concat(
         [
-            pl.DataFrame({COL: at, VALUE: columns[column].gather(at)}).select(COL, pl.lit(side).alias('bound'), VALUE)
+            pl.DataFrame({COL: at, VALUE: columns[column].gather(at)}).select(
+                COL, pl.lit(side).alias(SUBSYSTEM_BOUND), VALUE
+            )
             for side, column, at in (('lower', 'lb', found.lower), ('upper', 'ub', found.upper))
         ]
     )
     return InfeasibleSubsystem(
-        constraints=_members(model.attached, model.constraints, rows, ROW, ('sense', 'constant')),
-        bounds=_members(model.attached, model.variables, bounds, COL, ('bound', VALUE)),
+        constraints=_members(model.attached, model.constraints, rows, ROW, (SUBSYSTEM_SENSE, VALUE)),
+        bounds=_members(model.attached, model.variables, bounds, COL, (SUBSYSTEM_BOUND, VALUE)),
     )
 
 

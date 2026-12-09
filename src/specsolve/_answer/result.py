@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from specsolve._answer import Answer, named_reasons, whole_kind_reason
 from specsolve._answer.layout import read_answer, read_spec, write_answer, write_format, write_reasons, write_spec
@@ -26,7 +26,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
-from specsolve._names import VALUE
+from specsolve._names import SUBSYSTEM_BOUND, SUBSYSTEM_SENSE, VALUE
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -187,12 +187,25 @@ class InfeasibleSubsystem:
     several, and each solver may find a different one. Printed, it is one line
     per member, constraints first.
 
+    A table names its two columns of its own under the reserved prefix, so a
+    dimension of any name sits beside them: read them as
+    [`SENSE`][specsolve.types.InfeasibleSubsystem.SENSE] and
+    [`BOUND`][specsolve.types.InfeasibleSubsystem.BOUND].
+
     Attributes:
-        constraints: ``(dims…, sense, constant)`` per constraint with a row in it,
-            in entry order, its rows in index order.
-        bounds: ``(dims…, bound, value)`` per variable with a bound in it,
-            in entry order. ``bound`` is ``lower`` or ``upper``.
+        constraints: ``(dims…, specsolve_sense, value)`` per constraint with a
+            row in it, in entry order, its rows in index order. ``value`` is
+            the row's constant.
+        bounds: ``(dims…, specsolve_bound, value)`` per variable with a bound
+            in it, in entry order. ``specsolve_bound`` is ``lower`` or ``upper``.
     """
+
+    #: The column of a constraint's table that holds each row's comparison,
+    #: ``<=``, ``>=`` or ``==``.
+    SENSE: ClassVar[str] = SUBSYSTEM_SENSE
+    #: The column of a variable's table that says which of its bounds is in the
+    #: subsystem, ``lower`` or ``upper``.
+    BOUND: ClassVar[str] = SUBSYSTEM_BOUND
 
     constraints: Mapping[str, pl.DataFrame]
     bounds: Mapping[str, pl.DataFrame]
@@ -200,13 +213,13 @@ class InfeasibleSubsystem:
     def __str__(self) -> str:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
-            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} {member["sense"]} {_number(member["constant"])}'
+            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} {member[self.SENSE]} {_number(member[VALUE])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
         lines += [
             f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} '
-            f'{_BOUND_SENSE[member["bound"]]} {_number(member["value"])} ({member["bound"]} bound)'
+            f'{_BOUND_SENSE[member[self.BOUND]]} {_number(member[VALUE])} ({member[self.BOUND]} bound)'
             for name, table in self.bounds.items()
             for member in table.iter_rows(named=True)
         ]

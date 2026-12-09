@@ -70,6 +70,16 @@ def refuse_reserved(name: str, which: str) -> None:
 #: names under [`RESERVED_PREFIX`][], it is the one name a dimension may not take.
 VALUE = 'value'
 
+#: The column of an infeasible subsystem's constraint table that holds each
+#: row's comparison, ``<=``, ``>=`` or ``==``. It sits beside the constraint's
+#: dimensions, so it is named under [`RESERVED_PREFIX`][], which no dimension takes.
+SUBSYSTEM_SENSE = f'{RESERVED_PREFIX}sense'
+
+#: The column of an infeasible subsystem's variable table that says which bound
+#: is in it, ``lower`` or ``upper``. Named under [`RESERVED_PREFIX`][] for the
+#: same reason as [`SUBSYSTEM_SENSE`][].
+SUBSYSTEM_BOUND = f'{RESERVED_PREFIX}bound'
+
 
 def refuse_value(name: str, which: str) -> None:
     """Refuse *name*, which *which* describes, where it is [`VALUE`][] in any letter case.

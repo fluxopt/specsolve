@@ -6,10 +6,15 @@
 from __future__ import annotations
 
 import polars as pl
+import pytest
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
+from specsolve.types import InfeasibleSubsystem
 from tests.models import INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES
+
+#: The columns a caller reads beside the dimensions.
+SENSE, BOUND, VALUE = InfeasibleSubsystem.SENSE, InfeasibleSubsystem.BOUND, 'value'
 
 #: *SHORT* with whole units: ``2 * sum(p) == 3`` has a real solution and no
 #: integer one.
@@ -53,13 +58,13 @@ class TestWhatTheSubsystemNames:
             found = model.infeasible_subsystem()
 
         assert list(found.constraints) == ['balance'], 'ramp and its 1000 are slack, so only the balance row conflicts'
-        assert found.constraints['balance'].to_dicts() == [{'snapshot': 1, 'sense': '==', 'constant': 200.0}], (
+        assert found.constraints['balance'].to_dicts() == [{'snapshot': 1, SENSE: '==', VALUE: 200.0}], (
             'snapshot 0 asks 60, which either technology delivers, so it is not in the subsystem'
         )
         assert list(found.bounds) == ['p'], 'p is the only variable'
         assert found.bounds['p'].to_dicts() == [
-            {'snapshot': 1, 'tech': 'gas', 'bound': 'upper', 'value': 100.0},
-            {'snapshot': 1, 'tech': 'wind', 'bound': 'upper', 'value': 50.0},
+            {'snapshot': 1, 'tech': 'gas', BOUND: 'upper', VALUE: 100.0},
+            {'snapshot': 1, 'tech': 'wind', BOUND: 'upper', VALUE: 50.0},
         ], 'both caps at snapshot 1, in label order, and no lower bound: the shortfall is on the upper side'
 
     def test_two_rows_that_conflict_with_no_bound_between_them(self, solver_name: str) -> None:
@@ -68,8 +73,8 @@ class TestWhatTheSubsystemNames:
             model.solve(solver_name)
             found = model.infeasible_subsystem()
         assert {name: table.to_dicts() for name, table in found.constraints.items()} == {
-            'demand': [{'snapshot': 0, 'sense': '>=', 'constant': 3.0}],
-            'limit': [{'snapshot': 0, 'sense': '<=', 'constant': 1.0}],
+            'demand': [{'snapshot': 0, SENSE: '>=', VALUE: 3.0}],
+            'limit': [{'snapshot': 0, SENSE: '<=', VALUE: 1.0}],
         }, 'snapshot 0 asks at least 3 and at most 1; snapshot 1 is slack'
         assert not found.bounds, "p's lower bound of zero is not needed for the conflict"
 
@@ -92,7 +97,7 @@ class TestWhatTheSubsystemNames:
             model.solve(solver_name)
             assert model.metrics().solver_instances == 1, 'only numbers moved, so the solver kept the model'
             found = model.infeasible_subsystem()
-        assert found.constraints['balance'].to_dicts() == [{'snapshot': 0, 'sense': '==', 'constant': 200.0}], (
+        assert found.constraints['balance'].to_dicts() == [{'snapshot': 0, SENSE: '==', VALUE: 200.0}], (
             'the shortfall is at snapshot 0 now'
         )
 
@@ -107,6 +112,37 @@ class TestWhatTheSubsystemNames:
                 assert 'gurobi' in str(refused), 'the refusal names a sink that does find one'
                 return
         assert list(found.constraints) == ['odd'], 'spare is slack'
-        assert found.constraints['odd'].to_dicts() == [{'sense': '==', 'constant': 3.0}], (
-            'a scalar row has no dimensions'
+        assert found.constraints['odd'].to_dicts() == [{SENSE: '==', VALUE: 3.0}], 'a scalar row has no dimensions'
+
+
+def _two_rows_over(dim: str) -> tuple[dict, dict]:
+    """A row that asks 3 of a variable capped at 1, over one dimension named *dim*."""
+    spec = {
+        'dimensions': {dim: {'dtype': 'int', 'ordered': True}},
+        'parameters': {'need': {'dims': [dim]}},
+        'variables': {'p': {'dims': [dim], 'bounds': {'lower': 0, 'upper': 1}}},
+        'constraints': {'demand': {'dims': [dim], 'expression': 'p >= need'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
+    }
+    sources = {dim: pl.DataFrame({dim: [0, 1]}), 'need': pl.DataFrame({dim: [0, 1], 'value': [3.0, 0.0]})}
+    return spec, sources
+
+
+class TestTheColumnsBesideTheDimensions:
+    def test_the_columns_of_its_own_are_under_the_reserved_prefix(self) -> None:
+        """A name no spec may declare, so no dimension can take it."""
+        assert (SENSE, BOUND) == ('specsolve_sense', 'specsolve_bound'), 'a column of its own is reserved'
+
+    @pytest.mark.parametrize('dim', ['sense', 'constant', 'bound'])
+    def test_a_dimension_may_be_named_like_a_column_the_subsystem_once_wrote(self, dim: str) -> None:
+        """Three words the tables once wrote beside the dimensions; a dimension of that name collided with them."""
+        with sps.build(*_two_rows_over(dim)) as model:
+            model.solve()
+            found = model.infeasible_subsystem()
+        assert found.constraints['demand'].to_dicts() == [{dim: 0, SENSE: '>=', VALUE: 3.0}], (
+            'the row at 0, beside its sense'
+        )
+        assert found.bounds['p'].to_dicts() == [{dim: 0, BOUND: 'upper', VALUE: 1.0}], 'the cap at 0, beside its side'
+        assert str(found).splitlines() == [f'demand[{dim}=0] >= 3', f'p[{dim}=0] <= 1 (upper bound)'], (
+            'the dimension prints as a coordinate'
         )
