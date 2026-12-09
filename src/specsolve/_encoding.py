@@ -64,13 +64,7 @@ def encoded(
             if name in last.given:
                 given[name] = last.given[name]
             continue
-        table = _in_dimension_types(tidy[name], [(d, d) for d in p.dims], dimensions)
-        table = table.with_columns(pl.col(VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
-        lap('attach', 'encode', name)
-        _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy[name], table, dimensions)
-        if p.missing == 'refused':
-            _refuse_a_missing_row('parameter', name, table, {d: dimensions[d] for d in p.dims})
-        lap('attach', 'content', name)
+        table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
         parameters[name], rows_of[name] = table.lazy(), table.height
     return AttachedSources(
         parameters=parameters,
@@ -80,6 +74,20 @@ def encoded(
         program=program,
         given=given,
     )
+
+
+def _encoded_parameter(
+    name: str, p: Parameter, tidy: pl.DataFrame, dimensions: Mapping[str, Dimension], lap: Lap
+) -> pl.DataFrame:
+    """One parameter's tidy table in its dimensions' types, a ``float``'s values as ``Float64``, refused where it does not fit."""
+    table = _in_dimension_types(tidy, [(d, d) for d in p.dims], dimensions)
+    table = table.with_columns(pl.col(VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
+    lap('attach', 'encode', name)
+    _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy, table, dimensions)
+    if p.missing == 'refused':
+        _refuse_a_missing_row('parameter', name, table, {d: dimensions[d] for d in p.dims})
+    lap('attach', 'content', name)
+    return table
 
 
 def read_start(
