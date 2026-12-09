@@ -91,7 +91,7 @@ class Scope:
         for d in dims:
             table = self.attached.dimensions[d].table.select(
                 pl.col(InternalColumn.LABEL).alias(d),
-                pl.col(InternalColumn.POSITION).alias(InternalColumn.POSITION_OF.of(d)),
+                pl.col(InternalColumn.POSITION).alias(InternalColumn.POSITION.of(d)),
             )
             out = table if out is None else out.join(table, how='cross', maintain_order='left_right')
         if out is None:

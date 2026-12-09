@@ -214,7 +214,7 @@ def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
             how='left',
             maintain_order='left',
         )
-        .select(TERM_VARIABLE, TERM_COORDINATE, pl.col(InternalColumn.COEFF).alias(TERM_COEFFICIENT))
+        .select(TERM_VARIABLE, TERM_COORDINATE, pl.col(InternalColumn.COEFFICIENT).alias(TERM_COEFFICIENT))
     )
 
 
@@ -253,25 +253,26 @@ def _entry_names(placements: Mapping[str, indices.Placement], kind: str) -> pl.S
         cleaned = [pl.col(d).cast(pl.String).str.replace_all(_UNSAFE_IN_A_NAME, '_') for d in dims]
         if cleaned:
             spelled = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
-            frame = placement.table.select(*dims, spelled.alias(InternalColumn.NAME)).pipe(collected)
+            frame = placement.table.select(*dims, spelled.alias(InternalColumn.WRITTEN_NAME)).pipe(collected)
         else:
             frame = pl.DataFrame(
-                {InternalColumn.NAME: [f'{name}()'] * placement.height}, schema={InternalColumn.NAME: pl.String}
+                {InternalColumn.WRITTEN_NAME: [f'{name}()'] * placement.height},
+                schema={InternalColumn.WRITTEN_NAME: pl.String},
             )
         _refuse_a_shared_name(frame, name, dims, kind)
-        names.append(frame.get_column(InternalColumn.NAME))
-    return pl.concat(names) if names else pl.Series(InternalColumn.NAME, [], dtype=pl.String)
+        names.append(frame.get_column(InternalColumn.WRITTEN_NAME))
+    return pl.concat(names) if names else pl.Series(InternalColumn.WRITTEN_NAME, [], dtype=pl.String)
 
 
 def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...], kind: str) -> None:
     """Refuse an entry two of whose coordinates clean to one name, naming both."""
-    shared = frame.filter(pl.col(InternalColumn.NAME).is_duplicated())
+    shared = frame.filter(pl.col(InternalColumn.WRITTEN_NAME).is_duplicated())
     if not shared.height:
         return
-    first = shared.filter(pl.col(InternalColumn.NAME) == shared.item(0, InternalColumn.NAME)).head(2)
+    first = shared.filter(pl.col(InternalColumn.WRITTEN_NAME) == shared.item(0, InternalColumn.WRITTEN_NAME)).head(2)
     a, b = (tuple(first.row(i, named=True)[d] for d in dims) for i in range(2))
     raise SpecsolveError(
-        f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, InternalColumn.NAME)!r}. "
+        f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, InternalColumn.WRITTEN_NAME)!r}. "
         'A name keeps letters, digits and !"#$%&\'.;?@`{|}~ from a label and writes any other character '
         'as _. Relabel one of the two, or write the file without names.'
     )
@@ -302,11 +303,11 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
     obj, quad, matrix, qmatrix = tables.obj, tables.quad, tables.matrix, tables.qmatrix
     coefficient_rows = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts))
     reduced = np.zeros(tables.column_count, dtype=np.float64)
-    reduced += summed(obj[InternalColumn.COL], obj[InternalColumn.COEFF].to_numpy())
-    reduced -= summed(matrix[InternalColumn.COL], matrix[InternalColumn.COEFF].to_numpy() * y[coefficient_rows])
+    reduced += summed(obj[InternalColumn.COL], obj[InternalColumn.COEFFICIENT].to_numpy())
+    reduced -= summed(matrix[InternalColumn.COL], matrix[InternalColumn.COEFFICIENT].to_numpy() * y[coefficient_rows])
     for table, weights in (
-        (quad, quad[InternalColumn.COEFF].to_numpy()),
-        (qmatrix, -qmatrix[InternalColumn.COEFF].to_numpy() * y[index(qmatrix[InternalColumn.ROW])]),
+        (quad, quad[InternalColumn.COEFFICIENT].to_numpy()),
+        (qmatrix, -qmatrix[InternalColumn.COEFFICIENT].to_numpy() * y[index(qmatrix[InternalColumn.ROW])]),
     ):
         reduced += summed(table[InternalColumn.COL_L], weights * x[index(table[InternalColumn.COL_R])])
         reduced += summed(table[InternalColumn.COL_R], weights * x[index(table[InternalColumn.COL_L])])

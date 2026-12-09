@@ -79,7 +79,7 @@ class TestAResultAndItsBridges:
             assert first.is_ok
 
             built = model._built
-            negated = replace(built.tables, obj=built.tables.obj.with_columns(-pl.col(InternalColumn.COEFF)))
+            negated = replace(built.tables, obj=built.tables.obj.with_columns(-pl.col(InternalColumn.COEFFICIENT)))
             model._built = replace(built, tables=negated)
             second = model.solve()
 

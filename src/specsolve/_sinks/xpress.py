@@ -284,7 +284,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> Any:
         rhs=rows.constant[: linear.height],
         start=np.append(linear.starts, coefficients.height),
         colind=coefficients[InternalColumn.COL].to_numpy(),
-        rowcoef=coefficients[InternalColumn.COEFF].to_numpy(),
+        rowcoef=coefficients[InternalColumn.COEFFICIENT].to_numpy(),
     )
 
     _add_sets(p, tables, xpress)

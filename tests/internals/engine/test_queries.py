@@ -128,7 +128,7 @@ class TestExpressions:
         term = terms.linear[0]
         assert term.dims == ('snapshot', 'generator')
         assert term.kind == 'linear'
-        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFF]
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT]
 
     def test_a_parameter_is_a_constant_term_not_a_linear_one(self):
         terms = builder().expression(COST, 'test')
@@ -146,7 +146,7 @@ class TestExpressions:
         terms = builder().expression(program.Multiply(P, COST, dims=P.dims), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFF]
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert 'JOIN' in query(term.table)
 
     def test_a_variable_referenced_twice_narrows_the_rows_once(self):
@@ -318,7 +318,7 @@ class TestShapeOperators:
         terms = builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot',)
-        assert columns(term.table) == ['snapshot', InternalColumn.COL, InternalColumn.COEFF]
+        assert columns(term.table) == ['snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert 'AGGREGATE' not in query(term.table)
 
     def test_a_factor_with_a_sum_under_it_is_added_up_before_the_product(self):
@@ -341,7 +341,7 @@ class TestShapeOperators:
         ).expression(program.Multiply(P, total, dims=P.dims), 'test')
         rows = terms.linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'
-        assert rows[InternalColumn.COEFF].unique().to_list() == [24.0], 'every term carries the whole total'
+        assert rows[InternalColumn.COEFFICIENT].unique().to_list() == [24.0], 'every term carries the whole total'
 
     def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
         """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
@@ -586,7 +586,7 @@ class TestShapeOperators:
         node = program.Sum(program.Join(P, GEN_BUS_JOIN, dims=onto), GEN_BUS_JOIN.axes, dims=onto)
         term = builder().expression(node, 'test').linear[0]
         assert term.dims == ('snapshot', 'bus')
-        assert columns(term.table) == ['snapshot', 'bus', InternalColumn.COL, InternalColumn.COEFF]
+        assert columns(term.table) == ['snapshot', 'bus', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert 'AGGREGATE' not in query(term.table)
         assert joins(term.table) == 1
 
@@ -596,7 +596,7 @@ class TestShapeOperators:
             builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 'test').linear[0]
         )
         assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['generator', 'snapshot', InternalColumn.COL, InternalColumn.COEFF]
+        assert columns(term.table) == ['generator', 'snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert joins(term.table) == 2
         assert 'OVER' not in query(term.table)
 
@@ -682,7 +682,7 @@ class TestConditions:
 class TestTablesAndBounds:
     def test_a_table_cross_joins_its_dim_tables_and_carries_their_positions(self):
         table = narrowed(builder().scope, ('snapshot', 'generator'), None)
-        positions = [InternalColumn.POSITION_OF.of('snapshot'), InternalColumn.POSITION_OF.of('generator')]
+        positions = [InternalColumn.POSITION.of('snapshot'), InternalColumn.POSITION.of('generator')]
         assert columns(table) == ['snapshot', positions[0], 'generator', positions[1]], (
             'each dimension, then its position, in the order the product was asked for'
         )

@@ -60,7 +60,7 @@ def _first_coordinate_it_fails_at(scope: Scope, assumption: Assumption) -> str |
     dims = scope.in_dimension_order(failing.dims)
     if any(not scope.attached.dimensions[d].size for d in dims):
         return None
-    in_order = narrowed(scope, dims, failing).sort([InternalColumn.POSITION_OF.of(d) for d in dims])
+    in_order = narrowed(scope, dims, failing).sort([InternalColumn.POSITION.of(d) for d in dims])
     offending = in_order.head(1).pipe(collected)
     if not offending.height:
         return None

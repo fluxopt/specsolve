@@ -438,13 +438,15 @@ def recomputed_row_values(built, result) -> Any:
     spans = np.diff(tables.row_starts)
     rows = np.repeat(np.arange(tables.row_count), spans)
     np.add.at(
-        values, rows, tables.matrix[InternalColumn.COEFF].to_numpy() * x[tables.matrix[InternalColumn.COL].to_numpy()]
+        values,
+        rows,
+        tables.matrix[InternalColumn.COEFFICIENT].to_numpy() * x[tables.matrix[InternalColumn.COL].to_numpy()],
     )
 
     quadratic = tables.qmatrix
     if quadratic.height:
         pairs = (
-            quadratic[InternalColumn.COEFF].to_numpy()
+            quadratic[InternalColumn.COEFFICIENT].to_numpy()
             * x[quadratic[InternalColumn.COL_L].to_numpy()]
             * x[quadratic[InternalColumn.COL_R].to_numpy()]
         )

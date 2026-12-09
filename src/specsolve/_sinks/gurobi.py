@@ -328,7 +328,7 @@ def _loaded(tables: SinkTables, environment: Any, gurobipy: Any) -> Any:
     coefficients = linear.coefficients
     matrix = scipy.sparse.csr_matrix(
         (
-            coefficients[InternalColumn.COEFF].to_numpy(),
+            coefficients[InternalColumn.COEFFICIENT].to_numpy(),
             coefficients[InternalColumn.COL].to_numpy(),
             np.append(linear.starts, coefficients.height),
         ),
@@ -349,7 +349,7 @@ def _loaded(tables: SinkTables, environment: Any, gurobipy: Any) -> Any:
         sense=_spelled(gurobipy).astype('S1')[rows.sense[: linear.height]],
         rhs=rows.constant[: linear.height],
         qobj_coo=(
-            quad[InternalColumn.COEFF].to_numpy(),
+            quad[InternalColumn.COEFFICIENT].to_numpy(),
             (quad[InternalColumn.COL_L].to_numpy(), quad[InternalColumn.COL_R].to_numpy()),
         ),
     )
@@ -383,7 +383,7 @@ def _add_quadratic_rows(m: Any, columns: list[Any], tables: SinkTables, rows: Ro
             return_inverse=True,
         )
         quadratic = scipy.sparse.csr_matrix(
-            (pairs[InternalColumn.COEFF].to_numpy(), (at[: pairs.height], at[pairs.height :])),
+            (pairs[InternalColumn.COEFFICIENT].to_numpy(), (at[: pairs.height], at[pairs.height :])),
             shape=(used.size, used.size),
         )
         on = [columns[col] for col in used]
@@ -391,7 +391,7 @@ def _add_quadratic_rows(m: Any, columns: list[Any], tables: SinkTables, rows: Ro
         linear = [columns[col] for col in coefficients[InternalColumn.COL]]
         m.addMQConstr(
             quadratic,
-            coefficients[InternalColumn.COEFF].to_numpy() if linear else None,
+            coefficients[InternalColumn.COEFFICIENT].to_numpy() if linear else None,
             spelling[rows.sense[row]],
             float(rows.constant[row]),
             on,
@@ -411,7 +411,7 @@ def _set_quadratic(m: Any, tables: SinkTables, cost: Any) -> None:
 
     pairs = scipy.sparse.csr_matrix(
         (
-            tables.quad[InternalColumn.COEFF].to_numpy(),
+            tables.quad[InternalColumn.COEFFICIENT].to_numpy(),
             (tables.quad[InternalColumn.COL_L].to_numpy(), tables.quad[InternalColumn.COL_R].to_numpy()),
         ),
         shape=(tables.column_count, tables.column_count),

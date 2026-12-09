@@ -129,7 +129,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
         tables.obj.lazy().with_columns(pl.col(InternalColumn.COL).cast(pl.Int64)), on=InternalColumn.COL, how='left'
     ).select(
         _key(pl.lit(1, dtype=pl.Int64)),
-        pl.concat_str(name, pl.lit(' obj '), number(pl.col(InternalColumn.COEFF).fill_null(0.0))).alias('line'),
+        pl.concat_str(name, pl.lit(' obj '), number(pl.col(InternalColumn.COEFFICIENT).fill_null(0.0))).alias('line'),
     )
     terms = (
         coefficients.lazy()
@@ -141,7 +141,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
                 pl.lit(' '),
                 names.row(pl.col(InternalColumn.ROW)),
                 pl.lit(' '),
-                number(pl.col(InternalColumn.COEFF)),
+                number(pl.col(InternalColumn.COEFFICIENT)),
             ).alias('line'),
         )
     )
@@ -182,11 +182,11 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))
     headers = (
         members.group_by(InternalColumn.SET, maintain_order=True)
-        .agg(pl.col(InternalColumn.SET_TYPE).first(), pl.col('ord').min())
+        .agg(pl.col(InternalColumn.SOS_TYPE).first(), pl.col('ord').min())
         .select(
             (pl.col('ord') * 2).alias('key'),
             pl.concat_str(
-                pl.lit(' S'), digits(pl.col(InternalColumn.SET_TYPE)), pl.lit(' s'), digits(pl.col(InternalColumn.SET))
+                pl.lit(' S'), digits(pl.col(InternalColumn.SOS_TYPE)), pl.lit(' s'), digits(pl.col(InternalColumn.SET))
             ).alias('line'),
         )
     )

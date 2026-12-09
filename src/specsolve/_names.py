@@ -46,7 +46,7 @@ class InternalColumn(enum.StrEnum):
     """A dimension's labels, in its table, beside [`POSITION`][specsolve._names.InternalColumn.POSITION]."""
 
     POSITION = f'{RESERVED_PREFIX}position'
-    """A label's number in its dimension's table, from 0 in label order."""
+    """A label's number in its dimension's table, from 0 in label order; [`of`][specsolve._names.InternalColumn.of] the dimension's name, the same number beside that dimension in a product of several."""
 
     # ------------------------------------------------------------------
     # the sink tables, which every sink reads and nothing public returns
@@ -67,7 +67,7 @@ class InternalColumn(enum.StrEnum):
     COL_R = f'{RESERVED_PREFIX}col_r'
     """The larger column index of a quadratic coefficient."""
 
-    COEFF = f'{RESERVED_PREFIX}coeff'
+    COEFFICIENT = f'{RESERVED_PREFIX}coefficient'
     """A term's coefficient, in a term's table and in the matrix and the objective a sink reads."""
 
     CONSTANT = f'{RESERVED_PREFIX}constant'
@@ -88,7 +88,7 @@ class InternalColumn(enum.StrEnum):
     SET = f'{RESERVED_PREFIX}set'
     """The number of the set a member belongs to, in the sets a sink reads."""
 
-    SET_TYPE = f'{RESERVED_PREFIX}set_type'
+    SOS_TYPE = f'{RESERVED_PREFIX}sos_type'
     """A set's type, 1 or 2, in the sets a sink reads."""
 
     WEIGHT = f'{RESERVED_PREFIX}weight'
@@ -119,9 +119,6 @@ class InternalColumn(enum.StrEnum):
 
     CLAIMED = f'{RESERVED_PREFIX}claimed'
     """True where a ``cases:`` region claims the coordinate, and null where it does not: by the region's number, or bare where one region is read alone."""
-
-    POSITION_OF = f'{RESERVED_PREFIX}position_of'
-    """A label's [`POSITION`][specsolve._names.InternalColumn.POSITION], by its dimension's name, beside the label in a product of dimensions."""
 
     LANDING = f'{RESERVED_PREFIX}landing'
     """A dimension a walk adds, by its name, until the one the walk drops is gone: a self-map adds the one it drops."""
@@ -156,7 +153,7 @@ class InternalColumn(enum.StrEnum):
     RIGHT_OPERAND = f'{RESERVED_PREFIX}right_operand'
     """The right operand's value while a join holds both operands of a product, a quotient or a power."""
 
-    TERM = f'{RESERVED_PREFIX}term'
+    CONSTANT_TERM = f'{RESERVED_PREFIX}constant_term'
     """One constant term's value, numbered among the terms added up at a coordinate."""
 
     GAP = f'{RESERVED_PREFIX}gap'
@@ -204,7 +201,7 @@ class InternalColumn(enum.StrEnum):
     SET_KEY = f'{RESERVED_PREFIX}set_key'
     """Which set a member belongs to, worked out from its row-major position, before the sets are numbered from the last one built."""
 
-    NAME = f'{RESERVED_PREFIX}name'
+    WRITTEN_NAME = f'{RESERVED_PREFIX}written_name'
     """A coordinate's name as a written file spells it, before two coordinates spelled alike are refused."""
 
     ROW_COUNT = f'{RESERVED_PREFIX}row_count'

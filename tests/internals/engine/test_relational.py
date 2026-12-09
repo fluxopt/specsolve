@@ -492,7 +492,9 @@ def _objective_table(program, sources):
     """`obj` as `{col: coeff}`, plus whether the aggregate was skipped."""
     built = build_program(program, sources)
     obj = built.tables.obj
-    return dict(zip(obj[InternalColumn.COL].to_list(), obj[InternalColumn.COEFF].to_list(), strict=True)), obj.height
+    return dict(
+        zip(obj[InternalColumn.COL].to_list(), obj[InternalColumn.COEFFICIENT].to_list(), strict=True)
+    ), obj.height
 
 
 def _network(ends: tuple[str, str]) -> tuple[dict, dict]:
@@ -743,7 +745,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             matrix = model._built.tables.matrix
             assert matrix.height == 2, 'one coefficient per row, not one per term'
-            assert sorted(matrix[InternalColumn.COEFF].to_list()) == [3.0, 3.0]
+            assert sorted(matrix[InternalColumn.COEFFICIENT].to_list()) == [3.0, 3.0]
             result = model.solve()
         assert result.objective == pytest.approx(5.0), '6/3 + 9/3'
 
@@ -758,7 +760,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         }
         with sps.build(spec, {'i': [0], 'lb': pl.DataFrame({'i': [0], 'value': [2.0]})}) as model:
             assert model._built.tables.obj.height == 1
-            assert model._built.tables.obj[InternalColumn.COEFF].to_list() == [5.0]
+            assert model._built.tables.obj[InternalColumn.COEFFICIENT].to_list() == [5.0]
             assert model.solve().objective == pytest.approx(10.0)
 
     @pytest.mark.parametrize(
@@ -783,7 +785,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             matrix = model._built.tables.matrix
             assert matrix.height == height, 'one coefficient per (row, col) cell the expression reaches'
-            assert set(matrix[InternalColumn.COEFF].to_list()) == {coeff}
+            assert set(matrix[InternalColumn.COEFFICIENT].to_list()) == {coeff}
 
     @pytest.mark.parametrize(
         'ends',
@@ -856,7 +858,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(SPELLED_ZEROS_SPEC, SPELLED_ZEROS_LABELS | {'a': a}) as model:
             tables = model._built.tables
             assert tables.matrix.height == 3, 'the five zero coefficients reached the matrix'
-            assert list(tables.matrix[InternalColumn.COEFF]) == [1.0, 2.0, 3.0], (
+            assert list(tables.matrix[InternalColumn.COEFFICIENT]) == [1.0, 2.0, 3.0], (
                 'the surviving coefficients are the nonzero ones'
             )
 
@@ -896,7 +898,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, {'i': [0], 'j': [0, 1], 'a': a, 'cost': cost}) as model:
             tables = model._built.tables
             assert tables.obj.height == 1, 'the zero-cost column reached the objective table'
-            assert list(tables.obj[InternalColumn.COEFF]) == [5.0]
+            assert list(tables.obj[InternalColumn.COEFFICIENT]) == [5.0]
 
 
 #: Two dimensions on purpose (see the test below): a single-dimension index table is a scan
@@ -1265,7 +1267,7 @@ class TestAttachingAnIndexToADimension:
                 key: rng.integers(0, largest, 1_000)
                 for key in (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R)
             }
-            | {InternalColumn.COEFF: rng.random(1_000)}
+            | {InternalColumn.COEFFICIENT: rng.random(1_000)}
         )
         keys = (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R)
         ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
@@ -1275,7 +1277,7 @@ class TestAttachingAnIndexToADimension:
 def _share(keys: tuple[str, ...], cells: list[tuple[int, ...]], coefficients: list[float]) -> pl.DataFrame:
     """A stacked share: one row per cell, its *keys* as solver indices, beside its coefficient."""
     columns = {key: pl.Series([cell[i] for cell in cells], dtype=pl.Int64) for i, key in enumerate(keys)}
-    return pl.DataFrame(columns | {InternalColumn.COEFF: pl.Series(coefficients, dtype=pl.Float64)})
+    return pl.DataFrame(columns | {InternalColumn.COEFFICIENT: pl.Series(coefficients, dtype=pl.Float64)})
 
 
 def _random_share(keys: tuple[str, ...], height: int, width: int, seed: int) -> pl.DataFrame:
@@ -1347,8 +1349,8 @@ class TestCollapsingAShare:
         self, stacked: pl.DataFrame, keys: tuple[str, ...]
     ) -> None:
         """The collapse sums the runs its key order lays side by side, so it must match a group-by over them."""
-        nonzero = pl.col(InternalColumn.COEFF) != 0
-        summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(InternalColumn.COEFF).sum()).sort(*keys)
+        nonzero = pl.col(InternalColumn.COEFFICIENT) != 0
+        summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(InternalColumn.COEFFICIENT).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
         facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)

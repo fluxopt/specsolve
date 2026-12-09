@@ -192,7 +192,10 @@ class SinkTables:
     def _dense_cost(self) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
         """The objective's linear coefficient per column, zero for a column in no term; ``obj`` is sparse and unordered."""
         return _scattered(
-            self.column_count, self.obj[InternalColumn.COL].to_numpy(), self.obj[InternalColumn.COEFF].to_numpy(), 0.0
+            self.column_count,
+            self.obj[InternalColumn.COL].to_numpy(),
+            self.obj[InternalColumn.COEFFICIENT].to_numpy(),
+            0.0,
         )
 
     def dense_rows(self, infinity: float) -> RowVectors:
@@ -244,7 +247,7 @@ class SinkTables:
             self.qmatrix[InternalColumn.ROW].to_numpy(),
             self.qmatrix[InternalColumn.COL_L].to_numpy(),
             self.qmatrix[InternalColumn.COL_R].to_numpy(),
-            self.qmatrix[InternalColumn.COEFF].to_numpy(),
+            self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
             self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
             self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
             self.matrix[InternalColumn.COL].to_numpy(),
@@ -260,7 +263,7 @@ class SinkTables:
         """
         for members in self.sos.partition_by(InternalColumn.SET, maintain_order=True):
             yield (
-                members.item(0, InternalColumn.SET_TYPE),
+                members.item(0, InternalColumn.SOS_TYPE),
                 members.get_column(InternalColumn.COL),
                 members.get_column(InternalColumn.WEIGHT),
             )
@@ -273,10 +276,10 @@ class SinkTables:
         owns none, and is still a row: ``0 >= 4`` is infeasible.
         """
         owned = {
-            int(row): coefficients.select(InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFF)
+            int(row): coefficients.select(InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
             for (row,), coefficients in self.qmatrix.group_by(InternalColumn.ROW, maintain_order=True)
         }
-        none = self.qmatrix.clear().select(InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFF)
+        none = self.qmatrix.clear().select(InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
         for row in range(self.linear_row_count, self.row_count):
             yield row, owned.get(row, none)
 

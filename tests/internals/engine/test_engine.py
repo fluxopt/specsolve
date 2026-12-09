@@ -362,8 +362,8 @@ def _canonical(matrix: pl.DataFrame) -> list[tuple[float, ...]]:
     """``(row, col, coeff)`` as a sorted multiset of sorted coefficient rows."""
     rows = (
         matrix.group_by(InternalColumn.ROW)
-        .agg(pl.col(InternalColumn.COEFF).sort())
-        .get_column(InternalColumn.COEFF)
+        .agg(pl.col(InternalColumn.COEFFICIENT).sort())
+        .get_column(InternalColumn.COEFFICIENT)
         .to_list()
     )
     return sorted(tuple(r) for r in rows)
@@ -534,7 +534,7 @@ class TestTheHoleACoordinateCloses:
             tables = model._built.tables
             matrix = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.ROW, InternalColumn.COL)
             assert matrix.height == 4, 'a column appears twice on a row'
-            assert matrix[InternalColumn.COEFF].to_list() == [3.0, 3.0, 5.0, 5.0], (
+            assert matrix[InternalColumn.COEFFICIENT].to_list() == [3.0, 3.0, 5.0, 5.0], (
                 'the 1.0 and the 2.0 merged, at b1 in both snapshots before b2'
             )
 
@@ -587,7 +587,7 @@ class TestTheObjectivesOwnKey:
         with sps.build(BROADCAST_OBJECTIVE, BROADCAST_OBJECTIVE_SOURCES) as model:
             obj = model._built.tables.obj.sort(InternalColumn.COL)
             assert obj.height == 3, 'one row per column, not one per (bus, snapshot)'
-            assert obj[InternalColumn.COEFF].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
+            assert obj[InternalColumn.COEFFICIENT].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
 
     def test_an_objective_over_the_variables_own_dims_keeps_its_coefficients(self):
         """A projection that merges nothing changes nothing: each column holds one row and keeps its coefficient."""
@@ -595,7 +595,7 @@ class TestTheObjectivesOwnKey:
         with sps.build(spec, BROADCAST_OBJECTIVE_SOURCES) as model:
             obj = model._built.tables.obj.sort(InternalColumn.COL)
             assert obj.height == 3
-            assert obj[InternalColumn.COEFF].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
+            assert obj[InternalColumn.COEFFICIENT].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
 
 
 # --- order ---
@@ -626,10 +626,10 @@ def _built(port: dict[str, Any], given: Mapping[str, Any]) -> tuple[bytes, ...]:
     with sps.build(expanded(port['spec']), given) as model:
         tables = model._built.tables
         numbers = (
-            tables.matrix[InternalColumn.COEFF],
+            tables.matrix[InternalColumn.COEFFICIENT],
             tables.cols[InternalColumn.LB],
             tables.cols[InternalColumn.UB],
-            tables.quad[InternalColumn.COEFF],
+            tables.quad[InternalColumn.COEFFICIENT],
             tables.rows[InternalColumn.ROW],
             tables.rows[InternalColumn.CONSTANT],
         )
@@ -752,8 +752,8 @@ class TestTheFormTheEngineHandsOver:
         once = quad_of('sum(p * p, over=g)')
         twice = quad_of('sum(p * p + p * p, over=g)')
         assert twice.height == once.height, 'a repeated pair collapses to one row'
-        assert twice[InternalColumn.COEFF].to_list() == pytest.approx(
-            [2 * c for c in once[InternalColumn.COEFF].to_list()]
+        assert twice[InternalColumn.COEFFICIENT].to_list() == pytest.approx(
+            [2 * c for c in once[InternalColumn.COEFFICIENT].to_list()]
         )
 
     def test_the_stream_leaves_sorted_whatever_order_the_terms_were_written_in(self):
@@ -857,7 +857,7 @@ class TestWhatARowSays:
                     where = {d: coordinates.item(offset, d) for d in coordinates.columns if d != InternalColumn.ROW}
                     read = model.row(name, **where)
                     assert read.terms['coefficient'].to_list() == pytest.approx(
-                        given[InternalColumn.COEFF].to_list()
+                        given[InternalColumn.COEFFICIENT].to_list()
                     ), f'{name} at {where} does not carry the coefficients the sink was handed for row {at}'
                     assert read.terms.height == given.height
 

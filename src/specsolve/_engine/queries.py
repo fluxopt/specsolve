@@ -277,7 +277,7 @@ class QueryBuilder:
         """A variable as a linear term with unit coefficients."""
         placement = self.scope.variables[name]
         table = placement.table.select(
-            *placement.dims, InternalColumn.COL, pl.lit(1.0, dtype=pl.Float64).alias(InternalColumn.COEFF)
+            *placement.dims, InternalColumn.COL, pl.lit(1.0, dtype=pl.Float64).alias(InternalColumn.COEFFICIENT)
         )
         return Term(placement.dims, table, 'linear', presences=self._variable_presences(name)).as_signed_variable(
             name, 1.0
@@ -414,7 +414,7 @@ class QueryBuilder:
         """
         assert terms, 'an expression has at least one term'
         assert all(p.kind == 'constant' for p in terms), 'a read turns every variable into its value'
-        columns = [InternalColumn.TERM.of(i) for i in range(len(terms))]
+        columns = [InternalColumn.CONSTANT_TERM.of(i) for i in range(len(terms))]
         for p, column in zip(terms, columns, strict=True):
             carrier = join_on(carrier, constant_scalar(p).rename({InternalColumn.CONSTANT: column}), p.dims, 'left')
             if absent == 'spreads' and p.region is not None:

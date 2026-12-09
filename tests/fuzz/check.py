@@ -380,7 +380,10 @@ def _up_to_sign(row: list[float]) -> tuple[float, ...]:
 
 def _canonical(matrix: pl.DataFrame, height: int) -> list[tuple[float, ...]]:
     rows = (
-        matrix.group_by(InternalColumn.ROW).agg(pl.col(InternalColumn.COEFF)).get_column(InternalColumn.COEFF).to_list()
+        matrix.group_by(InternalColumn.ROW)
+        .agg(pl.col(InternalColumn.COEFFICIENT))
+        .get_column(InternalColumn.COEFFICIENT)
+        .to_list()
     )
     return sorted([_up_to_sign(r) for r in rows] + [()] * (height - len(rows)))
 

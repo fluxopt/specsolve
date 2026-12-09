@@ -51,21 +51,21 @@ _ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]
 
 #: The tables a sink reads, as schemas.
 _COLS = (InternalColumn.LB, InternalColumn.UB, InternalColumn.DOMAIN)
-_OBJ = (InternalColumn.COL, InternalColumn.COEFF)
-_QUAD = (InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFF)
+_OBJ = (InternalColumn.COL, InternalColumn.COEFFICIENT)
+_QUAD = (InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
 _ROWS = (InternalColumn.ROW, InternalColumn.SENSE, InternalColumn.CONSTANT)
-_MATRIX = (InternalColumn.ROW, InternalColumn.COL, InternalColumn.COEFF)
-_QMATRIX = (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFF)
-_SOS = (InternalColumn.SET, InternalColumn.SET_TYPE, InternalColumn.COL, InternalColumn.WEIGHT)
+_MATRIX = (InternalColumn.ROW, InternalColumn.COL, InternalColumn.COEFFICIENT)
+_QMATRIX = (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
+_SOS = (InternalColumn.SET, InternalColumn.SOS_TYPE, InternalColumn.COL, InternalColumn.WEIGHT)
 
 #: The dtype of each of those columns. ``InternalColumn.COL``, ``set`` and ``weight`` are the
 #: solver's ``Int32``; a row index stays ``Int64``, a position in the full
 #: coordinate product, which can pass 2^31.
 _DTYPES = {
     InternalColumn.COL: pl.Int32, InternalColumn.ROW: pl.Int64,
-    InternalColumn.LB: pl.Float64, InternalColumn.UB: pl.Float64, InternalColumn.CONSTANT: pl.Float64, InternalColumn.COEFF: pl.Float64,
+    InternalColumn.LB: pl.Float64, InternalColumn.UB: pl.Float64, InternalColumn.CONSTANT: pl.Float64, InternalColumn.COEFFICIENT: pl.Float64,
     InternalColumn.SENSE: SENSE, InternalColumn.DOMAIN: pl.Enum(get_args(program.VariableDomain)),
-    InternalColumn.SET: pl.Int32, InternalColumn.SET_TYPE: pl.UInt8, InternalColumn.WEIGHT: pl.Int32,
+    InternalColumn.SET: pl.Int32, InternalColumn.SOS_TYPE: pl.UInt8, InternalColumn.WEIGHT: pl.Int32,
     InternalColumn.COL_L: pl.Int32, InternalColumn.COL_R: pl.Int32,
 }  # fmt: skip
 
@@ -213,7 +213,7 @@ class Assembly:
             _stack([m for _, m, _ in built if m is not None], _MATRIX), InternalColumn.ROW
         )
         matrix_starts = _row_starts(stacked, self.n_rows)
-        matrix = stacked.select(InternalColumn.COL, InternalColumn.COEFF).rechunk()
+        matrix = stacked.select(InternalColumn.COL, InternalColumn.COEFFICIENT).rechunk()
         self.lap('build', 'matrix', None)
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
@@ -430,7 +430,7 @@ class Assembly:
         contiguous = position if placement.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
         built = grouped.select(
             (contiguous + self.n_sets).cast(_DTYPES[InternalColumn.SET]).alias(InternalColumn.SET),
-            pl.lit(s.sos_type, dtype=_DTYPES[InternalColumn.SET_TYPE]).alias(InternalColumn.SET_TYPE),
+            pl.lit(s.sos_type, dtype=_DTYPES[InternalColumn.SOS_TYPE]).alias(InternalColumn.SOS_TYPE),
             InternalColumn.COL,
             InternalColumn.WEIGHT,
         )
@@ -584,7 +584,7 @@ class Assembly:
             self._placed(placement, p).select(
                 InternalColumn.ROW,
                 pl.col(InternalColumn.COL).cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
-                pl.col(InternalColumn.COEFF).cast(pl.Float64),
+                pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64),
             )
             for p in linear
         ]
@@ -630,7 +630,7 @@ class Assembly:
                 ),
                 InternalColumn.COL: placement.start
                 + Positions(placement.dims, tuple(sizes[d] for d in placement.dims)).grid((*c.dims, *over)),
-                InternalColumn.COEFF: np.full(placement.height, sign),
+                InternalColumn.COEFFICIENT: np.full(placement.height, sign),
             }
         )
 
@@ -666,7 +666,7 @@ class Assembly:
             self._placed(placement, p).select(
                 InternalColumn.ROW,
                 *_ordered_pair(),
-                pl.col(InternalColumn.COEFF).cast(pl.Float64),
+                pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64),
             )
             for p in quadratic
         ]
@@ -695,7 +695,7 @@ class Assembly:
             (
                 (InternalColumn.COL_L, InternalColumn.COL_R),
                 [
-                    _without_zeros(p.table).select(*_ordered_pair(), pl.col(InternalColumn.COEFF))
+                    _without_zeros(p.table).select(*_ordered_pair(), pl.col(InternalColumn.COEFFICIENT))
                     for p in terms.quadratic
                 ],
             ),
@@ -704,7 +704,7 @@ class Assembly:
                 [
                     _without_zeros(p.table).select(
                         pl.col(InternalColumn.COL).cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
-                        pl.col(InternalColumn.COEFF),
+                        pl.col(InternalColumn.COEFFICIENT),
                     )
                     for p in terms.linear
                 ],
@@ -897,13 +897,13 @@ def _spliced(table: pl.DataFrame, lo: int, hi: int, share: pl.DataFrame) -> pl.D
 def _respliced(matrix: pl.DataFrame, starts: Ints, lo: int, hi: int, share: pl.DataFrame) -> tuple[pl.DataFrame, Ints]:
     """The CSR *matrix* and its *starts* with rows ``[lo, hi)`` owning *share* instead.
 
-    *share* is ``(InternalColumn.ROW, InternalColumn.COL, InternalColumn.COEFF)`` in ``(InternalColumn.ROW, InternalColumn.COL)`` order, every row in
+    *share* is ``(InternalColumn.ROW, InternalColumn.COL, InternalColumn.COEFFICIENT)`` in ``(InternalColumn.ROW, InternalColumn.COL)`` order, every row in
     ``[lo, hi)``: a coefficient that falls to zero leaves the matrix, so the
     rows after *hi* move by the difference.
     """
     first, last = int(starts[lo]), int(starts[hi])
     spliced = pl.concat(
-        [matrix.slice(0, first), share.select(InternalColumn.COL, InternalColumn.COEFF), matrix.slice(last)]
+        [matrix.slice(0, first), share.select(InternalColumn.COL, InternalColumn.COEFFICIENT), matrix.slice(last)]
     ).rechunk()
     owned = _row_starts(share.with_columns(pl.col(InternalColumn.ROW) - lo), hi - lo) + first
     return spliced, np.concatenate([starts[:lo], owned, starts[hi + 1 :] + (int(owned[-1]) - last)])
@@ -971,7 +971,7 @@ def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     infinite coefficient times a zero is a NaN already. A constraint's rows come
     from its index, not its terms, so a row whose every term is zero is still built.
     """
-    return terms.filter(pl.col(InternalColumn.COEFF).ne_missing(0.0))
+    return terms.filter(pl.col(InternalColumn.COEFFICIENT).ne_missing(0.0))
 
 
 def _magnitude_facts(columns: tuple[str, ...]) -> list[pl.Expr]:
@@ -1014,12 +1014,12 @@ def _coefficient_facts() -> list[pl.Expr]:
     counts; [`InternalColumn.HAS_ZERO`][], whether a coefficient is exactly zero; and
     [`_magnitude_facts`][] of them.
     """
-    coeff = pl.col(InternalColumn.COEFF)
+    coeff = pl.col(InternalColumn.COEFFICIENT)
     return [
         coeff.null_count().alias(InternalColumn.NULLS),
         coeff.is_finite().not_().sum().alias(InternalColumn.NON_FINITE),
         coeff.eq(0).any().alias(InternalColumn.HAS_ZERO),
-        *_magnitude_facts((InternalColumn.COEFF,)),
+        *_magnitude_facts((InternalColumn.COEFFICIENT,)),
     ]
 
 
@@ -1059,7 +1059,7 @@ def _collapsed_share(
     Returns:
         The collapsed share and the magnitude range of its coefficients.
     """
-    coeff = pl.col(InternalColumn.COEFF)
+    coeff = pl.col(InternalColumn.COEFFICIENT)
     if space is not None:
         assert len(keys) == 1, 'an unordered probe counts one contiguous integer key'
         repeated = _repeats_an_index(share.get_column(keys[0]), space)
@@ -1078,7 +1078,7 @@ def _collapsed_share(
     else:
         summed = share.lazy().filter(coeff != 0).group_by(*keys).agg(coeff.sum())
         share = collected(summed.filter(coeff != 0))
-    facts = collected(share.lazy().select(_magnitude_facts((InternalColumn.COEFF,)))).row(0, named=True)
+    facts = collected(share.lazy().select(_magnitude_facts((InternalColumn.COEFFICIENT,)))).row(0, named=True)
     return share, _magnitudes(facts)
 
 
@@ -1090,8 +1090,10 @@ def _summed_in_order(ordered: pl.DataFrame, keys: tuple[str, ...]) -> pl.DataFra
     hand them back in no order, for a second sort to undo.
     """
     starts = ordered.select(_tied(keys).not_().fill_null(value=True)).to_series()
-    sums = np.add.reduceat(ordered.get_column(InternalColumn.COEFF).to_numpy(), starts.arg_true().to_numpy())
-    return ordered.select(*keys).filter(starts).with_columns(pl.Series(InternalColumn.COEFF, sums, dtype=pl.Float64))
+    sums = np.add.reduceat(ordered.get_column(InternalColumn.COEFFICIENT).to_numpy(), starts.arg_true().to_numpy())
+    return (
+        ordered.select(*keys).filter(starts).with_columns(pl.Series(InternalColumn.COEFFICIENT, sums, dtype=pl.Float64))
+    )
 
 
 def _tied(keys: tuple[str, ...]) -> pl.Expr:

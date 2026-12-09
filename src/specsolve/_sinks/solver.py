@@ -135,7 +135,7 @@ class Solver(ABC):
         #: The digest, or ``None`` until [`structure`][] is first asked. Read through it.
         self._structure: bytes | None = None
         #: The matrix's coefficients the loaded model holds, in matrix order, for [`keeps`][] and [`push`][].
-        self._coefficients = tables.matrix[InternalColumn.COEFF].to_numpy()
+        self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         #: The loaded model's spans, read by [`_spans`][].
         self._column_count = tables.column_count
         self._row_count = tables.row_count
@@ -190,7 +190,9 @@ class Solver(ABC):
         if self._options != dict(solver_options or {}) or self.structure() != tables.structure:
             return False
         tail = int(tables.row_starts[tables.linear_row_count])
-        return bool(_unchanged(tables.matrix[InternalColumn.COEFF].to_numpy()[tail:], self._coefficients[tail:]).all())
+        return bool(
+            _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
+        )
 
     def push(self, tables: SinkTables) -> None:
         """*tables*' bounds, costs, constants and changed coefficients onto the loaded model.
@@ -201,7 +203,7 @@ class Solver(ABC):
         """
         import numpy as np
 
-        new = tables.matrix[InternalColumn.COEFF].to_numpy()
+        new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         unchanged = _unchanged(new, self._coefficients)
         if not unchanged.all():
             changed = np.flatnonzero(~unchanged)

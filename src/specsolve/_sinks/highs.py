@@ -107,7 +107,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
     for option, value in (solver_options or {}).items():
         h.setOptionValue(option, value)
-    _warn_dropped(h, tables.matrix[InternalColumn.COEFF], tables.matrix[InternalColumn.COEFF], 'constraint')
+    _warn_dropped(h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint')
 
     cols = tables.dense_columns(inf)
     rows = tables.dense_rows(inf)
@@ -133,7 +133,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
             rub,
             tables.row_starts.astype(np.int32),
             tables.matrix[InternalColumn.COL].to_numpy(),
-            tables.matrix[InternalColumn.COEFF].to_numpy(),
+            tables.matrix[InternalColumn.COEFFICIENT].to_numpy(),
             empty_i,
             empty_i,
             empty_f,
@@ -170,9 +170,11 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     upper = tables.quad[InternalColumn.COL_L].to_numpy().astype(np.int32, copy=False)
     diagonal = lower == upper
     values = np.where(
-        diagonal, tables.quad[InternalColumn.COEFF].to_numpy() * 2.0, tables.quad[InternalColumn.COEFF].to_numpy()
+        diagonal,
+        tables.quad[InternalColumn.COEFFICIENT].to_numpy() * 2.0,
+        tables.quad[InternalColumn.COEFFICIENT].to_numpy(),
     )
-    _warn_dropped(h, pl.Series(values), tables.quad[InternalColumn.COEFF], 'quadratic objective')
+    _warn_dropped(h, pl.Series(values), tables.quad[InternalColumn.COEFFICIENT], 'quadratic objective')
 
     order = np.lexsort((lower, upper))
     starts = np.zeros(tables.column_count + 1, dtype=np.int32)

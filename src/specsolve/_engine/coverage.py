@@ -151,7 +151,7 @@ def constant_query(
     gaps: dict[str, frozenset[str]] = {}
     carrier = rows
     for i, p in enumerate(terms):
-        column = InternalColumn.TERM.of(i)
+        column = InternalColumn.CONSTANT_TERM.of(i)
         aggregated = constant_scalar(p).rename({InternalColumn.CONSTANT: column})
         carrier = join_on(carrier, aggregated, p.dims, 'left')
         accumulated = accumulated - pl.col(column).fill_null(0.0)

@@ -5,8 +5,8 @@ InternalColumn conventions:
 ===================  ==========================================
 table                columns
 ===================  ==========================================
-linear term          ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COEFF``
-quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COL_2``, ``InternalColumn.COEFF``
+linear term          ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COEFFICIENT``
+quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COL_2``, ``InternalColumn.COEFFICIENT``
 constant term        ``dims…``, ``InternalColumn.CONSTANT``
 ===================  ==========================================
 """
@@ -162,7 +162,7 @@ class Term:
 
     @property
     def value_column(self) -> str:
-        """``InternalColumn.COEFF`` where a variable is under it, ``InternalColumn.CONSTANT`` otherwise."""
+        """``InternalColumn.COEFFICIENT`` where a variable is under it, ``InternalColumn.CONSTANT`` otherwise."""
         return value_column(self.kind)
 
     @property
@@ -235,7 +235,7 @@ _INDEX_COLUMNS: dict[Kind, list[str]] = {
 
 def value_column(kind: Kind) -> str:
     """The value column a term of this kind carries."""
-    return InternalColumn.CONSTANT if kind == 'constant' else InternalColumn.COEFF
+    return InternalColumn.CONSTANT if kind == 'constant' else InternalColumn.COEFFICIENT
 
 
 def carried_columns(kind: Kind) -> list[str]:
@@ -485,11 +485,13 @@ def times_variable(a: Term, b: Term) -> Term:
     joined, out_dims = _paired(
         a,
         b,
-        b.table.rename({InternalColumn.COL: InternalColumn.COL_2, InternalColumn.COEFF: InternalColumn.RIGHT_OPERAND}),
+        b.table.rename(
+            {InternalColumn.COL: InternalColumn.COL_2, InternalColumn.COEFFICIENT: InternalColumn.RIGHT_OPERAND}
+        ),
         'inner',
     )
     table = joined.with_columns(
-        (pl.col(InternalColumn.COEFF) * pl.col(InternalColumn.RIGHT_OPERAND)).alias(InternalColumn.COEFF)
+        (pl.col(InternalColumn.COEFFICIENT) * pl.col(InternalColumn.RIGHT_OPERAND)).alias(InternalColumn.COEFFICIENT)
     ).select(*out_dims, *carried_columns('quadratic'))
     return Term(
         out_dims, table, 'quadratic', presences=a.presences + b.presences, region=both_regions(a.region, b.region)

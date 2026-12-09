@@ -233,7 +233,7 @@ def _in_index_order(
         if in_condition:
             seen = (*seen, *run)
             part = survivors.lazy().select(
-                *seen, *(scope.position_of(d).alias(InternalColumn.POSITION_OF.of(d)) for d in run)
+                *seen, *(scope.position_of(d).alias(InternalColumn.POSITION.of(d)) for d in run)
             )
             if seen != condition_dims:
                 part = part.unique(maintain_order=True)
@@ -246,7 +246,7 @@ def _in_index_order(
 
 def _position(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
     """Each coordinate's [position][specsolve._attached.Positions] over a product table, which carries its dimensions' positions."""
-    return scope.attached.positions(dims).of(lambda d: pl.col(InternalColumn.POSITION_OF.of(d)))
+    return scope.attached.positions(dims).of(lambda d: pl.col(InternalColumn.POSITION.of(d)))
 
 
 def in_position_order(materialised: pl.DataFrame, position: str) -> pl.DataFrame:

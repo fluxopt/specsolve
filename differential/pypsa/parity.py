@@ -373,7 +373,7 @@ def _keyed_model(model) -> dict[str, object]:
         span = matrix.slice(starts[r], starts[r + 1] - starts[r])
         pairs = frozenset(
             (columns[c], round(v, 9))
-            for c, v in zip(span[InternalColumn.COL], span[InternalColumn.COEFF], strict=True)
+            for c, v in zip(span[InternalColumn.COL], span[InternalColumn.COEFFICIENT], strict=True)
             if v
         )
         terms[rows[tables.rows[InternalColumn.ROW][r]]] = (str(sense), round(float(constant), 9), pairs)

@@ -62,7 +62,7 @@ class TestTheOrderATableIsCollectedIn:
         with sps.build(spec, {'a': list(range(2)), 'b': list(range(50))}) as model:
             built = model._built
             product = Scope(built.program, built.attached, built.variables).product(('a', 'b')).pipe(collected)
-        positions = product.select(InternalColumn.POSITION_OF.of('a'), InternalColumn.POSITION_OF.of('b')).rows()
+        positions = product.select(InternalColumn.POSITION.of('a'), InternalColumn.POSITION.of('b')).rows()
         assert positions == sorted(positions), 'row-major: `a` varies slowest'
 
     def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):

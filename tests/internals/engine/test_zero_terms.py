@@ -128,8 +128,8 @@ class TestWhatLeavesAndWhatStays:
 
     def test_only_an_exact_zero_leaves_a_term(self) -> None:
         """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""
-        terms = pl.LazyFrame({InternalColumn.COEFF: [0.0, None, math.nan, 2.0, -0.0]})
-        kept = assembly._without_zeros(terms).collect()[InternalColumn.COEFF].to_list()
+        terms = pl.LazyFrame({InternalColumn.COEFFICIENT: [0.0, None, math.nan, 2.0, -0.0]})
+        kept = assembly._without_zeros(terms).collect()[InternalColumn.COEFFICIENT].to_list()
         assert kept[0] is None, 'a null stays for the refusal of a divisor with no value'
         assert math.isnan(kept[1]), 'a NaN stays for the refusal of a coefficient that is not finite'
         assert kept[2:] == [2.0], 'every zero leaves, a negative zero too'
