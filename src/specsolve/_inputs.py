@@ -213,28 +213,43 @@ def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:
         import pandas as pd
 
         if isinstance(obj, pd.Series):
-            if len(dims) != 1:
-                return None
-            obj = (obj.rename_axis(dims[0]) if obj.index.name is None else obj).rename(VALUE).reset_index()
+            table = _series_to_table(obj, dims)
+            return _from_pandas(table) if table is not None else None
         if isinstance(obj, pd.DataFrame):
-            columns: dict[str, object] = {}
-            for name in obj.columns:
-                values = obj[name].to_numpy()
-                if values.dtype == object:
-                    kept = [None if v is None or (isinstance(v, float) and v != v) else v for v in values]
-                    columns[name] = pl.Series(name, kept, strict=False)
-                elif values.dtype.kind == 'M' and values.dtype.name not in {
-                    'datetime64[ms]',
-                    'datetime64[us]',
-                    'datetime64[ns]',
-                }:
-                    columns[name] = values.astype('datetime64[us]')
-                else:
-                    columns[name] = values
-            return pl.DataFrame(columns).lazy()
+            return _from_pandas(obj)
     if isinstance(obj, ArrowTable):
         try:
             return pl.DataFrame(obj).lazy()
         except (TypeError, ValueError, pl.exceptions.PolarsError):
             return None
     return None
+
+
+def _series_to_table(series: pd.Series, dims: Sequence[str]) -> pd.DataFrame | None:
+    """A pandas Series with its one index level promoted to a column, or ``None`` where *dims* is not one dimension."""
+    if len(dims) != 1:
+        return None
+    return (series.rename_axis(dims[0]) if series.index.name is None else series).rename(VALUE).reset_index()
+
+
+#: The numpy datetime units polars reads; a coarser one is cast to microseconds without loss.
+_POLARS_DATETIMES = frozenset({'datetime64[ms]', 'datetime64[us]', 'datetime64[ns]'})
+
+
+def _from_pandas(table: pd.DataFrame) -> pl.LazyFrame:
+    """A pandas table, column by column, without pyarrow, as [`as_table`][] reads one."""
+    columns: dict[str, object] = {}
+    for name in table.columns:
+        values = table[name].to_numpy()
+        if values.dtype == object:
+            columns[name] = pl.Series(name, [None if _is_missing(v) else v for v in values], strict=False)
+        elif values.dtype.kind == 'M' and values.dtype.name not in _POLARS_DATETIMES:
+            columns[name] = values.astype('datetime64[us]')
+        else:
+            columns[name] = values
+    return pl.DataFrame(columns).lazy()
+
+
+def _is_missing(value: object) -> bool:
+    """Whether an object-array element is pandas' rendering of "no value"."""
+    return value is None or (isinstance(value, float) and value != value)
