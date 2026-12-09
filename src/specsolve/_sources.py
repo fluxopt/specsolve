@@ -60,16 +60,7 @@ def tidy_sources(
     its lap.
     """
     refuse_unknown_sources(program, data)
-    for name, relation in program.relations.items():
-        if name not in data:
-            rows = f'one row per {list(relation.key)} it maps' if relation.values else 'one row per tuple it relates'
-            raise DataError(
-                f"no data provided for relation '{name}'. Pass it under key '{name}' as a table with "
-                f'columns {list(relation.roles)} — {rows}, and no row for one it does not.'
-            )
-    for dim in program.dimensions:
-        if dim in data:
-            _refuse_a_relation_on_the_labels(program, dim, data[dim])
+    _refuse_unsupplied_or_misplaced_relations(program, data)
     data = _read_paths_at_once(program, {name: source for name, source in data.items() if name not in kept})
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
@@ -82,23 +73,8 @@ def tidy_sources(
     for name, relation in program.relations.items():
         sources[name] = _read_relation(data[name], name, relation, labels_by_dimension)
         lap('tidy', 'shape', name)
-    for dim in program.dimensions:
-        if dim not in sources and (authors := sorted(f'sources[{name!r}]' for name in _relations_over(program, dim))):
-            raise DataError(
-                f"dimension '{dim}' has its maps ({', '.join(authors)}) but no labels of its own, so nothing says "
-                f'which of its labels exist. A relation is a table over the dimension, not the dimension '
-                f"itself — it may omit labels, and its row order is arbitrary. Pass the labels of '{dim}' "
-                f"under key '{dim}': every relation column over it is checked against them, and a label no "
-                f'row mentions is unmapped.'
-            )
-
-    shaped: dict[str, pl.LazyFrame] = {}
-    for name, p in program.parameters.items():
-        if name in kept:
-            continue
-        if name not in data:
-            raise DataError(f"no data provided for parameter '{name}'")
-        shaped[name] = parameter_table(name, p, data[name], sources)
+    _refuse_relations_without_labels(program, sources)
+    shaped = _shaped_parameters(program, data, sources, kept)
     for name, p in program.parameters.items():
         if name in kept:
             sources[name] = (last or {})[name]
@@ -106,9 +82,7 @@ def tidy_sources(
         sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension)
         lap('tidy', 'shape', name)
 
-    for dim in program.dimensions:
-        if dim not in sources:
-            raise DataError(_no_labels_message(dim))
+    _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
     return sources
 
@@ -133,6 +107,54 @@ def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[st
         ):
             scans[name] = table.select(wanted[name])
     return {**data, **dict(zip(scans, collected_all(scans.values()), strict=True))}
+
+
+def _refuse_unsupplied_or_misplaced_relations(program: Program, data: Mapping[str, Source]) -> None:
+    """Refuse a relation nothing supplies, and a relation column carried beside a dimension's labels."""
+    for name, relation in program.relations.items():
+        if name not in data:
+            rows = f'one row per {list(relation.key)} it maps' if relation.values else 'one row per tuple it relates'
+            raise DataError(
+                f"no data provided for relation '{name}'. Pass it under key '{name}' as a table with "
+                f'columns {list(relation.roles)} — {rows}, and no row for one it does not.'
+            )
+    for dim in program.dimensions:
+        if dim in data:
+            _refuse_a_relation_on_the_labels(program, dim, data[dim])
+
+
+def _refuse_relations_without_labels(program: Program, sources: Mapping[str, pl.DataFrame]) -> None:
+    """Refuse a dimension that has relations over it and no labels: a relation may omit labels, so it lists none."""
+    for dim in program.dimensions:
+        if dim not in sources and (authors := sorted(f'sources[{name!r}]' for name in _relations_over(program, dim))):
+            raise DataError(
+                f"dimension '{dim}' has its maps ({', '.join(authors)}) but no labels of its own, so nothing says "
+                f'which of its labels exist. A relation is a table over the dimension, not the dimension '
+                f"itself — it may omit labels, and its row order is arbitrary. Pass the labels of '{dim}' "
+                f"under key '{dim}': every relation column over it is checked against them, and a label no "
+                f'row mentions is unmapped.'
+            )
+
+
+def _shaped_parameters(
+    program: Program, data: Mapping[str, Source], sources: Mapping[str, pl.DataFrame], kept: Collection[str]
+) -> dict[str, pl.LazyFrame]:
+    """Every parameter not in *kept* as its lazy table, so a parameter with no source is refused before any is checked."""
+    shaped: dict[str, pl.LazyFrame] = {}
+    for name, p in program.parameters.items():
+        if name in kept:
+            continue
+        if name not in data:
+            raise DataError(f"no data provided for parameter '{name}'")
+        shaped[name] = parameter_table(name, p, data[name], sources)
+    return shaped
+
+
+def _refuse_a_dimension_without_labels(program: Program, sources: Mapping[str, pl.DataFrame]) -> None:
+    """Refuse a dimension with no labels once every source is read, so a source's own refusal is raised first."""
+    for dim in program.dimensions:
+        if dim not in sources:
+            raise DataError(_no_labels_message(dim))
 
 
 def _no_labels_message(dim: str) -> str:
