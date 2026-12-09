@@ -494,9 +494,12 @@ The names the code uses for its own parts. The names a caller meets are in
   columns, or by position, keyed by that position, where it is dense
   (`AttachedSources.dense_values`).
 
-**Query builder** and **walk**
+**Query builder**, **expression query** and **walk**
 : `QueryBuilder` (`queries.py`) turns a program's expressions into polars
-  lazy queries, as an expression's terms (`ExpressionTerms`). A walk reads a
+  lazy queries, as an expression's terms (`ExpressionTerms`). An expression
+  query is one call of it: the builder, and where the expression stands —
+  the context a message names, whether a product of two variables is
+  admitted, whether a quotient is reported (`_ExpressionQuery`). A walk reads a
   table through a relation, which trades the dimensions the relation joins on
   for the ones it adds (`relations.walk_join`); it is mathspec's word.
 
@@ -534,6 +537,13 @@ The names the code uses for its own parts. The names a caller meets are in
 : A build turns the attached sources into the sink tables (`Assembly`,
   `assembly.py`), and a `BuiltModel` freezes it. The standing build is the
   `BuiltModel` an update starts from.
+
+**Share**
+: What one entry adds to the sink tables: a constraint's rows, its part of
+  the matrix and of the quadratic matrix; the objective's linear and
+  quadratic parts and its constant (`_ConstraintShare`, `_ObjectiveShare`,
+  `assembly.py`). A share is collapsed once its repeats are summed and its
+  zeros dropped (`_CollapsedShare`).
 
 **Splice**, **push** and **structure digest**
 : An update that changes only bounds, costs, constants and linear

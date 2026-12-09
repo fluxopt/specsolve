@@ -1304,7 +1304,7 @@ class TestCollapsingAShare:
         expected = summed.filter(nonzero)
 
         sizes = tuple(stacked.get_column(k).max() + 1 for k in keys)
-        share, _ = _collapsed(_sorted_query(stacked.lazy(), keys, sizes).collect(), keys, (), 'a share')
+        share = _collapsed(_sorted_query(stacked.lazy(), keys, sizes).collect(), keys, (), 'a share').table
 
         assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
 
