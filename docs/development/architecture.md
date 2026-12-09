@@ -494,14 +494,17 @@ The names the code uses for its own parts. The names a caller meets are in
   columns, or by position, keyed by that position, where it is dense
   (`AttachedSources.dense_values`).
 
-**Query builder**, **expression query** and **walk**
+**Query builder**, **expression query**, **condition query** and **walk**
 : `QueryBuilder` (`queries.py`) turns a program's expressions into polars
   lazy queries, as an expression's terms (`ExpressionTerms`). An expression
   query is one call of it: the builder, and where the expression stands —
   the context a message names, whether a product of two variables is
-  admitted, whether a quotient is reported (`_ExpressionQuery`). A walk reads a
-  table through a relation, which trades the dimensions the relation joins on
-  for the ones it adds (`relations.walk_join`); it is mathspec's word.
+  admitted, whether a quotient is reported (`_ExpressionQuery`). A condition
+  query turns one `where` into a boolean column of a table, joining each
+  leaf's parameter or relation onto the table once (`_ConditionQuery`,
+  `conditions.py`). A walk reads a table through a relation, which trades the
+  dimensions the relation joins on for the ones it adds
+  (`relations.walk_join`); it is mathspec's word.
 
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,

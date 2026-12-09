@@ -97,7 +97,7 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
 
 
 def _parameter_alias(parameter: str) -> str:
-    """The column a parameter's value is joined onto a walk's table under."""
+    """The column a parameter's value is joined onto a condition query's table under."""
     return f'__where {parameter}__'
 
 
@@ -113,13 +113,13 @@ def query_condition(
     atoms = (program.ParameterComparison, program.ParameterDefined, program.VariableDefined)
     names = {a.name for a in mask.conjuncts if isinstance(a, atoms)}
     certain = frozenset(name for name in names if _false_without_a_row(mask, name, scope))
-    walker = _ConditionWalk(scope, table, dims, certain, {_parameter_alias(name) for name in carried})
-    condition = walker.walk(mask.root)
-    return walker.table, condition
+    query = _ConditionQuery(scope, table, dims, certain, {_parameter_alias(name) for name in carried})
+    condition = query.condition(mask.root)
+    return query.table, condition
 
 
 @dataclass
-class _ConditionWalk:
+class _ConditionQuery:
     """One call of [`query_condition`][]: each leaf joins what it compares onto *table* once, under an alias.
 
     *certain* are the names the condition is false without; *serial* numbers
@@ -171,8 +171,8 @@ class _ConditionWalk:
         alias = f'__where {label} {next(self.serial)}__'
         return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
-    def walk(self, p: program.Condition) -> pl.Expr:
-        """*p* as a boolean column of the walk's table, its leaves joined on as they are reached."""
+    def condition(self, p: program.Condition) -> pl.Expr:
+        """*p* as a boolean column of the query's table, its leaves joined on as they are reached."""
         scope = self.scope
         if isinstance(p, program.ParameterComparison):
             column = pl.col(self._join_parameter(p.name))
@@ -277,13 +277,13 @@ class _ConditionWalk:
         if isinstance(p, program.BooleanLiteral):
             return pl.lit(value=p.value)
         if isinstance(p, program.ConditionReference):
-            return self.walk(p.body)
+            return self.condition(p.body)
         if isinstance(p, program.And):
-            return self.walk(p.left) & self.walk(p.right)
+            return self.condition(p.left) & self.condition(p.right)
         if isinstance(p, program.Or):
-            return self.walk(p.left) | self.walk(p.right)
+            return self.condition(p.left) | self.condition(p.right)
         if isinstance(p, program.Not):
-            return ~self.walk(p.operand).fill_null(value=False)
+            return ~self.condition(p.operand).fill_null(value=False)
         assert_never(p)
 
     def _compare_position(self, p: program.DimensionPosition) -> pl.Expr:
