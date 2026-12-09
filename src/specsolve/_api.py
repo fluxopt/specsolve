@@ -432,16 +432,7 @@ class Model:
             parquet.require('archive=')
             check_the_target(out)
         refuse_unknown_start(start, self._program)
-        read = (
-            read_start(
-                cast('Mapping[str, Mapping[str, Source]]', start),
-                self._program,
-                self._tidied,
-                self._standing('to start').attached.dimensions,
-            )
-            if isinstance(start, Mapping)
-            else start
-        )
+        read = self._read_start(start) if isinstance(start, Mapping) else start
         solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
@@ -455,18 +446,36 @@ class Model:
         self._clock.lap('readback')
         answered = replace(answered, _answer=replace(answered._answer, metrics=self._metrics(self._clock.run)))
         if out is not None:
-
-            def metrics() -> pl.DataFrame:
-                nonlocal answered
-                self._clock.lap('archive')
-                recorded = self._metrics(self._clock.run)
-                answered = replace(answered, _answer=replace(answered._answer, metrics=recorded))
-                return pl.DataFrame([recorded._asdict()], schema_overrides=METRICS_SCHEMA)
-
-            write_archive(out, self._spec, self._tidied, answer=answered._save, metrics=metrics)
-            answered = replace(answered, _sources=carried_sources(out, self._tidied))
-            self._clock.lap('archive')
+            answered = self._archive(out, answered)
         self._clock.next_run()
+        return answered
+
+    def _read_start(self, start: Start) -> dict[str, dict[str, pl.LazyFrame]]:
+        """*start*'s tables read against this build, as a solver takes them."""
+        return read_start(
+            cast('Mapping[str, Mapping[str, Source]]', start),
+            self._program,
+            self._tidied,
+            self._standing('to start').attached.dimensions,
+        )
+
+    def _archive(self, out: Path, answered: Result) -> Result:
+        """Write this model, what is attached to it now, and *answered* to *out*; *answered* with the row it recorded.
+
+        The metrics row is the last member written, so its ``archive_seconds``
+        covers every other one.
+        """
+
+        def metrics() -> pl.DataFrame:
+            nonlocal answered
+            self._clock.lap('archive')
+            recorded = self._metrics(self._clock.run)
+            answered = replace(answered, _answer=replace(answered._answer, metrics=recorded))
+            return pl.DataFrame([recorded._asdict()], schema_overrides=METRICS_SCHEMA)
+
+        write_archive(out, self._spec, self._tidied, answer=answered._save, metrics=metrics)
+        answered = replace(answered, _sources=carried_sources(out, self._tidied))
+        self._clock.lap('archive')
         return answered
 
     def _handoff(
@@ -674,16 +683,8 @@ class Model:
         model = self._standing('to hand over')
         found = self._solver.infeasible_subsystem()
         if found is None:
-            discrete = readback.discrete_variables(model)
-            if discrete and self._solver.name == 'highs':
-                raise SpecsolveError(
-                    f'HiGHS found no subsystem, and this model declares integer variables '
-                    f'({", ".join(discrete)}), so integrality may be what conflicts, which HiGHS can search '
-                    f'without. Solve with gurobi or xpress, which search with it.'
-                )
             raise SpecsolveError(
-                f'the model is infeasible, and the {self._solver.name} sink found no subsystem that explains it. The '
-                f"search runs under the solve's own solver_options, so a time limit there can stop it short."
+                _no_infeasible_subsystem_message(self._solver.name, readback.discrete_variables(model))
             )
         return readback.infeasible_subsystem(model, found)
 
@@ -773,6 +774,20 @@ class Model:
     def __exit__(self, *exc: object) -> Literal[False]:
         self.close()
         return False
+
+
+def _no_infeasible_subsystem_message(solver_name: str, discrete: Sequence[str]) -> str:
+    """Why an infeasible solve's solver found no subsystem."""
+    if discrete and solver_name == 'highs':
+        return (
+            f'HiGHS found no subsystem, and this model declares integer variables '
+            f'({", ".join(discrete)}), so integrality may be what conflicts, which HiGHS can search '
+            f'without. Solve with gurobi or xpress, which search with it.'
+        )
+    return (
+        f'the model is infeasible, and the {solver_name} sink found no subsystem that explains it. The '
+        f"search runs under the solve's own solver_options, so a time limit there can stop it short."
+    )
 
 
 def build(spec: SpecLike, sources: Mapping[str, Source]) -> Model:
