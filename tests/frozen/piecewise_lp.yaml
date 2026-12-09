@@ -55,19 +55,7 @@ piecewise_lp_lines-with-own-sources:
       both: {raises: DataError, says: exact only for a convex curve, matches: 'Not so at bp=1\.?$'}
 
 ragged_by_values:
-  spec:
-    dimensions: {snapshot: {dtype: int, ordered: true}, unit: {dtype: str}, bp: {dtype: int, ordered: true}}
-    parameters:
-      load: {dims: [snapshot]}
-      bp_x: {dims: [unit, bp], missing: absent}
-      bp_y: {dims: [unit, bp], missing: absent}
-    variables:
-      p: {dims: [snapshot, unit], bounds: {lower: 0, upper: 100}}
-      op_cost: {dims: [snapshot, unit], bounds: {lower: 0}}
-    piecewise:
-      cost_curve: {along: bp, dims: [snapshot, unit], links: {p: [p, bp_x], op_cost: [op_cost, bp_y, '>=']}, method: lp}
-    constraints: {balance: {dims: [snapshot], expression: 'sum(p, over=unit) == load'}}
-    objective: {sense: minimize, expression: sum(op_cost)}
+  spec: per_unit
   sources:
     snapshot: [0]
     unit: [a, b]
@@ -78,11 +66,11 @@ ragged_by_values:
   cases:
     a-ragged-curve-down-to-one-point-is-refused/values-parameter-with-two-points:
       why: Two points is one segment, and that is enough.
-      patch: {piecewise.cost_curve.where: bp_x}
+      patch: {parameters.bp_x.missing: absent, parameters.bp_y.missing: absent, piecewise.cost_curve.where: bp_x}
       both: {objective: 25.0}
 
 ragged_by_values-with-b_runs_one:
-  spec: ragged_by_values
+  spec: per_unit
   sources:
     snapshot: [0]
     unit: [a, b]
@@ -93,7 +81,7 @@ ragged_by_values-with-b_runs_one:
   cases:
     a-ragged-curve-down-to-one-point-is-refused/values-parameter:
       why: The count that decides is the curve's, not the dimension's; the refusal names the curve that is short.
-      patch: {piecewise.cost_curve.where: bp_x}
+      patch: {parameters.bp_x.missing: absent, parameters.bp_y.missing: absent, piecewise.cost_curve.where: bp_x}
       both: {raises: DataError, says: [needs at least two breakpoints, unit=b]}
 
 per_unit:

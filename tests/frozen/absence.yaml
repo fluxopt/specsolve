@@ -79,7 +79,7 @@ absent_variable:
       lp: true
       both: {primal: {x: {a: 25.0, b: 0.0}}}
 
-an-absent-scalar-variable-drops-the-row-that-uses-it:
+absent_scalar:
   spec:
     dimensions: {f: {dtype: str}}
     parameters: {cost: {dims: [f]}, budget: {dims: []}}
@@ -93,19 +93,9 @@ an-absent-scalar-variable-drops-the-row-that-uses-it:
       why: An absent variable takes its row with it at no dimension too, and a dropped row has no dual (#340).
       sources: {f: [a, b], cost: {f: [a, b], value: [1.0, 2.0]}, budget: 120.0}
       solve: {objective: 300.0, dual: {cap: []}}
-
-an-absent-scalar-variable-read-as-zero-keeps-the-row-that-reads-it-alone:
-  spec:
-    dimensions: {f: {dtype: str}}
-    parameters: {cost: {dims: [f]}, budget: {dims: []}}
-    variables:
-      x: {dims: [f], bounds: {lower: 0, upper: 100}}
-      slack: {dims: [], where: budget > 1000, missing: 0, bounds: {lower: 0, upper: 10}}
-    constraints: {cap: {dims: [], expression: slack <= budget}}
-    objective: {sense: maximize, expression: sum(x * cost)}
-  cases:
     an-absent-scalar-variable-read-as-zero-keeps-the-row-that-reads-it-alone:
       why: '`missing: 0` reads the absent `slack` as zero, so `slack <= budget` stays a row with no variable on it.'
+      patch: {constraints.cap.expression: slack <= budget, variables.slack.missing: 0}
       sources: {f: [a, b], cost: {f: [a, b], value: [1.0, 2.0]}, budget: 120.0}
       both: {columns: 2, rows: 1, objective: 300.0}
 

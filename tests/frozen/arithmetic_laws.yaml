@@ -79,25 +79,21 @@ over_two:
       both: {objective: 320.0}
 
 sparse_divisor:
-  spec:
-    dimensions: {f: {dtype: str}}
-    parameters: {d: {dims: [f], missing: 0}}
-    variables: {x: {dims: [f], bounds: {lower: 0, upper: 100}}}
-    constraints: {c: {dims: [f], expression: x / d <= 10}}
-    objective: {sense: maximize, expression: sum(x)}
+  spec: divisor
   sources: {f: [a, b], d: {f: [a], value: [2.0]}}
   cases:
     a-divisor-that-a-missing-row-makes-zero-is-refused-at-load/a-quotient:
       why: mathspec refuses the divisor before any data arrives, and a mask that reads another name guards nothing it can see (#312).
+      patch: {parameters.d.missing: 0}
       check: {raises: SchemaError, says: 'the divisor contains ''d'', which is declared missing: 0'}
     a-missing-row-under-a-divisor-reads-as-its-zero:
       why: 1 + d is 1 where d has no row, so the quotient divides by 1 there; x <= 10 * 3 at a and 10 * 1 at b.
-      patch: {constraints.c.expression: x / (1 + d) <= 10}
+      patch: {parameters.d.missing: 0, constraints.c.expression: x / (1 + d) <= 10}
       lp: true
       both: {objective: 40.0}
     a-sparse-divisor-has-an-escape/a-condition-on-the-row:
       why: Either spelling of "this coordinate has no row" lifts the refusal.
-      patch: {constraints.c.where: d}
+      patch: {parameters.d.missing: 0, constraints.c.where: d}
       lp: true
       both: {objective: 120.0}
 

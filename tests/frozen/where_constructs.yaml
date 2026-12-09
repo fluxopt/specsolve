@@ -43,6 +43,13 @@ per_unit:
         variables.follow: {dims: [unit], bounds: {lower: 0, upper: 1}, where: pick}
         objective.expression: sum(follow, over=unit)
       both: {columns: 4, objective: 2.0}
+    a-where-shifting-a-condition-reads-it-one-coordinate-back:
+      why: '`shift(live, along=step, offset=1)` is `live` at the step before, and only `a` has a step whose predecessor also runs.'
+      patch:
+        variables.pick.dims: [unit, step]
+        objective.expression: sum(sum(pick, over=unit), over=step)
+        variables.pick.where: live AND shift(live, along=step, offset=1)
+      both: {objective: 2.0}
 
 per_unit-with-no_p_min_at_c:
   spec: per_unit
@@ -59,30 +66,6 @@ per_unit-with-no_p_min_at_c:
     a-null-spreads-through-the-arithmetic-of-a-side:
       why: '`p_min + p_max` has no value where either operand has none; read as a zero it admits every unit, not the two with both rows.'
       patch: {variables.pick.where: p_min + p_max >= 1}
-      both: {objective: 2.0}
-
-per_unit_and_step:
-  spec:
-    dimensions: {unit: {dtype: str}, step: {dtype: int, ordered: true}}
-    parameters:
-      p_min: {dims: [unit], missing: absent}
-      p_max: {dims: [unit]}
-      live: {dims: [unit, step], dtype: bool, missing: false}
-    variables: {pick: {dims: [unit, step], bounds: {lower: 0, upper: 1}}}
-    objective: {sense: maximize, expression: 'sum(sum(pick, over=unit), over=step)'}
-  sources:
-    unit: [a, b, c]
-    step: [0, 1, 2, 3]
-    p_min: {unit: [a, b, c], value: [1.0, 4.0, 2.0]}
-    p_max: {unit: [a, b, c], value: [10.0, 6.0, 8.0]}
-    live:
-      unit: [a, a, a, a, b, b, b, b, c, c, c, c]
-      step: [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
-      value: [true, true, true, false, true, false, true, false, true, false, false, false]
-  cases:
-    a-where-shifting-a-condition-reads-it-one-coordinate-back:
-      why: '`shift(live, along=step, offset=1)` is `live` at the step before, and only `a` has a step whose predecessor also runs.'
-      patch: {variables.pick.where: 'live AND shift(live, along=step, offset=1)'}
       both: {objective: 2.0}
 
 everywhere:

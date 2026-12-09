@@ -1,37 +1,5 @@
 # sos: what a set must be at load, and the optimum a set restricts two sites choosing among four sizes to.
 # Unrestricted the sites take everything (39), an SOS2 set an adjacent pair each (26), an SOS1 set one member each (14).
-sizes:
-  spec:
-    dimensions: {site: {dtype: str}, size: {dtype: int, ordered: true}}
-    parameters: {value: {dims: [site, size]}, cap: {dims: [site, size]}}
-    variables: {take: {dims: [site, size], bounds: {lower: 0, upper: cap}}}
-    objective: {sense: maximize, expression: 'sum(sum(take * value, over=site), over=size)'}
-  cases:
-    a-malformed-set-is-a-load-error-naming-it/no-variable:
-      why: Everything about a set that is decidable without data is refused at load, in words that name it.
-      patch: {sos: {pick: {type: 1, variable: nope, along: size}}}
-      check: {raises: LanguageError, says: '''nope'' is not a declared variable'}
-    a-malformed-set-is-a-load-error-naming-it/no-dimension:
-      patch: {sos: {pick: {type: 1, variable: take, along: site2}}}
-      check: {raises: LanguageError, says: undeclared dimension 'site2'}
-    a-malformed-set-is-a-load-error-naming-it/a-dimension-the-variable-does-not-carry:
-      patch: {dimensions.other: {dtype: str}, sos: {pick: {type: 1, variable: take, along: other}}}
-      check: {raises: LanguageError, says: along 'other' is not a dim of variable 'take'}
-    a-malformed-set-is-a-load-error-naming-it/two-sets-over-one-variable:
-      patch: {sos: {pick: {type: 1, variable: take, along: size}, again: {variable: take, along: size, type: 2}}}
-      check: {raises: LanguageError, says: already carries the set declared by 'again'}
-    a-malformed-set-is-a-load-error-naming-it/third-order:
-      patch: {sos: {pick: {variable: take, along: size, type: 3}}}
-      check: {raises: LanguageError, says: 'Write type: 1 or 2'}
-    a-malformed-set-is-a-load-error-naming-it/open-below:
-      patch:
-        variables.take: {dims: [site, size], bounds: {upper: cap}}
-        sos: {pick: {type: 1, variable: take, along: size}}
-      check: {raises: LanguageError, says: has no lower bound}
-    a-malformed-set-is-a-load-error-naming-it/unknown-key:
-      patch: {sos: {pick: {type: 1, variable: take, along: size, kind: 1}}}
-      check: {raises: LanguageError, says: unknown key 'kind'}
-
 sos1:
   spec:
     dimensions: {site: {dtype: str}, size: {dtype: int, ordered: true}}
@@ -72,29 +40,34 @@ sos1:
       patch: {variables.take: {dims: [site, size], bounds: {lower: -1, upper: cap}}}
       lp: false
       both: {objective: 14.0}
-
-sos2:
-  spec:
-    dimensions: {site: {dtype: str}, size: {dtype: int, ordered: true}}
-    parameters: {value: {dims: [site, size]}, cap: {dims: [site, size]}}
-    variables: {take: {dims: [site, size], bounds: {lower: 0, upper: cap}}}
-    objective: {sense: maximize, expression: 'sum(sum(take * value, over=site), over=size)'}
-    sos: {pick: {variable: take, along: size, type: 2}}
-  sources:
-    site: [north, south]
-    size: [0, 1, 2, 3]
-    value:
-      site: [north, north, north, north, south, south, south, south]
-      size: [0, 1, 2, 3, 0, 1, 2, 3]
-      value: [1.0, 3.0, 2.0, 2.5, 5.0, 1.0, 4.0, 0.5]
-    cap:
-      site: [north, north, north, north, south, south, south, south]
-      size: [0, 1, 2, 3, 0, 1, 2, 3]
-      value: [4.0, 2.0, 3.0, 1.0, 1.0, 6.0, 2.0, 3.0]
-  cases:
+    a-malformed-set-is-a-load-error-naming-it/no-variable:
+      why: Everything about a set that is decidable without data is refused at load, in words that name it.
+      patch: {sos: {pick: {type: 1, variable: nope, along: size}}}
+      check: {raises: LanguageError, says: '''nope'' is not a declared variable'}
+    a-malformed-set-is-a-load-error-naming-it/no-dimension:
+      patch: {sos: {pick: {type: 1, variable: take, along: site2}}}
+      check: {raises: LanguageError, says: undeclared dimension 'site2'}
+    a-malformed-set-is-a-load-error-naming-it/a-dimension-the-variable-does-not-carry:
+      patch: {dimensions.other: {dtype: str}, sos: {pick: {type: 1, variable: take, along: other}}}
+      check: {raises: LanguageError, says: along 'other' is not a dim of variable 'take'}
+    a-malformed-set-is-a-load-error-naming-it/two-sets-over-one-variable:
+      patch: {sos: {pick: {type: 1, variable: take, along: size}, again: {variable: take, along: size, type: 2}}}
+      check: {raises: LanguageError, says: already carries the set declared by 'again'}
+    a-malformed-set-is-a-load-error-naming-it/third-order:
+      patch: {sos: {pick: {variable: take, along: size, type: 3}}}
+      check: {raises: LanguageError, says: 'Write type: 1 or 2'}
+    a-malformed-set-is-a-load-error-naming-it/open-below:
+      patch:
+        variables.take: {dims: [site, size], bounds: {upper: cap}}
+        sos: {pick: {type: 1, variable: take, along: size}}
+      check: {raises: LanguageError, says: has no lower bound}
+    a-malformed-set-is-a-load-error-naming-it/unknown-key:
+      patch: {sos: {pick: {type: 1, variable: take, along: size, kind: 1}}}
+      check: {raises: LanguageError, says: unknown key 'kind'}
     a-sos2-set-of-one-member-restricts-nothing:
       why: The lone member of the south's set is left alone rather than linked to a neighbour that does not exist and pinned to zero.
       patch:
+        sos.pick.type: 2
         parameters.live: {dims: [site, size], dtype: bool, missing: false}
         variables.take: {dims: [site, size], bounds: {lower: 0, upper: cap}, where: live}
       sources:
