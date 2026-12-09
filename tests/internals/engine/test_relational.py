@@ -975,7 +975,7 @@ class TestThePositionalHandoff:
     """The sink is handed positions, not an index column, and position is the whole contract."""
 
     def test_infinite_bounds_survive_the_handoff(self, relational_dispatch_data):
-        """An absent upper bound must reach HiGHS as infinity, not as a number."""
+        """An absent upper bound must reach HiGHS as infinity, not as a number (#2377)."""
         gens, load = relational_dispatch_data
         base = relational_dispatch_program()
         unbounded = replace(base, variables={'p': replace(base.variables['p'], upper=None)})
