@@ -678,6 +678,19 @@ class TestTheModelIsAskedBeforeItIsSliced:
         with pytest.raises(sps.errors.SpecsolveError, match='the model reads 3 ahead'):
             sps.solve_over(spec, {**span_sources(8), 'delay': delay}, WINDOW_AXIS)
 
+    def test_an_offset_table_with_no_rows_reaches_nowhere(self):
+        """A table with no rows has no least value, so a default of 0 needs no overlap; YAML cannot type its columns."""
+        spec = _window_with(
+            {
+                'dims': ['snapshot', 'generator'],
+                'expression': 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100',
+            },
+            delay={'dims': ['generator'], 'dtype': 'int', 'missing': 0},
+        )
+        empty = pl.DataFrame(schema={'generator': pl.String, 'value': pl.Int64})
+        runs = sps.solve_over(spec, {**span_sources(8), 'delay': empty}, WINDOW_AXIS)
+        assert runs.keys == [0, 4], 'two windows of four, with no overlap'
+
 
 #: Every shape `build` takes for a source that does not carry the axis: a number for a scalar parameter, a bare
 #: sequence for a dimension's labels, a `{label: value}` map. None is a table, so the axis has nothing to filter in it.
