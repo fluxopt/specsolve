@@ -196,15 +196,7 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
 def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
     """The sweep an archive holds under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
 
-    The typed key is matched on the text each row's ``slice`` holds rather
-    than placed by position, so an interrupted fold's archive reads back the
-    slices it finished; ``sweep.json`` holds the keys as the solve wrote them,
-    and a datetime key archived in UTC has another text of its own.
-
-    An undeclared expression is valued on each slice's rebuilt model. A slice
-    a carry wrote into is rebuilt from the saved primal of the slice before
-    it: from the seed alone it is another model wherever a ``where`` reads the
-    carried parameter.
+    An undeclared expression is valued on each slice's rebuilt model.
     """
     manifest = under / 'sweep.json'
     if not manifest.is_file():
@@ -214,60 +206,92 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
         )
     found = json.loads(manifest.read_text())
     keys = parquet.read(under / 'keys.parquet', columns=[found['key_name']]).to_series()
-    rows = {}
-    for file in ('record.parquet', 'metrics.parquet'):
-        apart = stored(under, file, 0).parent
-        if not (files := sorted(apart.glob('*.parquet'))):
-            raise LayoutError(
-                f'{str(under)!r} holds no slice under {apart.name!r}, so it is not a sweep this package wrote, or '
-                f'its first slice never landed. Every record here is written as the fold goes, one file per slice, '
-                f'whether or not a slice produced values.'
-            )
-        typed = pl.col('slice').replace_strict(found['keys'], keys, return_dtype=keys.dtype).alias(keys.name)
-        rows[file] = pl.concat([parquet.read(path) for path in files]).select(typed, pl.all())
+    rows = {file: _slice_rows(under, file, found['keys'], keys) for file in ('record.parquet', 'metrics.parquet')}
     spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
     assert axis is not None, 'an archive is read as a sweep only where it carries an axis'
-    tables = slice_tables(under, eager=eager)
-    reasons = read_reasons(under)
-    key_name = keys.name
-
-    def evaluate(expression: str | Mapping[str, object]) -> pl.DataFrame:
-        if touched := sorted(set(parameters_of(expression_node(spec, expression))) & set(axis.carry)):
-            raise SpecsolveError(
-                f'this expression reads {touched}, which the sweep carried from one slice into the next, and a '
-                f"carried value is a previous slice's answer rather than stored data — so it cannot be put back "
-                f'per slice from the archive. Re-run the sweep with sps.solve_over(spec, sources, axis) '
-                f'and evaluate on what comes back, or read a quantity over the sweep that reads no carried parameter.'
-            )
-        slicing = slice_sources(spec, sources, axis)
-        solved: dict[Label, dict[str, dict[str, pl.DataFrame]]] = {
-            key: {'primal': {}, 'dual': {}} for key in rows['record.parquet'][key_name]
-        }
-        for kind in ('primal', 'dual'):
-            for name, table in tables.get(kind, {}).items():
-                for part in table.pipe(collected).partition_by(key_name, maintain_order=True):
-                    solved[part[key_name][0]][kind][name] = part.drop(key_name)
-        pieces = []
-        no_duals = whole_kind_reason(reasons, 'dual')
-        for current in as_built(slicing.slices, slicing.carry, lambda before: solved[before.key]['primal']):
-            answered = solved.get(current.key, {})
-            if answered.get('primal'):
-                one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)
-                pieces.append(one(expression).select(pl.lit(current.key, dtype=keys.dtype).alias(key_name), pl.all()))
-        if not pieces:
-            raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
-        return pl.concat(pieces)
-
-    return Sweep(
-        key_name=key_name,
+    sweep = Sweep(
+        key_name=keys.name,
         records=rows['record.parquet'],
         metrics=rows['metrics.parquet'],
         spec=spec,
         sources=sources,
         axis=axis,
-        _slices=tables,
-        _reasons=reasons,
+        _slices=slice_tables(under, eager=eager),
+        _reasons=read_reasons(under),
         _outputs=read_outputs(under),
         _horizon=None if found['stitch'] is None else parquet.read(under / 'horizon.parquet').drop(RUN, strict=False),
-        _evaluate=evaluate,
     )
+    return replace(sweep, _evaluate=_sweep_evaluator(sweep, spec, sources, axis))
+
+
+def _slice_rows(under: Path, file: str, written: list[str], keys: pl.Series) -> pl.DataFrame:
+    """Every slice's row of *file*, a record or the metrics, under its typed key.
+
+    The key is matched on the text each row's ``slice`` holds rather than
+    placed by position, so an interrupted fold's archive reads back the slices
+    it finished; *written* holds the keys as the solve wrote them, and a
+    datetime key archived in UTC has another text of its own.
+    """
+    apart = stored(under, file, 0).parent
+    if not (files := sorted(apart.glob('*.parquet'))):
+        raise LayoutError(
+            f'{str(under)!r} holds no slice under {apart.name!r}, so it is not a sweep this package wrote, or '
+            f'its first slice never landed. Every record here is written as the fold goes, one file per slice, '
+            f'whether or not a slice produced values.'
+        )
+    typed = pl.col('slice').replace_strict(written, keys, return_dtype=keys.dtype).alias(keys.name)
+    return pl.concat([parquet.read(path) for path in files]).select(typed, pl.all())
+
+
+def _sweep_evaluator(
+    sweep: Sweep, spec: Spec, sources: Mapping[str, Source], axis: Axis
+) -> Callable[[str | Mapping[str, object]], pl.DataFrame]:
+    """One expression at every slice's solution, keyed by slice, nothing solved again.
+
+    A slice a carry wrote into is rebuilt from the saved primal of the slice
+    before it: from the seed alone it is another model wherever a ``where``
+    reads the carried parameter.
+    """
+    key_name = sweep.key_name
+
+    def evaluate(expression: str | Mapping[str, object]) -> pl.DataFrame:
+        _refuse_carried(spec, axis, expression)
+        slicing = slice_sources(spec, sources, axis)
+        solved = _solved_by_slice(sweep)
+        pieces = []
+        no_duals = whole_kind_reason(sweep._reasons, 'dual')
+        for current in as_built(slicing.slices, slicing.carry, lambda before: solved[before.key]['primal']):
+            answered = solved.get(current.key, {})
+            if answered.get('primal'):
+                one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)
+                key = pl.lit(current.key, dtype=sweep.records.schema[key_name]).alias(key_name)
+                pieces.append(one(expression).select(key, pl.all()))
+        if not pieces:
+            raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
+        return pl.concat(pieces)
+
+    return evaluate
+
+
+def _refuse_carried(spec: Spec, axis: Axis, expression: str | Mapping[str, object]) -> None:
+    """Refuse an expression that reads a parameter the sweep carried: its value is not stored per slice."""
+    if touched := sorted(set(parameters_of(expression_node(spec, expression))) & set(axis.carry)):
+        raise SpecsolveError(
+            f'this expression reads {touched}, which the sweep carried from one slice into the next, and a '
+            f"carried value is a previous slice's answer rather than stored data — so it cannot be put back "
+            f'per slice from the archive. Re-run the sweep with sps.solve_over(spec, sources, axis) '
+            f'and evaluate on what comes back, or read a quantity over the sweep that reads no carried parameter.'
+        )
+
+
+def _solved_by_slice(sweep: Sweep) -> dict[Label, dict[str, dict[str, pl.DataFrame]]]:
+    """Each recorded slice's primal and dual tables by name, without the key, under its key."""
+    key_name = sweep.key_name
+    solved: dict[Label, dict[str, dict[str, pl.DataFrame]]] = {
+        key: {'primal': {}, 'dual': {}} for key in sweep.records[key_name]
+    }
+    for kind in ('primal', 'dual'):
+        for name, table in sweep._slices.get(kind, {}).items():
+            for part in table.pipe(collected).partition_by(key_name, maintain_order=True):
+                solved[part[key_name][0]][kind][name] = part.drop(key_name)
+    return solved
