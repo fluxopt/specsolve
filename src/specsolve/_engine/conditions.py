@@ -15,7 +15,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, walk_join
+from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, relation_join
 from specsolve._engine.scope import UNIT, join_on, missing_value, position_column
 from specsolve._engine.terms import PRESENT, Presence, where_present
 from specsolve._messages import position_out_of_range_message, short_groups_message
@@ -224,9 +224,9 @@ class _ConditionQuery:
             )
             alias = self._join_reduction(
                 f'at {p.columns.name}',
-                lambda a: walk_join(passed.with_columns(pl.lit(value=True).alias(a)), relation, p.columns, dims, [a])[
-                    0
-                ],
+                lambda a: relation_join(
+                    passed.with_columns(pl.lit(value=True).alias(a)), relation, p.columns, dims, [a]
+                )[0],
                 scope.in_dimension_order(p.dims),
             )
             return pl.col(alias).fill_null(value=False)

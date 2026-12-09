@@ -67,17 +67,17 @@ def operator_grouped_sum(
     """Sum *array* through a declared relation, producing dimensions *into*.
 
     YAML: ``sum(p, over=generator, by=gen_bus[bus])``. *mappings* are the
-    walked columns' values as arrays over the dimensions the relation's key
+    joined columns' values as arrays over the dimensions the relation's key
     names — one dimension for a plain map, and one more per condition where the
-    key is several columns. The walked dimension is summed out and *into* holds
-    the group labels, one dimension per column walked to, so a walk to two columns is
+    key is several columns. The joined dimension is summed out and *into* holds
+    the group labels, one dimension per column joined to, so a join to two columns is
     one grouping onto their pair.
 
     A null value says the key belongs to no group, so its terms contribute
     nowhere. linopy refuses to group by NaN at all, so the operand is made
     absent at those keys and a declared label stands in for them — which is
     what lets a key of several columns leave one combination out without
-    dropping a whole label of any one dimension. A key missing *any* walked
+    dropping a whole label of any one dimension. A key missing *any* joined
     column belongs to no group.
 
     *joined* names the dimensions the key holds beside the one walked: they
@@ -375,7 +375,7 @@ def _per_group(offset: Any, groups: Any) -> Any:
 
     One lag per group — a lead time that differs by period, which a
     ``(period, timestep)`` model writes as an offset over ``period`` because
-    ``period`` is not the axis it walks. The group *is* the relation's value, so
+    ``period`` is not the axis it steps along. The group *is* the relation's value, so
     the lag a coordinate moves by is its group's, read through that relation:
     the pullback ``at()`` already is. Every other offset is returned as it
     came.

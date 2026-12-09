@@ -1,4 +1,4 @@
-"""A relation's table as a walk reads it, and the shifts along a dimension's own order.
+"""A relation's table as a relation join reads it, and the shifts along a dimension's own order.
 
 A `JoinColumns` names roles and an operand carries dimension names: this
 module is the one place a role becomes a column.
@@ -31,7 +31,7 @@ GROUP_SIZE = '__group size__'
 
 
 def landing(dim: str) -> str:
-    """The column a dimension a walk adds waits under until the one it drops is gone, as a self-map needs."""
+    """The column a dimension a relation join adds waits under until the one it drops is gone, as a self-map needs."""
     return f'__landing {dim}__'
 
 
@@ -43,7 +43,7 @@ def mapping(relations: Mapping[str, pl.LazyFrame], columns: program.JoinColumns)
     )
 
 
-def walk_join(
+def relation_join(
     table: pl.LazyFrame,
     mapping: pl.LazyFrame,
     columns: program.JoinColumns,

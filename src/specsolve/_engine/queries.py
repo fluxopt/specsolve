@@ -25,7 +25,7 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import landing, mapping, translate_term, walk_join, window_term
+from specsolve._engine.relations import landing, mapping, relation_join, translate_term, window_term
 from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
 from specsolve._engine.terms import (
     PRESENT,
@@ -313,9 +313,9 @@ class QueryBuilder:
             if not presence.keys:
                 return Presence(presence.narrow(reachable), fine)
             if all(i in presence.keys for i in a.joined_dims):
-                return Presence(*walk_join(presence.table, table, a, presence.keys))
+                return Presence(*relation_join(presence.table, table, a, presence.keys))
             widened = self.scope.widen(presence.table, presence.keys, p.dims)
-            return Presence(*walk_join(widened, table, a, p.dims))
+            return Presence(*relation_join(widened, table, a, p.dims))
 
         return tuple(pulled(x) for x in p.presences)
 
@@ -522,7 +522,7 @@ class _ExpressionQuery:
             operator = 'at(by=)' if lookup else f'sum(by=) over {list(columns.dropped_dims)}'
             refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, operator)
             relation = mapping(self.scope.attached.relations, columns)
-            table, dims = walk_join(p.table, relation, columns, p.dims, p.carried)
+            table, dims = relation_join(p.table, relation, columns, p.dims, p.carried)
             remapped = Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
             return (
                 replace(remapped, presences=self.builder._pulled_back(p, columns))

@@ -438,7 +438,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
 | `_engine/queries.py` | program → lazy queries, as terms |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, and where each is present |
-| `_engine/relations.py` | a relation's table as a walk reads it, and `shift` and `sum_back` |
+| `_engine/relations.py` | a relation's table as a relation join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
@@ -494,7 +494,7 @@ The names the code uses for its own parts. The names a caller meets are in
   columns, or by position, keyed by that position, where it is dense
   (`AttachedSources.dense_values`).
 
-**Query builder**, **expression query**, **condition query** and **walk**
+**Query builder**, **expression query**, **condition query** and **relation join**
 : `QueryBuilder` (`queries.py`) turns a program's expressions into polars
   lazy queries, as an expression's terms (`ExpressionTerms`). An expression
   query is one call of it: the builder, and where the expression stands —
@@ -502,9 +502,9 @@ The names the code uses for its own parts. The names a caller meets are in
   admitted, whether a quotient is reported (`_ExpressionQuery`). A condition
   query turns one `where` into a boolean column of a table, joining each
   leaf's parameter or relation onto the table once (`_ConditionQuery`,
-  `conditions.py`). A walk reads a table through a relation, which trades the
-  dimensions the relation joins on for the ones it adds
-  (`relations.walk_join`); it is mathspec's word.
+  `conditions.py`). A relation join matches a table to a relation on the
+  dimensions the call joins on, and trades them for the ones it adds
+  (`relations.relation_join`); join is mathspec's word.
 
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
@@ -619,6 +619,7 @@ Each word on the left is a retired name for a part of the code.
 | `left-hand side`, `left-hand sides` | the row's terms; activity, for their value at the solution |
 | `lhs` | the row's terms; `lhs` only for a constraint's left side as written |
 | `rhs` | constant, for a row's number; `rhs` only for a constraint's right side as written |
+| `walk`, `walked` | join, for reading a table through a relation (`relation_join`) |
 
 ## Extension checklists
 

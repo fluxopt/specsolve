@@ -219,7 +219,7 @@ class Assembly:
         """Build every entry, then freeze what they produced.
 
         A variable builds after the variables its ``where:`` reads, a cycle
-        ending the walk, and in the program's order otherwise. Quadratic
+        ending the search, and in the program's order otherwise. Quadratic
         constraints build last, so their rows are a contiguous tail a sink
         takes as a slice. The matrix and ``rows`` leave in ``(row, col)``
         order, as ``SinkTables`` promises its sinks.
