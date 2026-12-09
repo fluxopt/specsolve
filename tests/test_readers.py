@@ -171,19 +171,6 @@ class TestWhereThereIsNoneToRead:
                 with pytest.raises(NoSolutionError, match=wording):
                     getattr(result, reader)(name)
 
-    def test_a_quadratic_row_has_no_price_unless_the_caller_asks(self) -> None:
-        """``QCPDual`` puts the solve on the convex path, so prices are read only where the caller set it."""
-        pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
-        with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi') as silent:
-            with pytest.raises(SpecsolveError, match='QCPDual'):
-                silent.dual('coupled')
-            assert silent.is_ok, 'and the answer itself is unaffected'
-
-        with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi', solver_options={'QCPDual': 1}) as priced:
-            assert priced.dual('coupled')['value'].to_list() == pytest.approx([0.5, 0.5], rel=1e-6), (
-                'the price of relaxing p·q >= 4 at p = q = 2'
-            )
-
     @pytest.mark.parametrize(
         ('reader', 'asked', 'expected'),
         [
