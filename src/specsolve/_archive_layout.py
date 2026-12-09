@@ -23,7 +23,18 @@ import polars.selectors as cs
 
 from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES
-from specsolve._answer.layout import ANSWER_LAYOUT, other_layout, write_format, write_spec, write_whole
+from specsolve._answer.layout import (
+    ANSWER_LAYOUT,
+    FORMAT_FILE,
+    HORIZON_FILE,
+    KEYS_FILE,
+    MANIFEST_FILE,
+    METRICS_FILE,
+    other_layout,
+    write_format,
+    write_spec,
+    write_whole,
+)
 from specsolve._collect import collected
 from specsolve._inputs import as_program
 from specsolve._names import RESERVED_PREFIX, RUN, VALUE
@@ -46,6 +57,13 @@ if TYPE_CHECKING:
 #: Stamped in the archive's own ``format.json``.
 INPUTS_LAYOUT = 3
 
+#: The archive's one layout. ``axis.json`` also marks a sweep archive.
+SPEC_MEMBER = 'spec.yaml'
+AXIS_MEMBER = 'axis.json'
+CATALOG_MEMBER = 'catalog.parquet'
+SOURCES_DIR = 'sources'
+ANSWER_DIR = 'answer'
+
 
 def check_the_target(out: Path, *, resumable: bool = False) -> None:
     """Refuse a directory target that already holds something, before anything is solved.
@@ -55,7 +73,7 @@ def check_the_target(out: Path, *, resumable: bool = False) -> None:
     """
     if out.suffix == '.zip' or not out.is_dir() or not any(out.iterdir()):
         return
-    if resumable and (out / 'axis.json').is_file():
+    if resumable and (out / AXIS_MEMBER).is_file():
         if (other := other_layout(out, INPUTS_LAYOUT)) is not None:
             raise LayoutError(
                 f'{str(out)!r} holds a sweep archive whose spec and sources are {other}, and this package '
@@ -103,10 +121,10 @@ def write_archive(
     staging = _staging_for(out)
     part = staging / out.name
     tree = staging / 'tree' if zipped else part
-    member = 'answer/metrics.parquet'
+    member = f'{ANSWER_DIR}/{METRICS_FILE}'
     try:
         _write_inputs(tree, spec, tables, None, write)
-        answer(tree / 'answer', write)
+        answer(tree / ANSWER_DIR, write)
         _write_catalog(as_program(spec), tree, run, {})
         if zipped:
             _pack(tree, part)
@@ -148,21 +166,21 @@ def sweep_archive(
     write = _writer_for(run)
     staging = _staging_for(out) if zipped else None
     tree = out if staging is None else staging / 'tree'
-    answer = tree / 'answer'
+    answer = tree / ANSWER_DIR
     manifest = _sweep_manifest(keys, stitch, outputs)
-    stamped = (answer / 'sweep.json').exists()
+    stamped = (answer / MANIFEST_FILE).exists()
     try:
         _refuse_another_answer(answer, manifest)
         _refuse_other_inputs(tree, spec, tables, axis)
-        if not (tree / 'axis.json').is_file():
+        if not (tree / AXIS_MEMBER).is_file():
             _write_inputs(tree, spec, tables, axis, write)
         if not stamped:
             write_format(answer, outputs)
             write_spec(answer, spec)
-            write(keys.to_frame(), answer / 'keys.parquet')
+            write(keys.to_frame(), answer / KEYS_FILE)
             if stitch is not None:
-                write(stitch.horizon, answer / 'horizon.parquet')
-            (answer / 'sweep.json').write_text(json.dumps(manifest))
+                write(stitch.horizon, answer / HORIZON_FILE)
+            (answer / MANIFEST_FILE).write_text(json.dumps(manifest))
         yield answer, write
         dim = str(axis['dim'])
         _write_catalog(as_program(spec), tree, run, {dim: dim, keys.name: dim})
@@ -189,7 +207,7 @@ def _refuse_another_answer(answer: Path, manifest: Mapping[str, object]) -> None
 
     Called before anything is written, so a refused directory is left as it was found.
     """
-    if not (answer / 'sweep.json').exists():
+    if not (answer / MANIFEST_FILE).exists():
         return
     if (other := other_layout(answer)) is not None:
         raise LayoutError(
@@ -197,7 +215,7 @@ def _refuse_another_answer(answer: Path, manifest: Mapping[str, object]) -> None
             f'so it does not resume it. The layout changes before 1.0 and nothing reads another one back: '
             f'point archive= at an empty directory, or delete this one to solve it again.'
         )
-    found = json.loads((answer / 'sweep.json').read_text())
+    found = json.loads((answer / MANIFEST_FILE).read_text())
     if {**found, 'outputs': None} != {**manifest, 'outputs': None}:
         raise SpecsolveError(
             f'{str(answer)!r} holds a sweep keyed by {found["key_name"]!r} over {found["keys"]}, and '
@@ -222,15 +240,15 @@ def _refuse_other_inputs(
     compared as the table it is written as, since hashing it costs what
     writing it did.
     """
-    if not (tree / 'axis.json').is_file():
+    if not (tree / AXIS_MEMBER).is_file():
         return
-    differ = ['spec.yaml'] if (tree / 'spec.yaml').read_text() != spec.to_yaml() else []
-    stored_axis, asked_axis = json.loads((tree / 'axis.json').read_text()), json.loads(json.dumps(axis))
+    differ = [SPEC_MEMBER] if (tree / SPEC_MEMBER).read_text() != spec.to_yaml() else []
+    stored_axis, asked_axis = json.loads((tree / AXIS_MEMBER).read_text()), json.loads(json.dumps(axis))
     if stored_axis != asked_axis:
-        differ.append(f'axis.json (holding {stored_axis}, and this call asks for {asked_axis})')
-    stored = {member.stem: member for member in (tree / 'sources').glob('*.parquet')}
+        differ.append(f'{AXIS_MEMBER} (holding {stored_axis}, and this call asks for {asked_axis})')
+    stored = {member.stem: member for member in (tree / SOURCES_DIR).glob('*.parquet')}
     differ += [
-        f'sources/{name}.parquet'
+        f'{SOURCES_DIR}/{name}.parquet'
         for name in sorted(stored.keys() | tables.keys())
         if name not in stored.keys() & tables.keys()
         or not parquet.read(stored[name]).drop(RUN, strict=False).equals(tables[name].lazy().pipe(collected))
@@ -269,13 +287,13 @@ def _write_inputs(
     write: TableWriter,
 ) -> None:
     """The stamp, ``spec.yaml``, ``sources/`` and, for a sweep, ``axis.json``, into *tree*."""
-    (tree / 'sources').mkdir(parents=True, exist_ok=True)
+    (tree / SOURCES_DIR).mkdir(parents=True, exist_ok=True)
     write_format(tree, layout=INPUTS_LAYOUT)
-    (tree / 'spec.yaml').write_bytes(spec.to_yaml().encode())
+    (tree / SPEC_MEMBER).write_bytes(spec.to_yaml().encode())
     for name, source in tables.items():
-        write(source, tree / 'sources' / f'{name}.parquet')
+        write(source, tree / SOURCES_DIR / f'{name}.parquet')
     if axis is not None:
-        (tree / 'axis.json').write_text(json.dumps(axis))
+        (tree / AXIS_MEMBER).write_text(json.dumps(axis))
 
 
 def carried_sources(
@@ -284,7 +302,7 @@ def carried_sources(
     """The sources an answer archived at *out* carries: the path to each member of a directory, *tables* for a zip, which no path reaches."""
     if out.suffix == '.zip':
         return dict(tables)
-    return {name: out / 'sources' / f'{name}.parquet' for name in tables}
+    return {name: out / SOURCES_DIR / f'{name}.parquet' for name in tables}
 
 
 @dataclass(frozen=True)
@@ -308,7 +326,7 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     ``answer/horizon.parquet`` has a row though the spec declares nothing for it.
     """
     files = _catalog_files(program, tree)
-    horizon = 'answer/horizon.parquet'
+    horizon = f'{ANSWER_DIR}/{HORIZON_FILE}'
     if (tree / horizon).is_file():
         why = "the labels of the windowed dimension in each window's horizon, by window"
         files.append((horizon, _Cataloged('horizon', 'window', why, None, {})))
@@ -322,14 +340,14 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
         )
     ]
     schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
-    write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / 'catalog.parquet')
+    write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / CATALOG_MEMBER)
 
 
 #: The directories that hold one file per name of each kind: the sources, and each answer kind's own.
 _STORED_UNDER: Mapping[str, tuple[str, ...]] = {
-    **dict.fromkeys(('dimension', 'relation', 'parameter'), ('sources',)),
+    **dict.fromkeys(('dimension', 'relation', 'parameter'), (SOURCES_DIR,)),
     **{
-        entry: tuple(f'answer/{kind}' for kind, per in ENTRIES.items() if per.removeprefix('named ') == entry)
+        entry: tuple(f'{ANSWER_DIR}/{kind}' for kind, per in ENTRIES.items() if per.removeprefix('named ') == entry)
         for entry in ('variable', 'constraint', 'expression')
     },
 }
@@ -414,12 +432,12 @@ def _refuse_stray_or_missing_members(path: Path, found: Sequence[str]) -> None:
     strays = [
         member
         for member in found
-        if member not in {'spec.yaml', 'axis.json', 'catalog.parquet', 'format.json'}
-        and not member.startswith('answer/')
-        and not (member.startswith('sources/') and member.endswith('.parquet') and member.count('/') == 1)
+        if member not in {SPEC_MEMBER, AXIS_MEMBER, CATALOG_MEMBER, FORMAT_FILE}
+        and not member.startswith(f'{ANSWER_DIR}/')
+        and not (member.startswith(f'{SOURCES_DIR}/') and member.endswith('.parquet') and member.count('/') == 1)
     ]
-    if strays or 'spec.yaml' not in found:
-        what = f'holds {strays}' if strays else "has no 'spec.yaml'"
+    if strays or SPEC_MEMBER not in found:
+        what = f'holds {strays}' if strays else f'has no {SPEC_MEMBER!r}'
         raise LayoutError(
             f'{path} is not an archive: it {what}. One that archive= writes holds exactly '
             f"'spec.yaml', one 'sources/<key>.parquet' per key the file declares, "

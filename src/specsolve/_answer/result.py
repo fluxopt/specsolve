@@ -19,7 +19,7 @@ from specsolve._answer import (
     not_requested_message,
     whole_kind_reason,
 )
-from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons, write_spec
+from specsolve._answer.layout import SPEC_FILE, read_answer, write_answer, write_format, write_reasons, write_spec
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, unknown_name_message
@@ -718,7 +718,7 @@ def read_result(out: Path, *, eager: bool) -> Result:
         'an archive holds none. Solve the archived spec and sources again, sps.solve(result.spec, result.sources), '
         'and read dual_ray() off that answer.'
     )
-    spec = out / 'spec.yaml'
+    spec = out / SPEC_FILE
     return Result(
         replace(answer, tables=tables),
         Expressions(expressions, absent=named_reasons(answer.reasons, 'expression')),

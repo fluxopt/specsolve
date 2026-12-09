@@ -24,6 +24,8 @@ from specsolve._answer import (
     whole_kind_reason,
 )
 from specsolve._answer.layout import (
+    METRICS_FILE,
+    RECORD_FILE,
     read_reasons,
     row_of,
     stored,
@@ -93,12 +95,12 @@ class SliceFiles:
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:
         """The slice at *position* if it is done: its rows without the run, as one solved now has none, and its *primals*, unkeyed."""
-        if not (record := stored(self.directory, 'record.parquet', position)).exists():
+        if not (record := stored(self.directory, RECORD_FILE, position)).exists():
             return None
         files = {name: stored(self.directory, f'primal/{name}.parquet', position) for name in primals}
         return Answer(
             row_of(Record, record)._replace(specsolve_run=None),
-            row_of(Metrics, stored(self.directory, 'metrics.parquet', position))._replace(specsolve_run=None),
+            row_of(Metrics, stored(self.directory, METRICS_FILE, position))._replace(specsolve_run=None),
             {
                 'primal': {
                     name: parquet.read(file).drop(self.keys.name).lazy()
@@ -122,7 +124,7 @@ def slice_tables(directory: Path, *, eager: bool) -> dict[str, dict[str, pl.Lazy
             files = [
                 file
                 for file in sorted(named.glob('*.parquet'))
-                if stored(directory, 'record.parquet', int(file.stem)).exists()
+                if stored(directory, RECORD_FILE, int(file.stem)).exists()
             ]
             if files:
                 table = parquet.read(files).lazy() if eager else parquet.scan(files)

@@ -32,6 +32,20 @@ if TYPE_CHECKING:
 #: The layout of what an archive holds under its ``answer/``, a result's or a
 #: sweep's. A change to any of them raises it. Compared, never branched on.
 ANSWER_LAYOUT = 6
+FORMAT_FILE = 'format.json'
+
+#: The three files beside the tables: how the solve terminated, what reaching
+#: it cost, and the reasons behind whatever is deliberately not there.
+RECORD_FILE = 'record.parquet'
+#: The spec an answer came from, as the YAML it round-trips to.
+SPEC_FILE = 'spec.yaml'
+METRICS_FILE = 'metrics.parquet'
+REASONS_FILE = 'reasons.parquet'
+#: A sweep's manifest, its keys as their own type, and the coordinates
+#: of each window's horizon.
+MANIFEST_FILE = 'sweep.json'
+KEYS_FILE = 'keys.parquet'
+HORIZON_FILE = 'horizon.parquet'
 
 #: How an answer's writer puts one table at one path: [`write_whole`][], or
 #: the writer an archive hands it.
@@ -44,7 +58,7 @@ def write_format(directory: Path, outputs: Iterable[Output] | None = None, layou
     stamp: dict[str, object] = {'layout': layout, 'specsolve': installed_version('specsolve')}
     if outputs is not None:
         stamp['outputs'] = sorted(outputs)
-    (directory / 'format.json').write_text(json.dumps(stamp))
+    (directory / FORMAT_FILE).write_text(json.dumps(stamp))
 
 
 def read_outputs(directory: Path) -> frozenset[Output]:
@@ -53,12 +67,12 @@ def read_outputs(directory: Path) -> frozenset[Output]:
     A name this package has no output for is dropped rather than refused: a
     later specsolve added it, and the rest of the answer is in this layout.
     """
-    return frozenset(OUTPUTS).intersection(json.loads((directory / 'format.json').read_text())['outputs'])
+    return frozenset(OUTPUTS).intersection(json.loads((directory / FORMAT_FILE).read_text())['outputs'])
 
 
 def other_layout(directory: Path, layout: int = ANSWER_LAYOUT) -> str | None:
     """How *directory*'s stamp differs from *layout*, as a refusal names it, or ``None`` where it does not."""
-    file = directory / 'format.json'
+    file = directory / FORMAT_FILE
     stamp = json.loads(file.read_text()) if file.is_file() else {}
     found = stamp.get('layout')
     if found == layout:
@@ -91,7 +105,7 @@ def write_spec(directory: Path, spec: Spec | None) -> None:
     """*spec* as ``spec.yaml`` in *directory*; no file where there is none."""
     if spec is not None:
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / 'spec.yaml').write_text(spec.to_yaml())
+        (directory / SPEC_FILE).write_text(spec.to_yaml())
 
 
 def write_reasons(directory: Path, reasons: Reasons, write: TableWriter) -> None:
@@ -100,12 +114,12 @@ def write_reasons(directory: Path, reasons: Reasons, write: TableWriter) -> None
         {'kind': kind, 'name': name, 'reason': why} for kind, names in reasons.items() for name, why in names.items()
     ]
     if rows:
-        write(pl.DataFrame(rows), directory / 'reasons.parquet')
+        write(pl.DataFrame(rows), directory / REASONS_FILE)
 
 
 def read_reasons(directory: Path) -> dict[str, dict[str, str]]:
     """What [`write_reasons`][] wrote, as ``{kind: {name: reason}}``; empty where it wrote no file."""
-    file = directory / 'reasons.parquet'
+    file = directory / REASONS_FILE
     rows: list[tuple[str, str, str]] = (
         parquet.read(file, columns=['kind', 'name', 'reason']).rows() if file.is_file() else []
     )
@@ -126,8 +140,8 @@ def write_answer(under: Path, answer: Answer, write: TableWriter, position: int 
             write(table, stored(under, f'{kind}/{name}.parquet', position))
     if answer.metrics is not None:
         metrics = pl.DataFrame([answer.metrics._asdict()], schema=METRICS_SCHEMA)
-        write(metrics, stored(under, 'metrics.parquet', position))
-    write(pl.DataFrame([answer.record._asdict()], schema=RECORD_SCHEMA), stored(under, 'record.parquet', position))
+        write(metrics, stored(under, METRICS_FILE, position))
+    write(pl.DataFrame([answer.record._asdict()], schema=RECORD_SCHEMA), stored(under, RECORD_FILE, position))
 
 
 def read_answer(under: Path, *, eager: bool) -> Answer:
@@ -136,9 +150,9 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
     An archive's [`RUN`][] column is left on disk, so a table read out of one
     equals the table the solve returned.
     """
-    if not (under / 'record.parquet').is_file():
+    if not (under / RECORD_FILE).is_file():
         raise LayoutError(
-            f"{str(under)!r} holds no 'record.parquet', so it is not an answer this package wrote. Every one "
+            f'{str(under)!r} holds no {RECORD_FILE!r}, so it is not an answer this package wrote. Every one '
             f'carries that record whether or not the solve produced values.'
         )
     tables: dict[str, dict[str, pl.LazyFrame]] = {}
@@ -147,8 +161,8 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
         read = [parquet.read(file).lazy() if eager else parquet.scan(file) for file in files]
         tables[kind] = {file.stem: table.drop(RUN, strict=False) for file, table in zip(files, read, strict=True)}
     return Answer(
-        row_of(Record, under / 'record.parquet'),
-        row_of(Metrics, under / 'metrics.parquet'),
+        row_of(Record, under / RECORD_FILE),
+        row_of(Metrics, under / METRICS_FILE),
         tables,
         read_reasons(under),
     )

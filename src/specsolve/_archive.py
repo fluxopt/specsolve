@@ -20,10 +20,21 @@ from mathspec.program import parameters_of
 
 from specsolve import _parquet as parquet
 from specsolve._answer import whole_kind_reason
-from specsolve._answer.layout import ANSWER_LAYOUT, other_layout, read_outputs, read_reasons, stored
+from specsolve._answer.layout import (
+    ANSWER_LAYOUT,
+    HORIZON_FILE,
+    KEYS_FILE,
+    MANIFEST_FILE,
+    METRICS_FILE,
+    RECORD_FILE,
+    other_layout,
+    read_outputs,
+    read_reasons,
+    stored,
+)
 from specsolve._answer.result import read_result
 from specsolve._api import build
-from specsolve._archive_layout import INPUTS_LAYOUT, opened
+from specsolve._archive_layout import ANSWER_DIR, AXIS_MEMBER, INPUTS_LAYOUT, SOURCES_DIR, SPEC_MEMBER, opened
 from specsolve._collect import collected
 from specsolve._inputs import expression_node
 from specsolve._names import RUN
@@ -151,12 +162,12 @@ def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
             f"archive also holds 'axis.json', which names the axis and the carry the sweep ran with. A .zip "
             f'archive holds the same files as members.'
         )
-    spec = to_spec(under / 'spec.yaml')
+    spec = to_spec(under / SPEC_MEMBER)
     sources: dict[str, Source] = {
         member.stem: parquet.read(member).drop(RUN, strict=False) if eager else member
-        for member in sorted((under / 'sources').glob('*.parquet'))
+        for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
     }
-    axis_member = under / 'axis.json'
+    axis_member = under / AXIS_MEMBER
     axis = axis_from(json.loads(axis_member.read_text())) if axis_member.is_file() else None
     return ArchivedInputs(spec, sources, axis)
 
@@ -165,7 +176,7 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
     """The answer the archive *under* holds, carrying its inputs, an undeclared expression evaluated on a rebuilt model."""
     inputs = _inputs(under, archive, eager=eager)
     spec, sources = inputs.spec, inputs.sources
-    saved = under / 'answer'
+    saved = under / ANSWER_DIR
     if (other := other_layout(saved)) is not None:
         raise LayoutError(
             f'{str(archive)!r} holds an answer {other} and this package reads layout {ANSWER_LAYOUT}, so it '
@@ -198,21 +209,21 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
 
     An undeclared expression is valued on each slice's rebuilt model.
     """
-    manifest = under / 'sweep.json'
+    manifest = under / MANIFEST_FILE
     if not manifest.is_file():
         raise LayoutError(
-            f"{str(under)!r} holds no 'sweep.json', so it is not a sweep this package wrote. A single "
+            f'{str(under)!r} holds no {MANIFEST_FILE!r}, so it is not a sweep this package wrote. A single '
             f'solve writes no manifest.'
         )
     found = json.loads(manifest.read_text())
-    keys = parquet.read(under / 'keys.parquet', columns=[found['key_name']]).to_series()
-    rows = {file: _slice_rows(under, file, found['keys'], keys) for file in ('record.parquet', 'metrics.parquet')}
+    keys = parquet.read(under / KEYS_FILE, columns=[found['key_name']]).to_series()
+    rows = {file: _slice_rows(under, file, found['keys'], keys) for file in (RECORD_FILE, METRICS_FILE)}
     spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
     assert axis is not None, 'an archive is read as a sweep only where it carries an axis'
     sweep = Sweep(
         key_name=keys.name,
-        records=rows['record.parquet'],
-        metrics=rows['metrics.parquet'],
+        records=rows[RECORD_FILE],
+        metrics=rows[METRICS_FILE],
         spec=spec,
         sources=sources,
         axis=axis,
@@ -221,7 +232,7 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
         _outputs=read_outputs(under),
         _stitch=None
         if found['stitch'] is None
-        else Stitch(found['stitch']['dim'], parquet.read(under / 'horizon.parquet').drop(RUN, strict=False)),
+        else Stitch(found['stitch']['dim'], parquet.read(under / HORIZON_FILE).drop(RUN, strict=False)),
     )
     return replace(sweep, _evaluate=_sweep_evaluator(sweep, spec, sources, axis))
 
