@@ -88,47 +88,28 @@ class CarryRule:
         cls, program: Program, sources: Mapping[str, Source], parameter: str, variable: str, windowed: str | None
     ) -> CarryRule:
         """The carry ``parameter <- variable`` under an axis that advances along *windowed*, without reading data."""
-        if parameter not in program.parameters:
-            raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
-        if variable not in program.variables:
-            raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
-        over = list(program.parameters[parameter].dims)
-        source = list(program.variables[variable].dims)
-        if missing := [d for d in over if d not in source]:
-            raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
-                f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
-                f'parameter, so the parameter cannot be over more than the variable is.'
-            )
-        dropped = [d for d in source if d not in over]
-        if len(dropped) > 1:
-            raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
-                f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
-                f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
-                f'can see the math.'
-            )
+        dropped = _collapsed_dimension(program, parameter, variable)
         if parameter not in sources:
             raise SpecsolveError(
                 f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
                 f'start from: supply {parameter!r} in sources as the seed.'
             )
-        if windowed in over:
+        if windowed in program.parameters[parameter].dims:
             raise SpecsolveError(
                 f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
                 f'and no two windows hold the same labels: the rows one window solved are at labels the next '
                 f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
                 f"a window's horizon end."
             )
-        if dropped and dropped[0] != windowed:
+        if dropped is not None and dropped != windowed:
             advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
             raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} collapses {dropped[0]!r}, and {advance}: a carry hands '
+                f'carry {parameter!r} <- {variable!r} collapses {dropped!r}, and {advance}: a carry hands '
                 f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
-                f'along. Reduce {dropped[0]!r} in the YAML — a derived variable is where the linopy lane can see '
+                f'along. Reduce {dropped!r} in the YAML — a derived variable is where the linopy lane can see '
                 f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
             )
-        return cls(variable, dropped[0] if dropped else None)
+        return cls(variable, dropped)
 
     def handed_on(self, parameter: str, before: Slice, primals: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
         """What *before* hands the next slice through this carry: the row at its horizon end, never a lookahead row."""
@@ -143,6 +124,34 @@ class CarryRule:
                 f'value there to hand forward.'
             )
         return picked
+
+
+def _collapsed_dimension(program: Program, parameter: str, variable: str) -> str | None:
+    """The one dimension a carry of *variable* into *parameter* collapses, or ``None``; refuses a carry the spec cannot line up.
+
+    The checks that need the spec alone, before the seed and the axis are asked about.
+    """
+    if parameter not in program.parameters:
+        raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
+    if variable not in program.variables:
+        raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
+    over = list(program.parameters[parameter].dims)
+    source = list(program.variables[variable].dims)
+    if missing := [d for d in over if d not in source]:
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
+            f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
+            f'parameter, so the parameter cannot be over more than the variable is.'
+        )
+    dropped = [d for d in source if d not in over]
+    if len(dropped) > 1:
+        raise SpecsolveError(
+            f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
+            f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
+            f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
+            f'can see the math.'
+        )
+    return dropped[0] if dropped else None
 
 
 @dataclass(frozen=True)
