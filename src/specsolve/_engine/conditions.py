@@ -15,11 +15,11 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, walk_join
+from specsolve._engine.relations import Grouping, mapping, walk_join
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.shifts import translate_rows
 from specsolve._messages import position_out_of_range_message, short_groups_message
-from specsolve._names import CONSTANT, LABEL, POSITION, VALUE
+from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -87,7 +87,7 @@ def passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComp
     if not keys:
         carrier, condition = query_condition(scope, scope.product(()), program.Mask(atom), keys)
     else:
-        own = scope.attached.parameters[atom.name].rename({VALUE: _parameter_alias(atom.name)})
+        own = scope.attached.parameters[atom.name].rename({VALUE: InternalColumn.WHERE_PARAMETER.of(atom.name)})
         carrier, condition = query_condition(scope, own, program.Mask(atom), keys, (atom.name,))
     return carrier.filter(falsy_if_null(condition)).select(pl.len())
 
@@ -100,11 +100,6 @@ def passes_without_a_row(scope: Scope, atom: program.ParameterDefined | program.
 def counted_over_nothing(atom: program.CountComparison) -> bool:
     """Whether *atom* holds where the dimension it counts along has no label: its count is zero."""
     return pl.select(_COLUMN_COMPARISONS[atom.op](pl.lit(0), pl.lit(atom.value))).item()
-
-
-def _parameter_alias(parameter: str) -> str:
-    """The column a parameter's value is read from once it is joined onto a walk's table."""
-    return f'__where {parameter}__'
 
 
 def query_condition(
@@ -121,7 +116,9 @@ def query_condition(
     that reads the table verifies it ([`indices.in_position_order`][]).
     """
     certain = frozenset(name for name in _certain_names(mask) if _false_without_a_row(mask, name, scope))
-    walker = _ConditionWalk(scope, Carrier(table, tuple(_parameter_alias(name) for name in carried)), dims, certain)
+    walker = _ConditionWalk(
+        scope, Carrier(table, tuple(InternalColumn.WHERE_PARAMETER.of(name) for name in carried)), dims, certain
+    )
     condition = walker.walk(mask.root)
     return walker.carrier.table, condition
 
@@ -146,7 +143,7 @@ class _ConditionWalk:
     def _join_parameter(self, parameter: str) -> str:
         how: JoinStrategy = 'inner' if parameter in self.certain else 'left'
         return self.carrier.once(
-            _parameter_alias(parameter),
+            InternalColumn.WHERE_PARAMETER.of(parameter),
             lambda f, alias: self.scope.parameter_join(
                 f, parameter, self.dims, alias, f"where-parameter '{parameter}'", how
             ),
@@ -159,10 +156,10 @@ class _ConditionWalk:
     def _join_position(self, dimension: str) -> str:
         self._refuse_outside_table(f"dimension '{dimension}'", dimension)
         return self.carrier.once(
-            f'__where position {dimension}__',
+            InternalColumn.WHERE_POSITION.of(dimension),
             lambda f, alias: f.join(
                 self.scope.attached.dimensions[dimension].table.select(
-                    pl.col(LABEL).alias(dimension), pl.col(POSITION).alias(alias)
+                    pl.col(InternalColumn.LABEL).alias(dimension), pl.col(InternalColumn.POSITION).alias(alias)
                 ),
                 on=dimension,
                 how='left',
@@ -176,12 +173,14 @@ class _ConditionWalk:
         for dim in grouping.keys:
             self._refuse_outside_table(f"dimension '{dim}'", dim)
         _refuse_short_groups(p, grouping)
-        target = pl.lit(p.position) if p.position >= 0 else pl.col(GROUP_SIZE) + p.position
-        offset = pl.col(GROUP_RANK) - target
+        target = pl.lit(p.position) if p.position >= 0 else pl.col(InternalColumn.GROUP_SIZE) + p.position
+        offset = pl.col(InternalColumn.GROUP_RANK) - target
         return self.carrier.once(
-            f'__where position {p.name} by {p.partition.name}__',
+            InternalColumn.WHERE_GROUP_OFFSET.of(p.name, p.partition.name),
             lambda f, alias: f.join(
-                grouping.table.select(pl.col(LABEL).alias(p.name), *grouping.joined, offset.alias(alias)),
+                grouping.table.select(
+                    pl.col(InternalColumn.LABEL).alias(p.name), *grouping.joined, offset.alias(alias)
+                ),
                 on=list(grouping.keys),
                 how='left',
             ),
@@ -195,8 +194,9 @@ class _ConditionWalk:
         roles = shape.key or shape.roles
         assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
         value = pl.col(column) if column is not None else pl.lit(value=True)
+        read = (relation,) if column is None else (relation, column)
         return self.carrier.once(
-            f'__where relation {relation}.{column or ""}__',
+            InternalColumn.WHERE_RELATION.of(*read),
             lambda f, alias: f.join(
                 self.scope.attached.relations[relation].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), value.alias(alias)
@@ -213,7 +213,7 @@ class _ConditionWalk:
         """
         for dimension in on:
             self._refuse_outside_table(f'where {label}', dimension)
-        alias = f'__where {label} {next(self.serial)}__'
+        alias = InternalColumn.WHERE_REDUCTION.of(next(self.serial))
         return self.carrier.once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
     def walk(self, p: program.Condition) -> pl.Expr:
@@ -226,7 +226,7 @@ class _ConditionWalk:
         if isinstance(p, program.ExpressionComparison):
             left, right = (_values(self.scope, side) for side in (p.left, p.right))
             columns = tuple(
-                self._join_reduction('value', lambda a, v=values: v.rename({CONSTANT: a}), on)
+                self._join_reduction('value', lambda a, v=values: v.rename({InternalColumn.CONSTANT: a}), on)
                 for values, on in (left, right)
             )
             return _COLUMN_COMPARISONS[p.op](pl.col(columns[0]), pl.col(columns[1]))
@@ -269,7 +269,7 @@ class _ConditionWalk:
             if dtype == 'bool' or p.name not in self.scope.attached.given:
                 return defined
             given = self.carrier.once(
-                f'__where given {p.name}__',
+                InternalColumn.WHERE_GIVEN.of(p.name),
                 lambda f, alias: join_on(
                     f, self.scope.attached.given[p.name].with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'
                 ),
@@ -279,10 +279,12 @@ class _ConditionWalk:
             on = list(self.scope.program.variables[p.name].dims)
             coordinates = self.scope.variables[p.name].table.select(*on)
             if p.name in self.certain:
-                self.carrier.once(f'__where defined {p.name}__', lambda f, _: f.join(coordinates, on=on, how='semi'))
+                self.carrier.once(
+                    InternalColumn.WHERE_DEFINED.of(p.name), lambda f, _: f.join(coordinates, on=on, how='semi')
+                )
                 return pl.lit(value=True)
             flag = self.carrier.once(
-                f'__where defined {p.name}__',
+                InternalColumn.WHERE_DEFINED.of(p.name),
                 lambda f, alias: f.join(
                     coordinates.unique().with_columns(pl.lit(value=True).alias(alias)), on=on, how='left'
                 ),
@@ -302,7 +304,7 @@ class _ConditionWalk:
 
 
 def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple[str, ...]]:
-    """One side of a comparison of expressions as ``(dims…, CONSTANT)``, and the dimensions it is keyed by.
+    """One side of a comparison of expressions as ``(dims…, InternalColumn.CONSTANT)``, and the dimensions it is keyed by.
 
     Read by the query builder, so it cannot drift from the rows. Its terms
     are added so that a null spreads, which [`falsy_if_null`][] reads as false.
@@ -317,7 +319,7 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
     )
     dims = scope.spanned(terms.constant)
     added = builder.summed_onto(terms.constant, scope.product(dims), absent='spreads')
-    return added.select(*dims, CONSTANT), dims
+    return added.select(*dims, InternalColumn.CONSTANT), dims
 
 
 def _counted(scope: Scope, p: program.CountComparison, alias: str) -> pl.LazyFrame:
@@ -370,7 +372,7 @@ def _refuse_short_groups(p: program.DimensionPosition, grouping: Grouping) -> No
     """
     assert p.partition is not None
     needed = p.position + 1 if p.position >= 0 else -p.position
-    sizes = grouping.table.select(*grouping.key, GROUP_SIZE).unique().pipe(collected)
+    sizes = grouping.table.select(*grouping.key, InternalColumn.GROUP_SIZE).unique().pipe(collected)
     named = (row[0] if len(grouping.key) == 1 else row[:-1] for row in sizes.iter_rows() if row[-1] < needed)
     if short := sorted(str(group) for group in named):
         raise DataError(short_groups_message(p.name, p.partition.name, p.op, p.position, short))

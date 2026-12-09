@@ -49,7 +49,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sweep.axes import Stitch, bulleted
 from specsolve.errors import LayoutError, SpecsolveError
 
@@ -247,8 +247,14 @@ class SliceFiles:
 
     def read_back(self, position: int) -> Answer:
         """A done slice's record and metrics, with no tables, and with no run, as one solved now has none."""
-        row = {**parquet.read(row_file(self.directory, RECORD_FILE, position)).row(0, named=True), RUN: None}
-        metrics = {**parquet.read(row_file(self.directory, METRICS_FILE, position)).row(0, named=True), RUN: None}
+        row = {
+            **parquet.read(row_file(self.directory, RECORD_FILE, position)).row(0, named=True),
+            InternalColumn.RUN: None,
+        }
+        metrics = {
+            **parquet.read(row_file(self.directory, METRICS_FILE, position)).row(0, named=True),
+            InternalColumn.RUN: None,
+        }
         return Answer(row_of(Record, row, self.directory), row_of(Metrics, metrics, self.directory))
 
     def written(self, kind: str, position: int, names: Iterable[str]) -> dict[str, pl.DataFrame]:
@@ -272,7 +278,7 @@ class SliceFiles:
                 if not files:
                     continue
                 table = parquet.read(files).lazy() if eager else parquet.scan(files)
-                out.setdefault(kind, {})[named.name] = table.drop(RUN, strict=False)
+                out.setdefault(kind, {})[named.name] = table.drop(InternalColumn.RUN, strict=False)
         return out
 
 
@@ -877,7 +883,7 @@ def _opened_sweep(under: Path) -> Sweep:
         _outputs=read_outputs(under),
         _stitch=None
         if stitch is None
-        else Stitch(stitch['dim'], parquet.read(under / HORIZON_FILE).drop(RUN, strict=False)),
+        else Stitch(stitch['dim'], parquet.read(under / HORIZON_FILE).drop(InternalColumn.RUN, strict=False)),
     )
 
 

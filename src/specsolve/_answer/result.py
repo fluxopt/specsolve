@@ -26,7 +26,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
-from specsolve._names import SUBSYSTEM_BOUND, SUBSYSTEM_SENSE, VALUE
+from specsolve._names import RESERVED_PREFIX, VALUE, InternalColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -135,6 +135,13 @@ class ConstraintRow:
         constant: What the row's terms are compared against.
     """
 
+    #: The column of [`terms`][] that names each term's variable.
+    VARIABLE: ClassVar[str] = 'variable'
+    #: The column of [`terms`][] that holds each term's coordinate as one string.
+    COORDINATE: ClassVar[str] = 'coordinate'
+    #: The column of [`terms`][] that holds each term's coefficient.
+    COEFFICIENT: ClassVar[str] = 'coefficient'
+
     name: str
     coordinate: Mapping[str, object]
     terms: pl.DataFrame
@@ -166,10 +173,10 @@ class ConstraintRow:
         """``p: 300 (|coef| 1…50)`` per variable, in the row's own term order."""
         import polars as pl
 
-        grouped = self.terms.group_by('variable', maintain_order=True).agg(
+        grouped = self.terms.group_by(self.VARIABLE, maintain_order=True).agg(
             pl.len().alias('terms'),
-            pl.col('coefficient').abs().min().alias('low'),
-            pl.col('coefficient').abs().max().alias('high'),
+            pl.col(self.COEFFICIENT).abs().min().alias('low'),
+            pl.col(self.COEFFICIENT).abs().max().alias('high'),
         )
         return ', '.join(
             f'{variable}: {terms} (|coef| {_number(low)})'
@@ -201,11 +208,11 @@ class InfeasibleSubsystem:
     """
 
     #: The column of a constraint's table that holds each row's comparison,
-    #: ``<=``, ``>=`` or ``==``.
-    SENSE: ClassVar[str] = SUBSYSTEM_SENSE
+    #: ``<=``, ``>=`` or ``==``: the column the solver's rows hold it in, passed through.
+    SENSE: ClassVar[str] = InternalColumn.SENSE
     #: The column of a variable's table that says which of its bounds is in the
     #: subsystem, ``lower`` or ``upper``.
-    BOUND: ClassVar[str] = SUBSYSTEM_BOUND
+    BOUND: ClassVar[str] = f'{RESERVED_PREFIX}bound'
 
     constraints: Mapping[str, pl.DataFrame]
     bounds: Mapping[str, pl.DataFrame]

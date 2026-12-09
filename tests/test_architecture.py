@@ -686,6 +686,33 @@ class TestTheSinksAndTheSharedFunctions:
             f'or polars picks the engine and reorders the joins'
         )
 
+    def test_every_column_specsolve_names_is_named_in_one_module(self):
+        """A name spelled outside ``_names.InternalColumn`` is one no declared name is refused for, and one two meanings can share (#2374)."""
+        spelled = {
+            f'{path.relative_to(PKG).as_posix()}:{node.lineno}'
+            for path in _all_modules()
+            if path != PKG / '_names.py'
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value.startswith(('__', '#', 'specsolve_'))
+        }
+        assert not spelled, (
+            f'{sorted(spelled)} spell a column name of their own; add a member to _names.InternalColumn, '
+            f'under the prefix every declared name is refused'
+        )
+
+    def test_every_column_specsolve_names_is_reserved_and_one_per_member_and_parts(self):
+        """``InternalColumn.of`` joins its parts with a space, so a member with none keeps a space out of its own name (#2374)."""
+        import specsolve._names as names
+
+        spelled = [str(member) for member in names.InternalColumn]
+        assert [name for name in spelled if not re.fullmatch(f'{names.RESERVED_PREFIX}[a-z][a-z0-9_]*', name)] == [], (
+            'every member is the reserved prefix and lower-case words or numbers joined by underscores'
+        )
+        assert names.VALUE not in spelled, 'no member spells the one column every answer carries'
+        assert names.InternalColumn.ADDED.of('a', 'b') != names.InternalColumn.ADDED.of('a_b'), 'parts stay apart'
+
 
 def _phase_diagram() -> str:
     """The diagram of one build and solve, under "The phases" in docs/development/architecture.md."""

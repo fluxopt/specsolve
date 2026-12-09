@@ -15,8 +15,9 @@ import polars as pl
 
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed
-from specsolve._engine.scope import UNIT, join_on, position_column
-from specsolve._engine.terms import PRESENT, Presence, where_present
+from specsolve._engine.scope import join_on
+from specsolve._engine.terms import Presence, where_present
+from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -33,7 +34,7 @@ class Placement:
     Attributes:
         dims: The entry's dimensions, in the order it declares them.
         table: ``(dims…, index)`` in index order, one row per coordinate the
-            entry is built at; ``([`UNIT`][], index)`` for an entry over no
+            entry is built at; ``([`InternalColumn.UNIT`][], index)`` for an entry over no
             dimensions.
         start: The first solver index of the run.
         height: How many indices the run holds.
@@ -80,7 +81,7 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
     built to be filtered, wherever the free dimensions stand.
 
     Returns:
-        ``(dims…)``, or ``([`UNIT`][])`` over no dimensions, each column in
+        ``(dims…)``, or ``([`InternalColumn.UNIT`][])`` over no dimensions, each column in
         one chunk.
     """
     key = (condition, dims)
@@ -89,7 +90,7 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
         if condition_dims and len(condition_dims) < len(dims):
             scope.admitted[key] = _spread(scope, dims, condition_dims, admitted(scope, condition_dims, condition))
         else:
-            keys, position = dims or (UNIT,), '#position'
+            keys, position = dims or (InternalColumn.UNIT,), InternalColumn.ENTRY_POSITION
             kept = narrowed(scope, dims, condition).select(*keys, _position(scope, dims).alias(position))
             scope.admitted[key] = in_position_order(kept.pipe(collected), position).select(*keys).rechunk()
     return scope.admitted[key]
@@ -122,10 +123,10 @@ def table(
         free index is ``start`` plus its height, each column in one chunk, so
         a table of values by coordinate on it is written as one parquet row group
         rather than one per chunk the cross join left. With no dimensions it is
-        ``([`UNIT`][], index)``, the column a reader keys a scalar on, since selecting
+        ``([`InternalColumn.UNIT`][], index)``, the column a reader keys a scalar on, since selecting
         nothing drops the empty product's one row.
     """
-    keys, position = dims or (UNIT,), '#position'
+    keys, position = dims or (InternalColumn.UNIT,), InternalColumn.ENTRY_POSITION
     condition_dims = _condition_dims(dims, condition, presences)
     if presences and condition_dims and len(condition_dims) < len(dims):
         kept = table(scope, condition_dims, condition, position, 0, presences).select(*condition_dims)
@@ -159,7 +160,7 @@ def placement(
     reads ([`admitted`][], read already), where those crossed with the other
     dimensions are all the entry holds. An entry that a presence narrowed
     further, or whose condition reads every dimension, is keyed by them all.
-    A scalar's marker is its [`UNIT`][] column renamed, never a ``pl.lit()``:
+    A scalar's marker is its [`InternalColumn.UNIT`][] column renamed, never a ``pl.lit()``:
     a select of literals alone is length 1, so an absent scalar would come
     back present.
     """
@@ -172,22 +173,24 @@ def placement(
         kept = admitted(scope, condition_dims, condition)
         if kept.height * scope.attached.product_size(tuple(d for d in dims if d not in condition_dims)) == height:
             return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
-    coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
+    coordinates = (
+        table.select(*dims) if dims else table.select(pl.col(InternalColumn.UNIT).alias(InternalColumn.PRESENT))
+    )
     return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
 
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
     """*ordered*'s coordinates with *index* numbering its rows from *start*, each column in one chunk."""
     numbers = pl.int_range(start, start + pl.len(), dtype=pl.Int64).set_sorted().alias(index)
-    return ordered.select(*(dims or (UNIT,)), numbers).rechunk()
+    return ordered.select(*(dims or (InternalColumn.UNIT,)), numbers).rechunk()
 
 
 def nothing(scope: Scope, dims: tuple[str, ...], index: str) -> pl.DataFrame:
     """[`table`][]'s answer for an entry that holds no row, read without a query: no row, in its columns and dtypes.
 
-    With no dimensions that is ``([`UNIT`][], index)``, as [`table`][] keys a scalar.
+    With no dimensions that is ``([`InternalColumn.UNIT`][], index)``, as [`table`][] keys a scalar.
     """
-    schema = {d: scope.attached.dimensions[d].dtype for d in dims} if dims else {UNIT: pl.Int64}
+    schema = {d: scope.attached.dimensions[d].dtype for d in dims} if dims else {InternalColumn.UNIT: pl.Int64}
     return pl.DataFrame(schema=schema | {index: pl.Int64})
 
 
@@ -203,7 +206,7 @@ def _spread(
     scope: Scope, dims: tuple[str, ...], condition_dims: tuple[str, ...], survivors: pl.DataFrame
 ) -> pl.DataFrame:
     """Every coordinate of *dims* whose *condition_dims* coordinates are among *survivors*, in row-major order, each column in one chunk."""
-    position = '#position'
+    position = InternalColumn.ENTRY_POSITION
     placed = _in_index_order(scope, dims, condition_dims, survivors).select(
         *dims, _position(scope, dims).alias(position)
     )
@@ -229,7 +232,9 @@ def _in_index_order(
         on = seen if in_condition else ()
         if in_condition:
             seen = (*seen, *run)
-            part = survivors.lazy().select(*seen, *(scope.position_of(d).alias(position_column(d)) for d in run))
+            part = survivors.lazy().select(
+                *seen, *(scope.position_of(d).alias(InternalColumn.POSITION.of(d)) for d in run)
+            )
             if seen != condition_dims:
                 part = part.unique(maintain_order=True)
         else:
@@ -241,7 +246,7 @@ def _in_index_order(
 
 def _position(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
     """Each coordinate's [position][specsolve._attached.Positions] over a product table, which carries its dimensions' positions."""
-    return scope.attached.positions(dims).of(lambda d: pl.col(position_column(d)))
+    return scope.attached.positions(dims).of(lambda d: pl.col(InternalColumn.POSITION.of(d)))
 
 
 def in_position_order(materialised: pl.DataFrame, position: str) -> pl.DataFrame:
