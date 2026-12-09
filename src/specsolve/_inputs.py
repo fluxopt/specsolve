@@ -157,6 +157,21 @@ type Source = (
 )
 
 
+def is_dense_array(obj: object) -> bool:
+    """Whether *obj* is an ``xarray.DataArray``, the one shape recognised and not read."""
+    xr = sys.modules.get('xarray')
+    return xr is not None and isinstance(obj, xr.DataArray)
+
+
+def is_multi_indexed(obj: object) -> bool:
+    """Whether *obj* is a pandas Series carrying more than one index level."""
+    if 'pandas' not in sys.modules:
+        return False
+    import pandas as pd
+
+    return isinstance(obj, pd.Series) and obj.index.nlevels > 1
+
+
 def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:
     """One source as a lazy table, or ``None`` where it is not table-shaped; the one place a string is a parquet path.
 

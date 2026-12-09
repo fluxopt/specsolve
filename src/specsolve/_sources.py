@@ -8,7 +8,6 @@ own type.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -19,7 +18,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._inputs import as_table
+from specsolve._inputs import as_table, is_dense_array, is_multi_indexed
 from specsolve._messages import coordinates_text
 from specsolve._names import POSITION, VALUE
 from specsolve.errors import DataError
@@ -406,33 +405,30 @@ def parameter_table(
     and a bool stays boolean: a condition's truthiness is read off the column
     type.
     """
-    dims = p.dims
-    xr = sys.modules.get('xarray')
-    if xr is not None and isinstance(obj, xr.DataArray):
+    if is_dense_array(obj):
         raise DataError(
             f"{kind} '{name}': an xarray.DataArray is not a source. specsolve reads tables — "
             f'rows under named columns — and hands arrays back rather than taking them. Pass '
             f'array.to_series().reset_index() for a tidy table, whose columns attach by name. '
             f'Result.to_dataarray() is the way back out.'
         )
-    if 'pandas' in sys.modules:
-        import pandas as pd
+    if is_multi_indexed(obj):
+        raise DataError(
+            f"{kind} '{name}': a pandas Series with a MultiIndex is not a source. An index is "
+            f'a pandas idea with no counterpart in the tables a build reads, and its depth is a '
+            f"second claim about what '{name}' is over. Pass a tidy table carrying {[*p.dims, VALUE]} — "
+            f'series.reset_index() is the whole change.'
+        )
+    table = as_table(obj, p.dims)
+    return table if table is not None else _spread(name, obj, p.dims, sources, kind)
 
-        if isinstance(obj, pd.Series) and obj.index.nlevels > 1:
-            raise DataError(
-                f"{kind} '{name}': a pandas Series with a MultiIndex is not a source. An index is "
-                f'a pandas idea with no counterpart in the tables a build reads, and its depth is a '
-                f"second claim about what '{name}' is over. Pass a tidy table carrying {[*dims, VALUE]} — "
-                f'series.reset_index() is the whole change.'
-            )
-    if (table := as_table(obj, dims)) is not None:
-        return table
+
+def _spread(
+    name: str, obj: Source, dims: Sequence[str], sources: Mapping[str, pl.DataFrame], kind: str
+) -> pl.LazyFrame:
+    """A parameter written as plain Python, spread over *dims*: a ``{label: value}`` map, a sequence, or one number."""
     if isinstance(obj, (bool, int, float)):
-        dtype = pl.Boolean if isinstance(obj, bool) else pl.Int64 if isinstance(obj, int) else pl.Float64
-        spread = pl.LazyFrame({'__one__': [0]})
-        for dim in dims:
-            spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
-        return spread.drop('__one__').with_columns(pl.lit(obj, dtype=dtype).alias(VALUE))
+        return _broadcast(name, obj, dims, sources, kind)
     if isinstance(obj, Collection) and not isinstance(obj, (str, bytes)):
         if len(dims) != 1:
             said = (
@@ -459,6 +455,17 @@ def parameter_table(
         f'{[*dims, VALUE]} (polars, pyarrow, pandas), a parquet path, or the '
         f'plain-Python shapes: a dict, a sequence, or one number.'
     )
+
+
+def _broadcast(
+    name: str, value: bool | float, dims: Sequence[str], sources: Mapping[str, pl.DataFrame], kind: str
+) -> pl.LazyFrame:
+    """One number over every coordinate of *dims*, in the column type of its Python type."""
+    dtype = pl.Boolean if isinstance(value, bool) else pl.Int64 if isinstance(value, int) else pl.Float64
+    spread = pl.LazyFrame({'__one__': [0]})
+    for dim in dims:
+        spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
+    return spread.drop('__one__').with_columns(pl.lit(value, dtype=dtype).alias(VALUE))
 
 
 def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> pl.Series:
