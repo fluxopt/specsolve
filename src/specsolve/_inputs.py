@@ -67,14 +67,26 @@ def as_program(spec: SpecLike) -> Program:
             f"Expand it first: to_spec(spec).expand('piecewise') keeps every sos: block for a sink that "
             f'takes a set, and to_spec(spec).expand() expands the sets into binaries too.'
         )
-    flat = (
+    _refuse_case_collisions(program)
+    _refuse_reserved_names(program)
+    _refuse_a_dimension_named_value(program)
+    return program
+
+
+def _one_namespace(program: Program) -> tuple[tuple[str, str], ...]:
+    """Every entry outside ``constraints:`` as ``(kind, name)``, the namespace in which no two names may be one."""
+    return (
         *(('dimension', name) for name in program.dimensions),
         *(('relation', name) for name in program.relations),
         *(('parameter', name) for name in program.parameters),
         *(('variable', name) for name in program.variables),
         *(('named expression', name) for name in program.expressions),
     )
-    for namespace in (flat, tuple(('constraint', name) for name in program.constraints)):
+
+
+def _refuse_case_collisions(program: Program) -> None:
+    """Refuse two entries of one namespace whose names differ only by case: an answer writes each as a file."""
+    for namespace in (_one_namespace(program), tuple(('constraint', name) for name in program.constraints)):
         seen: dict[str, tuple[str, str]] = {}
         for kind, name in namespace:
             if (earlier := seen.get(name.casefold())) is not None:
@@ -87,8 +99,12 @@ def as_program(spec: SpecLike) -> Program:
                     f"beside 'p'."
                 )
             seen[name.casefold()] = (kind, name)
+
+
+def _refuse_reserved_names(program: Program) -> None:
+    """Refuse a name that starts with ``specsolve_``, in any letter case, wherever the spec declares it."""
     named_by = (
-        *((f"{kind} '{name}'", name) for kind, name in flat),
+        *((f"{kind} '{name}'", name) for kind, name in _one_namespace(program)),
         *(
             (f"column '{role}' of relation '{relation}'", role)
             for relation, declared in program.relations.items()
@@ -100,6 +116,10 @@ def as_program(spec: SpecLike) -> Program:
     )
     for which, name in named_by:
         refuse_reserved(name, which)
+
+
+def _refuse_a_dimension_named_value(program: Program) -> None:
+    """Refuse a dimension named ``value`` in any letter case: query engines read column names without case."""
     for name in program.dimensions:
         if name.casefold() == VALUE:
             raise SpecsolveError(
@@ -107,7 +127,6 @@ def as_program(spec: SpecLike) -> Program:
                 f"dimensions in a parameter's table and in every table an answer comes back as. Query engines "
                 f'read column names without case, so the two columns would collide in any letter case. Rename it.'
             )
-    return program
 
 
 def expression_node(spec: Spec, expression: str | Mapping[str, object]) -> Expression:
