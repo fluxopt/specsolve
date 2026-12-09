@@ -153,3 +153,55 @@ cases:
     id: the-reserved-prefix-is-refused-in-any-letter-case/specSolve_p
     patch: {variables.specSolve_p: {dims: [t], bounds: {lower: 0, upper: 10}}}
     expect: {raises: SpecsolveError, matches: "^variable 'specSolve_p' starts with 'specsolve_', which is reserved"}
+  - &a_scratch_name
+    id: a-dimension-named-like-a-column-a-window-or-a-shift-adds-builds/__lag
+    why: A column a window or a shift adds is named under the specsolve_ prefix, so a dimension called
+      __lag is none of them; a covers each period with its own unit, b every second one (#2374).
+    spec:
+      dimensions: {__lag: {dtype: str}, t: {dtype: int, ordered: true}}
+      parameters: {width: {dims: [__lag], dtype: int}, lead: {dims: [__lag], dtype: int}, need: {dims: [__lag, t]}}
+      variables: {x: {dims: [__lag, t], bounds: {lower: 0}}}
+      constraints:
+        window: {dims: [__lag, t], expression: 'sum_back(x, along=t, window=width) >= need'}
+        moved: {dims: [__lag, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}
+      objective: {sense: minimize, expression: sum(x)}
+    sources:
+      __lag: [a, b]
+      t: [0, 1, 2]
+      width: {__lag: [a, b], value: [1, 2]}
+      lead: {__lag: [a, b], value: [1, 1]}
+      need: {__lag: [a, a, a, b, b, b], t: [0, 1, 2, 0, 1, 2], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}
+    call: solve
+    expect: {objective: 5.0}
+  - <<: *a_scratch_name
+    id: a-dimension-named-like-a-column-a-window-or-a-shift-adds-builds/__width
+    spec:
+      dimensions: {__width: {dtype: str}, t: {dtype: int, ordered: true}}
+      parameters: {width: {dims: [__width], dtype: int}, lead: {dims: [__width], dtype: int}, need: {dims: [__width, t]}}
+      variables: {x: {dims: [__width, t], bounds: {lower: 0}}}
+      constraints:
+        window: {dims: [__width, t], expression: 'sum_back(x, along=t, window=width) >= need'}
+        moved: {dims: [__width, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}
+      objective: {sense: minimize, expression: sum(x)}
+    sources:
+      __width: [a, b]
+      t: [0, 1, 2]
+      width: {__width: [a, b], value: [1, 2]}
+      lead: {__width: [a, b], value: [1, 1]}
+      need: {__width: [a, a, a, b, b, b], t: [0, 1, 2, 0, 1, 2], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}
+  - <<: *a_scratch_name
+    id: a-dimension-named-like-a-column-a-window-or-a-shift-adds-builds/__offset
+    spec:
+      dimensions: {__offset: {dtype: str}, t: {dtype: int, ordered: true}}
+      parameters: {width: {dims: [__offset], dtype: int}, lead: {dims: [__offset], dtype: int}, need: {dims: [__offset, t]}}
+      variables: {x: {dims: [__offset, t], bounds: {lower: 0}}}
+      constraints:
+        window: {dims: [__offset, t], expression: 'sum_back(x, along=t, window=width) >= need'}
+        moved: {dims: [__offset, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}
+      objective: {sense: minimize, expression: sum(x)}
+    sources:
+      __offset: [a, b]
+      t: [0, 1, 2]
+      width: {__offset: [a, b], value: [1, 2]}
+      lead: {__offset: [a, b], value: [1, 1]}
+      need: {__offset: [a, a, a, b, b, b], t: [0, 1, 2, 0, 1, 2], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}

@@ -409,33 +409,6 @@ class TestTheNamesAModelMayNotTake:
             assert result.objective == pytest.approx(3.0), 'each label meets its need, whatever the dimension is called'
             assert result.dual('meet').height == 2, 'and the row reads back once per label'
 
-    @pytest.mark.parametrize('name', ['__lag', '__width', '__offset'], ids=str)
-    def test_a_dimension_named_like_a_column_a_window_or_a_shift_adds_builds(self, name):
-        """A column a build adds is named under the ``specsolve_`` prefix, so a dimension called ``__lag`` is none of them (#2374)."""
-        spec = {
-            'dimensions': {name: {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-            'parameters': {
-                'width': {'dims': [name], 'dtype': 'int'},
-                'lead': {'dims': [name], 'dtype': 'int'},
-                'need': {'dims': [name, 't']},
-            },
-            'variables': {'x': {'dims': [name, 't'], 'bounds': {'lower': 0}}},
-            'constraints': {
-                'window': {'dims': [name, 't'], 'expression': 'sum_back(x, along=t, window=width) >= need'},
-                'moved': {'dims': [name, 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) <= 10'},
-            },
-            'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-        }
-        sources = {
-            name: ['a', 'b'],
-            't': [0, 1, 2],
-            'width': pl.DataFrame({name: ['a', 'b'], 'value': [1, 2]}),
-            'lead': pl.DataFrame({name: ['a', 'b'], 'value': [1, 1]}),
-            'need': pl.DataFrame({name: ['a', 'a', 'a', 'b', 'b', 'b'], 't': [0, 1, 2] * 2, 'value': [1.0] * 6}),
-        }
-        with sps.solve(spec, sources) as result:
-            assert result.objective == pytest.approx(5.0), 'a covers each period with its own unit, b every second one'
-
     @pytest.mark.parametrize('verb', ['check', 'build', 'solve', 'archive'], ids=str)
     def test_every_verb_refuses_a_case_pair_rather_than_only_the_front_one(self, verb, tmp_path):
         """A rule only `check` enforced is one `solve` walks past."""
