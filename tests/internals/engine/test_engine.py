@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -179,13 +180,24 @@ class TestWhatABuildSkips:
         assert not left, f'the build reads {left}, where the data settled every region of it'
 
 
-#: `a` is zero at `i = 1` and `z` is zero everywhere, so a product with either leaves exact zeros.
+#: `a` is zero at `i = 1` and `z` everywhere; `za` is zero where it has a row, `d` a zero divisor, `big` an infinity.
 ZERO_TERMS_SPEC = {
     'dimensions': {'i': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'a': {'dims': ['i']}, 'z': {'dims': ['i']}},
+    'parameters': {
+        'a': {'dims': ['i']},
+        'z': {'dims': ['i']},
+        'za': {'dims': ['i'], 'missing': 'absent'},
+        'd': {'dims': ['i']},
+        'big': {'dims': ['i']},
+    },
     'variables': {
         'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
         'v': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
+        'w': {'dims': ['i'], 'where': 'a > 0', 'missing': 0, 'bounds': {'lower': 0, 'upper': 10}},
+    },
+    'expressions': {
+        'av': {'dims': ['i'], 'expression': 'a * v'},
+        'k': {'dims': ['i'], 'cases': {'positive': {'when': 'a > 0', 'expression': 'v'}}, 'otherwise': '(v / d) * z'},
     },
     'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(v)'},
 }
@@ -193,6 +205,9 @@ ZERO_TERMS_SOURCES = {
     'i': [0, 1, 2],
     'a': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 0.0, 2.0]}),
     'z': pl.DataFrame({'i': [0, 1, 2], 'value': [0.0, 0.0, 0.0]}),
+    'za': pl.DataFrame({'i': [0, 1], 'value': [0.0, 0.0]}),
+    'd': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 0.0, 1.0]}),
+    'big': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, math.inf, 1.0]}),
 }
 
 
@@ -221,6 +236,14 @@ class TestWhatABuildStacks:
         spec = ZERO_TERMS_SPEC | {'constraints': {'row': {'dims': ['i'], 'expression': expression}}}
         stacked = _stacked(monkeypatch, spec, ZERO_TERMS_SOURCES, rows=True)
         assert stacked == [terms], f'{expression} stacked {stacked} terms, not {terms}'
+
+    def test_only_an_exact_zero_leaves_a_term(self):
+        """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""
+        terms = pl.LazyFrame({COEFF: [0.0, None, math.nan, 2.0, -0.0]})
+        kept = assembly._without_zeros(terms).collect()[COEFF].to_list()
+        assert kept[0] is None, 'a null stays for the refusal of a divisor with no value'
+        assert math.isnan(kept[1]), 'a NaN stays for the refusal of a coefficient that is not finite'
+        assert kept[2:] == [2.0], 'every zero leaves, a negative zero too'
 
     def test_a_variable_times_a_difference_stacks_one_term_per_cell(self, monkeypatch):
         """Distributed, the row stacked one table per parameter and summed the copies at assembly."""
@@ -253,22 +276,62 @@ class TestWhatABuildStacks:
 
 # --- shortcuts ---
 
-#: `a` is zero at `i = 1`, so `a * v` leaves a term with an exact zero coefficient.
-ZEROS_SPEC = raw_of("""
-dimensions: {i: {dtype: int, ordered: true}}
-parameters: {a: {dims: [i]}}
-variables: {x: {dims: [i], bounds: {lower: 0, upper: 10}}, v: {dims: [i], bounds: {lower: 0, upper: 10}}}
-constraints: {row: {dims: [i], expression: x >= a * v}}
-objective: {sense: minimize, expression: sum(x) + sum(v)}
-""")
-FOLDED_SPEC = COEFFICIENT_FOLD_SPEC | {'constraints': {'row': {'dims': ['i'], 'expression': '(x + s) * (a + e) <= 10'}}}
+
+def _folded(row: str, objective: str | None = None, **expressions: Any) -> Any:
+    """`COEFFICIENT_FOLD_SPEC` with *row* as its one constraint, for `_one_coefficient` switched off."""
+    spec = COEFFICIENT_FOLD_SPEC | {
+        'constraints': {'row': {'dims': ['i', 'j'] if 'y' in row else ['i'], 'expression': row}}
+    }
+    spec['expressions'] = {**COEFFICIENT_FOLD_SPEC['expressions'], **expressions}
+    if objective:
+        spec['objective'] = {'sense': 'minimize', 'expression': objective}
+    return pytest.param(spec, COEFFICIENT_FOLD_SOURCES, queries, '_one_coefficient')
+
+
+def _zeros(constraints: str | dict, objective: str | None = None) -> Any:
+    """`ZERO_TERMS_SPEC` with *constraints*, for `_without_zeros` switched off."""
+    rows = {'row': {'dims': ['i'], 'expression': constraints}} if isinstance(constraints, str) else constraints
+    spec = ZERO_TERMS_SPEC | {'constraints': rows}
+    if objective:
+        spec['objective'] = {'sense': 'minimize', 'expression': objective}
+    return pytest.param(spec, ZERO_TERMS_SOURCES, assembly, '_without_zeros')
+
+
+REGION_K = {'k': {'dims': ['i'], 'cases': {'flagged': {'when': 'flag', 'expression': 'a + b'}}, 'otherwise': 0}}
+SHORTCUTS = {
+    'folded-a-difference-over-one-set-of-dimensions': _folded('x * (a - b) <= 10'),
+    'folded-terms-over-different-dimensions': _folded('y * (a + c) <= 10'),
+    'folded-a-term-absent-at-a-coordinate': _folded('x * (a + d) <= 10'),
+    'folded-terms-from-regions-of-cases': _folded('x * (capped + b) <= 10'),
+    'folded-scalars': _folded('x * (s + r) <= 10'),
+    'folded-the-sum-on-the-left': _folded('(a - b) * x <= 10'),
+    'folded-a-divisor-over-a-missing-row': _folded('x * (a + b / (1 + e)) <= 10'),
+    'folded-a-constant-beside-the-variable-reads-each-term': _folded('(x + s) * (a + e) <= 10'),
+    'folded-a-constant-beside-the-variable-keeps-each-region': _folded('x + (x + s) * k <= 10', **REGION_K),
+    'folded-a-quadratic-times-a-folded-sum': _folded('x >= 1', 'sum(x * x * (a - b))'),
+    'zero-a-row-held-by-its-own-variable': _zeros('x >= a * v'),
+    'zero-a-factor-zero-at-every-row': _zeros('x >= z * v'),
+    'zero-a-factor-zero-at-every-row-it-has-keeps-its-presence': _zeros('x >= za * v'),
+    'zero-a-row-of-only-zeros-with-no-variable-of-its-own': _zeros('a * v >= 1'),
+    'zero-a-variable-that-reads-zero-where-it-is-absent': _zeros('w + a * v >= 1'),
+    'zero-a-named-product-the-row-it-holds-built-first': _zeros(
+        {'held': {'dims': ['i'], 'expression': 'x >= av'}, 'unheld': {'dims': ['i'], 'expression': 'av >= 1'}}
+    ),
+    'zero-an-objective': _zeros('x >= 1', 'sum(x * x * z) + sum(v * a)'),
+    'zero-over-a-zero-divisor': _zeros('x >= (v * a) / d'),
+    'zero-an-infinite-coefficient-times-zero': _zeros('x >= (v / d) * a'),
+    'zero-an-infinite-factor-then-zero': _zeros('x >= (v * big) * a'),
+    'zero-then-an-infinite-factor': _zeros('x >= (v * a) * big'),
+    'zero-an-infinite-objective-coefficient-times-zero': _zeros('x >= 1', 'sum(v * a * big)'),
+    'zero-a-region-zero-times-an-infinity-then-zero': _zeros('x >= k * a'),
+}
 
 
 class TestAShortcutWritesTheModelTheLongWayWrites:
-    @pytest.mark.parametrize(('spec', 'sources', 'owner', 'shortcut'), [
-        pytest.param(FOLDED_SPEC, COEFFICIENT_FOLD_SOURCES, queries, '_one_coefficient', id='a-sum-of-parameters-folded'),
-        pytest.param(ZEROS_SPEC, {'i': [0, 1, 2], 'a': [1.0, 0.0, 2.0]}, assembly, '_without_zeros', id='a-zero-left-out'),
-    ])  # fmt: skip
+    @pytest.mark.parametrize(
+        ('spec', 'sources', 'owner', 'shortcut'),
+        [pytest.param(*case.values, id=name) for name, case in SHORTCUTS.items()],
+    )
     def test_the_shortcut_switched_off_writes_the_same_model_or_the_same_refusal(
         self, monkeypatch, tmp_path, spec, sources, owner, shortcut
     ):
