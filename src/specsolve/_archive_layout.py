@@ -15,7 +15,7 @@ import tempfile
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import polars as pl
 import polars.selectors as cs
@@ -29,7 +29,7 @@ from specsolve._names import RESERVED_PREFIX, RUN, VALUE
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 
     from mathspec.program import Program
     from mathspec.spec import Spec
@@ -298,55 +298,64 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
     horizon = 'answer/horizon.parquet'
     if (tree / horizon).is_file():
         why = "the labels of the windowed dimension in each window's horizon, by window"
-        files.append((horizon, 'horizon', 'window', why, None, {}))
+        files.append((horizon, _Declared('horizon', 'window', why, None, {})))
     named = {name: name for name in program.dimensions}
     rows = [
         row
-        for path, name, kind, description, dtype, columns in files
-        for row in _rows((run, path, name, kind, description, dtype), tree / path, {**named, **axis_dims, **columns})
+        for path, declared in files
+        for row in _rows((run, path, *declared[:4]), tree / path, {**named, **axis_dims, **declared.columns})
     ]
     schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
     write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / 'catalog.parquet')
 
 
-def _catalog_files(program: Program, tree: Path) -> list[tuple[str, str, str, str | None, str | None, dict[str, str]]]:
-    """``(path, name, kind, description, dtype, dimension per column)`` per file of *tree* the spec declares.
+class _Declared(NamedTuple):
+    """What the catalog says of one name the spec declares, and the dimension of each of its columns of labels."""
+
+    name: str
+    kind: str
+    description: str | None
+    dtype: str | None
+    columns: Mapping[str, str]
+
+
+#: The directories that hold one file per name of each kind: the sources, and each answer kind's own.
+_STORED_UNDER: Mapping[str, tuple[str, ...]] = {
+    **dict.fromkeys(('dimension', 'relation', 'parameter'), ('sources',)),
+    **{
+        entry: tuple(f'answer/{kind}' for kind, per in ENTRIES.items() if per.removeprefix('named ') == entry)
+        for entry in ('variable', 'constraint', 'expression')
+    },
+}
+
+
+def _catalog_files(program: Program, tree: Path) -> list[tuple[str, _Declared]]:
+    """Each file of *tree* that holds a name the spec declares, by its path.
 
     A name is stored as one file or as a sweep's directory of slices, and a
     name with neither has no file.
     """
-    under = _stored_under()
     return [
-        (path, name, kind, description, dtype, dict(columns))
-        for name, kind, description, dtype, columns in _declared_files(program)
-        for directory in under[kind]
-        for path in (f'{directory}/{name}.parquet', f'{directory}/{name}')
+        (path, declared)
+        for declared in _declared_files(program)
+        for directory in _STORED_UNDER[declared.kind]
+        for path in (f'{directory}/{declared.name}.parquet', f'{directory}/{declared.name}')
         if (tree / path).exists()
     ]
 
 
-def _stored_under() -> dict[str, list[str]]:
-    """The directories that hold one file per name of each kind, each output beside the kind it is per."""
-    under = {kind: ['sources'] for kind in ('dimension', 'relation', 'parameter')}
-    for kind, entry in ENTRIES.items():
-        under.setdefault(entry.removeprefix('named '), []).append(f'answer/{kind}')
-    return under
-
-
-def _declared_files(
-    program: Program,
-) -> Iterator[tuple[str, str, str | None, str | None, Iterable[tuple[str, str]]]]:
-    """``(name, kind, description, dtype, (column, dim) pairs)`` per name, in the order the spec declares them."""
+def _declared_files(program: Program) -> Iterator[_Declared]:
+    """Every name the spec declares, in the order it declares them."""
     for name, dimension in program.dimensions.items():
-        yield name, 'dimension', dimension.description, dimension.dtype, [(name, name)]
+        yield _Declared(name, 'dimension', dimension.description, dimension.dtype, {name: name})
     for name, relation in program.relations.items():
-        yield name, 'relation', relation.description, None, relation.columns
+        yield _Declared(name, 'relation', relation.description, None, dict(relation.columns))
     for name, parameter in program.parameters.items():
-        yield name, 'parameter', parameter.description, parameter.dtype, [(d, d) for d in parameter.dims]
+        yield _Declared(name, 'parameter', parameter.description, parameter.dtype, {d: d for d in parameter.dims})
     answered = {'variable': program.variables, 'constraint': program.constraints, 'expression': program.expressions}
-    for kind, declared in answered.items():
-        for name, entry in declared.items():
-            yield name, kind, entry.description, None, [(d, d) for d in entry.dims]
+    for kind, entries in answered.items():
+        for name, entry in entries.items():
+            yield _Declared(name, kind, entry.description, None, {d: d for d in entry.dims})
 
 
 def _rows(head: tuple[object, ...], file: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
