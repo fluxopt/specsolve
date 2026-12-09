@@ -138,17 +138,31 @@ def attach_sources(
     differ from *last*'s, as a file rewritten in place, counts as changed.
     """
     read, previous = last if last is not None else (None, None)
-    kept = frozenset(
-        name for name, p in program.parameters.items() if read is not None and not {name, *p.dims} & set(changed)
-    )
+    kept = frozenset() if read is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
-    if (
-        read is not None
-        and kept
-        and (relabelled := {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])})
-    ):
+    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
         return attach_sources(program, sources, lap, last, {*changed, *relabelled})
     return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
+
+
+def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
+    """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
+
+    A parameter's checks read its own source and the labels of each of its
+    dimensions, so it is unchanged only where none of them is in *changed*.
+    """
+    return frozenset(name for name, p in program.parameters.items() if not {name, *p.dims} & set(changed))
+
+
+def _relabelled(
+    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
+) -> set[str]:
+    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
+
+    A dimension is read again on every update, so a file rewritten in place
+    at its path brings new labels though its name is not in *changed*.
+    """
+    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:
@@ -888,34 +902,44 @@ class SolveOptions:
                 f'also_record={also_record!r} is one string, which would name each of its letters. '
                 f'Pass a list: also_record=[{also_record!r}].'
             )
-        unrecorded = [
-            name for name, value in (solver_options or {}).items() if isinstance(value, str) and value == NOT_RECORDED
-        ]
-        if unrecorded:
-            raise SpecsolveError(
-                f"solver_options gives {', '.join(map(repr, sorted(unrecorded)))} the value '{NOT_RECORDED}', which an "
-                f'archive writes for a value it did not keep. Pass the value itself, or drop the option. To keep a '
-                f'value in later archives, name the option in also_record.'
-            )
-        if isinstance(outputs, str):
-            raise SpecsolveError(
-                f'outputs={outputs!r} is one string, which would name each of its letters. '
-                f'Pass a set: outputs={{{outputs!r}}}.'
-            )
-        asked = frozenset(outputs)
-        if unknown := sorted(asked - set(OUTPUTS)):
-            raise SpecsolveError(
-                f'outputs names {", ".join(map(repr, unknown))}, and an answer carries only '
-                f'{", ".join(map(repr, OUTPUTS))} on request. The primal, the duals and the declared '
-                f'expressions are carried always and are not named here.'
-            )
+        _refuse_a_value_not_recorded(solver_options)
+        asked = _checked_outputs(outputs)
         sinks.solver(solver_name)
-        return cls(
-            solver_name,
-            dict(solver_options or {}) or None,
-            tuple(also_record or ()),
-            frozenset(OUTPUTS).intersection(asked),
+        return cls(solver_name, dict(solver_options or {}) or None, tuple(also_record or ()), asked)
+
+
+def _refuse_a_value_not_recorded(solver_options: Mapping[str, object] | None) -> None:
+    """Refuse an option whose value is the marker an archive writes for a value it did not keep.
+
+    The marker reaches a call through a result's solver settings; passed on,
+    the solver would run on a string nobody chose.
+    """
+    unrecorded = [
+        name for name, value in (solver_options or {}).items() if isinstance(value, str) and value == NOT_RECORDED
+    ]
+    if unrecorded:
+        raise SpecsolveError(
+            f"solver_options gives {', '.join(map(repr, sorted(unrecorded)))} the value '{NOT_RECORDED}', which an "
+            f'archive writes for a value it did not keep. Pass the value itself, or drop the option. To keep a '
+            f'value in later archives, name the option in also_record.'
         )
+
+
+def _checked_outputs(outputs: Iterable[str]) -> frozenset[Output]:
+    """*outputs* as the outputs an answer carries on request; refuses a bare string and a name that is no output."""
+    if isinstance(outputs, str):
+        raise SpecsolveError(
+            f'outputs={outputs!r} is one string, which would name each of its letters. '
+            f'Pass a set: outputs={{{outputs!r}}}.'
+        )
+    asked = frozenset(outputs)
+    if unknown := sorted(asked - set(OUTPUTS)):
+        raise SpecsolveError(
+            f'outputs names {", ".join(map(repr, unknown))}, and an answer carries only '
+            f'{", ".join(map(repr, OUTPUTS))} on request. The primal, the duals and the declared '
+            f'expressions are carried always and are not named here.'
+        )
+    return frozenset(OUTPUTS).intersection(asked)
 
 
 # ---------------------------------------------------------------------------
@@ -984,37 +1008,12 @@ def slice_starts(
         refuse_unknown_start(start, program)
         return [start] * len(slices)
     column = axis.dim
-    if isinstance(start, Result):
-        given = {
-            reader: {name: table.pipe(collected) for name, table in tables.items()}
-            for reader, tables in start._start().items()
-        }
-    elif isinstance(start, Sweep):
-        given = start._start(column)
-    else:
-        given = cast('Mapping[str, Mapping[str, Source]]', start)
+    given = _start_tables(start, column)
     refuse_unknown_start(given, program)
     tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
-    for reader, named in tables.items():
-        for name, (_, table) in named.items():
-            if reader != 'primal' and table is not None and VALUE in table.collect_schema().names():
-                refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
-    starts: list[Start | None] = []
-    empty: list[Label] = []
-    for current in slices:
-        cut: dict[str, dict[str, Source]] = {}
-        for reader, named in tables.items():
-            for name, (obj, table) in named.items():
-                if table is None:
-                    cut.setdefault(reader, {})[name] = obj
-                    continue
-                piece = (current.cut(table) if column in table.collect_schema().names() else table).pipe(collected)
-                if piece.height:
-                    cut.setdefault(reader, {})[name] = piece
-        if not cut:
-            empty.append(current.key)
-        starts.append(cast('Start', cut) if cut else None)
-    if empty:
+    _refuse_unknown_statuses_of(tables)
+    starts = [_slice_start(tables, column, current) for current in slices]
+    if empty := [current.key for current, cut in zip(slices, starts, strict=True) if cut is None]:
         warnings.warn(
             f'start= gives the slices {empty} no row, so they start from nothing: no table carries their '
             f'{column!r}, and none reaches every slice. The answer is the same; only the time it takes changes.',
@@ -1022,3 +1021,52 @@ def slice_starts(
             stacklevel=3,
         )
     return starts
+
+
+type _StartTables = Mapping[str, Mapping[str, tuple[Source, pl.LazyFrame | None]]]
+
+
+def _start_tables(start: Sweep | Result | Start, column: str) -> Mapping[str, Mapping[str, Source]]:
+    """*start* as tables keyed as [`Start`][] is, an earlier sweep's keyed by *column*."""
+    if isinstance(start, Result):
+        return {
+            reader: {name: table.pipe(collected) for name, table in tables.items()}
+            for reader, tables in start._start().items()
+        }
+    if isinstance(start, Sweep):
+        return start._start(column)
+    return cast('Mapping[str, Mapping[str, Source]]', start)
+
+
+def _refuse_unknown_statuses_of(tables: _StartTables) -> None:
+    """Refuse a basis table of a start that holds a status outside the basis statuses, before a slice is cut.
+
+    Each slice checks its own cut when it is solved, which is after the
+    slices before it have solved and been archived.
+    """
+    for reader, named in tables.items():
+        for name, (_, table) in named.items():
+            if reader != 'primal' and table is not None and VALUE in table.collect_schema().names():
+                refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
+
+
+def _slice_start(tables: _StartTables, column: str, current: Slice) -> Start | None:
+    """What *current* starts from, or ``None`` where its cut leaves no table a row."""
+    cut: dict[str, dict[str, Source]] = {}
+    for reader, named in tables.items():
+        for name, (obj, table) in named.items():
+            if (piece := _cut_one(obj, table, column, current)) is not None:
+                cut.setdefault(reader, {})[name] = piece
+    return cast('Start', cut) if cut else None
+
+
+def _cut_one(obj: Source, table: pl.LazyFrame | None, column: str, current: Slice) -> Source | None:
+    """*obj* as one slice takes it: a table cut, read into memory to cross a process, or ``None`` where the cut leaves no row.
+
+    A shape that is not a table, such as one number, carries no column to cut
+    on and reaches the slice whole.
+    """
+    if table is None:
+        return obj
+    piece = (current.cut(table) if column in table.collect_schema().names() else table).pipe(collected)
+    return piece if piece.height else None
