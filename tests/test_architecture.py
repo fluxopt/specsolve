@@ -627,14 +627,28 @@ class TestTheSinksAndTheSharedFunctions:
             'the two homes of the dimension dtype vocabulary disagree'
         )
 
-    def test_the_door_names_the_columns_of_every_declared_dtype(self):
-        """Every dtype a parameter or a dimension declares has a key in the column table, and nothing else has one."""
-        from mathspec.program import DimensionDtype, ParameterDtype
+    def test_the_door_holds_labels_of_every_declared_dimension_dtype(self):
+        """``_sources._HOLDS`` has a test for each dtype a dimension declares, and none for another."""
+        from mathspec.program import DimensionDtype
 
-        from specsolve._sources import _COLUMNS
+        from specsolve._sources import _HOLDS
 
-        declared = set(get_args(ParameterDtype)) | set(get_args(DimensionDtype))
+        assert set(_HOLDS) == set(get_args(DimensionDtype)), 'the label table and the language disagree'
+
+    def test_the_door_accepts_the_declared_parameter_dtype_vocabulary(self):
+        """Every declared dtype has a key in the column table, and ``int`` for ``float`` is the only widening."""
+        from mathspec.program import ParameterDtype
+
+        from specsolve._sources import _COLUMNS, ACCEPTED_VALUE_TYPES
+
+        declared = set(get_args(ParameterDtype))
         assert set(_COLUMNS) == declared, 'the column table and the language disagree'
+        assert set(ACCEPTED_VALUE_TYPES) == declared, 'the accepted table and the language disagree'
+
+        widened = {name: set(types) - set(_COLUMNS[name]) for name, types in ACCEPTED_VALUE_TYPES.items()}
+        assert widened == {'float': set(_COLUMNS['int']), 'int': set(), 'bool': set(), 'str': set()}, (
+            'int-for-float is the only widening'
+        )
 
     def test_both_lanes_lower_a_spec_through_one_function(self):
         """Neither lane accepts a file the other refuses, which is what ``as_program`` is for."""

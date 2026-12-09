@@ -165,14 +165,14 @@ def _no_labels_message(dim: str) -> str:
     )
 
 
-#: Whether a polars column is of each declared dtype: any width of integer or float, any encoding of string, any
-#: unit or time zone of datetime.
-_COLUMNS: Mapping[str, Callable[[pl.DataType], bool]] = {
-    'float': lambda column: column.is_float(),
-    'int': lambda column: column.is_integer(),
-    'bool': lambda column: column == pl.Boolean,
-    'str': lambda column: column == pl.String or isinstance(column, (pl.Categorical, pl.Enum)),
-    'datetime': lambda column: isinstance(column, pl.Datetime),
+#: Whether a label column's type is one the declared dimension dtype holds: any width of integer or float,
+#: any encoding of string, any unit or time zone of datetime. A date under ``datetime`` arrives here as a
+#: datetime already, [`in_microseconds`][] having read it as the microsecond its day starts on.
+_HOLDS: dict[str, Callable[[pl.DataType], bool]] = {
+    'int': lambda t: t.is_integer(),
+    'float': lambda t: t.is_float(),
+    'str': lambda t: t == pl.String or isinstance(t, (pl.Categorical, pl.Enum)),
+    'datetime': lambda t: isinstance(t, pl.Datetime),
 }
 
 _DECLARED: dict[str, pl.DataType] = {
@@ -183,9 +183,9 @@ _DECLARED: dict[str, pl.DataType] = {
 }
 
 
-def declared_dtype_of(column: pl.DataType) -> str | None:
-    """The declared dtype a polars column is, whatever its width, encoding, unit or time zone."""
-    return next((name for name, holds in _COLUMNS.items() if holds(column)), None)
+def _dtype_holding(column: pl.DataType) -> str | None:
+    """The declared dimension dtype whose labels are of type *column*, if one is ([`_HOLDS`][])."""
+    return next((name for name, holds in _HOLDS.items() if holds(column)), None)
 
 
 def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
@@ -238,12 +238,12 @@ def _of_declared_dtype(dim: str, labels: pl.DataFrame, dtype: str) -> pl.DataFra
     ``Enum`` of the caller's neither joins nor compares with another encoding.
     """
     given = labels.schema[dim]
-    if declared_dtype_of(given) == dtype:
+    if _HOLDS[dtype](given):
         return labels.with_columns(pl.col(dim).cast(pl.String)) if dtype == 'str' else labels
     if labels.height == 0:
         return labels.with_columns(pl.col(dim).cast(_DECLARED[dtype]))
-    own = 'datetime' if given == pl.Date else declared_dtype_of(given)
-    instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own in _DECLARED else 'Convert'
+    own = _dtype_holding(given) or ('datetime' if given == pl.Date else None)
+    instead = f'Declare `dtype: {own}` for labels of that type, or convert' if own else 'Convert'
     raise DataError(
         f"the labels of dimension '{dim}' are {given}, and the spec declares `dtype: {dtype}`"
         f'{" (`str` unless it says otherwise)" if dtype == "str" else ""}. {instead} the labels to '
@@ -345,7 +345,7 @@ def _as_labels(
 
 def _refuse_another_label_dtype(owner: str, column: str, dim: str, given: pl.DataType, labels: pl.DataType) -> None:
     """Refuse a column of labels that cannot compare with its dimension's: another kind of label, or another clock."""
-    if declared_dtype_of(given) != declared_dtype_of(labels):
+    if _dtype_holding(given) != _dtype_holding(labels):
         raise DataError(
             f"{owner} holds '{column}' as {given}, and the labels of dimension '{dim}' are {labels}. "
             f'A label compares only with labels of its own type, so a row of another would match '
@@ -556,13 +556,32 @@ def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: st
     )
 
 
+#: The column each declared parameter dtype *is*, in polars types.
+_COLUMNS: Mapping[str, tuple[type[pl.DataType], ...]] = {
+    'float': (pl.Float32, pl.Float64),
+    'int': (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64),
+    'bool': (pl.Boolean,),
+    'str': (pl.String, pl.Categorical, pl.Enum),
+}
+
+#: What each declared parameter dtype accepts. ``int`` serving ``float`` is the one widening.
+ACCEPTED_VALUE_TYPES: Mapping[str, tuple[type[pl.DataType], ...]] = {
+    **_COLUMNS,
+    'float': _COLUMNS['float'] + _COLUMNS['int'],
+}
+
+
+def declared_dtype_of(column: pl.DataType) -> str | None:
+    """The declared parameter dtype a polars column is, or ``None`` for a column no parameter dtype names."""
+    return next((name for name, types in _COLUMNS.items() if column in types), None)
+
+
 def _refuse_another_value_dtype(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
     """Refuse values of another type than the entry declares; an ``int`` serving a ``float`` is the one widening."""
     column = table.schema[VALUE]
-    arrived = declared_dtype_of(column)
-    if arrived == p.dtype or (arrived == 'int' and p.dtype == 'float'):
+    if column in ACCEPTED_VALUE_TYPES[p.dtype]:
         return
-    arrived = arrived or str(column)
+    arrived = declared_dtype_of(column) or str(column)
     raise DataError(
         f"{kind} '{name}' is declared '{p.dtype}' and its values arrived as '{arrived}'. "
         f'A declared dtype is a claim about the values, and it is checked here — the file '
