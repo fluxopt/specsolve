@@ -168,6 +168,7 @@ class TestAnArchivedSolution:
 
     def test_an_archived_expression_with_no_value_refuses_with_its_reason(self, tmp_path):
         """A declared expression the solve could not value reads back as the same refusal, alone and in a dataset."""
+        pytest.importorskip('xarray')
         with (
             sps.solve(INTEGER, INTEGER_SOURCES, archive=tmp_path / 'case') as result,
             pytest.raises(sps.errors.SpecsolveError) as no_price,
