@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(sweep): a window counts the reach a `missing:` default gives ([#2372](https://github.com/fluxopt/specsolve/pull/2372))
 - refactor(api): a build's timings name its steps variables and constraints ([#2366](https://github.com/fluxopt/specsolve/pull/2366))
 - docs(benchmarks): the benchmarks page shows numbers measured after the constant rename ([#2363](https://github.com/fluxopt/specsolve/pull/2363))
 - refactor(api): a constraint row's number is its constant rather than its rhs ([#2356](https://github.com/fluxopt/specsolve/pull/2356))
