@@ -47,13 +47,13 @@ class _Order:
         )
         incoming = grouping.table.select(
             pl.col(InternalColumn.LABEL).alias(dimension),
-            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.POSITION_IN),
+            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.RANK_IN),
             *grouping.key,
             pl.col(InternalColumn.GROUP_SIZE),
         )
         outgoing = grouping.table.select(
             pl.col(InternalColumn.LABEL).alias(dimension),
-            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.POSITION_OUT),
+            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.RANK_OUT),
             *grouping.key,
         )
         return cls(grouping, incoming, outgoing)
@@ -76,8 +76,8 @@ class _Order:
         kept = [d for d in dims if d != dimension]
         ranked = prepared(source.join(self.incoming, on=list(self.grouping.keys), how='inner').drop(dimension))
         return (
-            ranked.with_columns(moved.alias(InternalColumn.POSITION_OUT))
-            .join(self.outgoing, on=[InternalColumn.POSITION_OUT, *self.grouping.key], how='inner')
+            ranked.with_columns(moved.alias(InternalColumn.RANK_OUT))
+            .join(self.outgoing, on=[InternalColumn.RANK_OUT, *self.grouping.key], how='inner')
             .select(*kept, dimension, *carried)
         )
 
@@ -105,7 +105,7 @@ def translate_rows(
     The condition form of [`translate_term`][]: a missing row already reads as false.
     """
     order = _Order.of(scope, along, None)
-    return order.remap(table, carried, dims, moved=pl.col(InternalColumn.POSITION_IN) + offset, prepared=lambda f: f)
+    return order.remap(table, carried, dims, moved=pl.col(InternalColumn.RANK_IN) + offset, prepared=lambda f: f)
 
 
 def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Term:
@@ -132,7 +132,7 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
         {InternalColumn.LAG: pl.Series(range(min(widest, scope.attached.dimensions[s.along].size)), dtype=pl.Int64)}
     )
 
-    moved = pl.col(InternalColumn.POSITION_IN) + pl.col(InternalColumn.LAG)
+    moved = pl.col(InternalColumn.RANK_IN) + pl.col(InternalColumn.LAG)
     if s.wrap:
         moved = moved % pl.col(InternalColumn.GROUP_SIZE)
 
@@ -183,10 +183,10 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
 
     named_offset = isinstance(s.offset, str)
     if named_offset:
-        moved = pl.col(InternalColumn.POSITION_IN) + pl.col(InternalColumn.OFFSET)
+        moved = pl.col(InternalColumn.RANK_IN) + pl.col(InternalColumn.OFFSET)
     else:
         assert not isinstance(s.offset, str)
-        moved = pl.col(InternalColumn.POSITION_IN) + s.offset
+        moved = pl.col(InternalColumn.RANK_IN) + s.offset
     if s.wrap:
         moved = (moved % pl.col(InternalColumn.GROUP_SIZE) + pl.col(InternalColumn.GROUP_SIZE)) % pl.col(
             InternalColumn.GROUP_SIZE

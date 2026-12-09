@@ -348,11 +348,11 @@ class QueryBuilder:
             present = self.scope.product(divisor.dims).select(*divisor.dims)
             present = present.join(zeros.select(*divisor.dims), on=list(divisor.dims), how='anti')
         else:
-            count = zeros.select(pl.len().alias(InternalColumn.ZEROS))
+            count = zeros.select(pl.len().alias(InternalColumn.ZERO_DIVISORS))
             present = (
                 pl.LazyFrame({InternalColumn.PRESENT: [True]})
                 .join(count, how='cross')
-                .filter(pl.col(InternalColumn.ZEROS) == 0)
+                .filter(pl.col(InternalColumn.ZERO_DIVISORS) == 0)
             )
             present = present.select(InternalColumn.PRESENT)
         return replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))

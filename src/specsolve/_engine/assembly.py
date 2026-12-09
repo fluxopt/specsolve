@@ -416,16 +416,16 @@ class Assembly:
             table = placement.table
             place, col = self.attached.positions(v.dims).of(self.scope.position_of), pl.col(InternalColumn.COL)
         placed = table.select(
-            ((place // span) * stride + place % stride).alias(InternalColumn.SET_POSITION),
+            ((place // span) * stride + place % stride).alias(InternalColumn.SET_KEY),
             ((place // stride) % along + 1).cast(_DTYPES[InternalColumn.WEIGHT]).alias(InternalColumn.WEIGHT),
             col.cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
         ).pipe(collected)
 
-        position = pl.col(InternalColumn.SET_POSITION)
+        position = pl.col(InternalColumn.SET_KEY)
         grouped = (
             placed
-            if placed.get_column(InternalColumn.SET_POSITION).is_sorted()
-            else placed.sort(InternalColumn.SET_POSITION, InternalColumn.WEIGHT)
+            if placed.get_column(InternalColumn.SET_KEY).is_sorted()
+            else placed.sort(InternalColumn.SET_KEY, InternalColumn.WEIGHT)
         )
         contiguous = position if placement.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
         built = grouped.select(
@@ -1011,14 +1011,14 @@ def _coefficient_facts() -> list[pl.Expr]:
 
     [`InternalColumn.NULLS`][] and [`InternalColumn.NON_FINITE`][], the undefined coefficients
     [`refuse_undefined_coefficients`][specsolve._engine.coverage.refuse_undefined_coefficients]
-    counts; [`InternalColumn.ZERO`][], whether a coefficient is exactly zero; and
+    counts; [`InternalColumn.HAS_ZERO`][], whether a coefficient is exactly zero; and
     [`_magnitude_facts`][] of them.
     """
     coeff = pl.col(InternalColumn.COEFF)
     return [
         coeff.null_count().alias(InternalColumn.NULLS),
         coeff.is_finite().not_().sum().alias(InternalColumn.NON_FINITE),
-        coeff.eq(0).any().alias(InternalColumn.ZERO),
+        coeff.eq(0).any().alias(InternalColumn.HAS_ZERO),
         *_magnitude_facts((InternalColumn.COEFF,)),
     ]
 
@@ -1070,7 +1070,7 @@ def _collapsed_share(
             facts = collected(_share_facts(share.lazy(), keys)).row(0, named=True)
         repeated = facts[InternalColumn.REPEATED]
     if not repeated:
-        if facts[InternalColumn.ZERO]:
+        if facts[InternalColumn.HAS_ZERO]:
             share = collected(share.lazy().filter(coeff != 0))
         return share, _magnitudes(facts)
     if space is None:

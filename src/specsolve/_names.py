@@ -138,10 +138,10 @@ class InternalColumn(enum.StrEnum):
     GROUP_SIZE = f'{RESERVED_PREFIX}group_size'
     """How many coordinates the coordinate's group holds."""
 
-    POSITION_IN = f'{RESERVED_PREFIX}position_in'
+    RANK_IN = f'{RESERVED_PREFIX}rank_in'
     """A coordinate's rank inside its group before ``shift`` or ``sum_back`` moves it."""
 
-    POSITION_OUT = f'{RESERVED_PREFIX}position_out'
+    RANK_OUT = f'{RESERVED_PREFIX}rank_out'
     """The rank inside the group that ``shift`` or ``sum_back`` moves a coordinate to."""
 
     OFFSET = f'{RESERVED_PREFIX}offset'
@@ -162,7 +162,7 @@ class InternalColumn(enum.StrEnum):
     GAP = f'{RESERVED_PREFIX}gap'
     """True where a numbered term owes a value at the coordinate and has none."""
 
-    ZEROS = f'{RESERVED_PREFIX}zeros'
+    ZERO_DIVISORS = f'{RESERVED_PREFIX}zero_divisors'
     """How many times a scalar divisor is zero, which is once or never."""
 
     BOUND = f'{RESERVED_PREFIX}bound'
@@ -201,8 +201,8 @@ class InternalColumn(enum.StrEnum):
     ENTRY_POSITION = f'{RESERVED_PREFIX}entry_position'
     """A coordinate's row-major position, in its product or among its entry's coordinates, which sorts rows into index order."""
 
-    SET_POSITION = f'{RESERVED_PREFIX}set_position'
-    """The set a member's row-major position falls in, before the sets are numbered from the last one built."""
+    SET_KEY = f'{RESERVED_PREFIX}set_key'
+    """Which set a member belongs to, worked out from its row-major position, before the sets are numbered from the last one built."""
 
     NAME = f'{RESERVED_PREFIX}name'
     """A coordinate's name as a written file spells it, before two coordinates spelled alike are refused."""
@@ -220,7 +220,7 @@ class InternalColumn(enum.StrEnum):
     NON_FINITE = f'{RESERVED_PREFIX}non_finite'
     """How many values of a column are not finite."""
 
-    ZERO = f'{RESERVED_PREFIX}zero'
+    HAS_ZERO = f'{RESERVED_PREFIX}has_zero'
     """Whether any coefficient of a share is exactly zero."""
 
     ORDERED = f'{RESERVED_PREFIX}ordered'
