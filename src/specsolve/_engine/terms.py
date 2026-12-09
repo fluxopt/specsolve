@@ -375,11 +375,11 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
         'quadratic' if quadratic else a.kind,
         presences=a.presences + b.presences,
         region=both_regions(a.region, b.region),
-        parameters=_owed_parameters(a, b, op),
+        parameters=_parameters_to_cover(a, b, op),
     )
 
 
-def _owed_parameters(a: Term, b: Term, op: Literal['*', '/', '**']) -> frozenset[str]:
+def _parameters_to_cover(a: Term, b: Term, op: Literal['*', '/', '**']) -> frozenset[str]:
     """The parameters the coverage check asks of ``a op b``: none under a variable, and a divisor's gap is refused as a divisor."""
     if a.kind != 'constant':
         return frozenset()

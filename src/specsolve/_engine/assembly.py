@@ -207,7 +207,7 @@ class Assembly:
                 else self._timed('objective', None, self._build_objective, o)
             )
 
-        stacked = _in_row_order([m for _, m, _ in built], 'matrix')
+        stacked = _stacked_in_row_order([m for _, m, _ in built], 'matrix')
         matrix_starts = _row_starts(stacked, self.n_rows)
         matrix = stacked.select(COL, COEFF).rechunk()
         self.lap('build', 'matrix', None)
@@ -218,8 +218,8 @@ class Assembly:
             cols=_stack(cols, 'cols'),
             obj=obj,
             quad=quad,
-            qmatrix=_in_row_order([q for _, _, q in built], 'qmatrix'),
-            rows=_in_row_order([r for r, _, _ in built], 'rows'),
+            qmatrix=_stacked_in_row_order([q for _, _, q in built], 'qmatrix'),
+            rows=_stacked_in_row_order([r for r, _, _ in built], 'rows'),
             matrix=matrix,
             sos=_stack(sets, 'sos'),
             row_starts=matrix_starts,
@@ -886,7 +886,7 @@ def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:
     return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
 
 
-def _in_row_order(shares: Sequence[pl.DataFrame | None], kind: str) -> pl.DataFrame:
+def _stacked_in_row_order(shares: Sequence[pl.DataFrame | None], kind: str) -> pl.DataFrame:
     """Every constraint's share of sink table *kind* stacked, then put in row order; a constraint without one adds none."""
     return conditions.in_position_order(_stack([share for share in shares if share is not None], kind), ROW)
 

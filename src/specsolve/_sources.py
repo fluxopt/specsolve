@@ -336,13 +336,13 @@ def _as_labels(
     for column, dim in listed.items():
         given, labels = table.schema[column], labels_by_dimension[dim].dtype
         if table.height and given != pl.Null:
-            _refuse_another_label_type(owner, column, dim, given, labels)
+            _refuse_another_label_dtype(owner, column, dim, given, labels)
         elif given != labels:
             casts.append(pl.col(column).cast(labels))
     return table.with_columns(casts) if casts else table
 
 
-def _refuse_another_label_type(owner: str, column: str, dim: str, given: pl.DataType, labels: pl.DataType) -> None:
+def _refuse_another_label_dtype(owner: str, column: str, dim: str, given: pl.DataType, labels: pl.DataType) -> None:
     """Refuse a column of labels that cannot compare with its dimension's: another kind of label, or another clock."""
     if declared_dtype_of(given) != declared_dtype_of(labels):
         raise DataError(

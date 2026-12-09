@@ -177,7 +177,9 @@ class _ConditionWalk:
         alias = f'__where {label} {next(self.serial)}__'
         return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
-    def _join_flag(self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]) -> pl.Expr:
+    def _joined_as_false_where_absent(
+        self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]
+    ) -> pl.Expr:
         """A true-only reduction joined on by *on*: a coordinate it has no row for reads as false."""
         return pl.col(self._join_reduction(label, build, on)).fill_null(value=False)
 
@@ -192,10 +194,10 @@ class _ConditionWalk:
             return self._compare_count(p)
         if isinstance(p, program.TranslatedCondition):
             on = scope.in_dimension_order(p.dims)
-            return self._join_flag(f'shift {p.along}', lambda a: _translated(scope, p, on, a), on)
+            return self._joined_as_false_where_absent(f'shift {p.along}', lambda a: _translated(scope, p, on, a), on)
         if isinstance(p, program.JoinedCondition):
             on = scope.in_dimension_order(p.dims)
-            return self._join_flag(f'at {p.columns.name}', lambda a: _joined(scope, p, a), on)
+            return self._joined_as_false_where_absent(f'at {p.columns.name}', lambda a: _joined(scope, p, a), on)
         if isinstance(p, program.DimensionComparison):
             assert p.name in self.dims, f"dimension '{p.name}' is read outside the dimensions {list(self.dims)}"
             return _COMPARED[p.op](_as_compared(pl.col(p.name), p.value), pl.lit(p.value))
