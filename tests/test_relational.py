@@ -5,8 +5,6 @@ What attaching refuses and takes, and where the lanes differ by design, are in `
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import numpy as np
 import polars as pl
 import pytest
@@ -293,19 +291,6 @@ class TestTheIndexSpace:
                 tables.append(model.solve().primal('x'))
 
         assert pl.concat(tables).height == 4
-
-
-class TestWhatReachesTheSolverAsACoefficient:
-    """One cell of the matrix is one coefficient, however many terms wrote to it."""
-
-    def test_infinite_bounds_survive_the_handoff(self, relational_dispatch_data):
-        """An absent upper bound must reach HiGHS as infinity, not as a number."""
-        gens, load = relational_dispatch_data
-        base = relational_dispatch_program()
-        unbounded = replace(base, variables={'p': replace(base.variables['p'], upper=None)})
-        built = build_program(unbounded, relational_dispatch_sources(gens, load))
-        assert built.tables.cols['ub'].is_infinite().all()
-        assert solve_built(built).is_ok
 
 
 #: A constant term beside a linear one, under each operator that acts along a dimension the

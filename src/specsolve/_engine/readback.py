@@ -22,7 +22,16 @@ from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term, presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
-from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
+from specsolve._names import (
+    BOUND_SIDE,
+    ROW_CONSTANT,
+    ROW_SENSE,
+    TERM_COEFFICIENT,
+    TERM_COORDINATE,
+    TERM_VARIABLE,
+    VALUE,
+    InternalColumn,
+)
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.text import Names
@@ -42,11 +51,6 @@ if TYPE_CHECKING:
 #: wherever one stands for a build with no spec as written to compile it
 #: against.
 type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
-
-#: Scratch columns. The spaces make them unrepresentable as declared names.
-_SOLUTION = '__solution value__'
-_EXPRESSION_ROW = '__expression row__'
-_INDEX_ORDER = '__index order__'
 
 
 def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> ConstraintRow:
@@ -68,8 +72,8 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
         name=name,
         coordinate=ordered,
         terms=_named_terms(model, coefficients),
-        sense=str(stated.item(0, 'sense')),
-        constant=float(stated.item(0, 'constant')),
+        sense=str(stated.item(0, InternalColumn.SENSE)),
+        constant=float(stated.item(0, InternalColumn.CONSTANT)),
     )
 
 
@@ -79,19 +83,29 @@ def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -
     A row carries its sense and constant, a bound its side and value,
     read off the sink tables the solver was given.
     """
-    rows = pl.DataFrame({ROW: found.rows}).join(
-        model.tables.rows.select(pl.col(ROW).cast(pl.Int64), pl.col('sense').cast(pl.String), 'constant'), on=ROW
+    rows = pl.DataFrame({InternalColumn.ROW: found.rows}).join(
+        model.tables.rows.select(
+            pl.col(InternalColumn.ROW).cast(pl.Int64),
+            pl.col(InternalColumn.SENSE).cast(pl.String).alias(ROW_SENSE),
+            pl.col(InternalColumn.CONSTANT).alias(ROW_CONSTANT),
+        ),
+        on=InternalColumn.ROW,
     )
     columns = model.tables.cols
     bounds = pl.concat(
         [
-            pl.DataFrame({COL: at, VALUE: columns[column].gather(at)}).select(COL, pl.lit(side).alias('bound'), VALUE)
-            for side, column, at in (('lower', 'lb', found.lower), ('upper', 'ub', found.upper))
+            pl.DataFrame({InternalColumn.COL: at, VALUE: columns[column].gather(at)}).select(
+                InternalColumn.COL, pl.lit(side).alias(BOUND_SIDE), VALUE
+            )
+            for side, column, at in (
+                ('lower', InternalColumn.LB, found.lower),
+                ('upper', InternalColumn.UB, found.upper),
+            )
         ]
     )
     return InfeasibleSubsystem(
-        constraints=_members(model.attached, model.constraints, rows, ROW, ('sense', 'constant')),
-        bounds=_members(model.attached, model.variables, bounds, COL, ('bound', VALUE)),
+        constraints=_members(model.attached, model.constraints, rows, InternalColumn.ROW, (ROW_SENSE, ROW_CONSTANT)),
+        bounds=_members(model.attached, model.variables, bounds, InternalColumn.COL, (BOUND_SIDE, VALUE)),
     )
 
 
@@ -143,7 +157,7 @@ def _row_index(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -
             'dimension holds — and which of those it is, is what diagnostics() reports as an '
             'omission.'
         )
-    return int(found.item(0, ROW)), ordered
+    return int(found.item(0, InternalColumn.ROW)), ordered
 
 
 def _label(name: str, dim: str, value: object, dtype: pl.DataType) -> pl.Expr:
@@ -168,32 +182,39 @@ def _named_terms(model: BuiltModel, coefficients: pl.DataFrame) -> pl.DataFrame:
     ``coordinate`` is one string because one row's terms may span variables
     with different dimensions.
     """
-    wanted = coefficients[COL].to_numpy()
+    wanted = coefficients[InternalColumn.COL].to_numpy()
     named = []
     for variable, placement in model.variables.items():
         inside = wanted[(wanted >= placement.start) & (wanted < placement.start + placement.height)]
         if not inside.size:
             continue
-        at = pl.Series('#position', inside - placement.start, dtype=pl.UInt32)
-        picked = placement.table.select(pl.col(COL), *(pl.col(d) for d in placement.dims)).select(pl.all().gather(at))
+        at = pl.Series(InternalColumn.ENTRY_POSITION, inside - placement.start, dtype=pl.UInt32)
+        picked = placement.table.select(pl.col(InternalColumn.COL), *(pl.col(d) for d in placement.dims)).select(
+            pl.all().gather(at)
+        )
         schema = placement.table.collect_schema()
         rendered = coordinate_expr({d: schema[d] for d in placement.dims})
         named.append(
             picked.select(
-                pl.col(COL).alias(COL),
-                pl.lit(variable).alias('variable'),
-                rendered.alias('coordinate'),
+                pl.col(InternalColumn.COL).alias(InternalColumn.COL),
+                pl.lit(variable).alias(TERM_VARIABLE),
+                rendered.alias(TERM_COORDINATE),
             ).pipe(collected)
         )
     owners = (
         pl.concat(named)
         if named
-        else pl.DataFrame(schema={COL: pl.Int64, 'variable': pl.String, 'coordinate': pl.String})
+        else pl.DataFrame(schema={InternalColumn.COL: pl.Int64, TERM_VARIABLE: pl.String, TERM_COORDINATE: pl.String})
     )
     return (
-        coefficients.with_columns(pl.col(COL).cast(pl.Int64))
-        .join(owners.with_columns(pl.col(COL).cast(pl.Int64)), on=COL, how='left', maintain_order='left')
-        .select('variable', 'coordinate', pl.col(COEFF).alias('coefficient'))
+        coefficients.with_columns(pl.col(InternalColumn.COL).cast(pl.Int64))
+        .join(
+            owners.with_columns(pl.col(InternalColumn.COL).cast(pl.Int64)),
+            on=InternalColumn.COL,
+            how='left',
+            maintain_order='left',
+        )
+        .select(TERM_VARIABLE, TERM_COORDINATE, pl.col(InternalColumn.COEFFICIENT).alias(TERM_COEFFICIENT))
     )
 
 
@@ -232,23 +253,26 @@ def _entry_names(placements: Mapping[str, indices.Placement], kind: str) -> pl.S
         cleaned = [pl.col(d).cast(pl.String).str.replace_all(_UNSAFE_IN_A_NAME, '_') for d in dims]
         if cleaned:
             spelled = pl.concat_str(pl.lit(f'{name}('), pl.concat_str(cleaned, separator=','), pl.lit(')'))
-            frame = placement.table.select(*dims, spelled.alias('#name')).pipe(collected)
+            frame = placement.table.select(*dims, spelled.alias(InternalColumn.WRITTEN_NAME)).pipe(collected)
         else:
-            frame = pl.DataFrame({'#name': [f'{name}()'] * placement.height}, schema={'#name': pl.String})
+            frame = pl.DataFrame(
+                {InternalColumn.WRITTEN_NAME: [f'{name}()'] * placement.height},
+                schema={InternalColumn.WRITTEN_NAME: pl.String},
+            )
         _refuse_a_shared_name(frame, name, dims, kind)
-        names.append(frame.get_column('#name'))
-    return pl.concat(names) if names else pl.Series('#name', [], dtype=pl.String)
+        names.append(frame.get_column(InternalColumn.WRITTEN_NAME))
+    return pl.concat(names) if names else pl.Series(InternalColumn.WRITTEN_NAME, [], dtype=pl.String)
 
 
 def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...], kind: str) -> None:
     """Refuse an entry two of whose coordinates clean to one name, naming both."""
-    shared = frame.filter(pl.col('#name').is_duplicated())
+    shared = frame.filter(pl.col(InternalColumn.WRITTEN_NAME).is_duplicated())
     if not shared.height:
         return
-    first = shared.filter(pl.col('#name') == shared.item(0, '#name')).head(2)
+    first = shared.filter(pl.col(InternalColumn.WRITTEN_NAME) == shared.item(0, InternalColumn.WRITTEN_NAME)).head(2)
     a, b = (tuple(first.row(i, named=True)[d] for d in dims) for i in range(2))
     raise SpecsolveError(
-        f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, '#name')!r}. "
+        f"{kind} '{name}' writes the coordinates {a} and {b} as one name, {shared.item(0, InternalColumn.WRITTEN_NAME)!r}. "
         'A name keeps letters, digits and !"#$%&\'.;?@`{|}~ from a label and writes any other character '
         'as _. Relabel one of the two, or write the file without names.'
     )
@@ -279,14 +303,14 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
     obj, quad, matrix, qmatrix = tables.obj, tables.quad, tables.matrix, tables.qmatrix
     coefficient_rows = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts))
     reduced = np.zeros(tables.column_count, dtype=np.float64)
-    reduced += summed(obj[COL], obj[COEFF].to_numpy())
-    reduced -= summed(matrix[COL], matrix[COEFF].to_numpy() * y[coefficient_rows])
+    reduced += summed(obj[InternalColumn.COL], obj[InternalColumn.COEFFICIENT].to_numpy())
+    reduced -= summed(matrix[InternalColumn.COL], matrix[InternalColumn.COEFFICIENT].to_numpy() * y[coefficient_rows])
     for table, weights in (
-        (quad, quad[COEFF].to_numpy()),
-        (qmatrix, -qmatrix[COEFF].to_numpy() * y[index(qmatrix[ROW])]),
+        (quad, quad[InternalColumn.COEFFICIENT].to_numpy()),
+        (qmatrix, -qmatrix[InternalColumn.COEFFICIENT].to_numpy() * y[index(qmatrix[InternalColumn.ROW])]),
     ):
-        reduced += summed(table[COL_L], weights * x[index(table[COL_R])])
-        reduced += summed(table[COL_R], weights * x[index(table[COL_L])])
+        reduced += summed(table[InternalColumn.SMALLER_COL], weights * x[index(table[InternalColumn.LARGER_COL])])
+        reduced += summed(table[InternalColumn.LARGER_COL], weights * x[index(table[InternalColumn.SMALLER_COL])])
     return pl.Series(VALUE, reduced, dtype=pl.Float64)
 
 
@@ -328,7 +352,7 @@ def reordered(
     """
     in_start_order = sorted((placement.start, name) for name, placement in placements.items())
     aligned = [_aligned(attached, name, placements[name], tables.get(name)) for _, name in in_start_order]
-    return pl.concat(aligned) if aligned else pl.Series(_SOLUTION, [], dtype=pl.Float64)
+    return pl.concat(aligned) if aligned else pl.Series(InternalColumn.SOLUTION, [], dtype=pl.Float64)
 
 
 def _aligned(
@@ -340,7 +364,7 @@ def _aligned(
     missing *stored* is no error there.
     """
     if placement.height == 0:
-        return pl.Series(_SOLUTION, [], dtype=pl.Float64)
+        return pl.Series(InternalColumn.SOLUTION, [], dtype=pl.Float64)
     if stored is None:
         raise SpecsolveError(
             f"the saved answer holds no '{name}' table, but this model builds it, so it is not this model's "
@@ -348,15 +372,17 @@ def _aligned(
         )
     dims = placement.dims
     if not dims:
-        return stored[VALUE].rename(_SOLUTION)
-    order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(_INDEX_ORDER)
-    joined = order.join(stored, on=list(dims), how='left').sort(_INDEX_ORDER)
+        return stored[VALUE].rename(InternalColumn.SOLUTION)
+    order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(
+        InternalColumn.INDEX_ORDER
+    )
+    joined = order.join(stored, on=list(dims), how='left').sort(InternalColumn.INDEX_ORDER)
     if joined[VALUE].null_count():
         raise SpecsolveError(
             f"the saved answer's '{name}' table does not cover every coordinate this model builds, so it "
             f'is not an answer to this model. Re-solve rather than read.'
         )
-    return joined[VALUE].rename(_SOLUTION)
+    return joined[VALUE].rename(InternalColumn.SOLUTION)
 
 
 def expressions(
@@ -399,41 +425,46 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     context = f"named expression '{name}'"
     terms = builder.expression(expr, context, reported=True).constant
     dims = builder.scope.spanned(terms)
-    carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
+    carrier = indices.table(builder.scope, dims, None, InternalColumn.EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
     divisors = program.parameters_of(*coverage.divisors_of(expr))
     counted = coverage.undefined_constant_counts(
-        [_gaps(carrier, terms), *(p.table.with_columns(pl.col(CONSTANT).fill_null(0.0)) for p in terms)], divisors
+        [_gaps(carrier, terms), *(p.table.with_columns(pl.col(InternalColumn.CONSTANT).fill_null(0.0)) for p in terms)],
+        divisors,
     )
     coverage.refuse_undefined_constants(collected_all(counted), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
-    out = added.select(_EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
-    ordered = indices.in_position_order(out, _EXPRESSION_ROW).drop(_EXPRESSION_ROW)
+    out = added.select(InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT).alias(VALUE)).pipe(
+        collected
+    )
+    ordered = indices.in_position_order(out, InternalColumn.EXPRESSION_ROW).drop(InternalColumn.EXPRESSION_ROW)
     return _as_strings(ordered, builder.scope.attached, dims)
 
 
 def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
-    """One ``CONSTANT`` per row of *carrier*, null where any of *terms* holds a null there, else zero.
+    """One ``InternalColumn.CONSTANT`` per row of *carrier*, null where any of *terms* holds a null there, else zero.
 
     The refusal counts the coordinates the expression divides at, and two
     terms can hold a gap at one coordinate, as ``v / p - v / p`` does.
     """
     any_gap: pl.Expr = pl.lit(False)
     for i, p in enumerate(terms):
-        column = f'__gap {i}__'
+        column = InternalColumn.UNCOVERED.of(i)
         if p.dims:
             gap = (
-                p.table.filter(pl.col(CONSTANT).is_null())
+                p.table.filter(pl.col(InternalColumn.CONSTANT).is_null())
                 .select(*p.dims)
                 .unique()
                 .with_columns(pl.lit(True).alias(column))
             )
             carrier = carrier.join(gap, on=list(p.dims), how='left')
         else:
-            carrier = carrier.join(p.table.select(pl.col(CONSTANT).is_null().any().alias(column)), how='cross')
+            carrier = carrier.join(
+                p.table.select(pl.col(InternalColumn.CONSTANT).is_null().any().alias(column)), how='cross'
+            )
         any_gap = any_gap | pl.col(column).fill_null(False)
-    return carrier.select(pl.when(any_gap).then(None).otherwise(0.0).alias(CONSTANT))
+    return carrier.select(pl.when(any_gap).then(None).otherwise(0.0).alias(InternalColumn.CONSTANT))
 
 
 def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
@@ -505,11 +536,11 @@ def _place(
         if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
             continue
         here = by_coordinate(attached, placement, positions).select(
-            *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(_INDEX_ORDER)
+            *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(InternalColumn.INDEX_ORDER)
         )
         given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
         found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
-        into[found[_INDEX_ORDER].to_numpy()] = found[VALUE].to_numpy()
+        into[found[InternalColumn.INDEX_ORDER].to_numpy()] = found[VALUE].to_numpy()
         placed += found.height
     return placed
 
