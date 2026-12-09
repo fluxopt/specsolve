@@ -88,3 +88,17 @@ class TestWhatOnlyGurobiDoes:
             patch.setattr(builtins, '__import__', refuse)
             with pytest.raises(ModuleNotFoundError, match=r'\[gurobi\] extra \(gurobipy, scipy\)'):
                 model.solve(solver_name='gurobi')
+
+    def test_a_model_with_no_set_and_no_quadratic_row_never_reads_the_variable_list(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Only an SOS and a quadratic row need ``getVars``, which costs a large linear model more than its load."""
+
+        def refused(*args: Any) -> None:
+            raise AssertionError('a linear model reached the step that reads the variable list')
+
+        monkeypatch.setattr(gurobi_sink, '_add_sets', refused)
+        monkeypatch.setattr(gurobi_sink, '_add_quadratic_rows', refused)
+        with sps.build(*MIP.inputs) as model, Gurobi(model._built.tables) as loaded:
+            assert loaded.handle.NumVars == model._built.tables.column_count
