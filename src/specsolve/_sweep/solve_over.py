@@ -387,7 +387,7 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
     default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
     key_name = default if axis.key_name is None else axis.key_name
     slices, horizon = axis._slice(program, sources, key_name)
-    return Slicing(spec, sources, program, carry, _keys(program, key_name, slices), slices, horizon)
+    return Slicing(spec, sources, program, carry, _slice_keys(program, key_name, slices), slices, horizon)
 
 
 def _carried(
@@ -452,25 +452,14 @@ def _collapsed(program: Program, parameter: str, variable: str) -> str | None:
     return dropped[0] if dropped else None
 
 
-def _keys(program: Program, key_name: str, slices: Sequence[Slice]) -> pl.Series:
+def _slice_keys(program: Program, key_name: str, slices: Sequence[Slice]) -> pl.Series:
     """Each slice's key, as the column *key_name* every table of the sweep carries.
 
-    Refused: a name a sweep table already carries, no slice at all, keys that
-    fit no one type, which are refused rather than coerced, and two keys of
-    one text, which the record names a slice by.
+    Refused: no slice at all, keys that fit no one type, which are refused
+    rather than coerced, and two keys of one text, which the record names a
+    slice by.
     """
-    refuse_reserved(key_name, f'key_name={key_name!r}')
-    if key_name in program.dimensions:
-        raise SpecsolveError(
-            f'key_name={key_name!r} is a dimension the spec declares, so the slice key would collide '
-            f'with a column the tables already carry. Name it something the spec does not use.'
-        )
-    fixed = tuple(dict.fromkeys((VALUE, *Record._fields, *Metrics._fields)))
-    if key_name in fixed:
-        raise SpecsolveError(
-            f'key_name={key_name!r} is a column a sweep table carries ({", ".join(fixed)}), so the slice '
-            f'key would replace it rather than sit beside it. Name it something else.'
-        )
+    _refuse_a_taken_key_name(program, key_name)
     if not slices:
         raise DataError('the axis produced no slices')
     labels = [current.key for current in slices]
@@ -489,6 +478,22 @@ def _keys(program: Program, key_name: str, slices: Sequence[Slice]) -> pl.Series
             f'by its key as text, so those slices could not be told apart. Give each slice its own key.'
         )
     return keys
+
+
+def _refuse_a_taken_key_name(program: Program, key_name: str) -> None:
+    """Refuse a *key_name* that is reserved, a dimension the spec declares, or a column a sweep table carries."""
+    refuse_reserved(key_name, f'key_name={key_name!r}')
+    if key_name in program.dimensions:
+        raise SpecsolveError(
+            f'key_name={key_name!r} is a dimension the spec declares, so the slice key would collide '
+            f'with a column the tables already carry. Name it something the spec does not use.'
+        )
+    fixed = tuple(dict.fromkeys((VALUE, *Record._fields, *Metrics._fields)))
+    if key_name in fixed:
+        raise SpecsolveError(
+            f'key_name={key_name!r} is a column a sweep table carries ({", ".join(fixed)}), so the slice '
+            f'key would replace it rather than sit beside it. Name it something else.'
+        )
 
 
 def _serially(
