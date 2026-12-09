@@ -220,7 +220,7 @@ def _keyed_tables(answer: Answer, keys: pl.Series, key: Label) -> Iterator[tuple
 
 
 def _concatenated(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
-    """Each name's keyed slices concatenated into one table held in memory, by kind and name."""
+    """Each name's keyed slices concatenated and collected into one table, by kind and name."""
     return {
         kind: {name: pl.concat(parts).pipe(collected).lazy() for name, parts in named.items()}
         for kind, named in tables.items()
