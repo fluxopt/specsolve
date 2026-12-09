@@ -142,8 +142,7 @@ def _refuse_a_relation_that_does_not_fit(
     """Refuse a relation holding a key twice, a label its column's dimension lacks, or no row where it refuses that.
 
     *tidy* holds the rows as they arrived, as a refusal shows them, and *rows*
-    the same rows encoded. Offenders are python natives, never numpy scalars,
-    because the message reprs them.
+    the same rows encoded.
     """
     key = list(relation.key)
     if tidy.select(key).is_duplicated().any():
@@ -160,21 +159,29 @@ def _refuse_a_relation_that_does_not_fit(
         )
     for role, dim in relation.columns:
         strays = tidy.filter(~rows.select(dimensions[dim].holds(pl.col(role))).to_series())
-        if not strays.height:
-            continue
-        unknown = list(dict.fromkeys(strays[role].to_list()))
-        shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
-        spelled = [str(x) for x in dimensions[dim].labels.to_list()]
-        raise DataError(
-            f"relation '{name}' has value(s) in '{role}' that are not '{dim}' labels: {shown}. '{dim}' takes "
-            f'its labels from the data here, and they are {spelled[:8]}{" …" if len(spelled) > 8 else ""}. A '
-            f'relation relates the labels that exist — a value matching none of them would place its terms '
-            f'nowhere, so it is a typo on one side or a label missing from the other.'
-        )
+        if strays.height:
+            _raise_unknown_relation_labels(name, role, dim, strays[role], dimensions[dim])
     if relation.missing == 'refused':
         wanted = relation.key or relation.roles
         columns = {column: dimensions[relation.dim(column)] for column in wanted}
         _refuse_a_missing_row('relation', name, rows.select(*wanted).unique(), columns)
+
+
+def _raise_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
+    """The refusal of a relation column holding values that are no label of its dimension.
+
+    Offenders are python natives, never numpy scalars, because the message
+    reprs them.
+    """
+    unknown = list(dict.fromkeys(strays.to_list()))
+    shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
+    spelled = [str(x) for x in dimension.labels.to_list()]
+    raise DataError(
+        f"relation '{name}' has value(s) in '{role}' that are not '{dim}' labels: {shown}. '{dim}' takes "
+        f'its labels from the data here, and they are {spelled[:8]}{" …" if len(spelled) > 8 else ""}. A '
+        f'relation relates the labels that exist — a value matching none of them would place its terms '
+        f'nowhere, so it is a typo on one side or a label missing from the other.'
+    )
 
 
 def _refuse_unknown_or_repeated_coordinates(
