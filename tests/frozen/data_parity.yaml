@@ -92,6 +92,13 @@ cases:
     sources: {g: [a, b], active: {g: [a, b], value: [true, false]}}
     call: solve
     expect: {objective: 1.0}
+  - &not_a_flag
+    id: a-flag-narrows-by-its-declared-dtype-rather-than-by-its-storage/a-1-0-int-column
+    why: A column that is not what it declares does not attach, so a 1/0 flag cannot leave every row standing.
+    spec: *flag
+    sources: {g: [a, b], active: {g: [a, b], value: [1, 0]}}
+    call: both
+    expect: {raises: DataError, says: declared 'bool'}
   - id: a-bare-where-on-a-string-parameter-asks-whether-it-has-a-row
     why: A string parameter is defined wherever it has a row, and only a has one.
     spec:
@@ -111,9 +118,21 @@ cases:
     call: both
     expect: {raises: DataError, says: has its maps}
   - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-named-after-itself-and-not-its-target
+    sources: {<<: *labelled, gen_bus: {g: [w, s], gen_bus: [n, e]}}
+    expect: {raises: DataError, says: "must carry a column per column it declares, ['g', 'b']"}
+  - <<: *defect
     id: a-relation-defect-reads-the-same-on-both-lanes/labels-without-the-label-column
     sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, g: {gg: [w, s]}}
     expect: {raises: DataError, says: without a 'g' column}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-relation-value-that-is-no-label-of-its-target
+    sources: {<<: *labelled, gen_bus: {g: [w, s], b: [n, zz]}}
+    expect: {raises: DataError, says: not 'b' labels}
+  - <<: *defect
+    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-carried-on-the-labels-it-runs-over
+    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, g: {g: [w, s], gen_bus: [n, e]}}
+    expect: {raises: DataError, says: is a relation with a column over 'g'}
   - id: a-relation-a-label-holds-twice-is-refused-before-it-can-drop-a-row
     why: A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts.
     spec: *mapped
@@ -121,6 +140,13 @@ cases:
     sources: {<<: *labelled, gen_bus: {g: [w, w, s], b: [null, n, n]}}
     call: both
     expect: {raises: DataError, says: null in 'b'}
+  - id: a-stray-relation-value-reads-the-same-over-an-int-labelled-target
+    why: One sentence, with the label spelled as the caller wrote it and not as numpy holds it.
+    spec: *mapped
+    patch: {dimensions.b: {dtype: int}}
+    sources: {<<: *p_max, g: {g: [w, s]}, b: {b: [1, 2]}, gen_bus: {g: [w, s], b: [1, 99]}}
+    call: both
+    expect: {raises: DataError, says: [not 'b' labels, '99.']}
   - id: a-source-key-the-model-does-not-declare-is-refused-on-both-lanes
     why: An undeclared source key is a typo, not something to ignore.
     spec: *priced

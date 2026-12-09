@@ -17,12 +17,37 @@ data:
     cap: {<<: *by_site_and_size, value: [4.0, 2.0, 3.0, 1.0, 1.0, 6.0, 2.0, 3.0]}
 
 cases:
-  - id: a-malformed-set-is-a-load-error-naming-it/no-variable
+  - &malformed
+    id: a-malformed-set-is-a-load-error-naming-it/no-variable
     why: Everything about a set that is decidable without data is refused at load, in words that name it.
     spec: *sizes
     patch: {sos: {pick: {type: 1, variable: nope, along: size}}}
     call: check
     expect: {raises: LanguageError, says: "'nope' is not a declared variable"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/no-dimension
+    patch: {sos: {pick: {type: 1, variable: take, along: site2}}}
+    expect: {raises: LanguageError, says: "undeclared dimension 'site2'"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/a-dimension-the-variable-does-not-carry
+    patch: {dimensions.other: {dtype: str}, sos: {pick: {type: 1, variable: take, along: other}}}
+    expect: {raises: LanguageError, says: "along 'other' is not a dim of variable 'take'"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/two-sets-over-one-variable
+    patch: {sos: {pick: {type: 1, variable: take, along: size}, again: {variable: take, along: size, type: 2}}}
+    expect: {raises: LanguageError, says: "already carries the set declared by 'again'"}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/third-order
+    patch: {sos: {pick: {variable: take, along: size, type: 3}}}
+    expect: {raises: LanguageError, says: 'Write type: 1 or 2'}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/open-below
+    patch: {variables.take: {dims: [site, size], bounds: {upper: cap}}, sos: {pick: {type: 1, variable: take, along: size}}}
+    expect: {raises: LanguageError, says: has no lower bound}
+  - <<: *malformed
+    id: a-malformed-set-is-a-load-error-naming-it/unknown-key
+    patch: {sos: {pick: {type: 1, variable: take, along: size, kind: 1}}}
+    expect: {raises: LanguageError, says: "unknown key 'kind'"}
   - &both_lanes
     id: both-lanes-and-the-enumeration-agree/sos1
     why: The set written out restricts what the set restricts; both lanes and the LP file reach the enumerated optimum.

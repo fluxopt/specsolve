@@ -77,7 +77,54 @@ cases:
     call: check
     expect: {raises: SpecsolveError, matches: "^dimension 'specsolve_t' starts with 'specsolve_', which is reserved"}
   - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-dimension-named-as-the-column-that-numbers-its-labels
+    patch: {dimensions.specsolve_position: {dtype: int}}
+    expect: {raises: SpecsolveError, matches: "^dimension 'specsolve_position' starts with 'specsolve_', which is reserved"}
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-parameter
+    patch: {parameters.specsolve_load: {dims: [t]}}
+    expect: {raises: SpecsolveError, matches: "^parameter 'specsolve_load' starts with 'specsolve_', which is reserved"}
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-variable
+    patch: {variables.specsolve_p: {dims: [t], bounds: {lower: 0, upper: 10}}}
+    expect: {raises: SpecsolveError, matches: "^variable 'specsolve_p' starts with 'specsolve_', which is reserved"}
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-constraint
+    patch: {constraints.specsolve_meet: {dims: [t], expression: p >= load}}
+    expect: {raises: SpecsolveError, matches: "^constraint 'specsolve_meet' starts with 'specsolve_', which is reserved"}
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-named-expression
+    patch: {expressions.specsolve_spend: 3 * p}
+    expect: {raises: SpecsolveError, matches: "^named expression 'specsolve_spend' starts with 'specsolve_', which is reserved"}
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-relation
+    patch: {relations: {specsolve_next: {key: {here: t}, values: {there: t}, missing: absent}}}
+    expect: {raises: SpecsolveError, matches: "^relation 'specsolve_next' starts with 'specsolve_', which is reserved"}
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-column-of-a-relation
+    patch: {relations: {next: {key: {specsolve_here: t}, values: {there: t}, missing: absent}}}
+    expect:
+      raises: SpecsolveError
+      matches: "^column 'specsolve_here' of relation 'next' starts with 'specsolve_', which is reserved"
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/an-sos-set
+    patch: {sos: {specsolve_pick: {variable: p, along: t, type: 1}}}
+    expect: {raises: SpecsolveError, matches: "^sos set 'specsolve_pick' starts with 'specsolve_', which is reserved"}
+  - <<: *reserved
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/an-assumption
+    patch: {assumptions: {specsolve_positive: load >= 0}}
+    expect: {raises: SpecsolveError, matches: "^assumption 'specsolve_positive' starts with 'specsolve_', which is reserved"}
+  - &any_letter_case
+    <<: *reserved
     id: the-reserved-prefix-is-refused-in-any-letter-case/Specsolve_run
     why: SQL, DuckDB and Power BI read column names without case, so a capital does not pass the reserved prefix.
     patch: {variables.Specsolve_run: {dims: [t], bounds: {lower: 0, upper: 10}}}
     expect: {raises: SpecsolveError, matches: "^variable 'Specsolve_run' starts with 'specsolve_', which is reserved"}
+  - <<: *any_letter_case
+    id: the-reserved-prefix-is-refused-in-any-letter-case/SPECSOLVE_RUN
+    patch: {variables.SPECSOLVE_RUN: {dims: [t], bounds: {lower: 0, upper: 10}}}
+    expect: {raises: SpecsolveError, matches: "^variable 'SPECSOLVE_RUN' starts with 'specsolve_', which is reserved"}
+  - <<: *any_letter_case
+    id: the-reserved-prefix-is-refused-in-any-letter-case/specSolve_p
+    patch: {variables.specSolve_p: {dims: [t], bounds: {lower: 0, upper: 10}}}
+    expect: {raises: SpecsolveError, matches: "^variable 'specSolve_p' starts with 'specsolve_', which is reserved"}

@@ -93,13 +93,18 @@ cases:
     call: solve
     over: {each: label, dim: draw}
     expect: {raises: DataError, says: no source carries a 'draw' column}
-  - id: an-over-that-is-no-axis-is-refused-before-anything-is-read/a-list-of-pairs
+  - &no_axis
+    id: an-over-that-is-no-axis-is-refused-before-anything-is-read/a-list-of-pairs
     why: Anything but an axis is refused by its type rather than at the first attribute an axis has.
     spec: *dispatch
     sources: *scenarios
     call: solve
     over: [[low, {}], [high, {}]]
     expect: {raises: SpecsolveError, says: [over= takes EachLabel or EachWindow, (got list)]}
+  - <<: *no_axis
+    id: an-over-that-is-no-axis-is-refused-before-anything-is-read/the-name-of-a-dimension
+    over: scenario
+    expect: {raises: SpecsolveError, says: [over= takes EachLabel or EachWindow, (got str)]}
   - &axis_dict
     id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/no-each
     why: An axis given as plain data names its kind and its keys, and the refusal lists the ones it takes.
@@ -109,9 +114,17 @@ cases:
     over: {dim: snapshot}
     expect: {raises: SpecsolveError, says: "under 'each', one of ['label', 'window'] (got None)"}
   - <<: *axis_dict
+    id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/an-each-that-names-no-axis
+    over: {each: slice, dim: snapshot}
+    expect: {raises: SpecsolveError, says: (got 'slice')}
+  - <<: *axis_dict
     id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/a-key-the-axis-does-not-take
     over: {each: label, dim: period, carries: {}}
     expect: {raises: SpecsolveError, matches: "takes 'each' and \\['dim', 'carry', 'key_name'\\].*\\['carries'\\] is not one of them"}
+  - <<: *axis_dict
+    id: an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/a-key-the-axis-needs
+    over: {each: window, dim: snapshot, horizon: 4}
+    expect: {raises: SpecsolveError, says: "['dim', 'horizon', 'lookahead'] are required: ['lookahead'] is missing"}
   - id: a-horizon-list-that-stops-short-of-the-axis-is-refused
     why: The labels past the last horizon would be solved by no window, and the stitch would read as a whole schedule.
     spec: *window
@@ -299,26 +312,96 @@ cases:
     over: {each: label, dim: draw}
     expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as str and int", Cast 'draw' in one of them]}
   - <<: *typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/aware-and-naive
+    sources:
+      <<: *one_load
+      load:
+        draw: [2020-01-01T00:00:00Z, 2020-01-01T00:00:00Z, 2020-01-01T00:00:00Z, 2020-01-01T00:00:00Z]
+        snapshot: [0, 1, 2, 3]
+        value: [5.0, 6.0, 7.0, 8.0]
+      cost: {draw: [2021-01-01T00:00:00, 2021-01-01T00:00:00], generator: [wind, gas], value: [1.0, 50.0]}
+    expect:
+      raises: DataError
+      says: ["sources 'cost' and 'load' carry 'draw' as datetime and datetime in UTC", Cast 'draw' in one of them]
+  - <<: *typed_apart
     id: two-sources-that-type-the-axis-apart-are-refused-by-name/a-date
     sources:
       <<: *one_load
       load: {draw: [2020-01-01, 2020-01-01, 2020-01-01, 2020-01-01], snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
       cost: {draw: [2021-01-01T00:00:00, 2021-01-01T00:00:00], generator: [wind, gas], value: [1.0, 50.0]}
     expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as datetime and Date", Cast 'draw' in one of them]}
-  - id: a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/specsolve_case
+  - <<: *typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/an-int-and-a-float
+    sources:
+      <<: *one_load
+      load: {draw: [1, 1, 1, 1], snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
+      cost: {draw: [2.5, 2.5], generator: [wind, gas], value: [1.0, 50.0]}
+    expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as float and int", Cast 'draw' in one of them]}
+  - <<: *typed_apart
+    id: two-sources-that-type-the-axis-apart-are-refused-by-name/an-int-and-a-bool
+    sources:
+      <<: *one_load
+      load: {draw: [0, 0, 0, 0], snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
+      cost: {draw: [true, true], generator: [wind, gas], value: [1.0, 50.0]}
+    expect: {raises: DataError, says: ["sources 'cost' and 'load' carry 'draw' as bool and int", Cast 'draw' in one of them]}
+  - &reserved
+    id: a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/specsolve_case
     why: A query engine reads Specsolve_run as specsolve_run, so the reserved prefix is refused in any letter case.
     spec: *dispatch
     sources: *scenarios
     call: solve
     over: {each: label, dim: scenario, key_name: specsolve_case}
     expect: {raises: SpecsolveError, says: key_name='specsolve_case' starts with 'specsolve_'}
-  - id: a-key-that-collides-with-a-fixed-column-is-refused/value
+  - <<: *reserved
+    id: a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/Specsolve_case
+    over: {each: label, dim: scenario, key_name: Specsolve_case}
+    expect: {raises: SpecsolveError, says: key_name='Specsolve_case' starts with 'specsolve_'}
+  - <<: *reserved
+    id: a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/SPECSOLVE_CASE
+    over: {each: label, dim: scenario, key_name: SPECSOLVE_CASE}
+    expect: {raises: SpecsolveError, says: key_name='SPECSOLVE_CASE' starts with 'specsolve_'}
+  - &fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/value
     why: A key named like a column every table or the record carries would replace that column rather than join it.
     spec: *dispatch
     sources: *scenarios
     call: solve
     over: {each: label, dim: scenario, key_name: value}
     expect: {raises: SpecsolveError, matches: key_name='value' .* column}
+  - <<: *fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/status
+    over: {each: label, dim: scenario, key_name: status}
+    expect: {raises: SpecsolveError, matches: key_name='status' .* column}
+  - <<: *fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/termination_condition
+    over: {each: label, dim: scenario, key_name: termination_condition}
+    expect: {raises: SpecsolveError, matches: key_name='termination_condition' .* column}
+  - <<: *fixed
+    id: a-key-that-collides-with-a-fixed-column-is-refused/objective
+    over: {each: label, dim: scenario, key_name: objective}
+    expect: {raises: SpecsolveError, matches: key_name='objective' .* column}
+  - &metric
+    <<: *fixed
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/columns
+    why: The metrics of a sweep carry the key beside every metric, so a key named like one is refused before a slice is solved.
+    over: {each: label, dim: scenario, key_name: columns}
+    expect: {raises: SpecsolveError, matches: key_name='columns' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/rows
+    over: {each: label, dim: scenario, key_name: rows}
+    expect: {raises: SpecsolveError, matches: key_name='rows' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/solves
+    over: {each: label, dim: scenario, key_name: solves}
+    expect: {raises: SpecsolveError, matches: key_name='solves' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/solver_instances
+    over: {each: label, dim: scenario, key_name: solver_instances}
+    expect: {raises: SpecsolveError, matches: key_name='solver_instances' .* column}
+  - <<: *metric
+    id: a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/build_seconds
+    over: {each: label, dim: scenario, key_name: build_seconds}
+    expect: {raises: SpecsolveError, matches: key_name='build_seconds' .* column}
   - &seasoned
     id: a-window-refuses-labels-that-carry-a-relation-as-a-single-solve-does/alone
     why: A labels table that carries a relation's column is refused for one solve and for a window alike.

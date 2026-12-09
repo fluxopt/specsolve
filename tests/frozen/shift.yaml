@@ -126,6 +126,16 @@ cases:
     sources: *no_offset_at_b
     call: both
     expect: {rows: 3, objective: 30.0}
+  - id: a-named-offset-must-say-what-the-vacated-positions-contribute
+    why: A per-entity offset vacates a different coordinate per entity, which a presence table keyed by the dimension cannot carry.
+    spec:
+      dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+      parameters: {lead: {dims: [g], dtype: int}}
+      variables: {x: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
+      constraints: {k: {dims: [g, t], expression: 'x >= shift(x, along=t, offset=lead)'}}
+      objective: {sense: minimize, expression: sum(x * 1.0)}
+    call: check
+    expect: {raises: LanguageError, says: vacated positions absent}
   - id: an-offset-with-no-dimensions-is-one-offset-for-every-position/wrap
     why: A dimensionless int offset moves every position as the literal offset=1 does (#1891).
     spec: *one_offset
@@ -152,6 +162,11 @@ cases:
     why: The model declares a dimension called wrap, so one token cannot mean two things.
     patch: {constraints.r: {dims: [t, wrap], expression: 'x - shift(x, along=t, offset=1, edge=wrap) <= 1'}}
     expect: {raises: ValueError, says: [has no quotes, "edge='wrap'"]}
+  - <<: *quoted
+    id: a-quoted-keyword-outside-a-kwarg-does-not-parse
+    why: Quotes are for closed keywords in kwarg values, not for arithmetic.
+    patch: {constraints.r: {dims: [t, wrap], expression: "x - 'wrap' <= 1"}}
+    expect: {raises: ValueError, says: Cannot parse the expression}
   - &pinned
     id: edge-zero-alone-binds-the-vacated-row
     why: edge=0 alone solves, and the answer is wrong in the direction that looks like a tight model.

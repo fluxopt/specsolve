@@ -76,6 +76,47 @@ cases:
     id: a-comparator-reads-the-same-grouped-as-ungrouped/before
     why: The complement of at-or-after, which an unsigned rank wrapped past zero would read backwards.
     patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) < 1'}
+  - &within
+    id: by-takes-a-relation/by-a-parameter
+    why: within= names a relation and its columns, as by= does in sum and at, or it is nothing.
+    spec: tests/frozen/models/position_of_dim_pinned.yaml
+    patch: {constraints.pin.where: 'position(snapshot, within=price[period]) == 0'}
+    call: check
+    expect: {raises: LanguageError, says: 'position(within=price[...]) does not name a relation'}
+  - <<: *within
+    id: by-takes-a-relation/by-a-dimension
+    patch: {constraints.pin.where: 'position(snapshot, within=period[period]) == 0'}
+    expect: {raises: LanguageError, says: "'period' is a dimension, not a relation"}
+  - <<: *within
+    id: by-takes-a-relation/by-nothing
+    patch: {constraints.pin.where: 'position(snapshot, within=nowhere[period]) == 0'}
+    expect: {raises: LanguageError, says: 'position(within=nowhere[...]) does not name a relation'}
+  - <<: *within
+    id: a-relation-over-another-dimension-carries-no-position
+    why: A relation over another dimension names groups no row of this one is in, so there is no position within one.
+    patch:
+      dimensions.plant: {dtype: str}
+      relations.plant_period: {key: plant, values: period}
+      constraints.pin.where: 'position(snapshot, within=plant_period[period]) == 0'
+    expect: {raises: LanguageError, says: "'plant_period' has no key column over 'snapshot'"}
+  - id: a-relation-over-another-dimension-cannot-partition-a-translation
+    why: within= groups the axis being walked, or no coordinate has a neighbour in a group.
+    spec:
+      dimensions: {snapshot: {dtype: int, ordered: true}, season: {dtype: str}, plant: {dtype: str}}
+      relations:
+        plant_season: {key: plant, values: season}
+        season_of: {key: snapshot, values: season, missing: absent}
+      parameters: {inflow: {dims: [snapshot]}, price: {dims: [snapshot]}}
+      variables:
+        soc: {dims: [snapshot], bounds: {lower: 0, upper: 60}}
+        release: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+      constraints:
+        season_balance:
+          dims: [snapshot]
+          expression: "soc == shift(soc, along=snapshot, offset=1, edge='wrap', within=plant_season[season]) + inflow - release"
+      objective: {sense: maximize, expression: 'sum(release * price, over=snapshot)'}
+    call: check
+    expect: {raises: SpecsolveError, says: "'plant_season' has no key column over 'snapshot'"}
   - <<: *group
     id: a-group-shorter-than-the-position-is-an-error-at-bind
     why: Position 2 exists in the three-snapshot period and not in the two-snapshot one, which would go unseeded.

@@ -34,12 +34,17 @@ cases:
     sources: {i: [0, 1, 2], cap: {i: [0, 1], value: [5.0, 6.0]}}
     call: solve
     expect: {objective: 11.0, primal: {x: [5.0, 6.0, 0.0]}}
-  - id: a-dimensionless-parameter-must-be-one-row/2
+  - &one_row
+    id: a-dimensionless-parameter-must-be-one-row/2
     why: No dimensions means one value broadcast by joining on nothing, so a second row would multiply rows and is refused (#166).
     spec: *scalar
     sources: {s: {value: [1.0, 1.0]}}
     call: build
     expect: {raises: DataError, matches: "parameter 's' .* its source has 2 rows"}
+  - <<: *one_row
+    id: a-dimensionless-parameter-must-be-one-row/0
+    sources: {s: {value: []}}
+    expect: {raises: DataError, matches: "parameter 's' .* its source has 0 rows"}
   - id: a-dimensionless-parameter-of-one-row-still-builds
     why: The control, the shape the check exists to let through; x is 1 at both coordinates of i, times s.
     spec: *scalar

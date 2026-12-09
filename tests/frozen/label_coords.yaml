@@ -84,6 +84,25 @@ cases:
     patch: {parameters.period_of: {dims: [snapshot]}}
     call: check
     expect: {raises: SpecsolveError, says: "Parameter 'period_of' collides with the relation"}
+  - id: a-relation-cannot-take-a-dimensions-name
+    why: A relation cannot take the name of a dimension.
+    spec: *periods
+    patch: {relations.period: {key: snapshot, values: period}}
+    call: check
+    expect: {raises: SpecsolveError, says: "Relation 'period' collides with the dimension"}
+  - id: a-by-typo-is-offered-the-relations-it-could-have-meant
+    why: A misspelt by= names the relations on offer rather than only refusing.
+    spec: *periods
+    patch:
+      dimensions.bus: {dtype: str}
+      relations.bus_of: {key: snapshot, values: bus}
+      constraints.c: {dims: [bus], expression: 'sum(x, over=snapshot, by=bus_ov[bus]) >= load'}
+    call: check
+    expect: {raises: SpecsolveError, says: ['by=bus_ov[...]) does not name a relation', "'bus_of'"]}
+  - id: a-dimension-only-a-relation-targets-draws-no-advice
+    why: A relation's target is reached, so check warns of nothing, and the suite raises on a warning.
+    spec: *periods
+    call: check
   - id: check-advises-an-unused-dimension
     why: A dimension nothing spans and no relation targets is advised against.
     spec: *periods
@@ -97,6 +116,11 @@ cases:
     sources: {<<: *three_snapshots, period_of: {snapshot: [0, 1, 2], period: [1, 1, 2]}}
     call: solve
     expect: {objective: 6.0}
+  - <<: *arrives
+    id: a-map-arrives-under-its-own-name/not-supplied
+    sources: *three_snapshots
+    call: build
+    expect: {raises: DataError, says: "no data provided for relation 'period_of'"}
   - <<: *arrives
     id: a-relation-is-single-valued-per-label
     why: A key the map sends to two values is refused.
@@ -145,6 +169,27 @@ cases:
     id: a-relation-where-agrees-with-the-oracle/read-at-conjoined
     patch: {variables.f.where: "at(bus == 'north', by=recv[bus]) AND voltage == 220"}
     expect: {objective: 30.0}
+  - id: a-where-on-a-relation-outside-the-entrys-dimensions-is-refused
+    why: A relation is read on the dimension it maps out of, which has to be one of the entry's.
+    spec: *network
+    patch: {constraints.ceiling: {dims: [bus], where: voltage == 220, expression: 'sum(f, over=line, by=send[bus]) <= 100'}}
+    call: check
+    expect: {raises: SpecsolveError, says: "where-relation 'voltage' reads dims ['line'] outside the declared dims"}
+  - id: two-relations-over-different-dims-cannot-be-compared
+    why: No row carries both relations, so the comparison has nothing to test.
+    spec: *network
+    patch:
+      dimensions.zone: {dtype: str}
+      relations.zone_of: {key: bus, values: zone}
+      variables.f.where: send != zone_of
+    call: check
+    expect: {raises: SpecsolveError, says: over different dimensions}
+  - id: a-relation-comparison-is-checked-against-its-dtype
+    why: voltage is an int, so a quoted label on the right is refused rather than matching nothing (#460).
+    spec: *network
+    patch: {variables.f.where: voltage == 'high'}
+    call: check
+    expect: {raises: SpecsolveError, says: has dtype 'int'}
   - id: a-relation-compares-against-a-label-the-target-lacks
     why: A label no bus carries matches nothing and does not raise, so no f is built.
     spec: *network
@@ -158,6 +203,13 @@ cases:
     sources: {<<: *generators_data, generator: {generator: [g1, g2, g3], gen_bus: [south, north, null]}}
     call: solve
     expect: {raises: DataError, says: "the labels table of dimension 'generator' carries a 'gen_bus' column"}
+  - &alone
+    id: a-map-alone-does-not-say-which-labels-exist
+    why: A map may omit labels and its order is whatever was typed, so it never supplies the labels of the dimension it is over.
+    spec: *generators
+    sources: {<<: *no_generators, gen_bus: {generator: [g1, g2], bus: [north, south]}}
+    call: solve
+    expect: {raises: DataError, says: "has its maps (sources['gen_bus'])"}
   - &supplied
     id: a-supplied-relation-reaches-the-declared-map-without-touching-the-labels
     why: A generator in no row of the map is on no bus, and the labels go in as a bare list.
@@ -181,12 +233,17 @@ cases:
       period_of: {snapshot: [0, 1], period: [1, 1]}
     call: solve
     expect: {objective: 3.0, primal: {x: {0: 1.0, 1: 2.0, 2: 0.0}}}
-  - id: a-supplied-relation-must-be-what-a-map-is/named-after-itself-not-its-target
+  - &map_rules
+    id: a-supplied-relation-must-be-what-a-map-is/named-after-itself-not-its-target
     why: A supplied map is single-valued, keyed by labels that exist, and spelled as the pair of columns it declares.
     spec: *generators
     sources: {<<: *generators_data, gen_bus: {generator: [g1], gen_bus: [north]}}
     call: solve
     expect: {raises: DataError, says: "must carry a column per column it declares, ['generator', 'bus']"}
+  - <<: *map_rules
+    id: a-supplied-relation-must-be-what-a-map-is/key-is-not-a-label
+    sources: {<<: *generators_data, gen_bus: {generator: [g9], bus: [north]}}
+    expect: {raises: DataError, says: "relation 'gen_bus' has value(s) in 'generator' that are not 'generator' labels: 'g9'"}
   - id: a-map-with-no-author-at-all-is-refused
     why: A relation nothing supplies is missing data, not an empty relation.
     spec: *generators
@@ -199,6 +256,12 @@ cases:
     sources: *two_map_data
     call: solve
     expect: {objective: 3.0}
+  - id: the-second-map-is-checked-as-hard-as-the-first
+    why: The stray-column check runs per map and not per dimension.
+    spec: *two_maps
+    sources: {<<: *two_map_data, line: {line: [l1, l2], line_from: [south, north]}}
+    call: solve
+    expect: {raises: DataError, says: carries a 'line_from' column}
   - id: a-supplied-map-does-not-reorder-the-labels-it-joins-onto
     why: A positional parameter is placed against the labels after the map is joined on, and the join may not move them.
     spec:
