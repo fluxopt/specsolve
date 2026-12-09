@@ -181,6 +181,22 @@ class TestWhatAReducedCostIs:
         assert computed[2] != pytest.approx(0.0, abs=REDUCED_COST_RTOL), 'c sits at its floor, so its bound has a price'
 
 
+# --- a solver this environment cannot run ---
+
+
+class TestASolverThisEnvironmentCannotRun:
+    def test_a_solver_this_environment_cannot_run_is_refused_before_the_build(
+        self, dispatch_yaml, dispatch_table_inputs, monkeypatch
+    ):
+        """A name in the closed set is not a promise the package is installed, faked by naming a package nothing has."""
+        from specsolve import _api as api
+
+        monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
+        monkeypatch.setattr(api, 'build_model', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
+        with pytest.raises(ModuleNotFoundError, match=r'not installed here.*\[gurobi\] extra'):
+            sps.solve(dispatch_yaml, dispatch_table_inputs, solver_name='gurobi')
+
+
 # --- sink capabilities and refusal ---
 
 WITH_A_QUADRATIC_ROW = override(SINK_REFUSAL_PLAIN, **{'constraints.ball': {'dims': ['g'], 'expression': 'p * p <= 9'}})

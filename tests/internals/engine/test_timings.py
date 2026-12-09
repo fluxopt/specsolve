@@ -10,7 +10,7 @@ import pytest
 import specsolve as sps
 from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
-from specsolve._engine import attaching
+from specsolve._engine import assembly, attaching
 from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
 
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
@@ -70,6 +70,24 @@ class TestTheLapsOfABuildAndItsRuns:
         solve = timings.filter(phase='solve')
         assert solve.height == 3, 'one lap per solve'
         assert solve.select(pl.col('step', 'entry').is_null().all()).row(0) == (True, True), 'no step inside a solve'
+
+    def test_a_build_that_raises_keeps_the_laps_it_reached(self, monkeypatch):
+        """The entry that raised has its row; nothing after it does."""
+        real = assembly.Assembly._build_constraint
+
+        def fails(self, name, c):
+            if name == 'cap':
+                raise RuntimeError('the build fails here')
+            return real(self, name, c)
+
+        with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+            monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)
+            with pytest.raises(RuntimeError, match='the build fails here'):
+                model.update(TIMINGS_DATA)
+            rebuilt = model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
+        assert rebuilt == TIMINGS_BUILD[:4], (
+            'the second build logs up to the entry that raised, it included, and nothing after'
+        )
 
 
 class TestTheStepsOfEachPhase:

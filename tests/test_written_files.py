@@ -279,6 +279,22 @@ class TestWhatAFileCannotSpell:
             sps.write(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA, tmp_path / 'model.nc')
 
     @pytest.mark.parametrize(
+        'spec',
+        [
+            pytest.param(QUADRATIC_COST.spec, id='a-quadratic-objective'),
+            pytest.param(MPS_TEXT_QUADRATIC_ROW_SPEC, id='a-quadratic-constraint'),
+        ],
+    )
+    def test_a_quadratic_model_is_refused_by_mps_rather_than_written_without_it(
+        self, spec: dict[str, Any], tmp_path: Path
+    ) -> None:
+        """Written without its quadratic section the file parses, solves, and is a different model: 30.0 against 9.0."""
+        with pytest.raises(SpecsolveError, match=r"the '\.mps' sink cannot take a quadratic"):
+            sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'model.mps')
+        sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'model.lp')
+        assert '[' in (tmp_path / 'model.lp').read_text(), 'the same model is a section the LP writer does emit'
+
+    @pytest.mark.parametrize(
         ('label', 'dtype', 'written'),
         [
             pytest.param('north sea', 'str', 'p(north_sea)', id='a-space'),

@@ -10,8 +10,9 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve.errors import NoSolutionError, SpecsolveError
-from tests.conftest import DISPATCH_SPEC, EXPRESSION_READER_SPEC, expression_reader_sources, override
+from specsolve._sinks import SOLVERS
+from specsolve.errors import LanguageError, NoSolutionError, SpecsolveError
+from tests.conftest import DISPATCH_SPEC, EXPRESSION_READER_SPEC, expanded, expression_reader_sources, override
 from tests.models import (
     BASIS_ONLY,
     INFEASIBLE,
@@ -26,9 +27,11 @@ from tests.models import (
     ROW_READER_COMMITMENT,
     ROW_READER_COMMITMENT_DATA,
     SHORT,
+    SOS_DATA,
     VERTEX,
     reduced_cost_spec,
     slack_spec,
+    sos_spec,
 )
 
 if TYPE_CHECKING:
@@ -55,6 +58,18 @@ RAMP_BLOCK = {
 }
 
 INTEGER_RC = reduced_cost_spec('minimize', 'sum(p, over=g) >= total', domain='integer')
+
+
+#: A row beside the set, so a solver has a row to hand back a dual for.
+SOS_ROW = {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
+
+
+@pytest.fixture(params=['gurobi', 'xpress'])
+def set_solver(request: pytest.FixtureRequest) -> str:
+    """Each solver that keeps a set as a set, where it is installed."""
+    if not SOLVERS[request.param].is_available():
+        pytest.skip(f'{request.param} is not installed here')
+    return request.param
 
 
 class TestWhatEachReaderReads:
@@ -192,6 +207,29 @@ class TestWhatEachReaderReads:
 
 
 class TestWhereThereIsNoneToRead:
+    def test_a_set_written_out_is_integrality_and_the_dual_message_names_it(self) -> None:
+        """Written out, a set is binaries the file never declared, and the ordinary message names them."""
+        result = sps.solve(expanded(sos_spec(1)), SOS_DATA)
+        with pytest.raises(SpecsolveError, match="mixed-integer model: 'pick_seg'"):
+            result.dual('pick_pick')
+
+    @pytest.mark.parametrize('rows', [pytest.param({}, id='no-rows'), pytest.param(SOS_ROW, id='one-row')])
+    def test_a_set_kept_as_a_set_has_no_duals_and_the_message_names_it(self, set_solver: str, rows: dict) -> None:
+        """A solver that branches on the set prices nothing, though Gurobi hands back a dual vector."""
+        with (
+            sps.solve(sos_spec(2) | rows, SOS_DATA, set_solver, outputs={'reduced_cost'}) as result,
+            pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
+        ):
+            result.reduced_cost('take')
+
+    def test_a_model_kept_as_sets_ends_on_no_basis(self, set_solver: str) -> None:
+        """Xpress counted only integer columns as mixed-integer and read its trivial basis off a set as the answer's."""
+        with (
+            sps.solve(sos_spec(2) | SOS_ROW, SOS_DATA, set_solver, outputs={'basis'}) as result,
+            pytest.raises(SpecsolveError, match='ended on no basis'),
+        ):
+            result.variable_basis('take')
+
     def test_a_solve_that_left_no_values_refuses_every_reader_in_the_solvers_wording(self, solver_name: str) -> None:
         """HiGHS returns a full-length vector of zeros whatever the status, so handing it back would read as an answer."""
         with sps.solve(*INFEASIBLE.inputs, solver_name, outputs={'activity', 'reduced_cost'}) as result:
@@ -288,6 +326,13 @@ class TestWhatEvaluateReads:
 
         written = {p.stem for p in (archive / 'answer' / 'expression').glob('*.parquet')}
         assert written == set(EXPRESSION_READER_SPEC['expressions']), 'an archive holds only the declared names'
+
+    def test_a_name_the_model_does_not_declare_is_refused_rather_than_read_as_a_gap(
+        self, result: sps.types.Result
+    ) -> None:
+        """A read reaches the solved model's own entries and no further, so a new parameter is named as missing."""
+        with pytest.raises(LanguageError, match='co2_rate'):
+            result.evaluate('sum(p * co2_rate, over=generator)')
 
 
 class TestOffAnArchive:

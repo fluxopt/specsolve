@@ -383,6 +383,10 @@ class TestAnArchiveInAnotherLayout:
                 ['sps.read_inputs', f'layout 0, written by specsolve 0.0.1a359, and this package reads layout {ANSWER_LAYOUT}'],
                 id='an-answer-in-another-layout',
             ),
+            pytest.param(
+                False, 'answer/format.json', {'answer': 0}, ['sps.read_inputs', 'with no layout stamp'],
+                id='the-stamp-0.1.0-wrote',
+            ),
             pytest.param(False, 'answer/format.json', None, ['sps.read_inputs', 'with no layout stamp'], id='no-stamp'),
             pytest.param(True, 'answer/record', None, ["holds no slice under 'record'"], id='a-sweep-without-its-record'),
             pytest.param(True, 'answer/metrics', None, ["holds no slice under 'metrics'"], id='a-sweep-without-its-metrics'),

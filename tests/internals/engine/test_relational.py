@@ -171,6 +171,15 @@ class TestWhatBindRefusesAndWhatItTakes:
         assert sps.solve(spec, sources, archive=odd / 'solution').objective == pytest.approx(3.0), 'p meets each load'
         assert (odd / 'solution' / 'answer' / 'primal' / 'x.parquet').exists()
 
+    @pytest.mark.parametrize(
+        'dtype', [pytest.param(pl.Categorical, id='categorical'), pytest.param(pl.Enum(['c', 'b', 'a']), id='enum')]
+    )
+    def test_a_dictionary_encoded_label_the_dimension_lacks_is_refused(self, dtype):
+        """A stray label is refused whatever dictionary its column arrived with."""
+        cap = pl.DataFrame({'node': ['a', 'c'], 'value': [3.0, 4.0]}).with_columns(pl.col('node').cast(dtype))
+        with pytest.raises(DataError, match="not labels of it: 'c'"):
+            sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['a', 'b'], 'cap': cap})
+
     def test_missing_source_rejected(self, relational_dispatch_data):
         gens, load = relational_dispatch_data
         sources = relational_dispatch_sources(gens, load)
