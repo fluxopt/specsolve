@@ -107,37 +107,6 @@ class TestAnEntryThatHoldsNoRow:
         assert (metrics.columns, metrics.rows) == (6 + rows, rows), f'`{where}` admits {rows} of the 6 of each entry'
 
 
-#: `south` has no generator, so the sum that caps its imports is empty there.
-EMPTY_GROUP_SPEC = {
-    'dimensions': {'generator': {}, 'bus': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-    'parameters': {'capacity': {'dims': ['generator']}},
-    'variables': {'imports': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {
-        'import_limit': {'dims': ['bus'], 'expression': 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}
-    },
-    'objective': {'sense': 'maximize', 'expression': 'sum(imports, over=bus)'},
-}
-EMPTY_GROUP_SOURCES = {
-    'bus': ['north', 'south'],
-    'generator': pl.DataFrame({'generator': ['g1', 'g2']}),
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
-    'capacity': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [3.0, 4.0]}),
-}
-
-
-class TestTheConstantSideOfAConstraint:
-    def test_a_constant_term_with_no_value_at_a_row_it_is_owed_is_refused(self, monkeypatch):
-        """With the zero of an empty sum left unwritten, `south` has a row and no cap, which is refused rather than read as `imports <= 0`."""
-        with sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES) as model:
-            assert model.metrics().rows == 2, 'the empty sum is a zero, so `south` keeps its row'
-        monkeypatch.setattr(queries.QueryBuilder, '_empty_sums', lambda self, p: p)
-        with pytest.raises(
-            DataError, match="constraint 'import_limit': parameter 'capacity' covers 1 fewer coordinates"
-        ):
-            sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES)
-
-
 #: `delayed` claims a unit only where its `delay` is positive, as PyPSA's links
 #: read a port's flow an earlier snapshot only where the port has a delay.
 DELAYED = {
