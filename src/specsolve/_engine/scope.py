@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._names import LABEL, POSITION, VALUE
+from specsolve._names import LABEL, POSITION, VALUE, Internal
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -58,16 +58,6 @@ def join_on(
     return left.join(right, how='cross', maintain_order=maintain_order)
 
 
-#: Carries the single row of the empty coordinate product, since polars cannot
-#: hold a table with one row and no columns.
-UNIT = '__unit__'
-
-
-def position_column(dim: str) -> str:
-    """The column carrying *dim*'s position in its declared order."""
-    return f'__position {dim}__'
-
-
 @dataclass(frozen=True)
 class Scope:
     """What a name resolves to here: the program for its entry, the data and the variable tables for its rows."""
@@ -94,17 +84,17 @@ class Scope:
         product arrives row-major, which is index order, on either engine; the
         streaming engine otherwise picks which side it buffers from the
         tables' sizes, and the order with it. [`indices.table`][] verifies it.
-        The empty product is one real row carrying only [`UNIT`][], so a
+        The empty product is one real row carrying only [`Internal.UNIT`][], so a
         ``where`` on a scalar entry has a row to filter.
         """
         out: pl.LazyFrame | None = None
         for d in dims:
             table = self.attached.dimensions[d].table.select(
-                pl.col(LABEL).alias(d), pl.col(POSITION).alias(position_column(d))
+                pl.col(LABEL).alias(d), pl.col(POSITION).alias(Internal.POSITION_OF.of(d))
             )
             out = table if out is None else out.join(table, how='cross', maintain_order='left_right')
         if out is None:
-            return pl.LazyFrame({UNIT: [0]})
+            return pl.LazyFrame({Internal.UNIT: [0]})
         return out
 
     def parameter_join(

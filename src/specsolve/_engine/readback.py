@@ -22,7 +22,7 @@ from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term, presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
-from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
+from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE, Internal
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.text import Names
@@ -42,11 +42,6 @@ if TYPE_CHECKING:
 #: wherever one stands for a build with no spec as written to compile it
 #: against.
 type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
-
-#: Scratch columns. The spaces make them unrepresentable as declared names.
-_SOLUTION = '__solution value__'
-_EXPRESSION_ROW = '__expression row__'
-_INDEX_ORDER = '__index order__'
 
 
 def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> ConstraintRow:
@@ -328,7 +323,7 @@ def reordered(
     """
     in_start_order = sorted((placement.start, name) for name, placement in placements.items())
     aligned = [_aligned(attached, name, placements[name], tables.get(name)) for _, name in in_start_order]
-    return pl.concat(aligned) if aligned else pl.Series(_SOLUTION, [], dtype=pl.Float64)
+    return pl.concat(aligned) if aligned else pl.Series(Internal.SOLUTION, [], dtype=pl.Float64)
 
 
 def _aligned(
@@ -340,7 +335,7 @@ def _aligned(
     missing *stored* is no error there.
     """
     if placement.height == 0:
-        return pl.Series(_SOLUTION, [], dtype=pl.Float64)
+        return pl.Series(Internal.SOLUTION, [], dtype=pl.Float64)
     if stored is None:
         raise SpecsolveError(
             f"the saved answer holds no '{name}' table, but this model builds it, so it is not this model's "
@@ -348,15 +343,17 @@ def _aligned(
         )
     dims = placement.dims
     if not dims:
-        return stored[VALUE].rename(_SOLUTION)
-    order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(_INDEX_ORDER)
-    joined = order.join(stored, on=list(dims), how='left').sort(_INDEX_ORDER)
+        return stored[VALUE].rename(Internal.SOLUTION)
+    order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(
+        Internal.INDEX_ORDER
+    )
+    joined = order.join(stored, on=list(dims), how='left').sort(Internal.INDEX_ORDER)
     if joined[VALUE].null_count():
         raise SpecsolveError(
             f"the saved answer's '{name}' table does not cover every coordinate this model builds, so it "
             f'is not an answer to this model. Re-solve rather than read.'
         )
-    return joined[VALUE].rename(_SOLUTION)
+    return joined[VALUE].rename(Internal.SOLUTION)
 
 
 def expressions(
@@ -399,7 +396,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     context = f"named expression '{name}'"
     terms = builder.expression(expr, context, reported=True).constant
     dims = builder.scope.spanned(terms)
-    carrier = indices.table(builder.scope, dims, None, _EXPRESSION_ROW, 0, presences_of(terms)).lazy()
+    carrier = indices.table(builder.scope, dims, None, Internal.EXPRESSION_ROW, 0, presences_of(terms)).lazy()
 
     divisors = program.parameters_of(*coverage.divisors_of(expr))
     counted = coverage.undefined_constant_counts(
@@ -408,8 +405,8 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     coverage.refuse_undefined_constants(collected_all(counted), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
-    out = added.select(_EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
-    ordered = indices.in_position_order(out, _EXPRESSION_ROW).drop(_EXPRESSION_ROW)
+    out = added.select(Internal.EXPRESSION_ROW, *dims, pl.col(CONSTANT).alias(VALUE)).pipe(collected)
+    ordered = indices.in_position_order(out, Internal.EXPRESSION_ROW).drop(Internal.EXPRESSION_ROW)
     return _as_strings(ordered, builder.scope.attached, dims)
 
 
@@ -421,7 +418,7 @@ def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
     """
     any_gap: pl.Expr = pl.lit(False)
     for i, p in enumerate(terms):
-        column = f'__gap {i}__'
+        column = Internal.GAP.of(i)
         if p.dims:
             gap = (
                 p.table.filter(pl.col(CONSTANT).is_null())
@@ -505,11 +502,11 @@ def _place(
         if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
             continue
         here = by_coordinate(attached, placement, positions).select(
-            *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(_INDEX_ORDER)
+            *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(Internal.INDEX_ORDER)
         )
         given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
         found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
-        into[found[_INDEX_ORDER].to_numpy()] = found[VALUE].to_numpy()
+        into[found[Internal.INDEX_ORDER].to_numpy()] = found[VALUE].to_numpy()
         placed += found.height
     return placed
 

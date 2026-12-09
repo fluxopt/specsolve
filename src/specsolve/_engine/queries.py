@@ -31,10 +31,9 @@ from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
 from specsolve._engine.indices import admitted
 from specsolve._engine.relations import landed, mapping, walk_join
-from specsolve._engine.scope import UNIT, Scope, missing_value
+from specsolve._engine.scope import Scope, missing_value
 from specsolve._engine.shifts import shift_keys, translate_term, window_term
 from specsolve._engine.terms import (
-    PRESENT,
     ExpressionTerms,
     Presence,
     Term,
@@ -54,7 +53,7 @@ from specsolve._engine.terms import (
     to_the_power,
     where_present,
 )
-from specsolve._names import COEFF, COL, CONSTANT, LABEL, VALUE
+from specsolve._names import COEFF, COL, CONSTANT, LABEL, VALUE, Internal
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -180,7 +179,7 @@ class QueryBuilder:
             if isinstance(e, program.Constant):
                 return pl.lit(float(e.value), dtype=pl.Float64)
             if isinstance(e, program.ParameterReference):
-                alias = carrier.once(f'__bound {e.name}__', lambda f, a: attach_bound(f, a, e.name))
+                alias = carrier.once(Internal.BOUND.of(e.name), lambda f, a: attach_bound(f, a, e.name))
                 read = pl.col(alias).cast(pl.Float64)
                 if self.scope.absent(e.name):
                     return read.fill_null(open_side)
@@ -218,7 +217,7 @@ class QueryBuilder:
         """
         dims = self.scope.program.parameters[name].dims
         table = self.scope.attached.parameters[name].select(*dims, pl.col(VALUE).cast(pl.Float64).alias(CONSTANT))
-        present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(PRESENT))
+        present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(Internal.PRESENT))
         presences = ()
         if self.scope.absent(name):
             keys = self._sparse_along(name, dims, present) if dims else dims
@@ -293,7 +292,7 @@ class QueryBuilder:
         assert self.solution is not None
         placement, entry = self.scope.variables[name], self.scope.program.variables[name]
         dims = placement.dims
-        keys = dims or (UNIT,)
+        keys = dims or (Internal.UNIT,)
         rows = placement.table.select(*keys).with_columns(placement.share(self.solution.primal).alias(CONSTANT))
         if not placement.dense and not isinstance(entry.missing, str):
             everywhere = self.scope.product(dims).select(*keys)
@@ -332,9 +331,11 @@ class QueryBuilder:
             present = self.scope.product(divisor.dims).select(*divisor.dims)
             present = present.join(zeros.select(*divisor.dims), on=list(divisor.dims), how='anti')
         else:
-            count = zeros.select(pl.len().alias('__zeros__'))
-            present = pl.LazyFrame({PRESENT: [True]}).join(count, how='cross').filter(pl.col('__zeros__') == 0)
-            present = present.select(PRESENT)
+            count = zeros.select(pl.len().alias(Internal.ZEROS))
+            present = (
+                pl.LazyFrame({Internal.PRESENT: [True]}).join(count, how='cross').filter(pl.col(Internal.ZEROS) == 0)
+            )
+            present = present.select(Internal.PRESENT)
         return replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
 
     def _factor(self, terms: ExpressionTerms, operand: program.Expression) -> ExpressionTerms:
@@ -394,7 +395,7 @@ class QueryBuilder:
         """
         assert terms, 'an expression has at least one term'
         assert all(p.kind == 'constant' for p in terms), 'a read turns every variable into its value'
-        columns = [f'__term {i}__' for i in range(len(terms))]
+        columns = [Internal.TERM.of(i) for i in range(len(terms))]
         for p, column in zip(terms, columns, strict=True):
             carrier = join_on(carrier, constant_scalar(p).rename({CONSTANT: column}), p.dims, 'left')
             if absent == 'spreads' and p.region is not None:
@@ -413,11 +414,11 @@ class QueryBuilder:
         regions are disjoint, so a divisor that is null wherever any term has
         no row would find a gap at every coordinate another region claims.
         """
-        keys = list(dims or (UNIT,))
-        claimed = narrowed(self.scope, dims, region).select(*keys).with_columns(pl.lit(True).alias('__claimed__'))
+        keys = list(dims or (Internal.UNIT,))
+        claimed = narrowed(self.scope, dims, region).select(*keys).with_columns(pl.lit(True).alias(Internal.CLAIMED))
         inside = carrier.join(claimed, on=keys, how='left')
-        value = pl.when(pl.col('__claimed__')).then(pl.col(column)).otherwise(0.0)
-        return inside.with_columns(value.alias(column)).drop('__claimed__')
+        value = pl.when(pl.col(Internal.CLAIMED)).then(pl.col(column)).otherwise(0.0)
+        return inside.with_columns(value.alias(column)).drop(Internal.CLAIMED)
 
     # ------------------------------------------------------------------
     # shape operators — one dimension rewritten per term
@@ -755,7 +756,7 @@ class _ExpressionWalk:
         beside the presence, as the presence of the region's condition,
         rather than its complement written out, which is the product of *on*
         widened to the presence's columns. Keyed by no dimension, both halves
-        are the scalar marker [`PRESENT`][], since a table with no columns
+        are the scalar marker [`Internal.PRESENT`][], since a table with no columns
         holds no rows.
         """
         if claimed is not None and on and x.keys:
@@ -765,9 +766,12 @@ class _ExpressionWalk:
         join_columns = tuple(dict.fromkeys((*have, *on)))
         complement = narrowed(self.scope, on, ~when)
         if not join_columns:
-            marks = [f.with_columns(pl.lit(True).alias(PRESENT)).select(PRESENT) for f in (x.table, complement)]
+            marks = [
+                f.with_columns(pl.lit(True).alias(Internal.PRESENT)).select(Internal.PRESENT)
+                for f in (x.table, complement)
+            ]
             return Presence(pl.concat(marks).unique(), join_columns)
-        elsewhere = complement.select(*on) if on else complement.select(UNIT)
+        elsewhere = complement.select(*on) if on else complement.select(Internal.UNIT)
         widened = [self.scope.widen(x.table, have, join_columns), self.scope.widen(elsewhere, on, join_columns)]
         return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns)
 

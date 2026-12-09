@@ -21,7 +21,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._engine.scope import join_on
-from specsolve._names import COEFF, COL, COL_2, CONSTANT
+from specsolve._names import COEFF, COL, COL_2, CONSTANT, Internal
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -30,14 +30,6 @@ if TYPE_CHECKING:
     from polars._typing import JoinStrategy
 
     from specsolve._engine.scope import Scope
-
-
-#: The right-hand operand's value while a join holds both. The spaces make it
-#: unrepresentable as a declared name.
-_RIGHT = '__right operand__'
-
-#: The one column of a scalar presence table: polars holds no table with rows and no columns.
-PRESENT = '__present__'
 
 
 @dataclass(frozen=True)
@@ -53,7 +45,7 @@ class Presence:
 
     Attributes:
         table: ``(keys…)``, one row per coordinate. With no key it holds the
-            one column [`PRESENT`][], and a row where the scalar is present.
+            one column [`Internal.PRESENT`][], and a row where the scalar is present.
         keys: The dimensions *table* says anything about, as few as say it:
             a variable under a condition is keyed by the dimensions its
             condition reads, so narrowing by it joins that many rows.
@@ -104,10 +96,10 @@ class Presence:
         if not self.unclaimed:
             if keys:
                 return table.join(self.table.select(keys), on=keys, how='semi')
-            return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
+            return table.join(self.table.select(Internal.PRESENT), how='cross').drop(Internal.PRESENT)
         assert keys, 'a presence a region relaxed has a key'
-        present = '__in presence__'
-        flags = [f'__claimed {i}__' for i in range(len(self.unclaimed))]
+        present = Internal.IN_PRESENCE
+        flags = [Internal.CLAIMED.of(i) for i in range(len(self.unclaimed))]
         marked = table.join(
             self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(present)), on=keys, how='left'
         )
@@ -436,12 +428,12 @@ def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     quotient being absent too. The presences of both sides travel out: at a
     read *c* may be a variable at its primal.
     """
-    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: _RIGHT}), 'left' if divide else 'inner')
+    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: Internal.RIGHT_OPERAND}), 'left' if divide else 'inner')
     if divide:
         for presence in c.presences:
             joined = presence.narrow(joined)
 
-    value, right = pl.col(a.value_column), pl.col(_RIGHT)
+    value, right = pl.col(a.value_column), pl.col(Internal.RIGHT_OPERAND)
     combined = value / right if divide else value * right
     table = joined.with_columns(combined.alias(a.value_column)).select(*out_dims, *a.carried)
     if a.kind != 'constant':
@@ -466,8 +458,8 @@ def to_the_power(a: Term, b: Term) -> Term:
     An inner join, unlike divide's left: a null base or exponent would poison
     the coefficient it multiplies rather than report anything.
     """
-    joined, out_dims = _paired(a, b, b.table.rename({CONSTANT: _RIGHT}), 'inner')
-    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(_RIGHT)).alias(CONSTANT)).select(
+    joined, out_dims = _paired(a, b, b.table.rename({CONSTANT: Internal.RIGHT_OPERAND}), 'inner')
+    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(Internal.RIGHT_OPERAND)).alias(CONSTANT)).select(
         *out_dims, *carried_columns('constant')
     )
     return Term(
@@ -488,8 +480,8 @@ def times_variable(a: Term, b: Term) -> Term:
     canonicalised later, once column indices exist
     ([`Assembly._build_objective`][specsolve._engine.assembly.Assembly._build_objective]).
     """
-    joined, out_dims = _paired(a, b, b.table.rename({COL: COL_2, COEFF: _RIGHT}), 'inner')
-    table = joined.with_columns((pl.col(COEFF) * pl.col(_RIGHT)).alias(COEFF)).select(
+    joined, out_dims = _paired(a, b, b.table.rename({COL: COL_2, COEFF: Internal.RIGHT_OPERAND}), 'inner')
+    table = joined.with_columns((pl.col(COEFF) * pl.col(Internal.RIGHT_OPERAND)).alias(COEFF)).select(
         *out_dims, *carried_columns('quadratic')
     )
     return Term(

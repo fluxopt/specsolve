@@ -22,7 +22,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import as_table, is_dense_array, is_multi_indexed
 from specsolve._messages import coordinates_text
-from specsolve._names import POSITION, VALUE
+from specsolve._names import POSITION, VALUE, Internal
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -649,10 +649,10 @@ def _broadcast(
     name: str, value: pl.Expr, dims: Sequence[str], sources: Mapping[str, pl.DataFrame], kind: str
 ) -> pl.LazyFrame:
     """One number over every coordinate of *dims*."""
-    table = pl.LazyFrame({'__one__': [0]})
+    table = pl.LazyFrame({Internal.UNIT: [0]})
     for dim in dims:
         table = table.join(pl.LazyFrame({dim: _labels(name, dim, sources, kind)}), how='cross')
-    return table.drop('__one__').with_columns(value.alias(VALUE))
+    return table.drop(Internal.UNIT).with_columns(value.alias(VALUE))
 
 
 def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> list[Label]:
