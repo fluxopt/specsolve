@@ -30,19 +30,19 @@ def mapping(relations: Mapping[str, pl.LazyFrame], columns: program.JoinColumns)
     """The table a join matches against — the relation, read as *columns* names it.
 
     The columns joined on arrive under their dimensions, the columns it adds
-    under [`InternalColumn.LANDING`][]. A key the relation has no row for has no row.
+    under [`InternalColumn.ADDED`][]. A key the relation has no row for has no row.
     """
     table = relations[columns.name]
     return table.select(
         *(pl.col(role).alias(columns.dim(role)) for role in columns.joined),
-        *(pl.col(role).alias(InternalColumn.LANDING.of(columns.dim(role))) for role in columns.added),
+        *(pl.col(role).alias(InternalColumn.ADDED.of(columns.dim(role))) for role in columns.added),
     )
 
 
 def landed(mapping: pl.LazyFrame, columns: program.JoinColumns) -> pl.LazyFrame:
     """*mapping* at the coordinates it lands on: the kept dimensions and the added ones, under their names."""
     kept = tuple(columns.dim(role) for role in columns.kept)
-    return mapping.select(*kept, *(pl.col(InternalColumn.LANDING.of(d)).alias(d) for d in columns.added_dims))
+    return mapping.select(*kept, *(pl.col(InternalColumn.ADDED.of(d)).alias(d) for d in columns.added_dims))
 
 
 def walk_join(
@@ -61,7 +61,7 @@ def walk_join(
     gained = columns.added_dims
     keep = [d for d in have if d not in columns.dropped_dims]
     traded = table.join(mapping, on=list(columns.joined_dims), how='inner').select(
-        *keep, *(pl.col(InternalColumn.LANDING.of(d)).alias(d) for d in gained), *carried
+        *keep, *(pl.col(InternalColumn.ADDED.of(d)).alias(d) for d in gained), *carried
     )
     return traded, (*keep, *gained)
 

@@ -309,8 +309,8 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
         (quad, quad[InternalColumn.COEFFICIENT].to_numpy()),
         (qmatrix, -qmatrix[InternalColumn.COEFFICIENT].to_numpy() * y[index(qmatrix[InternalColumn.ROW])]),
     ):
-        reduced += summed(table[InternalColumn.COL_L], weights * x[index(table[InternalColumn.COL_R])])
-        reduced += summed(table[InternalColumn.COL_R], weights * x[index(table[InternalColumn.COL_L])])
+        reduced += summed(table[InternalColumn.SMALLER_COL], weights * x[index(table[InternalColumn.LARGER_COL])])
+        reduced += summed(table[InternalColumn.LARGER_COL], weights * x[index(table[InternalColumn.SMALLER_COL])])
     return pl.Series(VALUE, reduced, dtype=pl.Float64)
 
 
@@ -450,7 +450,7 @@ def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
     """
     any_gap: pl.Expr = pl.lit(False)
     for i, p in enumerate(terms):
-        column = InternalColumn.GAP.of(i)
+        column = InternalColumn.UNCOVERED.of(i)
         if p.dims:
             gap = (
                 p.table.filter(pl.col(InternalColumn.CONSTANT).is_null())

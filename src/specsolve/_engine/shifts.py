@@ -47,13 +47,13 @@ class _Order:
         )
         incoming = grouping.table.select(
             pl.col(InternalColumn.LABEL).alias(dimension),
-            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.RANK_IN),
+            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.RANK_FROM),
             *grouping.key,
             pl.col(InternalColumn.GROUP_SIZE),
         )
         outgoing = grouping.table.select(
             pl.col(InternalColumn.LABEL).alias(dimension),
-            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.RANK_OUT),
+            pl.col(InternalColumn.GROUP_RANK).alias(InternalColumn.RANK_TO),
             *grouping.key,
         )
         return cls(grouping, incoming, outgoing)
@@ -76,8 +76,8 @@ class _Order:
         kept = [d for d in dims if d != dimension]
         ranked = prepared(source.join(self.incoming, on=list(self.grouping.keys), how='inner').drop(dimension))
         return (
-            ranked.with_columns(moved.alias(InternalColumn.RANK_OUT))
-            .join(self.outgoing, on=[InternalColumn.RANK_OUT, *self.grouping.key], how='inner')
+            ranked.with_columns(moved.alias(InternalColumn.RANK_TO))
+            .join(self.outgoing, on=[InternalColumn.RANK_TO, *self.grouping.key], how='inner')
             .select(*kept, dimension, *carried)
         )
 
@@ -105,7 +105,7 @@ def translate_rows(
     The condition form of [`translate_term`][]: a missing row already reads as false.
     """
     order = _Order.of(scope, along, None)
-    return order.remap(table, carried, dims, moved=pl.col(InternalColumn.RANK_IN) + offset, prepared=lambda f: f)
+    return order.remap(table, carried, dims, moved=pl.col(InternalColumn.RANK_FROM) + offset, prepared=lambda f: f)
 
 
 def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Term:
@@ -132,7 +132,7 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
         {InternalColumn.LAG: pl.Series(range(min(widest, scope.attached.dimensions[s.along].size)), dtype=pl.Int64)}
     )
 
-    moved = pl.col(InternalColumn.RANK_IN) + pl.col(InternalColumn.LAG)
+    moved = pl.col(InternalColumn.RANK_FROM) + pl.col(InternalColumn.LAG)
     if s.wrap:
         moved = moved % pl.col(InternalColumn.GROUP_SIZE)
 
@@ -141,8 +141,8 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
         table = table.join(lags, how='cross')
         if width_name is None:
             return table
-        widths, keys = _named_amount(scope, order, width_name, InternalColumn.WIDTH)
-        return join_on(table, widths, keys, 'inner').filter(pl.col(InternalColumn.LAG) < pl.col(InternalColumn.WIDTH))
+        widths, keys = _named_amount(scope, order, width_name, InternalColumn.WINDOW)
+        return join_on(table, widths, keys, 'inner').filter(pl.col(InternalColumn.LAG) < pl.col(InternalColumn.WINDOW))
 
     table = order.remap(p.table, p.carried, p.dims, moved=moved, prepared=lagged)
     if width_name is not None and scope.absent(width_name):
@@ -159,7 +159,7 @@ def _widths_defined(scope: Scope, order: _Order, name: str) -> Presence:
     table carries.
     """
     grouping = order.grouping
-    widths, keys = _named_amount(scope, order, name, InternalColumn.WIDTH)
+    widths, keys = _named_amount(scope, order, name, InternalColumn.WINDOW)
     own = [key for key in keys if key not in grouping.key]
     table = join_on(grouping.table, widths, [key for key in keys if key in grouping.key], 'inner')
     coordinates = table.select(pl.col(InternalColumn.LABEL).alias(grouping.dimension), *grouping.joined, *own).unique()
@@ -183,10 +183,10 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
 
     named_offset = isinstance(s.offset, str)
     if named_offset:
-        moved = pl.col(InternalColumn.RANK_IN) + pl.col(InternalColumn.OFFSET)
+        moved = pl.col(InternalColumn.RANK_FROM) + pl.col(InternalColumn.OFFSET)
     else:
         assert not isinstance(s.offset, str)
-        moved = pl.col(InternalColumn.RANK_IN) + s.offset
+        moved = pl.col(InternalColumn.RANK_FROM) + s.offset
     if s.wrap:
         moved = (moved % pl.col(InternalColumn.GROUP_SIZE) + pl.col(InternalColumn.GROUP_SIZE)) % pl.col(
             InternalColumn.GROUP_SIZE

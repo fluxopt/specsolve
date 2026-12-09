@@ -184,7 +184,7 @@ class QueryBuilder:
             if isinstance(e, program.Constant):
                 return pl.lit(float(e.value), dtype=pl.Float64)
             if isinstance(e, program.ParameterReference):
-                alias = carrier.once(InternalColumn.BOUND.of(e.name), lambda f, a: attach_bound(f, a, e.name))
+                alias = carrier.once(InternalColumn.BOUND_PARAMETER.of(e.name), lambda f, a: attach_bound(f, a, e.name))
                 read = pl.col(alias).cast(pl.Float64)
                 if self.scope.absent(e.name):
                     return read.fill_null(open_side)
@@ -435,11 +435,11 @@ class QueryBuilder:
         """
         keys = list(dims or (InternalColumn.UNIT,))
         claimed = (
-            narrowed(self.scope, dims, region).select(*keys).with_columns(pl.lit(True).alias(InternalColumn.CLAIMED))
+            narrowed(self.scope, dims, region).select(*keys).with_columns(pl.lit(True).alias(InternalColumn.IN_REGION))
         )
         inside = carrier.join(claimed, on=keys, how='left')
-        value = pl.when(pl.col(InternalColumn.CLAIMED)).then(pl.col(column)).otherwise(0.0)
-        return inside.with_columns(value.alias(column)).drop(InternalColumn.CLAIMED)
+        value = pl.when(pl.col(InternalColumn.IN_REGION)).then(pl.col(column)).otherwise(0.0)
+        return inside.with_columns(value.alias(column)).drop(InternalColumn.IN_REGION)
 
     # ------------------------------------------------------------------
     # shape operators — one dimension rewritten per term

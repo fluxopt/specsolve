@@ -166,8 +166,8 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
 
     if not tables.quad.height:
         return
-    lower = tables.quad[InternalColumn.COL_R].to_numpy().astype(np.int32, copy=False)
-    upper = tables.quad[InternalColumn.COL_L].to_numpy().astype(np.int32, copy=False)
+    lower = tables.quad[InternalColumn.LARGER_COL].to_numpy().astype(np.int32, copy=False)
+    upper = tables.quad[InternalColumn.SMALLER_COL].to_numpy().astype(np.int32, copy=False)
     diagonal = lower == upper
     values = np.where(
         diagonal,

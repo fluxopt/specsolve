@@ -159,12 +159,12 @@ def constant_query(
             continue
         gap = pl.col(column).is_null()
         if p.region is not None:
-            inside = InternalColumn.CLAIMED.of(i)
+            inside = InternalColumn.IN_REGION.of(i)
             claimed = narrowed(scope, c.dims, p.region).select(*c.dims).with_columns(pl.lit(True).alias(inside))
             carrier = join_on(carrier, claimed, c.dims, 'left')
             gap = gap & pl.col(inside).fill_null(False)
-        carrier = carrier.with_columns(gap.alias(InternalColumn.GAP.of(i)))
-        gaps[InternalColumn.GAP.of(i)] = p.parameters
+        carrier = carrier.with_columns(gap.alias(InternalColumn.UNCOVERED.of(i)))
+        gaps[InternalColumn.UNCOVERED.of(i)] = p.parameters
 
     built = carrier.select(
         InternalColumn.ROW,

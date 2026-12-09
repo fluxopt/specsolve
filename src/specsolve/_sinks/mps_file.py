@@ -181,19 +181,25 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """
     members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))
     headers = (
-        members.group_by(InternalColumn.SET, maintain_order=True)
+        members.group_by(InternalColumn.SOS_SET, maintain_order=True)
         .agg(pl.col(InternalColumn.SOS_TYPE).first(), pl.col('ord').min())
         .select(
             (pl.col('ord') * 2).alias('key'),
             pl.concat_str(
-                pl.lit(' S'), digits(pl.col(InternalColumn.SOS_TYPE)), pl.lit(' s'), digits(pl.col(InternalColumn.SET))
+                pl.lit(' S'),
+                digits(pl.col(InternalColumn.SOS_TYPE)),
+                pl.lit(' s'),
+                digits(pl.col(InternalColumn.SOS_SET)),
             ).alias('line'),
         )
     )
     lines = members.select(
         (pl.col('ord') * 2 + 1).alias('key'),
         pl.concat_str(
-            pl.lit('    '), names.column(pl.col(InternalColumn.COL)), pl.lit(' '), digits(pl.col(InternalColumn.WEIGHT))
+            pl.lit('    '),
+            names.column(pl.col(InternalColumn.COL)),
+            pl.lit(' '),
+            digits(pl.col(InternalColumn.SOS_WEIGHT)),
         ).alias('line'),
     )
     return pl.concat([headers, lines]).sort('key').select('line')

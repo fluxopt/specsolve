@@ -52,11 +52,11 @@ _ConstraintShare = tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame | None]
 #: The tables a sink reads, as schemas.
 _COLS = (InternalColumn.LB, InternalColumn.UB, InternalColumn.DOMAIN)
 _OBJ = (InternalColumn.COL, InternalColumn.COEFFICIENT)
-_QUAD = (InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
+_QUAD = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL, InternalColumn.COEFFICIENT)
 _ROWS = (InternalColumn.ROW, InternalColumn.SENSE, InternalColumn.CONSTANT)
 _MATRIX = (InternalColumn.ROW, InternalColumn.COL, InternalColumn.COEFFICIENT)
-_QMATRIX = (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
-_SOS = (InternalColumn.SET, InternalColumn.SOS_TYPE, InternalColumn.COL, InternalColumn.WEIGHT)
+_QMATRIX = (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL, InternalColumn.COEFFICIENT)
+_SOS = (InternalColumn.SOS_SET, InternalColumn.SOS_TYPE, InternalColumn.COL, InternalColumn.SOS_WEIGHT)
 
 #: The dtype of each of those columns. ``InternalColumn.COL``, ``set`` and ``weight`` are the
 #: solver's ``Int32``; a row index stays ``Int64``, a position in the full
@@ -65,8 +65,8 @@ _DTYPES = {
     InternalColumn.COL: pl.Int32, InternalColumn.ROW: pl.Int64,
     InternalColumn.LB: pl.Float64, InternalColumn.UB: pl.Float64, InternalColumn.CONSTANT: pl.Float64, InternalColumn.COEFFICIENT: pl.Float64,
     InternalColumn.SENSE: SENSE, InternalColumn.DOMAIN: pl.Enum(get_args(program.VariableDomain)),
-    InternalColumn.SET: pl.Int32, InternalColumn.SOS_TYPE: pl.UInt8, InternalColumn.WEIGHT: pl.Int32,
-    InternalColumn.COL_L: pl.Int32, InternalColumn.COL_R: pl.Int32,
+    InternalColumn.SOS_SET: pl.Int32, InternalColumn.SOS_TYPE: pl.UInt8, InternalColumn.SOS_WEIGHT: pl.Int32,
+    InternalColumn.SMALLER_COL: pl.Int32, InternalColumn.LARGER_COL: pl.Int32,
 }  # fmt: skip
 
 
@@ -416,26 +416,26 @@ class Assembly:
             table = placement.table
             place, col = self.attached.positions(v.dims).of(self.scope.position_of), pl.col(InternalColumn.COL)
         placed = table.select(
-            ((place // span) * stride + place % stride).alias(InternalColumn.SET_KEY),
-            ((place // stride) % along + 1).cast(_DTYPES[InternalColumn.WEIGHT]).alias(InternalColumn.WEIGHT),
+            ((place // span) * stride + place % stride).alias(InternalColumn.SOS_KEY),
+            ((place // stride) % along + 1).cast(_DTYPES[InternalColumn.SOS_WEIGHT]).alias(InternalColumn.SOS_WEIGHT),
             col.cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
         ).pipe(collected)
 
-        position = pl.col(InternalColumn.SET_KEY)
+        position = pl.col(InternalColumn.SOS_KEY)
         grouped = (
             placed
-            if placed.get_column(InternalColumn.SET_KEY).is_sorted()
-            else placed.sort(InternalColumn.SET_KEY, InternalColumn.WEIGHT)
+            if placed.get_column(InternalColumn.SOS_KEY).is_sorted()
+            else placed.sort(InternalColumn.SOS_KEY, InternalColumn.SOS_WEIGHT)
         )
         contiguous = position if placement.dense else (position != position.shift(1)).fill_null(True).cum_sum() - 1
         built = grouped.select(
-            (contiguous + self.n_sets).cast(_DTYPES[InternalColumn.SET]).alias(InternalColumn.SET),
+            (contiguous + self.n_sets).cast(_DTYPES[InternalColumn.SOS_SET]).alias(InternalColumn.SOS_SET),
             pl.lit(s.sos_type, dtype=_DTYPES[InternalColumn.SOS_TYPE]).alias(InternalColumn.SOS_TYPE),
             InternalColumn.COL,
-            InternalColumn.WEIGHT,
+            InternalColumn.SOS_WEIGHT,
         )
         if built.height:
-            self.n_sets = built.item(-1, InternalColumn.SET) + 1
+            self.n_sets = built.item(-1, InternalColumn.SOS_SET) + 1
         return built
 
     def _build_constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
@@ -539,7 +539,7 @@ class Assembly:
                 None if computed is not None else self._linear_query(placement, linear),
             ),
             (
-                (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R),
+                (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL),
                 self._quadratic_query(placement, terms.quadratic),
             ),
         )
@@ -568,7 +568,9 @@ class Assembly:
         return (
             rows,
             matrix,
-            collapsed[InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R][0] if terms.quadratic else None,
+            collapsed[InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL][0]
+            if terms.quadratic
+            else None,
         )
 
     def _linear_query(self, placement: indices.Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
@@ -693,7 +695,7 @@ class Assembly:
         sums = [p.table.select(pl.col(InternalColumn.CONSTANT).sum()) for p in terms.constant]
         parts = (
             (
-                (InternalColumn.COL_L, InternalColumn.COL_R),
+                (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL),
                 [
                     _without_zeros(p.table).select(*_ordered_pair(), pl.col(InternalColumn.COEFFICIENT))
                     for p in terms.quadratic
@@ -730,7 +732,7 @@ class Assembly:
                 share, facts, keys, space=self.n_cols if keys == (InternalColumn.COL,) else None
             )
         linear, self.measured.objective_range = collapsed.get((InternalColumn.COL,), (_stack([], _OBJ), None))
-        quad, _ = collapsed.get((InternalColumn.COL_L, InternalColumn.COL_R), (_stack([], _QUAD), None))
+        quad, _ = collapsed.get((InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL), (_stack([], _QUAD), None))
         return linear, quad, constant
 
 
@@ -942,12 +944,12 @@ def declares_quadratic(c: program.Constraint) -> bool:
 def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
     """A quadratic pair canonicalised by column index, so ``x·y`` and ``y·x`` land in one row."""
     return (
-        pl.min_horizontal(InternalColumn.COL, InternalColumn.COL_2)
-        .cast(_DTYPES[InternalColumn.COL_L])
-        .alias(InternalColumn.COL_L),
-        pl.max_horizontal(InternalColumn.COL, InternalColumn.COL_2)
-        .cast(_DTYPES[InternalColumn.COL_R])
-        .alias(InternalColumn.COL_R),
+        pl.min_horizontal(InternalColumn.COL, InternalColumn.SECOND_COL)
+        .cast(_DTYPES[InternalColumn.SMALLER_COL])
+        .alias(InternalColumn.SMALLER_COL),
+        pl.max_horizontal(InternalColumn.COL, InternalColumn.SECOND_COL)
+        .cast(_DTYPES[InternalColumn.LARGER_COL])
+        .alias(InternalColumn.LARGER_COL),
     )
 
 

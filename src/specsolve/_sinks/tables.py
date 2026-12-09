@@ -242,11 +242,11 @@ class SinkTables:
         return _digest(
             f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(),
             self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
-            self.quad[InternalColumn.COL_L].to_numpy(),
-            self.quad[InternalColumn.COL_R].to_numpy(),
+            self.quad[InternalColumn.SMALLER_COL].to_numpy(),
+            self.quad[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.ROW].to_numpy(),
-            self.qmatrix[InternalColumn.COL_L].to_numpy(),
-            self.qmatrix[InternalColumn.COL_R].to_numpy(),
+            self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
+            self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
             self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
             self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
@@ -261,11 +261,11 @@ class SinkTables:
         The type is read off the first member, every member carrying the same
         one. Nothing here is pushed on an update: a set is [`structure`][].
         """
-        for members in self.sos.partition_by(InternalColumn.SET, maintain_order=True):
+        for members in self.sos.partition_by(InternalColumn.SOS_SET, maintain_order=True):
             yield (
                 members.item(0, InternalColumn.SOS_TYPE),
                 members.get_column(InternalColumn.COL),
-                members.get_column(InternalColumn.WEIGHT),
+                members.get_column(InternalColumn.SOS_WEIGHT),
             )
 
     def quadratic_rows(self) -> Iterator[tuple[int, pl.DataFrame]]:
@@ -276,10 +276,14 @@ class SinkTables:
         owns none, and is still a row: ``0 >= 4`` is infeasible.
         """
         owned = {
-            int(row): coefficients.select(InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
+            int(row): coefficients.select(
+                InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL, InternalColumn.COEFFICIENT
+            )
             for (row,), coefficients in self.qmatrix.group_by(InternalColumn.ROW, maintain_order=True)
         }
-        none = self.qmatrix.clear().select(InternalColumn.COL_L, InternalColumn.COL_R, InternalColumn.COEFFICIENT)
+        none = self.qmatrix.clear().select(
+            InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL, InternalColumn.COEFFICIENT
+        )
         for row in range(self.linear_row_count, self.row_count):
             yield row, owned.get(row, none)
 

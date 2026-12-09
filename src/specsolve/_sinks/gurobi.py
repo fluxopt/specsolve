@@ -350,7 +350,7 @@ def _loaded(tables: SinkTables, environment: Any, gurobipy: Any) -> Any:
         rhs=rows.constant[: linear.height],
         qobj_coo=(
             quad[InternalColumn.COEFFICIENT].to_numpy(),
-            (quad[InternalColumn.COL_L].to_numpy(), quad[InternalColumn.COL_R].to_numpy()),
+            (quad[InternalColumn.SMALLER_COL].to_numpy(), quad[InternalColumn.LARGER_COL].to_numpy()),
         ),
     )
     m.update()
@@ -379,7 +379,7 @@ def _add_quadratic_rows(m: Any, columns: list[Any], tables: SinkTables, rows: Ro
 
     for row, pairs in tables.quadratic_rows():
         used, at = np.unique(
-            np.concatenate([pairs[InternalColumn.COL_L].to_numpy(), pairs[InternalColumn.COL_R].to_numpy()]),
+            np.concatenate([pairs[InternalColumn.SMALLER_COL].to_numpy(), pairs[InternalColumn.LARGER_COL].to_numpy()]),
             return_inverse=True,
         )
         quadratic = scipy.sparse.csr_matrix(
@@ -412,7 +412,7 @@ def _set_quadratic(m: Any, tables: SinkTables, cost: Any) -> None:
     pairs = scipy.sparse.csr_matrix(
         (
             tables.quad[InternalColumn.COEFFICIENT].to_numpy(),
-            (tables.quad[InternalColumn.COL_L].to_numpy(), tables.quad[InternalColumn.COL_R].to_numpy()),
+            (tables.quad[InternalColumn.SMALLER_COL].to_numpy(), tables.quad[InternalColumn.LARGER_COL].to_numpy()),
         ),
         shape=(tables.column_count, tables.column_count),
     )

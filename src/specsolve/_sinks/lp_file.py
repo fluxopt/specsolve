@@ -162,10 +162,10 @@ def _pair(coeff: pl.Expr, names: Names) -> pl.Expr:
     return pl.concat_str(
         *_signed(coeff),
         pl.lit(' '),
-        names.column(pl.col(InternalColumn.COL_L)),
-        pl.when(pl.col(InternalColumn.COL_L) == pl.col(InternalColumn.COL_R))
+        names.column(pl.col(InternalColumn.SMALLER_COL)),
+        pl.when(pl.col(InternalColumn.SMALLER_COL) == pl.col(InternalColumn.LARGER_COL))
         .then(pl.lit(' ^ 2'))
-        .otherwise(pl.concat_str(pl.lit(' * '), names.column(pl.col(InternalColumn.COL_R)))),
+        .otherwise(pl.concat_str(pl.lit(' * '), names.column(pl.col(InternalColumn.LARGER_COL)))),
     )
 
 
@@ -176,17 +176,19 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """
     return (
         tables.sos.lazy()
-        .group_by(InternalColumn.SET, maintain_order=True)
+        .group_by(InternalColumn.SOS_SET, maintain_order=True)
         .agg(
             pl.col(InternalColumn.SOS_TYPE).first(),
-            pl.concat_str(names.column(pl.col(InternalColumn.COL)), pl.lit(':'), digits(pl.col(InternalColumn.WEIGHT)))
+            pl.concat_str(
+                names.column(pl.col(InternalColumn.COL)), pl.lit(':'), digits(pl.col(InternalColumn.SOS_WEIGHT))
+            )
             .str.join(' ')
             .alias('members'),
         )
         .select(
             pl.concat_str(
                 pl.lit('s'),
-                digits(pl.col(InternalColumn.SET)),
+                digits(pl.col(InternalColumn.SOS_SET)),
                 pl.lit(': S'),
                 digits(pl.col(InternalColumn.SOS_TYPE)),
                 pl.lit(' :: '),

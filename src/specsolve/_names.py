@@ -58,14 +58,14 @@ class InternalColumn(enum.StrEnum):
     COL = f'{RESERVED_PREFIX}col'
     """A variable's column index, in its table and in the matrix a sink reads."""
 
-    COL_2 = f'{RESERVED_PREFIX}col_2'
-    """The second variable's column index of a quadratic term."""
+    SECOND_COL = f'{RESERVED_PREFIX}second_col'
+    """The second variable's column index of a quadratic term, whose first is [`COL`][specsolve._names.InternalColumn.COL]."""
 
-    COL_L = f'{RESERVED_PREFIX}col_l'
-    """The smaller column index of a quadratic coefficient."""
+    SMALLER_COL = f'{RESERVED_PREFIX}smaller_col'
+    """The smaller of a quadratic coefficient's two column indices, so ``x_i·x_j`` and ``x_j·x_i`` land on one entry."""
 
-    COL_R = f'{RESERVED_PREFIX}col_r'
-    """The larger column index of a quadratic coefficient."""
+    LARGER_COL = f'{RESERVED_PREFIX}larger_col'
+    """The larger of a quadratic coefficient's two column indices."""
 
     COEFFICIENT = f'{RESERVED_PREFIX}coefficient'
     """A term's coefficient, in a term's table and in the matrix and the objective a sink reads."""
@@ -85,13 +85,13 @@ class InternalColumn(enum.StrEnum):
     DOMAIN = f'{RESERVED_PREFIX}domain'
     """A column's domain, ``continuous``, ``integer`` or ``binary``, in the columns a sink reads."""
 
-    SET = f'{RESERVED_PREFIX}set'
-    """The number of the set a member belongs to, in the sets a sink reads."""
+    SOS_SET = f'{RESERVED_PREFIX}sos_set'
+    """The number of the special-ordered set a member belongs to, in the sets a sink reads."""
 
     SOS_TYPE = f'{RESERVED_PREFIX}sos_type'
     """A set's type, 1 or 2, in the sets a sink reads."""
 
-    WEIGHT = f'{RESERVED_PREFIX}weight'
+    SOS_WEIGHT = f'{RESERVED_PREFIX}sos_weight'
     """A member's weight inside its set, which orders the set, in the sets a sink reads."""
 
     # ------------------------------------------------------------------
@@ -117,11 +117,11 @@ class InternalColumn(enum.StrEnum):
     IN_PRESENCE = f'{RESERVED_PREFIX}in_presence'
     """True where a row is in a presence's own table, before the regions that relax it are read."""
 
-    CLAIMED = f'{RESERVED_PREFIX}claimed'
-    """True where a ``cases:`` region claims the coordinate, and null where it does not: by the region's number, or bare where one region is read alone."""
+    IN_REGION = f'{RESERVED_PREFIX}in_region'
+    """True where a ``cases:`` region applies at the coordinate, and null where it does not: by the region's number, or bare where one region is read alone."""
 
-    LANDING = f'{RESERVED_PREFIX}landing'
-    """A dimension a walk adds, by its name, until the one the walk drops is gone: a self-map adds the one it drops."""
+    ADDED = f'{RESERVED_PREFIX}added'
+    """A dimension a relation join adds, by its name, kept aside until the one the join drops is gone: a self-map adds the one it drops."""
 
     GROUP = f'{RESERVED_PREFIX}group'
     """One group-making value column of a partition's relation, by its role rather than its dimension.
@@ -130,22 +130,22 @@ class InternalColumn(enum.StrEnum):
     """
 
     GROUP_RANK = f'{RESERVED_PREFIX}group_rank'
-    """A coordinate's rank inside its group, from 0 in position order."""
+    """A coordinate's rank inside its group of a partition, from 0 in position order; without one, the dimension is one group."""
 
     GROUP_SIZE = f'{RESERVED_PREFIX}group_size'
-    """How many coordinates the coordinate's group holds."""
+    """How many coordinates the coordinate's group holds, which a wrap reads."""
 
-    RANK_IN = f'{RESERVED_PREFIX}rank_in'
+    RANK_FROM = f'{RESERVED_PREFIX}rank_from'
     """A coordinate's rank inside its group before ``shift`` or ``sum_back`` moves it."""
 
-    RANK_OUT = f'{RESERVED_PREFIX}rank_out'
+    RANK_TO = f'{RESERVED_PREFIX}rank_to'
     """The rank inside the group that ``shift`` or ``sum_back`` moves a coordinate to."""
 
     OFFSET = f'{RESERVED_PREFIX}offset'
     """A ``shift`` offset a parameter names, read at the coordinate."""
 
-    WIDTH = f'{RESERVED_PREFIX}width'
-    """A ``sum_back`` width a parameter names, read at the coordinate."""
+    WINDOW = f'{RESERVED_PREFIX}window'
+    """A ``sum_back`` ``window=`` a parameter names, read at the coordinate (mathspec's ``SumBack.width``)."""
 
     LAG = f'{RESERVED_PREFIX}lag'
     """How many steps back a ``sum_back`` term reaches, one row per step up to the widest."""
@@ -156,14 +156,14 @@ class InternalColumn(enum.StrEnum):
     CONSTANT_TERM = f'{RESERVED_PREFIX}constant_term'
     """One constant term's value, numbered among the terms added up at a coordinate."""
 
-    GAP = f'{RESERVED_PREFIX}gap'
-    """True where a numbered term owes a value at the coordinate and has none."""
+    UNCOVERED = f'{RESERVED_PREFIX}uncovered'
+    """True where a numbered constant term owes a value at the coordinate and has none, which the missing-data check reports."""
 
     ZERO_DIVISORS = f'{RESERVED_PREFIX}zero_divisors'
     """How many times a scalar divisor is zero, which is once or never."""
 
-    BOUND = f'{RESERVED_PREFIX}bound'
-    """A variable's bound parameter, by its name, read at the variable's coordinates."""
+    BOUND_PARAMETER = f'{RESERVED_PREFIX}bound_parameter'
+    """A parameter a variable's bound names, as ``bounds: {upper: cap}``, by its name, read at the variable's coordinates."""
 
     WHERE_PARAMETER = f'{RESERVED_PREFIX}where_parameter'
     """A parameter a ``where`` reads, by its name, joined onto the condition's table once."""
@@ -198,7 +198,7 @@ class InternalColumn(enum.StrEnum):
     ENTRY_POSITION = f'{RESERVED_PREFIX}entry_position'
     """A coordinate's row-major position, in its product or among its entry's coordinates, which sorts rows into index order."""
 
-    SET_KEY = f'{RESERVED_PREFIX}set_key'
+    SOS_KEY = f'{RESERVED_PREFIX}sos_key'
     """Which set a member belongs to, worked out from its row-major position, before the sets are numbered from the last one built."""
 
     WRITTEN_NAME = f'{RESERVED_PREFIX}written_name'

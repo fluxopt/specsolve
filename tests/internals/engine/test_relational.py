@@ -1265,11 +1265,11 @@ class TestAttachingAnIndexToADimension:
         share = pl.DataFrame(
             {
                 key: rng.integers(0, largest, 1_000)
-                for key in (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R)
+                for key in (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
             }
             | {InternalColumn.COEFFICIENT: rng.random(1_000)}
         )
-        keys = (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R)
+        keys = (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
         ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
         assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
 
@@ -1339,8 +1339,10 @@ class TestCollapsingAShare:
                 id='a shuffled stack of repeats',
             ),
             pytest.param(
-                _random_share((InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R), 2_000, 10, seed=1),
-                (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R),
+                _random_share(
+                    (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL), 2_000, 10, seed=1
+                ),
+                (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL),
                 id='a shuffled quadratic stack of repeats',
             ),
         ],

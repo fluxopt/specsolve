@@ -743,7 +743,7 @@ class TestTheFormTheEngineHandsOver:
         written = quad_of('sum(p * q, over=g)')
         reversed_ = quad_of('sum(q * p, over=g)')
         assert written.equals(reversed_), 'the order the factors were written in is not part of the model'
-        assert (written[InternalColumn.COL_L] <= written[InternalColumn.COL_R]).all(), (
+        assert (written[InternalColumn.SMALLER_COL] <= written[InternalColumn.LARGER_COL]).all(), (
             'a pair is ordered by column index'
         )
 
@@ -759,7 +759,7 @@ class TestTheFormTheEngineHandsOver:
     def test_the_stream_leaves_sorted_whatever_order_the_terms_were_written_in(self):
         """Naming the higher-numbered variable first must not arrive unsorted, or `structure` reads a moved pattern."""
         backwards = quad_of('sum(q * q, over=g) + sum(p * p, over=g)')
-        assert backwards[InternalColumn.COL_L].to_list() == [0, 1, 2, 3], (
+        assert backwards[InternalColumn.SMALLER_COL].to_list() == [0, 1, 2, 3], (
             'the quadratic stream leaves in (col_l, col_r) order however the expression was written'
         )
 
@@ -784,7 +784,7 @@ class TestAbsenceShapeOperatorsAndTheDegreeCeiling:
 
         with sps.build(masked, QUADRATIC_COST.sources) as model:
             pairs = model._built.tables.quad
-            assert pairs.filter(pl.col(InternalColumn.COL_L) != pl.col(InternalColumn.COL_R)).height == 1, (
+            assert pairs.filter(pl.col(InternalColumn.SMALLER_COL) != pl.col(InternalColumn.LARGER_COL)).height == 1, (
                 "the cross term exists only where 'q' does — one coordinate of two"
             )
 
@@ -887,7 +887,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
         }
         with sps.build(raw, SOS_DATA) as model:
             sets = model._built.tables.sos
-        assert sets[InternalColumn.WEIGHT].to_list() == [1, 3, 4] * 2, (
+        assert sets[InternalColumn.SOS_WEIGHT].to_list() == [1, 3, 4] * 2, (
             'the absent member is still in the list, or the order moved'
         )
 
@@ -936,10 +936,10 @@ class TestWhatASetDoesToTheRestOfTheModel:
         assert sps.check(raw).variables['take'].dims == ('size', 'unit'), 'the set runs along the leading dim'
         with sps.build(raw, data) as model:
             sets = model._built.tables.sos
-            assert sets[InternalColumn.SET].to_list() == [0, 0, 0, 0, 1, 1, 1, 1], (
+            assert sets[InternalColumn.SOS_SET].to_list() == [0, 0, 0, 0, 1, 1, 1, 1], (
                 'the members of a set did not end up together'
             )
-            assert sets[InternalColumn.WEIGHT].to_list() == [1, 2, 3, 4] * 2, 'a set is not in weight order'
+            assert sets[InternalColumn.SOS_WEIGHT].to_list() == [1, 2, 3, 4] * 2, 'a set is not in weight order'
             assert sets[InternalColumn.COL].to_list() == [0, 2, 4, 6, 1, 3, 5, 7], (
                 'a member is not the column its coordinate got'
             )
@@ -970,7 +970,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
             {(site, size): float(site == 'south') for site in SOS_SITES for size in SOS_SIZES}
         ).with_columns(pl.col('value').cast(pl.Boolean))
         with sps.build(raw, SOS_DATA | {'live': live}) as model:
-            assert model._built.tables.sos[InternalColumn.SET].to_list() == [0, 0, 0, 0], (
+            assert model._built.tables.sos[InternalColumn.SOS_SET].to_list() == [0, 0, 0, 0], (
                 'the emptied set left a gap, so a set number is a position rather than an index'
             )
 

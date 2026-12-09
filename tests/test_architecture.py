@@ -712,7 +712,7 @@ class TestTheSinksAndTheSharedFunctions:
             'every member is the reserved prefix and lower-case words or numbers joined by underscores'
         )
         assert sorted(set(spelled) & others) == [], 'no member spells a column a caller reads'
-        assert names.InternalColumn.LANDING.of('a', 'b') != names.InternalColumn.LANDING.of('a_b'), 'parts stay apart'
+        assert names.InternalColumn.ADDED.of('a', 'b') != names.InternalColumn.ADDED.of('a_b'), 'parts stay apart'
 
 
 def _phase_diagram() -> str:

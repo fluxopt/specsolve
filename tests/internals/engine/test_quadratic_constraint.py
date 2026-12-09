@@ -79,7 +79,7 @@ class TestWhereTheRowsLandAndWhatThatBuys:
         written = _coefficients('p * q >= floor')
         reversed_ = _coefficients('q * p >= floor')
         assert written.equals(reversed_), 'the order the factors were written in is not part of the model'
-        assert (written[InternalColumn.COL_L] <= written[InternalColumn.COL_R]).all(), (
+        assert (written[InternalColumn.SMALLER_COL] <= written[InternalColumn.LARGER_COL]).all(), (
             'a pair is ordered by column index'
         )
 
@@ -88,7 +88,7 @@ class TestWhereTheRowsLandAndWhatThatBuys:
         with sps.build(*QUADRATIC_ROW.inputs) as model:
             tables = model._built.tables
             assert tables.qmatrix.height, 'the model under test carries a quadratic row'
-            moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(InternalColumn.COL_R) + 1))
+            moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(InternalColumn.LARGER_COL) + 1))
             assert moved.structure != tables.structure, (
                 'the same coefficient on a different pair is a different row, and a digest that '
                 'missed it would push new numbers onto a solver holding the old constraint'

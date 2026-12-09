@@ -447,8 +447,8 @@ def recomputed_row_values(built, result) -> Any:
     if quadratic.height:
         pairs = (
             quadratic[InternalColumn.COEFFICIENT].to_numpy()
-            * x[quadratic[InternalColumn.COL_L].to_numpy()]
-            * x[quadratic[InternalColumn.COL_R].to_numpy()]
+            * x[quadratic[InternalColumn.SMALLER_COL].to_numpy()]
+            * x[quadratic[InternalColumn.LARGER_COL].to_numpy()]
         )
         np.add.at(values, quadratic[InternalColumn.ROW].to_numpy(), pairs)
     return values

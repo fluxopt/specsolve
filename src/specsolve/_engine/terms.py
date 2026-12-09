@@ -6,7 +6,7 @@ InternalColumn conventions:
 table                columns
 ===================  ==========================================
 linear term          ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COEFFICIENT``
-quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COL_2``, ``InternalColumn.COEFFICIENT``
+quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.SECOND_COL``, ``InternalColumn.COEFFICIENT``
 constant term        ``dims…``, ``InternalColumn.CONSTANT``
 ===================  ==========================================
 """
@@ -99,7 +99,7 @@ class Presence:
             return table.join(self.table.select(InternalColumn.PRESENT), how='cross').drop(InternalColumn.PRESENT)
         assert keys, 'a presence a region relaxed has a key'
         present = InternalColumn.IN_PRESENCE
-        flags = [InternalColumn.CLAIMED.of(i) for i in range(len(self.unclaimed))]
+        flags = [InternalColumn.IN_REGION.of(i) for i in range(len(self.unclaimed))]
         marked = table.join(
             self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(present)), on=keys, how='left'
         )
@@ -228,7 +228,7 @@ def spread_term(scope: Scope, p: Term, dims: Sequence[str]) -> Term:
 #: The column-index columns each kind carries, in the order a projection keeps them.
 _INDEX_COLUMNS: dict[Kind, list[str]] = {
     'linear': [InternalColumn.COL],
-    'quadratic': [InternalColumn.COL, InternalColumn.COL_2],
+    'quadratic': [InternalColumn.COL, InternalColumn.SECOND_COL],
     'constant': [],
 }
 
@@ -486,7 +486,7 @@ def times_variable(a: Term, b: Term) -> Term:
         a,
         b,
         b.table.rename(
-            {InternalColumn.COL: InternalColumn.COL_2, InternalColumn.COEFFICIENT: InternalColumn.RIGHT_OPERAND}
+            {InternalColumn.COL: InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT: InternalColumn.RIGHT_OPERAND}
         ),
         'inner',
     )
