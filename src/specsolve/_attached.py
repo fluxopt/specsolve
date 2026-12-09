@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
-from specsolve._names import LABEL, POSITION
+from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -116,8 +116,13 @@ class Dimension:
 
     @cached_property
     def table(self) -> pl.LazyFrame:
-        """The dimension as ``(LABEL, POSITION)``, a label beside its position."""
-        return pl.LazyFrame({LABEL: self.labels, POSITION: pl.int_range(self.size, dtype=pl.Int64, eager=True)})
+        """The dimension as ``(InternalColumn.LABEL, InternalColumn.POSITION)``, a label beside its position."""
+        return pl.LazyFrame(
+            {
+                InternalColumn.LABEL: self.labels,
+                InternalColumn.POSITION: pl.int_range(self.size, dtype=pl.Int64, eager=True),
+            }
+        )
 
     def encoded(self, column: str) -> pl.Expr | None:
         """The cast of the column called *column* into [`dtype`][], or ``None`` where it arrives in it."""
@@ -146,7 +151,9 @@ class Dimension:
 
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     """Every combination of the labels of each of *columns*' dimensions, one column per name, in row-major order."""
-    tables = [dimension.table.select(pl.col(LABEL).alias(column)) for column, dimension in columns.items()]
+    tables = [
+        dimension.table.select(pl.col(InternalColumn.LABEL).alias(column)) for column, dimension in columns.items()
+    ]
     product = tables[0]
     for table in tables[1:]:
         product = product.join(table, how='cross', maintain_order='left_right')

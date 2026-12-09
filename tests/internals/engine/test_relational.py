@@ -22,7 +22,7 @@ from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts,
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term
-from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.tables import ranges
@@ -33,6 +33,7 @@ from tests.conftest import (
     SOLVER_VECTOR_SPEC,
     build_program,
     override,
+    solve_built,
 )
 from tests.differential import RTOL, differential
 from tests.models import (
@@ -101,13 +102,13 @@ class TestTheConstantSideOfAConstraint:
 
         def backwards(*args):
             query, gaps = constant_query(*args)
-            return query.sort(ROW, descending=True), gaps
+            return query.sort(InternalColumn.ROW, descending=True), gaps
 
         with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
             monkeypatch.setattr(coverage, 'constant_query', backwards)
             model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
             rows = model._built.tables.rows
-        assert rows.select(ROW, 'constant').rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], (
+        assert rows.select(InternalColumn.ROW, InternalColumn.CONSTANT).rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], (
             'each row beside its own new value'
         )
 
@@ -193,7 +194,7 @@ class TestTheIndexSpace:
         )
 
     def test_a_narrowed_variable_is_indexed_row_major_over_its_dimensions_sorted_by_name(self):
-        """Column indices are contiguous over what the condition leaves, row-major over the dimensions in name order."""
+        """InternalColumn indices are contiguous over what the condition leaves, row-major over the dimensions in name order."""
         spec = {
             'dimensions': {
                 'snapshot': {'dtype': 'int', 'ordered': True},
@@ -244,7 +245,9 @@ class TestTheIndexSpace:
         with sps.build(spec, sources) as model:
             indexed = model._built.variables['p'].table.collect()
 
-        assert indexed[COL].to_list() == list(range(len(expected))), 'column indices must be contiguous and ascending'
+        assert indexed[InternalColumn.COL].to_list() == list(range(len(expected))), (
+            'column indices must be contiguous and ascending'
+        )
         assert list(indexed.select('snapshot', 'node', 'tech').iter_rows()) == expected, (
             'row-major over node, snapshot, tech, the dimensions sorted by name'
         )
@@ -290,7 +293,9 @@ class TestTheIndexSpace:
             indexed = model._built.variables['x'].table.collect()
 
         assert sps.check(spec).variables['x'].dims == ('a', 'b', 'c'), 'the dimensions sort by name'
-        assert indexed[COL].to_list() == list(range(len(expected))), 'column indices must be contiguous and ascending'
+        assert indexed[InternalColumn.COL].to_list() == list(range(len(expected))), (
+            'column indices must be contiguous and ascending'
+        )
         assert list(indexed.select('a', 'b', 'c').iter_rows()) == expected, 'row-major over a, b, c, the survivors only'
         assert emitted == [True], 'the rows left out of index order, so this layout pays for a sort the others do not'
 
@@ -394,7 +399,7 @@ class TestTheIndexSpace:
             base = relational_dispatch_program()
             program = replace(base, variables={'p': replace(base.variables['p'], where=where)})
             built = build_program(program, relational_dispatch_sources(gens, load))
-            indexed.append(built.variables['p'].table.collect().sort(COL))
+            indexed.append(built.variables['p'].table.collect().sort(InternalColumn.COL))
         assert indexed[0].equals(indexed[1])
 
     def test_a_condition_a_missing_value_can_satisfy_keeps_the_rows_with_no_value(self):
@@ -448,8 +453,8 @@ class TestTheIndexSpace:
             built = model._built
             tables = built.tables
             for names, total, held, index in (
-                (['x', 'y', 'z'], tables.column_count, built.variables, COL),
-                (['c1', 'c2'], tables.row_count, built.constraints, ROW),
+                (['x', 'y', 'z'], tables.column_count, built.variables, InternalColumn.COL),
+                (['c1', 'c2'], tables.row_count, built.constraints, InternalColumn.ROW),
             ):
                 at = 0
                 for name in names:
@@ -487,7 +492,7 @@ def _objective_table(program, sources):
     """`obj` as `{col: coeff}`, plus whether the aggregate was skipped."""
     built = build_program(program, sources)
     obj = built.tables.obj
-    return dict(zip(obj[COL].to_list(), obj[COEFF].to_list(), strict=True)), obj.height
+    return dict(zip(obj[InternalColumn.COL].to_list(), obj[InternalColumn.COEFF].to_list(), strict=True)), obj.height
 
 
 def _network(ends: tuple[str, str]) -> tuple[dict, dict]:
@@ -738,7 +743,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             matrix = model._built.tables.matrix
             assert matrix.height == 2, 'one coefficient per row, not one per term'
-            assert sorted(matrix[COEFF].to_list()) == [3.0, 3.0]
+            assert sorted(matrix[InternalColumn.COEFF].to_list()) == [3.0, 3.0]
             result = model.solve()
         assert result.objective == pytest.approx(5.0), '6/3 + 9/3'
 
@@ -753,7 +758,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         }
         with sps.build(spec, {'i': [0], 'lb': pl.DataFrame({'i': [0], 'value': [2.0]})}) as model:
             assert model._built.tables.obj.height == 1
-            assert model._built.tables.obj[COEFF].to_list() == [5.0]
+            assert model._built.tables.obj[InternalColumn.COEFF].to_list() == [5.0]
             assert model.solve().objective == pytest.approx(10.0)
 
     @pytest.mark.parametrize(
@@ -778,7 +783,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             matrix = model._built.tables.matrix
             assert matrix.height == height, 'one coefficient per (row, col) cell the expression reaches'
-            assert set(matrix[COEFF].to_list()) == {coeff}
+            assert set(matrix[InternalColumn.COEFF].to_list()) == {coeff}
 
     @pytest.mark.parametrize(
         'ends',
@@ -798,7 +803,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             assert len(terms) == 2
 
             tables = model._built.tables
-            cells = tables.matrix_chunk(0, tables.row_count).select(ROW, COL)
+            cells = tables.matrix_chunk(0, tables.row_count).select(InternalColumn.ROW, InternalColumn.COL)
             assert cells.height == cells.unique().height, 'a cell reached the sinks twice'
 
     @pytest.mark.parametrize(
@@ -851,7 +856,9 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(SPELLED_ZEROS_SPEC, SPELLED_ZEROS_LABELS | {'a': a}) as model:
             tables = model._built.tables
             assert tables.matrix.height == 3, 'the five zero coefficients reached the matrix'
-            assert list(tables.matrix[COEFF]) == [1.0, 2.0, 3.0], 'the surviving coefficients are the nonzero ones'
+            assert list(tables.matrix[InternalColumn.COEFF]) == [1.0, 2.0, 3.0], (
+                'the surviving coefficients are the nonzero ones'
+            )
 
     def test_a_row_of_only_zeros_stays_the_infeasibility_it_is(self):
         """Zeros are pruned after termless rows are dropped, so `0 >= 10` stays a row and the model infeasible."""
@@ -889,7 +896,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, {'i': [0], 'j': [0, 1], 'a': a, 'cost': cost}) as model:
             tables = model._built.tables
             assert tables.obj.height == 1, 'the zero-cost column reached the objective table'
-            assert list(tables.obj[COEFF]) == [5.0]
+            assert list(tables.obj[InternalColumn.COEFF]) == [5.0]
 
 
 #: Two dimensions on purpose (see the test below): a single-dimension index table is a scan
@@ -966,6 +973,15 @@ FLAT_SPEC = {
 
 class TestThePositionalHandoff:
     """The sink is handed positions, not an index column, and position is the whole contract."""
+
+    def test_infinite_bounds_survive_the_handoff(self, relational_dispatch_data):
+        """An absent upper bound must reach HiGHS as infinity, not as a number."""
+        gens, load = relational_dispatch_data
+        base = relational_dispatch_program()
+        unbounded = replace(base, variables={'p': replace(base.variables['p'], upper=None)})
+        built = build_program(unbounded, relational_dispatch_sources(gens, load))
+        assert built.tables.cols[InternalColumn.UB].is_infinite().all()
+        assert solve_built(built).is_ok
 
     def test_a_solution_is_read_back_in_index_order_without_sorting_for_it(self):
         """An ``arange`` for a solver vector reads back ascending, and the plan that reads it holds no sort."""
@@ -1066,12 +1082,14 @@ class TestThePositionalHandoff:
         with sps.build(RHS_SPEC, {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [1.0, 2.0]})}) as model:
             tables = model._built.tables
             first = tables.dense_columns(1e30).lb
-            ub_after_first = tables.cols['ub'].to_list()
+            ub_after_first = tables.cols[InternalColumn.UB].to_list()
 
             second_ub = tables.dense_columns(1e100).ub
 
-            assert ub_after_first == tables.cols['ub'].to_list(), 'the projection edited the model'
-            assert all(v == float('inf') for v in tables.cols['ub'].to_list()), 'the table lost its infinities'
+            assert ub_after_first == tables.cols[InternalColumn.UB].to_list(), 'the projection edited the model'
+            assert all(v == float('inf') for v in tables.cols[InternalColumn.UB].to_list()), (
+                'the table lost its infinities'
+            )
             assert list(second_ub) == [1e100, 1e100], "the second solver got the first solver's infinity"
             assert list(first) == [0.0, 0.0]
 
@@ -1087,13 +1105,13 @@ class TestThePositionalHandoff:
 
         with sps.build(spec, {'i': list(range(4)), 'j': ['a', 'b', 'c'], 'cap': pl.DataFrame(caps)}) as model:
             tables = model._built.tables
-            assert COL not in tables.cols.columns, 'cols carries an index it does not need'
+            assert InternalColumn.COL not in tables.cols.columns, 'cols carries an index it does not need'
             assert tables.cols.height == tables.column_count
 
-            indexed = model._built.variables['x'].table.collect().sort(COL)
+            indexed = model._built.variables['x'].table.collect().sort(InternalColumn.COL)
             raw = pl.DataFrame(caps).with_columns(pl.col('j').cast(indexed['j'].dtype))
             expected = indexed.join(raw, on=['i', 'j'], how='left')['value'].to_list()
-            assert tables.cols['ub'].to_list() == expected, 'a bound is attached to the wrong column'
+            assert tables.cols[InternalColumn.UB].to_list() == expected, 'a bound is attached to the wrong column'
 
     def test_a_bound_dense_over_the_product_is_attached_by_position_not_joined(self, monkeypatch):
         """`avail` spans `p`'s dimensions with a row a coordinate, so it is attached in index order; linopy agrees."""
@@ -1243,9 +1261,13 @@ class TestAttachingAnIndexToADimension:
         """Three solver indices near 2^31 have no common base under 2^63, so that share sorts on its columns."""
         rng = np.random.default_rng(0)
         share = pl.DataFrame(
-            {key: rng.integers(0, largest, 1_000) for key in (ROW, COL_L, COL_R)} | {COEFF: rng.random(1_000)}
+            {
+                key: rng.integers(0, largest, 1_000)
+                for key in (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R)
+            }
+            | {InternalColumn.COEFF: rng.random(1_000)}
         )
-        keys = (ROW, COL_L, COL_R)
+        keys = (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R)
         ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
         assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
 
@@ -1253,7 +1275,7 @@ class TestAttachingAnIndexToADimension:
 def _share(keys: tuple[str, ...], cells: list[tuple[int, ...]], coefficients: list[float]) -> pl.DataFrame:
     """A stacked share: one row per cell, its *keys* as solver indices, beside its coefficient."""
     columns = {key: pl.Series([cell[i] for cell in cells], dtype=pl.Int64) for i, key in enumerate(keys)}
-    return pl.DataFrame(columns | {COEFF: pl.Series(coefficients, dtype=pl.Float64)})
+    return pl.DataFrame(columns | {InternalColumn.COEFF: pl.Series(coefficients, dtype=pl.Float64)})
 
 
 def _random_share(keys: tuple[str, ...], height: int, width: int, seed: int) -> pl.DataFrame:
@@ -1270,27 +1292,53 @@ class TestCollapsingAShare:
     @pytest.mark.parametrize(
         ('stacked', 'keys'),
         [
-            pytest.param(_share((ROW, COL), [(0, 1), (0, 2), (1, 0)], [1.0, 2.0, 3.0]), (ROW, COL), id='in order'),
-            pytest.param(_share((ROW, COL), [(1, 0), (0, 2), (0, 1)], [3.0, 2.0, 1.0]), (ROW, COL), id='out of order'),
             pytest.param(
-                _share((ROW, COL), [(0, 1), (0, 1), (1, 0)], [1.0, 2.0, 3.0]), (ROW, COL), id='a repeat in order'
+                _share((InternalColumn.ROW, InternalColumn.COL), [(0, 1), (0, 2), (1, 0)], [1.0, 2.0, 3.0]),
+                (InternalColumn.ROW, InternalColumn.COL),
+                id='in order',
             ),
             pytest.param(
-                _share((ROW, COL), [(1, 0), (0, 1), (1, 0), (0, 1), (1, 0)], [1.0, 2.0, 4.0, 8.0, 16.0]),
-                (ROW, COL),
+                _share((InternalColumn.ROW, InternalColumn.COL), [(1, 0), (0, 2), (0, 1)], [3.0, 2.0, 1.0]),
+                (InternalColumn.ROW, InternalColumn.COL),
+                id='out of order',
+            ),
+            pytest.param(
+                _share((InternalColumn.ROW, InternalColumn.COL), [(0, 1), (0, 1), (1, 0)], [1.0, 2.0, 3.0]),
+                (InternalColumn.ROW, InternalColumn.COL),
+                id='a repeat in order',
+            ),
+            pytest.param(
+                _share(
+                    (InternalColumn.ROW, InternalColumn.COL),
+                    [(1, 0), (0, 1), (1, 0), (0, 1), (1, 0)],
+                    [1.0, 2.0, 4.0, 8.0, 16.0],
+                ),
+                (InternalColumn.ROW, InternalColumn.COL),
                 id='repeats out of order, one three times',
             ),
             pytest.param(
-                _share((ROW, COL), [(0, 1), (2, 0), (0, 1)], [1.5, 2.0, -1.5]), (ROW, COL), id='a pair that cancels'
+                _share((InternalColumn.ROW, InternalColumn.COL), [(0, 1), (2, 0), (0, 1)], [1.5, 2.0, -1.5]),
+                (InternalColumn.ROW, InternalColumn.COL),
+                id='a pair that cancels',
             ),
             pytest.param(
-                _share((ROW, COL), [(2, 0), (0, 1), (1, 1)], [1.0, 0.0, 2.0]), (ROW, COL), id='a zero before any sum'
+                _share((InternalColumn.ROW, InternalColumn.COL), [(2, 0), (0, 1), (1, 1)], [1.0, 0.0, 2.0]),
+                (InternalColumn.ROW, InternalColumn.COL),
+                id='a zero before any sum',
             ),
-            pytest.param(_share((ROW, COL), [(0, 0), (0, 0)], [1.0, -1.0]), (ROW, COL), id='every cell cancels'),
-            pytest.param(_random_share((ROW, COL), 2_000, 30, seed=0), (ROW, COL), id='a shuffled stack of repeats'),
             pytest.param(
-                _random_share((ROW, COL_L, COL_R), 2_000, 10, seed=1),
-                (ROW, COL_L, COL_R),
+                _share((InternalColumn.ROW, InternalColumn.COL), [(0, 0), (0, 0)], [1.0, -1.0]),
+                (InternalColumn.ROW, InternalColumn.COL),
+                id='every cell cancels',
+            ),
+            pytest.param(
+                _random_share((InternalColumn.ROW, InternalColumn.COL), 2_000, 30, seed=0),
+                (InternalColumn.ROW, InternalColumn.COL),
+                id='a shuffled stack of repeats',
+            ),
+            pytest.param(
+                _random_share((InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R), 2_000, 10, seed=1),
+                (InternalColumn.ROW, InternalColumn.COL_L, InternalColumn.COL_R),
                 id='a shuffled quadratic stack of repeats',
             ),
         ],
@@ -1299,8 +1347,8 @@ class TestCollapsingAShare:
         self, stacked: pl.DataFrame, keys: tuple[str, ...]
     ) -> None:
         """The collapse sums the runs its key order lays side by side, so it must match a group-by over them."""
-        nonzero = pl.col(COEFF) != 0
-        summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(COEFF).sum()).sort(*keys)
+        nonzero = pl.col(InternalColumn.COEFF) != 0
+        summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(InternalColumn.COEFF).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
         facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)

@@ -14,7 +14,7 @@ from typing import IO, TYPE_CHECKING
 import numpy as np
 import polars as pl
 
-from specsolve._names import COEFF, COL, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.tables import SENSE_CODES, ranges
 from specsolve._sinks.text import NUMBERED, Names, append_lines, chunk_key, digits, number
@@ -74,8 +74,8 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
 
 def _column_major(tables: SinkTables) -> tuple[pl.DataFrame, np.ndarray[tuple[int, ...], np.dtype[np.int64]]]:
     """The matrix in ``(col, row)`` order, and the offsets a column range slices it by."""
-    coefficients = tables.matrix_chunk(0, tables.row_count).sort(COL, ROW)
-    counts = np.bincount(coefficients[COL].to_numpy(), minlength=tables.column_count)
+    coefficients = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.COL, InternalColumn.ROW)
+    counts = np.bincount(coefficients[InternalColumn.COL].to_numpy(), minlength=tables.column_count)
     return coefficients, np.concatenate(([0], np.cumsum(counts)))
 
 
@@ -84,9 +84,9 @@ def _row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     return tables.rows.lazy().select(
         pl.concat_str(
             pl.lit(' '),
-            pl.col('sense').replace_strict(_MPS_SENSE, return_dtype=pl.String),
+            pl.col(InternalColumn.SENSE).replace_strict(_MPS_SENSE, return_dtype=pl.String),
             pl.lit('  '),
-            names.row(pl.col(ROW)),
+            names.row(pl.col(InternalColumn.ROW)),
         )
     )
 
@@ -94,7 +94,12 @@ def _row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
 def _constant_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Each row's constant, in row order."""
     return tables.rows.lazy().select(
-        pl.concat_str(pl.lit('    rhs '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col('constant')))
+        pl.concat_str(
+            pl.lit('    rhs '),
+            names.row(pl.col(InternalColumn.ROW)),
+            pl.lit(' '),
+            number(pl.col(InternalColumn.CONSTANT)),
+        )
     )
 
 
@@ -110,23 +115,34 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
     slots = tables.row_count + 3
 
     def _key(within: pl.Expr) -> pl.Expr:
-        return chunk_key(pl.col(COL), lo, slots, within)
+        return chunk_key(pl.col(InternalColumn.COL), lo, slots, within)
 
     columns = (
-        tables.cols.lazy().slice(lo, hi - lo).with_row_index(COL, offset=lo).with_columns(pl.col(COL).cast(pl.Int64))
+        tables.cols.lazy()
+        .slice(lo, hi - lo)
+        .with_row_index(InternalColumn.COL, offset=lo)
+        .with_columns(pl.col(InternalColumn.COL).cast(pl.Int64))
     )
-    integral = columns.filter(pl.col('vtype') != 'continuous')
-    name = pl.concat_str(pl.lit('    '), names.column(pl.col(COL)))
-    cost = columns.join(tables.obj.lazy().with_columns(pl.col(COL).cast(pl.Int64)), on=COL, how='left').select(
+    integral = columns.filter(pl.col(InternalColumn.DOMAIN) != 'continuous')
+    name = pl.concat_str(pl.lit('    '), names.column(pl.col(InternalColumn.COL)))
+    cost = columns.join(
+        tables.obj.lazy().with_columns(pl.col(InternalColumn.COL).cast(pl.Int64)), on=InternalColumn.COL, how='left'
+    ).select(
         _key(pl.lit(1, dtype=pl.Int64)),
-        pl.concat_str(name, pl.lit(' obj '), number(pl.col(COEFF).fill_null(0.0))).alias('line'),
+        pl.concat_str(name, pl.lit(' obj '), number(pl.col(InternalColumn.COEFF).fill_null(0.0))).alias('line'),
     )
     terms = (
         coefficients.lazy()
-        .with_columns(pl.col(COL).cast(pl.Int64))
+        .with_columns(pl.col(InternalColumn.COL).cast(pl.Int64))
         .select(
-            _key(pl.col(ROW).cast(pl.Int64) + 2),
-            pl.concat_str(name, pl.lit(' '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col(COEFF))).alias('line'),
+            _key(pl.col(InternalColumn.ROW).cast(pl.Int64) + 2),
+            pl.concat_str(
+                name,
+                pl.lit(' '),
+                names.row(pl.col(InternalColumn.ROW)),
+                pl.lit(' '),
+                number(pl.col(InternalColumn.COEFF)),
+            ).alias('line'),
         )
     )
     markers = [
@@ -142,11 +158,11 @@ def _write_bounds(tables: SinkTables, f: IO[bytes], names: Names) -> None:
     A reader given every lower bound does not apply the MPS rule that an ``UP``
     below zero implies an unbounded lower one.
     """
-    for keyword, unbounded, column in (('LO', 'MI', 'lb'), ('UP', 'PL', 'ub')):
-        name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(COL)))
+    for keyword, unbounded, column in (('LO', 'MI', InternalColumn.LB), ('UP', 'PL', InternalColumn.UB)):
+        name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(InternalColumn.COL)))
         append_lines(
             tables.cols.lazy()
-            .with_row_index(COL)
+            .with_row_index(InternalColumn.COL)
             .select(
                 pl.when(pl.col(column).is_infinite())
                 .then(pl.concat_str(pl.lit(f' {unbounded}'), name))
@@ -165,15 +181,19 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """
     members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))
     headers = (
-        members.group_by('set', maintain_order=True)
-        .agg(pl.col('type').first(), pl.col('ord').min())
+        members.group_by(InternalColumn.SET, maintain_order=True)
+        .agg(pl.col(InternalColumn.SET_TYPE).first(), pl.col('ord').min())
         .select(
             (pl.col('ord') * 2).alias('key'),
-            pl.concat_str(pl.lit(' S'), digits(pl.col('type')), pl.lit(' s'), digits(pl.col('set'))).alias('line'),
+            pl.concat_str(
+                pl.lit(' S'), digits(pl.col(InternalColumn.SET_TYPE)), pl.lit(' s'), digits(pl.col(InternalColumn.SET))
+            ).alias('line'),
         )
     )
     lines = members.select(
         (pl.col('ord') * 2 + 1).alias('key'),
-        pl.concat_str(pl.lit('    '), names.column(pl.col(COL)), pl.lit(' '), digits(pl.col('weight'))).alias('line'),
+        pl.concat_str(
+            pl.lit('    '), names.column(pl.col(InternalColumn.COL)), pl.lit(' '), digits(pl.col(InternalColumn.WEIGHT))
+        ).alias('line'),
     )
     return pl.concat([headers, lines]).sort('key').select('line')

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._names import LABEL, POSITION, Internal
+from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -30,19 +30,19 @@ def mapping(relations: Mapping[str, pl.LazyFrame], columns: program.JoinColumns)
     """The table a join matches against — the relation, read as *columns* names it.
 
     The columns joined on arrive under their dimensions, the columns it adds
-    under [`Internal.LANDING`][]. A key the relation has no row for has no row.
+    under [`InternalColumn.LANDING`][]. A key the relation has no row for has no row.
     """
     table = relations[columns.name]
     return table.select(
         *(pl.col(role).alias(columns.dim(role)) for role in columns.joined),
-        *(pl.col(role).alias(Internal.LANDING.of(columns.dim(role))) for role in columns.added),
+        *(pl.col(role).alias(InternalColumn.LANDING.of(columns.dim(role))) for role in columns.added),
     )
 
 
 def landed(mapping: pl.LazyFrame, columns: program.JoinColumns) -> pl.LazyFrame:
     """*mapping* at the coordinates it lands on: the kept dimensions and the added ones, under their names."""
     kept = tuple(columns.dim(role) for role in columns.kept)
-    return mapping.select(*kept, *(pl.col(Internal.LANDING.of(d)).alias(d) for d in columns.added_dims))
+    return mapping.select(*kept, *(pl.col(InternalColumn.LANDING.of(d)).alias(d) for d in columns.added_dims))
 
 
 def walk_join(
@@ -61,7 +61,7 @@ def walk_join(
     gained = columns.added_dims
     keep = [d for d in have if d not in columns.dropped_dims]
     traded = table.join(mapping, on=list(columns.joined_dims), how='inner').select(
-        *keep, *(pl.col(Internal.LANDING.of(d)).alias(d) for d in gained), *carried
+        *keep, *(pl.col(InternalColumn.LANDING.of(d)).alias(d) for d in gained), *carried
     )
     return traded, (*keep, *gained)
 
@@ -82,9 +82,9 @@ class Grouping:
         dimension: The dimension stepped along.
         joined: The partition's other key dimensions, which the operand carries.
         groups: The group-making columns, one per group column, under
-            [`Internal.GROUP`][].
+            [`InternalColumn.GROUP`][].
         grouped: The dimension each group column is over, in the same order.
-        table: ``(LABEL, POSITION, joined…, groups…, Internal.GROUP_RANK, Internal.GROUP_SIZE)``, one
+        table: ``(InternalColumn.LABEL, InternalColumn.POSITION, joined…, groups…, InternalColumn.GROUP_RANK, InternalColumn.GROUP_SIZE)``, one
             row per coordinate the partition places in a group.
     """
 
@@ -98,8 +98,8 @@ class Grouping:
     def whole(cls, attached: AttachedSources, dimension: str) -> Grouping:
         """*dimension* as one group, so an unpartitioned call reads the same table shape."""
         table = attached.dimensions[dimension].table.with_columns(
-            pl.col(POSITION).alias(Internal.GROUP_RANK),
-            pl.lit(attached.dimensions[dimension].size, dtype=pl.Int64).alias(Internal.GROUP_SIZE),
+            pl.col(InternalColumn.POSITION).alias(InternalColumn.GROUP_RANK),
+            pl.lit(attached.dimensions[dimension].size, dtype=pl.Int64).alias(InternalColumn.GROUP_SIZE),
         )
         return cls(dimension, (), (), (), table)
 
@@ -108,19 +108,21 @@ class Grouping:
         """Rank the dimension *partition* steps along inside the groups its ``within=`` columns make."""
         dimension = partition.along_dim
         joined = partition.joined_dims
-        groups = tuple(Internal.GROUP.of(role) for role in partition.grouped)
+        groups = tuple(InternalColumn.GROUP.of(role) for role in partition.grouped)
         rows = attached.relations[partition.name].select(
-            pl.col(partition.along).alias(LABEL),
+            pl.col(partition.along).alias(InternalColumn.LABEL),
             *(pl.col(role).alias(dim) for role, dim in zip(partition.joined, joined, strict=True)),
             *(pl.col(role).alias(column) for role, column in zip(partition.grouped, groups, strict=True)),
         )
         key = [*joined, *groups]
         table = (
             attached.dimensions[dimension]
-            .table.join(rows, on=LABEL, how='inner')
+            .table.join(rows, on=InternalColumn.LABEL, how='inner')
             .with_columns(
-                (pl.col(POSITION).rank('ordinal').over(key) - 1).cast(pl.Int64).alias(Internal.GROUP_RANK),
-                pl.len().over(key).cast(pl.Int64).alias(Internal.GROUP_SIZE),
+                (pl.col(InternalColumn.POSITION).rank('ordinal').over(key) - 1)
+                .cast(pl.Int64)
+                .alias(InternalColumn.GROUP_RANK),
+                pl.len().over(key).cast(pl.Int64).alias(InternalColumn.GROUP_SIZE),
             )
         )
         return cls(dimension, joined, groups, tuple(partition.dim(role) for role in partition.grouped), table)
@@ -142,7 +144,7 @@ class Grouping:
 
     def placed(self) -> pl.LazyFrame:
         """The coordinates the partition places in some group, under [`keys`][]; the rest build no row."""
-        return self.table.select(pl.col(LABEL).alias(self.dimension), *self.joined).unique()
+        return self.table.select(pl.col(InternalColumn.LABEL).alias(self.dimension), *self.joined).unique()
 
     def column_of(self, dim: str) -> str | None:
         """The group column carrying *dim*'s labels, or ``None`` where the partition does not group into it.

@@ -1,13 +1,13 @@
 """The terms an expression turns into — linear, quadratic or constant — and the arithmetic over them.
 
-Column conventions:
+InternalColumn conventions:
 
 ===================  ==========================================
 table                columns
 ===================  ==========================================
-linear term          ``dims…``, ``COL``, ``COEFF``
-quadratic term       ``dims…``, ``COL``, ``COL_2``, ``COEFF``
-constant term        ``dims…``, ``CONSTANT``
+linear term          ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COEFF``
+quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COL_2``, ``InternalColumn.COEFF``
+constant term        ``dims…``, ``InternalColumn.CONSTANT``
 ===================  ==========================================
 """
 
@@ -21,7 +21,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._engine.scope import join_on
-from specsolve._names import COEFF, COL, COL_2, CONSTANT, Internal
+from specsolve._names import InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ class Presence:
 
     Attributes:
         table: ``(keys…)``, one row per coordinate. With no key it holds the
-            one column [`Internal.PRESENT`][], and a row where the scalar is present.
+            one column [`InternalColumn.PRESENT`][], and a row where the scalar is present.
         keys: The dimensions *table* says anything about, as few as say it:
             a variable under a condition is keyed by the dimensions its
             condition reads, so narrowing by it joins that many rows.
@@ -96,10 +96,10 @@ class Presence:
         if not self.unclaimed:
             if keys:
                 return table.join(self.table.select(keys), on=keys, how='semi')
-            return table.join(self.table.select(Internal.PRESENT), how='cross').drop(Internal.PRESENT)
+            return table.join(self.table.select(InternalColumn.PRESENT), how='cross').drop(InternalColumn.PRESENT)
         assert keys, 'a presence a region relaxed has a key'
-        present = Internal.IN_PRESENCE
-        flags = [Internal.CLAIMED.of(i) for i in range(len(self.unclaimed))]
+        present = InternalColumn.IN_PRESENCE
+        flags = [InternalColumn.CLAIMED.of(i) for i in range(len(self.unclaimed))]
         marked = table.join(
             self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(present)), on=keys, how='left'
         )
@@ -162,7 +162,7 @@ class Term:
 
     @property
     def value_column(self) -> str:
-        """``COEFF`` where a variable is under it, ``CONSTANT`` otherwise."""
+        """``InternalColumn.COEFF`` where a variable is under it, ``InternalColumn.CONSTANT`` otherwise."""
         return value_column(self.kind)
 
     @property
@@ -227,15 +227,15 @@ def spread_term(scope: Scope, p: Term, dims: Sequence[str]) -> Term:
 
 #: The column-index columns each kind carries, in the order a projection keeps them.
 _INDEX_COLUMNS: dict[Kind, list[str]] = {
-    'linear': [COL],
-    'quadratic': [COL, COL_2],
+    'linear': [InternalColumn.COL],
+    'quadratic': [InternalColumn.COL, InternalColumn.COL_2],
     'constant': [],
 }
 
 
 def value_column(kind: Kind) -> str:
     """The value column a term of this kind carries."""
-    return CONSTANT if kind == 'constant' else COEFF
+    return InternalColumn.CONSTANT if kind == 'constant' else InternalColumn.COEFF
 
 
 def carried_columns(kind: Kind) -> list[str]:
@@ -279,10 +279,10 @@ class ExpressionTerms:
 
 
 def constant_scalar(p: Term) -> pl.LazyFrame:
-    """The constant term summed per coordinate: ``(dims…, CONSTANT)``."""
+    """The constant term summed per coordinate: ``(dims…, InternalColumn.CONSTANT)``."""
     if not p.dims:
-        return p.table.select(pl.col(CONSTANT).sum())
-    return p.table.group_by(p.dims).agg(pl.col(CONSTANT).sum())
+        return p.table.select(pl.col(InternalColumn.CONSTANT).sum())
+    return p.table.group_by(p.dims).agg(pl.col(InternalColumn.CONSTANT).sum())
 
 
 def presences_of(terms: Sequence[Term]) -> list[Presence]:
@@ -421,19 +421,21 @@ def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[p
 def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
-    The right-hand value is renamed first: a suffix collision on ``CONSTANT`` would
+    The right-hand value is renamed first: a suffix collision on ``InternalColumn.CONSTANT`` would
     multiply a column by itself. A divide joins left, so a coordinate the
     divisor has no value for yields a null coefficient rather than dropping the
     term; a coordinate where the divisor is absent leaves the table, the
     quotient being absent too. The presences of both sides travel out: at a
     read *c* may be a variable at its primal.
     """
-    joined, out_dims = _paired(a, c, c.table.rename({CONSTANT: Internal.RIGHT_OPERAND}), 'left' if divide else 'inner')
+    joined, out_dims = _paired(
+        a, c, c.table.rename({InternalColumn.CONSTANT: InternalColumn.RIGHT_OPERAND}), 'left' if divide else 'inner'
+    )
     if divide:
         for presence in c.presences:
             joined = presence.narrow(joined)
 
-    value, right = pl.col(a.value_column), pl.col(Internal.RIGHT_OPERAND)
+    value, right = pl.col(a.value_column), pl.col(InternalColumn.RIGHT_OPERAND)
     combined = value / right if divide else value * right
     table = joined.with_columns(combined.alias(a.value_column)).select(*out_dims, *a.carried)
     if a.kind != 'constant':
@@ -458,10 +460,10 @@ def to_the_power(a: Term, b: Term) -> Term:
     An inner join, unlike divide's left: a null base or exponent would poison
     the coefficient it multiplies rather than report anything.
     """
-    joined, out_dims = _paired(a, b, b.table.rename({CONSTANT: Internal.RIGHT_OPERAND}), 'inner')
-    table = joined.with_columns(pl.col(CONSTANT).pow(pl.col(Internal.RIGHT_OPERAND)).alias(CONSTANT)).select(
-        *out_dims, *carried_columns('constant')
-    )
+    joined, out_dims = _paired(a, b, b.table.rename({InternalColumn.CONSTANT: InternalColumn.RIGHT_OPERAND}), 'inner')
+    table = joined.with_columns(
+        pl.col(InternalColumn.CONSTANT).pow(pl.col(InternalColumn.RIGHT_OPERAND)).alias(InternalColumn.CONSTANT)
+    ).select(*out_dims, *carried_columns('constant'))
     return Term(
         out_dims,
         table,
@@ -480,10 +482,15 @@ def times_variable(a: Term, b: Term) -> Term:
     canonicalised later, once column indices exist
     ([`Assembly._build_objective`][specsolve._engine.assembly.Assembly._build_objective]).
     """
-    joined, out_dims = _paired(a, b, b.table.rename({COL: COL_2, COEFF: Internal.RIGHT_OPERAND}), 'inner')
-    table = joined.with_columns((pl.col(COEFF) * pl.col(Internal.RIGHT_OPERAND)).alias(COEFF)).select(
-        *out_dims, *carried_columns('quadratic')
+    joined, out_dims = _paired(
+        a,
+        b,
+        b.table.rename({InternalColumn.COL: InternalColumn.COL_2, InternalColumn.COEFF: InternalColumn.RIGHT_OPERAND}),
+        'inner',
     )
+    table = joined.with_columns(
+        (pl.col(InternalColumn.COEFF) * pl.col(InternalColumn.RIGHT_OPERAND)).alias(InternalColumn.COEFF)
+    ).select(*out_dims, *carried_columns('quadratic'))
     return Term(
         out_dims, table, 'quadratic', presences=a.presences + b.presences, region=both_regions(a.region, b.region)
     )

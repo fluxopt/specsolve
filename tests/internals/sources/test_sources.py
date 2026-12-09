@@ -10,7 +10,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _collect as collect
-from specsolve._names import COEFF
+from specsolve._names import InternalColumn
 from specsolve._sources import attachable, tidy_sources
 from tests.conftest import (
     expanded,
@@ -79,7 +79,7 @@ class TestAResultAndItsBridges:
             assert first.is_ok
 
             built = model._built
-            negated = replace(built.tables, obj=built.tables.obj.with_columns(-pl.col(COEFF)))
+            negated = replace(built.tables, obj=built.tables.obj.with_columns(-pl.col(InternalColumn.COEFF)))
             model._built = replace(built, tables=negated)
             second = model.solve()
 

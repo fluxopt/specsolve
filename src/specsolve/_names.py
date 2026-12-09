@@ -1,7 +1,7 @@
 """The column names specsolve writes beside a spec's own, and the refusals that keep a spec from taking them.
 
-The columns that exist only while a build runs are [`Internal`][]'s, each
-named under the same prefix.
+Every column specsolve names itself is a member of [`InternalColumn`][]. The columns a
+caller reads beside the coordinates have the plain names below it.
 
 There are two rules, and they differ in shape and in reach. Every declared
 name is refused where it starts with [`RESERVED_PREFIX`][], which covers every
@@ -27,45 +27,86 @@ from specsolve.errors import SpecsolveError
 RESERVED_PREFIX = 'specsolve_'
 
 
-#: The column an archive adds to every table it holds, naming the run the
-#: table came from. Read back, a table comes without it.
-RUN = f'{RESERVED_PREFIX}run'
-
-#: The column a dimension's table numbers its labels in, from 0 in label order.
-POSITION = f'{RESERVED_PREFIX}position'
-
-#: The column a dimension's table holds its labels in, beside [`POSITION`][].
-LABEL = f'{RESERVED_PREFIX}label'
-
-#: The column holding a constraint's row index, in its table and in the matrix a sink reads.
-ROW = f'{RESERVED_PREFIX}row'
-
-#: The column holding a variable's column index, in its table and in the matrix a sink reads.
-COL = f'{RESERVED_PREFIX}col'
-
-#: The second variable's column index of a quadratic term.
-COL_2 = f'{RESERVED_PREFIX}col_2'
-
-#: The smaller and the larger column index of a quadratic coefficient.
-COL_L = f'{RESERVED_PREFIX}col_l'
-COL_R = f'{RESERVED_PREFIX}col_r'
-
-#: The column holding a term's coefficient.
-COEFF = f'{RESERVED_PREFIX}coeff'
-
-#: The column holding a constant term's value at a coordinate.
-CONSTANT = f'{RESERVED_PREFIX}constant'
-
-
 @enum.unique
-class Internal(enum.StrEnum):
-    """Every column a build adds to a table for a while, and drops before a caller can read one.
+class InternalColumn(enum.StrEnum):
+    """Every column specsolve names itself, each under [`RESERVED_PREFIX`][] so no declared name can take it.
 
     A member is the column's whole name where a table holds one at a time;
-    [`of`][specsolve._names.Internal.of] names one of several. Each is under
-    [`RESERVED_PREFIX`][], so no declared name can take it, and is spelled
-    here and nowhere else in the package, so no two meanings share a name.
+    [`of`][specsolve._names.InternalColumn.of] names one of several. Each is spelled
+    here and nowhere else in the package, and ``@enum.unique`` refuses two
+    members one value, so no two meanings share a name. Its docstring says
+    which tables hold it and how long.
     """
+
+    # ------------------------------------------------------------------
+    # a dimension's table
+    # ------------------------------------------------------------------
+
+    LABEL = f'{RESERVED_PREFIX}label'
+    """A dimension's labels, in its table, beside [`POSITION`][specsolve._names.InternalColumn.POSITION]."""
+
+    POSITION = f'{RESERVED_PREFIX}position'
+    """A label's number in its dimension's table, from 0 in label order."""
+
+    # ------------------------------------------------------------------
+    # the sink tables, which every sink reads and nothing public returns
+    # ------------------------------------------------------------------
+
+    ROW = f'{RESERVED_PREFIX}row'
+    """A constraint's row index, in its table, in the rows and in the matrix a sink reads."""
+
+    COL = f'{RESERVED_PREFIX}col'
+    """A variable's column index, in its table and in the matrix a sink reads."""
+
+    COL_2 = f'{RESERVED_PREFIX}col_2'
+    """The second variable's column index of a quadratic term."""
+
+    COL_L = f'{RESERVED_PREFIX}col_l'
+    """The smaller column index of a quadratic coefficient."""
+
+    COL_R = f'{RESERVED_PREFIX}col_r'
+    """The larger column index of a quadratic coefficient."""
+
+    COEFF = f'{RESERVED_PREFIX}coeff'
+    """A term's coefficient, in a term's table and in the matrix and the objective a sink reads."""
+
+    CONSTANT = f'{RESERVED_PREFIX}constant'
+    """A constant: a constant term's value at a coordinate, and a row's constant in the rows a sink reads."""
+
+    SENSE = f'{RESERVED_PREFIX}sense'
+    """A row's comparison, ``<=``, ``>=`` or ``==``, in the rows a sink reads."""
+
+    LB = f'{RESERVED_PREFIX}lb'
+    """A column's lower bound, in the columns a sink reads."""
+
+    UB = f'{RESERVED_PREFIX}ub'
+    """A column's upper bound, in the columns a sink reads."""
+
+    DOMAIN = f'{RESERVED_PREFIX}domain'
+    """A column's domain, ``continuous``, ``integer`` or ``binary``, in the columns a sink reads."""
+
+    SET = f'{RESERVED_PREFIX}set'
+    """The number of the set a member belongs to, in the sets a sink reads."""
+
+    SET_TYPE = f'{RESERVED_PREFIX}set_type'
+    """A set's type, 1 or 2, in the sets a sink reads."""
+
+    WEIGHT = f'{RESERVED_PREFIX}weight'
+    """A member's weight inside its set, which orders the set, in the sets a sink reads."""
+
+    # ------------------------------------------------------------------
+    # an archive
+    # ------------------------------------------------------------------
+
+    RUN = f'{RESERVED_PREFIX}run'
+    """The run a table came from, which an archive adds to every table it holds; read back, a table comes without it.
+
+    Unlike every other member, a file holds it, so its value is part of the archive layout.
+    """
+
+    # ------------------------------------------------------------------
+    # a build's own, dropped before a caller can read one
+    # ------------------------------------------------------------------
 
     UNIT = f'{RESERVED_PREFIX}unit'
     """The one row of the empty product of dimensions: polars holds no table with a row and no columns."""
@@ -157,11 +198,51 @@ class Internal(enum.StrEnum):
     EXPRESSION_ROW = f'{RESERVED_PREFIX}expression_row'
     """A row's number in an expression read at the solution, which puts the read back in position order."""
 
-    def of(self, *parts: str | int) -> str:
-        """This column, one of several in a table, told apart by *parts*: names a spec declares, or a number.
+    ENTRY_POSITION = f'{RESERVED_PREFIX}entry_position'
+    """A coordinate's row-major position, in its product or among its entry's coordinates, which sorts rows into index order."""
 
-        A space separates them, and no declared name holds one, so two calls
-        name one column only where they pass the same member and parts.
+    SET_POSITION = f'{RESERVED_PREFIX}set_position'
+    """The set a member's row-major position falls in, before the sets are numbered from the last one built."""
+
+    NAME = f'{RESERVED_PREFIX}name'
+    """A coordinate's name as a written file spells it, before two coordinates spelled alike are refused."""
+
+    ROW_COUNT = f'{RESERVED_PREFIX}row_count'
+    """How many rows a source holds at one coordinate, which is more than one only where the source repeats it."""
+
+    # ------------------------------------------------------------------
+    # the one row of facts a collect reads off a table it builds
+    # ------------------------------------------------------------------
+
+    NULLS = f'{RESERVED_PREFIX}nulls'
+    """How many values of a column are null."""
+
+    NON_FINITE = f'{RESERVED_PREFIX}non_finite'
+    """How many values of a column are not finite."""
+
+    ZERO = f'{RESERVED_PREFIX}zero'
+    """Whether a coefficient is exactly zero."""
+
+    ORDERED = f'{RESERVED_PREFIX}ordered'
+    """Whether a table's rows run in key order."""
+
+    REPEATED = f'{RESERVED_PREFIX}repeated'
+    """Whether two neighbouring rows share every key."""
+
+    LARGEST = f'{RESERVED_PREFIX}largest'
+    """A key's largest value, by the key."""
+
+    LOW = f'{RESERVED_PREFIX}low'
+    """The smallest finite magnitude of a column's values on one side of zero, by the side and the column's number."""
+
+    HIGH = f'{RESERVED_PREFIX}high'
+    """The largest finite magnitude of a column's values on one side of zero, by the side and the column's number."""
+
+    def of(self, *parts: str | int) -> str:
+        """This column, one of several in a table, told apart by *parts*: names a spec declares, words or numbers.
+
+        A space separates them, and no part holds one, so two calls name one
+        column only where they pass the same member and parts.
         """
         return ' '.join((self, *map(str, parts)))
 
@@ -183,6 +264,19 @@ def refuse_reserved(name: str, which: str) -> None:
 #: parameter's table and in every table an answer comes back as. Besides the
 #: names under [`RESERVED_PREFIX`][], it is the one name a dimension may not take.
 VALUE = 'value'
+
+#: The columns of a [`ConstraintRow`][specsolve._answer.result.ConstraintRow]'s
+#: terms: the variable, its coordinate as one string, and the coefficient.
+TERM_VARIABLE = 'variable'
+TERM_COORDINATE = 'coordinate'
+TERM_COEFFICIENT = 'coefficient'
+
+#: The columns an [`InfeasibleSubsystem`][specsolve._answer.result.InfeasibleSubsystem]
+#: puts beside a row's coordinates, and beside a bound's: its sense and its
+#: constant; which side, ``lower`` or ``upper``, with [`VALUE`][].
+ROW_SENSE = 'sense'
+ROW_CONSTANT = 'constant'
+BOUND_SIDE = 'bound'
 
 
 def refuse_value(name: str, which: str) -> None:

@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from specsolve._answer.status import SolveStatus
-from specsolve._names import COEFF, COL
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
@@ -283,8 +283,8 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> Any:
         rowtype=spelling[rows.sense[: linear.height]].tolist(),
         rhs=rows.constant[: linear.height],
         start=np.append(linear.starts, coefficients.height),
-        colind=coefficients[COL].to_numpy(),
-        rowcoef=coefficients[COEFF].to_numpy(),
+        colind=coefficients[InternalColumn.COL].to_numpy(),
+        rowcoef=coefficients[InternalColumn.COEFF].to_numpy(),
     )
 
     _add_sets(p, tables, xpress)

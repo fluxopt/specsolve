@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._names import InternalColumn
 from specsolve._sinks import gurobi as gurobi_sink
 from specsolve._sinks.gurobi import Gurobi
 from tests.models import LP, MAX, MIP
@@ -91,7 +92,7 @@ class TestOptionsLoadingAndDisposal:
             with Gurobi(tables) as solver:
                 m = solver.handle
                 assert (m.NumVars, m.NumConstrs) == (tables.column_count, tables.row_count)
-                assert m.NumIntVars == tables.cols.filter(pl.col('vtype') != 'continuous').height
+                assert m.NumIntVars == tables.cols.filter(pl.col(InternalColumn.DOMAIN) != 'continuous').height
                 assert m.ModelSense == gurobipy.GRB.MAXIMIZE
                 assert m.SolCount == 0
 

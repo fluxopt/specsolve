@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import polars as pl
 
-from specsolve._names import COEFF, COL, VALUE
+from specsolve._names import VALUE, InternalColumn
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
@@ -135,7 +135,7 @@ class Solver(ABC):
         #: The digest, or ``None`` until [`structure`][] is first asked. Read through it.
         self._structure: bytes | None = None
         #: The matrix's coefficients the loaded model holds, in matrix order, for [`keeps`][] and [`push`][].
-        self._coefficients = tables.matrix[COEFF].to_numpy()
+        self._coefficients = tables.matrix[InternalColumn.COEFF].to_numpy()
         #: The loaded model's spans, read by [`_spans`][].
         self._column_count = tables.column_count
         self._row_count = tables.row_count
@@ -190,7 +190,7 @@ class Solver(ABC):
         if self._options != dict(solver_options or {}) or self.structure() != tables.structure:
             return False
         tail = int(tables.row_starts[tables.linear_row_count])
-        return bool(_unchanged(tables.matrix[COEFF].to_numpy()[tail:], self._coefficients[tail:]).all())
+        return bool(_unchanged(tables.matrix[InternalColumn.COEFF].to_numpy()[tail:], self._coefficients[tail:]).all())
 
     def push(self, tables: SinkTables) -> None:
         """*tables*' bounds, costs, constants and changed coefficients onto the loaded model.
@@ -201,12 +201,12 @@ class Solver(ABC):
         """
         import numpy as np
 
-        new = tables.matrix[COEFF].to_numpy()
+        new = tables.matrix[InternalColumn.COEFF].to_numpy()
         unchanged = _unchanged(new, self._coefficients)
         if not unchanged.all():
             changed = np.flatnonzero(~unchanged)
             rows = np.searchsorted(tables.row_starts, changed, side='right') - 1
-            self._change_coefficients(rows, tables.matrix[COL].to_numpy()[changed], new[changed])
+            self._change_coefficients(rows, tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed])
             self._coefficients = np.where(unchanged, self._coefficients, new)
         self._push(tables)
 
