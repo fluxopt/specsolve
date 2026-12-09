@@ -172,6 +172,38 @@ cases:
     id: an-offset-the-data-decides-is-read-off-the-data/and-an-overlap-of-three-covers-it
     sources: {<<: *span8, delay: {generator: [wind, gas], value: [-1, -3]}}
     over: {each: window, dim: snapshot, horizon: 4, lookahead: 3}
+  - <<: *delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/a-delay-with-no-source-is-refused-by-name
+    why: The reach is read before the build, so the refusal of a parameter with no source comes from that read (#2372).
+    sources: *span8
+    expect: {raises: DataError, says: "no data provided for parameter 'delay'"}
+  - <<: *delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/a-delay-sequence-with-no-values-is-refused-by-its-count
+    why: A sequence with no values reaches nowhere, and the build then refuses it for its count (#2372).
+    sources: {<<: *span8, delay: []}
+    expect: {raises: DataError, says: "0 values against 2 'generator' labels"}
+  - <<: *delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/a-delay-only-the-default-gives-needs-the-overlap
+    why: A default reaches as far as a stated value, so a default of -3 reads 3 ahead even where every row reads behind (#2372).
+    patch:
+      parameters.delay: {dims: [generator], dtype: int, missing: -3}
+      constraints.extra: {dims: [snapshot, generator], expression: 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100'}
+    sources: {<<: *span8, delay: {generator: [wind], value: [1]}}
+    expect: {raises: SpecsolveError, says: the model reads 3 ahead}
+  - <<: *delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/a-default-no-coordinate-reads-needs-no-overlap
+    why: A default counts only where a row is missing, so a table with every row reads no further than its rows (#2372).
+    patch:
+      parameters.delay: {dims: [generator], dtype: int, missing: -3}
+      constraints.extra: {dims: [snapshot, generator], expression: 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100'}
+    sources: {<<: *span8, delay: {generator: [wind, gas], value: [1, 2]}}
+  - <<: *delayed
+    id: an-offset-the-data-decides-is-read-off-the-data/a-delay-absent-where-no-row-reaches-nowhere
+    why: Only a number reaches, so a coordinate an absent default leaves out reads no offset at all (#2372).
+    patch:
+      parameters.delay: {dims: [generator], dtype: int, missing: absent}
+      constraints.extra: {dims: [snapshot, generator], expression: 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100'}
+    sources: {<<: *span8, delay: {generator: [wind], value: [1]}}
   - id: a-reach-a-relation-decides-is-refused-with-the-relation-named
     why: A shift within the groups of a relation reaches as far as the groups do, which the driver does not compute.
     spec: *window

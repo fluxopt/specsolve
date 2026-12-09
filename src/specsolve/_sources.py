@@ -574,10 +574,13 @@ def parameter_table(
 
 
 def least_value(program: Program, sources: Mapping[str, Source], name: str) -> int:
-    """The least value parameter *name*'s source holds, read without any labels; ``0`` where it holds no rows.
+    """The least value parameter *name* reads at any coordinate; ``0`` where it reads none.
+
+    A table short of a coordinate reads the parameter's `missing:` number there, so that number counts too.
 
     Raises:
-        DataError: No source for *name*, or a shape no reader accepts.
+        DataError: No source for *name*, a shape no reader accepts, or no labels for a dimension the count of a
+            table's coordinates needs.
     """
     if name not in sources:
         raise DataError(_no_parameter_source_message(name))
@@ -587,10 +590,27 @@ def least_value(program: Program, sources: Mapping[str, Source], name: str) -> i
     elif isinstance(obj, Sequence) and not isinstance(obj, (str, bytes)):
         least = min(map(float, obj), default=None)  # pyrefly: ignore[bad-argument-type]  — a parameter's sequence holds numbers; a label sequence is a dimension's
     else:
-        least = (
-            parameter_table(name, program.parameters[name], obj, {}).select(pl.col(VALUE).min()).pipe(collected).item()
-        )
+        table = parameter_table(name, program.parameters[name], obj, {})
+        least = table.select(pl.col(VALUE).min()).pipe(collected).item()
+        if (default := _default_read_off(program, sources, name, table)) is not None:
+            least = default if least is None else min(least, default)
     return 0 if least is None else int(least)
+
+
+def _default_read_off(program: Program, sources: Mapping[str, Source], name: str, table: pl.LazyFrame) -> float | None:
+    """Parameter *name*'s `missing:` number where *table* leaves a coordinate without a row, else ``None``.
+
+    Counting it where every coordinate has a row would demand a reach no row reads. A number or a sequence states
+    every coordinate, so only a table or a map reaches here.
+    """
+    p = program.parameters[name]
+    if p.missing is None or isinstance(p.missing, str):
+        return None
+    coordinates = 1
+    for dim in p.dims:
+        coordinates *= len(dimension_labels(program, sources, dim))
+    stated = table.select(p.dims).unique() if p.dims else table
+    return float(p.missing) if stated.select(pl.len()).pipe(collected).item() < coordinates else None
 
 
 def _spread(
