@@ -14,9 +14,10 @@ from mathspec.program import assumption_message
 
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed
-from specsolve._engine.scope import Scope, position_column
+from specsolve._engine.scope import Scope
 from specsolve._engine.specialize import rules_out
 from specsolve._messages import coordinate_text
+from specsolve._names import Internal
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -59,7 +60,7 @@ def _first_coordinate_it_fails_at(scope: Scope, assumption: Assumption) -> str |
     dims = scope.in_dimension_order(failing.dims)
     if any(not scope.attached.dimensions[d].size for d in dims):
         return None
-    in_order = narrowed(scope, dims, failing).sort([position_column(d) for d in dims])
+    in_order = narrowed(scope, dims, failing).sort([Internal.POSITION_OF.of(d) for d in dims])
     offending = in_order.head(1).pipe(collected)
     if not offending.height:
         return None
