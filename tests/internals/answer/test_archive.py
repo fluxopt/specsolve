@@ -199,18 +199,16 @@ class TestAnArchiveLandsWhole:
         ],
     )
     def test_a_directory_of_archives_never_globs_one_still_being_written(
-        self, archive, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, monkeypatch
+        self, archive, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, spy
     ) -> None:
         """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
-        staged: list[Path] = []
-        catalogs = archive_layout._write_catalogs
-
-        def watched(*args, **kwargs):
-            staged.extend(p.relative_to(tmp_path) for p in tmp_path.rglob('*') if p.is_file())
-            return catalogs(*args, **kwargs)
-
-        monkeypatch.setattr(archive_layout, '_write_catalogs', watched)
+        seen = spy(
+            archive_layout,
+            '_write_catalogs',
+            lambda *a, **k: [p.relative_to(tmp_path) for p in tmp_path.rglob('*') if p.is_file()],
+        )
         archive(dispatch_yaml, dispatch_table_inputs, tmp_path / 'study')
+        staged = [path for files in seen for path in files]
         (out,) = tmp_path.iterdir()
         assert out.stem == 'study', 'and nothing staged is left beside the archive'
         if out.is_dir():

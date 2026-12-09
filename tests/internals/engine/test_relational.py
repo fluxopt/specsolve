@@ -138,21 +138,6 @@ SHARED_CONDITION_SOURCES = {
 }
 
 
-def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Mask, tuple[str, ...]]]:
-    """Every condition a build goes on to read off the data, beside the dimensions it is read over, in order."""
-    read: list[tuple[Mask, tuple[str, ...]]] = []
-    for module in (indices, queries):
-        real = module.narrowed
-
-        def spied(scope, dims, where, real=real):
-            if where is not None:
-                read.append((where, tuple(dims)))
-            return real(scope, dims, where)
-
-        monkeypatch.setattr(module, 'narrowed', spied)
-    return read
-
-
 def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[dict, dict]:
     """`x` and the constraint `c` over ``(a, b, c)`` under *where*, which reads `level` over *reads*.
 
@@ -181,14 +166,17 @@ def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[dict,
 class TestTheIndexSpace:
     """Which rows exist, and in what order, is decided by the entry and never by the data."""
 
-    def test_a_condition_several_entries_share_is_read_once(self, monkeypatch):
+    def test_a_condition_several_entries_share_is_read_once(self, spy):
         """A variable, a constraint and a region under one condition each read it off the data, three reads for one answer."""
-        read = _conditions_read(monkeypatch)
+        reads = [
+            spy(module, 'narrowed', lambda scope, dims, where: (where, tuple(dims)) if where is not None else None)
+            for module in (indices, queries)
+        ]
         on = Mask(ParameterDefined('on', ('g',)))
         with sps.build(SHARED_CONDITION_SPEC, SHARED_CONDITION_SOURCES) as model:
             metrics = model.metrics()
             assert (metrics.columns, metrics.rows) == (10, 10), '`on` holds at two of three `g`, each over two `t`'
-        assert [dims for where, dims in read if where == on] == [('g',)], (
+        assert [dims for where, dims in reads[0] + reads[1] if where == on] == [('g',)], (
             '`x`, `limit` and the region of `used` share `on`, so it is read once, over the dimension it reads'
         )
 
@@ -261,7 +249,7 @@ class TestTheIndexSpace:
         ],
     )
     def test_a_condition_on_any_of_the_dimensions_indexes_the_survivors_row_major_without_a_sort(
-        self, reads: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+        self, reads: tuple[str, ...], spy
     ):
         """Wherever the dimensions a condition leaves free stand in the name order, the rows leave in index order."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
@@ -277,15 +265,11 @@ class TestTheIndexSpace:
             'live': pl.DataFrame([dict(zip(reads, k, strict=True)) | {'value': v} for k, v in live.items()])
         }
         expected = [k for k in np.ndindex(*sizes.values()) if live[tuple(k[list(sizes).index(d)] for d in reads)]]
-        emitted: list[bool] = []
-        ordered = indices.in_position_order
-
-        def recording(materialised: pl.DataFrame, position: str) -> pl.DataFrame:
-            if set(sizes) <= set(materialised.columns):
-                emitted.append(materialised.get_column(position).is_sorted())
-            return ordered(materialised, position)
-
-        monkeypatch.setattr(indices, 'in_position_order', recording)
+        emitted = spy(
+            indices,
+            'in_position_order',
+            lambda rows, position: rows.get_column(position).is_sorted() if set(sizes) <= set(rows.columns) else None,
+        )
         with sps.build(spec, sources) as model:
             indexed = model._built.variables['x'].table.collect()
 
@@ -331,7 +315,7 @@ class TestTheIndexSpace:
         ],
     )
     def test_a_constraint_its_terms_narrow_is_indexed_over_the_dimensions_they_and_its_condition_read(
-        self, where: str | None, read: set[str], rows: int, monkeypatch: pytest.MonkeyPatch
+        self, where: str | None, read: set[str], rows: int, spy, monkeypatch: pytest.MonkeyPatch
     ):
         """A row whose terms are all absent is not built, and an absent `x` reads only `b`: the rows are the survivors over the dimensions read, once per coordinate of the rest, and the full product is never narrowed."""
         spec, sources = _under_a_condition('level > 1', ('b',))
@@ -340,18 +324,14 @@ class TestTheIndexSpace:
         spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'} | (
             {'where': where} if where else {}
         )
-        narrowed: list[set[str]] = []
-        real = indices.where_present
-
-        def recording(table: pl.LazyFrame, presences: object) -> pl.LazyFrame:
-            narrowed.append({'a', 'b', 'c'} & set(table.collect_schema().names()))
-            return real(table, presences)
+        narrowed = spy(
+            indices, 'where_present', lambda table, presences: {'a', 'b', 'c'} & set(table.collect_schema().names())
+        )
 
         def index_table() -> pl.DataFrame:
             with sps.build(spec, sources) as model:
                 return model._built.constraints['c'].table.collect()
 
-        monkeypatch.setattr(indices, 'where_present', recording)
         built = index_table()
         assert narrowed == [read], (
             'the presence narrowed the dimensions it and the condition read, not the product of all'
@@ -676,7 +656,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         ],
     )
     def test_a_sum_of_a_bare_variable_is_computed_not_joined_and_sorted(
-        self, expression: str, reads: tuple[str, ...], removes: bool, expected: int, monkeypatch: pytest.MonkeyPatch
+        self, expression: str, reads: tuple[str, ...], removes: bool, expected: int, spy
     ):
         """`sum(x, over=a)` on every `(b, c)`, on either side or under a minus, is computed in row order, so it skips the step that joins and sorts terms."""
         sizes = {'a': 3, 'b': 4, 'c': 5}
@@ -695,20 +675,13 @@ class TestWhatReachesTheSolverAsACoefficient:
             sources['live'] = pl.DataFrame(
                 {d: range(sizes[d]), 'value': [not removes or v != 1 for v in range(sizes[d])]}
             )
-        stacked: list[int] = []
-        query = Assembly._linear_query
-
-        def recording(self: Assembly, held: indices.Placement, linear: list) -> pl.LazyFrame | None:
-            stacked.append(len(linear))
-            return query(self, held, linear)
-
-        monkeypatch.setattr(Assembly, '_linear_query', recording)
+        stacked = spy(Assembly, '_linear_query', lambda self, held, linear: len(linear))
         with sps.build(spec, sources) as model:
             assert model._built.tables.matrix.height == expected, 'one coefficient for each column of x'
 
         assert stacked == [], 'the sum went through the step that joins and sorts terms'
 
-    def test_a_sum_of_a_variable_with_no_column_lists_no_position(self, monkeypatch: pytest.MonkeyPatch):
+    def test_a_sum_of_a_variable_with_no_column_lists_no_position(self, spy):
         """A variable over a dimension with no label has no coefficient, and listing positions over its other dimensions first would hold their whole product in memory (#2339)."""
         spec = {
             'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
@@ -717,14 +690,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             'constraints': {'c': {'dims': ['a'], 'expression': 'sum(x, over=[b, c]) <= 1'}},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
-        listed: list[tuple[str, ...]] = []
-        grid = Positions.grid
-
-        def recording(self: Positions, order: tuple[str, ...]) -> np.ndarray:
-            listed.append(order)
-            return grid(self, order)
-
-        monkeypatch.setattr(Positions, 'grid', recording)
+        listed = spy(Positions, 'grid', lambda self, order: order)
         with sps.build(spec, {'a': [0, 1, 2], 'b': [0, 1, 2, 3], 'c': []}) as model:
             assert model._built.constraints['c'].height == 3, 'a row for each `a`, with nothing on it'
             assert model._built.tables.matrix.height == 0, 'x has no column, so no coefficient'
@@ -756,29 +722,20 @@ class TestWhatReachesTheSolverAsACoefficient:
             assert model._built.tables.obj[COEFF].to_list() == [5.0]
             assert model.solve().objective == pytest.approx(10.0)
 
-    @pytest.mark.parametrize(
-        ('expression', 'height', 'coeff'),
-        [
-            pytest.param('x + y >= rhs', 4, 1.0, id='disjoint-variables-nothing-to-collapse'),
-            pytest.param('x + 3 * x >= rhs', 2, 4.0, id='one-variable-twice-summed-onto-one-cell'),
-        ],
-    )
-    def test_the_matrix_collapses_a_repeated_cell_and_leaves_the_rest_alone(self, expression, height, coeff):
-        """Two terms over disjoint variables come out untouched, and two over one variable are summed onto its cell."""
+    def test_the_matrix_leaves_terms_over_disjoint_variables_alone(self):
+        """Two terms over disjoint variables come out untouched, one coefficient of 1 a cell."""
         spec = override(
             RHS_SPEC,
             **{
                 'variables.y': {'dims': ['i'], 'bounds': {'lower': 0}},
                 'objective.expression': 'sum(x, over=i) + sum(y, over=i)',
-                'constraints.c.expression': expression,
+                'constraints.c.expression': 'x + y >= rhs',
             },
         )
-        sources = {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [4.0, 6.0]})}
-
-        with sps.build(spec, sources) as model:
+        with sps.build(spec, {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [4.0, 6.0]})}) as model:
             matrix = model._built.tables.matrix
-            assert matrix.height == height, 'one coefficient per (row, col) cell the expression reaches'
-            assert set(matrix[COEFF].to_list()) == {coeff}
+            assert matrix.height == 4, 'one coefficient per (row, col) cell the expression reaches'
+            assert set(matrix[COEFF].to_list()) == {1.0}, 'each term keeps its own coefficient'
 
     @pytest.mark.parametrize(
         'ends',

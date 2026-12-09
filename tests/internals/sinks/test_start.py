@@ -13,6 +13,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._engine.readback import _counted
+from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -106,8 +107,7 @@ class TestAnLpStartsFromABasis:
         sps.solve(BUSY_DISPATCH.spec, start_snapshots(40), outputs=START_BASIS_ONLY, archive=tmp_path / kept)
         archive = sps.read_archive(tmp_path / kept)
         assert isinstance(archive, sps.types.Result)
-        before = archive
-        _, warm = solved(BUSY_DISPATCH.spec, start_snapshots(40), 'highs', start=before)
+        _, warm = solved(BUSY_DISPATCH.spec, start_snapshots(40), 'highs', start=archive)
         assert warm == 0, 'the tables on disk are the tables the live answer held'
 
     def test_a_basis_given_as_tables_starts_an_lp_as_an_answer_does(self, solver_name: str) -> None:
@@ -237,28 +237,19 @@ class TestMakingACarriedBasisOneASolverTakes:
 
 
 class TestTheStartOfASweep:
-    def test_each_window_starts_from_the_same_window_of_an_earlier_sweep(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_each_window_starts_from_the_same_window_of_an_earlier_sweep(self, spy) -> None:
         earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, outputs=START_BASIS_ONLY)
-        warmed = _warmed(monkeypatch)
+        warmed = spy(Highs, 'start_from_basis')
         again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start=earlier)
         assert len(warmed) == len(earlier.keys), 'every window is warmed from a basis'
         assert again.records['objective'].to_list() == pytest.approx(earlier.records['objective'].to_list()), (
             'a start moves the route, never the optimum'
         )
 
-    def test_a_table_over_the_sliced_dimension_starts_each_window_from_the_hours_it_covers(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from specsolve._sinks.highs import Highs
-
+    def test_a_table_over_the_sliced_dimension_starts_each_window_from_the_hours_it_covers(self, spy) -> None:
         earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
         tables = {name: earlier.primal(name) for name in WINDOW['variables']}
-        given: list[np.ndarray] = []
-        original = Highs.start_from_values
-        monkeypatch.setattr(
-            Highs, 'start_from_values', lambda self, values: (given.append(values), original(self, values))[1]
-        )
+        given = spy(Highs, 'start_from_values', lambda self, values: values)
         again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start={'primal': tables})
         assert len(given) == len(earlier.keys), 'every window is started'
         assert all(not np.isnan(values).any() for values in given), 'each window takes a value for every hour it covers'
@@ -267,36 +258,14 @@ class TestTheStartOfASweep:
         )
 
 
-def _warmed(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """Every basis HiGHS is warmed from, in order."""
-    from specsolve._sinks.highs import Highs
-
-    warmed: list[object] = []
-    original = Highs.start_from_basis
-    monkeypatch.setattr(Highs, 'start_from_basis', lambda self, basis: (warmed.append(basis), original(self, basis))[1])
-    return warmed
-
-
-def _forgotten(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """Every time HiGHS forgets the work it did: a solve that begins from nothing on the solver it kept."""
-    from specsolve._sinks.highs import Highs
-
-    forgotten: list[object] = []
-    original = Highs.forget
-    monkeypatch.setattr(Highs, 'forget', lambda self: (forgotten.append(self), original(self))[1])
-    return forgotten
-
-
 SCENARIOS = sps.EachLabel('scenario')
 
 
 class TestStartPrevious:
     """`start='previous'`: each slice carries on from the one before it."""
 
-    def test_each_slice_carries_on_from_the_one_before_it_unless_start_is_none(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        forgotten = _forgotten(monkeypatch)
+    def test_each_slice_carries_on_from_the_one_before_it_unless_start_is_none(self, spy, tmp_path: Path) -> None:
+        forgotten = spy(Highs, 'forget')
         cold = sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIOS, start=None)
         assert len(forgotten) == len(cold.keys) - 1, 'under start=None every slice after the first forgets the work'
         forgotten.clear()
@@ -311,14 +280,14 @@ class TestStartPrevious:
         with pytest.raises(SpecsolveError, match=r"outputs=\{'basis'\}"):
             chained.variable_basis('p')
 
-    def test_each_window_starts_from_the_window_before_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        forgotten = _forgotten(monkeypatch)
+    def test_each_window_starts_from_the_window_before_it(self, spy) -> None:
+        forgotten = spy(Highs, 'forget')
         sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start='previous')
         assert not forgotten, 'windows of one length keep the solver, so each carries on from the window before it'
 
-    def test_previous_under_an_executor_starts_every_slice_from_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_previous_under_an_executor_starts_every_slice_from_nothing(self, spy) -> None:
         """Each slice builds its own model, so there is no solver to carry on in and nothing is matched."""
-        warmed = _warmed(monkeypatch)
+        warmed = spy(Highs, 'start_from_basis')
         with ThreadPoolExecutor(2) as pool:
             sweep = sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIOS, executor=pool)
         assert sweep.records['has_primal'].all()

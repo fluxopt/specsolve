@@ -111,17 +111,11 @@ class TestTheLabelsOfADimension:
 
 
 class TestADenseParameterTable:
-    def test_a_dimension_is_read_once_however_many_parameters_and_relations_are_over_it(self, monkeypatch):
+    def test_a_dimension_is_read_once_however_many_parameters_and_relations_are_over_it(self, spy):
         """PyPSA's spec declares hundreds of parameters over a dozen dimensions, whose labels each check read again."""
         from specsolve import _sources as reading
 
-        reads, real = [], reading._labels_table
-
-        def counted(source, dim, dtype):
-            reads.append(dim)
-            return real(source, dim, dtype)
-
-        monkeypatch.setattr(reading, '_labels_table', counted)
+        reads = spy(reading, '_labels_table', lambda source, dim, dtype: dim)
         spec = {
             **DENSE_SOURCES_SPEC,
             'dimensions': {**DENSE_SOURCES_SPEC['dimensions'], 'site': {}},
@@ -141,16 +135,13 @@ class TestADenseParameterTable:
             f'the labels were read as {sorted(reads)}, where each dimension once is enough'
         )
 
-    def test_a_dimension_is_cast_into_its_enum_by_one_expression_however_many_tables_carry_it(self, monkeypatch):
+    def test_a_dimension_is_cast_into_its_enum_by_one_expression_however_many_tables_carry_it(self, spy):
         """A cast to an `Enum` of many labels costs a fixed time per expression, and PyPSA casts hundreds of tables."""
-        built, real = [], pl.Expr.cast
-
-        def counted(self, dtype, *args, **kwargs):
-            if isinstance(dtype, pl.Enum):
-                built.append(tuple(dtype.categories))
-            return real(self, dtype, *args, **kwargs)
-
-        monkeypatch.setattr(pl.Expr, 'cast', counted)
+        built = spy(
+            pl.Expr,
+            'cast',
+            lambda self, dtype, *a, **k: tuple(dtype.categories) if isinstance(dtype, pl.Enum) else None,
+        )
         spec = {
             **DENSE_SOURCES_SPEC,
             'parameters': {**DENSE_SOURCES_SPEC['parameters'], 'cost': {'dims': ['g']}, 'floor': {'dims': ['g']}},

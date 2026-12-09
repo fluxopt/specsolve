@@ -115,6 +115,9 @@ class TestEachWindow:
         assert stitched.columns == ['snapshot', 'value'], 'the slice bookkeeping is gone'
         assert stitched['snapshot'].to_list() == list(range(12)), 'and every coordinate is present once'
         assert runs.primal('soc', per_window=True).height == 21, 'every window solved its lookahead too'
+        assert runs.records.join(runs.primal('soc', per_window=True), on=runs.key_name).height == 21, (
+            'per window is keyed by the same column as `objective`, so the two still join'
+        )
 
     def test_duals_stitch_the_same_way_primals_do(self, overlapping):
         """A price at a coordinate is the one of the window whose horizon holds it, not a blend."""
@@ -124,15 +127,6 @@ class TestEachWindow:
         assert answer.columns == ['snapshot', 'value']
         assert answer['snapshot'].to_list() == list(range(12)), 'one price per coordinate'
         assert windows.height > answer.height, 'the overlap is priced twice before the answer collapses it'
-
-    def test_per_window_keeps_every_row_the_answer_drops(self, overlapping):
-        """The answer drops the lookahead rows; `per_window=True` is where they are still read."""
-        runs = overlapping
-        assert runs.primal('soc').height == 12, "the answer holds only the rows of each window's horizon"
-        assert runs.primal('soc', per_window=True).height == 21, 'per window keeps every row every window solved'
-        assert runs.records.join(runs.primal('soc', per_window=True), on=runs.key_name).height == 21, (
-            'per window is keyed by the same column as `objective`, so the two still join'
-        )
 
 
 #: Horizon lists whose last element overshoots what the axis has left — an int that
@@ -215,16 +209,9 @@ class TestWhatIsRefusedBeforeASliceIsCut:
 class TestExecutors:
     """Every executor gives the same answers in the same order."""
 
-    def test_a_thread_pool_does_not_encode_for_a_boundary_it_never_crosses(self, monkeypatch):
+    def test_a_thread_pool_does_not_encode_for_a_boundary_it_never_crosses(self, spy):
         """In-process, so a parquet round trip would be paid for nothing: 31% of a thread-pool sweep, measured."""
-        seen: list[str] = []
-        original = driver._encode
-
-        def spy(sources, memo, **kwargs):
-            seen.append('encoded')
-            return original(sources, memo, **kwargs)
-
-        monkeypatch.setattr(driver, '_encode', spy)
+        seen = spy(driver, '_encode')
         with ThreadPoolExecutor(2) as pool:
             sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=pool)
         assert seen == [], 'a thread pool encoded its sources'
@@ -257,25 +244,20 @@ class TestExecutors:
         assert answer_of(inline).equals(answer_of(pooled)), 'both executors read the same file'
 
     @pytest.mark.parametrize('make_executor', EXECUTORS[:2])
-    def test_a_pooled_sweep_parses_the_spec_once(self, make_executor, monkeypatch):
+    def test_a_pooled_sweep_parses_the_spec_once(self, make_executor, spy):
         """A worker receives the document already read, so no slice reads the YAML again, counted at `to_spec`."""
         from mathspec import _validation as validation
         from mathspec.spec import Spec
 
         from specsolve import _inputs as inputs
 
-        parsed: list[object] = []
-        original = validation.to_spec
-
-        def spy(spec):
-            if not isinstance(spec, Spec):
-                parsed.append(spec)
-            return original(spec)
-
-        monkeypatch.setattr(validation, 'to_spec', spy)
-        monkeypatch.setattr(inputs, 'to_spec', spy)
+        read = [
+            spy(module, 'to_spec', lambda spec: None if isinstance(spec, Spec) else spec)
+            for module in (validation, inputs)
+        ]
         with entered(make_executor()) as executor:
             sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=executor)
+        parsed = read[0] + read[1]
         assert len(parsed) == 1, f'the model was parsed {len(parsed)} times for three slices'
 
 

@@ -35,45 +35,27 @@ def _tables(spec: dict[str, Any], given: dict[str, Any]) -> Any:
 class TestACarriedBasisIsWarm:
     """A carried basis is warm where a fresh session is cold."""
 
-    def test_a_carried_basis_starts_at_the_optimum_not_from_scratch(self, solver_name):
-        """The same tables in a fresh session: cold works, warm starts done."""
-        tables = _tables(*BUSY_DISPATCH.inputs)
-        member = SOLVERS[solver_name]
-        first = member(tables)
-        try:
-            basis = first.run(tables, basis=True).basis
-            cold = SIMPLEX_ITERATIONS[solver_name](first)
-        finally:
-            first.close()
-
-        assert cold > 0, 'the model must make the simplex work, or warmth would be unobservable'
-        assert basis is not None, 'an LP solve leaves a basis to carry'
-
-        fresh = member(tables)
-        try:
-            fresh.start_from_basis(basis)
-            fresh.run(tables)
-            assert SIMPLEX_ITERATIONS[solver_name](fresh) == 0, (
-                'a carried basis starts at the optimum, not from scratch'
-            )
-        finally:
-            fresh.close()
-
-    def test_a_carried_basis_answers_what_the_cold_session_answered(self, solver_name):
-        """A carry moves the route, never the answer — the oracle for the carry."""
+    def test_a_carried_basis_starts_at_the_optimum_and_answers_what_the_cold_session_answered(self, solver_name):
+        """The same tables in a fresh session: cold works, warm starts done, and a carry moves the route, never the answer."""
         tables = _tables(*BUSY_DISPATCH.inputs)
         member = SOLVERS[solver_name]
         first = member(tables)
         try:
             cold = first.run(tables, basis=True)
+            iterations = SIMPLEX_ITERATIONS[solver_name](first)
         finally:
             first.close()
-        assert cold.basis is not None
+
+        assert iterations > 0, 'the model must make the simplex work, or warmth would be unobservable'
+        assert cold.basis is not None, 'an LP solve leaves a basis to carry'
 
         fresh = member(tables)
         try:
             fresh.start_from_basis(cold.basis)
             warm = fresh.run(tables)
+            assert SIMPLEX_ITERATIONS[solver_name](fresh) == 0, (
+                'a carried basis starts at the optimum, not from scratch'
+            )
             assert warm.objective == pytest.approx(cold.objective), 'the carried basis reached a different optimum'
             assert warm.primal.to_list() == pytest.approx(cold.primal.to_list()), 'and a different vertex'
         finally:

@@ -35,16 +35,13 @@ def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
 
 
 class TestTheOrderATableIsCollectedIn:
-    def test_a_join_runs_in_the_order_it_was_written(self, monkeypatch):
+    def test_a_join_runs_in_the_order_it_was_written(self, spy):
         """polars reorders joins by cost unless told not to, and here would run one keyed on ``store`` alone first."""
-        plans = []
-        original = pl.LazyFrame.collect
-
-        def recording(self, *args, **kwargs):
-            plans.append(self.explain(optimizations=kwargs.get('optimizations', pl.QueryOptFlags())))
-            return original(self, *args, **kwargs)
-
-        monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
+        plans = spy(
+            pl.LazyFrame,
+            'collect',
+            lambda self, *args, **kwargs: self.explain(optimizations=kwargs.get('optimizations', pl.QueryOptFlags())),
+        )
         assert collected(_shift_shaped(50, 4)).height == 200, 'one row per (snapshot, store)'
 
         keyed = [line.strip() for line in plans[-1].splitlines() if 'LEFT PLAN ON' in line]
@@ -65,16 +62,9 @@ class TestTheOrderATableIsCollectedIn:
         positions = product.select(position_column('a'), position_column('b')).rows()
         assert positions == sorted(positions), 'row-major: `a` varies slowest'
 
-    def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
+    def test_tables_asked_for_in_groups_come_back_in_those_groups(self, spy):
         """One pass answers every group, and each answer goes back to the group and the place it was asked in."""
-        passes = []
-        original = pl.collect_all
-
-        def recording(tables, **kwargs):
-            passes.append(len(tables))
-            return original(tables, **kwargs)
-
-        monkeypatch.setattr(pl, 'collect_all', recording)
+        passes = spy(pl, 'collect_all', lambda tables, **kwargs: len(tables))
         ones, none, pair = collected_groups(
             [pl.LazyFrame({'a': [1]})], [], [pl.LazyFrame({'b': [2]}), pl.LazyFrame({'c': [3]})]
         )
@@ -123,21 +113,15 @@ def _build_wide() -> None:
 
 
 class TestTheEngineACollectRunsOn:
-    def test_the_bounds_are_collected_in_memory(self, monkeypatch, dispatch_yaml, dispatch_table_inputs):
+    def test_the_bounds_are_collected_in_memory(self, spy, monkeypatch, dispatch_yaml, dispatch_table_inputs):
         """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
         monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
-        engines = {}
-        original = pl.LazyFrame.collect
-
-        def recording(self, *args, **kwargs):
-            engines.setdefault(tuple(self.collect_schema().names()), set()).add(kwargs.get('engine'))
-            return original(self, *args, **kwargs)
-
-        monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
-        sps.solve(dispatch_yaml, dispatch_table_inputs)
-        assert engines[(COL, 'lb', 'ub')] == {'in-memory'}, (
-            f'every bounds collect names the in-memory engine: {engines}'
+        collects = spy(
+            pl.LazyFrame, 'collect', lambda self, *a, **k: (tuple(self.collect_schema().names()), k.get('engine'))
         )
+        sps.solve(dispatch_yaml, dispatch_table_inputs)
+        engines = {engine for names, engine in collects if names == (COL, 'lb', 'ub')}
+        assert engines == {'in-memory'}, f'every bounds collect names the in-memory engine: {engines}'
 
     def test_a_small_model_is_read_and_built_on_the_in_memory_engine(
         self, engines, dispatch_yaml, dispatch_table_inputs

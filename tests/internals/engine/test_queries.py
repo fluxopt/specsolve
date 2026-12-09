@@ -342,12 +342,13 @@ class TestShapeOperators:
         assert rows[COEFF].unique().to_list() == [24.0], 'every term carries the whole total'
 
     def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
-        """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
+        """`sum(p + q)` sums where each exists by a semi-join, which asks whether a key occurs and so needs no distinct, and a lone term is not narrowed by itself, so it costs no join."""
         both = narrowed_builder().expression(
             program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
         )
-        assert [joins(t.table) for t in both.linear] == [1, 1]
+        assert [joins(t.table) for t in both.linear] == [1, 1], 'p narrowed by q, and q by p'
         assert all('SEMI JOIN' in query(t.table) for t in both.linear)
+        assert 'UNIQUE' not in query(both.linear[0].table), 'a distinct on the right of a semi-join changes no row'
 
         alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         assert joins(alone.linear[0].table) == 0
@@ -363,13 +364,6 @@ class TestShapeOperators:
             'test',
         )
         assert [joins(t.table) for t in terms.linear] == [1, 1, 1], 'p by q, q by p once, the second p by q'
-
-    def test_a_reduction_narrows_by_existence_and_does_not_deduplicate(self):
-        """A semi-join asks whether a key occurs, so a distinct on its right changes no row."""
-        terms = narrowed_builder().expression(
-            program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
-        )
-        assert 'UNIQUE' not in query(terms.linear[0].table)
 
     @pytest.mark.parametrize(
         ('presence', 'keys'),
@@ -619,21 +613,14 @@ class TestConditions:
         assert 'FILTER' in text
         assert 'JOIN' not in text
 
-    def test_a_parameter_condition_needs_a_join(self):
-        table = narrowed(
-            builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
-        )
-        text = query(table)
-        assert 'JOIN' in text
-        assert 'FILTER' in text
-
-    def test_a_name_the_condition_is_certain_of_is_inner_joined(self):
-        """The rows a left join would keep here are rows the filter then drops."""
+    def test_a_parameter_condition_inner_joins_a_name_it_is_certain_of(self):
+        """A parameter condition needs a join and a filter, and the rows a left join would keep here are rows the filter then drops."""
         text = query(
             narrowed(
                 builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
             )
         )
+        assert 'FILTER' in text
         assert 'INNER JOIN' in text
         assert 'LEFT JOIN' not in text
 
@@ -679,12 +666,11 @@ class TestConditions:
 
 class TestTablesAndBounds:
     def test_a_table_cross_joins_its_dim_tables_and_carries_their_positions(self):
+        """With no condition there is nothing to filter."""
         table = narrowed(builder().scope, ('snapshot', 'generator'), None)
         assert columns(table) == ['snapshot', '__position snapshot__', 'generator', '__position generator__']
         assert 'CROSS' in query(table)
-
-    def test_a_table_with_no_condition_has_nothing_to_filter(self):
-        assert 'FILTER' not in query(narrowed(builder().scope, ('snapshot', 'generator'), None))
+        assert 'FILTER' not in query(table), 'no condition, so nothing to filter'
 
     def test_a_condition_reading_part_of_the_table_narrows_by_semi_join(self):
         """The condition is evaluated over the product of the dimensions it reads, and the full product semi-joined."""
@@ -705,16 +691,17 @@ class TestTablesAndBounds:
         )
         assert 'SEMI JOIN' not in query(narrowed(builder().scope, ('snapshot', 'generator'), where))
 
-    def test_a_parameter_bound_joins_on_the_variable_table(self):
-        variable = program.Variable(('snapshot', 'generator'), upper=COST)
+    @pytest.mark.parametrize(
+        ('variable', 'expected'),
+        [
+            pytest.param(program.Variable(('snapshot', 'generator'), upper=COST), 1, id='a-parameter-bound-joins'),
+            pytest.param(PROGRAM.variables['p'], 0, id='a-constant-bound-needs-no-join'),
+        ],
+    )
+    def test_a_bound_joins_on_the_variable_table_only_where_it_reads_a_parameter(self, variable, expected):
         bounded = builder().bounds(VARIABLES['p'].table, 'p', variable)
         assert {'lb', 'ub'} <= set(columns(bounded))
-        assert joins(bounded) == 1
-
-    def test_a_constant_bound_needs_no_join_at_all(self):
-        bounded = builder().bounds(VARIABLES['p'].table, 'p', PROGRAM.variables['p'])
-        assert {'lb', 'ub'} <= set(columns(bounded))
-        assert joins(bounded) == 0
+        assert joins(bounded) == expected, 'one join for a parameter bound, none for a constant'
 
     def test_a_side_the_program_leaves_open_is_an_infinite_column(self):
         """A program says an open side is `None`, and a relational sink reads an infinity in `lb` and `ub`."""

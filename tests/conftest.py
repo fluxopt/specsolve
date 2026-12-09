@@ -529,6 +529,28 @@ def builds(monkeypatch):
     return spy
 
 
+@pytest.fixture
+def spy(monkeypatch):
+    """`spy(owner, name, note)` — what *note* makes of each call to `owner.name` from here on, the call unchanged.
+
+    *note* takes the call's arguments, `self` first on a method; a call it answers `None` for is left out.
+    """
+
+    def watch(owner, name: str, note=lambda *args, **kwargs: args) -> list:
+        seen: list = []
+        real = getattr(owner, name)
+
+        def spied(*args, **kwargs):
+            if (noted := note(*args, **kwargs)) is not None:
+                seen.append(noted)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, spied)
+        return seen
+
+    return watch
+
+
 def answer_of(runs: Sweep) -> pl.DataFrame:
     """A sweep's record without `solved_at` and `specsolve_run`, which belong to a *run* rather than an answer."""
     return runs.records.drop('solved_at', 'specsolve_run')

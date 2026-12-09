@@ -180,19 +180,9 @@ class TestWhatABuildSkips:
             ),
         ],
     )
-    def test_a_region_the_data_settles_is_built_without_reading_its_condition(
-        self, monkeypatch, delay, objective, reads
-    ):
+    def test_a_region_the_data_settles_is_built_without_reading_its_condition(self, spy, delay, objective, reads):
         """`delay > 0` holds at no unit, or at every unit, and either is read once for the build, not once a region."""
-        from specsolve._engine import queries as queries_module
-
-        read, real = [], queries_module.narrowed
-
-        def spied(scope, dims, where):
-            read.append(tuple(dims))
-            return real(scope, dims, where)
-
-        monkeypatch.setattr(queries_module, 'narrowed', spied)
+        read = spy(queries, 'narrowed', lambda scope, dims, where: tuple(dims))
         with differential(DELAYED, _delayed_sources(delay)) as run:
             assert run.oracle == pytest.approx(objective, rel=RTOL), reads
         assert not read, f'a region whose condition the data settles was read over {read}'
@@ -200,19 +190,11 @@ class TestWhatABuildSkips:
     @pytest.mark.parametrize(
         'delay', [pytest.param([0, 0], id='settled-false'), pytest.param([1, 1], id='settled-true')]
     )
-    def test_a_region_the_data_settles_is_written_out_of_the_program_a_build_reads(self, monkeypatch, delay):
+    def test_a_region_the_data_settles_is_written_out_of_the_program_a_build_reads(self, spy, delay):
         """One region of `arrival` settles false and the other true, so `specialized` leaves no `cases:` to build."""
         from mathspec import program
 
-        from specsolve._engine import assembly as assembly_module
-
-        programs, real = [], assembly_module.Assembly.__init__
-
-        def spied(self, attached, *args):
-            programs.append(attached.program)
-            real(self, attached, *args)
-
-        monkeypatch.setattr(assembly_module.Assembly, '__init__', spied)
+        programs = spy(assembly.Assembly, '__init__', lambda self, attached, *args: attached.program)
         sps.build(DELAYED, _delayed_sources(delay)).close()
         capped = programs[0].constraints['capped']
         left = [e for e in program.walk(capped.lhs, capped.rhs) if isinstance(e, program.Cases)]
@@ -261,16 +243,9 @@ class TestAVariableTimesASumOfParameters:
         distributed = _written(constraint, tmp_path / 'distributed.lp')
         assert folded == distributed, 'adding the parameters up first changed the written model'
 
-    def test_a_variable_times_a_difference_stacks_one_term_per_cell(self, monkeypatch) -> None:
+    def test_a_variable_times_a_difference_stacks_one_term_per_cell(self, spy) -> None:
         """Distributed, the row stacked one table per parameter and summed the copies at assembly."""
-        stacked = []
-        query = assembly.Assembly._linear_query
-
-        def spied(self, held, linear):
-            stacked.append(len(linear))
-            return query(self, held, linear)
-
-        monkeypatch.setattr(assembly.Assembly, '_linear_query', spied)
+        stacked = spy(assembly.Assembly, '_linear_query', lambda self, held, linear: len(linear))
         spec = {**COEFFICIENT_FOLD_SPEC, 'constraints': {'row': {'dims': ['i'], 'expression': 'x * (a - b) <= 10'}}}
         sps.build(spec, COEFFICIENT_FOLD_SOURCES).close()
         assert stacked == [1], f'x * (a - b) stacked {stacked} tables, not one'
@@ -434,15 +409,8 @@ class TestARowWithNoTerm:
 
 
 class TestWhatEvaluateRefusesAndSkips:
-    def test_only_the_expression_asked_for_is_queried(self, monkeypatch):
-        queried = []
-        original = QueryBuilder.expression
-
-        def counting(self, expr, context, **kwargs):
-            queried.append(context)
-            return original(self, expr, context, **kwargs)
-
-        monkeypatch.setattr(QueryBuilder, 'expression', counting)
+    def test_only_the_expression_asked_for_is_queried(self, spy):
+        queried = spy(QueryBuilder, 'expression', lambda self, expr, context, **kwargs: context)
         evaluate_on_the_spec('served')
         assert queried == ["named expression 'served'"], (
             'four expressions are declared and one is asked for, so exactly that one is queried'
@@ -453,15 +421,8 @@ class TestWhatEvaluateRefusesAndSkips:
 
 
 class TestADeclaredName:
-    def test_a_build_queries_no_expression_and_a_read_queries_exactly_one(self, monkeypatch):
-        queried = []
-        original = QueryBuilder.expression
-
-        def counting(self, expr, context, **kwargs):
-            queried.append(context)
-            return original(self, expr, context, **kwargs)
-
-        monkeypatch.setattr(QueryBuilder, 'expression', counting)
+    def test_a_build_queries_no_expression_and_a_read_queries_exactly_one(self, spy):
+        queried = spy(QueryBuilder, 'expression', lambda self, expr, context, **kwargs: context)
         with sps.build(EXPRESSION_READER_SPEC, expression_reader_sources()) as model:
             named = [c for c in queried if c.startswith('named expression')]
             assert named == [], 'a build queries no named expression — fifty declared and none read must cost none'
@@ -577,20 +538,20 @@ BROADCAST_OBJECTIVE_SOURCES = {
 class TestTheObjectivesOwnKey:
     """The projection the matrix does not do."""
 
-    def test_an_objective_term_carrying_dims_is_still_summed_per_column(self):
-        """A coefficient is the sum over the dimensions the objective projects away."""
-        with sps.build(BROADCAST_OBJECTIVE, BROADCAST_OBJECTIVE_SOURCES) as model:
-            obj = model._built.tables.obj.sort(COL)
-            assert obj.height == 3, 'one row per column, not one per (bus, snapshot)'
-            assert obj[COEFF].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
-
-    def test_an_objective_over_the_variables_own_dims_keeps_its_coefficients(self):
-        """A projection that merges nothing changes nothing: each column holds one row and keeps its coefficient."""
-        spec = override(BROADCAST_OBJECTIVE, **{'objective.expression': 'sum(y * floor)'})
+    @pytest.mark.parametrize(
+        ('expression', 'coefficients'),
+        [
+            pytest.param('sum(y * w)', [1111.0] * 3, id='a-term-carrying-dims-is-summed-per-column'),
+            pytest.param('sum(y * floor)', [1.0, 2.0, 3.0], id='a-term-over-the-variables-own-dims-keeps-its-own'),
+        ],
+    )
+    def test_an_objective_holds_one_coefficient_per_column(self, expression, coefficients):
+        """A coefficient is the sum over the dimensions the objective projects away, `sum(w)` and not `w[-1]`; a projection that merges nothing changes nothing."""
+        spec = override(BROADCAST_OBJECTIVE, **{'objective.expression': expression})
         with sps.build(spec, BROADCAST_OBJECTIVE_SOURCES) as model:
             obj = model._built.tables.obj.sort(COL)
-            assert obj.height == 3
-            assert obj[COEFF].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
+            assert obj.height == 3, 'one row per column, not one per (bus, snapshot)'
+            assert obj[COEFF].to_list() == coefficients, 'each column carries its own coefficient, summed'
 
 
 # --- order ---
@@ -760,16 +721,20 @@ class TestTheFormTheEngineHandsOver:
         assert quad_of('sum(p * p * weight, over=g)', zeroed).height == 1
 
 
+def _q_where_weight_above_two(expression: str) -> dict:
+    """The quadratic cost model minimizing *expression*, with `q` present only where `weight > 2`."""
+    masked = quadratic_objective_spec(expression)
+    q = QUADRATIC_COST.spec['variables']['q']
+    masked['variables'] = {**QUADRATIC_COST.spec['variables'], 'q': {**q, 'where': 'weight > 2'}}
+    return masked
+
+
 class TestAbsenceShapeOperatorsAndTheDegreeCeiling:
     """A quadratic term is absent, moved and reloaded by the rules every other term follows."""
 
     def test_a_quadratic_term_is_absent_where_either_factor_is(self):
         """A `where:` on one factor only makes the presence a conjunction: the term vanishes where ``q`` does."""
-        masked = quadratic_objective_spec('sum(p * p + p * q + q * q, over=g)')
-        masked['variables'] = {
-            **QUADRATIC_COST.spec['variables'],
-            'q': {**QUADRATIC_COST.spec['variables']['q'], 'where': 'weight > 2'},
-        }
+        masked = _q_where_weight_above_two('sum(p * p + p * q + q * q, over=g)')
         with differential(masked, QUADRATIC_COST.sources, lp=True):
             pass
 
@@ -781,12 +746,7 @@ class TestAbsenceShapeOperatorsAndTheDegreeCeiling:
 
     def test_absence_under_a_quadratic_term_reaches_its_siblings(self):
         """Where ``q`` is absent the sum takes neither the product nor the lone ``p`` beside it."""
-        masked = quadratic_objective_spec('sum(p * q + p, over=g)')
-        masked['variables'] = {
-            **QUADRATIC_COST.spec['variables'],
-            'q': {**QUADRATIC_COST.spec['variables']['q'], 'where': 'weight > 2'},
-        }
-        with sps.build(masked, QUADRATIC_COST.sources) as model:
+        with sps.build(_q_where_weight_above_two('sum(p * q + p, over=g)'), QUADRATIC_COST.sources) as model:
             objective = model._built.tables.obj
             assert objective.height == 1, (
                 "the lone 'p' survives only where 'q' does — a quadratic term is absent wherever "

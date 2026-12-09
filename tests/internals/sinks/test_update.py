@@ -374,18 +374,15 @@ class TestAChangeOfNumbersAlone:
                 {'constraint': 'unmet', 'smallest': 4.0, 'largest': 4.0}
             ], 'the row reaches the solver, so its constant is in the range'
 
-    def test_a_coefficient_of_a_quadratic_constraint_builds_in_full(self, spliced):
-        """A quadratic row goes to a sink whole, coefficients and all, so its coefficients are not read again."""
-        spec = override(UPDATE_ROLES, **{'constraints.meet.expression': 'sum(eff * p * p, over=generator) <= demand'})
-        change = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 2.0]))}
-        with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | change) as reference:
-            model.update(change)
-            _same_tables(model._built.tables, reference._built.tables, 'eff on a quadratic row')
-        assert not spliced, 'a quadratic row was read again on the old indices'
-
     @pytest.mark.parametrize(
         ('spec', 'data', 'change'),
         [
+            pytest.param(
+                override(UPDATE_ROLES, **{'constraints.meet.expression': 'sum(eff * p * p, over=generator) <= demand'}),
+                UPDATE_ROLE_DATA,
+                {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 2.0]))},
+                id='a coefficient of a quadratic row',
+            ),
             pytest.param(
                 CASES_ON_A_VARIABLE,
                 {'t': [0, 1, 2, 3], 'flag': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [True, False, True, False]})},
@@ -404,44 +401,31 @@ class TestAChangeOfNumbersAlone:
                 {'lead': pl.DataFrame({'g': ['a', 'b'], 'value': [0, 1]}, schema={'g': pl.String, 'value': pl.Int64})},
                 id='a shift offset',
             ),
+            pytest.param(
+                override(UPDATE_ROLES, **{'parameters.cap.missing': 'absent'}),
+                UPDATE_ROLE_DATA | {'cap': pl.DataFrame({'generator': ['a'], 'value': [8.0]})},
+                {'cap': pl.DataFrame({'generator': ['b'], 'value': [8.0]})},
+                id='as many coordinates but other ones',
+            ),
         ],
     )
-    def test_a_parameter_that_picks_which_coefficients_exist_is_built_again(self, spliced, spec, data, change):
-        """A `cases:` condition over variables, or a shift's named offset, decides which coefficients exist without scaling a variable."""
+    def test_numbers_that_are_not_read_again_on_the_old_indices_build_in_full(self, spliced, spec, data, change):
+        """A quadratic row goes to a sink whole; a `cases:` condition over variables or a shift's named offset decides which coefficients exist; a `missing: absent` bound moved from `a` to `b` keeps its height and still moves which side is open."""
         with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
             model.update(change)
             _same_tables(model._built.tables, reference._built.tables, str(change))
-        assert not spliced, 'a parameter that decides which coefficients exist was read again on the old indices'
+        assert not spliced, 'the change was read again on the old indices'
 
-    def test_as_many_coordinates_but_other_ones_build_in_full(self, spliced):
-        """A `missing: absent` bound moved from generator `a` to `b` keeps its height and still moves which side is open."""
-        spec = override(UPDATE_ROLES, **{'parameters.cap.missing': 'absent'})
-        before = UPDATE_ROLE_DATA | {'cap': pl.DataFrame({'generator': ['a'], 'value': [8.0]})}
-        change = {'cap': pl.DataFrame({'generator': ['b'], 'value': [8.0]})}
-        with sps.build(spec, before) as model, sps.build(spec, before | change) as reference:
-            model.update(change)
-            _same_tables(model._built.tables, reference._built.tables, 'cap moved to b')
-        assert not spliced, 'other coordinates were read again on the old indices'
-
-    def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
+    def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, spy):
         """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
-        read: list[str] = []
-        terms, columns = assembly.Assembly._lhs_minus_rhs, assembly.Assembly._bounds
-
-        def spied_terms(self, name, *args, **kwargs):
-            read.append(name)
-            return terms(self, name, *args, **kwargs)
-
-        def spied_columns(self, name, *args, **kwargs):
-            read.append(name)
-            return columns(self, name, *args, **kwargs)
-
         with sps.build(IDLE, _idle_data(1.0, 5.0)) as model, sps.build(IDLE, _idle_data(0.5, 9.0)) as reference:
-            monkeypatch.setattr(assembly.Assembly, '_lhs_minus_rhs', spied_terms)
-            monkeypatch.setattr(assembly.Assembly, '_bounds', spied_columns)
+            read = [
+                spy(assembly.Assembly, entry, lambda self, name, *a, **k: name)
+                for entry in ('_lhs_minus_rhs', '_bounds')
+            ]
             model.update({'floor': _idle_data(0.5, 9.0)['floor'], 'ceiling': _idle_data(0.5, 9.0)['ceiling']})
             _same_tables(model._built.tables, reference._built.tables, 'floor and ceiling')
-        assert not {'idle', 'unmet'} & set(read), f'the splice read {sorted(set(read))}, which hold no index'
+        assert not {'idle', 'unmet'} & {*read[0], *read[1]}, f'the splice read {read}, which hold no index'
 
     @pytest.mark.parametrize('overrides', [pytest.param(v, id=k) for k, v in FLAGGED.items()])
     def test_a_flag_the_build_settled_builds_again_when_it_changes(self, overrides):
@@ -660,30 +644,16 @@ class TestWhatAnUpdateReadsAgain:
         ],
     )
     def test_an_update_checks_again_only_the_parameters_it_can_change(
-        self, update_model, monkeypatch, change, checked, held, check
+        self, update_model, spy, change, checked, held, check
     ):
         """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again."""
-        real = getattr(held, check)
-        seen: list[str] = []
-
-        def spy(name, *args, **kwargs):
-            seen.append(name)
-            return real(name, *args, **kwargs)
-
-        monkeypatch.setattr(held, check, spy)
+        seen = spy(held, check, lambda name, *args, **kwargs: name)
         update_model.update(change)
         assert set(seen) == checked, f'the update checked {sorted(seen)} again'
 
-    def test_an_update_of_a_constant_reads_no_coefficient_again(self, update_model, monkeypatch):
+    def test_an_update_of_a_constant_reads_no_coefficient_again(self, update_model, spy):
         """A parameter that scales no variable changes no coefficient, so the constraint that reads it hands over no linear term."""
-        real = assembly.Assembly._linear_query
-        handed: list[int] = []
-
-        def spy(self, placement, linear):
-            handed.append(len(linear))
-            return real(self, placement, linear)
-
-        monkeypatch.setattr(assembly.Assembly, '_linear_query', spy)
+        handed = spy(assembly.Assembly, '_linear_query', lambda self, placement, linear: len(linear))
         update_model.update({'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})})
         assert handed == [0], '`balance` reads `load` in its constant alone, and was handed no linear term'
 
