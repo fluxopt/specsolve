@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 
 import polars as pl
 import pytest
@@ -12,7 +13,12 @@ from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from tests.models import (
     BASIS_ONLY,
+    DATA_PARITY_MAP,
+    DATA_PARITY_P_MAX,
+    DATA_PARITY_RELATION_SPEC,
     VERTEX,
+    data_parity_tidy,
+    data_parity_written,
 )
 
 
@@ -108,6 +114,17 @@ class TestEveryFileGoesThroughPyarrowOrIsRefused:
         pytest.importorskip('pyarrow')
         without_parquet(pyarrow=True)
         call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
+
+    def test_a_dimension_s_labels_may_be_a_parquet_path_without_pyarrow(self, tmp_path, monkeypatch):
+        """A polars built with parquet reads a path itself, so nothing asks for pyarrow."""
+        path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
+        labels = tmp_path / 'g.parquet'
+        data_parity_tidy(g=['w', 's']).write_parquet(labels)
+        sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': str(labels)}
+
+        monkeypatch.setitem(sys.modules, 'pyarrow', None)
+        with sps.solve(path, sources) as relational:
+            assert relational.is_ok
 
     def test_an_answer_archived_through_pyarrow_reads_back_its_enums_and_a_scan_reads_at_the_call(
         self, without_parquet, dispatch_yaml, dispatch_table_inputs, tmp_path
