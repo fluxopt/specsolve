@@ -1,6 +1,33 @@
 # shift: what a recurrence reads where it has no predecessor, and an offset that differs per entity or per group.
-models:
-  - &in_groups
+narrowed_operand:
+  spec: tests/frozen/models/narrowed_operand.yaml
+  cases:
+    an-operand-absent-at-every-coordinate-has-no-edge-to-fill:
+      why: With no coordinate the operand lacks its one line whole, as a wider operand lacks a line of its own, so no row reads the edge (#2310).
+      patch: {constraints.link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0)'}}
+      sources: {t: [0, 1, 2], usable: {t: [0, 1, 2], value: [0.0, 0.0, 0.0]}}
+      lp: true
+      both: {rows: 0, objective: 30.0}
+
+by_parameter:
+  spec:
+    dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+    parameters: {lead: {dims: [g], dtype: int}, usable: {dims: [t]}}
+    variables:
+      level: {dims: [g, t], where: usable > 0, bounds: {lower: 0, upper: 10}}
+      take: {dims: [g, t], bounds: {lower: 0, upper: 10}}
+    constraints: {link: {dims: [g, t], expression: 'take <= shift(level, along=t, offset=lead, edge=0)'}}
+    objective: {sense: maximize, expression: 'sum(sum(take, over=g), over=t) - 1000 * sum(sum(level, over=g), over=t)'}
+  sources: {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}}
+  cases:
+    a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it:
+      why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
+      sources: {usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
+      lp: true
+      both: {rows: 2, objective: 10.0}
+
+in_groups:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}, season: {dtype: str}}
     relations: {season_of: {key: t, values: season}}
     parameters: {usable: {dims: [t]}}
@@ -10,21 +37,32 @@ models:
     constraints:
       link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0, within=season_of[season])'}
     objective: {sense: maximize, expression: 'sum(take, over=t) - 1000 * sum(level, over=t)'}
-  - &by_parameter
-    dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
-    parameters: {lead: {dims: [g], dtype: int}, usable: {dims: [t]}}
-    variables:
-      level: {dims: [g, t], where: usable > 0, bounds: {lower: 0, upper: 10}}
-      take: {dims: [g, t], bounds: {lower: 0, upper: 10}}
-    constraints: {link: {dims: [g, t], expression: 'take <= shift(level, along=t, offset=lead, edge=0)'}}
-    objective: {sense: maximize, expression: 'sum(sum(take, over=g), over=t) - 1000 * sum(sum(level, over=g), over=t)'}
-  - &by_parameter_constant
+  sources: {t: [0, 1, 2, 3], season_of: {t: [0, 1, 2], season: [s1, s1, s2]}, season: [s1, s2]}
+  cases:
+    a-group-less-coordinate-stays-absent-under-a-condition-that-removes-nothing:
+      why: A condition that removes no row decides no row, with a presence table or without one.
+      patch: {relations.season_of.missing: absent}
+      sources: {usable: {t: [0, 1, 2, 3], value: [1.0, 1.0, 1.0, 1.0]}}
+      lp: true
+      both: {rows: 3, objective: 10.0}
+
+by_parameter_constant:
+  spec:
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
     parameters: {lead: {dims: [g], dtype: int}, eff: {dims: [g, t]}}
     variables: {x: {dims: [g, t], bounds: {lower: 0, upper: 10}}}
     constraints: {link: {dims: [g, t], expression: 'x * shift(eff, along=t, offset=lead, edge=1) <= 10'}}
     objective: {sense: maximize, expression: 'sum(sum(x, over=g), over=t)'}
-  - &per_entity_and_per_group
+  sources: {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}}
+  cases:
+    a-per-entity-offset-writes-a-nonzero-edge-where-that-entity-vacates:
+      why: Efficiencies 1, 2, 4 give caps 10, 10, 5; the first from the edge's own 1 (#1049).
+      sources: {eff: {g: [a, a, a], t: [0, 1, 2], value: [1.0, 2.0, 4.0]}}
+      lp: true
+      both: {rows: 3, objective: 25.0}
+
+per_entity_and_per_group:
+  spec:
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}, season: {dtype: str}}
     relations: {season_of: {key: t, values: season}}
     parameters: {lead: {dims: [g, season], dtype: int}, v: {dims: [g, t]}}
@@ -32,183 +70,152 @@ models:
     constraints:
       reads: {dims: [g, t], expression: 'p == shift(v, along=t, offset=lead, within=season_of[season], edge=0)'}
     objective: {sense: minimize, expression: sum(p)}
-  - &absent_offset
+  cases:
+    an-offset-may-differ-per-entity-and-per-group-at-once:
+      why: The lead is read at the pair; 'b' alone vacates both rows of the season it leads by two.
+      sources:
+        g: [a, b]
+        t: [0, 1, 2, 3]
+        season_of: {t: [0, 1, 2, 3], season: [s1, s1, s2, s2]}
+        season: [s1, s2]
+        lead: {g: [a, a, b, b], season: [s1, s2, s1, s2], value: [1, 1, 1, 2]}
+        v:
+          g: [a, a, a, a, b, b, b, b]
+          t: [0, 1, 2, 3, 0, 1, 2, 3]
+          value: [10.0, 20.0, 30.0, 40.0, 1.0, 2.0, 3.0, 4.0]
+      lp: true
+      both: {objective: 41.0, primal: {p: [0.0, 10.0, 0.0, 30.0, 0.0, 1.0, 0.0, 0.0]}}
+
+absent_offset:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}, u: {dtype: str}}
     parameters: {'off': {dims: [u], dtype: int, missing: absent}}
-    variables:
-      x: {dims: [t, u], bounds: {lower: 0, upper: 10}}
-      y: {dims: [t, u], bounds: {lower: 0, upper: 10}}
+    variables: {x: {dims: [t, u], bounds: {lower: 0, upper: 10}}, y: {dims: [t, u], bounds: {lower: 0, upper: 10}}}
     constraints: {c: {dims: [t, u], expression: 'y <= shift(x, along=t, offset=off, edge=0)'}}
     objective: {sense: maximize, expression: sum(y) - sum(x)}
-  - &one_offset
+  sources: {t: [0, 1, 2], u: [a, b], 'off': {u: [a], value: [1]}}
+  cases:
+    an-absent-offset-leaves-the-shift-absent/fill-bare-operand:
+      why: Where a per-entity offset has no row the shift is absent and so is the row, so each y[t, b] is free (#2093).
+      both: {rows: 3, objective: 30.0}
+
+a-named-offset-must-say-what-the-vacated-positions-contribute:
+  spec:
+    dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+    parameters: {lead: {dims: [g], dtype: int}}
+    variables: {x: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
+    constraints: {k: {dims: [g, t], expression: 'x >= shift(x, along=t, offset=lead)'}}
+    objective: {sense: minimize, expression: sum(x * 1.0)}
+  cases:
+    a-named-offset-must-say-what-the-vacated-positions-contribute:
+      why: A per-entity offset vacates a different coordinate per entity, which a presence table keyed by the dimension cannot carry.
+      check: {raises: LanguageError, says: vacated positions absent}
+
+one_offset:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}}
     parameters: {k: {dims: [], dtype: int}, p: {dims: [t]}}
     variables: {x: {dims: [t], bounds: {lower: 0}}}
     objective: {sense: minimize, expression: sum(x)}
-  - &over_data
+  cases:
+    an-offset-with-no-dimensions-is-one-offset-for-every-position/wrap:
+      why: A dimensionless int offset moves every position as the literal offset=1 does (#1891).
+      patch: {constraints.c: {dims: [t], expression: 'x >= shift(p, along=t, offset=k, edge=''wrap'')'}}
+      sources: {t: [1, 2, 3], k: 1, p: [1.0, 2.0, 4.0]}
+      both: {objective: 7.0}
+
+reindexed:
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    parameters: {dt: {dims: [t]}}
+    variables: {x: {dims: [t], bounds: {lower: 0, upper: 100}}}
+    objective: {sense: maximize, expression: 'sum(x, over=t)'}
+  sources: {t: [0, 1, 2], dt: {t: [0, 1, 2], value: [5.0, 6.0, 7.0]}}
+  cases:
+    a-wrapping-shift-re-indexes-a-parameter-so-t0-reads-the-last-value:
+      why: The operand is any node, so these operators read a parameter and not only a variable.
+      patch: {constraints.r: {dims: [t], expression: 'x <= shift(dt, along=t, offset=1, edge=''wrap'')'}}
+      lp: true
+      both: {primal: {x: [7.0, 5.0, 6.0]}}
+    a-forward-shift-vacates-the-last-row/bare:
+      why: offset=-1 reads the next position, so the last has none and its row is not built (#837).
+      patch: {constraints.r: {dims: [t], expression: 'shift(x, along=t, offset=-1) <= dt'}}
+      lp: true
+      both: {rows: 2, primal: {x: [100.0, 5.0, 6.0]}}
+    a-forward-shift-vacates-the-last-row/a-zero-edge-keeps-it:
+      why: edge=0 fills the vacated position, so the last row is built, as `0 <= 7` (#830).
+      patch: {constraints.r: {dims: [t], expression: 'shift(x, along=t, offset=-1, edge=0) <= dt'}}
+      lp: true
+      both: {rows: 3}
+
+reindexed-with-own-sources:
+  spec: reindexed
+  cases:
+    the-fill-a-product-wants-is-one-not-zero:
+      why: The fill is the identity of the position; 0 would force x to zero at the first coordinate.
+      patch: {constraints.c: {dims: [t], expression: 'x * shift(dt, along=t, offset=1, edge=1) <= 10'}}
+      sources: {t: [0, 1, 2], dt: {t: [0, 1, 2], value: [2.0, 4.0, 5.0]}}
+      lp: true
+      both: {primal: {x: [10.0, 5.0, 2.5]}}
+    a-wrap-follows-the-declared-order-and-not-the-sorted-labels:
+      why: Labels sort t10, t8, t9, and the wrap reads the position before each in the order the labels were given.
+      patch:
+        dimensions.t: {dtype: str, ordered: true}
+        constraints.r: {dims: [t], expression: 'x <= shift(dt, along=t, offset=1, edge=''wrap'')'}
+      sources: {t: [t8, t9, t10], dt: {t: [t8, t9, t10], value: [5.0, 6.0, 7.0]}}
+      lp: true
+      both: {primal: {x: {t8: 7.0, t9: 5.0, t10: 6.0}}}
+
+edge:
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, wrap: {dtype: str}}
+    parameters: {c: {dims: [t]}}
+    variables: {x: {dims: [t, wrap], bounds: {lower: 0, upper: 5}}}
+    objective: {sense: maximize, expression: sum(x * c)}
+  cases:
+    an-edge-policy-is-quoted-or-a-number/single:
+      why: A bare word in a kwarg value is a name to resolve, so the closed keyword is quoted and a number is bare.
+      patch: {constraints.r: {dims: [t, wrap], expression: 'x - shift(x, along=t, offset=1, edge=''wrap'') <= 1'}}
+      check: null
+    a-bare-wrap-names-a-dimension-and-is-refused:
+      why: The model declares a dimension called wrap, so one token cannot mean two things.
+      patch: {constraints.r: {dims: [t, wrap], expression: 'x - shift(x, along=t, offset=1, edge=wrap) <= 1'}}
+      check: {raises: ValueError, says: [has no quotes, edge='wrap']}
+    a-quoted-keyword-outside-a-kwarg-does-not-parse:
+      why: Quotes are for closed keywords in kwarg values, not for arithmetic.
+      patch: {constraints.r: {dims: [t, wrap], expression: x - 'wrap' <= 1}}
+      check: {raises: ValueError, says: Cannot parse the expression}
+
+over_data:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}}
     parameters: {dt: {dims: [t]}}
     variables: {x: {dims: [t], bounds: {lower: 0, upper: 5}}}
     constraints: {c: {dims: [t], expression: 'x <= shift(dt, along=t, offset=1)'}}
     objective: {sense: maximize, expression: sum(x)}
-  - &reindexed
-    dimensions: {t: {dtype: int, ordered: true}}
-    parameters: {dt: {dims: [t]}}
-    variables: {x: {dims: [t], bounds: {lower: 0, upper: 100}}}
-    objective: {sense: maximize, expression: 'sum(x, over=t)'}
-  - &edge
-    dimensions: {t: {dtype: int, ordered: true}, wrap: {dtype: str}}
-    parameters: {c: {dims: [t]}}
-    variables: {x: {dims: [t, wrap], bounds: {lower: 0, upper: 5}}}
-    objective: {sense: maximize, expression: sum(x * c)}
-  - &nested
+  cases:
+    edge-zero-alone-binds-the-vacated-row:
+      why: edge=0 alone solves, and the answer is wrong in the direction that looks like a tight model.
+      patch: {constraints.c.expression: 'x <= shift(dt, along=t, offset=1, edge=0)'}
+      sources: {t: [0, 1, 2], dt: {t: [0, 1, 2], value: [1.0, 1.0, 1.0]}}
+      solve: {objective: 2.0, primal: {x: [0.0, 1.0, 1.0]}}
+    and-a-where-frees-it:
+      patch: {constraints.c: {dims: [t], where: t > 0, expression: 'x <= shift(dt, along=t, offset=1, edge=0)'}}
+      sources: {t: [0, 1, 2], dt: {t: [0, 1, 2], value: [1.0, 1.0, 1.0]}}
+      solve: {objective: 7.0, primal: {x: [5.0, 1.0, 1.0]}}
+
+nested:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str, ordered: true}}
     parameters: {c: {dims: [g]}}
     variables: {p: {dims: [t, g], bounds: {lower: 0, upper: 5}}}
     objective: {sense: maximize, expression: sum(p * c)}
-data:
-  - &groupless
-    t: [0, 1, 2, 3]
-    season_of: {t: [0, 1, 2], season: [s1, s1, s2]}
-    season: [s1, s2]
-  - &one_unit {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}}
-  - &no_offset_at_b {t: [0, 1, 2], u: [a, b], 'off': {u: [a], value: [1]}}
-  - &three {t: [0, 1, 2], dt: {t: [0, 1, 2], value: [5.0, 6.0, 7.0]}}
-  - &nested_data {t: [0, 1, 2, 3, 4], g: [a, b], c: {g: [a, b], value: [1.0, 2.0]}}
-
-cases:
-  - id: an-operand-absent-at-every-coordinate-has-no-edge-to-fill
-    why: With no coordinate the operand lacks its one line whole, as a wider operand lacks a line of its own, so no row reads the edge (#2310).
-    spec: tests/frozen/models/narrowed_operand.yaml
-    patch: {constraints.link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0)'}}
-    sources: {t: [0, 1, 2], usable: {t: [0, 1, 2], value: [0.0, 0.0, 0.0]}}
-    call: both
-    lp: true
-    expect: {rows: 0, objective: 30.0}
-  - id: a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it
-    why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
-    spec: *by_parameter
-    sources: {<<: *one_unit, usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
-    call: both
-    lp: true
-    expect: {rows: 2, objective: 10.0}
-  - id: a-group-less-coordinate-stays-absent-under-a-condition-that-removes-nothing
-    why: A condition that removes no row decides no row, with a presence table or without one.
-    spec: *in_groups
-    patch: {relations.season_of.missing: absent}
-    sources: {<<: *groupless, usable: {t: [0, 1, 2, 3], value: [1.0, 1.0, 1.0, 1.0]}}
-    call: both
-    lp: true
-    expect: {rows: 3, objective: 10.0}
-  - id: a-per-entity-offset-writes-a-nonzero-edge-where-that-entity-vacates
-    why: Efficiencies 1, 2, 4 give caps 10, 10, 5; the first from the edge's own 1 (#1049).
-    spec: *by_parameter_constant
-    sources: {<<: *one_unit, eff: {g: [a, a, a], t: [0, 1, 2], value: [1.0, 2.0, 4.0]}}
-    call: both
-    lp: true
-    expect: {rows: 3, objective: 25.0}
-  - id: an-offset-may-differ-per-entity-and-per-group-at-once
-    why: The lead is read at the pair; 'b' alone vacates both rows of the season it leads by two.
-    spec: *per_entity_and_per_group
-    sources:
-      g: [a, b]
-      t: [0, 1, 2, 3]
-      season_of: {t: [0, 1, 2, 3], season: [s1, s1, s2, s2]}
-      season: [s1, s2]
-      lead: {g: [a, a, b, b], season: [s1, s2, s1, s2], value: [1, 1, 1, 2]}
-      v: {g: [a, a, a, a, b, b, b, b], t: [0, 1, 2, 3, 0, 1, 2, 3], value: [10.0, 20.0, 30.0, 40.0, 1.0, 2.0, 3.0, 4.0]}
-    call: both
-    lp: true
-    expect: {objective: 41.0, primal: {p: [0.0, 10.0, 0.0, 30.0, 0.0, 1.0, 0.0, 0.0]}}
-  - id: an-absent-offset-leaves-the-shift-absent/fill-bare-operand
-    why: Where a per-entity offset has no row the shift is absent and so is the row, so each y[t, b] is free (#2093).
-    spec: *absent_offset
-    sources: *no_offset_at_b
-    call: both
-    expect: {rows: 3, objective: 30.0}
-  - id: a-named-offset-must-say-what-the-vacated-positions-contribute
-    why: A per-entity offset vacates a different coordinate per entity, which a presence table keyed by the dimension cannot carry.
-    spec:
-      dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
-      parameters: {lead: {dims: [g], dtype: int}}
-      variables: {x: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
-      constraints: {k: {dims: [g, t], expression: 'x >= shift(x, along=t, offset=lead)'}}
-      objective: {sense: minimize, expression: sum(x * 1.0)}
-    call: check
-    expect: {raises: LanguageError, says: vacated positions absent}
-  - id: an-offset-with-no-dimensions-is-one-offset-for-every-position/wrap
-    why: A dimensionless int offset moves every position as the literal offset=1 does (#1891).
-    spec: *one_offset
-    patch: {constraints.c: {dims: [t], expression: "x >= shift(p, along=t, offset=k, edge='wrap')"}}
-    sources: {t: [1, 2, 3], k: 1, p: [1.0, 2.0, 4.0]}
-    call: both
-    expect: {objective: 7.0}
-  - id: the-fill-a-product-wants-is-one-not-zero
-    why: The fill is the identity of the position; 0 would force x to zero at the first coordinate.
-    spec: *reindexed
-    patch: {constraints.c: {dims: [t], expression: 'x * shift(dt, along=t, offset=1, edge=1) <= 10'}}
-    sources: {t: [0, 1, 2], dt: {t: [0, 1, 2], value: [2.0, 4.0, 5.0]}}
-    call: both
-    lp: true
-    expect: {primal: {x: [10.0, 5.0, 2.5]}}
-  - &quoted
-    id: an-edge-policy-is-quoted-or-a-number/single
-    why: A bare word in a kwarg value is a name to resolve, so the closed keyword is quoted and a number is bare.
-    spec: *edge
-    patch: {constraints.r: {dims: [t, wrap], expression: "x - shift(x, along=t, offset=1, edge='wrap') <= 1"}}
-    call: check
-  - <<: *quoted
-    id: a-bare-wrap-names-a-dimension-and-is-refused
-    why: The model declares a dimension called wrap, so one token cannot mean two things.
-    patch: {constraints.r: {dims: [t, wrap], expression: 'x - shift(x, along=t, offset=1, edge=wrap) <= 1'}}
-    expect: {raises: ValueError, says: [has no quotes, "edge='wrap'"]}
-  - <<: *quoted
-    id: a-quoted-keyword-outside-a-kwarg-does-not-parse
-    why: Quotes are for closed keywords in kwarg values, not for arithmetic.
-    patch: {constraints.r: {dims: [t, wrap], expression: "x - 'wrap' <= 1"}}
-    expect: {raises: ValueError, says: Cannot parse the expression}
-  - &pinned
-    id: edge-zero-alone-binds-the-vacated-row
-    why: edge=0 alone solves, and the answer is wrong in the direction that looks like a tight model.
-    spec: *over_data
-    patch: {constraints.c.expression: 'x <= shift(dt, along=t, offset=1, edge=0)'}
-    sources: {t: [0, 1, 2], dt: {t: [0, 1, 2], value: [1.0, 1.0, 1.0]}}
-    call: solve
-    expect: {objective: 2.0, primal: {x: [0.0, 1.0, 1.0]}}
-  - <<: *pinned
-    id: and-a-where-frees-it
-    patch: {constraints.c: {dims: [t], where: t > 0, expression: 'x <= shift(dt, along=t, offset=1, edge=0)'}}
-    expect: {objective: 7.0, primal: {x: [5.0, 1.0, 1.0]}}
-  - id: a-nested-shift-agrees-with-the-oracle/same-dim
-    why: A shift over a shift, in every arrangement of edge and dimension; the coefficient and the + 1 make the row bind.
-    spec: *nested
-    patch: {constraints.k: {dims: [t, g], expression: 'p <= 0.5 * shift(shift(p, along=t, offset=1), along=t, offset=1) + 1'}}
-    sources: *nested_data
-    call: both
-    expect: {objective: 59.25}
-  - &rolled
-    id: a-wrapping-shift-re-indexes-a-parameter-so-t0-reads-the-last-value
-    why: The operand is any node, so these operators read a parameter and not only a variable.
-    spec: *reindexed
-    patch: {constraints.r: {dims: [t], expression: "x <= shift(dt, along=t, offset=1, edge='wrap')"}}
-    sources: *three
-    call: both
-    lp: true
-    expect: {primal: {x: [7.0, 5.0, 6.0]}}
-  - <<: *rolled
-    id: a-wrap-follows-the-declared-order-and-not-the-sorted-labels
-    why: Labels sort t10, t8, t9, and the wrap reads the position before each in the order the labels were given.
-    patch: {dimensions.t: {dtype: str, ordered: true}, constraints.r: {dims: [t], expression: "x <= shift(dt, along=t, offset=1, edge='wrap')"}}
-    sources: {t: [t8, t9, t10], dt: {t: [t8, t9, t10], value: [5.0, 6.0, 7.0]}}
-    expect: {primal: {x: {t8: 7.0, t9: 5.0, t10: 6.0}}}
-  - &forward
-    <<: *rolled
-    id: a-forward-shift-vacates-the-last-row/bare
-    why: offset=-1 reads the next position, so the last has none and its row is not built (#837).
-    patch: {constraints.r: {dims: [t], expression: 'shift(x, along=t, offset=-1) <= dt'}}
-    expect: {rows: 2, primal: {x: [100.0, 5.0, 6.0]}}
-  - <<: *forward
-    id: a-forward-shift-vacates-the-last-row/a-zero-edge-keeps-it
-    why: edge=0 fills the vacated position, so the last row is built, as `0 <= 7` (#830).
-    patch: {constraints.r: {dims: [t], expression: 'shift(x, along=t, offset=-1, edge=0) <= dt'}}
-    expect: {rows: 3}
+  sources: {t: [0, 1, 2, 3, 4], g: [a, b], c: {g: [a, b], value: [1.0, 2.0]}}
+  cases:
+    a-nested-shift-agrees-with-the-oracle/same-dim:
+      why: A shift over a shift, in every arrangement of edge and dimension; the coefficient and the + 1 make the row bind.
+      patch:
+        constraints.k:
+          dims: [t, g]
+          expression: p <= 0.5 * shift(shift(p, along=t, offset=1), along=t, offset=1) + 1
+      both: {objective: 59.25}

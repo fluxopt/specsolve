@@ -1,6 +1,6 @@
 # sum_back: a trailing window whose width is a literal or data, per entity or per group, and what an absent coordinate is under it.
-models:
-  - &up_time
+up_time:
+  spec:
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
     parameters: {min_up: {dims: [g], dtype: int}, must_start: {dims: [g, t]}, cost: {dims: [g]}}
     variables: {started: {dims: [g, t], domain: binary}, 'on': {dims: [g, t], domain: binary}}
@@ -8,7 +8,58 @@ models:
       starts_when_told: {dims: [g, t], expression: started >= must_start}
       stays_up_its_own_time: {dims: [g, t], expression: 'sum_back(started, along=t, window=min_up) <= on'}
     objective: {sense: minimize, expression: sum(on * cost)}
-  - &day_window
+  sources:
+    g: [slow, fast]
+    t: [0, 1, 2, 3, 4]
+    min_up: {g: [slow, fast], value: [3, 1]}
+    cost: {g: [slow, fast], value: [1.0, 1.0]}
+    must_start:
+      g: [slow, slow, slow, slow, slow, fast, fast, fast, fast, fast]
+      t: [0, 1, 2, 3, 4, 0, 1, 2, 3, 4]
+      value: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+  cases:
+    a-window-width-may-differ-per-entity/acyclic:
+      why: window= names a parameter, so each unit stays on for its own width, and nothing beyond the axis is reached.
+      both:
+        objective: 2.0
+        primal:
+          'on':
+            fast,0: 0
+            fast,1: 0
+            fast,2: 0
+            fast,3: 0
+            fast,4: 1
+            slow,0: 0
+            slow,1: 0
+            slow,2: 0
+            slow,3: 0
+            slow,4: 1
+    a-window-wider-than-the-axis-counts-each-position-once:
+      why: A cyclic window at least as wide as the axis is capped at the dimension and holds every position on, once.
+      patch:
+        constraints.stays_up_its_own_time.expression: sum_back(started, along=t, window=min_up, edge='wrap') <= on
+      sources: {min_up: {g: [slow, fast], value: [7, 7]}}
+      both: {objective: 10.0}
+    a-negative-width-in-the-data-is-refused-on-both-lanes:
+      why: A width counts positions, so the data may hold none below zero, as a literal window=-2 is refused at load (#2048).
+      sources: {min_up: {g: [slow, fast], value: [3, -1]}}
+      both: {raises: DataError, says: [parameter 'min_up' is the window of a sum_back, holds -1.]}
+    a-literal-width-is-a-whole-number-of-positions/zero:
+      why: Below one position there is no window, and a negative width keeps its sign to be refused (mathspec#222).
+      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=0) <= on'}
+      check: {raises: LanguageError, says: must be a whole number of at least 1}
+    a-window-refuses-a-numeric-edge:
+      why: A window has no vacated coordinate to fill, since a short window is simply short.
+      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=min_up, edge=0) <= on'}
+      check: {raises: LanguageError, says: takes 'wrap' or nothing}
+    a-window-needs-the-dimension-it-sums-over:
+      why: Summing back along an axis the operand does not carry says nothing.
+      patch:
+        constraints.stays_up_its_own_time.expression: sum_back(sum(started, over=t), along=t, window=min_up) <= on
+      check: {raises: DimensionError, says: sum_back(along=t)}
+
+day_window:
+  spec:
     description: A minimum up time that stops at each representative day.
     dimensions: {t: {dtype: int, ordered: true}, day: {dtype: str}}
     relations: {day_of: {key: t, values: day, missing: absent}}
@@ -18,13 +69,62 @@ models:
       starts_when_told: {dims: [t], expression: started >= must_start}
       stays_up_inside_its_day: {dims: [t], expression: 'sum_back(started, along=t, window=3, within=day_of[day]) <= on'}
     objective: {sense: minimize, expression: sum(on)}
-  - &scalar_width
+  sources:
+    t: [0, 1, 2, 3, 4, 5]
+    day: [early, late]
+    day_of: {t: [0, 1, 2, 3, 4, 5], day: [early, early, early, late, late, late]}
+    must_start: {t: [0, 1, 2, 3, 4, 5], value: [0, 0, 1, 0, 0, 0]}
+  cases:
+    a-partitioned-window-wraps-inside-its-own-group:
+      why: edge='wrap' closes on the group's size and not the axis's, so the start reaches every hour of its own day and no other.
+      patch:
+        constraints.stays_up_inside_its_day.expression: sum_back(started, along=t, window=3, within=day_of[day], edge='wrap') <= on
+      both: {objective: 3.0}
+    an-hour-the-relation-places-in-no-day-reaches-nothing:
+      why: An hour in no group reaches nothing, not even itself, so its window row has no terms and is not built.
+      sources: {day_of: {t: [0, 1, 2, 3, 4], day: [early, early, early, late, late]}}
+      both: {rows: 11}
+
+scalar_width:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}}
     parameters: {w: {dims: [], dtype: int}}
     variables: {x: {dims: [t], bounds: {lower: 0}}}
     constraints: {c: {dims: [t], expression: 'sum_back(x, along=t, window=w) >= 1'}}
     objective: {sense: minimize, expression: sum(x)}
-  - &only_absent_terms
+  cases:
+    a-width-with-no-dimensions-is-one-window-for-every-position/one-number:
+      why: A dimensionless int width reads as the literal window=2 does, given as one number or as a one-row table (#1891).
+      sources: {t: [1, 2, 3], w: 2}
+      both: {objective: 2.0}
+
+absent_width:
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}, u: {dtype: str}}
+    parameters: {w: {dims: [u], dtype: int, missing: absent}, live: {dims: [t], dtype: bool}}
+    variables: {x: {dims: [t, u], bounds: {lower: 0, upper: 10}}, y: {dims: [t, u], bounds: {lower: 0, upper: 10}}}
+    constraints: {c: {dims: [t, u], expression: 'y <= sum_back(x, along=t, window=w)'}}
+    objective: {sense: maximize, expression: sum(y) - 1000 * sum(x)}
+  cases:
+    an-entity-whose-width-is-absent-has-no-window-and-no-row/narrowed-operand:
+      why: A missing-absent width with no row at an entity leaves its window undefined there, so y[a] is capped by no row (#2095).
+      patch: {variables.x.where: live}
+      sources: {t: [0, 1, 2], u: [a, b], w: {u: [b], value: [2]}, live: {t: [0, 1, 2], value: [true, true, false]}}
+      lp: true
+      both: {rows: 3, objective: 30.0}
+
+narrowed_operand:
+  spec: tests/frozen/models/narrowed_operand.yaml
+  sources: {t: [0, 1, 2, 3], usable: {t: [0, 1, 2, 3], value: [1.0, 0.0, 1.0, 1.0]}}
+  cases:
+    a-window-over-only-absent-coordinates-is-zero-and-its-row-stands:
+      why: A width of 1 at the absent snapshot is an empty sum, so its row holds take[1] at 0 rather than dropping (#2092).
+      patch: {constraints.capped: {dims: [t], expression: 'take <= sum_back(level, along=t, window=1)'}}
+      lp: true
+      both: {rows: 4, objective: 0.0}
+
+only_absent_terms:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}}
     parameters: {live: {dims: [t], dtype: bool}}
     variables:
@@ -32,135 +132,35 @@ models:
       y: {dims: [t], bounds: {lower: 0, upper: 10}}
     constraints: {window: {dims: [t], expression: 'y <= sum_back(x, along=t, window=2)'}}
     objective: {sense: maximize, expression: 'sum(y, over=t)'}
-  - &absent_width
-    dimensions: {t: {dtype: int, ordered: true}, u: {dtype: str}}
-    parameters: {w: {dims: [u], dtype: int, missing: absent}, live: {dims: [t], dtype: bool}}
-    variables:
-      x: {dims: [t, u], bounds: {lower: 0, upper: 10}}
-      y: {dims: [t, u], bounds: {lower: 0, upper: 10}}
-    constraints: {c: {dims: [t, u], expression: 'y <= sum_back(x, along=t, window=w)'}}
-    objective: {sense: maximize, expression: sum(y) - 1000 * sum(x)}
-  - &power_of_absent_window
+  cases:
+    a-window-over-only-absent-terms-is-zero-and-its-row-stands:
+      why: The first two windows reach only absent x, an empty sum, so their rows stand and hold y[0] and y[1] at 0 (#2092).
+      sources: {t: [0, 1, 2], live: {t: [0, 1, 2], value: [false, false, true]}}
+      lp: true
+      both: {rows: 3, objective: 10.0}
+
+power_of_absent_window:
+  spec:
     dimensions: {s: {dtype: int, ordered: true}, t: {dtype: str}}
     parameters: {a: {dims: [s, t]}, w: {dims: [t], dtype: int, missing: absent}}
     variables: {p: {dims: [s, t], bounds: {lower: 0, upper: 1}}, q: {dims: [s, t], bounds: {lower: 0, upper: 1}}}
     constraints: {c: {dims: [s], expression: 'sum((p + q) * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}}
     objective: {sense: maximize, expression: sum(p + q)}
-data:
-  - &start_last
-    g: [slow, fast]
-    t: [0, 1, 2, 3, 4]
-    min_up: {g: [slow, fast], value: [3, 1]}
-    cost: {g: [slow, fast], value: [1.0, 1.0]}
-    must_start:
-      g: [slow, slow, slow, slow, slow, fast, fast, fast, fast, fast]
-      t: [0, 1, 2, 3, 4, 0, 1, 2, 3, 4]
-      value: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-  - &one_absent {t: [0, 1, 2, 3], usable: {t: [0, 1, 2, 3], value: [1.0, 0.0, 1.0, 1.0]}}
-  - &two_days
-    t: [0, 1, 2, 3, 4, 5]
-    day: [early, late]
-    day_of: {t: [0, 1, 2, 3, 4, 5], day: [early, early, early, late, late, late]}
-    must_start: {t: [0, 1, 2, 3, 4, 5], value: [0, 0, 1, 0, 0, 0]}
+  cases:
+    a-power-of-a-window-whose-width-is-absent-has-no-term-there/two-terms-share-the-window:
+      why: w has no row at x, so the window is absent there, and 2 ** its empty sum must not put p or q in the row at x (#2323).
+      sources: {s: [0], t: [x, y], a: {s: [0, 0], t: [x, y], value: [0.0, 0.0]}, w: {t: [y], value: [1]}}
+      both: {objective: 3.0}
 
-cases:
-  - &per_entity
-    id: a-window-width-may-differ-per-entity/acyclic
-    why: window= names a parameter, so each unit stays on for its own width, and nothing beyond the axis is reached.
-    spec: *up_time
-    sources: *start_last
-    call: both
-    expect:
-      objective: 2.0
-      primal:
-        'on':
-          {'fast,0': 0, 'fast,1': 0, 'fast,2': 0, 'fast,3': 0, 'fast,4': 1,
-           'slow,0': 0, 'slow,1': 0, 'slow,2': 0, 'slow,3': 0, 'slow,4': 1}
-  - <<: *per_entity
-    id: a-window-wider-than-the-axis-counts-each-position-once
-    why: A cyclic window at least as wide as the axis is capped at the dimension and holds every position on, once.
-    patch: {constraints.stays_up_its_own_time.expression: "sum_back(started, along=t, window=min_up, edge='wrap') <= on"}
-    sources: {<<: *start_last, min_up: {g: [slow, fast], value: [7, 7]}}
-    expect: {objective: 10.0}
-  - <<: *per_entity
-    id: a-negative-width-in-the-data-is-refused-on-both-lanes
-    why: A width counts positions, so the data may hold none below zero, as a literal window=-2 is refused at load (#2048).
-    sources: {<<: *start_last, min_up: {g: [slow, fast], value: [3, -1]}}
-    expect: {raises: DataError, says: ["parameter 'min_up' is the window of a sum_back", holds -1.]}
-  - &whole
-    id: a-literal-width-is-a-whole-number-of-positions/zero
-    why: Below one position there is no window, and a negative width keeps its sign to be refused (mathspec#222).
-    spec: *up_time
-    patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=0) <= on'}
-    call: check
-    expect: {raises: LanguageError, says: must be a whole number of at least 1}
-  - <<: *whole
-    id: a-window-refuses-a-numeric-edge
-    why: A window has no vacated coordinate to fill, since a short window is simply short.
-    patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=min_up, edge=0) <= on'}
-    expect: {raises: LanguageError, says: takes 'wrap' or nothing}
-  - <<: *whole
-    id: a-window-needs-the-dimension-it-sums-over
-    why: Summing back along an axis the operand does not carry says nothing.
-    patch: {constraints.stays_up_its_own_time.expression: 'sum_back(sum(started, over=t), along=t, window=min_up) <= on'}
-    expect: {raises: DimensionError, says: sum_back(along=t)}
-  - id: a-partitioned-window-wraps-inside-its-own-group
-    why: edge='wrap' closes on the group's size and not the axis's, so the start reaches every hour of its own day and no other.
-    spec: *day_window
-    patch: {constraints.stays_up_inside_its_day.expression: "sum_back(started, along=t, window=3, within=day_of[day], edge='wrap') <= on"}
-    sources: *two_days
-    call: both
-    expect: {objective: 3.0}
-  - id: an-hour-the-relation-places-in-no-day-reaches-nothing
-    why: An hour in no group reaches nothing, not even itself, so its window row has no terms and is not built.
-    spec: *day_window
-    sources: {<<: *two_days, day_of: {t: [0, 1, 2, 3, 4], day: [early, early, early, late, late]}}
-    call: both
-    expect: {rows: 11}
-  - id: a-width-with-no-dimensions-is-one-window-for-every-position/one-number
-    why: A dimensionless int width reads as the literal window=2 does, given as one number or as a one-row table (#1891).
-    spec: *scalar_width
-    sources: {t: [1, 2, 3], w: 2}
-    call: both
-    expect: {objective: 2.0}
-  - id: an-entity-whose-width-is-absent-has-no-window-and-no-row/narrowed-operand
-    why: A missing-absent width with no row at an entity leaves its window undefined there, so y[a] is capped by no row (#2095).
-    spec: *absent_width
-    patch: {variables.x.where: live}
-    sources: {t: [0, 1, 2], u: [a, b], w: {u: [b], value: [2]}, live: {t: [0, 1, 2], value: [true, true, false]}}
-    call: both
-    lp: true
-    expect: {rows: 3, objective: 30.0}
-  - id: a-window-over-only-absent-coordinates-is-zero-and-its-row-stands
-    why: A width of 1 at the absent snapshot is an empty sum, so its row holds take[1] at 0 rather than dropping (#2092).
-    spec: tests/frozen/models/narrowed_operand.yaml
-    patch: {constraints.capped: {dims: [t], expression: 'take <= sum_back(level, along=t, window=1)'}}
-    sources: *one_absent
-    call: both
-    lp: true
-    expect: {rows: 4, objective: 0.0}
-  - id: a-window-over-only-absent-terms-is-zero-and-its-row-stands
-    why: The first two windows reach only absent x, an empty sum, so their rows stand and hold y[0] and y[1] at 0 (#2092).
-    spec: *only_absent_terms
-    sources: {t: [0, 1, 2], live: {t: [0, 1, 2], value: [false, false, true]}}
-    call: both
-    lp: true
-    expect: {rows: 3, objective: 10.0}
-  - id: a-power-of-a-window-whose-width-is-absent-has-no-term-there/two-terms-share-the-window
-    why: w has no row at x, so the window is absent there, and 2 ** its empty sum must not put p or q in the row at x (#2323).
-    spec: *power_of_absent_window
-    sources: {s: [0], t: [x, y], a: {s: [0, 0], t: [x, y], value: [0.0, 0.0]}, w: {t: [y], value: [1]}}
-    call: both
-    tolerance: 1.0e-9
-    expect: {objective: 3.0}
-  - id: an-operand-carrying-a-constant-owes-the-window-of-constants
-    why: '`x - p` puts a constant beside the variable in every lag, so each row owes its window of constants: 1, 3, 5, 7.'
-    spec:
-      dimensions: {t: {dtype: int, ordered: true}}
-      parameters: {p: {dims: [t]}}
-      variables: {x: {dims: [t], bounds: {lower: 0, upper: 10}}}
-      constraints: {w: {dims: [t], expression: 'sum_back(x - p, along=t, window=2) >= 0'}}
-      objective: {sense: minimize, expression: 'sum(x, over=t)'}
-    sources: {t: [0, 1, 2, 3], p: [1.0, 2.0, 3.0, 4.0]}
-    call: both
-    expect: {objective: 10.0, rows: 4}
+an-operand-carrying-a-constant-owes-the-window-of-constants:
+  spec:
+    dimensions: {t: {dtype: int, ordered: true}}
+    parameters: {p: {dims: [t]}}
+    variables: {x: {dims: [t], bounds: {lower: 0, upper: 10}}}
+    constraints: {w: {dims: [t], expression: 'sum_back(x - p, along=t, window=2) >= 0'}}
+    objective: {sense: minimize, expression: 'sum(x, over=t)'}
+  cases:
+    an-operand-carrying-a-constant-owes-the-window-of-constants:
+      why: '`x - p` puts a constant beside the variable in every lag, so each row owes its window of constants: 1, 3, 5, 7.'
+      sources: {t: [0, 1, 2, 3], p: [1.0, 2.0, 3.0, 4.0]}
+      both: {objective: 10.0, rows: 4}

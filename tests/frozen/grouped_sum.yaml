@@ -1,38 +1,39 @@
 # sum: a grouped sum on the labels its dimension declares, an empty group, a broadcast objective and a bare sum.
-cases:
-  - id: a-region-that-holds-no-member-of-a-group-adds-the-empty-sum
-    why: Every load stands, so the otherwise region is empty at both buses, a sum of nothing and not a missing value.
-    spec:
-      dimensions: {bus: {dtype: str}, load: {dtype: str}}
-      relations: {load_bus: {key: load, values: bus}}
-      parameters: {p_set: {dims: [load]}, active: {dims: [load], dtype: bool, missing: false}}
-      variables: {g: {dims: [bus], bounds: {lower: 0}}}
-      expressions: {demand: {dims: [load], cases: {'on': {when: active, expression: p_set}}, otherwise: 0}}
-      constraints: {balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load_bus[bus])'}}
-      objective: {sense: minimize, expression: sum(g)}
-    sources:
-      bus: [north, south]
-      load: [a, b]
-      load_bus: {load: [a, b], bus: [north, south]}
-      p_set: {load: [a, b], value: [3.0, 4.0]}
-      active: {load: [a, b], value: [true, true]}
-    call: both
-    tolerance: 1.0e-9
-    expect: {objective: 7.0}
-  - id: a-partial-coordinate-places-its-orphans-nowhere
-    why: '`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0.'
-    spec:
-      dimensions: {g: {dtype: str}, item: {dtype: str}}
-      relations: {grp: {key: item, values: g, missing: absent}}
-      parameters: {cap: {dims: [item]}, target: {dims: [g]}}
-      variables: {x: {dims: [item], bounds: {lower: 0, upper: cap}}}
-      constraints: {meet: {dims: [g], expression: 'sum(x, over=item, by=grp[g]) >= target'}}
-      objective: {sense: minimize, expression: 'sum(x, over=item)'}
-    sources:
-      item: [i0, i1, i2]
-      grp: {item: [i0, i1], g: [g0, g0]}
-      g: [g0]
-      cap: {item: [i0, i1, i2], value: [5.0, 5.0, 5.0]}
-      target: {g: [g0], value: [3.0]}
-    call: both
-    expect: {objective: 3.0}
+a-region-that-holds-no-member-of-a-group-adds-the-empty-sum:
+  spec:
+    dimensions: {bus: {dtype: str}, load: {dtype: str}}
+    relations: {load_bus: {key: load, values: bus}}
+    parameters: {p_set: {dims: [load]}, active: {dims: [load], dtype: bool, missing: false}}
+    variables: {g: {dims: [bus], bounds: {lower: 0}}}
+    expressions: {demand: {dims: [load], cases: {'on': {when: active, expression: p_set}}, otherwise: 0}}
+    constraints: {balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load_bus[bus])'}}
+    objective: {sense: minimize, expression: sum(g)}
+  cases:
+    a-region-that-holds-no-member-of-a-group-adds-the-empty-sum:
+      why: Every load stands, so the otherwise region is empty at both buses, a sum of nothing and not a missing value.
+      sources:
+        bus: [north, south]
+        load: [a, b]
+        load_bus: {load: [a, b], bus: [north, south]}
+        p_set: {load: [a, b], value: [3.0, 4.0]}
+        active: {load: [a, b], value: [true, true]}
+      both: {objective: 7.0}
+
+a-partial-coordinate-places-its-orphans-nowhere:
+  spec:
+    dimensions: {g: {dtype: str}, item: {dtype: str}}
+    relations: {grp: {key: item, values: g, missing: absent}}
+    parameters: {cap: {dims: [item]}, target: {dims: [g]}}
+    variables: {x: {dims: [item], bounds: {lower: 0, upper: cap}}}
+    constraints: {meet: {dims: [g], expression: 'sum(x, over=item, by=grp[g]) >= target'}}
+    objective: {sense: minimize, expression: 'sum(x, over=item)'}
+  cases:
+    a-partial-coordinate-places-its-orphans-nowhere:
+      why: '`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0.'
+      sources:
+        item: [i0, i1, i2]
+        grp: {item: [i0, i1], g: [g0, g0]}
+        g: [g0]
+        cap: {item: [i0, i1, i2], value: [5.0, 5.0, 5.0]}
+        target: {g: [g0], value: [3.0]}
+      both: {objective: 3.0}

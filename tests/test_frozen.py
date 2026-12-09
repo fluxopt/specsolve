@@ -28,18 +28,18 @@ from tests.fixtures import override
 FROZEN = Path(__file__).parent / 'frozen'
 REPO = Path(__file__).parent.parent
 
-#: The calls a case can make, and the words it can be written in. A word outside
-#: these is refused when the file is read, so no expectation is skipped unseen.
-CALLS = frozenset({'check', 'build', 'solve', 'both', 'evaluate'})
-CASE_WORDS = frozenset(
-    {'id', 'why', 'spec', 'patch', 'sources', 'call', 'over', 'expect', 'xfail', 'lp', 'solver', 'options', 'tolerance'}
-)
+#: The words a group and a case are written in, and the calls a case can make.
+#: A word outside these is refused when the file is read, so no expectation is
+#: skipped unseen.
+GROUP_WORDS = frozenset({'spec', 'sources', 'cases'})
+CALLS = ('check', 'build', 'solve', 'both', 'evaluate')
+CASE_WORDS = frozenset({'why', 'patch', 'sources', 'over', 'xfail', 'lp', 'solver', 'options', 'tolerance', *CALLS})
 #: What a solve states of itself, by the attribute that holds it.
 STATED = {'status': 'status', 'termination': 'termination_condition'}
 #: The tables a solve can be read by, each by the method that reads it.
 READS = {'primal': 'primal', 'dual': 'dual', 'expression': 'evaluate'}
 EXPECT_WORDS = frozenset(
-    {'raises', 'says', 'matches', 'unsaid', 'message', 'warns', 'rows', 'columns', 'objective', 'objectives'}
+    {'raises', 'says', 'matches', 'unsaid', 'warns', 'rows', 'columns', 'objective', 'objectives'}
     | {'keys', 'value', 'linopy', *STATED, *READS}
 )
 ERRORS = (specsolve.errors, mathspec.errors, builtins)
@@ -57,21 +57,37 @@ def _cases() -> list[Any]:
 
 
 def _of(path: Path) -> list[Any]:
-    found, ids = [], set()
-    for case in yaml.safe_load(path.read_text())['cases']:
-        at = f'case {case.get("id")!r}'
-        if unknown := (set(case) - CASE_WORDS) | (set(case.get('expect') or {}) - EXPECT_WORDS):
-            raise ValueError(f'{at} is written in words the runner does not read: {sorted(unknown)}')
-        if case['id'] in ids or not (isinstance(case['call'], dict) or case['call'] in CALLS):
-            raise ValueError(f'{at} repeats an id of its file, or makes a call that is none of {sorted(CALLS)}')
-        if case['call'] != 'both' and 'lp' in case:
-            raise ValueError(f'{at} asks for `lp`, which only `call: both` re-solves')
-        if case['call'] == 'both' and (case.get('expect') or {}).get('raises', 'DataError') != 'DataError':
-            raise ValueError(f'{at} names an error both lanes cannot share: the two refuse data with a DataError')
-        ids.add(case['id'])
-        marks = [pytest.mark.xfail(reason=case['xfail'], strict=True)] if 'xfail' in case else []
-        found.append(pytest.param(case, id=f'{path.stem}/{case["id"]}', marks=marks))
-    return found
+    """The file's cases, each with its group's spec and sources merged in, and its one call split from what it expects."""
+    found, groups = {}, yaml.safe_load(path.read_text())
+    for name, group in groups.items():
+        if unknown := set(group) - GROUP_WORDS:
+            raise ValueError(f'group {name!r} is written in words the runner does not read: {sorted(unknown)}')
+        spec = group['spec']
+        spec = groups[spec]['spec'] if isinstance(spec, str) and spec in groups else spec
+        for id_, case in group['cases'].items():
+            if id_ in found:
+                raise ValueError(f'case {id_!r} repeats an id of its file')
+            found[id_] = _case(id_, spec, group.get('sources') or {}, case)
+    return [pytest.param(case, id=f'{path.stem}/{id_}', marks=marks) for id_, (case, marks) in found.items()]
+
+
+def _case(id_: str, spec: Any, sources: dict[str, Any], case: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+    """The case as the runner reads it, and its xfail mark; a word it does not read, or a call it cannot make, refuses the file."""
+    at = f'case {id_!r}'
+    calls = [call for call in CALLS if call in case]
+    if unknown := (set(case) - CASE_WORDS) | {word for call in calls for word in set(case[call] or {}) - EXPECT_WORDS}:
+        raise ValueError(f'{at} is written in words the runner does not read: {sorted(unknown)}')
+    if len(calls) != 1:
+        raise ValueError(f'{at} makes {len(calls)} calls; a case makes one of {list(CALLS)}')
+    (call,) = calls
+    expect = dict(case[call] or {})
+    if call != 'both' and 'lp' in case:
+        raise ValueError(f'{at} asks for `lp`, which only `both` re-solves')
+    if call == 'both' and expect.get('raises', 'DataError') != 'DataError':
+        raise ValueError(f'{at} names an error both lanes cannot share: the two refuse data with a DataError')
+    built = {**case, 'spec': spec, 'sources': {**sources, **(case.get('sources') or {})}}
+    built |= {'call': call, 'expect': expect}
+    return built, [pytest.mark.xfail(reason=case['xfail'], strict=True)] if 'xfail' in case else []
 
 
 def _spec(case: dict[str, Any]) -> Any:
@@ -101,10 +117,10 @@ def _by_coordinate(table: pl.DataFrame) -> dict[str, Any]:
 
 
 def _near(expected: Any, tolerance: float | None) -> Any:
-    """*expected* to the case's relative tolerance: pytest's own 1e-6 where it states none, and exactly at ``0``."""
+    """*expected* to the case's relative tolerance: 1e-9 where it states none, and exactly at ``0``."""
     if tolerance == 0:
         return expected
-    return pytest.approx(expected, rel=1e-6 if tolerance is None else tolerance, abs=1e-9)
+    return pytest.approx(expected, rel=1e-9 if tolerance is None else tolerance, abs=1e-9)
 
 
 def _reads(table: pl.DataFrame, expected: Any, what: str, tolerance: float | None = None) -> None:
@@ -145,8 +161,6 @@ def _worded(expect: dict[str, Any], message: str) -> None:
         assert re.search(pattern, message), f'the refusal does not match {pattern!r}: {message}'
     for words in _listed(expect.get('unsaid')):
         assert words not in message, f'the refusal says {words!r}, which it must not: {message}'
-    if 'message' in expect:
-        assert message == expect['message'].strip(), 'the refusal is this sentence, to the letter'
 
 
 def _listed(value: Any) -> list[Any]:
@@ -193,8 +207,6 @@ def _on_the_linopy_lane(expect: dict[str, Any], linopy_model: Any) -> None:
 def _run(case: dict[str, Any]) -> None:
     spec, sources, expect = _spec(case), _sources(case), case.get('expect') or {}
     call = case['call']
-    if isinstance(call, dict):
-        call, expression = 'evaluate', call['evaluate']
     if call == 'both':
         from tests.differential import both_lanes_refuse, differential
 
@@ -207,7 +219,10 @@ def _run(case: dict[str, Any]) -> None:
         act = lambda: sps.check(spec)  # noqa: E731
     elif call == 'evaluate':
         act = lambda: _reads(  # noqa: E731
-            sps.evaluate(spec, sources, expression), expect.get('value'), f'`{expression}`', case.get('tolerance')
+            sps.evaluate(spec, sources, expect['expression']),
+            expect['value'],
+            f'`{expect["expression"]}`',
+            case.get('tolerance'),
         )
     else:
         act = lambda: _built(case, spec, sources, expect)  # noqa: E731
