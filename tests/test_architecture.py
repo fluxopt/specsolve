@@ -687,7 +687,7 @@ class TestTheSinksAndTheSharedFunctions:
         )
 
     def test_every_column_a_build_adds_is_named_in_one_module(self):
-        """A name spelled outside ``_names.Internal`` is one no declared name is refused for, and one two meanings can share."""
+        """A name spelled outside ``_names.Internal`` is one no declared name is refused for, and one two meanings can share (#2374)."""
         spelled = {
             f'{path.relative_to(PKG).as_posix()}:{node.lineno}'
             for path in _all_modules()
@@ -701,7 +701,7 @@ class TestTheSinksAndTheSharedFunctions:
         )
 
     def test_every_internal_column_is_reserved_and_names_one_column_per_member_and_parts(self):
-        """``Internal.of`` joins its parts with a space, so a member with none keeps a space out of its own name."""
+        """``Internal.of`` joins its parts with a space, so a member with none keeps a space out of its own name (#2374)."""
         import specsolve._names as names
 
         others = {value for key, value in vars(names).items() if key.isupper() and isinstance(value, str)}

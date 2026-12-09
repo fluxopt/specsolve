@@ -411,7 +411,7 @@ class TestTheNamesAModelMayNotTake:
 
     @pytest.mark.parametrize('name', ['__lag', '__width', '__offset'], ids=str)
     def test_a_dimension_named_like_a_column_a_window_or_a_shift_adds_builds(self, name):
-        """A column a build adds is named under the ``specsolve_`` prefix, so a dimension called ``__lag`` is none of them."""
+        """A column a build adds is named under the ``specsolve_`` prefix, so a dimension called ``__lag`` is none of them (#2374)."""
         spec = {
             'dimensions': {name: {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
             'parameters': {
