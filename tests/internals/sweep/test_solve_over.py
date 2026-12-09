@@ -7,6 +7,7 @@ import datetime
 import json
 import multiprocessing
 import re
+import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import replace
 from itertools import accumulate
@@ -19,7 +20,7 @@ import specsolve as sps
 from specsolve._inputs import as_program
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import axis_from
-from tests.conftest import EXECUTORS, Inline, answer_of, entered, override
+from tests.conftest import EXECUTORS, Inline, answer_of, entered, load_by_scenario, override
 from tests.models import (
     SOLVE_OVER_DISPATCH,
     STATIC,
@@ -84,6 +85,21 @@ class TestEachLabel:
         assert records['termination_condition'].unique().to_list() == ['infeasible'], 'every slice, as recorded'
         assert not (out / 'primal').exists(), 'no tables are written, there being none'
         assert sps.read_archive(tmp_path / 'sweep').records.height == records.height, 'the archived study reads back'
+
+    def test_a_name_the_sweep_does_not_hold_says_what_it_does_hold(self, sweep):
+        """Everything a slice produced is kept, so a miss is a name, not a flag."""
+        with pytest.raises(sps.errors.SpecsolveError, match="no variable 'q' in this sweep"):
+            sweep.primal('q')
+        with pytest.raises(sps.errors.SpecsolveError, match="no constraint 'nope' in this sweep"):
+            sweep.dual('nope')
+
+    def test_a_bad_name_is_reported_without_the_optional_dependency(self, sweep):
+        """`to_pandas` answers about the model before the environment, and a name it holds says what to install."""
+        with mock.patch.dict(sys.modules, {'pandas': None}):
+            with pytest.raises(sps.errors.SpecsolveError, match="no variable 'q' in this sweep"):
+                sweep.to_pandas('q')
+            with pytest.raises(ModuleNotFoundError, match='pip install pandas'):
+                sweep.to_pandas('p')
 
 
 class TestNamedExpressionsAcrossASweep:
@@ -233,6 +249,22 @@ class TestTheCoordinatesAWindowCuts:
         tail = runs.primal('soc', per_window=True).filter(pl.col('snapshot_start') == runs.keys[-1])
         assert tail.height == lengths[-1], 'the short tail is kept whole and carries off its own last row'
 
+    def test_the_lookahead_the_model_needs_is_one_number_whatever_the_horizons(self):
+        """A shift by -1 reads one label ahead, so a lookahead of zero is refused and one is enough at any horizon."""
+        ahead = 'soc == shift(soc, along=snapshot, offset=-1) + charge * 0.9 - discharge'
+        reaching = override(WINDOW, **{'constraints.soc_step.expression': ahead})
+
+        for horizon in (3, [1, 2, 3, 6]):
+            with pytest.raises(
+                sps.errors.SpecsolveError, match=r'lookahead=0\) looks ahead by 0 label\(s\).*reads 1 ahead'
+            ):
+                sps.solve_over(reaching, span_sources(12), sps.EachWindow('snapshot', horizon=horizon, lookahead=0))
+
+            runs = sps.solve_over(reaching, span_sources(12), sps.EachWindow('snapshot', horizon=horizon, lookahead=1))
+            assert runs.records['termination_condition'].to_list() == ['optimal'] * len(runs), (
+                'one label of lookahead is what the model reads, so every window is whole'
+            )
+
 
 class TestAnAxisIsAValue:
     @pytest.mark.parametrize(
@@ -321,6 +353,23 @@ class TestWhatIsRefusedBeforeASliceIsCut:
         with pytest.raises(Exception, match='not-written-yet') as raised:
             sps.solve_over(WINDOW, sources, CARRIED)
         assert not isinstance(raised.value, sps.errors.SpecsolveError), 'the file, not the carry, is what failed'
+
+    def test_an_axis_key_name_overrides_what_it_derived_and_refuses_a_collision(self):
+        """The caller's word wins over the derived name, unless it is a declared dimension the tables already carry."""
+        runs = sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name='case'))
+        assert runs.records.columns[0] == 'case'
+        assert set(runs.primal('p').columns) == {'case', 'snapshot', 'generator', 'value'}, (
+            'the key column takes the name the caller gave'
+        )
+
+        with pytest.raises(sps.errors.SpecsolveError, match=r"key_name='generator' is a dimension the spec declares"):
+            sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name='generator'))
+
+    def test_a_sweep_refuses_a_compiled_program_before_it_solves_a_slice(self, dispatch_yaml, dispatch_table_inputs):
+        """A sweep refuses it in the same `as_program`, and before the first slice is taken."""
+        sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
+        with pytest.raises(sps.errors.SpecsolveError, match='was compiled from'):
+            sps.solve_over(sps.check(dispatch_yaml), sources, sps.EachLabel('scenario'), archive='never.zip')
 
 
 def _window_with(constraint, **parameters):

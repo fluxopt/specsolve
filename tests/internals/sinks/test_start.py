@@ -297,6 +297,18 @@ class TestAStartThatIsRefusedOrWarnedOf:
         assert bool(_no_gain(caught)) == (expected == 'no_gain'), 'the solve warns exactly where no gain is known'
         assert after.objective == pytest.approx(before.objective), 'the sink took the values and still solved'
 
+    def test_an_answer_off_disk_on_a_fresh_model_is_refused_before_the_solver_instances(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Neither an answer read back nor a model never solved bears a mark, and two absent marks are not one solve."""
+        from specsolve import _sinks as sinks
+
+        sps.solve(BUSY_DISPATCH.spec, start_snapshots(40), archive=tmp_path / 'answer')
+        loaded = sps.read_archive(tmp_path / 'answer')
+        monkeypatch.setattr(sinks, 'loaded', lambda *_: pytest.fail('the solver loaded before the refusal'))
+        with pytest.raises(SpecsolveError, match='no value at any coordinate'):
+            sps.solve(*KNAPSACK.inputs, start=loaded)
+
 
 def _carried(solver_name: str, spec: dict[str, Any], given: dict[str, Any]) -> Any:
     """What one solve leaves in a session closed behind it: a basis, or else the incumbent."""
@@ -456,6 +468,17 @@ class TestTheStartOfASweep:
         with pytest.warns(SpecsolveWarning, match=r"start= gives the slices \['b'\] no row"):
             sweep = sps.solve_over(KNAPSACK.spec, START_DRAWS, START_BY_DRAW, start=given)
         assert sweep.records['has_primal'].to_list() == [True, True], 'both draws solve, the second from nothing'
+
+    def test_a_table_covering_one_window_starts_that_window_and_says_which_start_from_nothing(self) -> None:
+        """A window's own table is over the dimension's labels, so it is cut like any other."""
+        earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
+        first = earlier.primal('soc', per_window=True).filter(pl.col('snapshot_start') == 0).drop('snapshot_start')
+        with (
+            pytest.warns(sps.errors.SpecsolveWarning, match='a partial start of values for an LP'),
+            pytest.warns(sps.errors.SpecsolveWarning, match=r'start= gives the slices \[4, 8\] no row'),
+        ):
+            again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start={'primal': {'soc': first}})
+        assert again.records['has_primal'].all(), 'a start changes how a slice gets to its optimum, never whether'
 
 
 class TestStartPrevious:

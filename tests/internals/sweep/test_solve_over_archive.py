@@ -25,6 +25,7 @@ from tests.conftest import (
 )
 from tests.models import (
     CARRIED_AXIS,
+    OUTPUTS_SCENARIO,
     SOLVE_OVER_ARCHIVE_CARRIED,
     SOLVE_OVER_ARCHIVE_PRICED_AXIS,
     SPENDING,
@@ -98,6 +99,31 @@ class TestArchivingAsTheFoldGoes:
         shutil.rmtree(tmp_path / 'sweep')
         with pytest.raises(FileNotFoundError):
             runs.primal('soc')
+
+    def test_scan_reads_an_in_memory_sweep_too(self, sweep):
+        """`scan` means the same on both, so code written for an archived sweep runs unchanged on one in memory."""
+        assert sweep.scan('p').collect().equals(sweep.primal('p'))
+        with pytest.raises(sps.errors.SpecsolveError, match="no variable 'nope'"):
+            sweep.scan('nope')
+        with pytest.raises(sps.errors.SpecsolveError, match='primal, dual, expression'):
+            sweep.scan('p', 'objective')
+
+    def test_a_slice_written_in_another_layout_is_refused_by_name(self, tmp_path):
+        """A resume reads a slice's record back as values, so a file short of a column is refused by name."""
+        _archiving(tmp_path / 'sweep')
+        first = min((tmp_path / 'sweep' / 'answer' / 'metrics').glob('*.parquet'))
+        pl.read_parquet(first).drop('solver_instances').write_parquet(first)
+
+        with pytest.raises(sps.errors.LayoutError, match=r"Metrics row that is short of \['solver_instances'\]"):
+            _archiving(tmp_path / 'sweep')
+
+    def test_scan_on_an_archived_sweep_says_what_it_does_hold(self, tmp_path):
+        """A name no slice wrote has no directory, and the message lists the names that do."""
+        runs = _archiving(tmp_path)
+        with pytest.raises(
+            sps.errors.SpecsolveError, match=r"no variable 'nope' in this sweep — it holds 'charge', 'discharge'"
+        ):
+            runs.scan('nope')
 
 
 def _a_load_raised():
@@ -275,6 +301,15 @@ class TestResuming:
         for read in (resumed, sps.scan_archive(out)):
             with pytest.raises(sps.errors.SpecsolveError, match='duals are undefined for a mixed-integer model'):
                 read.evaluate('price')
+
+    def test_an_archive_solved_with_other_outputs_is_refused_rather_than_resumed(self, tmp_path):
+        """A slice on disk carries what it was solved with, so a resume asking for more would mix two answers."""
+        at = tmp_path / 'run'
+        sps.solve_over(DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, archive=at)
+        with pytest.raises(
+            sps.errors.SpecsolveError, match=r"outputs=\[\], and this run asks for outputs=\['activity'\]"
+        ):
+            sps.solve_over(DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs={'activity'})
 
 
 #: Two draws chained by a carry that switches a variable off: `p` exists only while `seed` is positive.
