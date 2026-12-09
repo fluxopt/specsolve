@@ -131,3 +131,7 @@ class TestEveryFileGoesThroughPyarrowOrIsRefused:
         shutil.rmtree(saved)
         with pytest.raises(FileNotFoundError):
             scanned.primal('p')
+
+    def test_polars_has_parquet_where_it_was_built_with_it(self):
+        parquet._polars_has_parquet.cache_clear()
+        assert parquet.require('a test') == 'polars', 'the polars this suite runs on reads and writes parquet'
