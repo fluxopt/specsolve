@@ -25,13 +25,14 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import landing, mapping, translate_term, walk_join, window_term
+from specsolve._engine.relations import landing, mapping, shift_keys, translate_term, walk_join, window_term
 from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
 from specsolve._engine.terms import (
     PRESENT,
     ExpressionTerms,
     Presence,
     Term,
+    acted_along,
     both_regions,
     combined,
     constant_scalar,
@@ -49,7 +50,7 @@ from specsolve._names import COEFF, COL, CONSTANT, LABEL, VALUE
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from specsolve._engine.conditions import Placement
 
@@ -80,6 +81,18 @@ def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
     return ExpressionTerms(tuple(out))
 
 
+def _refuse_a_negative_window(scope: Scope, width: str) -> None:
+    """Refuse a ``sum_back`` whose named *width* holds a negative value: a window counts positions.
+
+    Raises:
+        DataError: Naming the parameter and its negative values.
+    """
+    widths = scope.attached.parameters[width].select(pl.col(VALUE))
+    negative = widths.filter(pl.col(VALUE) < 0).unique().sort(VALUE).pipe(collected)
+    if negative.height:
+        raise DataError(negative_window_message(width, negative[VALUE].to_list()))
+
+
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
     """Constant *terms* over one set of dimensions and no presence added up to one term, else *terms* as they are.
 
@@ -94,6 +107,23 @@ def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
     stacked = Term(dims, pl.concat([p.table.select(*dims, CONSTANT) for p in terms]), 'constant')
     parameters = frozenset[str]().union(*(p.parameters for p in terms))
     return (Term(dims, _totalled(stacked), 'constant', parameters=parameters),)
+
+
+def _constant_products(a: ExpressionTerms, b: ExpressionTerms) -> tuple[Term, ...]:
+    """Every constant term of *a* times every one of *b*, one by one, as the coverage check reads them term by term.
+
+    A product owes a factor's parameters only where the other factor carries
+    no variable.
+    """
+    a_carrying, b_carrying = bool(a.linear or a.quadratic), bool(b.linear or b.quadratic)
+    return tuple(
+        replace(
+            combined(x, c),
+            parameters=(frozenset() if b_carrying else x.parameters) | (frozenset() if a_carrying else c.parameters),
+        )
+        for x in a.constant
+        for c in b.constant
+    )
 
 
 @dataclass(frozen=True)
@@ -184,16 +214,7 @@ class QueryBuilder:
         if isinstance(e, program.VariableReference):
             return ExpressionTerms((self._variable_term(e.name),))
         if isinstance(e, program.Dual):
-            assert self.solution is not None, (
-                f'in {self.context}: a dual reached a build — the language keeps one out of the math'
-            )
-            if self.solution.dual is None:
-                assert self.solution.no_duals is not None, 'a solve without duals says why'
-                raise SpecsolveError(self.solution.no_duals)
-            placement = self.solution.constraints[e.constraint]
-            table = placement.by_coordinate(self.solution.dual.alias(CONSTANT))
-            presences = () if placement.present is None else (placement.present,)
-            return ExpressionTerms((Term(placement.dims, table, 'constant', presences=presences),))
+            return ExpressionTerms((self._dual_term(e.constraint),))
         if isinstance(e, program.Negate):
             return -self.terms(e.operand)
         if isinstance(e, program.Add):
@@ -203,49 +224,112 @@ class QueryBuilder:
         if isinstance(e, program.Divide):
             return self._quotient(e)
         if isinstance(e, program.Power):
-            a, b = (self._added_up(self.terms(side), side, absent='zero') for side in (e.base, e.exponent))
-            assert not (a.linear or a.quadratic or b.linear or b.quadratic), (
-                f'in {self.context}: a power over variables reached the query builder'
-            )
-            assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
-            return ExpressionTerms((combined(a.constant[0], b.constant[0], '**'),))
+            return self._power(e)
         if isinstance(e, program.Sum):
-            if isinstance(e.operand, program.Join) and e.operand.columns.axes:
-                columns = e.operand.columns
-                assert e.over == columns.axes, 'a sum through a relation sums exactly the axes its join opens'
-                return self._shaped(e, columns.joined_dims, columns.dropped_dims, self.terms(e.operand.operand))
-            assert all(axis.column is None for axis in e.over), 'an axis a join opens is summed under that join'
-            over = tuple(axis.dimension for axis in e.over)
-            return self._shaped(e, over, over)
+            return self._sum(e)
         if isinstance(e, program.Join):
-            assert not e.columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
-            return self._shaped(e, e.columns.joined_dims, e.columns.dropped_dims)
-        if isinstance(e, program.Translate | program.WindowSum):
-            if isinstance(e, program.WindowSum) and isinstance(e.width, str):
-                widths = self.scope.attached.parameters[e.width].select(pl.col(VALUE))
-                negative = widths.filter(pl.col(VALUE) < 0).unique().sort(VALUE).pipe(collected)
-                if negative.height:
-                    raise DataError(negative_window_message(e.width, negative[VALUE].to_list()))
-            amount = e.offset if isinstance(e, program.Translate) else e.width
-            named = self.scope.program.parameters[amount].dims if isinstance(amount, str) else ()
-            partition = e.partition
-            joined = () if partition is None else partition.joined_dims
-            grouped = set() if partition is None else {partition.dim(role) for role in partition.grouped}
-            keys = dict.fromkeys((e.along, *joined, *(d for d in named if d not in grouped)))
-            return self._shaped(e, tuple(keys), (e.along,))
+            return self._lookup(e)
+        if isinstance(e, program.Translate):
+            return self._translate(e)
+        if isinstance(e, program.WindowSum):
+            return self._window(e)
         if isinstance(e, program.Cases):
-            out = ExpressionTerms()
-            for region in e.regions:
-                if not (isinstance(region.value, program.Constant) and float(region.value.value) == 0):
-                    out += self._region(region)
-            return out
+            return self._cases(e)
         if isinstance(e, program.ExpressionReference):
-            if e.name not in self.shared:
-                return self.terms(e.body)
-            if e.name not in self._collected_terms:
-                self._collected_terms[e.name] = _collected_in_memory(self.terms(e.body))
-            return self._collected_terms[e.name]
+            return self._shared_terms(e)
         assert_never(e)
+
+    def _dual_term(self, constraint: str) -> Term:
+        """``dual(constraint)`` at the solve's row duals: one value per row the constraint built, present exactly there.
+
+        Raises:
+            SpecsolveError: The solve left no duals.
+        """
+        assert self.solution is not None, (
+            f'in {self.context}: a dual reached a build — the language keeps one out of the math'
+        )
+        if self.solution.dual is None:
+            assert self.solution.no_duals is not None, 'a solve without duals says why'
+            raise SpecsolveError(self.solution.no_duals)
+        placement = self.solution.constraints[constraint]
+        table = placement.by_coordinate(self.solution.dual.alias(CONSTANT))
+        presences = () if placement.present is None else (placement.present,)
+        return Term(placement.dims, table, 'constant', presences=presences)
+
+    def _power(self, e: program.Power) -> ExpressionTerms:
+        """``a ** b``, where neither side carries a variable; each side is added up first ([`_added_up`][])."""
+        a, b = (self._added_up(self.terms(side), side, absent='zero') for side in (e.base, e.exponent))
+        assert not (a.linear or a.quadratic or b.linear or b.quadratic), (
+            f'in {self.context}: a power over variables reached the query builder'
+        )
+        assert len(a.constant) == 1 and len(b.constant) == 1, 'a variable-free operand is added up to one term'
+        return ExpressionTerms((combined(a.constant[0], b.constant[0], '**'),))
+
+    def _sum(self, e: program.Sum) -> ExpressionTerms:
+        """A sum over dimensions, or through a relation, which sums exactly the axes the join under it opens."""
+        if isinstance(e.operand, program.Join) and e.operand.columns.axes:
+            columns = e.operand.columns
+            assert e.over == columns.axes, 'a sum through a relation sums exactly the axes its join opens'
+            inner = self.terms(e.operand.operand)
+            return self._shaped(
+                e, lambda p: self._group_term(p, columns), columns.joined_dims, columns.dropped_dims, inner
+            )
+        assert all(axis.column is None for axis in e.over), 'an axis a join opens is summed under that join'
+        over = tuple(axis.dimension for axis in e.over)
+        return self._shaped(e, lambda p: self._sum_term(p, over), over, over)
+
+    def _lookup(self, e: program.Join) -> ExpressionTerms:
+        """``at(by=)``: each term read at the coordinates the relation maps it to."""
+        columns = e.columns
+        assert not columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
+        return self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
+
+    def _translate(self, e: program.Translate) -> ExpressionTerms:
+        """A shift along one dimension; whether its operand carries a variable decides what a fill writes."""
+        inner = self.terms(e.operand)
+        over_a_variable = bool(inner.linear or inner.quadratic)
+        keys = shift_keys(self.scope, e)
+        return self._shaped(
+            e,
+            lambda p: translate_term(self.scope, p, e, self.context, over_a_variable=over_a_variable),
+            keys,
+            (e.along,),
+            inner,
+        )
+
+    def _window(self, e: program.WindowSum) -> ExpressionTerms:
+        """A ``sum_back`` along one dimension, one over a negative named width refused before its operand is read."""
+        if isinstance(e.width, str):
+            _refuse_a_negative_window(self.scope, e.width)
+        keys = shift_keys(self.scope, e)
+        return self._shaped(
+            e, lambda p: self._empty_sums(window_term(self.scope, p, e, self.context)), keys, (e.along,)
+        )
+
+    def _cases(self, e: program.Cases) -> ExpressionTerms:
+        """Every region added; the language proved them disjoint at load, so nothing is ranked or subtracted.
+
+        A region worth the literal zero builds no term: a term would carry its
+        region's claim, and be owed at every row it lands on.
+        """
+        out = ExpressionTerms()
+        for region in e.regions:
+            if not (isinstance(region.value, program.Constant) and float(region.value.value) == 0):
+                out += self._region(region)
+        return out
+
+    def _shared_terms(self, e: program.ExpressionReference) -> ExpressionTerms:
+        """The named expression's terms, built once and collected into memory where it is [`shared`][].
+
+        A term is a query, so two entries reading one expression would run it
+        twice. Read once, it stays a query, so the entry's own joins still push
+        down into it.
+        """
+        if e.name not in self.shared:
+            return self.terms(e.body)
+        if e.name not in self._collected_terms:
+            self._collected_terms[e.name] = _collected_in_memory(self.terms(e.body))
+        return self._collected_terms[e.name]
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, present only at its rows under ``missing: absent``.
@@ -354,19 +438,11 @@ class QueryBuilder:
     def _product(self, e: program.Multiply) -> ExpressionTerms:
         """``a * b``, every pairing of both operands' terms formed once.
 
-        A factor with a reduction under it is added up first, or each of its
-        rows would repeat every term of the other. A variable meets the other
-        factor's constants added up ([`_one_coefficient`][]); a constant meets
-        them one by one, as the coverage check reads them term by term.
+        A variable meets the other factor's constants added up
+        ([`_one_coefficient`][]); a constant meets them one by one
+        ([`_constant_products`][]).
         """
-
-        def factor(operand: program.Expression) -> ExpressionTerms:
-            terms = self.terms(operand)
-            if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
-                return terms
-            return map_terms(terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' else p)
-
-        a, b = factor(e.left), factor(e.right)
+        a, b = self._factor(e.left), self._factor(e.right)
         assert not ((a.quadratic and b.linear) or (b.quadratic and a.linear) or (a.quadratic and b.quadratic)), (
             f'in {self.context}: a product of degree 3 reached the query builder'
         )
@@ -374,20 +450,22 @@ class QueryBuilder:
             f'in {self.context}: a quadratic product in an affine position'
         )
         a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
-        a_carrying, b_carrying = a.linear + a.quadratic, b.linear + b.quadratic
         products = tuple(combined(t, u) for t in a.linear for u in b.linear)
-        products += tuple(combined(t, c) for t in a_carrying for c in b_one)
-        products += tuple(combined(t, c) for t in b_carrying for c in a_one)
-        products += tuple(
-            replace(
-                combined(x, c),
-                parameters=(frozenset() if b_carrying else x.parameters)
-                | (frozenset() if a_carrying else c.parameters),
-            )
-            for x in a.constant
-            for c in b.constant
-        )
-        return ExpressionTerms(products)
+        products += tuple(combined(t, c) for t in a.linear + a.quadratic for c in b_one)
+        products += tuple(combined(t, c) for t in b.linear + b.quadratic for c in a_one)
+        return ExpressionTerms(products + _constant_products(a, b))
+
+    def _factor(self, operand: program.Expression) -> ExpressionTerms:
+        """A product's factor, each constant term added up to one value per coordinate where a reduction is under it.
+
+        A sum leaves one row per term of the sum for the aggregate at assembly;
+        joined to the other factor as it is, each of its rows would repeat every
+        term there.
+        """
+        terms = self.terms(operand)
+        if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
+            return terms
+        return map_terms(terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' else p)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
@@ -419,11 +497,12 @@ class QueryBuilder:
     def _shaped(
         self,
         e: program.Sum | program.Join | program.Translate | program.WindowSum,
+        rewrite: Callable[[Term], Term],
         reads: tuple[str, ...],
         acts: tuple[str, ...],
         inner: ExpressionTerms | None = None,
     ) -> ExpressionTerms:
-        """One shape operator over its operand's terms, *inner* where the caller holds them already.
+        """One shape operator's *rewrite* over its operand's terms, *inner* where the caller holds them already.
 
         A term is repeated along the dimensions in *reads* it lacks first; a
         constant only along those outside *acts*, which the operator refuses
@@ -437,40 +516,37 @@ class QueryBuilder:
         )
         if fan_in(e) != 'one-to-one':
             assert isinstance(e, program.Sum | program.WindowSum), 'only a sum fans in'
-            along = tuple(axis.dimension for axis in e.over) if isinstance(e, program.Sum) else (e.along,)
-            inner = propagate_absence(inner, self.scope, along)
-        if isinstance(e, program.Translate):
-            over_a_variable = bool(inner.linear or inner.quadratic)
-            return map_terms(
-                inner, lambda p: translate_term(self.scope, p, e, self.context, over_a_variable=over_a_variable)
-            )
-        return map_terms(inner, lambda p: self._reshaped(e, p))
+            inner = propagate_absence(inner, self.scope, acted_along(e))
+        return map_terms(inner, rewrite)
 
-    def _reshaped(self, e: program.Sum | program.Join | program.WindowSum, p: Term) -> Term:
-        """*p* through a sum, a sum through a relation, a lookup or a window.
+    def _sum_term(self, p: Term, over: tuple[str, ...]) -> Term:
+        """*p* with the summed dimensions dropped, with no aggregate: assembly sums the rows.
 
-        A sum drops or relabels dimensions with no aggregate: assembly sums the
-        rows. A reduction skips absent coordinates, so it drops the presence; a
-        lookup is pointwise, so it reports absence ([`_pulled_back`][]).
+        Constructed rather than replaced, so the presence is dropped: a
+        reduction skips absent coordinates.
         """
-        if isinstance(e, program.WindowSum):
-            return self._empty_sums(window_term(self.scope, p, e, self.context))
-        joined = e if isinstance(e, program.Join) else e.operand
-        if isinstance(joined, program.Join) and (joined is e or joined.columns.axes):
-            lookup, columns = joined is e, joined.columns
-            operator = 'at(by=)' if lookup else f'sum(by=) over {list(columns.dropped_dims)}'
-            refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, operator)
-            relation = mapping(self.scope.attached.relations, columns)
-            table, dims = walk_join(p.table, relation, columns, p.dims, p.carried)
-            remapped = Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
-            return replace(remapped, presences=self._pulled_back(p, columns)) if lookup else self._empty_sums(remapped)
-        assert isinstance(e, program.Sum), 'a lookup is a join'
-        over = tuple(axis.dimension for axis in e.over)
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
         summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)
         return self._empty_sums(summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable))
+
+    def _group_term(self, p: Term, columns: program.JoinColumns) -> Term:
+        """*p* through a sum through a relation: the dimensions the join drops relabelled to the ones it adds."""
+        over = columns.dropped_dims
+        refuse_a_term_without_the_dims(p, over, self.context, f'sum(by=) over {list(over)}')
+        return self._empty_sums(self._remap_term(p, columns))
+
+    def _at_term(self, p: Term, columns: program.JoinColumns) -> Term:
+        """*p* through a lookup, which is pointwise, so it reports absence ([`_pulled_back`][])."""
+        refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, 'at(by=)')
+        return replace(self._remap_term(p, columns), presences=self._pulled_back(p, columns))
+
+    def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
+        """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
+        relation = mapping(self.scope.attached.relations, columns)
+        table, dims = walk_join(p.table, relation, columns, p.dims, p.carried)
+        return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
 
     def _empty_sums(self, p: Term) -> Term:
         """Reduced constant *p* with a zero row at every coordinate no label lands in, inside its presences.

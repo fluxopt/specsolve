@@ -251,6 +251,13 @@ def where_present(table: pl.LazyFrame, presences: Sequence[Presence]) -> pl.Lazy
     return table
 
 
+def acted_along(expression: program.Sum | program.WindowSum) -> tuple[str, ...]:
+    """The dimensions a node that is not one-to-one sums along, a join's axis by the dimension it runs over."""
+    if isinstance(expression, program.Sum):
+        return tuple(axis.dimension for axis in expression.over)
+    return (expression.along,)
+
+
 def fan_in(expression: program.Expression) -> Literal['one-to-one', 'many-to-one', 'one-to-many']:
     """How *expression*'s output rows relate to its operand's; [`propagate_absence`][] runs before a fan-in."""
     if isinstance(expression, program.ExpressionReference):
@@ -294,12 +301,7 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
 
     def narrow(p: Term) -> Term:
         table, dims = p.table, p.dims
-        seen = {x.identity for x in p.presences}
-        for source, presence in absent:
-            identity = presence.identity
-            if source is p or identity in seen:
-                continue
-            seen.add(identity)
+        for presence in _foreign_presences(p, absent):
             missing = [d for d in presence.join_columns if d not in dims]
             if any(d in along for d in missing):
                 continue
@@ -310,6 +312,22 @@ def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]
         return p if table is p.table else replace(p, dims=dims, table=table)
 
     return map_terms(terms, narrow)
+
+
+def _foreign_presences(p: Term, absent: Sequence[tuple[Term, Presence]]) -> list[Presence]:
+    """The presences of *absent* that *p* must be narrowed by, each once.
+
+    Not one *p* carries itself, as its rows are inside it by construction, and
+    not one twice: a second semi join removes no row and still costs a pass.
+    """
+    seen = {x.identity for x in p.presences}
+    out = []
+    for source, presence in absent:
+        if source is p or presence.identity in seen:
+            continue
+        seen.add(presence.identity)
+        out.append(presence)
+    return out
 
 
 def map_terms(
@@ -350,19 +368,19 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
     value, other = pl.col(a.value_column), pl.col(operand)
     result = {'*': value * other, '/': value / other, '**': value.pow(other)}[op]
-    if a.kind != 'constant':
-        parameters = frozenset[str]()
-    elif op == '/':
-        parameters = a.parameters
-    else:
-        parameters = a.parameters | b.parameters
+    columns = [COL, COL_2, COEFF] if quadratic else a.carried
     return Term(
         dims,
-        joined.with_columns(result.alias(a.value_column)).select(
-            *dims, *([COL, COL_2, COEFF] if quadratic else a.carried)
-        ),
+        joined.with_columns(result.alias(a.value_column)).select(*dims, *columns),
         'quadratic' if quadratic else a.kind,
         presences=a.presences + b.presences,
         region=both_regions(a.region, b.region),
-        parameters=parameters,
+        parameters=_owed_parameters(a, b, op),
     )
+
+
+def _owed_parameters(a: Term, b: Term, op: Literal['*', '/', '**']) -> frozenset[str]:
+    """The parameters the coverage check asks of ``a op b``: none under a variable, and a divisor's gap is refused as a divisor."""
+    if a.kind != 'constant':
+        return frozenset()
+    return a.parameters if op == '/' else a.parameters | b.parameters
