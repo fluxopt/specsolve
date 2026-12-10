@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hint
 
 import polars as pl
 
-from specsolve._answer.status import SolveStatus, status_of
+from specsolve._answer.status import status_of
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -186,11 +186,6 @@ class Record(NamedTuple):
     def provenance(self) -> Provenance:
         """What produced the answer this row records."""
         return Provenance(*(getattr(self, name) for name in Provenance._fields))
-
-    @property
-    def solve_status(self) -> SolveStatus:
-        """The status this row records, without the solver's own wording."""
-        return SolveStatus(self.termination_condition, has_primal=self.has_primal)
 
 
 #: The column type each Python annotation of a record column is written as.

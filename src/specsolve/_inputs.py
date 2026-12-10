@@ -22,7 +22,7 @@ from mathspec import to_spec
 from mathspec.program import Program
 
 from specsolve import _parquet as parquet
-from specsolve._names import VALUE, refuse_reserved, refuse_value
+from specsolve._names import PublicColumn, refuse_reserved, refuse_value
 from specsolve.errors import LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -171,7 +171,7 @@ def _series_to_table(series: pd.Series, dims: Sequence[str]) -> pd.DataFrame | N
         return None
     if series.index.name is None:
         series = series.rename_axis(dims[0])
-    return series.rename(VALUE).reset_index()
+    return series.rename(PublicColumn.VALUE).reset_index()
 
 
 #: The numpy datetime units polars reads; a coarser one is cast to microseconds without loss.

@@ -64,7 +64,7 @@ def _gurobi_stopped_short(minimal: int | None, model: Any) -> None:
     """A time limit can stop ``computeIIS`` early, which no small model does reliably, so one is stood in for."""
     if not SOLVERS['gurobi'].is_available():
         pytest.skip('gurobi is not installed here')
-    model.solve('gurobi')
+    model.solve(solver_name='gurobi')
     model._solver._m = _StoppedShort(model._solver._m, minimal)
 
 
@@ -130,9 +130,9 @@ class TestWhatTheTextWritersWrite:
     def test_chunking_a_section_leaves_the_bytes_alone(self, writer, budget, inputs, tmp_path, monkeypatch) -> None:
         """The chunk width bounds the writer's peak, and is a memory knob and nothing else."""
         suffix = '.lp' if writer is lp_file else '.mps'
-        sps.write(*inputs, tmp_path / f'one{suffix}')
+        sps.write(*inputs, path=tmp_path / f'one{suffix}')
         monkeypatch.setattr(writer, 'EMIT_BUDGET', budget)
-        sps.write(*inputs, tmp_path / f'many{suffix}')
+        sps.write(*inputs, path=tmp_path / f'many{suffix}')
         assert (tmp_path / f'one{suffix}').read_bytes() == (tmp_path / f'many{suffix}').read_bytes()
 
 
@@ -154,7 +154,7 @@ class TestWhatAReducedCostIs:
         """Every sink's native reduced costs carry the same convention, so a sink whose duals drifted shows here."""
         with (
             sps.build(reduced_cost_spec(sense, balance), REDUCED_COST_SOURCES) as model,
-            model.solve(solver_name, outputs=REDUCED_COST_ONLY) as answer,
+            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer,
         ):
             computed = answer.reduced_cost('p')['value'].to_list()
             own = _native_reduced_costs(solver_name, model._solver.handle)
@@ -174,7 +174,10 @@ class TestWhatAReducedCostIs:
         if 'quadratic_objective' not in SOLVERS[solver_name].capabilities.supports:
             pytest.skip(f'{solver_name} takes no quadratic objective')
         spec = reduced_cost_spec(sense, 'sum(p, over=g) == total', objective)
-        with sps.build(spec, REDUCED_COST_SOURCES) as model, model.solve(solver_name, outputs=REDUCED_COST_ONLY) as got:
+        with (
+            sps.build(spec, REDUCED_COST_SOURCES) as model,
+            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as got,
+        ):
             computed = got.reduced_cost('p')['value'].to_list()
             own = _native_reduced_costs(solver_name, model._solver.handle)
         assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), f"{solver_name}'s own reduced costs agree"
@@ -268,7 +271,7 @@ class TestWhichSinkRefusesTheBuiltModel:
             with pytest.raises(SpecsolveError) as checked:
                 model.check_sink('highs')
             with pytest.raises(SpecsolveError) as acted:
-                model.solve('highs')
+                model.solve(solver_name='highs')
         assert str(checked.value) == str(acted.value)
         assert all(word in str(checked.value) for word in said), f'the refusal says each of {said}: {checked.value}'
 

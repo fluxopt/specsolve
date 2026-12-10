@@ -16,7 +16,7 @@ import specsolve as sps
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._answer.records import NO_PROVENANCE, settings_of
 from specsolve._api import _provenance
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve.types import Provenance
 from tests.conftest import load_by_scenario
@@ -34,13 +34,18 @@ class TestWhatAnArchiveRecordsOfEachSolve:
             reached, provenance = solved.solved_at, solved.provenance
         case = sps.read_archive(out, tmp_path / 'out')
         row = pl.read_parquet(tmp_path / 'out' / 'answer' / 'record.parquet').row(0, named=True)
-        stamps = {pl.read_parquet(table)[RUN].unique().item() for table in (tmp_path / 'out').rglob('*.parquet')}
+        stamps = {
+            pl.read_parquet(table)[InternalColumn.RUN].unique().item()
+            for table in (tmp_path / 'out').rglob('*.parquet')
+        }
 
         assert stamps == {'nightly-2026-09-10'}, "every table carries the archive's own name, suffix dropped"
         assert case.record.specsolve_run == 'nightly-2026-09-10', 'and the answer read back says it'
         assert row['solved_at'] == reached, 'and when the solver returned, as the result reports it'
         assert before <= reached <= datetime.now(UTC), 'which is a real clock, not a placeholder'
-        assert all(RUN not in source.columns for source in case.sources.values()), 'a source read back is the one given'
+        assert all(InternalColumn.RUN not in source.columns for source in case.sources.values()), (
+            'a source read back is the one given'
+        )
         assert json.loads((tmp_path / 'out' / 'answer' / 'format.json').read_text()) == {
             'layout': ANSWER_LAYOUT,
             'specsolve': sps.__version__,

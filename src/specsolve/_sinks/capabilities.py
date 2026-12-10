@@ -67,7 +67,7 @@ def required(tables: SinkTables, /) -> frozenset[Capability]:
     with no members asks for nothing. Convexity never appears.
     """
     needed: set[Capability] = set()
-    if (tables.cols['vtype'] != 'continuous').any():
+    if tables.has_integral:
         needed.add('integrality')
     if tables.quad.height:
         needed.add('quadratic_objective')

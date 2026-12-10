@@ -434,11 +434,15 @@ class TestWhatADeclaredDtypeTakes:
         ],
     )
     def test_any_width_encoding_or_unit_builds_and_the_tidy_keeps_it_but_for_str(self, dtype, labels, held, column):
-        """A `str` dimension's labels are `String`; a parameter's column, and labels of another dtype, stay as given."""
+        """A `str` dimension's labels are `String`; a parameter's column, and labels of another dtype, stay as given.
+
+        A dimension comes back as its labels alone, with no position beside them (#2383).
+        """
         sources = {'d': pl.DataFrame({'d': labels}), 'cap': pl.DataFrame({'d': labels, 'value': [1.0, 2.0]})}
         with sps.build(_spec(dtype), sources) as model:
             assert model.metrics().columns == 2, 'one column per label'
         tables = sps.tidy(_spec(dtype), sources)
+        assert tables['d'].columns == ['d'], 'the labels alone, and no position stands beside them'
         assert tables['d'].schema['d'] == held, f'the labels of a `{dtype or "str"}` dimension'
         assert tables['cap'].schema['d'] == column, 'the column of a parameter over it'
 

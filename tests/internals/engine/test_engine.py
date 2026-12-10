@@ -14,7 +14,7 @@ from mathspec import program as mp
 
 import specsolve as sps
 from specsolve._engine import assembly, queries
-from specsolve._names import COEFF, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks.highs import Highs
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.conftest import (
@@ -239,8 +239,8 @@ class TestWhatABuildStacks:
 
     def test_only_an_exact_zero_leaves_a_term(self):
         """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""
-        terms = pl.LazyFrame({COEFF: [0.0, None, math.nan, 2.0, -0.0]})
-        kept = assembly._without_zeros(terms).collect()[COEFF].to_list()
+        terms = pl.LazyFrame({InternalColumn.COEFFICIENT: [0.0, None, math.nan, 2.0, -0.0]})
+        kept = assembly._without_zeros(terms).collect()[InternalColumn.COEFFICIENT].to_list()
         assert kept[0] is None, 'a null stays for the refusal of a divisor with no value'
         assert math.isnan(kept[1]), 'a NaN stays for the refusal of a coefficient that is not finite'
         assert kept[2:] == [2.0], 'every zero leaves, a negative zero too'
@@ -397,7 +397,12 @@ class TestEveryReferencedModelOnBothLanes:
                 if not indexed.height:
                     continue
                 chunk = tables.matrix_chunk(indexed.start, indexed.start + indexed.height)
-                got = _canonical_rows(chunk.group_by(ROW).agg(pl.col(COEFF)).get_column(COEFF).to_list())
+                got = _canonical_rows(
+                    chunk.group_by(InternalColumn.ROW)
+                    .agg(pl.col(InternalColumn.COEFFICIENT))
+                    .get_column(InternalColumn.COEFFICIENT)
+                    .to_list()
+                )
                 want = _canonical_rows(_linopy_rows(run.model, constraint))
                 assert [len(r) for r in got] == [len(r) for r in want], f'{name}.{constraint}: terms per row differ'
                 assert [c for r in got for c in r] == pytest.approx(
@@ -420,12 +425,19 @@ def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
     """The built model to the last bit, the objective through the dense cost vector, since ``obj`` has no order."""
     with sps.build(expanded(spec), given) as model:
         tables = model._built.tables
-        numbers = (tables.matrix[COEFF], tables.cols['lb'], tables.cols['ub'], tables.quad[COEFF], tables.rows[ROW])
+        numbers = (
+            tables.matrix[InternalColumn.COEFFICIENT],
+            tables.cols[InternalColumn.LB],
+            tables.cols[InternalColumn.UB],
+            tables.quad[InternalColumn.COEFFICIENT],
+            tables.rows[InternalColumn.ROW],
+            tables.rows[InternalColumn.CONSTANT],
+        )
         return (
             tables.structure,
             f'{tables.objective_constant}'.encode(),
             tables._dense_cost().tobytes(),
-            *(column.to_numpy().tobytes() for column in (*numbers, tables.rows['constant'])),
+            *(column.to_numpy().tobytes() for column in numbers),
         )
 
 

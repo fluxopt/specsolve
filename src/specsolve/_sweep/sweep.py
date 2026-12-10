@@ -28,14 +28,12 @@ from specsolve._answer.layout import (
     other_layout,
     read_outputs,
     read_reasons,
-    read_spec,
     row_file,
     row_of,
     table_file,
     write_answer,
     write_format,
     write_reasons,
-    write_spec,
 )
 from specsolve._answer.outputs import (
     BASES,
@@ -49,7 +47,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sweep.axes import Stitch, bulleted
 from specsolve.errors import LayoutError, SpecsolveError
 
@@ -160,7 +158,7 @@ class SliceFiles:
     ``record/`` and ``metrics/`` the rows, which name their slice as text in
     ``slice_axis`` and ``slice``; ``keys.parquet`` holds the keys as their own
     type. ``sweep.json`` names the key, the keys and the outputs, so a
-    directory answers for one sweep, and ``spec.yaml`` is the spec it answered. Every file lands whole. A slice's record file is written
+    directory answers for one sweep; the archive holds the spec it answered. Every file lands whole. A slice's record file is written
     last and marks it done; ``sweep.json`` lands after the files a scan reads
     beside it and marks the directory stamped.
     """
@@ -187,7 +185,6 @@ class SliceFiles:
         key_dtype: pl.DataType,
         stitch: Stitch | None,
         outputs: frozenset[Output],
-        spec: Spec,
         writer: TableWriter,
     ) -> SliceFiles:
         """The directory ready to take this sweep: stamped if it holds none, checked and never re-stamped if it does."""
@@ -197,7 +194,6 @@ class SliceFiles:
         record = directory / MANIFEST_FILE
         if not refuse_another_sweep(directory, manifest):
             write_format(directory, outputs)
-            write_spec(directory, spec)
             files._write(pl.DataFrame([pl.Series(key_name, keys, dtype=key_dtype)]), directory / KEYS_FILE)
             if stitch is not None:
                 files._write(stitch.horizon, directory / HORIZON_FILE)
@@ -247,8 +243,14 @@ class SliceFiles:
 
     def read_back(self, position: int) -> Answer:
         """A done slice's record and metrics, with no tables, and with no run, as one solved now has none."""
-        row = {**parquet.read(row_file(self.directory, RECORD_FILE, position)).row(0, named=True), RUN: None}
-        metrics = {**parquet.read(row_file(self.directory, METRICS_FILE, position)).row(0, named=True), RUN: None}
+        row = {
+            **parquet.read(row_file(self.directory, RECORD_FILE, position)).row(0, named=True),
+            InternalColumn.RUN: None,
+        }
+        metrics = {
+            **parquet.read(row_file(self.directory, METRICS_FILE, position)).row(0, named=True),
+            InternalColumn.RUN: None,
+        }
         return Answer(row_of(Record, row, self.directory), row_of(Metrics, metrics, self.directory))
 
     def written(self, kind: str, position: int, names: Iterable[str]) -> dict[str, pl.DataFrame]:
@@ -272,7 +274,7 @@ class SliceFiles:
                 if not files:
                     continue
                 table = parquet.read(files).lazy() if eager else parquet.scan(files)
-                out.setdefault(kind, {})[named.name] = table.drop(RUN, strict=False)
+                out.setdefault(kind, {})[named.name] = table.drop(InternalColumn.RUN, strict=False)
         return out
 
 
@@ -303,7 +305,7 @@ class Sweep:
     #: so the column aggregates over the slices that solved.
     records: pl.DataFrame
     #: One [`Metrics`][specsolve._answer.records.Metrics] per slice, keyed as
-    #: [`records`][] is and in slice order — [`diagnostics`][specsolve._api.Model.diagnostics]
+    #: [`records`][] is and in slice order — [`Model.metrics`][specsolve._api.Model.metrics]
     #: one dimension wider, its counts and clocks only. Each row is the slice's
     #: own share: ``solves`` is ``1``, and ``solver_instances`` is ``1`` where
     #: the slice took a new solver. Under a serial fold the first slice does
@@ -872,12 +874,12 @@ def _opened_sweep(under: Path) -> Sweep:
         key_name=key_name,
         records=_rekeyed(consolidated(under, RECORD_FILE), keys, found['keys']),
         metrics=_rekeyed(consolidated(under, METRICS_FILE), keys, found['keys']),
-        spec=read_spec(under),
+        spec=None,
         _reasons=read_reasons(under),
         _outputs=read_outputs(under),
         _stitch=None
         if stitch is None
-        else Stitch(stitch['dim'], parquet.read(under / HORIZON_FILE).drop(RUN, strict=False)),
+        else Stitch(stitch['dim'], parquet.read(under / HORIZON_FILE).drop(InternalColumn.RUN, strict=False)),
     )
 
 

@@ -5,10 +5,9 @@ Under a directory, ``<kind>/<name>`` for each of the
 a result, one per slice from a sweep, read back as one. Beside them, the
 [`Record`][specsolve._answer.records.Record] says how the solve terminated and the
 [`Metrics`][specsolve._answer.records.Metrics] what it took, one row of each per
-result or per slice, ``spec.yaml`` is the spec the answer came from, and
-``reasons.parquet`` says why a kind or a name is deliberately not there. An
-archive holds this layout under its own ``answer/``
-([`specsolve._archive_layout`][]).
+result or per slice, and ``reasons.parquet`` says why a kind or a name is deliberately not there. An
+archive holds this layout under its own ``answer/``, beside the ``spec.yaml`` the
+answer came from ([`specsolve._archive_layout`][]).
 """
 
 from __future__ import annotations
@@ -17,27 +16,24 @@ import json
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec import to_spec
 
 from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
 from specsolve._answer.outputs import is_output, kinds_of
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record, installed_version
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve.errors import LayoutError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
-    from mathspec.spec import Spec
-
     from specsolve._answer import Reasons
     from specsolve._answer.outputs import Output
 
 #: The layout of what an archive holds under its ``answer/``, a result's or a
 #: sweep's. A change to any of them raises it. Compared, never branched on.
-ANSWER_LAYOUT = 6
+ANSWER_LAYOUT = 7
 FORMAT_FILE = 'format.json'
 
 
@@ -101,8 +97,6 @@ def row_of[R](row_type: Callable[..., R], columns: Mapping[str, object], found: 
 #: The three files beside the tables: how the solve terminated, what reaching
 #: it cost, and the reasons behind whatever is deliberately not there.
 RECORD_FILE = 'record.parquet'
-#: The spec an answer came from, as the YAML it round-trips to.
-SPEC_FILE = 'spec.yaml'
 METRICS_FILE = 'metrics.parquet'
 REASONS_FILE = 'reasons.parquet'
 #: A sweep's manifest, its keys as their own type, and the coordinates
@@ -140,19 +134,6 @@ def consolidated(under: Path, file: str) -> pl.DataFrame:
             f'whether or not a slice produced values.'
         )
     return pl.concat([parquet.read(path) for path in files])
-
-
-def write_spec(directory: Path, spec: Spec | None) -> None:
-    """*spec* as [`SPEC_FILE`][] in *directory*, or no file for an answer that came from no spec."""
-    if spec is not None:
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / SPEC_FILE).write_text(spec.to_yaml())
-
-
-def read_spec(directory: Path) -> Spec | None:
-    """The spec [`write_spec`][] left in *directory*, or ``None`` where it left none."""
-    path = directory / SPEC_FILE
-    return to_spec(path) if path.is_file() else None
 
 
 #: How an answer's writer puts one table at one path: [`write_whole`][], or
@@ -228,7 +209,7 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
 def saved_tables(under: Path, *, eager: bool) -> dict[str, pl.LazyFrame]:
     """Every ``<name>.parquet`` under *under*, keyed by name; empty where *under* does not exist.
 
-    An archive's [`RUN`][] column is left on disk, so a table read out of one
+    An archive's [`InternalColumn.RUN`][] column is left on disk, so a table read out of one
     equals the table the solve returned.
 
     Args:
@@ -239,7 +220,7 @@ def saved_tables(under: Path, *, eager: bool) -> dict[str, pl.LazyFrame]:
     if not under.is_dir():
         return {}
     return {
-        file.stem: (parquet.read(file).lazy() if eager else parquet.scan(file)).drop(RUN, strict=False)
+        file.stem: (parquet.read(file).lazy() if eager else parquet.scan(file)).drop(InternalColumn.RUN, strict=False)
         for file in sorted(under.glob('*.parquet'))
     }
 

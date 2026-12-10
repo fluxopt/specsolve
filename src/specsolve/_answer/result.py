@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from specsolve._answer import Answer, named_reasons, whole_kind_reason
-from specsolve._answer.layout import read_answer, read_spec, write_answer, write_format, write_reasons, write_spec
+from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons
 from specsolve._answer.outputs import (
     BASES,
     ENTRIES,
@@ -26,7 +26,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
-from specsolve._names import VALUE
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -79,10 +79,10 @@ def tidy_to_dataarray(table: pd.DataFrame, name: str) -> xr.DataArray:
     if importlib.util.find_spec('xarray') is None:
         raise ModuleNotFoundError(_NEEDS_THE_EXTRA.format(module='xarray'))
 
-    dims = [column for column in table.columns if column != VALUE]
+    dims = [column for column in table.columns if column != PublicColumn.VALUE]
     if not dims:
-        return table[VALUE].to_xarray().rename(name)
-    return table.set_index(dims).to_xarray()[VALUE].rename(name)
+        return table[PublicColumn.VALUE].to_xarray().rename(name)
+    return table.set_index(dims).to_xarray()[PublicColumn.VALUE].rename(name)
 
 
 def tidy_to_dataset(names: Sequence[str], one: Callable[[str], xr.DataArray]) -> xr.Dataset:
@@ -166,10 +166,10 @@ class ConstraintRow:
         """``p: 300 (|coef| 1…50)`` per variable, in the row's own term order."""
         import polars as pl
 
-        grouped = self.terms.group_by('variable', maintain_order=True).agg(
-            pl.len().alias('terms'),
-            pl.col('coefficient').abs().min().alias('low'),
-            pl.col('coefficient').abs().max().alias('high'),
+        grouped = self.terms.group_by(PublicColumn.VARIABLE, maintain_order=True).agg(
+            pl.len().alias(InternalColumn.ROW_COUNT),
+            pl.col(PublicColumn.COEFFICIENT).abs().min().alias(InternalColumn.LOW),
+            pl.col(PublicColumn.COEFFICIENT).abs().max().alias(InternalColumn.HIGH),
         )
         return ', '.join(
             f'{variable}: {terms} (|coef| {_number(low)})'
@@ -185,29 +185,40 @@ class InfeasibleSubsystem:
 
     Irreducible: drop any one member and the rest can hold. A model can have
     several, and each solver may find a different one. Printed, it is one line
-    per member, constraints first.
+    per member: constraints, then lower bounds, then upper bounds.
+
+    Every table is ``(dims…, value)``, as every other table an answer comes
+    back as, so a dimension of any name but ``value`` sits beside it.
 
     Attributes:
-        constraints: ``(dims…, sense, constant)`` per constraint with a row in it,
-            in entry order, its rows in index order.
-        bounds: ``(dims…, bound, value)`` per variable with a bound in it,
-            in entry order. ``bound`` is ``lower`` or ``upper``.
+        constraints: ``(dims…, value)`` per constraint with a row in it, in
+            entry order, its rows in index order. ``value`` is the row's
+            constant.
+        senses: The comparison of each constraint in [`constraints`][],
+            ``<=``, ``>=`` or ``==``: one per constraint, since every row of
+            a constraint compares the same way.
+        lower: ``(dims…, value)`` per variable with a lower bound in it, in
+            entry order, its rows in index order. ``value`` is the bound.
+        upper: ``(dims…, value)`` per variable with an upper bound in it, as
+            [`lower`][].
     """
 
     constraints: Mapping[str, pl.DataFrame]
-    bounds: Mapping[str, pl.DataFrame]
+    senses: Mapping[str, str]
+    lower: Mapping[str, pl.DataFrame]
+    upper: Mapping[str, pl.DataFrame]
 
     def __str__(self) -> str:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
-            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} {member["sense"]} {_number(member["constant"])}'
+            f'{_named_at(name, _coordinate(member))} {self.senses[name]} {_number(member[PublicColumn.VALUE])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
         lines += [
-            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} '
-            f'{_BOUND_SENSE[member["bound"]]} {_number(member["value"])} ({member["bound"]} bound)'
-            for name, table in self.bounds.items()
+            f'{_named_at(name, _coordinate(member))} {sense} {_number(member[PublicColumn.VALUE])} ({side} bound)'
+            for side, sense, bounds in (('lower', '>=', self.lower), ('upper', '<=', self.upper))
+            for name, table in bounds.items()
             for member in table.iter_rows(named=True)
         ]
         return '\n'.join(lines)
@@ -216,8 +227,9 @@ class InfeasibleSubsystem:
     __repr__ = __str__
 
 
-#: How each side of a variable's bound reads as a comparison.
-_BOUND_SENSE = {'lower': '>=', 'upper': '<='}
+def _coordinate(member: Mapping[str, object]) -> dict[str, object]:
+    """A member row's dimensions: every column but ``value``."""
+    return {d: label for d, label in member.items() if d != PublicColumn.VALUE}
 
 
 @dataclass(frozen=True)
@@ -270,7 +282,7 @@ def _named(tables: Mapping[str, pl.LazyFrame], name: str, kind: str) -> pl.LazyF
     try:
         return tables[name]
     except KeyError:
-        raise KeyError(unknown_name_message(kind, name, tables)) from None
+        raise SpecsolveError(unknown_name_message(kind, name, tables)) from None
 
 
 @dataclass(frozen=True)
@@ -460,7 +472,7 @@ class Result:
         """The tables of *kind*, one this answer carries, or why they cannot be read — closed first, then the status."""
         tables = self._unclosed(what)[kind]
         if not self.has_primal:
-            wording = f' ({self._answer.wording})' if self._answer.wording else ''
+            wording = f' ({self._answer.solver_wording})' if self._answer.solver_wording else ''
             raise NoSolutionError(
                 f'cannot read {what}: the solve terminated {self.termination_condition!r}'
                 f'{wording}, so there are no values to read. Test '
@@ -479,7 +491,7 @@ class Result:
         Raises:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed.
-            KeyError: No variable is called *name*.
+            SpecsolveError: No variable is called *name*.
         """
         return self._read('primal', name)
 
@@ -500,7 +512,7 @@ class Result:
             SpecsolveError: This result was closed, or it left primals but no
                 duals — an integer variable or an ``sos:`` set makes them
                 undefined, whichever solver branched on it.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('dual', name)
 
@@ -522,7 +534,7 @@ class Result:
             SpecsolveError: This result was closed; the solve was not asked
                 for reduced costs; or it left primals but no duals, as
                 [`dual`][] raises.
-            KeyError: No variable is called *name*.
+            SpecsolveError: No variable is called *name*.
         """
         return self._read('reduced_cost', name)
 
@@ -550,7 +562,7 @@ class Result:
                 archive; the solve was not infeasible; or the sink produced no
                 ray, in which case the message names the solver option that
                 would have.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         self._unclosed(f"the dual ray of '{name}'")
         if self._no_dual_ray is not None:
@@ -569,7 +581,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, or the solve was not asked
                 for its activity.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('activity', name)
 
@@ -588,7 +600,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, or the solve was not asked
                 for its slack.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('slack', name)
 
@@ -605,7 +617,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, the solve was not asked for
                 its basis, or it ended on none.
-            KeyError: No variable is called *name*.
+            SpecsolveError: No variable is called *name*.
         """
         return self._read('variable_basis', name)
 
@@ -623,7 +635,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, the solve was not asked for
                 its basis, or it ended on none.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('constraint_basis', name)
 
@@ -747,12 +759,11 @@ class Result:
         """Every kind this solve answered with, one file per name, into an archive's *out*, each table written with *write*.
 
         The layout is [`specsolve._answer.layout`][]'s; a solve that left no
-        values writes the record and the spec alone. The metrics are the
+        values writes the record alone; the archive holds the spec. The metrics are the
         archive's to write, once every other member is.
         """
         carried = self._unclosed('the solution')
         write_format(out, outputs_of(kind for kind in carried if kind in OUTPUT_KINDS))
-        write_spec(out, self._spec)
         whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
         write_answer(out, replace(whole, metrics=None), write)
         write_reasons(out, whole.reasons, write)
@@ -818,9 +829,7 @@ def read_result(out: Path, *, eager: bool) -> Result:
     }
     expressions.update({name: _absent(why) for name, why in named_reasons(answer.reasons, 'expression').items()})
     tables = {kind: named for kind, named in answer.tables.items() if kind != 'expression'}
-    return Result(
-        replace(answer, tables=tables), Expressions(expressions), _no_dual_ray=_NO_ARCHIVED_RAY, _spec=read_spec(out)
-    )
+    return Result(replace(answer, tables=tables), Expressions(expressions), _no_dual_ray=_NO_ARCHIVED_RAY)
 
 
 #: Why an answer read out of an archive has no dual ray.

@@ -12,7 +12,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sweep import solve_over as driver
 from specsolve.types import Metrics, Record
 from tests.conftest import (
@@ -66,13 +66,16 @@ class TestArchivingAsTheFoldGoes:
     def test_an_archived_sweep_holds_every_kind_keeps_nothing_in_memory_and_is_done_when_asked_again(
         self, priced, builds, tmp_path
     ):
-        """Every kind, the record and the metrics land per slice, and the same call reads them back and solves nothing."""
+        """Every kind, the record and the metrics land per slice, and the same call reads them back and solves nothing (#2386)."""
         runs = _archiving(tmp_path / 'sweep')
         out = tmp_path / 'sweep' / 'answer'
         assert sorted(p.name for p in out.iterdir()) == [
             'dual', 'expression', 'format.json', 'horizon.parquet', 'keys.parquet', 'metrics', 'primal', 'record',
-            'spec.yaml', 'sweep.json',
-        ], 'the three kinds, the record, the spec, the manifest, the keys, the layout it is in, and the way back'  # fmt: skip
+            'sweep.json',
+        ], (
+            'the three kinds, the record, the manifest, the keys, the layout it is in, and the way back; the spec is '
+            "the archive's, beside answer/"
+        )  # fmt: skip
         assert not list(tmp_path.rglob('*.part')), 'every file landed under its final name'
         keyed = {
             str(file.relative_to(out)): pl.read_parquet_schema(file)[runs.key_name]
@@ -431,7 +434,7 @@ class TestARollingHorizonArchive:
             sps.scan_archive(tmp_path / 'roll.zip', tmp_path / 'scan'),
         )
         stamps = {
-            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[RUN].unique().item()
+            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[InternalColumn.RUN].unique().item()
             for table in (tmp_path / 'out').rglob('*.parquet')
         }
         kept = {'answer/horizon.parquet', 'answer/keys.parquet', 'answer/primal/soc/000000.parquet'}
@@ -441,7 +444,9 @@ class TestARollingHorizonArchive:
         assert loaded.axis == sps.read_inputs(tmp_path / 'out').axis == CARRIED_AXIS, (
             'the axis reads back with its carry'
         )
-        assert all(RUN not in source.columns for source in loaded.sources.values()), 'a source read back is as given'
+        assert all(InternalColumn.RUN not in source.columns for source in loaded.sources.values()), (
+            'a source read back is as given'
+        )
         assert loaded.primal('soc', per_window=True).equals(runs.primal('soc', per_window=True))
         assert scanned.scan('soc').collect().equals(runs.primal('soc')), 'and read off disk'
         assert loaded.dual('balance', per_window=True).equals(runs.dual('balance', per_window=True))

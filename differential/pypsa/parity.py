@@ -108,7 +108,7 @@ from sweep import untested_conjuncts  # noqa: E402  the pure half, so a test nee
 import specsolve as sps  # noqa: E402
 from specsolve._engine.conditions import narrowed  # noqa: E402
 from specsolve._engine.scope import Scope  # noqa: E402
-from specsolve._names import COEFF, COL, POSITION, ROW  # noqa: E402
+from specsolve._names import InternalColumn  # noqa: E402
 from specsolve._sources import tidy_sources  # noqa: E402
 
 
@@ -357,7 +357,7 @@ def _keyed_model(model) -> dict[str, object]:
         out = {}
         for name, indexed in held.items():
             table = indexed.table.collect()
-            index = COL if COL in table.columns else ROW
+            index = InternalColumn.COL if InternalColumn.COL in table.columns else InternalColumn.ROW
             dims = [c for c in table.columns if c != index]
             for row in table.iter_rows(named=True):
                 out[row[index]] = (name, *(str(row[d]) for d in dims))
@@ -367,10 +367,16 @@ def _keyed_model(model) -> dict[str, object]:
     starts = list(tables.row_starts)
     matrix = tables.matrix
     terms = {}
-    for r, (sense, constant) in enumerate(zip(tables.rows['sense'], tables.rows['constant'], strict=True)):
+    for r, (sense, constant) in enumerate(
+        zip(tables.rows[InternalColumn.SENSE], tables.rows[InternalColumn.CONSTANT], strict=True)
+    ):
         span = matrix.slice(starts[r], starts[r + 1] - starts[r])
-        pairs = frozenset((columns[c], round(v, 9)) for c, v in zip(span[COL], span[COEFF], strict=True) if v)
-        terms[rows[tables.rows[ROW][r]]] = (str(sense), round(float(constant), 9), pairs)
+        pairs = frozenset(
+            (columns[c], round(v, 9))
+            for c, v in zip(span[InternalColumn.COL], span[InternalColumn.COEFFICIENT], strict=True)
+            if v
+        )
+        terms[rows[tables.rows[InternalColumn.ROW][r]]] = (str(sense), round(float(constant), 9), pairs)
     return {
         'columns': {
             columns[i]: (float(lb), float(ub), str(vtype)) for i, (lb, ub, vtype) in enumerate(tables.cols.iter_rows())
@@ -419,7 +425,7 @@ def committed(stem: str, spec: str, declared, sources: dict[str, object]) -> Non
     folder = TABLES / stem
     folder.mkdir(parents=True)
     for name, table in tidy_sources(declared.program, sources).items():
-        table = table.drop(POSITION, strict=False)
+        table = table.drop(InternalColumn.POSITION, strict=False)
         if len(table) and name not in FIRST[spec]:
             table.sort(table.columns).with_columns(cs.float().round(12)).write_csv(folder / f'{name}.csv')
             FIRST[spec].add(name)
@@ -463,9 +469,11 @@ def built_by_label(result, templates: dict[str, str]) -> dict[str, dict[str, int
 def _dual_rows(constraint) -> pd.DataFrame:
     """A PyPSA constraint's dual per coordinate, with the label of the row that carries it."""
     if not constraint.dual.ndim:
-        return pd.DataFrame({'dual': [float(constraint.dual)], ROW: [int(constraint.labels)]})
+        return pd.DataFrame({'dual': [float(constraint.dual)], InternalColumn.ROW: [int(constraint.labels)]})
     table = constraint.dual.to_dataframe('dual')
-    return table.assign(**{ROW: constraint.labels.to_series().reindex(table.index).to_numpy()}).reset_index()
+    return table.assign(
+        **{InternalColumn.ROW: constraint.labels.to_series().reindex(table.index).to_numpy()}
+    ).reset_index()
 
 
 def _gc_dual(constraint, label: str) -> pd.DataFrame:
@@ -539,7 +547,7 @@ def duals(result, n, declared, gc_kinds: dict[str, str], reasons: dict) -> dict[
             labels = [label for label, kind in gc_kinds.items() if kind == their_name]
             theirs = pd.concat(
                 [_gc_dual(n.model.constraints[f'GlobalConstraint-{label}'], label) for label in labels]
-                or [pd.DataFrame({'name': [], 'dual': [], ROW: []})]
+                or [pd.DataFrame({'name': [], 'dual': [], InternalColumn.ROW: []})]
             )
             ours = ours.rename(columns={'global_constraint': 'name'})
         keys = [c for c in ours.columns if c != 'ours']
@@ -568,7 +576,8 @@ def duals(result, n, declared, gc_kinds: dict[str, str], reasons: dict) -> dict[
         record['max_abs_diff'] = round(max(record['max_abs_diff'], float(gaps.max()) if len(gaps) else 0.0), 9)
         sign = -1.0 if record['negated'] else 1.0
         differing.extend(
-            (their_name, int(getattr(r, ROW)), sign * r.ours, r.dual) for r in joined[gaps > 1e-6].itertuples()
+            (their_name, int(getattr(r, InternalColumn.ROW)), sign * r.ours, r.dual)
+            for r in joined[gaps > 1e-6].itertuples()
         )
     ranges = slope_ranges(n.model, {row for _, row, _, _ in differing}) if differing else {}
     for their_name, row, ours, theirs in differing:

@@ -98,7 +98,9 @@ class TestTheBasisOfOneSolve:
         if not SOLVERS[solver].is_available():
             pytest.skip(f'{solver} is not installed here')
         with (
-            sps.solve({**VERTEX.spec, **change}, {}, solver, solver_options=options, outputs=BASIS_ONLY) as answer,
+            sps.solve(
+                {**VERTEX.spec, **change}, {}, solver_name=solver, solver_options=options, outputs=BASIS_ONLY
+            ) as answer,
             pytest.raises(SpecsolveError, match=NO_BASIS[:40]),
         ):
             answer.variable_basis('x')

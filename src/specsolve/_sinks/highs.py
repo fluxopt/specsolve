@@ -16,7 +16,7 @@ import polars as pl
 
 from specsolve._answer.status import SolveStatus
 from specsolve._collect import collected
-from specsolve._names import COEFF, COL, COL_L, COL_R
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
@@ -107,7 +107,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
     for option, value in (solver_options or {}).items():
         h.setOptionValue(option, value)
-    _warn_dropped(h, tables.matrix[COEFF], tables.matrix[COEFF], 'constraint')
+    _warn_dropped(h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint')
 
     cols = tables.dense_columns(inf)
     rows = tables.dense_rows(inf)
@@ -132,8 +132,8 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
             rlb,
             rub,
             tables.row_starts.astype(np.int32),
-            tables.matrix[COL].to_numpy(),
-            tables.matrix[COEFF].to_numpy(),
+            tables.matrix[InternalColumn.COL].to_numpy(),
+            tables.matrix[InternalColumn.COEFFICIENT].to_numpy(),
             empty_i,
             empty_i,
             empty_f,
@@ -166,11 +166,15 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
 
     if not tables.quad.height:
         return
-    lower = tables.quad[COL_R].to_numpy().astype(np.int32, copy=False)
-    upper = tables.quad[COL_L].to_numpy().astype(np.int32, copy=False)
+    lower = tables.quad[InternalColumn.LARGER_COL].to_numpy().astype(np.int32, copy=False)
+    upper = tables.quad[InternalColumn.SMALLER_COL].to_numpy().astype(np.int32, copy=False)
     diagonal = lower == upper
-    values = np.where(diagonal, tables.quad[COEFF].to_numpy() * 2.0, tables.quad[COEFF].to_numpy())
-    _warn_dropped(h, pl.Series(values), tables.quad[COEFF], 'quadratic objective')
+    values = np.where(
+        diagonal,
+        tables.quad[InternalColumn.COEFFICIENT].to_numpy() * 2.0,
+        tables.quad[InternalColumn.COEFFICIENT].to_numpy(),
+    )
+    _warn_dropped(h, pl.Series(values), tables.quad[InternalColumn.COEFFICIENT], 'quadratic objective')
 
     order = np.lexsort((lower, upper))
     starts = np.zeros(tables.column_count + 1, dtype=np.int32)
@@ -198,11 +202,11 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
     and without a copy.
     """
     _, cut = h.getOptionValue('small_matrix_value')
-    shown = pl.col('shown').abs()
+    shown = pl.col(InternalColumn.COEFFICIENT).abs()
     count, low, high = (
-        pl.LazyFrame({'compared': compared, 'shown': coefficients})
-        .filter(pl.col('compared').abs().is_between(0.0, cut, closed='right'))
-        .select(pl.len(), shown.min().alias('low'), shown.max().alias('high'))
+        pl.LazyFrame({InternalColumn.SOLVER_COEFFICIENT: compared, InternalColumn.COEFFICIENT: coefficients})
+        .filter(pl.col(InternalColumn.SOLVER_COEFFICIENT).abs().is_between(0.0, cut, closed='right'))
+        .select(pl.len(), shown.min().alias(InternalColumn.LOW), shown.max().alias(InternalColumn.HIGH))
         .pipe(collected)
         .row(0)
     )

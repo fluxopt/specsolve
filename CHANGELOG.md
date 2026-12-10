@@ -7,6 +7,13 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))
+- fix(api)!: reading a name a result does not hold raises SpecsolveError, as a sweep does, rather than KeyError, and Record.solve_status is gone ([#2388](https://github.com/fluxopt/specsolve/pull/2388))
+- fix(api)!: write takes path, as Model.write does, and both return the path written; a solver is named by keyword, as solve_over names it ([#2387](https://github.com/fluxopt/specsolve/pull/2387))
+- fix(archive)!: an archive stores its spec once, beside answer/, and no longer a second copy inside it, at answer layout 7 ([#2386](https://github.com/fluxopt/specsolve/pull/2386))
+- fix(api)!: tidy returns a dimension as its labels alone, in position order, without the specsolve_position column, and an archive stores it so at inputs layout 4 ([#2383](https://github.com/fluxopt/specsolve/pull/2383))
+- fix(api)!: an infeasible subsystem gives each constraint's sense once, in senses, and a variable's lower and upper bounds as two tables, so every table is its dimensions and value and a dimension called sense, constant or bound no longer collides with a column ([#2376](https://github.com/fluxopt/specsolve/pull/2376))
+- fix(engine): a dimension may be called __lag, __width or __offset, as any other name ([#2374](https://github.com/fluxopt/specsolve/pull/2374))
 - refactor(api): a build's timings name its steps variables and constraints ([#2366](https://github.com/fluxopt/specsolve/pull/2366))
 - docs(benchmarks): the benchmarks page shows numbers measured after the constant rename ([#2363](https://github.com/fluxopt/specsolve/pull/2363))
 - refactor(api): a constraint row's number is its constant rather than its rhs ([#2356](https://github.com/fluxopt/specsolve/pull/2356))

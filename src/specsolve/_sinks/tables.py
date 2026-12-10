@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, get_args
 import polars as pl
 from mathspec import program
 
-from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     import hashlib
@@ -79,43 +79,51 @@ SENSE_CODES: Mapping[program.ConstraintSense, int] = {
 #: [`SENSE_CODES`][] so a category's index *is* its code.
 SENSE = pl.Enum(list(SENSE_CODES))
 
+#: The letter MPS and Xpress both spell each [`SENSE_CODES`][] comparison with;
+#: a new sense raises here at import.
+SENSE_LETTERS: Mapping[str, str] = {sense: {'<=': 'L', '>=': 'G', '==': 'E'}[sense] for sense in SENSE_CODES}
+
+#: Whether a ``cols`` row takes whole values: every domain but ``continuous`` does.
+IS_INTEGRAL = pl.col(InternalColumn.DOMAIN) != 'continuous'
+
 
 @dataclass(frozen=True)
 class SinkTables:
     r"""The built model, as a sink sees it.
 
-    ``cols`` (lb, ub, vtype), ``obj`` (col, coeff), ``rows`` (row, sense, constant)
-    and ``matrix`` in CSR: ``(col, coeff)`` in row-major order, with
+    ``cols`` ``(LB, UB, DOMAIN)``, ``obj`` ``(COL, COEFFICIENT)``, ``rows``
+    ``(ROW, SENSE, CONSTANT)`` and ``matrix`` in CSR: ``(COL, COEFFICIENT)`` in
+    row-major order, each an [`InternalColumn`][specsolve._names.InternalColumn] member, with
     ``row_starts[r] : row_starts[r + 1]`` the half-open span row ``r`` owns.
     The objective constant lives outside the tables, having no column to
     attach to.
 
-    ``quad`` is the objective's quadratic part, in ``(col_l, col_r)`` order,
-    one row per **unordered pair** of columns: the objective contains
-    ``coeff · x[col_l] · x[col_r]``, whole. Three sinks spell that three ways —
+    ``quad`` is the objective's quadratic part, ``(SMALLER_COL, LARGER_COL,
+    COEFFICIENT)`` in that order, one row per **unordered pair** of columns: the
+    objective contains ``COEFFICIENT · x[SMALLER_COL] · x[LARGER_COL]``, whole. Three sinks spell that three ways —
     a Hessian is :math:`\frac12 x^\top Q x`, the LP section is divided by two,
     Gurobi takes :math:`x^\top Q x` — so the conversion belongs to whoever
     loads it. Empty for every affine model.
 
     ``qmatrix`` is the same form for the *rows* that carry one:
-    ``(row, col_l, col_r, coeff)``. Its rows are a **contiguous tail** of the
+    ``(ROW, SMALLER_COL, LARGER_COL, COEFFICIENT)``. Its rows are a **contiguous tail** of the
     row indices, beginning at [`linear_row_count`][] — the engine builds
     quadratic coefficients last — so a sink holding linear and quadratic rows
     in different objects reads its answer back as two runs, not a scatter. A
     row of the tail may own no pair, where every one it had summed to zero.
 
-    ``sos`` is ``(set, type, col, weight)`` in ``(set, weight)`` order, one row
+    ``sos`` is ``(SOS_SET, SOS_TYPE, COL, SOS_WEIGHT)`` in ``(SOS_SET, SOS_WEIGHT)`` order, one row
     per member. A sink may be unable to ingest it, as it may ``quad`` and
     ``qmatrix``: each is a *sink capability*, so a sink without it refuses a
     model that holds a row of that table.
 
     ``cols``, ``rows`` and ``matrix`` arrive in the solver's own order —
-    ``cols`` by column, the other two by row — and ``COL`` and ``ROW`` are
+    ``cols`` by column, the other two by row — and ``InternalColumn.COL`` and ``InternalColumn.ROW`` are
     contiguous ``0..n-1``, so they *are* the solver's indices: every dense vector is
     read positionally and no sink builds a mapping. **``cols`` carries no
-    ``COL`` and ``matrix`` no ``ROW``**: a ``cols`` row's position is its
+    ``InternalColumn.COL`` and ``matrix`` no ``InternalColumn.ROW``**: a ``cols`` row's position is its
     index, and a coefficient's row is where it sits between two starts;
-    [`matrix_chunk`][] spells them back out. ``obj`` keeps its ``COL``, being
+    [`matrix_chunk`][] spells them back out. ``obj`` keeps its ``InternalColumn.COL``, being
     sparse, and **carries no order contract**: its row order differs between
     two builds of one model, so anything that reads it must scatter it over the
     column index, as [`dense_columns`][] does.
@@ -159,14 +167,19 @@ class SinkTables:
         return self.matrix.slice(first, int(self.row_starts[hi]) - first)
 
     @cached_property
+    def has_integral(self) -> bool:
+        """Whether a column takes whole values ([`IS_INTEGRAL`][])."""
+        return bool(self.cols.select(IS_INTEGRAL.any()).item())
+
+    @cached_property
     def is_discrete(self) -> bool:
         """Whether the model is discrete: a column is integral, or a set restricts one."""
-        return bool(self.sos.height) or bool(self.cols.select((pl.col('vtype') != 'continuous').any()).item())
+        return bool(self.sos.height) or self.has_integral
 
     @cached_property
     def linear_row_count(self) -> int:
         """How many rows a sink may load as linear constraints: where the quadratic tail starts, or every row."""
-        return int(self.qmatrix[ROW][0]) if self.qmatrix.height else self.row_count
+        return int(self.qmatrix[InternalColumn.ROW][0]) if self.qmatrix.height else self.row_count
 
     def dense_columns(self, infinity: float) -> ColumnVectors:
         """The column vectors over the solver's index, ready to hand over unedited.
@@ -176,20 +189,25 @@ class SinkTables:
         produced — nothing aliases the built model.
         """
         prepared = self.cols.select(
-            _finite(pl.col('lb'), infinity).alias('lb'),
-            _finite(pl.col('ub'), infinity).alias('ub'),
-            (pl.col('vtype') != 'continuous').alias('integral'),
+            _finite(pl.col(InternalColumn.LB), infinity).alias(InternalColumn.LB),
+            _finite(pl.col(InternalColumn.UB), infinity).alias(InternalColumn.UB),
+            IS_INTEGRAL.alias(InternalColumn.INTEGRAL),
         )
         return ColumnVectors(
-            lb=prepared['lb'].to_numpy(),
-            ub=prepared['ub'].to_numpy(),
+            lb=prepared[InternalColumn.LB].to_numpy(),
+            ub=prepared[InternalColumn.UB].to_numpy(),
             cost=self._dense_cost(),
-            integral=prepared['integral'].to_numpy(),
+            integral=prepared[InternalColumn.INTEGRAL].to_numpy(),
         )
 
     def _dense_cost(self) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
         """The objective's linear coefficient per column, zero for a column in no term; ``obj`` is sparse and unordered."""
-        return _scattered(self.column_count, self.obj[COL].to_numpy(), self.obj[COEFF].to_numpy(), 0.0)
+        return _scattered(
+            self.column_count,
+            self.obj[InternalColumn.COL].to_numpy(),
+            self.obj[InternalColumn.COEFFICIENT].to_numpy(),
+            0.0,
+        )
 
     def dense_rows(self, infinity: float) -> RowVectors:
         """The row half of [`dense_columns`][], so a chunk of rows is a slice rather than a search.
@@ -201,16 +219,18 @@ class SinkTables:
         ``== 0`` that would be an equality the model never stated.
         """
         sided = self.rows.select(
-            ROW,
-            pl.col('sense').to_physical().cast(pl.UInt8).alias('op'),
-            'constant',
+            InternalColumn.ROW,
+            pl.col(InternalColumn.SENSE).to_physical().cast(pl.UInt8).alias(InternalColumn.SENSE_CODE),
+            InternalColumn.CONSTANT,
         )
         if sided.height == self.row_count:
-            return RowVectors(sense=sided['op'].to_numpy(), constant=sided['constant'].to_numpy())
-        at = sided[ROW].to_numpy()
+            return RowVectors(
+                sense=sided[InternalColumn.SENSE_CODE].to_numpy(), constant=sided[InternalColumn.CONSTANT].to_numpy()
+            )
+        at = sided[InternalColumn.ROW].to_numpy()
         return RowVectors(
-            sense=_scattered(self.row_count, at, sided['op'].to_numpy(), SENSE_CODES['>=']),
-            constant=_scattered(self.row_count, at, sided['constant'].to_numpy(), -infinity),
+            sense=_scattered(self.row_count, at, sided[InternalColumn.SENSE_CODE].to_numpy(), SENSE_CODES['>=']),
+            constant=_scattered(self.row_count, at, sided[InternalColumn.CONSTANT].to_numpy(), -infinity),
         )
 
     @cached_property
@@ -234,16 +254,16 @@ class SinkTables:
         """
         return _digest(
             f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(),
-            self.cols['vtype'].to_physical().to_numpy(),
-            self.quad[COL_L].to_numpy(),
-            self.quad[COL_R].to_numpy(),
-            self.qmatrix[ROW].to_numpy(),
-            self.qmatrix[COL_L].to_numpy(),
-            self.qmatrix[COL_R].to_numpy(),
-            self.qmatrix[COEFF].to_numpy(),
-            self.rows.filter(pl.col(ROW) >= self.linear_row_count)['constant'].to_numpy(),
-            self.rows['sense'].to_physical().to_numpy(),
-            self.matrix[COL].to_numpy(),
+            self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
+            self.quad[InternalColumn.SMALLER_COL].to_numpy(),
+            self.quad[InternalColumn.LARGER_COL].to_numpy(),
+            self.qmatrix[InternalColumn.ROW].to_numpy(),
+            self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
+            self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
+            self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
+            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
+            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
+            self.matrix[InternalColumn.COL].to_numpy(),
             self.row_starts,
             *(self.sos[column].to_numpy() for column in self.sos.columns),
         ).digest()
@@ -254,21 +274,29 @@ class SinkTables:
         The type is read off the first member, every member carrying the same
         one. Nothing here is pushed on an update: a set is [`structure`][].
         """
-        for members in self.sos.partition_by('set', maintain_order=True):
-            yield members.item(0, 'type'), members.get_column(COL), members.get_column('weight')
+        for members in self.sos.partition_by(InternalColumn.SOS_SET, maintain_order=True):
+            yield (
+                members.item(0, InternalColumn.SOS_TYPE),
+                members.get_column(InternalColumn.COL),
+                members.get_column(InternalColumn.SOS_WEIGHT),
+            )
 
     def quadratic_rows(self) -> Iterator[tuple[int, pl.DataFrame]]:
-        """Each row from [`linear_row_count`][] on, ascending, and the ``(col_l, col_r, coeff)`` coefficients it owns.
+        """Each row from [`linear_row_count`][] on, ascending, and the ``(SMALLER_COL, LARGER_COL, COEFFICIENT)`` coefficients it owns.
 
         One row at a time, since every API that takes a quadratic constraint
         takes one per call. A row of the tail whose every pair summed to zero
         owns none, and is still a row: ``0 >= 4`` is infeasible.
         """
         owned = {
-            int(row): coefficients.select(COL_L, COL_R, COEFF)
-            for (row,), coefficients in self.qmatrix.group_by(ROW, maintain_order=True)
+            int(row): coefficients.select(
+                InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL, InternalColumn.COEFFICIENT
+            )
+            for (row,), coefficients in self.qmatrix.group_by(InternalColumn.ROW, maintain_order=True)
         }
-        none = self.qmatrix.clear().select(COL_L, COL_R, COEFF)
+        none = self.qmatrix.clear().select(
+            InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL, InternalColumn.COEFFICIENT
+        )
         for row in range(self.linear_row_count, self.row_count):
             yield row, owned.get(row, none)
 
@@ -276,7 +304,7 @@ class SinkTables:
         """Each chunk of rows with the coefficients it owns — every sink's reader.
 
         A chunk is a ``slice`` by ``row_starts``, so nothing is sorted or
-        searched. A sink that needs the ``ROW`` indices asks
+        searched. A sink that needs the ``InternalColumn.ROW`` indices asks
         [`matrix_chunk`][] with the chunk's own range, so its spans and coefficients
         cannot disagree.
         """
@@ -284,11 +312,11 @@ class SinkTables:
             yield MatrixChunk(lo, hi, self._span(lo, hi), self.row_starts[lo:hi] - self.row_starts[lo])
 
     def matrix_chunk(self, lo: int, hi: int) -> pl.DataFrame:
-        """Rows ``[lo, hi)`` of the matrix with their ``ROW`` indices spelled back out of ``row_starts``."""
+        """Rows ``[lo, hi)`` of the matrix with their ``InternalColumn.ROW`` indices spelled back out of ``row_starts``."""
         import numpy as np
 
         rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(self.row_starts[lo : hi + 1]))
-        return self._span(lo, hi).with_columns(pl.Series(ROW, rows))
+        return self._span(lo, hi).with_columns(pl.Series(InternalColumn.ROW, rows))
 
 
 def _digest(head: bytes, *vectors: np.ndarray) -> hashlib.blake2b:

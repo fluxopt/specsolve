@@ -3,7 +3,7 @@
 A test takes a model from here, never from another test's module, and
 ``test_suite_layout.py`` holds the suite to that:
 
-    with sps.solve(*MIP.inputs, 'gurobi') as result: ...
+    with sps.solve(*MIP.inputs, solver_name='gurobi') as result: ...
 
 A ``Model`` declared here is in ``MODELS`` by being declared, and
 ``test_solver_conformance.py`` runs each of them on every installed solver. A

@@ -127,8 +127,8 @@ class TestAnLpStartsFromABasis:
     ):
         """The statuses cross in one vocabulary; a column gained starts at a bound, a row gained basic (#382)."""
         start = _basis_from(kind, solver_name, tmp_path)
-        cold_answer, cold = solved(*target, solver_name)
-        warm_answer, warm = solved(*target, solver_name, start=start)
+        cold_answer, cold = solved(*target, solver_name=solver_name)
+        warm_answer, warm = solved(*target, solver_name=solver_name, start=start)
         assert cold > 0, 'the model must make the simplex work, or warmth would be unobservable'
         if work == 'none':
             assert warm == 0, 'the basis an optimum ended on starts the same model at that optimum'

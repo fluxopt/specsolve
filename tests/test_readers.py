@@ -102,7 +102,7 @@ class TestWhatEachReaderReads:
 
         def solved(b: float) -> tuple[float, float]:
             sources = {'snapshot': pl.DataFrame({'snapshot': [0]}), 'b': pl.DataFrame({'snapshot': [0], 'value': [b]})}
-            with sps.solve(model, sources, solver_name) as answer:
+            with sps.solve(model, sources, solver_name=solver_name) as answer:
                 return answer.objective, answer.dual('floor')['value'].item()
 
         objective, dual = solved(1.0)
@@ -217,7 +217,7 @@ class TestWhereThereIsNoneToRead:
     def test_a_set_kept_as_a_set_has_no_duals_and_the_message_names_it(self, set_solver: str, rows: dict) -> None:
         """A solver that branches on the set prices nothing, though Gurobi hands back a dual vector."""
         with (
-            sps.solve(sos_spec(2) | rows, SOS_DATA, set_solver, outputs={'reduced_cost'}) as result,
+            sps.solve(sos_spec(2) | rows, SOS_DATA, solver_name=set_solver, outputs={'reduced_cost'}) as result,
             pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
         ):
             result.reduced_cost('take')
@@ -225,14 +225,14 @@ class TestWhereThereIsNoneToRead:
     def test_a_model_kept_as_sets_ends_on_no_basis(self, set_solver: str) -> None:
         """Xpress counted only integer columns as mixed-integer and read its trivial basis off a set as the answer's."""
         with (
-            sps.solve(sos_spec(2) | SOS_ROW, SOS_DATA, set_solver, outputs={'basis'}) as result,
+            sps.solve(sos_spec(2) | SOS_ROW, SOS_DATA, solver_name=set_solver, outputs={'basis'}) as result,
             pytest.raises(SpecsolveError, match='ended on no basis'),
         ):
             result.variable_basis('take')
 
     def test_a_solve_that_left_no_values_refuses_every_reader_in_the_solvers_wording(self, solver_name: str) -> None:
         """HiGHS returns a full-length vector of zeros whatever the status, so handing it back would read as an answer."""
-        with sps.solve(*INFEASIBLE.inputs, solver_name, outputs={'activity', 'reduced_cost'}) as result:
+        with sps.solve(*INFEASIBLE.inputs, solver_name=solver_name, outputs={'activity', 'reduced_cost'}) as result:
             assert (result.status, result.termination_condition) == ('warning', 'infeasible'), (
                 "an infeasible stop is a warning, in the solver's wording"
             )
@@ -252,15 +252,20 @@ class TestWhereThereIsNoneToRead:
             pytest.param('dual', 'ramp_dwn', "unknown constraint 'ramp_dwn'. Did you mean 'ramp_down'?", id='a-typo'),
             pytest.param('dual', 'zzz', 'Declared: ramp_down, ramp_up.', id='nothing-like-it'),
             pytest.param('reduced_cost', 'ramp_up', "unknown variable 'ramp_up'. Declared: p.", id='a-reduced-cost'),
+            pytest.param('primal', 'nope', "unknown variable 'nope'", id='a-primal'),
+            pytest.param('activity', 'zzz', "unknown constraint 'zzz'", id='an-activity'),
         ],
     )
     def test_reading_back_an_unknown_name_says_what_was_built(self, reader: str, asked: str, expected: str) -> None:
+        """One type for every unknown name, as a sweep raises, and its message printed as written (#2388)."""
         sources = {'t': [0, 1, 2], 'lim': pl.DataFrame({'t': [0, 1, 2], 'value': [10.0, 10.0, 10.0]})}
         with (
-            sps.solve(RAMP_BLOCK, sources, outputs={'reduced_cost'}) as sol,
-            pytest.raises(KeyError, match=re.escape(expected)),
+            sps.solve(RAMP_BLOCK, sources, outputs={'reduced_cost', 'activity'}) as sol,
+            pytest.raises(SpecsolveError, match=re.escape(expected)) as raised,
         ):
             getattr(sol, reader)(asked)
+        assert not isinstance(raised.value, KeyError), 'not a KeyError, whose str quotes the message'
+        assert str(raised.value).startswith('unknown '), 'the message as written, unquoted'
 
     def test_an_integer_answer_gives_the_duals_reason_archived_and_swept(self, tmp_path: Path) -> None:
         """Integrality is decidable, so the reason is archived once and every read names the variable (#78)."""
@@ -511,7 +516,7 @@ class TestWhatARowReadRefuses:
         [
             pytest.param('commit', {'t': 0, 'g': 'wind'}, SpecsolveError, 'built no row', id='a-row-a-where-removed'),
             pytest.param('commit', {'t': 0}, SpecsolveError, 'declared over', id='a-partial-coordinate'),
-            pytest.param('nope', {'t': 0, 'g': 'wind'}, KeyError, 'balance', id='an-unknown-constraint'),
+            pytest.param('nope', {'t': 0, 'g': 'wind'}, SpecsolveError, 'balance', id='an-unknown-constraint'),
             pytest.param(
                 'commit', {'t': '0', 'g': 'wind'}, SpecsolveError, 'Int64, and .* not one of its labels', id='a-string'
             ),
@@ -524,7 +529,7 @@ class TestWhatARowReadRefuses:
     def test_a_row_that_is_not_one_row_is_refused_in_our_own_words(
         self, name: str, coordinate: dict[str, object], refused: type[Exception], says: str
     ) -> None:
-        """A legal coordinate with no row, a partial one, and a label the dimension cannot hold, told in our words."""
+        """A legal coordinate with no row, a partial one, an unknown name (#2388) and a label the dimension cannot hold, told in our words."""
         spec = override(ROW_READER_COMMITMENT, **{'constraints.commit.where': 'p_max > 100'})
         with sps.build(spec, ROW_READER_COMMITMENT_DATA) as model, pytest.raises(refused, match=says):
             model.row(name, **coordinate)
@@ -544,51 +549,107 @@ ODD = {
     'objective': {'sense': 'minimize', 'expression': 'sum(u)'},
 }
 
+#: ``p``, at 5 or more, kept under ``q``, at 1 or less: a row and a bound on each side.
+BOTH_SIDES = {
+    'variables': {
+        'p': {'dims': [], 'bounds': {'lower': 5, 'upper': 10}},
+        'q': {'dims': [], 'bounds': {'lower': 0, 'upper': 1}},
+    },
+    'constraints': {'under': {'dims': [], 'expression': 'p - q <= 0'}},
+    'objective': {'sense': 'minimize', 'expression': 'p + q'},
+}
+
 
 class TestWhatTheSubsystemNames:
     def test_the_subsystem_is_the_row_and_the_bounds_that_conflict_in_the_last_solve(self, solver_name: str) -> None:
-        """Snapshot 1 asks 200 of two technologies capped at 100 and 50; new numbers move the conflict with them."""
+        """Snapshot 1 asks 200 of two technologies capped at 100 and 50; new numbers move the conflict with them.
+
+        Every table is its dimensions and ``value``: a sense is one per constraint, and a side is which table (#2376).
+        """
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
-            assert model.solve(solver_name).termination_condition == 'infeasible'
+            assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
             found = model.infeasible_subsystem()
             model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [200.0, 60.0]})})
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             assert model.metrics().solver_instances == 1, 'only numbers moved, so the solver kept the model'
             moved = model.infeasible_subsystem()
 
         assert list(found.constraints) == ['balance'], 'ramp and its 1000 are slack, so only the balance row conflicts'
-        assert found.constraints['balance'].to_dicts() == [{'snapshot': 1, 'sense': '==', 'constant': 200.0}], (
+        assert found.constraints['balance'].to_dicts() == [{'snapshot': 1, 'value': 200.0}], (
             'snapshot 0 asks 60, which either technology delivers, so it is not in the subsystem'
         )
-        assert list(found.bounds) == ['p'], 'p is the only variable'
-        assert found.bounds['p'].to_dicts() == [
-            {'snapshot': 1, 'tech': 'gas', 'bound': 'upper', 'value': 100.0},
-            {'snapshot': 1, 'tech': 'wind', 'bound': 'upper', 'value': 50.0},
-        ], 'both caps at snapshot 1, in label order, and no lower bound: the shortfall is on the upper side'
+        assert found.senses == {'balance': '=='}, 'one sense per constraint'
+        assert not found.lower, 'no lower bound: the shortfall is on the upper side'
+        assert list(found.upper) == ['p'], 'p is the only variable'
+        assert found.upper['p'].to_dicts() == [
+            {'snapshot': 1, 'tech': 'gas', 'value': 100.0},
+            {'snapshot': 1, 'tech': 'wind', 'value': 50.0},
+        ], 'both caps at snapshot 1, in label order'
+        tables = [*found.constraints.values(), *found.lower.values(), *found.upper.values()]
+        assert all(table.columns[-1] == 'value' for table in tables), 'value is the last column of every table'
+        assert all(not column.startswith('specsolve_') for table in tables for column in table.columns), (
+            'no reserved column reaches a caller'
+        )
         assert str(found).splitlines() == [
             'balance[snapshot=1] == 200',
             'p[snapshot=1, tech=gas] <= 100 (upper bound)',
             'p[snapshot=1, tech=wind] <= 50 (upper bound)',
-        ], 'one line per member, constraints first, then bounds, each at its coordinate'
-        assert moved.constraints['balance'].to_dicts() == [{'snapshot': 0, 'sense': '==', 'constant': 200.0}], (
-            'the shortfall moved to 0'
-        )
+        ], 'one line per member, constraints first, then lower bounds, then upper bounds, each at its coordinate'
+        assert moved.constraints['balance'].to_dicts() == [{'snapshot': 0, 'value': 200.0}], 'the shortfall moved to 0'
 
     def test_two_rows_that_conflict_with_no_bound_between_them(self, solver_name: str) -> None:
         """A conflict no bound takes part in, which HiGHS's default search, a check of bounds alone, misses."""
         with sps.build(*SHORT.inputs) as model:
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             found = model.infeasible_subsystem()
         assert {name: table.to_dicts() for name, table in found.constraints.items()} == {
-            'demand': [{'snapshot': 0, 'sense': '>=', 'constant': 3.0}],
-            'limit': [{'snapshot': 0, 'sense': '<=', 'constant': 1.0}],
+            'demand': [{'snapshot': 0, 'value': 3.0}],
+            'limit': [{'snapshot': 0, 'value': 1.0}],
         }, 'snapshot 0 asks at least 3 and at most 1; snapshot 1 is slack'
-        assert not found.bounds, "p's lower bound of zero is not needed for the conflict"
+        assert found.senses == {'demand': '>=', 'limit': '<='}, 'each constraint compares its own way'
+        assert not found.lower, "p's lower bound of zero is not needed for the conflict"
+        assert not found.upper, 'p has no upper bound'
+
+    def test_a_lower_and_an_upper_bound_come_back_in_their_own_tables(self, solver_name: str) -> None:
+        """``p`` at least 5 cannot stay under ``q`` at most 1: the row, p's lower bound and q's upper bound (#2376)."""
+        with sps.build(BOTH_SIDES, {}) as model:
+            assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
+            found = model.infeasible_subsystem()
+        assert found.senses == {'under': '<='}, 'the one row, compared its declared way'
+        assert {name: table.to_dicts() for name, table in found.lower.items()} == {'p': [{'value': 5.0}]}, (
+            "p's floor, in the lower table"
+        )
+        assert {name: table.to_dicts() for name, table in found.upper.items()} == {'q': [{'value': 1.0}]}, (
+            "q's cap, in the upper table"
+        )
+        assert str(found).splitlines() == ['under <= 0', 'p >= 5 (lower bound)', 'q <= 1 (upper bound)'], (
+            'the row, then the lower bound, then the upper bound'
+        )
+
+    @pytest.mark.parametrize('dim', ['sense', 'constant', 'bound'])
+    def test_a_dimension_may_be_named_like_a_column_the_subsystem_once_wrote(self, dim: str) -> None:
+        """Three words the tables once wrote beside the dimensions; a dimension of that name collided with them (#2376)."""
+        spec = {
+            'dimensions': {dim: {'dtype': 'int', 'ordered': True}},
+            'parameters': {'need': {'dims': [dim]}},
+            'variables': {'p': {'dims': [dim], 'bounds': {'lower': 0, 'upper': 1}}},
+            'constraints': {'demand': {'dims': [dim], 'expression': 'p >= need'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
+        }
+        sources = {dim: pl.DataFrame({dim: [0, 1]}), 'need': pl.DataFrame({dim: [0, 1], 'value': [3.0, 0.0]})}
+        with sps.build(spec, sources) as model:
+            model.solve()
+            found = model.infeasible_subsystem()
+        assert found.constraints['demand'].to_dicts() == [{dim: 0, 'value': 3.0}], 'the row at 0'
+        assert found.upper['p'].to_dicts() == [{dim: 0, 'value': 1.0}], 'the cap at 0'
+        assert str(found).splitlines() == [f'demand[{dim}=0] >= 3', f'p[{dim}=0] <= 1 (upper bound)'], (
+            'the dimension prints as a coordinate'
+        )
 
     def test_a_discrete_model_names_the_row_where_the_solver_finds_one(self, solver_name: str) -> None:
         """Integrality is what makes ``odd`` fail, and no sink reports it: the row is the whole report."""
         with sps.build(ODD, {'tech': pl.DataFrame({'tech': ['gas', 'wind']})}) as model:
-            assert model.solve(solver_name).termination_condition == 'infeasible'
+            assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
             try:
                 found = model.infeasible_subsystem()
             except SpecsolveError as refused:
@@ -596,4 +657,5 @@ class TestWhatTheSubsystemNames:
                 assert 'gurobi' in str(refused), 'the refusal names a sink that does find one'
                 return
         assert list(found.constraints) == ['odd'], 'spare is slack'
-        assert found.constraints['odd'].to_dicts() == [{'sense': '==', 'constant': 3.0}], 'a scalar row, no dims'
+        assert found.constraints['odd'].to_dicts() == [{'value': 3.0}], 'a scalar row, no dims'
+        assert found.senses == {'odd': '=='}, 'its sense stands beside it, once'

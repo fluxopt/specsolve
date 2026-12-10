@@ -20,7 +20,7 @@ class TestTheCertificate:
     def test_every_sink_signs_a_row_the_same_way(self, solver_name: str) -> None:
         """A driver reads a ray without asking who solved, one weight per row by the constraint's own coordinates."""
         with sps.build(*SHORT.inputs) as model:
-            answer = model.solve(solver_name, solver_options=SHORT.options[solver_name])
+            answer = model.solve(solver_name=solver_name, solver_options=SHORT.options[solver_name])
         assert answer.termination_condition == 'infeasible'
         demand = answer.dual_ray('demand')
         assert demand.columns == ['snapshot', 'value'], 'a ray is tidy over the dimensions of the constraint'
@@ -46,7 +46,7 @@ class TestWhereThereIsNoneToRead:
         if not SOLVERS[solver].is_available():
             pytest.skip(f'{solver} is not installed here')
         sources = {**SHORT.sources, 'need': pl.DataFrame({'snapshot': [0, 1], 'value': need})}
-        with sps.solve(SHORT.spec, sources, solver) as answer:
+        with sps.solve(SHORT.spec, sources, solver_name=solver) as answer:
             assert answer.termination_condition == termination
             with pytest.raises(SpecsolveError, match=names):
                 answer.dual_ray('demand')
@@ -54,10 +54,10 @@ class TestWhereThereIsNoneToRead:
     def test_a_ray_is_named_like_every_reader_released_with_the_primals_and_never_archived(
         self, tmp_path: Path
     ) -> None:
-        """An unknown name is a KeyError, a closed result says so, and an archive says how to get a ray."""
+        """An unknown name is a SpecsolveError (#2388), a closed result says so, and an archive says how to get a ray."""
         with sps.build(*SHORT.inputs) as model:
             answer = model.solve(archive=tmp_path / 'short')
-        with pytest.raises(KeyError):
+        with pytest.raises(SpecsolveError):
             answer.dual_ray('nope')
         answer.close()
         with pytest.raises(SpecsolveError, match='closed'):

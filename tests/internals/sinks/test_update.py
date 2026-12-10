@@ -19,7 +19,7 @@ from polars.testing import assert_frame_equal
 import specsolve as sps
 from specsolve import _api
 from specsolve._engine import assembly
-from specsolve._names import COL
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from tests.conftest import (
     UPDATE_COORDINATES,
@@ -272,7 +272,7 @@ def _same_tables(got: Any, want: Any) -> None:
     """Two sets of sink tables hold the same model: every table alike, a sum in another order alike to its last bits."""
     for table in ('cols', 'rows', 'matrix', 'qmatrix', 'quad', 'sos'):
         assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
-    assert_frame_equal(got.obj.sort(COL), want.obj.sort(COL), rel_tol=1e-12, abs_tol=0.0)
+    assert_frame_equal(got.obj.sort(InternalColumn.COL), want.obj.sort(InternalColumn.COL), rel_tol=1e-12, abs_tol=0.0)
     assert (got.row_starts == want.row_starts).all(), 'the matrix rows start elsewhere'
     assert (got.column_count, got.row_count) == (want.column_count, want.row_count), 'another shape'
     assert got.objective_constant == pytest.approx(want.objective_constant, rel=1e-12), 'another constant'
@@ -460,10 +460,12 @@ class TestAChangeOfNumbersAlone:
             sps.build(spec, UPDATE_ROLE_DATA) as model,
             sps.build(spec, UPDATE_ROLE_DATA | _roles(eff=[0.5, 2.0])) as reference,
         ):
-            model.solve('gurobi')
-            got = model.update(_roles(eff=[0.5, 2.0])).solve('gurobi').objective
+            model.solve(solver_name='gurobi')
+            got = model.update(_roles(eff=[0.5, 2.0])).solve(solver_name='gurobi').objective
             _same_tables(model._built.tables, reference._built.tables)
-            assert got == pytest.approx(reference.solve('gurobi').objective, rel=1e-6), 'a fresh build answers alike'
+            assert got == pytest.approx(reference.solve(solver_name='gurobi').objective, rel=1e-6), (
+                'a fresh build answers alike'
+            )
             assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
         assert not spliced, 'a quadratic row was read again on the old indices'
 
@@ -539,15 +541,15 @@ class TestWhenTheSolverIsLoadedAgain:
             close(self)
 
         with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model, sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as fresh:
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             with monkeypatch.context() as patched:
                 patched.setattr(member, '_change_coefficients', stop_after_one)
                 patched.setattr(member, 'close', counted)
                 with pytest.raises(KeyboardInterrupt):
-                    model.update(_roles(eff=[2.0, 2.0])).solve(solver_name)
+                    model.update(_roles(eff=[2.0, 2.0])).solve(solver_name=solver_name)
             assert len(closed) == 1, 'the solver the push stopped on was closed once'
-            got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name).objective
-            assert got == pytest.approx(fresh.solve(solver_name).objective), 'a fresh build answers alike'
+            got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name=solver_name).objective
+            assert got == pytest.approx(fresh.solve(solver_name=solver_name).objective), 'a fresh build answers alike'
 
 
 def _moved(given: Any) -> Any | None:

@@ -93,7 +93,7 @@ class TestTheRecordOfASolve:
     def test_a_result_hands_back_the_row_its_archive_writes_and_an_absent_objective_is_null(
         self, tmp_path: Path
     ) -> None:
-        """`result.record` is the record as a value; where nothing was reached the objective is null, never nan."""
+        """`result.record` is the record as a value; where nothing was reached the objective is null, never nan (#2386)."""
         with sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'case') as result:
             record = result.record
         written = Record(**pl.read_parquet(tmp_path / 'case' / 'answer' / 'record.parquet').row(0, named=True))
@@ -104,8 +104,7 @@ class TestTheRecordOfASolve:
             'format.json',
             'metrics.parquet',
             'record.parquet',
-            'spec.yaml',
-        ], 'the record, its cost, the spec and the layout it is in; no values, so no primal/, dual/ or expression/'
+        ], 'the record, its cost and the layout it is in; no values, so no primal/, dual/ or expression/'
 
     @pytest.mark.parametrize(
         ('objective', 'dual_bound', 'has_primal', 'expected'),
@@ -168,7 +167,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     ) -> None:
         """No branch-and-bound: read anyway, HiGHS reports 0.0 and Xpress -1e40, finite numbers that bound nothing."""
         pytest.importorskip(LIBRARY[solver_name])
-        with sps.solve(*model, solver_name, solver_options=options) as result:
+        with sps.solve(*model, solver_name=solver_name, solver_options=options) as result:
             record = result.record
         assert (record.termination_condition, record.dual_bound, record.optimality_gap) == (termination, None, None), (
             'a run with no search proves no bound and no gap'
