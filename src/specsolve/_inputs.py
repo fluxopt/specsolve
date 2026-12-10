@@ -21,7 +21,7 @@ from mathspec import to_spec
 from mathspec.program import Program
 
 from specsolve import _parquet as parquet
-from specsolve._names import VALUE, refuse_reserved
+from specsolve._names import VALUE, refuse_reserved, refuse_value
 from specsolve.errors import LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -121,12 +121,7 @@ def _refuse_reserved_names(program: Program) -> None:
 def _refuse_a_dimension_named_value(program: Program) -> None:
     """Refuse a dimension named ``value`` in any letter case: query engines read column names without case."""
     for name in program.dimensions:
-        if name.casefold() == VALUE:
-            raise SpecsolveError(
-                f"dimension '{name}' has the name of the column {VALUE!r}, which holds the numbers beside the "
-                f"dimensions in a parameter's table and in every table an answer comes back as. Query engines "
-                f'read column names without case, so the two columns would collide in any letter case. Rename it.'
-            )
+        refuse_value(name, f"dimension '{name}'")
 
 
 def expression_node(spec: Spec, expression: str | Mapping[str, object]) -> Expression:

@@ -20,7 +20,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import as_table, is_dense_array, is_multi_indexed
 from specsolve._messages import coordinates_text
-from specsolve._names import POSITION, VALUE
+from specsolve._names import POSITION, VALUE, Internal
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -463,10 +463,10 @@ def _broadcast(
 ) -> pl.LazyFrame:
     """One number over every coordinate of *dims*, in the column type of its Python type."""
     dtype = pl.Boolean if isinstance(value, bool) else pl.Int64 if isinstance(value, int) else pl.Float64
-    spread = pl.LazyFrame({'__one__': [0]})
+    spread = pl.LazyFrame({Internal.UNIT: [0]})
     for dim in dims:
         spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
-    return spread.drop('__one__').with_columns(pl.lit(value, dtype=dtype).alias(VALUE))
+    return spread.drop(Internal.UNIT).with_columns(pl.lit(value, dtype=dtype).alias(VALUE))
 
 
 def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> pl.Series:

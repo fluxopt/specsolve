@@ -15,11 +15,11 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._engine.relations import GROUP_RANK, GROUP_SIZE, Grouping, mapping, relation_join
-from specsolve._engine.scope import UNIT, join_on, missing_value, position_column
-from specsolve._engine.terms import PRESENT, Presence, where_present
+from specsolve._engine.relations import Grouping, mapping, relation_join
+from specsolve._engine.scope import join_on, missing_value
+from specsolve._engine.terms import Presence, where_present
 from specsolve._messages import position_out_of_range_message, short_groups_message
-from specsolve._names import CONSTANT, LABEL, VALUE
+from specsolve._names import CONSTANT, LABEL, VALUE, Internal
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -82,7 +82,7 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
 
 def _passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison) -> pl.LazyFrame:
     """How many rows of *atom*'s parameter it holds at, read over the parameter's own table as one value."""
-    own = scope.attached.parameters[atom.name].rename({VALUE: _parameter_alias(atom.name)})
+    own = scope.attached.parameters[atom.name].rename({VALUE: Internal.WHERE_PARAMETER.of(atom.name)})
     joined, holds = query_condition(scope, own, program.Mask(atom), tuple(atom.dims), (atom.name,))
     return joined.filter(holds.fill_null(value=False)).select(pl.len())
 
@@ -102,11 +102,6 @@ def _settled(scope: Scope, atom: program.ParameterDefined | program.ParameterCom
     return True if count == everywhere else None
 
 
-def _parameter_alias(parameter: str) -> str:
-    """The column a parameter's value is joined onto a condition query's table under."""
-    return f'__where {parameter}__'
-
-
 def query_condition(
     scope: Scope, table: pl.LazyFrame, mask: program.Mask, dims: tuple[str, ...], carried: tuple[str, ...] = ()
 ) -> tuple[pl.LazyFrame, pl.Expr]:
@@ -119,7 +114,7 @@ def query_condition(
     atoms = (program.ParameterComparison, program.ParameterDefined, program.VariableDefined)
     names = {a.name for a in mask.conjuncts if isinstance(a, atoms)}
     certain = frozenset(name for name in names if _false_without_a_row(mask, name, scope))
-    query = _ConditionQuery(scope, table, dims, certain, {_parameter_alias(name) for name in carried})
+    query = _ConditionQuery(scope, table, dims, certain, {Internal.WHERE_PARAMETER.of(name) for name in carried})
     condition = query.condition(mask.root)
     return query.table, condition
 
@@ -149,7 +144,7 @@ class _ConditionQuery:
         how: JoinStrategy = 'inner' if parameter in self.certain else 'left'
         subject = f"where-parameter '{parameter}'"
         return self._once(
-            _parameter_alias(parameter),
+            Internal.WHERE_PARAMETER.of(parameter),
             lambda f, alias: self.scope.parameter_join(f, parameter, self.dims, alias, subject, how),
         )
 
@@ -160,8 +155,9 @@ class _ConditionQuery:
         roles = shape.key or shape.roles
         assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
         value = pl.col(column) if column is not None else pl.lit(value=True)
+        read = (relation,) if column is None else (relation, column)
         return self._once(
-            f'__where relation {relation}.{column or ""}__',
+            Internal.WHERE_RELATION.of(*read),
             lambda f, alias: f.join(
                 self.scope.attached.relations[relation].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), value.alias(alias)
@@ -174,7 +170,7 @@ class _ConditionQuery:
     def _join_reduction(self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]) -> str:
         """The table a leaf reduces its own product to, joined on by *on*."""
         assert set(on) <= set(self.dims), f'where {label} is read outside the dimensions {list(self.dims)}'
-        alias = f'__where {label} {next(self.serial)}__'
+        alias = Internal.WHERE_REDUCTION.of(next(self.serial))
         return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
 
     def _joined_as_false_where_absent(
@@ -257,7 +253,7 @@ class _ConditionQuery:
             return defined
         given = self.scope.attached.given[p.name]
         flag = self._once(
-            f'__where given {p.name}__',
+            Internal.WHERE_GIVEN.of(p.name),
             lambda f, alias: join_on(f, given.with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'),
         )
         return pl.col(flag).fill_null(value=False) & defined
@@ -267,10 +263,10 @@ class _ConditionQuery:
         on = list(self.scope.program.variables[p.name].dims)
         coordinates = self.scope.variables[p.name].table.select(*on)
         if p.name in self.certain:
-            self._once(f'__where defined {p.name}__', lambda f, _: f.join(coordinates, on=on, how='semi'))
+            self._once(Internal.WHERE_DEFINED.of(p.name), lambda f, _: f.join(coordinates, on=on, how='semi'))
             return pl.lit(value=True)
         flag = self._once(
-            f'__where defined {p.name}__',
+            Internal.WHERE_DEFINED.of(p.name),
             lambda f, alias: f.join(
                 coordinates.unique().with_columns(pl.lit(value=True).alias(alias)), on=on, how='left'
             ),
@@ -290,11 +286,11 @@ class _ConditionQuery:
         grouping = Grouping.of(attached, p.name if p.partition is None else p.partition.along_dim, p.partition)
         assert set(grouping.keys) <= set(self.dims), f'position({p.name}) is read outside {list(self.dims)}'
         _refuse_an_unoccupied_position(attached, p, grouping)
-        target = pl.lit(p.position) if p.position >= 0 else pl.col(GROUP_SIZE) + p.position
-        offset = pl.col(GROUP_RANK) - target
-        partition = '' if p.partition is None else f' by {p.partition.name}{list(p.partition.grouped)}'
+        target = pl.lit(p.position) if p.position >= 0 else pl.col(Internal.GROUP_SIZE) + p.position
+        offset = pl.col(Internal.GROUP_RANK) - target
+        partition = () if p.partition is None else (p.partition.name, *p.partition.grouped)
         alias = self._once(
-            f'__where position {p.position} of {p.name}{partition}__',
+            Internal.WHERE_GROUP_OFFSET.of(p.position, p.name, *partition),
             lambda f, alias: f.join(
                 grouping.table.select(pl.col(LABEL).alias(p.name), *grouping.joined, offset.alias(alias)),
                 on=list(grouping.keys),
@@ -332,7 +328,7 @@ def _translated(scope: Scope, p: program.TranslatedCondition, on: tuple[str, ...
     """Where the operand holds *offset* coordinates back along ``along``, true-only: the vacated end has no row."""
     assert p.along in on, f"a shift along '{p.along}' is read at a table carrying it"
     grouping, passed = Grouping.of(scope.attached, p.along, None), narrowed(scope, on, p.operand).select(*on)
-    moved = pl.col(GROUP_RANK) + p.offset
+    moved = pl.col(Internal.GROUP_RANK) + p.offset
     return grouping.remap(passed.with_columns(pl.lit(value=True).alias(alias)), [alias], on, moved=moved)
 
 
@@ -367,7 +363,7 @@ def _refuse_an_unoccupied_position(attached: AttachedSources, p: program.Dimensi
             at = p.position + size if p.position < 0 else p.position
             raise DataError(position_out_of_range_message(p.name, p.op, p.position, at, size))
         return
-    sizes = grouping.table.select(*grouping.key, GROUP_SIZE).unique().pipe(collected)
+    sizes = grouping.table.select(*grouping.key, Internal.GROUP_SIZE).unique().pipe(collected)
     named = (row[0] if len(grouping.key) == 1 else row[:-1] for row in sizes.iter_rows() if row[-1] < needed)
     if short := sorted(str(group) for group in named):
         raise DataError(short_groups_message(p.name, p.partition.name, p.op, p.position, short))
@@ -413,7 +409,7 @@ class Placement:
 
     Attributes:
         dims: The entry's dimensions, in the order it declares them.
-        table: ``(dims…, index)`` in index order, ``([`UNIT`][], index)`` over
+        table: ``(dims…, index)`` in index order, ``([`Internal.UNIT`][], index)`` over
             no dimensions.
         start: The first solver index of the run.
         height: How many indices the run holds.
@@ -443,7 +439,7 @@ class Placement:
 
 
 def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl.DataFrame:
-    """``(dims…)`` or ``(UNIT)``: the coordinates *condition* admits, row-major, read once per scope.
+    """``(dims…)`` or ``(Internal.UNIT)``: the coordinates *condition* admits, row-major, read once per scope.
 
     A condition that leaves some dimensions free is read over the ones it
     reads, its survivors crossed with the rest ([`_spread`][]): the full
@@ -455,7 +451,7 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
         if condition_dims and len(condition_dims) < len(dims):
             scope.admitted[key] = _spread(scope, dims, condition_dims, admitted(scope, condition_dims, condition))
         else:
-            keys, position = dims or (UNIT,), '#position'
+            keys, position = dims or (Internal.UNIT,), '#position'
             kept = narrowed(scope, dims, condition).select(*keys, _position(scope, dims).alias(position))
             scope.admitted[key] = in_position_order(kept.pipe(collected), position).select(*keys).rechunk()
     return scope.admitted[key]
@@ -476,10 +472,10 @@ def table(
     [`admitted`][], the full product is never built to be narrowed.
 
     Returns:
-        ``(dims…, index)`` in index order, ``([`UNIT`][], index)`` over no
+        ``(dims…, index)`` in index order, ``([`Internal.UNIT`][], index)`` over no
         dimensions, each column in one chunk so it writes as one row group.
     """
-    keys, position = dims or (UNIT,), '#position'
+    keys, position = dims or (Internal.UNIT,), '#position'
     condition_dims = _condition_dims(dims, condition, presences)
     if presences and condition_dims and len(condition_dims) < len(dims):
         kept = table(scope, condition_dims, condition, position, 0, presences).select(*condition_dims)
@@ -511,7 +507,7 @@ def placement(
 
     Its presence is keyed by the dimensions *condition* reads where that says
     all the entry holds, and by all of them otherwise. A scalar's marker is
-    its [`UNIT`][] column renamed: a select of a literal alone is one row, so
+    its [`Internal.UNIT`][] column renamed: a select of a literal alone is one row, so
     an absent scalar would come back present.
     """
     height = table.height
@@ -523,7 +519,7 @@ def placement(
         kept = admitted(scope, condition_dims, condition)
         if kept.height * scope.attached.product_size(d for d in dims if d not in condition_dims) == height:
             return Placement(dims, table.lazy(), start, height, Presence(kept.lazy(), condition_dims, of=of))
-    coordinates = table.select(*dims) if dims else table.select(pl.col(UNIT).alias(PRESENT))
+    coordinates = table.select(*dims) if dims else table.select(pl.col(Internal.UNIT).alias(Internal.PRESENT))
     return Placement(dims, table.lazy(), start, height, Presence(coordinates.lazy(), dims, of=of))
 
 
@@ -537,7 +533,7 @@ def in_position_order(materialised: pl.DataFrame, position: str) -> pl.DataFrame
 def _numbered(ordered: pl.DataFrame, dims: tuple[str, ...], index: str, start: int) -> pl.DataFrame:
     """*ordered*'s coordinates numbered from *start* as *index*."""
     numbers = pl.int_range(start, start + pl.len(), dtype=pl.Int64).set_sorted().alias(index)
-    return ordered.select(*(dims or (UNIT,)), numbers).rechunk()
+    return ordered.select(*(dims or (Internal.UNIT,)), numbers).rechunk()
 
 
 def _condition_dims(
@@ -564,7 +560,9 @@ def _spread(
         on = seen if in_condition else ()
         if in_condition:
             seen = (*seen, *run)
-            part = survivors.lazy().select(*seen, *(scope.position_of(d).alias(position_column(d)) for d in run))
+            part = survivors.lazy().select(
+                *seen, *(scope.position_of(d).alias(Internal.POSITION_OF.of(d)) for d in run)
+            )
             if seen != condition_dims:
                 part = part.unique(maintain_order=True)
         else:
@@ -577,4 +575,4 @@ def _spread(
 
 def _position(scope: Scope, dims: tuple[str, ...]) -> pl.Expr:
     """Each coordinate's [position][specsolve._attached.Positions] off a product table's position columns."""
-    return scope.attached.positions(dims).of(lambda d: pl.col(position_column(d)))
+    return scope.attached.positions(dims).of(lambda d: pl.col(Internal.POSITION_OF.of(d)))

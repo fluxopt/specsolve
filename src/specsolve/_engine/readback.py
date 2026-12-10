@@ -28,7 +28,7 @@ from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
-from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE
+from specsolve._names import COEFF, COL, COL_L, COL_R, CONSTANT, ROW, VALUE, Internal
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.writers import Names
@@ -329,7 +329,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
 
     gaps, any_gap = carrier, pl.lit(False)
     for i, p in enumerate(terms):
-        column = f'__gap {i}__'
+        column = Internal.GAP.of(i)
         if p.dims:
             gap = p.table.filter(pl.col(CONSTANT).is_null()).select(*p.dims).unique()
             gaps = gaps.join(gap.with_columns(pl.lit(True).alias(column)), on=list(p.dims), how='left')

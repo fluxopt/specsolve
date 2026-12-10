@@ -25,10 +25,9 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import landing, mapping, relation_join, shift_keys, translate_term, window_term
-from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
+from specsolve._engine.relations import mapping, relation_join, shift_keys, translate_term, window_term
+from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import (
-    PRESENT,
     ExpressionTerms,
     Presence,
     Term,
@@ -46,7 +45,7 @@ from specsolve._engine.terms import (
     where_present,
 )
 from specsolve._messages import negative_window_message
-from specsolve._names import COEFF, COL, CONSTANT, LABEL, VALUE
+from specsolve._names import COEFF, COL, CONSTANT, LABEL, VALUE, Internal
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -164,7 +163,7 @@ class QueryBuilder:
         placement, attached = self.scope.variables[variable], self.scope.attached
         named = (e.name for e in (v.lower, v.upper) if isinstance(e, program.ParameterReference))
         for name in dict.fromkeys(named):
-            alias = f'__bound {name}__'
+            alias = Internal.BOUND.of(name)
             dims = tuple(self.scope.program.parameters[name].dims)
             if placement.dense and dims == placement.dims and attached.is_dense(name):
                 table = table.with_columns(attached.dense_values(name).alias(alias))
@@ -178,7 +177,7 @@ class QueryBuilder:
             if isinstance(e, program.Constant):
                 return pl.lit(float(e.value), dtype=pl.Float64)
             if isinstance(e, program.ParameterReference):
-                read = pl.col(f'__bound {e.name}__').cast(pl.Float64)
+                read = pl.col(Internal.BOUND.of(e.name)).cast(pl.Float64)
                 if self.scope.absent(e.name):
                     return read.fill_null(open_side)
                 fill = missing_value(self.scope.program, e.name)
@@ -211,7 +210,7 @@ class QueryBuilder:
         """
         dims = self.scope.program.parameters[name].dims
         table = self.scope.attached.parameters[name].select(*dims, pl.col(VALUE).cast(pl.Float64).alias(CONSTANT))
-        present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(PRESENT))
+        present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(Internal.PRESENT))
         presences = ()
         if self.scope.absent(name):
             if name not in self._sparse_dims:
@@ -242,7 +241,7 @@ class QueryBuilder:
         if self.solution is None:
             table = placement.table.select(*dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
             return Term(dims, table, 'linear', presences=presences).as_signed_variable(name, 1.0)
-        keys = dims or (UNIT,)
+        keys = dims or (Internal.UNIT,)
         share = self.solution.primal.slice(placement.start, placement.height).alias(CONSTANT)
         rows = placement.table.select(*keys).with_columns(share)
         if not placement.dense and not isinstance(entry.missing, str):
@@ -290,12 +289,12 @@ class QueryBuilder:
         """
         assert terms, 'an expression has at least one term'
         assert all(p.kind == 'constant' for p in terms), 'a read turns every variable into its value'
-        columns = [f'__term {i}__' for i in range(len(terms))]
+        columns = [Internal.TERM.of(i) for i in range(len(terms))]
         dims = self.scope.spanned(terms)
         for p, column in zip(terms, columns, strict=True):
             rows = join_on(rows, constant_scalar(p).rename({CONSTANT: column}), p.dims, 'left')
             if absent == 'spreads' and p.region is not None:
-                keys = list(dims or (UNIT,))
+                keys = list(dims or (Internal.UNIT,))
                 claimed = narrowed(self.scope, dims, p.region).select(*keys).with_columns(pl.lit(True).alias('#in'))
                 value = pl.when(pl.col('#in')).then(pl.col(column)).otherwise(0.0)
                 rows = rows.join(claimed, on=keys, how='left').with_columns(value.alias(column)).drop('#in')
@@ -332,7 +331,7 @@ class QueryBuilder:
         kept = tuple(a.dim(role) for role in a.kept)
         fine = (*kept, *a.added_dims)
         table = mapping(self.scope.attached.relations, a)
-        reachable = table.select(*kept, *(pl.col(landing(d)).alias(d) for d in a.added_dims)).unique()
+        reachable = table.select(*kept, *(pl.col(Internal.LANDING.of(d)).alias(d) for d in a.added_dims)).unique()
         if not p.presences:
             total = self.scope.attached.product_size(fine)
             reached = reachable.select(pl.len()).pipe(collected).item()
@@ -549,9 +548,13 @@ class _ExpressionQuery:
                 present = self.scope.product(divisor.dims).select(*divisor.dims)
                 present = present.join(zeros.select(*divisor.dims), on=list(divisor.dims), how='anti')
             else:
-                count = zeros.select(pl.len().alias('#zeros'))
-                present = pl.LazyFrame({PRESENT: [True]}).join(count, how='cross').filter(pl.col('#zeros') == 0)
-                present = present.select(PRESENT)
+                count = zeros.select(pl.len().alias(Internal.ZEROS))
+                present = (
+                    pl.LazyFrame({Internal.PRESENT: [True]})
+                    .join(count, how='cross')
+                    .filter(pl.col(Internal.ZEROS) == 0)
+                )
+                present = present.select(Internal.PRESENT)
             divisor = replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
         return map_terms(a, lambda p: combined(spread_term(self.scope, p, divisor.dims), divisor, '/'))
 
@@ -636,9 +639,12 @@ class _ExpressionQuery:
             join_columns = tuple(dict.fromkeys((*x.keys, *on)))
             complement = narrowed(self.scope, on, ~when)
             if not join_columns:
-                marks = [f.with_columns(pl.lit(True).alias(PRESENT)).select(PRESENT) for f in (x.table, complement)]
+                marks = [
+                    f.with_columns(pl.lit(True).alias(Internal.PRESENT)).select(Internal.PRESENT)
+                    for f in (x.table, complement)
+                ]
                 return Presence(pl.concat(marks).unique(), join_columns)
-            elsewhere = complement.select(*on) if on else complement.select(UNIT)
+            elsewhere = complement.select(*on) if on else complement.select(Internal.UNIT)
             widened = [self.scope.widen(x.table, x.keys, join_columns), self.scope.widen(elsewhere, on, join_columns)]
             return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns)
 

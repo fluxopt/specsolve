@@ -13,9 +13,9 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._engine.scope import UNIT, join_on
+from specsolve._engine.scope import join_on
 from specsolve._engine.terms import Presence, Term, refuse_a_term_without_the_dims
-from specsolve._names import CONSTANT, LABEL, POSITION, VALUE
+from specsolve._names import CONSTANT, LABEL, POSITION, VALUE, Internal
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -23,21 +23,12 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._engine.scope import Scope
 
-#: A coordinate's rank inside its [`Grouping`][] group, and the group's size.
-GROUP_RANK = '__pos in group__'
-GROUP_SIZE = '__group size__'
-
-
-def landing(dim: str) -> str:
-    """The column a dimension a relation join adds waits under until the one it drops is gone, as a self-map needs."""
-    return f'__landing {dim}__'
-
 
 def mapping(relations: Mapping[str, pl.LazyFrame], columns: program.JoinColumns) -> pl.LazyFrame:
-    """The relation as *columns* reads it: joined columns under their dimensions, added ones under [`landing`][]."""
+    """The relation as *columns* reads it: joined columns under their dimensions, added ones under [`Internal.LANDING`][]."""
     return relations[columns.name].select(
         *(pl.col(role).alias(columns.dim(role)) for role in columns.joined),
-        *(pl.col(role).alias(landing(columns.dim(role))) for role in columns.added),
+        *(pl.col(role).alias(Internal.LANDING.of(columns.dim(role))) for role in columns.added),
     )
 
 
@@ -52,7 +43,7 @@ def relation_join(
     gained = columns.added_dims
     keep = [d for d in have if d not in columns.dropped_dims]
     traded = table.join(mapping, on=list(columns.joined_dims), how='inner').select(
-        *keep, *(pl.col(landing(d)).alias(d) for d in gained), *carried
+        *keep, *(pl.col(Internal.LANDING.of(d)).alias(d) for d in gained), *carried
     )
     return traded, (*keep, *gained)
 
@@ -67,7 +58,7 @@ class Grouping:
         key: What identifies a group: *joined*, then the group-making columns.
         keys: What identifies a coordinate of *dimension*: it, then *joined*.
         columns: The first group column over each dimension a group is over.
-        table: ``(LABEL, POSITION, joined…, groups…, GROUP_RANK, GROUP_SIZE)``,
+        table: ``(LABEL, POSITION, joined…, groups…, Internal.GROUP_RANK, Internal.GROUP_SIZE)``,
             with no row for a coordinate in no group.
     """
 
@@ -88,11 +79,12 @@ class Grouping:
         labels = attached.dimensions[dimension]
         if partition is None:
             table = labels.table.with_columns(
-                pl.col(POSITION).alias(GROUP_RANK), pl.lit(labels.size, dtype=pl.Int64).alias(GROUP_SIZE)
+                pl.col(POSITION).alias(Internal.GROUP_RANK),
+                pl.lit(labels.size, dtype=pl.Int64).alias(Internal.GROUP_SIZE),
             )
             return cls(dimension, (), (), (dimension,), {}, table)
         joined = partition.joined_dims
-        groups = {f'__group {role}__': role for role in partition.grouped}
+        groups = {Internal.GROUP.of(role): role for role in partition.grouped}
         rows = attached.relations[partition.name].select(
             pl.col(partition.along).alias(LABEL),
             *(pl.col(role).alias(dim) for role, dim in zip(partition.joined, joined, strict=True)),
@@ -100,8 +92,8 @@ class Grouping:
         )
         key = (*joined, *groups)
         table = labels.table.join(rows, on=LABEL, how='inner').with_columns(
-            (pl.col(POSITION).rank('ordinal').over(key) - 1).cast(pl.Int64).alias(GROUP_RANK),
-            pl.len().over(key).cast(pl.Int64).alias(GROUP_SIZE),
+            (pl.col(POSITION).rank('ordinal').over(key) - 1).cast(pl.Int64).alias(Internal.GROUP_RANK),
+            pl.len().over(key).cast(pl.Int64).alias(Internal.GROUP_SIZE),
         )
         columns: dict[str, str] = {}
         for column, role in groups.items():
@@ -128,12 +120,16 @@ class Grouping:
         *prepared* adds the operator's own join between the two keyed sides.
         """
         dimension = self.dimension
-        incoming = self.table.select(pl.col(LABEL).alias(dimension), GROUP_RANK, *self.key, pl.col(GROUP_SIZE))
-        outgoing = self.table.select(pl.col(LABEL).alias(dimension), pl.col(GROUP_RANK).alias('#rank out'), *self.key)
+        incoming = self.table.select(
+            pl.col(LABEL).alias(dimension), Internal.GROUP_RANK, *self.key, pl.col(Internal.GROUP_SIZE)
+        )
+        outgoing = self.table.select(
+            pl.col(LABEL).alias(dimension), pl.col(Internal.GROUP_RANK).alias(Internal.POSITION_OUT), *self.key
+        )
         ranked = prepared(source.join(incoming, on=list(self.keys), how='inner').drop(dimension))
         return (
-            ranked.with_columns(moved.alias('#rank out'))
-            .join(outgoing, on=['#rank out', *self.key], how='inner')
+            ranked.with_columns(moved.alias(Internal.POSITION_OUT))
+            .join(outgoing, on=[Internal.POSITION_OUT, *self.key], how='inner')
             .select(*(d for d in dims if d != dimension), dimension, *carried)
         )
 
@@ -164,17 +160,17 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
     refuse_a_term_without_the_dims(p, [s.along], context, f'sum_back(along={s.along!r})')
     grouping = Grouping.of(scope.attached, s.along, s.partition)
     width = s.width if isinstance(s.width, str) else None
-    widths = _Amount.of(scope, grouping, width) if width is not None else None
+    widths = _Amount.of(scope, grouping, width, Internal.WIDTH) if width is not None else None
     lags = _lags(scope, s)
-    moved = pl.col(GROUP_RANK) + pl.col('#lag')
+    moved = pl.col(Internal.GROUP_RANK) + pl.col(Internal.LAG)
     if s.wrap:
-        moved = moved % pl.col(GROUP_SIZE)
+        moved = moved % pl.col(Internal.GROUP_SIZE)
 
     def lagged(table: pl.LazyFrame) -> pl.LazyFrame:
         table = table.join(lags, how='cross')
         if widths is None:
             return table
-        return join_on(table, widths.table, widths.keys, 'inner').filter(pl.col('#lag') < pl.col('#amount'))
+        return join_on(table, widths.table, widths.keys, 'inner').filter(pl.col(Internal.LAG) < pl.col(Internal.WIDTH))
 
     table = grouping.remap(p.table, p.carried, p.dims, moved=moved, prepared=lagged)
     if width is None or not scope.absent(width):
@@ -183,13 +179,13 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
 
 
 def _lags(scope: Scope, s: program.WindowSum) -> pl.LazyFrame:
-    """``#lag``, every lag up to the widest window the data asks for, and no more than the dimension has positions."""
+    """[`Internal.LAG`][], every lag up to the widest window the data asks for, and no more than the dimension has positions."""
     if isinstance(s.width, str):
         widest = int(scope.attached.parameters[s.width].select(pl.col(VALUE).max()).pipe(collected).item() or 0)
     else:
         widest = s.width
     return pl.LazyFrame(
-        {'#lag': pl.Series(range(min(widest, scope.attached.dimensions[s.along].size)), dtype=pl.Int64)}
+        {Internal.LAG: pl.Series(range(min(widest, scope.attached.dimensions[s.along].size)), dtype=pl.Int64)}
     )
 
 
@@ -199,7 +195,7 @@ def _widths_defined(scope: Scope, grouping: Grouping, name: str) -> Presence:
     Read off the grouping's table, which holds only the coordinates a
     partition places, and through the group column for a per-group width.
     """
-    widths = _Amount.of(scope, grouping, name)
+    widths = _Amount.of(scope, grouping, name, Internal.WIDTH)
     own = [key for key in widths.keys if key not in grouping.key]
     defined = join_on(grouping.table, widths.table, [key for key in widths.keys if key in grouping.key], 'inner')
     coordinates = defined.select(pl.col(LABEL).alias(grouping.dimension), *grouping.joined, *own).unique()
@@ -250,14 +246,14 @@ class _Edge:
             return cls(scope, s, grouping, None, tuple(dict.fromkeys((s.along, *grouping.joined))))
         offset_dims = tuple(d for d in scope.program.parameters[s.offset].dims if d not in grouping.columns)
         keys = tuple(dict.fromkeys((s.along, *offset_dims, *grouping.joined)))
-        return cls(scope, s, grouping, _Amount.of(scope, grouping, s.offset), keys)
+        return cls(scope, s, grouping, _Amount.of(scope, grouping, s.offset, Internal.OFFSET), keys)
 
     def remap(self, source: pl.LazyFrame, carried: Sequence[str], dims: tuple[str, ...]) -> pl.LazyFrame:
         """*source* moved by the offset inside its group; a named offset is one more join, on keys *source* carries."""
         s, offsets = self.shift, self.offsets
-        moved = pl.col(GROUP_RANK) + (pl.col('#amount') if isinstance(s.offset, str) else s.offset)
+        moved = pl.col(Internal.GROUP_RANK) + (pl.col(Internal.OFFSET) if isinstance(s.offset, str) else s.offset)
         if s.wrap:
-            moved = (moved % pl.col(GROUP_SIZE) + pl.col(GROUP_SIZE)) % pl.col(GROUP_SIZE)
+            moved = (moved % pl.col(Internal.GROUP_SIZE) + pl.col(Internal.GROUP_SIZE)) % pl.col(Internal.GROUP_SIZE)
 
         def offsetted(table: pl.LazyFrame) -> pl.LazyFrame:
             return table if offsets is None else join_on(table, offsets.table, offsets.keys, 'inner')
@@ -301,7 +297,7 @@ class _Edge:
         edge = self.coordinates(vacated=True)
         if beside is None:
             return self.scope.widen(edge, self.keys, (*others, along))
-        lines = beside.select(*others).unique() if others else beside.select(pl.col(along).alias(UNIT)).head(1)
+        lines = beside.select(*others).unique() if others else beside.select(pl.col(along).alias(Internal.UNIT)).head(1)
         return join_on(lines, edge, [d for d in self.keys if d in others], 'inner').select(*others, along)
 
     def coordinates(self, *, vacated: bool | None) -> pl.LazyFrame:
@@ -310,11 +306,11 @@ class _Edge:
         Exact complements, so a fill and the presence it implies agree on the edge.
         """
         s, grouping = self.shift, self.grouping
-        table, position, span = grouping.table, pl.col(GROUP_RANK), pl.col(GROUP_SIZE)
+        table, position, span = grouping.table, pl.col(Internal.GROUP_RANK), pl.col(Internal.GROUP_SIZE)
         if self.offsets is not None:
             on = [key for key in self.offsets.keys if key in grouping.key]
             table = join_on(table, self.offsets.table, on, 'inner')
-            offset = pl.col('#amount')
+            offset = pl.col(Internal.OFFSET)
         else:
             assert not isinstance(s.offset, str)
             offset = pl.lit(s.offset, dtype=pl.Int64)
@@ -328,7 +324,7 @@ class _Edge:
 
 @dataclass(frozen=True)
 class _Amount:
-    """A named offset's or width's values as ``#amount``, and the keys a [`Grouping`][]'s table reads them by.
+    """A named offset's or width's values under *column*, and the keys a [`Grouping`][]'s table reads them by.
 
     A grouped dimension is read under its group column, since no table
     carries it.
@@ -338,11 +334,11 @@ class _Amount:
     keys: list[str]
 
     @classmethod
-    def of(cls, scope: Scope, grouping: Grouping, name: str) -> _Amount:
+    def of(cls, scope: Scope, grouping: Grouping, name: str, column: Internal) -> _Amount:
         dims = scope.program.parameters[name].dims
         keys = [grouping.columns.get(d, d) for d in dims]
         table = scope.attached.parameters[name].select(
             *(pl.col(d).alias(key) for d, key in zip(dims, keys, strict=True)),
-            pl.col(VALUE).cast(pl.Int64).alias('#amount'),
+            pl.col(VALUE).cast(pl.Int64).alias(column),
         )
         return cls(table, keys)

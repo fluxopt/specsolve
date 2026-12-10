@@ -9,8 +9,8 @@ import specsolve as sps
 from specsolve import _collect as collect
 from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
-from specsolve._engine.scope import Scope, position_column
-from specsolve._names import COL
+from specsolve._engine.scope import Scope
+from specsolve._names import COL, Internal
 
 
 def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
@@ -62,7 +62,7 @@ class TestTheOrderATableIsCollectedIn:
         with sps.build(spec, {'a': list(range(2)), 'b': list(range(50))}) as model:
             built = model._built
             product = Scope(built.attached.program, built.attached, built.variables).product(('a', 'b')).pipe(collected)
-        positions = product.select(position_column('a'), position_column('b')).rows()
+        positions = product.select(Internal.POSITION_OF.of('a'), Internal.POSITION_OF.of('b')).rows()
         assert positions == sorted(positions), 'row-major: `a` varies slowest'
 
     def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):

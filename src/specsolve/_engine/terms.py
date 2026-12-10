@@ -21,17 +21,13 @@ import polars as pl
 from mathspec import program
 
 from specsolve._engine.scope import join_on
-from specsolve._names import COEFF, COL, COL_2, CONSTANT
+from specsolve._names import COEFF, COL, COL_2, CONSTANT, Internal
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from specsolve._engine.scope import Scope
-
-
-#: The one column of a scalar presence table: polars holds no table with rows and no columns.
-PRESENT = '__present__'
 
 
 @dataclass(frozen=True)
@@ -45,7 +41,7 @@ class Presence:
 
     Attributes:
         table: ``(keys…)``, one row per coordinate; with no key, the one
-            column [`PRESENT`][] and a row where the scalar is present.
+            column [`Internal.PRESENT`][] and a row where the scalar is present.
         keys: As few dimensions as say it, so narrowing by it joins few rows.
         unclaimed: The ``cases:`` regions that relaxed this presence: a
             coordinate outside all of them is present whatever *table* holds.
@@ -81,10 +77,10 @@ class Presence:
         if not self.unclaimed:
             if keys:
                 return table.join(self.table.select(keys), on=keys, how='semi')
-            return table.join(self.table.select(PRESENT), how='cross').drop(PRESENT)
+            return table.join(self.table.select(Internal.PRESENT), how='cross').drop(Internal.PRESENT)
         assert keys, 'a presence a region relaxed has a key'
-        present = '__in presence__'
-        flags = [f'__claimed {i}__' for i in range(len(self.unclaimed))]
+        present = Internal.IN_PRESENCE
+        flags = [Internal.CLAIMED.of(i) for i in range(len(self.unclaimed))]
         marked = table.join(
             self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(present)), on=keys, how='left'
         )
@@ -360,7 +356,7 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     report. Both sides' presences travel out: at a read *b* may be a variable
     at its primal.
     """
-    quadratic, operand = b.kind == 'linear', '__right operand__'
+    quadratic, operand = b.kind == 'linear', Internal.RIGHT_OPERAND
     right = b.table.rename({COL: COL_2, COEFF: operand} if quadratic else {CONSTANT: operand})
     joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':

@@ -34,10 +34,10 @@ from specsolve._collect import collected, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty, specialized_on
 from specsolve._engine.queries import QueryBuilder
-from specsolve._engine.scope import UNIT, Scope, join_on, missing_value
+from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
-from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW
+from specsolve._names import COEFF, COL, COL_2, COL_L, COL_R, CONSTANT, ROW, Internal
 from specsolve._sinks.tables import SENSE
 from specsolve.errors import DataError
 
@@ -438,7 +438,7 @@ class Assembly:
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
         """An empty entry's index table, one shared per dimensions and index: building it is most of such an entry's cost."""
         if (dims, index) not in self._empty_tables:
-            schema = {d: self.attached.dimensions[d].labels.dtype for d in dims} if dims else {UNIT: pl.Int64}
+            schema = {d: self.attached.dimensions[d].labels.dtype for d in dims} if dims else {Internal.UNIT: pl.Int64}
             self._empty_tables[dims, index] = pl.DataFrame(schema=schema | {index: pl.Int64})
         return self._empty_tables[dims, index]
 
@@ -782,19 +782,19 @@ def constant_query(
     accumulated = pl.lit(0.0, dtype=pl.Float64)
     gaps: dict[str, frozenset[str]] = {}
     for i, p in enumerate(terms):
-        column = f'__const {i}__'
+        column = Internal.TERM.of(i)
         rows = join_on(rows, constant_scalar(p).rename({CONSTANT: column}), p.dims, 'left')
         accumulated = accumulated - pl.col(column).fill_null(0.0)
         if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):
             continue
         gap = pl.col(column).is_null()
         if p.region is not None:
-            inside = f'__inside {i}__'
+            inside = Internal.CLAIMED.of(i)
             claimed = conditions.narrowed(scope, c.dims, p.region).select(*c.dims)
             rows = join_on(rows, claimed.with_columns(pl.lit(True).alias(inside)), c.dims, 'left')
             gap = gap & pl.col(inside).fill_null(False)
-        rows = rows.with_columns(gap.alias(f'__gap {i}__'))
-        gaps[f'__gap {i}__'] = p.parameters
+        rows = rows.with_columns(gap.alias(Internal.GAP.of(i)))
+        gaps[Internal.GAP.of(i)] = p.parameters
     built = rows.select(
         ROW,
         pl.lit(c.sense, dtype=SENSE).alias('sense'),

@@ -15,7 +15,7 @@ from specsolve._engine.conditions import Placement, admitted, narrowed
 from specsolve._engine.queries import QueryBuilder, Solution, _ExpressionQuery
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
-from specsolve._names import COEFF, COL, CONSTANT
+from specsolve._names import COEFF, COL, CONSTANT, Internal
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -686,7 +686,10 @@ class TestConditions:
 class TestTablesAndBounds:
     def test_a_table_cross_joins_its_dim_tables_and_carries_their_positions(self):
         table = narrowed(builder().scope, ('snapshot', 'generator'), None)
-        assert columns(table) == ['snapshot', '__position snapshot__', 'generator', '__position generator__']
+        positions = [Internal.POSITION_OF.of('snapshot'), Internal.POSITION_OF.of('generator')]
+        assert columns(table) == ['snapshot', positions[0], 'generator', positions[1]], (
+            'each dimension, then its position, in the order the product was asked for'
+        )
         assert 'CROSS' in query(table)
 
     def test_a_table_with_no_condition_has_nothing_to_filter(self):

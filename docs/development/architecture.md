@@ -386,7 +386,8 @@ solve's vectors out as a `Result`. `scope.py` sits under them all. `Model`
 leaves no model.
 
 **Tables are tidy.** The engine's own columns are named once, in `_names.py`,
-under the `specsolve_` prefix a dimension cannot take. Parameters are
+under the `specsolve_` prefix a dimension cannot take; a column a build adds
+for a while is an [internal column](#internal-names). Parameters are
 `(dims…, value)`. A variable's index table is `(dims…, COL)`. A linear expression is `(dims…, COL, COEFF)` plus a
 constant term. An absent coordinate is a missing row, and broadcasting is a join.
 
@@ -432,7 +433,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
 | `_collect.py` | how polars materialises a lazy table |
 | `_parquet.py` | every parquet file, through polars, or pyarrow where polars has none |
-| `_names.py` | the columns specsolve writes beside a spec's own |
+| `_names.py` | the columns specsolve writes beside a spec's own, and every internal column |
 | `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension, `Positions`, and the dense values read by position |
 | `_messages.py` | a wording two modules raise |
 | `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
@@ -512,6 +513,11 @@ The names the code uses for its own parts. The names a caller meets are in
   `cases:` block it covers (`terms.py`). A presence is the coordinates of a
   few key dimensions that something exists at, and it stands for every
   coordinate of the other dimensions.
+
+**Internal column**
+: A column a build adds to a table for a while and drops before a caller can
+  read it: a member of `_names.Internal`, one of several told apart by
+  `Internal.of`. The suite refuses a column name spelled anywhere else.
 
 **Admitted coordinates**
 : The coordinates of some dimensions that a condition admits, read off the
