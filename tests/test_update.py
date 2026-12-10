@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import re
-
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
@@ -296,7 +295,6 @@ class TestWhenTheSolverIsLoadedAgain:
                 'the refused push left no solver loaded, so the next solve loaded one'
             )
 
-    @pytest.mark.xfail(reason='the refusal gives the count and the range alone', strict=True)
     def test_a_coefficient_an_update_moves_to_the_highs_limit_is_named_by_its_constraint_and_coordinate(self):
         """The refusal of a coefficient pushed in place names its row as a load's does (PyPSA/linopy#1232)."""
         spec = {

@@ -19,7 +19,7 @@ from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.lp_file import LP_FILE_CAPABILITIES, write_lp_file
 from specsolve._sinks.mps_file import MPS_FILE_CAPABILITIES, write_mps_file
-from specsolve._sinks.solver import Solver
+from specsolve._sinks.solver import RefusedCoefficientError, Solver
 from specsolve._sinks.tables import SinkTables
 from specsolve._sinks.xpress import Xpress
 from specsolve.errors import SpecsolveError
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 __all__ = [
     'SOLVERS',
     'WRITERS',
+    'RefusedCoefficientError',
     'SinkTables',
     'Solver',
     'Writer',

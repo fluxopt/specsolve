@@ -14,7 +14,7 @@ from specsolve import _sinks as sinks
 from specsolve._answer import WHOLE, Answer
 from specsolve._answer.outputs import kinds_of
 from specsolve._answer.records import Record
-from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
+from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result, named_at
 from specsolve._collect import collected, collected_all
 from specsolve._engine import coverage, indices
 from specsolve._engine.assembly import declares_quadratic
@@ -99,6 +99,23 @@ def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -
         lower=bounds(InternalColumn.LB, found.lower),
         upper=bounds(InternalColumn.UB, found.upper),
     )
+
+
+def refused_at(model: BuiltModel, refused: sinks.RefusedCoefficientError) -> str:
+    """Where *refused* stands, as the refusal names it: `` They stand in c[t=1] (1e+16).``, for up to five.
+
+    Nothing for a refusal in the objective, which has no rows to name.
+    """
+    found = pl.DataFrame({InternalColumn.ROW: refused.rows, PublicColumn.VALUE: refused.values})
+    named = [
+        f'{named_at(name, dict(zip(table.columns[:-1], at, strict=True)))} ({value:.3g})'
+        for name, table in _members(model.attached, model.constraints, found, InternalColumn.ROW).items()
+        for *at, value in table.iter_rows()
+    ]
+    if not named:
+        return ''
+    more = f', and {len(named) - 5} more' if len(named) > 5 else ''
+    return f' They stand in {", ".join(named[:5])}{more}.'
 
 
 def _members(

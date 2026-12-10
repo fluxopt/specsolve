@@ -78,7 +78,7 @@ cases:
       says: >-
         refuses 1 quadratic objective coefficient(s) with an absolute value in [5e+14, 5e+14],
         at or above its large_matrix_value of 1e+15
-      unsaid: engine bug
+      unsaid: [engine bug, They stand in]
   - id: the-callers-large-matrix-value-decides-what-is-refused
     why: A caller who raises the cut to 1e17 has the 1e16 coefficient loaded and solved.
     spec: *row
@@ -91,8 +91,15 @@ cases:
     spec: *two_constraints_over_t
     sources: {t: [0, 1, 2], a: [1.0, 1.0e+16, 1.0]}
     call: solve
-    xfail: the refusal gives the count and the range alone
     expect:
       raises: SpecsolveError
       says: ['refuses 1 constraint coefficient(s)', 'They stand in c[t=1] (1e+16).']
       unsaid: floor[
+  - id: a-refusal-names-five-rows-and-counts-the-rest
+    why: Seven refused rows are named five at a time, in row order, and the other two are counted.
+    spec: *two_constraints_over_t
+    sources: {t: [0, 1, 2, 3, 4, 5, 6], a: [1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16]}
+    call: solve
+    expect:
+      raises: SpecsolveError
+      says: ['They stand in c[t=0] (1e+16), c[t=1] (1e+16), c[t=2] (1e+16), c[t=3] (1e+16), c[t=4] (1e+16), and 2 more.']

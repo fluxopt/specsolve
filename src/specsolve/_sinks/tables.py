@@ -157,6 +157,12 @@ class SinkTables:
             return iter([(0, linear)])
         return ranges(linear, budget, self.matrix.height / max(1, self.row_count))
 
+    def rows_of(self, entries: Ints) -> Ints:
+        """The row each of the matrix's *entries*, by position in ``matrix``, stands in."""
+        import numpy as np
+
+        return np.searchsorted(self.row_starts, entries, side='right') - 1
+
     def _span(self, lo: int, hi: int) -> pl.DataFrame:
         """The coefficients rows ``[lo, hi)`` own.
 
