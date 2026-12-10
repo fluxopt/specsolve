@@ -167,8 +167,8 @@ class QueryBuilder:
         """
         placement, attached = self.scope.variables[variable], self.scope.attached
         named = (e.name for e in (v.lower, v.upper) if isinstance(e, program.ParameterReference))
-        for name in dict.fromkeys(named):
-            alias = InternalColumn.BOUND_PARAMETER.of(name)
+        columns = {name: InternalColumn.BOUND_PARAMETER.of(i) for i, name in enumerate(dict.fromkeys(named))}
+        for name, alias in columns.items():
             dims = tuple(self.scope.program.parameters[name].dims)
             if placement.dense and dims == placement.dims and attached.is_dense(name):
                 table = table.with_columns(attached.dense_values(name).alias(alias))
@@ -182,7 +182,7 @@ class QueryBuilder:
             if isinstance(e, program.Constant):
                 return pl.lit(float(e.value), dtype=pl.Float64)
             if isinstance(e, program.ParameterReference):
-                read = pl.col(InternalColumn.BOUND_PARAMETER.of(e.name)).cast(pl.Float64)
+                read = pl.col(columns[e.name]).cast(pl.Float64)
                 if self.scope.absent(e.name):
                     return read.fill_null(open_side)
                 fill = missing_value(self.scope.program, e.name)

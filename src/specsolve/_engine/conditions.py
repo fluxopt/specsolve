@@ -23,7 +23,7 @@ from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Hashable, Iterable, Sequence
 
     from polars._typing import JoinStrategy
 
@@ -82,8 +82,8 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
 
 def _passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison) -> pl.LazyFrame:
     """How many rows of *atom*'s parameter it holds at, read over the parameter's own table as one value."""
-    own = scope.attached.parameters[atom.name].rename({VALUE: InternalColumn.WHERE_PARAMETER.of(atom.name)})
-    joined, holds = query_condition(scope, own, program.Mask(atom), tuple(atom.dims), (atom.name,))
+    own = scope.attached.parameters[atom.name]
+    joined, holds = query_condition(scope, own, program.Mask(atom), tuple(atom.dims), atom.name)
     return joined.filter(holds.fill_null(value=False)).select(pl.len())
 
 
@@ -103,48 +103,63 @@ def _settled(scope: Scope, atom: program.ParameterDefined | program.ParameterCom
 
 
 def query_condition(
-    scope: Scope, table: pl.LazyFrame, mask: program.Mask, dims: tuple[str, ...], carried: tuple[str, ...] = ()
+    scope: Scope, table: pl.LazyFrame, mask: program.Mask, dims: tuple[str, ...], carried: str | None = None
 ) -> tuple[pl.LazyFrame, pl.Expr]:
     """*table* with the condition's leaves joined on, and the condition as a boolean expression.
 
-    *table* already holds the parameters in *carried*. A name on the ``AND``
+    *table* already holds parameter *carried* under [`VALUE`][]. A name on the ``AND``
     spine whose absence alone makes the mask false is inner- or semi-joined.
     No join maintains order: its reader verifies it ([`in_position_order`][]).
     """
     atoms = (program.ParameterComparison, program.ParameterDefined, program.VariableDefined)
     names = {a.name for a in mask.conjuncts if isinstance(a, atoms)}
     certain = frozenset(name for name in names if _false_without_a_row(mask, name, scope))
-    query = _ConditionQuery(scope, table, dims, certain, {InternalColumn.WHERE_PARAMETER.of(name) for name in carried})
+    query = _ConditionQuery(scope, table, dims, certain)
+    if carried is not None:
+        query.once(InternalColumn.WHERE_PARAMETER, carried, lambda f, column: f.rename({VALUE: column}))
     condition = query.condition(mask.root)
     return query.table, condition
 
 
+#: Numbers every column a [`_ConditionQuery`][] joins on, across queries, so no two joins share one.
+_ATTACHED = itertools.count()
+
+
 @dataclass
 class _ConditionQuery:
-    """One call of [`query_condition`][]: each leaf joins what it compares onto *table* once, under an alias.
+    """One call of [`query_condition`][]: each leaf joins what it compares onto *table* once, under a numbered column.
 
-    *certain* are the names the condition is false without; *serial* numbers
-    the leaves that reduce a table, since two can reduce one differently.
+    A join is keyed by what its column holds and what it reads, so two leaves
+    share a column only where their keys are equal: a key holds everything
+    the joined table is computed from. *certain* are the names the condition
+    is false without.
     """
 
     scope: Scope
     table: pl.LazyFrame
     dims: tuple[str, ...]
     certain: frozenset[str]
-    joined: set[str]
-    serial: itertools.count[int] = field(default_factory=itertools.count)
+    columns: dict[tuple[InternalColumn, Hashable], str] = field(default_factory=dict)
 
-    def _once(self, alias: str, attach: Callable[[pl.LazyFrame, str], pl.LazyFrame]) -> str:
-        if alias not in self.joined:
-            self.table = attach(self.table, alias)
-            self.joined.add(alias)
-        return alias
+    def attach(self, holds: InternalColumn, attach: Callable[[pl.LazyFrame, str], pl.LazyFrame]) -> str:
+        """Join *attach* onto the table under a column of *holds* no other join has, and return the column."""
+        column = holds.of(next(_ATTACHED))
+        self.table = attach(self.table, column)
+        return column
+
+    def once(self, holds: InternalColumn, read: Hashable, attach: Callable[[pl.LazyFrame, str], pl.LazyFrame]) -> str:
+        """Join *attach* onto the table unless *holds* of *read* already is, and return the column it is read from."""
+        key = (holds, read)
+        if key not in self.columns:
+            self.columns[key] = self.attach(holds, attach)
+        return self.columns[key]
 
     def _join_parameter(self, parameter: str) -> str:
         how: JoinStrategy = 'inner' if parameter in self.certain else 'left'
         subject = f"where-parameter '{parameter}'"
-        return self._once(
-            InternalColumn.WHERE_PARAMETER.of(parameter),
+        return self.once(
+            InternalColumn.WHERE_PARAMETER,
+            parameter,
             lambda f, alias: self.scope.parameter_join(f, parameter, self.dims, alias, subject, how),
         )
 
@@ -155,9 +170,9 @@ class _ConditionQuery:
         roles = shape.key or shape.roles
         assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
         value = pl.col(column) if column is not None else pl.lit(value=True)
-        read = (relation,) if column is None else (relation, column)
-        return self._once(
-            InternalColumn.WHERE_RELATION.of(*read),
+        return self.once(
+            InternalColumn.WHERE_RELATION,
+            (relation, column),
             lambda f, alias: f.join(
                 self.scope.attached.relations[relation].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), value.alias(alias)
@@ -168,10 +183,9 @@ class _ConditionQuery:
         )
 
     def _join_reduction(self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]) -> str:
-        """The table a leaf reduces its own product to, joined on by *on*."""
+        """The table a leaf reduces its own product to, joined on by *on*, once per leaf: two can reduce one table differently."""
         assert set(on) <= set(self.dims), f'where {label} is read outside the dimensions {list(self.dims)}'
-        alias = InternalColumn.WHERE_REDUCTION.of(next(self.serial))
-        return self._once(alias, lambda f, a: join_on(f, build(a), on, 'left'))
+        return self.attach(InternalColumn.WHERE_REDUCTION, lambda f, a: join_on(f, build(a), on, 'left'))
 
     def _joined_as_false_where_absent(
         self, label: str, build: Callable[[str], pl.LazyFrame], on: tuple[str, ...]
@@ -252,8 +266,9 @@ class _ConditionQuery:
         if dtype == 'bool' or p.name not in self.scope.attached.given:
             return defined
         given = self.scope.attached.given[p.name]
-        flag = self._once(
-            InternalColumn.WHERE_GIVEN.of(p.name),
+        flag = self.once(
+            InternalColumn.WHERE_GIVEN,
+            p.name,
             lambda f, alias: join_on(f, given.with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'),
         )
         return pl.col(flag).fill_null(value=False) & defined
@@ -263,10 +278,11 @@ class _ConditionQuery:
         on = list(self.scope.program.variables[p.name].dims)
         coordinates = self.scope.variables[p.name].table.select(*on)
         if p.name in self.certain:
-            self._once(InternalColumn.WHERE_DEFINED.of(p.name), lambda f, _: f.join(coordinates, on=on, how='semi'))
+            self.once(InternalColumn.WHERE_DEFINED, p.name, lambda f, _: f.join(coordinates, on=on, how='semi'))
             return pl.lit(value=True)
-        flag = self._once(
-            InternalColumn.WHERE_DEFINED.of(p.name),
+        flag = self.once(
+            InternalColumn.WHERE_DEFINED,
+            p.name,
             lambda f, alias: f.join(
                 coordinates.unique().with_columns(pl.lit(value=True).alias(alias)), on=on, how='left'
             ),
@@ -288,9 +304,9 @@ class _ConditionQuery:
         _refuse_an_unoccupied_position(attached, p, grouping)
         target = pl.lit(p.position) if p.position >= 0 else pl.col(InternalColumn.GROUP_SIZE) + p.position
         offset = pl.col(InternalColumn.GROUP_RANK) - target
-        partition = () if p.partition is None else (p.partition.name, *p.partition.grouped)
-        alias = self._once(
-            InternalColumn.WHERE_GROUP_OFFSET.of(p.position, p.name, *partition),
+        alias = self.once(
+            InternalColumn.WHERE_GROUP_OFFSET,
+            (p.name, p.partition, p.position),
             lambda f, alias: f.join(
                 grouping.table.select(
                     pl.col(InternalColumn.LABEL).alias(p.name), *grouping.joined, offset.alias(alias)
