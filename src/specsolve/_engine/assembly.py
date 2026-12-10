@@ -638,10 +638,9 @@ class Assembly:
         constants, totals, shares = collected_groups(counted, sums, asked.values())
         refuse_undefined(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
-        spaces = [self.n_cols if keys == (InternalColumn.COL,) else None for keys in asked]
-        facts = collected_all(
-            _share_facts(share, keys, space) for keys, share, space in zip(asked, shares, spaces, strict=True)
-        )
+        column_space: dict[tuple[str, ...], int] = {(InternalColumn.COL,): self.n_cols}
+        spaces = [column_space.get(keys) for keys in asked]
+        facts = collected_all(map(_share_facts, shares, asked, spaces))
         collapsed = {
             keys: _collapsed(share, fact, keys, divisors, 'objective', space)
             for keys, share, fact, space in zip(asked, shares, facts, spaces, strict=True)
