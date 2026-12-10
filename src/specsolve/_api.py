@@ -382,8 +382,8 @@ class Model:
 
     def solve(
         self,
-        solver_name: str = 'highs',
         *,
+        solver_name: str = 'highs',
         solver_options: Mapping[str, object] | None = None,
         also_record: Sequence[str] | None = None,
         archive: str | Path | None = None,
@@ -604,7 +604,7 @@ class Model:
         self._clock.lap('archive')
         return landed
 
-    def write(self, path: str | Path, *, names: bool = False) -> None:
+    def write(self, path: str | Path, *, names: bool = False) -> Path:
         """Write the built model to *path*, in the format its suffix names.
 
         Args:
@@ -615,6 +615,9 @@ class Model:
                 ``!"#$%&'.;?@`{|}~`` and writes any other character as ``_``;
                 an entry with no dimensions is ``total()``. LP and MPS name a
                 model the same way either way.
+
+        Returns:
+            The path written.
 
         Raises:
             ValueError: A suffix nothing writes.
@@ -629,6 +632,7 @@ class Model:
         built = self._standing('to hand over')
         chosen.write(built.tables, path, readback.file_names(built) if names else NUMBERED)
         self._clock.lap('write')
+        return path
 
     def check_sink(self, sink: str, *, names: bool = False) -> None:
         """Refuse the built model where *sink* cannot take it; no solve, no file.
@@ -865,8 +869,8 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> Model:
 def solve(
     spec: SpecLike,
     sources: Mapping[str, Source],
-    solver_name: str = 'highs',
     *,
+    solver_name: str = 'highs',
     solver_options: Mapping[str, object] | None = None,
     also_record: Sequence[str] | None = None,
     archive: str | Path | None = None,
@@ -908,16 +912,16 @@ def solve(
 def write(
     spec: SpecLike,
     sources: Mapping[str, Source],
-    out: str | Path,
+    path: str | Path,
     *,
     names: bool = False,
 ) -> Path:
-    """Build *spec* and write it to *out*, in the format its suffix names.
+    """Build *spec* and write it to *path*, in the format its suffix names.
 
     Args:
         spec: As [`check`][] takes it.
         sources: As [`build`][] takes them.
-        out: Where to write; ``.lp`` and ``.mps`` ship, and name a model's
+        path: Where to write; ``.lp`` and ``.mps`` ship, and name a model's
             columns and rows the same way.
         names: Name each column and row by its entry and coordinate, as
             [`Model.write`][specsolve._api.Model.write] does.
@@ -931,11 +935,9 @@ def write(
             built model, naming the sinks that take it; or, with *names*, two
             coordinates of one entry that write as one name.
     """
-    out = Path(out)
-    sinks.writer(out.suffix.lower())
+    sinks.writer(Path(path).suffix.lower())
     with build(spec, sources) as model:
-        model.write(out, names=names)
-    return out
+        return model.write(path, names=names)
 
 
 @dataclass(frozen=True)

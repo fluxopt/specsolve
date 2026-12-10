@@ -628,7 +628,7 @@ def result(
                 **{kind: _output(model, kind, answer) for kind in kinds_of(outputs)},
             },
             reasons={} if no_duals is None else {'dual': {WHOLE: no_duals}},
-            wording=status.solver_wording,
+            solver_wording=status.solver_wording,
         ),
         _expressions=_expressions(model, answer.primal, answer.dual, no_duals, expression_node),
         _dual_rays=rays,

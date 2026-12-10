@@ -2456,7 +2456,7 @@ def test_every_grid_shape_builds_and_solves_where_highs_can(name: str) -> None:
     model = sps.build(spec(shape), tables(shape, 24))
     assert model.metrics().columns > 0
     if not shape.quadratic:
-        assert sps.solve(spec(shape), tables(shape, 24), 'highs').status == 'ok'
+        assert sps.solve(spec(shape), tables(shape, 24), solver_name='highs').status == 'ok'
 
 
 def test_an_ab_of_a_checkout_against_itself_builds_one_model() -> None:
