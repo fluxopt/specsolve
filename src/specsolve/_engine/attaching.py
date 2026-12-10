@@ -22,7 +22,7 @@ from specsolve._engine.coverage import divisors_of
 from specsolve._engine.scope import reads_as_zero
 from specsolve._engine.specialize import settle, specialized
 from specsolve._messages import negative_window_message
-from specsolve._names import AnswerColumn
+from specsolve._names import PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -99,12 +99,12 @@ def refuse_a_negative_window(attached: AttachedSources, name: str) -> None:
     """
     negative = (
         attached.parameters[name]
-        .filter(pl.col(AnswerColumn.VALUE) < 0)
-        .select(pl.col(AnswerColumn.VALUE).unique().sort())
+        .filter(pl.col(PublicColumn.VALUE) < 0)
+        .select(pl.col(PublicColumn.VALUE).unique().sort())
         .pipe(collected)
     )
     if negative.height:
-        raise DataError(negative_window_message(name, negative[AnswerColumn.VALUE].to_list()))
+        raise DataError(negative_window_message(name, negative[PublicColumn.VALUE].to_list()))
 
 
 def _filled(
@@ -120,11 +120,11 @@ def _filled(
             table
             if table.height
             else pl.DataFrame(
-                {AnswerColumn.VALUE: [value]}, schema={AnswerColumn.VALUE: table.schema[AnswerColumn.VALUE]}
+                {PublicColumn.VALUE: [value]}, schema={PublicColumn.VALUE: table.schema[PublicColumn.VALUE]}
             )
         )
     product = label_product({d: dimensions[d] for d in dims})
     filled = product.join(table.lazy(), on=list(dims), how='left', maintain_order='left').with_columns(
-        pl.col(AnswerColumn.VALUE).fill_null(value)
+        pl.col(PublicColumn.VALUE).fill_null(value)
     )
-    return filled.select(*dims, pl.col(AnswerColumn.VALUE).cast(table.schema[AnswerColumn.VALUE])).pipe(collected)
+    return filled.select(*dims, pl.col(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])).pipe(collected)

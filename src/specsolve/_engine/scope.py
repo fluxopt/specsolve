@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._names import AnswerColumn, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -117,7 +117,7 @@ class Scope:
         """
         entry = self.program.parameters[parameter]
         assert not set(entry.dims) - set(table_dims), f'{subject} has dimensions outside {list(table_dims)}'
-        values = self.attached.parameters[parameter].rename({AnswerColumn.VALUE: alias})
+        values = self.attached.parameters[parameter].rename({PublicColumn.VALUE: alias})
         if not entry.dims and how == 'left':
             null = pl.LazyFrame({alias: [None]}, schema={alias: values.collect_schema()[alias]})
             values = pl.concat([values, null]).head(1)

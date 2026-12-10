@@ -18,7 +18,7 @@ from specsolve._collect import collected
 from specsolve._engine.relations import Grouping
 from specsolve._engine.scope import join_on
 from specsolve._engine.terms import Presence, Term, refuse_a_term_without_the_dims
-from specsolve._names import AnswerColumn, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -125,7 +125,7 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
     width_name = s.width if isinstance(s.width, str) else None
     if width_name is not None:
         widest = int(
-            scope.attached.parameters[width_name].select(pl.col(AnswerColumn.VALUE).max()).pipe(collected).item() or 0
+            scope.attached.parameters[width_name].select(pl.col(PublicColumn.VALUE).max()).pipe(collected).item() or 0
         )
     else:
         assert not isinstance(s.width, str)
@@ -332,6 +332,6 @@ def _named_amount(scope: Scope, order: _Order, name: str, alias: str) -> tuple[p
     keys = [order.grouping.column_of(d) or d for d in dims]
     table = scope.attached.parameters[name].select(
         *(pl.col(d).alias(key) for d, key in zip(dims, keys, strict=True)),
-        pl.col(AnswerColumn.VALUE).cast(pl.Int64).alias(alias),
+        pl.col(PublicColumn.VALUE).cast(pl.Int64).alias(alias),
     )
     return table, keys

@@ -1,14 +1,15 @@
-"""The column names specsolve writes beside a spec's own, and the refusals that keep a spec from taking them.
+"""The column names specsolve gives beside a spec's own, and the refusals that keep a spec from taking them.
 
 Every column specsolve names is a member of one of two enums. An
 [`InternalColumn`][] is reserved: it carries [`RESERVED_PREFIX`][], so no declared
-name can take it, and no caller reads one. An [`AnswerColumn`][] is a plain word
-a caller reads in a table specsolve returns, under the name a docstring gives it.
+name can take it, and no caller sees one. A [`PublicColumn`][] is a plain word a
+caller writes in a source table or reads in a table specsolve returns, under the
+name a docstring gives it.
 
 There are two rules, and they differ in shape and in reach. Every declared
 name is refused where it starts with [`RESERVED_PREFIX`][], which covers every
 column specsolve adds under it. A dimension alone is refused where it is
-[`AnswerColumn.VALUE`][], the one whole name, because only a dimension becomes a column
+[`PublicColumn.VALUE`][], the one whole name, because only a dimension becomes a column
 beside it: a parameter or a variable called ``value`` is accepted.
 [`as_program`][specsolve._inputs.as_program] applies both, so
 [`check`][specsolve._api.check] and every other verb name the collision before
@@ -266,13 +267,14 @@ def refuse_reserved(name: str, which: str) -> None:
 
 
 @enum.unique
-class AnswerColumn(enum.StrEnum):
-    """Every plain-word column a caller reads in a table specsolve returns.
+class PublicColumn(enum.StrEnum):
+    """Every plain-word column a caller writes in a source table or reads in a table specsolve returns.
 
     Unlike an [`InternalColumn`][], a member is not reserved: a declared name
-    may be one, except that a dimension may not be [`VALUE`][specsolve._names.AnswerColumn.VALUE],
-    the one that stands beside a caller's dimensions. The others stand in
-    tables with no dimensions beside them, so nothing can collide with them.
+    may be one, except that a dimension may not be [`VALUE`][specsolve._names.PublicColumn.VALUE],
+    the one that stands beside a caller's dimensions, going in and coming out.
+    The others a caller only reads, in tables with no dimensions beside them,
+    so nothing can collide with them.
     """
 
     def __repr__(self) -> str:
@@ -280,7 +282,7 @@ class AnswerColumn(enum.StrEnum):
         return repr(self.value)
 
     VALUE = 'value'
-    """The numbers beside an entry's dimensions, in a parameter's table and in every table an answer comes back as."""
+    """The numbers beside an entry's dimensions: written in a source table, a parameter's or a start's, and read in every table an answer comes back as."""
 
     VARIABLE = 'variable'
     """The variable a term belongs to, in a [`ConstraintRow`][specsolve.types.ConstraintRow]'s terms."""
@@ -293,14 +295,14 @@ class AnswerColumn(enum.StrEnum):
 
 
 def refuse_value(name: str, which: str) -> None:
-    """Refuse *name*, which *which* describes, where it is [`AnswerColumn.VALUE`][] in any letter case.
+    """Refuse *name*, which *which* describes, where it is [`PublicColumn.VALUE`][] in any letter case.
 
     Raises:
         SpecsolveError: A name the ``value`` column would collide with.
     """
-    if name.casefold() == AnswerColumn.VALUE:
+    if name.casefold() == PublicColumn.VALUE:
         raise SpecsolveError(
-            f'{which} has the name of the column {AnswerColumn.VALUE!r}, which holds the numbers beside the dimensions '
+            f'{which} has the name of the column {PublicColumn.VALUE!r}, which holds the numbers beside the dimensions '
             f"in a parameter's table and in every table an answer comes back as. Query engines read column "
             f'names without case, so the two columns would collide in any letter case. Rename it.'
         )

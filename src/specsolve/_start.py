@@ -19,7 +19,7 @@ from specsolve._collect import collected
 from specsolve._encoding import read_values
 from specsolve._inputs import as_table
 from specsolve._messages import unknown_name_message
-from specsolve._names import AnswerColumn
+from specsolve._names import PublicColumn
 from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sweep.sweep import Sweep
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -142,7 +142,7 @@ def _read_by(reader: str, program: Program) -> tuple[str, Mapping[str, Variable]
 
 def _refuse_unknown_statuses(kind: str, name: str, table: pl.LazyFrame) -> None:
     """Refuse a basis status outside [`BASIS_STATUSES`][]."""
-    statuses = table.select(pl.col(AnswerColumn.VALUE).cast(pl.String).unique()).pipe(collected)[AnswerColumn.VALUE]
+    statuses = table.select(pl.col(PublicColumn.VALUE).cast(pl.String).unique()).pipe(collected)[PublicColumn.VALUE]
     if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES)):
         raise SpecsolveError(
             f"{kind} '{name}' gives the basis status {', '.join(map(repr, unknown))}, and a status is one of "
@@ -161,7 +161,7 @@ def _refuse_unknown_statuses_of(tables: Mapping[str, Mapping[str, Source]], prog
             continue
         per, _ = _read_by(reader, program)
         for name, obj in named.items():
-            if (table := as_table(obj)) is not None and AnswerColumn.VALUE in table.collect_schema().names():
+            if (table := as_table(obj)) is not None and PublicColumn.VALUE in table.collect_schema().names():
                 _refuse_unknown_statuses(_kind(reader, per), name, table)
 
 

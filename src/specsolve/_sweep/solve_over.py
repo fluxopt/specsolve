@@ -31,7 +31,7 @@ from specsolve._api import SolveOptions, attach_sources, build, check
 from specsolve._archive_layout import ANSWER_DIR, carried_sources, check_the_target, sweep_archive
 from specsolve._collect import collected
 from specsolve._inputs import as_spec, as_table
-from specsolve._names import AnswerColumn, refuse_reserved
+from specsolve._names import PublicColumn, refuse_reserved
 from specsolve._start import slice_starts
 from specsolve._sweep.axes import Axis, EachWindow, as_built, axis_from, carry_plan, sources_with_column
 from specsolve._sweep.sweep import SliceFiles, Sweep, one_key_type, refuse_another_sweep, sweep_manifest
@@ -356,7 +356,7 @@ def _archived_sources(
 def _uncut(program: Program, axis: Axis, name: str, table: pl.LazyFrame) -> pl.LazyFrame:
     """A source an [`EachLabel`][] sweep cuts, as its tidy columns with the axis column first."""
     declared = (
-        [*program.parameters[name].dims, AnswerColumn.VALUE]
+        [*program.parameters[name].dims, PublicColumn.VALUE]
         if name in program.parameters
         else program.relations[name].roles
     )
@@ -559,7 +559,7 @@ def _key_column(axis: Axis, program: Program) -> str:
             f'key_name={key_name!r} is a dimension the spec declares, so the slice key would collide '
             f'with a column the tables already carry. Name it something the spec does not use.'
         )
-    fixed = tuple(dict.fromkeys((AnswerColumn.VALUE, *Record._fields, *Metrics._fields)))
+    fixed = tuple(dict.fromkeys((PublicColumn.VALUE, *Record._fields, *Metrics._fields)))
     if key_name in fixed:
         raise SpecsolveError(
             f'key_name={key_name!r} is a column a sweep table carries ({", ".join(fixed)}), so the slice '

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import polars as pl
 
-from specsolve._names import AnswerColumn, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
@@ -503,7 +503,7 @@ def solver_vector(values: Any) -> pl.Series:  # pyrefly: ignore[explicit-any] â€
     A series rather than an ``(index, value)`` table: the read-back takes an
     entry's share by slicing.
     """
-    return pl.Series(AnswerColumn.VALUE, values, dtype=pl.Float64)
+    return pl.Series(PublicColumn.VALUE, values, dtype=pl.Float64)
 
 
 def _unchanged(

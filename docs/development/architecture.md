@@ -550,10 +550,11 @@ The names the code uses for its own parts. The names a caller meets are in
   table's label and position, the sink tables' columns, the archive's run,
   and every column a build adds for a while and drops. One of several is told
   apart by `InternalColumn.of`. The suite refuses such a name spelled, or built
-  from the prefix, anywhere else. No caller reads one: a table specsolve
-  returns holds plain words only, each a member of `_names.AnswerColumn`
-  (`value`, and a constraint row's `variable`, `coordinate` and `coefficient`),
-  and `value` is the one a dimension is refused.
+  from the prefix, anywhere else. No caller sees one. A column a caller sees
+  is a plain word, a member of `_names.PublicColumn`: `value`, which a caller
+  writes in a source table and reads in every table an answer comes back as,
+  and is the one name a dimension is refused, and a constraint row's
+  `variable`, `coordinate` and `coefficient`, which a caller only reads.
 
 **Carrier**
 : A table of one row per coordinate that values are joined onto: a

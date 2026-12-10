@@ -22,7 +22,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
 from specsolve._inputs import as_table
-from specsolve._names import AnswerColumn
+from specsolve._names import PublicColumn
 from specsolve._sources import declared_dtype_of, dimension_labels, in_microseconds, least_value, parameter_table
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
@@ -90,7 +90,7 @@ class Stitch:
         rest = [
             column
             for column in table.collect_schema().names()
-            if column not in (key_name, self.dim, AnswerColumn.VALUE)
+            if column not in (key_name, self.dim, PublicColumn.VALUE)
         ]
         kept = table.lazy().join(self.horizon.lazy(), on=[key_name, self.dim], how='semi')
         stitched = kept.drop(key_name).sort(self.dim, *rest)

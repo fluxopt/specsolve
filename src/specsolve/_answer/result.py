@@ -26,7 +26,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
-from specsolve._names import AnswerColumn
+from specsolve._names import PublicColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -79,10 +79,10 @@ def tidy_to_dataarray(table: pd.DataFrame, name: str) -> xr.DataArray:
     if importlib.util.find_spec('xarray') is None:
         raise ModuleNotFoundError(_NEEDS_THE_EXTRA.format(module='xarray'))
 
-    dims = [column for column in table.columns if column != AnswerColumn.VALUE]
+    dims = [column for column in table.columns if column != PublicColumn.VALUE]
     if not dims:
-        return table[AnswerColumn.VALUE].to_xarray().rename(name)
-    return table.set_index(dims).to_xarray()[AnswerColumn.VALUE].rename(name)
+        return table[PublicColumn.VALUE].to_xarray().rename(name)
+    return table.set_index(dims).to_xarray()[PublicColumn.VALUE].rename(name)
 
 
 def tidy_to_dataset(names: Sequence[str], one: Callable[[str], xr.DataArray]) -> xr.Dataset:
@@ -166,10 +166,10 @@ class ConstraintRow:
         """``p: 300 (|coef| 1…50)`` per variable, in the row's own term order."""
         import polars as pl
 
-        grouped = self.terms.group_by(AnswerColumn.VARIABLE, maintain_order=True).agg(
+        grouped = self.terms.group_by(PublicColumn.VARIABLE, maintain_order=True).agg(
             pl.len().alias('terms'),
-            pl.col(AnswerColumn.COEFFICIENT).abs().min().alias('low'),
-            pl.col(AnswerColumn.COEFFICIENT).abs().max().alias('high'),
+            pl.col(PublicColumn.COEFFICIENT).abs().min().alias('low'),
+            pl.col(PublicColumn.COEFFICIENT).abs().max().alias('high'),
         )
         return ', '.join(
             f'{variable}: {terms} (|coef| {_number(low)})'
@@ -211,12 +211,12 @@ class InfeasibleSubsystem:
     def __str__(self) -> str:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
-            f'{_named_at(name, _coordinate(member))} {self.senses[name]} {_number(member[AnswerColumn.VALUE])}'
+            f'{_named_at(name, _coordinate(member))} {self.senses[name]} {_number(member[PublicColumn.VALUE])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
         lines += [
-            f'{_named_at(name, _coordinate(member))} {sense} {_number(member[AnswerColumn.VALUE])} ({side} bound)'
+            f'{_named_at(name, _coordinate(member))} {sense} {_number(member[PublicColumn.VALUE])} ({side} bound)'
             for side, sense, bounds in (('lower', '>=', self.lower), ('upper', '<=', self.upper))
             for name, table in bounds.items()
             for member in table.iter_rows(named=True)
@@ -229,7 +229,7 @@ class InfeasibleSubsystem:
 
 def _coordinate(member: Mapping[str, object]) -> dict[str, object]:
     """A member row's dimensions: every column but ``value``."""
-    return {d: label for d, label in member.items() if d != AnswerColumn.VALUE}
+    return {d: label for d, label in member.items() if d != PublicColumn.VALUE}
 
 
 @dataclass(frozen=True)
