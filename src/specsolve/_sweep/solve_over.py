@@ -436,7 +436,10 @@ def _serially(
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
 ) -> Generator[tuple[Label, Answer], None, None]:
-    """Each slice's answer, off one model updated in place; the caller closes the generator to release the model."""
+    """Each slice's answer, off one model updated in place; the caller closes the generator to release the model.
+
+    A slice's metrics are its own solve's, although the model keeps summing across slices.
+    """
     model: Model | None = None
     carried = {rule.variable for rule in carry.values()}
     last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None = None
@@ -462,7 +465,7 @@ def _serially(
                     model = build(spec, current.sources)
                 else:
                     model.update(current.sources)
-                answer = _answers(model._solve(options, starts[position]))
+                answer = model._solve(options, starts[position])._whole().in_memory()
             else:
                 answer = archived
             primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
@@ -508,18 +511,6 @@ def _pooled(
         yield current.key, on_disk.write(position, current.key, answer) if on_disk is not None else answer
 
 
-def _answers(result: Result) -> Answer:
-    """One slice's answer as plain data, every declared expression evaluated now.
-
-    Its metrics are the result's, already its own share although a serial
-    fold's model keeps summing across slices.
-    """
-    assert result.metrics is not None, 'a solve always hands back its metrics'
-    if not result.has_primal:
-        return replace(result._answer, tables={}, reasons={})
-    return result._whole().in_memory()
-
-
 def _run_slice(
     spec: Spec,
     encoded: dict[str, Any],  # pyrefly: ignore[explicit-any] — what crossed to the worker
@@ -537,7 +528,7 @@ def _run_slice(
                 'and it crosses as parquet bytes.'
             )
     with build(spec, sources) as model, model._solve(options, start) as result:
-        answer = _answers(result)
+        answer = result._whole().in_memory()
         if not encode_out:
             return answer
         return replace(answer, tables={kind: _encode(named, {}) for kind, named in answer.tables.items()})
