@@ -504,6 +504,14 @@ class TestBuildSlice:
         with pytest.raises(sps.errors.SpecsolveError, match=re.escape(refusal)):
             sps.build_slice(WINDOW, stopped, axis, key, sweep=sps.scan_archive(tmp_path / 'runs'))
 
+    @pytest.mark.parametrize('opened', [sps.scan_archive, sps.read_archive], ids=['scanned', 'read'])
+    def test_a_carried_sweep_that_stopped_evaluates_the_slices_it_solved(self, opened, tmp_path):
+        """Past the window a carried sweep stopped at, nothing was built, so `evaluate` reads the windows before it (#NNNN)."""
+        _stopped_at_the_second_window(tmp_path / 'runs')
+        sweep = opened(tmp_path / 'runs')
+        per_window = sweep.evaluate('sum(p * cost)', per_window=True)
+        assert per_window[sweep.key_name].to_list() == [0], 'only the first window left a primal to read at'
+
     def test_an_archived_sweep_rebuilds_each_slice_with_the_carry_it_was_solved_with(self, tmp_path):
         """The first draw leaves `seed` at 0 so the second builds no `p`, which a rebuild from the first seed wanted."""
         sources = {
