@@ -116,7 +116,7 @@ class TestAnArchivedSolution:
         }, 'the row carries what the result itself reports, not a second reading of the solve'
 
     def test_an_export_writes_the_kinds_the_solve_answered_with(self, tmp_path):
-        """An integer variable leaves no duals, and an expression that reads one no value, so the export has neither."""
+        """An integer variable leaves no duals, and an expression that reads one no value, so the export has neither (#2386)."""
         with sps.solve(INTEGER, INTEGER_SOURCES, archive=tmp_path / 'case') as result:
             out = tmp_path / 'case' / 'answer'
             with pytest.raises(sps.errors.SpecsolveError):
