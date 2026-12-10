@@ -209,9 +209,9 @@ def _assess_coefficients(h: Any, compared: pl.Series, coefficients: pl.Series, w
     """
     _, small = h.getOptionValue('small_matrix_value')
     _, large = h.getOptionValue('large_matrix_value')
-    held = pl.col(InternalColumn.SOLVER_COEFFICIENT).abs()
+    magnitude = pl.col(InternalColumn.SOLVER_COEFFICIENT).abs()
     shown = pl.col(InternalColumn.COEFFICIENT).abs()
-    sides = {'dropped': held.is_between(0.0, small, closed='right'), 'refused': held >= large}
+    sides = {'dropped': magnitude.is_between(0.0, small, closed='right'), 'refused': magnitude >= large}
     dropped, low, high, refused, lowest, highest = (
         pl.LazyFrame({InternalColumn.SOLVER_COEFFICIENT: compared, InternalColumn.COEFFICIENT: coefficients})
         .select(

@@ -61,7 +61,7 @@ cases:
         at or above its large_matrix_value of 1e+15
       unsaid: engine bug
   - id: a-coefficient-at-the-highs-limit-is-refused/quadratic-objective
-    why: A square term of 5e14 is held by HiGHS at twice that, its cut, so it is refused as a row's coefficient is, and named by the model's own value.
+    why: HiGHS compares a square term of 5e14 at twice that, its cut, so it is refused as a row's coefficient is, and named by the model's own value.
     spec: *square
     sources: {a: {value: [5.0e+14]}}
     call: solve
