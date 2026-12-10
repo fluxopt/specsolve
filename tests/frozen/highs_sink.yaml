@@ -1,4 +1,5 @@
-# highs_sink: a coefficient under the cut HiGHS drops entries at is kept where it can be, and said to be dropped where not.
+# highs_sink: a coefficient under the cut HiGHS drops entries at is kept where it can be, and said to be dropped where not;
+# one at or above the cut it refuses a model at is refused by name, before the load.
 models:
   - &row
     parameters: {a: {dims: []}}
@@ -48,3 +49,34 @@ cases:
     expect:
       termination: infeasible
       warns: {category: SpecsolveWarning, says: 'in [5e-10, 5e-10], at or below its small_matrix_value of 1e-09'}
+  - id: a-coefficient-at-the-highs-limit-is-refused/constraint
+    why: HiGHS refuses a matrix holding 1e16 and keeps an empty model; the refusal names the value and the cut rather than an engine bug (PyPSA/linopy#1232).
+    spec: *row
+    sources: &over_the_highs_limit {a: {value: [1.0e+16]}}
+    call: solve
+    xfail: the refusal blames the engine and quotes the model status 'Not Set' rather than the coefficient
+    expect:
+      raises: SpecsolveError
+      says: >-
+        refuses 1 constraint coefficient(s) with an absolute value in [1e+16, 1e+16],
+        at or above its large_matrix_value of 1e+15
+      unsaid: engine bug
+  - id: a-coefficient-at-the-highs-limit-is-refused/quadratic-objective
+    why: A square term HiGHS holds at twice 1e16 is refused as a row's coefficient is.
+    spec: *square
+    sources: *over_the_highs_limit
+    call: solve
+    xfail: the refusal blames the engine and quotes the model status 'Not Set' rather than the coefficient
+    expect:
+      raises: SpecsolveError
+      says: >-
+        refuses 1 quadratic objective coefficient(s) with an absolute value in [1e+16, 1e+16],
+        at or above its large_matrix_value of 1e+15
+      unsaid: engine bug
+  - id: the-callers-large-matrix-value-decides-what-is-refused
+    why: A caller who raises the cut to 1e17 has the 1e16 coefficient loaded and solved.
+    spec: *row
+    sources: *over_the_highs_limit
+    call: solve
+    options: {large_matrix_value: 1.0e+17}
+    expect: {termination: optimal, objective: 1.0e-19}
