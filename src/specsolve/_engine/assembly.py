@@ -574,10 +574,10 @@ class Assembly:
         )
 
     def _linear_query(self, placement: indices.Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
-        """*linear* placed on the rows *placement* indexes as ``(row, col, coeff)``, stacked; ``None`` without a term.
+        """*linear* placed on the rows *placement* indexes as ``(ROW, COL, COEFFICIENT)``, stacked; ``None`` without a term.
 
         The stack is sorted in its query, on one integer ordered as
-        ``(row, col)`` is while the row and column counts multiply under 2^63,
+        ``(ROW, COL)`` is while the row and column counts multiply under 2^63,
         so its facts find it in order and it is not asked for again.
         """
         if not linear:
@@ -657,7 +657,7 @@ class Assembly:
         return join_on(placement.table, terms, p.dims, 'inner')
 
     def _quadratic_query(self, placement: indices.Placement, quadratic: Sequence[Term]) -> pl.LazyFrame | None:
-        """*quadratic* placed on the rows *placement* indexes as ``(row, col_l, col_r, coeff)``, stacked; ``None`` without a term.
+        """*quadratic* placed on the rows *placement* indexes as ``(ROW, SMALLER_COL, LARGER_COL, COEFFICIENT)``, stacked; ``None`` without a term.
 
         Pairs are ordered by column index, for [`_build_objective`][]'s
         reason: one row per unordered pair.
@@ -675,7 +675,7 @@ class Assembly:
         return pl.concat(tables)
 
     def _build_objective(self, o: program.Objective) -> tuple[pl.DataFrame, pl.DataFrame, float]:
-        """The objective's linear part as ``(col, coeff)``, its quadratic part as ``(col_l, col_r, coeff)`` and its constant.
+        """The objective's linear part as ``(COL, COEFFICIENT)``, its quadratic part as ``(SMALLER_COL, LARGER_COL, COEFFICIENT)`` and its constant.
 
         Rows landing on one column are summed here, because the sink tables'
         scatter keeps only the last write; the linear part needs no order.
