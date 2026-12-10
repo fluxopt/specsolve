@@ -159,7 +159,7 @@ class Sweep:
     #: so the column aggregates over the slices that solved.
     records: pl.DataFrame
     #: One [`Metrics`][specsolve._answer.records.Metrics] per slice, keyed as
-    #: [`records`][] is and in slice order — [`diagnostics`][specsolve._api.Model.diagnostics]
+    #: [`records`][] is and in slice order — [`Model.metrics`][specsolve._api.Model.metrics]
     #: one dimension wider, its counts and clocks only. Each row is the slice's
     #: own share: ``solves`` is ``1``, and ``solver_instances`` is ``1`` where
     #: the slice took a new solver. Under a serial fold the first slice does

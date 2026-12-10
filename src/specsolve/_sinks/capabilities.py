@@ -11,8 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from specsolve._names import InternalColumn
-
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -74,7 +72,7 @@ def required(tables: SinkTables) -> frozenset[Capability]:
     that take one.
     """
     built: dict[Capability, object] = {
-        'integrality': (tables.cols[InternalColumn.DOMAIN] != 'continuous').any(),
+        'integrality': tables.has_integral,
         'quadratic_objective': tables.quad.height,
         'quadratic_constraint': tables.qmatrix.height,
         'sos': tables.sos.height,

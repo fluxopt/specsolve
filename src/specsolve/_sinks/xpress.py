@@ -26,7 +26,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
     import numpy as np
@@ -43,9 +43,6 @@ _CONDITION_OF_SOL_STATUS = {
     3: 'infeasible',
     4: 'unbounded',
 }
-
-#: Each comparison as an Optimizer row type.
-_XPRESS_SENSE = {'<=': 'L', '>=': 'G', '==': 'E'}
 
 
 class Xpress(Solver):
@@ -106,7 +103,7 @@ class Xpress(Solver):
         linear = tables.linear_row_count
         coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
-            rowtype=np.array([_XPRESS_SENSE[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
+            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
             rhs=rows.constant[:linear],
             start=starts,
             colind=coefficients[InternalColumn.COL].to_numpy(),
@@ -232,7 +229,7 @@ class Xpress(Solver):
         rows, columns = np.asarray(rows, dtype=np.int64), np.asarray(columns, dtype=np.int64)
         sides = np.asarray(sides, dtype=str)
         return InfeasibleSubsystemIndices(
-            rows=rows[np.isin(np.asarray(senses, dtype=str), list(_XPRESS_SENSE.values()))],
+            rows=rows[np.isin(np.asarray(senses, dtype=str), list(SENSE_LETTERS.values()))],
             lower=columns[np.isin(sides, ['L', 'F'])],
             upper=columns[np.isin(sides, ['U', 'F'])],
         )

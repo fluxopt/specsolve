@@ -18,7 +18,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import ranges
+from specsolve._sinks.tables import IS_INTEGRAL, SENSE_LETTERS, ranges
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -232,7 +232,7 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
             f.write(b'OBJSENSE\n    MAX\n')
 
         f.write(b'ROWS\n N  obj\n')
-        sense = pl.col(InternalColumn.SENSE).replace_strict({'<=': 'L', '>=': 'G', '==': 'E'}, return_dtype=pl.String)
+        sense = pl.col(InternalColumn.SENSE).replace_strict(SENSE_LETTERS, return_dtype=pl.String)
         append_lines(tables.rows.lazy().select(pl.concat_str(pl.lit(' '), sense, pl.lit('  '), row)), f)
 
         f.write(b'COLUMNS\n')
@@ -273,7 +273,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
         .with_row_index(InternalColumn.COL, offset=lo)
         .with_columns(pl.col(InternalColumn.COL).cast(pl.Int32))
     )
-    integral = columns.filter(pl.col(InternalColumn.DOMAIN) != 'continuous')
+    integral = columns.filter(IS_INTEGRAL)
     name = pl.concat_str(pl.lit('    '), names.column(pl.col(InternalColumn.COL)))
     return _in_line_order(
         InternalColumn.COL,

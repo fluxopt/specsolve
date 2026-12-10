@@ -426,7 +426,7 @@ class Result:
         """The tables of *kind*, one this answer carries, or why they cannot be read: closed first, then the status."""
         self._unclosed(what)
         if not self.has_primal:
-            wording = f' ({self._answer.wording})' if self._answer.wording else ''
+            wording = f' ({self._answer.solver_wording})' if self._answer.solver_wording else ''
             raise NoSolutionError(
                 f'cannot read {what}: the solve terminated {self.termination_condition!r}'
                 f'{wording}, so there are no values to read. Test '

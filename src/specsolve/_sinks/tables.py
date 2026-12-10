@@ -33,6 +33,13 @@ SENSE_CODES: Mapping[program.ConstraintSense, int] = {
 #: The dtype of ``rows.sense``, each category's index its [`SENSE_CODES`][] code.
 SENSE = pl.Enum(list(SENSE_CODES))
 
+#: The letter MPS and Xpress both spell each [`SENSE_CODES`][] comparison with;
+#: a new sense raises here at import.
+SENSE_LETTERS: Mapping[str, str] = {sense: {'<=': 'L', '>=': 'G', '==': 'E'}[sense] for sense in SENSE_CODES}
+
+#: Whether a ``cols`` row takes whole values: every domain but ``continuous`` does.
+IS_INTEGRAL = pl.col(InternalColumn.DOMAIN) != 'continuous'
+
 
 @dataclass(frozen=True)
 class ColumnVectors:
@@ -56,30 +63,33 @@ class RowVectors:
 class SinkTables:
     r"""The built model, as a sink sees it.
 
-    ``cols`` (lb, ub, vtype), ``obj`` (col, coeff), ``rows`` (row, sense,
-    constant) and ``matrix`` in CSR: ``(col, coeff)`` in row-major order, row
-    ``r`` owning ``row_starts[r] : row_starts[r + 1]``. ``cols``, ``rows`` and
-    ``matrix`` arrive in the solver's own order and ``InternalColumn.COL`` and ``InternalColumn.ROW`` are
-    contiguous ``0..n-1``, so they *are* the solver's indices and no sink
-    builds a mapping. **``cols`` carries no ``InternalColumn.COL`` and ``matrix`` no
-    ``InternalColumn.ROW``**: [`matrix_chunk`][] spells them back out. ``obj`` is sparse and
+    ``cols`` ``(LB, UB, DOMAIN)``, ``obj`` ``(COL, COEFFICIENT)``, ``rows``
+    ``(ROW, SENSE, CONSTANT)`` and ``matrix`` in CSR: ``(COL, COEFFICIENT)`` in
+    row-major order, each an [`InternalColumn`][specsolve._names.InternalColumn]
+    member, row ``r`` owning ``row_starts[r] : row_starts[r + 1]``. ``cols``,
+    ``rows`` and ``matrix`` arrive in the solver's own order and ``COL`` and
+    ``ROW`` are contiguous ``0..n-1``, so they *are* the solver's indices and
+    no sink builds a mapping. **``cols`` carries no ``COL`` and ``matrix`` no
+    ``ROW``**: [`matrix_chunk`][] spells them back out. ``obj`` is sparse and
     **carries no order contract**, differing between two builds of one model,
     so a reader scatters it over the column index, as [`dense_columns`][]
     does.
 
-    ``quad`` is the objective's quadratic part, one row per **unordered pair**
-    of columns in ``(col_l, col_r)`` order: the objective contains
-    ``coeff · x[col_l] · x[col_r]`` whole. A Hessian is
-    :math:`\frac12 x^\top Q x`, the LP section is divided by two, Gurobi takes
-    :math:`x^\top Q x`, so the conversion belongs to whoever loads it.
+    ``quad`` is the objective's quadratic part, ``(SMALLER_COL, LARGER_COL,
+    COEFFICIENT)`` in that order, one row per **unordered pair** of columns:
+    the objective contains ``COEFFICIENT · x[SMALLER_COL] · x[LARGER_COL]``
+    whole. A Hessian is :math:`\frac12 x^\top Q x`, the LP section is divided
+    by two, Gurobi takes :math:`x^\top Q x`, so the conversion belongs to
+    whoever loads it.
 
-    ``qmatrix`` is the same form for the rows that carry one, ``(row, col_l,
-    col_r, coeff)``. Its rows are a **contiguous tail** of the row indices from
-    [`linear_row_count`][], so a sink holding linear and quadratic rows in
-    different objects reads its answer back as two runs. A row of the tail may
-    own no pair, where every one it had summed to zero.
+    ``qmatrix`` is the same form for the rows that carry one, ``(ROW,
+    SMALLER_COL, LARGER_COL, COEFFICIENT)``. Its rows are a **contiguous tail**
+    of the row indices from [`linear_row_count`][], so a sink holding linear
+    and quadratic rows in different objects reads its answer back as two runs.
+    A row of the tail may own no pair, where every one it had summed to zero.
 
-    ``sos`` is ``(set, type, col, weight)`` in ``(set, weight)`` order, one row
+    ``sos`` is ``(SOS_SET, SOS_TYPE, COL, SOS_WEIGHT)`` in ``(SOS_SET,
+    SOS_WEIGHT)`` order, one row
     per member.
     """
 
@@ -99,11 +109,14 @@ class SinkTables:
     objective_constant: float
 
     @cached_property
+    def has_integral(self) -> bool:
+        """Whether a column takes whole values ([`IS_INTEGRAL`][])."""
+        return bool(self.cols.select(IS_INTEGRAL.any()).item())
+
+    @cached_property
     def is_discrete(self) -> bool:
         """Whether the model is discrete: a column is integral, or a set restricts one."""
-        return bool(self.sos.height) or bool(
-            self.cols.select((pl.col(InternalColumn.DOMAIN) != 'continuous').any()).item()
-        )
+        return bool(self.sos.height) or self.has_integral
 
     @cached_property
     def linear_row_count(self) -> int:
@@ -123,7 +136,7 @@ class SinkTables:
                 self.obj[InternalColumn.COEFFICIENT].to_numpy(),
                 0.0,
             ),
-            integral=(self.cols[InternalColumn.DOMAIN] != 'continuous').to_numpy(),
+            integral=self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
         )
 
     def dense_rows(self, infinity: float) -> RowVectors:
@@ -180,7 +193,7 @@ class SinkTables:
         return digest.digest()
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
-        """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(col, coeff)`` coefficients they own, and the starts.
+        """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
 
         A start is the offset of a row's coefficients within the chunk, the
         last one the chunk's coefficient count. A row with no coefficients

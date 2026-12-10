@@ -64,7 +64,7 @@ class _ConstraintShare:
 
 @dataclass(frozen=True)
 class _ObjectiveShare:
-    """The objective's share of the sink tables: its linear part ``(col, coeff)``, quadratic part ``(col_l, col_r, coeff)`` and constant."""
+    """The objective's share of the sink tables: its linear part ``(COL, COEFFICIENT)``, quadratic part ``(SMALLER_COL, LARGER_COL, COEFFICIENT)`` and constant."""
 
     linear: pl.DataFrame
     quadratic: pl.DataFrame
@@ -218,7 +218,7 @@ class Assembly:
 
         Variables build in [`_variable_order`][]. Quadratic constraints build
         last, so their rows are a contiguous tail a sink takes as a slice. The
-        matrix and ``rows`` leave in ``(row, col)`` order, as ``SinkTables`` promises.
+        matrix and ``rows`` leave in ``(ROW, COL)`` order, as ``SinkTables`` promises.
         """
         variables = self.program.variables
         with in_memory(self.collects_in_memory):
@@ -523,7 +523,7 @@ class Assembly:
         )
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
-        """*linear* placed on *placement*'s rows as ``(row, col, coeff)``, sorted in its query; ``None`` without a term."""
+        """*linear* placed on *placement*'s rows as ``(ROW, COL, COEFFICIENT)``, sorted in its query; ``None`` without a term."""
         if not linear:
             return None
         tables = [
@@ -541,7 +541,7 @@ class Assembly:
         )
 
     def _quadratic_query(self, placement: Placement, quadratic: Sequence[Term]) -> pl.LazyFrame | None:
-        """*quadratic* placed on *placement*'s rows as ``(row, col_l, col_r, coeff)``, one row per unordered pair, sorted in its query; ``None`` without a term."""
+        """*quadratic* placed on *placement*'s rows as ``(ROW, SMALLER_COL, LARGER_COL, COEFFICIENT)``, one row per unordered pair, sorted in its query; ``None`` without a term."""
         if not quadratic:
             return None
         stacked = pl.concat(
@@ -765,7 +765,7 @@ def _spliced(table: pl.DataFrame, lo: int, hi: int, share: pl.DataFrame) -> pl.D
 
 
 def _respliced(matrix: pl.DataFrame, starts: Ints, lo: int, hi: int, share: pl.DataFrame) -> tuple[pl.DataFrame, Ints]:
-    """The CSR *matrix* and its *starts* with rows ``[lo, hi)`` owning *share*, ``(row, col, coeff)`` in that order.
+    """The CSR *matrix* and its *starts* with rows ``[lo, hi)`` owning *share*, ``(ROW, COL, COEFFICIENT)`` in that order.
 
     A coefficient that falls to zero leaves the matrix, so the rows after
     *hi* move by the difference.

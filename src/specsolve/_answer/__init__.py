@@ -134,7 +134,9 @@ class SolveStatus:
 
     termination_condition: str
     solver_wording: str = ''
-    #: Whether the solver reports an actual primal, which the condition does not say.
+    #: Whether the solver reports an actual primal, which the termination
+    #: condition does not say. Whether it can be read is [`is_readable`][],
+    #: which a record's and a result's ``has_primal`` hold.
     has_primal: bool = True
 
     @property
@@ -167,12 +169,12 @@ class Answer:
     tables: Mapping[str, Mapping[str, pl.LazyFrame]] = field(default_factory=dict)
     reasons: Reasons = field(default_factory=dict)
     #: What the solver called the outcome, which the record does not hold.
-    wording: str = ''
+    solver_wording: str = ''
 
     @property
     def status(self) -> SolveStatus:
-        """How the solve ended."""
-        return SolveStatus(self.record.termination_condition, self.wording, self.record.has_primal)
+        """How the solve ended, with the solver's own wording where it is known."""
+        return SolveStatus(self.record.termination_condition, self.solver_wording, self.record.has_primal)
 
     def sliced(self, key_name: str, key: Label) -> Answer:
         """This answer with its record and metrics rows naming the sweep slice they are."""
