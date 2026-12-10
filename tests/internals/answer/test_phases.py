@@ -74,6 +74,29 @@ class TestThePhasesAddUpToTheCall:
             'the answer carries its archived row'
         )
 
+    def test_a_pause_off_the_cpu_leaves_no_step_unclocked(
+        self,
+        dispatch_yaml: Path,
+        dispatch_table_inputs: dict[str, pl.DataFrame],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A runner that takes the CPU away after the last lap, as #2227 found on CI, is no step the laps missed."""
+        monkeypatch.setattr(_clock, 'perf_counter', time.process_time)
+        real = _clock.Clock.next_run
+
+        def paused(self: _clock.Clock) -> None:
+            time.sleep(0.004)
+            real(self)
+
+        monkeypatch.setattr(_clock.Clock, 'next_run', paused)
+        started = time.process_time()
+        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            model.solve(archive=tmp_path / 'case.zip')
+            wall = time.process_time() - started
+            kept = _clocks(model.metrics())
+        assert 0 <= wall - sum(kept.values()) < 0.001, f'a pause four times the slack is in no phase: {kept}, {wall}'
+
     def test_time_between_calls_is_in_no_phase(
         self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, pl.DataFrame]
     ) -> None:

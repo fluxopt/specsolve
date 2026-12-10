@@ -24,6 +24,24 @@ models:
     variables: {x: {dims: [g, t], bounds: {lower: 0, upper: 10}}}
     constraints: {link: {dims: [g, t], expression: 'x * shift(eff, along=t, offset=lead, edge=1) <= 10'}}
     objective: {sense: maximize, expression: 'sum(sum(x, over=g), over=t)'}
+  - &per_group_offset
+    dimensions: {t: {dtype: int, ordered: true}, period: {dtype: int, ordered: true}}
+    relations: {period_of: {key: t, values: period}}
+    parameters: {lead: {dims: [period], dtype: int}, v: {dims: [t]}}
+    variables: {p: {dims: [t], bounds: {lower: -100, upper: 100}}}
+    constraints:
+      reads: {dims: [t], expression: 'p == shift(v, along=t, offset=lead, within=period_of[period], edge=0)'}
+    objective: {sense: minimize, expression: sum(p)}
+  - &per_group_offset_terms
+    dimensions: {t: {dtype: int, ordered: true}, season: {dtype: str}}
+    relations: {season_of: {key: t, values: season, missing: absent}}
+    parameters: {lead: {dims: [season], dtype: int}, cap: {dims: [t]}}
+    variables:
+      level: {dims: [t], bounds: {lower: cap, upper: cap}}
+      take: {dims: [t], bounds: {lower: 0, upper: 100}}
+    constraints:
+      link: {dims: [t], expression: 'take <= shift(level, along=t, offset=lead, within=season_of[season], edge=0)'}
+    objective: {sense: maximize, expression: 'sum(take, over=t)'}
   - &per_entity_and_per_group
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}, season: {dtype: str}}
     relations: {season_of: {key: t, values: season}}
@@ -77,6 +95,14 @@ data:
   - &nested_data {t: [0, 1, 2, 3, 4], g: [a, b], c: {g: [a, b], value: [1.0, 2.0]}}
 
 cases:
+  - id: a-zero-edge-fills-the-boundary-and-not-an-absence-already-there
+    why: The row at t=0 is the vacated edge and is filled; t=2 reads a coordinate absent for its own reason and drops (#987).
+    spec: tests/frozen/models/narrowed_operand.yaml
+    patch: {constraints.link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0)'}}
+    sources: {t: [0, 1, 2], usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
+    call: both
+    lp: true
+    expect: {rows: 2, objective: 10.0}
   - id: an-operand-absent-at-every-coordinate-has-no-edge-to-fill
     why: With no coordinate the operand lacks its one line whole, as a wider operand lacks a line of its own, so no row reads the edge (#2310).
     spec: tests/frozen/models/narrowed_operand.yaml
@@ -107,6 +133,34 @@ cases:
     call: both
     lp: true
     expect: {rows: 3, objective: 25.0}
+  - id: a-per-group-offset-translates-each-group-by-its-own-lag
+    why: Two periods lead by one and by two, which no single offset reproduces (#1161).
+    spec: *per_group_offset
+    sources:
+      t: [0, 1, 2, 3, 4, 5]
+      period_of: {t: [0, 1, 2, 3, 4, 5], period: [2030, 2030, 2030, 2050, 2050, 2050]}
+      period: [2030, 2050]
+      lead: {period: [2030, 2050], value: [1, 2]}
+      v: {t: [0, 1, 2, 3, 4, 5], value: [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]}
+    call: both
+    lp: true
+    expect:
+      rows: 6
+      objective: 70.0
+      primal: {p: [0.0, 10.0, 20.0, 0.0, 0.0, 40.0]}
+      linopy: {reads: {dims: [t], rows: 6}}
+  - id: a-per-group-offset-over-a-variable-vacates-each-groups-opening-rows
+    why: The season leading by two has both opening rows capped by the edge; the snapshot in no season by nothing (#1061).
+    spec: *per_group_offset_terms
+    sources:
+      t: [0, 1, 2, 3, 4, 5, 6]
+      season_of: {t: [0, 1, 2, 3, 4, 5], season: [s1, s1, s1, s2, s2, s2]}
+      season: [s1, s2]
+      lead: {season: [s1, s2], value: [1, 2]}
+      cap: {t: [0, 1, 2, 3, 4, 5, 6], value: [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0]}
+    call: both
+    lp: true
+    expect: {rows: 6, objective: 170.0, primal: {take: [0.0, 10.0, 20.0, 0.0, 0.0, 40.0, 100.0]}}
   - id: an-offset-may-differ-per-entity-and-per-group-at-once
     why: The lead is read at the pair; 'b' alone vacates both rows of the season it leads by two.
     spec: *per_entity_and_per_group

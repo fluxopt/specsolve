@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -18,6 +20,30 @@ from tools import ladder
 STEMS = ladder.stems()
 STAMPED = json.loads((ladder.LADDER / 'references.json').read_text())
 REASONS = yaml.safe_load((ladder.LADDER / 'deviations.yaml').read_text()) or {}
+
+#: A file whose named expressions read one another, so the projection has to walk them and
+#: could reach for a set while doing it. `eta` reads `zeta`, so one pass is not enough.
+_ORDERING_FIXTURE = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {}},
+    'parameters': {n: {'dims': ['g']} for n in ('alpha', 'beta', 'gamma', 'delta', 'epsilon')},
+    'variables': {'x': {'dims': ['t', 'g'], 'bounds': {'lower': 0}}},
+    'expressions': {
+        'zeta': {'dims': ['t', 'g'], 'cases': {'a': {'when': 'alpha', 'expression': 'beta'}}, 'otherwise': 1},
+        'eta': {'dims': ['t', 'g'], 'cases': {'a': {'when': 'gamma', 'expression': 'delta'}}, 'otherwise': 'zeta'},
+        'theta': {'dims': ['t', 'g'], 'expression': 'epsilon'},
+    },
+    'constraints': {'c': {'dims': ['t', 'g'], 'expression': 'x >= zeta + eta + theta'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+}
+
+_EMIT = """
+import json, sys
+from differential.pypsa import projection
+raw = json.load(open(sys.argv[1]))
+record = {'built_columns': {'x': 4}, 'built_rows': {'c': 4}, 'attached_nonempty': sorted(raw['parameters'])}
+out = projection.project(raw, record)
+print(json.dumps([list(out['expressions']), list(out['parameters']), list(out['dimensions'])]))
+"""
 
 
 class TestARungsPage:
@@ -34,6 +60,25 @@ class TestARungsPage:
         assert (ladder.RUNGS / f'{stem}.py').read_text().rstrip() + '\n' in fenced(page, 'python'), 'the script drifted'
         for path in sorted((ladder.LADDER / 'tables' / stem).glob('*.csv')):
             assert path.read_text().rstrip() + '\n' in fenced(page, 'csv'), f'{path.name} is not embedded byte for byte'
+
+    def test_a_projection_orders_its_names_the_same_whatever_the_hash_seed(self, tmp_path):
+        """The projection is diff-gated, so nothing in it may be *ordered* by a set (#1466)."""
+        (tmp_path / 'raw.json').write_text(json.dumps(_ORDERING_FIXTURE))
+        (tmp_path / 'emit.py').write_text(_EMIT)
+        orders = {
+            subprocess.run(
+                [sys.executable, str(tmp_path / 'emit.py'), str(tmp_path / 'raw.json')],
+                capture_output=True,
+                text=True,
+                check=True,
+                env={'PYTHONHASHSEED': seed, 'PYTHONPATH': str(ladder.ROOT)},
+            ).stdout
+            for seed in ('1', '2', '3', '4')
+        }
+        assert len(orders) == 1, f'the projection emitted {len(orders)} different name orders across four hash seeds'
+        expressions, parameters, _ = json.loads(orders.pop())
+        assert expressions == ['zeta', 'eta', 'theta'], "and the order is the file's own, not any set's"
+        assert parameters == ['alpha', 'beta', 'gamma', 'delta', 'epsilon'], 'parameters likewise'
 
 
 class TestTheDifferencesARungDeclares:

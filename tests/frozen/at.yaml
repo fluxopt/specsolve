@@ -33,6 +33,25 @@ cases:
       usable: {component: [c1, c2], value: [1.0, 0.0]}
     lp: true
     expect: {objective: 10.0, rows: 2}
+  - <<: *nowhere
+    id: a-pullbacks-absence-reaches-a-shift-that-spans-more-dims
+    why: An absence that arrived before the shift is not the edge, so it is not filled and f3 keeps no row at either t (#987).
+    spec:
+      dimensions: {flow: {dtype: str}, component: {dtype: str}, t: {dtype: int, ordered: true}, u: {dtype: str}}
+      relations: {component_of: {key: flow, values: component, missing: absent}}
+      variables:
+        level: {dims: [component, t, u], bounds: {lower: 0, upper: 10}}
+        take: {dims: [flow, t, u], bounds: {lower: 0, upper: 10}}
+      constraints:
+        link:
+          dims: [flow, t, u]
+          expression: 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)'
+      objective:
+        sense: maximize
+        expression: 'sum(sum(sum(take, over=flow), over=t), over=u) - 1000 * sum(sum(sum(level, over=component), over=t), over=u)'
+    sources: {<<: *f3_maps_nowhere, t: [0, 1], u: [a, b]}
+    lp: true
+    expect: {rows: 8, objective: 40.0}
   - id: a-constant-without-the-looked-up-dimension-is-refused-by-name
     why: A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator.
     spec:
