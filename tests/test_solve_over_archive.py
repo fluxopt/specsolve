@@ -309,6 +309,19 @@ class TestResuming:
             second(tmp_path)
         assert _the_files_under(tmp_path) == before, 'the directory is left byte for byte as it was found'
 
+    def test_another_sweep_in_the_directory_is_refused_before_a_source_is_checked(self, tmp_path):
+        """A directory holding another sweep is refused before the sources are tidied, so a refused source does not hide it (#2369)."""
+        sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path)
+        sources = scenario_sources()
+        other = {
+            **sources,
+            'load': sources['load'].filter(pl.col('scenario') != 'mid'),
+            'p_max': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [float('nan'), 100.0]}),
+        }
+        with pytest.raises(sps.errors.SpecsolveError) as refused:
+            sps.solve_over(DISPATCH_SPEC, other, sps.EachLabel('scenario'), archive=tmp_path)
+        assert 'holds a sweep keyed by' in str(refused.value), 'the other sweep is named, not the NaN in p_max'
+
     def test_a_directory_holding_a_single_solve_is_refused(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
         """A single solve's archive is not a sweep to resume, so a sweep pointed at it is refused before it solves."""
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path)

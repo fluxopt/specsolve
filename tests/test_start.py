@@ -101,6 +101,14 @@ class TestAStartThatIsWarnedOfOrRefused:
         with pytest.raises(SpecsolveError, match='closed'):
             sps.solve(BUSY_DISPATCH.spec, start_snapshots(40), start=before)
 
+    def test_a_closed_model_is_refused_before_the_names_of_its_start(self) -> None:
+        """A closed model refuses a start of tables before it reads the names the start gives (#2369)."""
+        model = sps.build(BUSY_DISPATCH.spec, start_snapshots(40))
+        model.close()
+        with pytest.raises(SpecsolveError) as refused:
+            model.solve(start={'bogus': {}})
+        assert 'no built model to start' in str(refused.value), 'the closed model is named, not the reader bogus'
+
 
 #: The knapsack's one row, not binding.
 FITS = pl.DataFrame({'value': ['basic']})

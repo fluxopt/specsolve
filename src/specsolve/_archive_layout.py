@@ -154,8 +154,9 @@ def sweep_archive(
 ) -> Generator[tuple[Path, TableWriter], None, None]:
     """A sweep's archive at *out*, yielding its stamped answer directory and the writer that adds the run.
 
-    A directory archive is written where it lies, ``axis.json`` last of its
-    inputs, so a resume holds the data of the run that finished it, and
+    The caller asks [`refuse_another_sweep`][] of *out* before it tidies
+    *tables*. A directory archive is written where it lies, ``axis.json`` last
+    of its inputs, so a resume holds the data of the run that finished it, and
     ``catalog.parquet`` lands once the body ends without raising. A zip is
     staged and packed at the end; an interrupted one leaves nothing.
     ``sweep.json`` lands after the files a scan reads beside it.
@@ -169,7 +170,6 @@ def sweep_archive(
     manifest = _sweep_manifest(keys, stitch, outputs)
     stamped = (answer / MANIFEST_FILE).exists()
     try:
-        _refuse_another_answer(answer, manifest)
         _refuse_other_inputs(tree, spec, tables, axis)
         if not (tree / AXIS_MEMBER).is_file():
             _write_inputs(tree, spec, tables, axis, write)
@@ -200,13 +200,16 @@ def _sweep_manifest(keys: pl.Series, stitch: Stitch | None, outputs: frozenset[O
     }
 
 
-def _refuse_another_answer(answer: Path, manifest: Mapping[str, object]) -> None:
-    """Refuse a resume into *answer* where it holds another sweep, or this one in another layout or outputs.
+def refuse_another_sweep(out: Path, keys: pl.Series, stitch: Stitch | None, outputs: frozenset[Output]) -> None:
+    """Refuse a resume into the directory *out* whose answer holds another sweep, or this one in another layout or outputs.
 
-    Called before anything is written, so a refused directory is left as it was found.
+    Asked before the sources are tidied and anything is written, so a refused
+    directory is left as it was found. A zip is staged afresh, and holds none.
     """
-    if not (answer / MANIFEST_FILE).exists():
+    answer = out / ANSWER_DIR
+    if out.suffix == '.zip' or not (answer / MANIFEST_FILE).exists():
         return
+    manifest = _sweep_manifest(keys, stitch, outputs)
     if (other := other_layout(answer)) is not None:
         raise LayoutError(
             f'{str(answer)!r} holds a sweep answer {other} and this package writes layout {ANSWER_LAYOUT}, '

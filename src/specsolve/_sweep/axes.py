@@ -88,11 +88,34 @@ class CarryRule:
     dropped: str | None
 
     @classmethod
-    def resolved(
-        cls, program: Program, sources: Mapping[str, Source], parameter: str, variable: str, windowed: str | None
-    ) -> CarryRule:
-        """The carry ``parameter <- variable`` under an axis that advances along *windowed*, without reading data."""
-        dropped = _collapsed_dimension(program, parameter, variable)
+    def resolved(cls, program: Program, parameter: str, variable: str) -> CarryRule:
+        """The carry ``parameter <- variable`` checked against the spec alone: every carry is, before any is checked against the axis."""
+        if parameter not in program.parameters:
+            raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
+        if variable not in program.variables:
+            raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
+        over = list(program.parameters[parameter].dims)
+        source = list(program.variables[variable].dims)
+        if missing := [d for d in over if d not in source]:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
+                f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
+                f'parameter, so the parameter cannot be over more than the variable is.'
+            )
+        dropped = [d for d in source if d not in over]
+        if len(dropped) > 1:
+            raise SpecsolveError(
+                f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
+                f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
+                f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
+                f'can see the math.'
+            )
+        return cls(variable, dropped[0] if dropped else None)
+
+    def refuse_unseeded_or_misshapen(
+        self, program: Program, sources: Mapping[str, Source], parameter: str, windowed: str | None
+    ) -> None:
+        """Refuse this carry into *parameter* without a seed in *sources*, or shaped against an axis that windows *windowed*; reads no data."""
         if parameter not in sources:
             raise SpecsolveError(
                 f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
@@ -100,20 +123,19 @@ class CarryRule:
             )
         if windowed in program.parameters[parameter].dims:
             raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} keeps {windowed!r}, the dimension the sweep windows, '
+                f'carry {parameter!r} <- {self.variable!r} keeps {windowed!r}, the dimension the sweep windows, '
                 f'and no two windows hold the same labels: the rows one window solved are at labels the next '
                 f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
                 f"a window's horizon end."
             )
-        if dropped is not None and dropped != windowed:
+        if self.dropped is not None and self.dropped != windowed:
             advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
             raise SpecsolveError(
-                f'carry {parameter!r} <- {variable!r} collapses {dropped!r}, and {advance}: a carry hands '
+                f'carry {parameter!r} <- {self.variable!r} collapses {self.dropped!r}, and {advance}: a carry hands '
                 f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
-                f'along. Reduce {dropped!r} in the YAML — a derived variable is where the linopy lane can see '
-                f'the math — so that {parameter!r} and {variable!r} are over the same dimensions.'
+                f'along. Reduce {self.dropped!r} in the YAML — a derived variable is where the linopy lane can see '
+                f'the math — so that {parameter!r} and {self.variable!r} are over the same dimensions.'
             )
-        return cls(variable, dropped)
 
     def handed_on(self, parameter: str, before: Slice, primals: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
         """What *before* hands the next slice through this carry: the row at its horizon end, never a lookahead row."""
@@ -128,34 +150,6 @@ class CarryRule:
                 f'value there to hand forward.'
             )
         return picked
-
-
-def _collapsed_dimension(program: Program, parameter: str, variable: str) -> str | None:
-    """The one dimension a carry of *variable* into *parameter* collapses, or ``None``; refuses a carry the spec cannot line up.
-
-    The checks that need the spec alone, before the seed and the axis are asked about.
-    """
-    if parameter not in program.parameters:
-        raise SpecsolveError(f'carry writes parameter {parameter!r}, which the spec does not declare')
-    if variable not in program.variables:
-        raise SpecsolveError(f'carry reads variable {variable!r}, which the spec does not declare')
-    over = list(program.parameters[parameter].dims)
-    source = list(program.variables[variable].dims)
-    if missing := [d for d in over if d not in source]:
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} cannot line up: {parameter!r} is over {over}, and '
-            f'{variable!r} is over {source}, which has no {missing}. A carry copies a variable into a '
-            f'parameter, so the parameter cannot be over more than the variable is.'
-        )
-    dropped = [d for d in source if d not in over]
-    if len(dropped) > 1:
-        raise SpecsolveError(
-            f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
-            f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
-            f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
-            f'can see the math.'
-        )
-    return dropped[0] if dropped else None
 
 
 @dataclass(frozen=True)
@@ -196,27 +190,22 @@ class EachLabel:
         written = {'each': 'label', 'dim': self.dim, 'carry': dict(self.carry), 'key_name': self.key_name}
         return {key: value for key, value in written.items() if value not in ({}, None)}
 
-    def _slice(self, program: Program, sources: Mapping[str, Source], key_name: str) -> tuple[list[Slice], None]:
-        """One slice per label the sources carry, sorted by value and keyed by it; no horizon, the slices being the answer.
+    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, Source]) -> None:
+        """Refuse a *dim* the spec declares, which no slice would supply, and a labels table that carries it.
 
-        Refused first: a *dim* the spec declares, which no slice would supply,
-        and a labels table carrying it, which would make each slice a model
-        over other labels.
+        Asked before the key name and before any other source is read.
         """
-        if self.dim in program.dimensions:
+        dim = self.dim
+        if dim in program.dimensions:
             raise SpecsolveError(
-                f'EachLabel({self.dim!r}) squeezes {self.dim!r} out of every source, and the spec declares '
+                f'EachLabel({dim!r}) squeezes {dim!r} out of every source, and the spec declares '
                 f'it, so each slice would build a dimension nothing supplies. EachLabel cuts a dimension the '
                 f'model does not have; EachWindow cuts one it does, and keeps it.'
             )
-        del key_name
-        dim = self.dim
-        carrying = {
-            name: table
-            for name, obj in sources.items()
-            if (table := as_table(obj)) is not None and dim in table.collect_schema().names()
-        }
-        if labelled := next((name for name in program.dimensions if name in carrying), None):
+        for labelled in program.dimensions:
+            table = as_table(sources[labelled]) if labelled in sources else None
+            if table is None or dim not in table.collect_schema().names():
+                continue
             raise DataError(
                 f"the labels table of dimension '{labelled}' carries a '{dim}' column, and EachLabel"
                 f"('{dim}') cuts every table that carries '{dim}'. A dimension's labels are not cut: "
@@ -224,6 +213,16 @@ class EachLabel:
                 f"each slice has in a parameter or a relation over ('{labelled}', '{dim}'), where a missing "
                 f'row already reads as absent.'
             )
+
+    def _slice(self, program: Program, sources: Mapping[str, Source], key_name: str) -> tuple[list[Slice], None]:
+        """One slice per label the sources carry, sorted by value and keyed by it; no horizon, the slices being the answer."""
+        del program, key_name
+        dim = self.dim
+        carrying = {
+            name: table
+            for name, obj in sources.items()
+            if (table := as_table(obj)) is not None and dim in table.collect_schema().names()
+        }
         out: list[Slice] = []
         for key in _labels_along(dim, carrying):
             cut = partial(_cut, dim, [key], True)
@@ -308,17 +307,16 @@ class EachWindow:
     def _slice(self, program: Program, sources: Mapping[str, Source], key_name: str) -> tuple[list[Slice], Stitch]:
         """One slice per window, keyed by its first label, and the way back from the windows to one answer.
 
-        A window the program's rows cannot be whole inside is refused first.
         An ``int`` horizon repeats, the last window taking what is left; a
-        sequence that stops short is refused.
+        sequence that stops short is refused, once the tables are cut.
 
         A table over *dim* is cut on the columns that hold its labels, and
         keeps its strangers in every window; a table short of such a column
         is kept whole, for attach to refuse as it does for one solve.
         """
         dim = self.dim
-        self._refuse_an_uncuttable_program(program, sources)
         labels = dimension_labels(program, sources, dim).to_list()
+        tables = _tables_over(program, sources, dim, labels)
         horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
         if sum(horizons) < len(labels):
             raise DataError(
@@ -326,7 +324,6 @@ class EachWindow:
                 f"'{dim}' has {len(labels)} — the last {len(labels) - sum(horizons)} would be solved by no window. "
                 f'List a horizon for them, or pass an int to repeat one size to the end.'
             )
-        tables = _tables_over(program, sources, dim, labels)
         out: list[Slice] = []
         kept: list[dict[str, object]] = []
         start = 0

@@ -636,6 +636,17 @@ class TestWhatIsRefusedBeforeASliceIsCut:
             sps.solve_over(WINDOW, sources, WINDOW_AXIS, start={'variable_basis': {'soc': bogus}}, archive=out)
         assert not out.exists(), 'refused before the archive is opened, so before any slice is solved'
 
+    def test_a_labels_table_carrying_the_axis_is_refused_before_another_source_is_read(self, tmp_path):
+        """A labels table that carries the axis is refused before a source the slices read, here a path to no file (#2369)."""
+        sources = {
+            **scenario_sources(),
+            'generator': pl.DataFrame({'generator': SWEEP_GENERATORS, 'scenario': ['low', 'mid']}),
+            'cost': str(tmp_path / 'missing.parquet'),
+        }
+        with pytest.raises(sps.errors.DataError) as refused:
+            sps.solve_over(SOLVE_OVER_DISPATCH, sources, sps.EachLabel('scenario'))
+        assert "the labels table of dimension 'generator'" in str(refused.value), 'not the path no file is at'
+
 
 def _window_with(constraint: dict, **parameters: dict) -> dict:
     """`WINDOW` with one more constraint over `snapshot`, and any parameter it reads."""

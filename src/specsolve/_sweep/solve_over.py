@@ -24,7 +24,7 @@ from specsolve._answer import Answer, merged_reasons
 from specsolve._answer.layout import read_reasons
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._api import SolveOptions, attach_sources, build, check, slice_starts
-from specsolve._archive_layout import carried_sources, check_the_target, sweep_archive
+from specsolve._archive_layout import carried_sources, check_the_target, refuse_another_sweep, sweep_archive
 from specsolve._collect import collected
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
@@ -204,6 +204,7 @@ def solve_over(
 
     if out is None:
         return folded(None)
+    refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = _archived_sources(program, axis, sources, slices[0].sources)
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as (answer, write):
         on_disk = SliceFiles(answer, keys, write)
@@ -371,30 +372,32 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
 
     The one slicing a sweep, a slice built alone and an archive read back
     share, so each is refused and sliced as the sweep's, reading no data
-    before the slices.
+    before the slices. Every carry is checked against the spec before any is
+    checked against the sources and the axis, then the axis against the
+    program, then the key name, then the slicing itself.
     """
     spec = as_spec(spec)
     sources = {name: list(obj) if isinstance(obj, Iterator) else obj for name, obj in sources.items()}
     program = check(spec)
     windowed = axis.dim if isinstance(axis, EachWindow) else None
-    carry = {
-        parameter: CarryRule.resolved(program, sources, parameter, variable, windowed)
-        for parameter, variable in axis.carry.items()
-    }
+    carry = {parameter: CarryRule.resolved(program, parameter, variable) for parameter, variable in axis.carry.items()}
+    for parameter, rule in carry.items():
+        rule.refuse_unseeded_or_misshapen(program, sources, parameter, windowed)
+    axis._refuse_an_uncuttable_program(program, sources)
     default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
     key_name = default if axis.key_name is None else axis.key_name
+    _refuse_a_taken_key_name(program, key_name)
     slices, stitch = axis._slice(program, sources, key_name)
-    return Slicing(spec, sources, program, carry, _slice_keys(program, key_name, slices), slices, stitch)
+    return Slicing(spec, sources, program, carry, _slice_keys(key_name, slices), slices, stitch)
 
 
-def _slice_keys(program: Program, key_name: str, slices: Sequence[Slice]) -> pl.Series:
+def _slice_keys(key_name: str, slices: Sequence[Slice]) -> pl.Series:
     """Each slice's key, as the column *key_name* every table of the sweep carries.
 
     Refused: no slice at all, keys that fit no one type, which are refused
     rather than coerced, and two keys of one text, which the record names a
     slice by.
     """
-    _refuse_a_taken_key_name(program, key_name)
     if not slices:
         raise DataError('the axis produced no slices')
     labels = [current.key for current in slices]

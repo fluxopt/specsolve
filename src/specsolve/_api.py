@@ -431,8 +431,11 @@ class Model:
         if out is not None:
             parquet.require('archive=')
             check_the_target(out)
-        refuse_unknown_start(start, self._program)
-        read = self._read_start(start) if isinstance(start, Mapping) else start
+        if isinstance(start, Mapping):
+            read = self._read_start(start)
+        else:
+            refuse_unknown_start(start, self._program)
+            read = start
         solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
@@ -451,13 +454,10 @@ class Model:
         return answered
 
     def _read_start(self, start: Start) -> dict[str, dict[str, pl.LazyFrame]]:
-        """*start*'s tables read against this build, as a solver takes them."""
-        return read_start(
-            cast('Mapping[str, Mapping[str, Source]]', start),
-            self._program,
-            self._tidied,
-            self._standing('to start').attached.dimensions,
-        )
+        """*start*'s tables read against this build, as a solver takes them; a closed model is refused before its names."""
+        dimensions = self._standing('to start').attached.dimensions
+        refuse_unknown_start(start, self._program)
+        return read_start(cast('Mapping[str, Mapping[str, Source]]', start), self._program, self._tidied, dimensions)
 
     def _archive(self, out: Path, answered: Result) -> Result:
         """Write this model, what is attached to it now, and *answered* to *out*; *answered* with the row it recorded.
