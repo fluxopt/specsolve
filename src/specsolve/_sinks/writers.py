@@ -85,18 +85,7 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
             append_lines(_row_lines(tables, lo, hi, names), f)
 
         f.write(b'\nbounds\n')
-        bound = {
-            side: pl.when(pl.col(side).is_infinite()).then(pl.lit(infinite)).otherwise(number(pl.col(side)))
-            for side, infinite in ((InternalColumn.LB, '-infinity'), (InternalColumn.UB, '+infinity'))
-        }
-        line = pl.concat_str(
-            bound[InternalColumn.LB],
-            pl.lit(' <= '),
-            names.column(pl.col(InternalColumn.COL)),
-            pl.lit(' <= '),
-            bound[InternalColumn.UB],
-        )
-        append_lines(tables.cols.lazy().with_row_index(InternalColumn.COL).select(line), f)
+        append_lines(_lp_bound_lines(tables, names), f)
 
         for domain, keyword in _LP_DOMAIN_SECTION.items():
             if (tables.cols[InternalColumn.DOMAIN] == domain).any():
@@ -110,26 +99,44 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
 
         if tables.sos.height:
             f.write(b'\nsos\n')
-            member = pl.concat_str(
-                names.column(pl.col(InternalColumn.COL)), pl.lit(':'), digits(pl.col(InternalColumn.SOS_WEIGHT))
-            )
-            sets = tables.sos.lazy().group_by(InternalColumn.SOS_SET, maintain_order=True)
-            line = pl.concat_str(
-                pl.lit('s'),
-                digits(pl.col(InternalColumn.SOS_SET)),
-                pl.lit(': S'),
-                digits(pl.col(InternalColumn.SOS_TYPE)),
-                pl.lit(' :: '),
-                InternalColumn.SOS_MEMBERS,
-            )
-            append_lines(
-                sets.agg(
-                    pl.col(InternalColumn.SOS_TYPE).first(), member.str.join(' ').alias(InternalColumn.SOS_MEMBERS)
-                ).select(line),
-                f,
-            )
+            append_lines(_lp_set_lines(tables, names), f)
 
         f.write(b'\nend\n')
+
+
+def _lp_bound_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
+    """The ``bounds`` section: a ``lower <= x0 <= upper`` line per column, an infinite side as ``-infinity`` or ``+infinity``."""
+    bound = {
+        side: pl.when(pl.col(side).is_infinite()).then(pl.lit(infinite)).otherwise(number(pl.col(side)))
+        for side, infinite in ((InternalColumn.LB, '-infinity'), (InternalColumn.UB, '+infinity'))
+    }
+    line = pl.concat_str(
+        bound[InternalColumn.LB],
+        pl.lit(' <= '),
+        names.column(pl.col(InternalColumn.COL)),
+        pl.lit(' <= '),
+        bound[InternalColumn.UB],
+    )
+    return tables.cols.lazy().with_row_index(InternalColumn.COL).select(line)
+
+
+def _lp_set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
+    """The ``sos`` section: a ``s0: S1 :: x0:1 x1:2`` line per set, its members in the order they arrive."""
+    member = pl.concat_str(
+        names.column(pl.col(InternalColumn.COL)), pl.lit(':'), digits(pl.col(InternalColumn.SOS_WEIGHT))
+    )
+    line = pl.concat_str(
+        pl.lit('s'),
+        digits(pl.col(InternalColumn.SOS_SET)),
+        pl.lit(': S'),
+        digits(pl.col(InternalColumn.SOS_TYPE)),
+        pl.lit(' :: '),
+        InternalColumn.SOS_MEMBERS,
+    )
+    sets = tables.sos.lazy().group_by(InternalColumn.SOS_SET, maintain_order=True)
+    return sets.agg(
+        pl.col(InternalColumn.SOS_TYPE).first(), member.str.join(' ').alias(InternalColumn.SOS_MEMBERS)
+    ).select(line)
 
 
 def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFrame:
