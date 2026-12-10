@@ -126,7 +126,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
         """A solver that branches on the set prices nothing, though Gurobi hands back a dual vector."""
         _installed(solver_name)
         with (
-            sps.solve(sos_spec(2) | rows, SOS_DATA, solver_name, outputs={'reduced_cost'}) as result,
+            sps.solve(sos_spec(2) | rows, SOS_DATA, solver_name=solver_name, outputs={'reduced_cost'}) as result,
             pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
         ):
             result.reduced_cost('take')
@@ -171,7 +171,7 @@ class TestAModelKeptAsSetsIsMixedInteger:
         """Xpress counted only integer columns as mixed-integer and read its trivial basis off a set as the answer's."""
         _installed(solver_name)
         with (
-            sps.solve(WITH_A_ROW, SOS_DATA, solver_name, outputs={'basis'}) as result,
+            sps.solve(WITH_A_ROW, SOS_DATA, solver_name=solver_name, outputs={'basis'}) as result,
             pytest.raises(SpecsolveError, match='ended on no basis'),
         ):
             result.variable_basis('take')
@@ -183,7 +183,7 @@ class TestAModelKeptAsSetsIsMixedInteger:
         start = {'primal': {'take': pl.DataFrame({'site': ['north'], 'size': [1], 'value': [2.0]})}}
         with warnings.catch_warnings():
             warnings.simplefilter('error', SpecsolveWarning)
-            with sps.solve(WITH_A_ROW, SOS_DATA, solver_name, start=start) as result:
+            with sps.solve(WITH_A_ROW, SOS_DATA, solver_name=solver_name, start=start) as result:
                 assert result.objective == pytest.approx(sos_best(2)), (
                     "a start is a hint: the optimum is still the sets' own"
                 )
@@ -193,7 +193,7 @@ class TestAModelKeptAsSetsIsMixedInteger:
         """Gurobi was started as for an LP, and warned; Xpress was started from the trivial basis it read off a set."""
         _installed(solver_name)
         with (
-            sps.solve(WITH_A_ROW, SOS_DATA, solver_name, outputs={'basis'}) as earlier,
-            sps.solve(WITH_A_ROW, SOS_DATA, solver_name, start=earlier) as result,
+            sps.solve(WITH_A_ROW, SOS_DATA, solver_name=solver_name, outputs={'basis'}) as earlier,
+            sps.solve(WITH_A_ROW, SOS_DATA, solver_name=solver_name, start=earlier) as result,
         ):
             assert result.objective == pytest.approx(sos_best(2)), 'started from its own optimum, the solve stays there'

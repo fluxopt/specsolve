@@ -176,7 +176,7 @@ class TestWhatTheExpansionEmitsAndRefuses:
         pytest.importorskip('gurobipy', reason='the native SOS path needs the [gurobi] extra')
         data = nonconvex_inputs
         on_curve = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
-        assert sps.solve(expanded(SOS2_SPEC, 'piecewise'), data, 'gurobi').objective == pytest.approx(
+        assert sps.solve(expanded(SOS2_SPEC, 'piecewise'), data, solver_name='gurobi').objective == pytest.approx(
             on_curve, rel=1e-6
         )
 
@@ -184,7 +184,7 @@ class TestWhatTheExpansionEmitsAndRefuses:
     def test_a_model_whose_only_discrete_part_is_a_set_records_the_bound_it_proved(self, nonconvex_inputs, solver_name):
         """No column is integral, so only the set makes the solve branch, and the record reads a bound for it."""
         pytest.importorskip({'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-        with sps.solve(expanded(SOS2_SPEC, 'piecewise'), nonconvex_inputs, solver_name) as result:
+        with sps.solve(expanded(SOS2_SPEC, 'piecewise'), nonconvex_inputs, solver_name=solver_name) as result:
             record = result.record
         assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), 'a set alone is a branched solve'
 
@@ -303,10 +303,10 @@ class TestACurveShorterThanItsBreakpointDimension:
 
         with sps.build(expanded(raw_of(SHORT_CURVE)), short_curve_inputs) as masked_model:
             masked = masked_model.metrics()
-            assert masked_model.solve('highs').objective == pytest.approx(155.0)
+            assert masked_model.solve(solver_name='highs').objective == pytest.approx(155.0)
         with sps.build(expanded(unmasked), padded) as padded_model:
             grown = padded_model.metrics()
-            assert padded_model.solve('highs').objective == pytest.approx(155.0), 'the same answer, larger'
+            assert padded_model.solve(solver_name='highs').objective == pytest.approx(155.0), 'the same answer, larger'
 
         assert masked.columns < grown.columns, 'an absent breakpoint declares no weight and no segment binary'
 

@@ -177,7 +177,7 @@ class TestWhereThereIsNoneToRead:
         if not SOLVERS['gurobi'].is_available():
             pytest.skip('gurobi is not installed here')
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
-            model.solve('gurobi')
+            model.solve(solver_name='gurobi')
             held = model._solver
             held.handle = _StoppedShort(held.handle, minimal)
             with pytest.raises(SpecsolveError, match='found no subsystem'):
@@ -328,7 +328,7 @@ class TestWhatAReducedCostIs:
         """Every sink's native reduced costs carry the same convention, so a sink whose duals drifted shows here."""
         with (
             sps.build(reduced_cost_spec(sense, balance), REDUCED_COST_SOURCES) as model,
-            model.solve(solver_name, outputs=REDUCED_COST_ONLY) as answer,
+            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer,
         ):
             computed = answer.reduced_cost('p')['value'].to_list()
             own = native(solver_name, model._solver.handle)
@@ -352,7 +352,7 @@ class TestWhatAReducedCostIs:
         model_spec = reduced_cost_spec(sense, 'sum(p, over=g) == total', objective_written)
         with (
             sps.build(model_spec, REDUCED_COST_SOURCES) as model,
-            model.solve(solver_name, outputs=REDUCED_COST_ONLY) as answer,
+            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer,
         ):
             computed = answer.reduced_cost('p')['value'].to_list()
             own = native(solver_name, model._solver.handle)
