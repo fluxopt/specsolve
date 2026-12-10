@@ -111,6 +111,21 @@ class InfeasibleSubsystemIndices:
     upper: Ints
 
 
+class RefusedCoefficientError(SpecsolveError):
+    """Coefficients a solver cannot take, with the rows they stand in, so the handoff can name them.
+
+    A sink knows rows by number alone; the handoff holds the built model that
+    names them. A refusal in the objective carries no rows.
+    """
+
+    def __init__(self, message: str, rows: Ints, values: Any) -> None:
+        super().__init__(message)
+        #: The solver row of each refused coefficient.
+        self.rows = rows
+        #: The model's own value of each, beside its row.
+        self.values = values
+
+
 class Solver(ABC):
     """One solver, holding one model. Subclassed once per member of ``SOLVERS``.
 
@@ -207,8 +222,9 @@ class Solver(ABC):
         unchanged = _unchanged(new, self._coefficients)
         if not unchanged.all():
             changed = np.flatnonzero(~unchanged)
-            rows = np.searchsorted(tables.row_starts, changed, side='right') - 1
-            self._change_coefficients(rows, tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed])
+            self._change_coefficients(
+                tables.rows_of(changed), tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed]
+            )
             self._coefficients = np.where(unchanged, self._coefficients, new)
         self._push(tables)
 

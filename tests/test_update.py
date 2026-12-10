@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
@@ -293,6 +294,21 @@ class TestWhenTheSolverIsLoadedAgain:
             assert model.metrics().solver_instances == 2, (
                 'the refused push left no solver loaded, so the next solve loaded one'
             )
+
+    def test_a_coefficient_an_update_moves_to_the_highs_limit_is_named_by_its_constraint_and_coordinate(self):
+        """The refusal of a coefficient pushed in place names its row as a load's does (PyPSA/linopy#1232)."""
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+            'parameters': {'a': {'dims': ['t']}},
+            'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0}}},
+            'constraints': {'c': {'dims': ['t'], 'expression': 'a * x >= 0.001'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
+        }
+        given = {'t': pl.DataFrame({'t': [0, 1, 2]}), 'a': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 1.0, 1.0]})}
+        with sps.build(spec, given) as model:
+            model.solve().close()
+            with pytest.raises(sps.errors.SpecsolveError, match=re.escape('They stand in c[t=2] (1e+16).')):
+                model.update({'a': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 1.0, 1e16]})}).solve()
 
 
 class TestWhatAnUpdateTakesAndLeaves:

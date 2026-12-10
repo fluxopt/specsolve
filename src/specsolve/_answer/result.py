@@ -106,7 +106,7 @@ def _bracket(coordinate: str) -> str:
     return f'[{coordinate}]' if coordinate else ''
 
 
-def _named_at(name: str, coordinate: Mapping[str, object]) -> str:
+def named_at(name: str, coordinate: Mapping[str, object]) -> str:
     """``balance[snapshot=1, g=gas]`` — an entry at one coordinate, in its dimension order."""
     return name + _bracket(coordinate_text(coordinate))
 
@@ -146,7 +146,7 @@ class ConstraintRow:
 
     def __str__(self) -> str:
         """The row as one line: ``balance[snapshot=1]: +1 p[…] +50 p[…] >= 60``."""
-        return f'{_named_at(self.name, self.coordinate)}: {self._body()} {self.sense} {_number(self.constant)}'
+        return f'{named_at(self.name, self.coordinate)}: {self._body()} {self.sense} {_number(self.constant)}'
 
     #: The line, not the field-by-field dataclass dump.
     __repr__ = __str__
@@ -211,12 +211,12 @@ class InfeasibleSubsystem:
     def __str__(self) -> str:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
-            f'{_named_at(name, _coordinate(member))} {self.senses[name]} {_number(member[PublicColumn.VALUE])}'
+            f'{named_at(name, _coordinate(member))} {self.senses[name]} {_number(member[PublicColumn.VALUE])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
         lines += [
-            f'{_named_at(name, _coordinate(member))} {sense} {_number(member[PublicColumn.VALUE])} ({side} bound)'
+            f'{named_at(name, _coordinate(member))} {sense} {_number(member[PublicColumn.VALUE])} ({side} bound)'
             for side, sense, bounds in (('lower', '>=', self.lower), ('upper', '<=', self.upper))
             for name, table in bounds.items()
             for member in table.iter_rows(named=True)

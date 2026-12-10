@@ -10,6 +10,14 @@ models:
     parameters: {a: {dims: []}}
     variables: {x: {dims: [], bounds: {lower: 0, upper: 10}}}
     objective: {sense: minimize, expression: a * x * x - x}
+  - &two_constraints_over_t
+    dimensions: {t: {dtype: int, ordered: true}}
+    parameters: {a: {dims: [t]}}
+    variables: {x: {dims: [t], bounds: {lower: 0}}}
+    constraints:
+      floor: {dims: [t], expression: x >= 0.0001}
+      c: {dims: [t], expression: a * x >= 0.001}
+    objective: {sense: minimize, expression: 'sum(x, over=t)'}
 
 cases:
   - id: a-coefficient-below-the-highs-default-reaches-the-solver
@@ -70,7 +78,7 @@ cases:
       says: >-
         refuses 1 quadratic objective coefficient(s) with an absolute value in [5e+14, 5e+14],
         at or above its large_matrix_value of 1e+15
-      unsaid: engine bug
+      unsaid: [engine bug, They stand in]
   - id: the-callers-large-matrix-value-decides-what-is-refused
     why: A caller who raises the cut to 1e17 has the 1e16 coefficient loaded and solved.
     spec: *row
@@ -78,3 +86,20 @@ cases:
     call: solve
     options: {large_matrix_value: 1.0e+17}
     expect: {termination: optimal, objective: 1.0e-19}
+  - id: a-refused-coefficient-is-named-by-its-constraint-and-coordinate
+    why: A refusal in a model of millions of rows says where to look, past the rows of the constraint declared before it (PyPSA/linopy#1232).
+    spec: *two_constraints_over_t
+    sources: {t: [0, 1, 2], a: [1.0, 1.0e+16, 1.0]}
+    call: solve
+    expect:
+      raises: SpecsolveError
+      says: ['refuses 1 constraint coefficient(s)', 'They stand in c[t=1] (1e+16).']
+      unsaid: floor[
+  - id: a-refusal-names-five-rows-and-counts-the-rest
+    why: Seven refused rows are named five at a time, in row order, and the other two are counted.
+    spec: *two_constraints_over_t
+    sources: {t: [0, 1, 2, 3, 4, 5, 6], a: [1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16, 1.0e+16]}
+    call: solve
+    expect:
+      raises: SpecsolveError
+      says: ['They stand in c[t=0] (1e+16), c[t=1] (1e+16), c[t=2] (1e+16), c[t=3] (1e+16), c[t=4] (1e+16), and 2 more.']

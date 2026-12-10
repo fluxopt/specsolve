@@ -534,7 +534,10 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        try:
+            self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        except sinks.RefusedCoefficientError as refused:
+            raise SpecsolveError(f'{refused}{readback.refused_at(model, refused)}') from None
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':

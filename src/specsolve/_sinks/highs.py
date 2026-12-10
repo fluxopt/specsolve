@@ -27,6 +27,7 @@ from specsolve._sinks.solver import (
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
+    RefusedCoefficientError,
     Solver,
     basis_codes,
     solver_vector,
@@ -35,7 +36,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     import numpy as np
 
@@ -108,7 +109,11 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     for option, value in (solver_options or {}).items():
         h.setOptionValue(option, value)
     _assess_coefficients(
-        h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
+        h,
+        tables.matrix[InternalColumn.COEFFICIENT],
+        tables.matrix[InternalColumn.COEFFICIENT],
+        'constraint',
+        rows_of=tables.rows_of,
     )
 
     cols = tables.dense_columns(inf)
@@ -193,7 +198,14 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     )
 
 
-def _assess_coefficients(h: Any, compared: pl.Series, coefficients: pl.Series, what: str) -> None:
+def _assess_coefficients(
+    h: Any,
+    compared: pl.Series,
+    coefficients: pl.Series,
+    what: str,
+    *,
+    rows_of: Callable[[Ints], Ints] | None = None,
+) -> None:
     """Refuse the *compared* values at or above the ``large_matrix_value`` *h* holds, and warn of the nonzero ones at or below its ``small_matrix_value``.
 
     HiGHS refuses a matrix or Hessian holding the first, and drops the second
@@ -203,10 +215,11 @@ def _assess_coefficients(h: Any, compared: pl.Series, coefficients: pl.Series, w
     own, which the messages show: a Hessian holds a diagonal twice. The scan is
     one lazy query that keeps the values past either cut before it counts them,
     so a matrix of tens of millions of entries is read once, in parallel and
-    without a copy.
+    without a copy. *rows_of* gives the row of the values at the positions it
+    is passed, for the handoff to name; the objective has none.
 
     Raises:
-        SpecsolveError: Where a value is at or above ``large_matrix_value``.
+        RefusedCoefficientError: Where a value is at or above ``large_matrix_value``.
     """
     _, small = h.getOptionValue('small_matrix_value')
     _, large = h.getOptionValue('large_matrix_value')
@@ -229,12 +242,17 @@ def _assess_coefficients(h: Any, compared: pl.Series, coefficients: pl.Series, w
         .row(0)
     )
     if refused:
-        raise SpecsolveError(
+        import numpy as np
+
+        at = np.flatnonzero((compared.abs() >= large).to_numpy()) if rows_of else np.empty(0, dtype=np.int64)
+        raise RefusedCoefficientError(
             f'HiGHS refuses {refused} {what} coefficient(s) with an absolute value in '
             f'[{lowest:.3g}, {highest:.3g}], at or above its large_matrix_value of {large:g}, and '
             'loads no model in their place. Check the data behind them, rescale the model so its '
             f'coefficients sit below {large:g}, raise large_matrix_value in solver_options, or '
-            'solve with another solver.'
+            'solve with another solver.',
+            rows=rows_of(at) if rows_of else at,
+            values=coefficients.to_numpy()[at],
         )
     if not dropped:
         return
@@ -304,7 +322,7 @@ class Highs(Solver):
         """
         h = self._handle
         pushed = pl.Series(values)
-        _assess_coefficients(h, pushed, pushed, 'constraint')
+        _assess_coefficients(h, pushed, pushed, 'constraint', rows_of=lambda at: rows[at])
         for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
             _loaded(h.changeCoeff(row, col, value), 'a new coefficient')
 
