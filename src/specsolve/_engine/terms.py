@@ -7,7 +7,7 @@ table                columns
 ===================  ==========================================
 linear term          ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COEFFICIENT``
 quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.SECOND_COL``, ``InternalColumn.COEFFICIENT``
-constant term        ``dims…``, ``InternalColumn.CONSTANT``
+constant term        ``dims…``, ``InternalColumn.CONSTANT_TERM``
 ===================  ==========================================
 """
 
@@ -162,7 +162,7 @@ class Term:
 
     @property
     def value_column(self) -> str:
-        """``InternalColumn.COEFFICIENT`` where a variable is under it, ``InternalColumn.CONSTANT`` otherwise."""
+        """``InternalColumn.COEFFICIENT`` where a variable is under it, ``InternalColumn.CONSTANT_TERM`` otherwise."""
         return value_column(self.kind)
 
     @property
@@ -235,7 +235,7 @@ _INDEX_COLUMNS: dict[Kind, list[str]] = {
 
 def value_column(kind: Kind) -> str:
     """The value column a term of this kind carries."""
-    return InternalColumn.CONSTANT if kind == 'constant' else InternalColumn.COEFFICIENT
+    return InternalColumn.CONSTANT_TERM if kind == 'constant' else InternalColumn.COEFFICIENT
 
 
 def carried_columns(kind: Kind) -> list[str]:
@@ -279,10 +279,10 @@ class ExpressionTerms:
 
 
 def constant_scalar(p: Term) -> pl.LazyFrame:
-    """The constant term summed per coordinate: ``(dims…, InternalColumn.CONSTANT)``."""
+    """The constant term summed per coordinate: ``(dims…, InternalColumn.CONSTANT_TERM)``."""
     if not p.dims:
-        return p.table.select(pl.col(InternalColumn.CONSTANT).sum())
-    return p.table.group_by(p.dims).agg(pl.col(InternalColumn.CONSTANT).sum())
+        return p.table.select(pl.col(InternalColumn.CONSTANT_TERM).sum())
+    return p.table.group_by(p.dims).agg(pl.col(InternalColumn.CONSTANT_TERM).sum())
 
 
 def presences_of(terms: Sequence[Term]) -> list[Presence]:
@@ -421,7 +421,7 @@ def _paired(a: Term, b: Term, right: pl.LazyFrame, how: JoinStrategy) -> tuple[p
 def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     """``a * c`` (or ``a / c``) where *c* is a constant term, broadcast over the dimensions not shared.
 
-    The right-hand value is renamed first: a suffix collision on ``InternalColumn.CONSTANT`` would
+    The right-hand value is renamed first: a suffix collision on ``InternalColumn.CONSTANT_TERM`` would
     multiply a column by itself. A divide joins left, so a coordinate the
     divisor has no value for yields a null coefficient rather than dropping the
     term; a coordinate where the divisor is absent leaves the table, the
@@ -429,7 +429,10 @@ def times_constant(a: Term, c: Term, divide: bool = False) -> Term:
     read *c* may be a variable at its primal.
     """
     joined, out_dims = _paired(
-        a, c, c.table.rename({InternalColumn.CONSTANT: InternalColumn.RIGHT_OPERAND}), 'left' if divide else 'inner'
+        a,
+        c,
+        c.table.rename({InternalColumn.CONSTANT_TERM: InternalColumn.RIGHT_OPERAND}),
+        'left' if divide else 'inner',
     )
     if divide:
         for presence in c.presences:
@@ -460,9 +463,13 @@ def to_the_power(a: Term, b: Term) -> Term:
     An inner join, unlike divide's left: a null base or exponent would poison
     the coefficient it multiplies rather than report anything.
     """
-    joined, out_dims = _paired(a, b, b.table.rename({InternalColumn.CONSTANT: InternalColumn.RIGHT_OPERAND}), 'inner')
+    joined, out_dims = _paired(
+        a, b, b.table.rename({InternalColumn.CONSTANT_TERM: InternalColumn.RIGHT_OPERAND}), 'inner'
+    )
     table = joined.with_columns(
-        pl.col(InternalColumn.CONSTANT).pow(pl.col(InternalColumn.RIGHT_OPERAND)).alias(InternalColumn.CONSTANT)
+        pl.col(InternalColumn.CONSTANT_TERM)
+        .pow(pl.col(InternalColumn.RIGHT_OPERAND))
+        .alias(InternalColumn.CONSTANT_TERM)
     ).select(*out_dims, *carried_columns('constant'))
     return Term(
         out_dims,

@@ -692,7 +692,7 @@ class Assembly:
             )
         divisors = program.parameters_of(*coverage.divisors_of(o.expression))
         counted = coverage.undefined_constant_counts([p.table for p in terms.constant], divisors)
-        sums = [p.table.select(pl.col(InternalColumn.CONSTANT).sum()) for p in terms.constant]
+        sums = [p.table.select(pl.col(InternalColumn.CONSTANT_TERM).sum()) for p in terms.constant]
         parts = (
             (
                 (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL),

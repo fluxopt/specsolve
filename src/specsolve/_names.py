@@ -71,7 +71,7 @@ class InternalColumn(enum.StrEnum):
     """A term's coefficient, in a term's table and in the matrix and the objective a sink reads."""
 
     CONSTANT = f'{RESERVED_PREFIX}constant'
-    """A constant: a constant term's value at a coordinate, and a row's constant in the rows a sink reads."""
+    """A row's constant, what its terms are compared against: its constant terms moved to the right, in the rows a sink reads."""
 
     SENSE = f'{RESERVED_PREFIX}sense'
     """A row's comparison, ``<=``, ``>=`` or ``==``, in the rows a sink reads."""
@@ -154,7 +154,7 @@ class InternalColumn(enum.StrEnum):
     """The right operand's value while a join holds both operands of a product, a quotient or a power."""
 
     CONSTANT_TERM = f'{RESERVED_PREFIX}constant_term'
-    """One constant term's value, numbered among the terms added up at a coordinate."""
+    """A constant term's value at a coordinate: bare in one term's table, by the term's number (``.of(i)``) where several are joined side by side."""
 
     UNCOVERED = f'{RESERVED_PREFIX}uncovered'
     """True where a numbered constant term owes a value at the coordinate and has none, which the missing-data check reports."""
@@ -203,6 +203,12 @@ class InternalColumn(enum.StrEnum):
 
     WRITTEN_NAME = f'{RESERVED_PREFIX}written_name'
     """A coordinate's name as a written file spells it, before two coordinates spelled alike are refused."""
+
+    LINE = f'{RESERVED_PREFIX}line'
+    """One line of a written file's text, as [`append_lines`][specsolve._sinks.text.append_lines] writes it."""
+
+    LINE_ORDER = f'{RESERVED_PREFIX}line_order'
+    """A line's place in its file, which a section's lines are sorted by before they are written."""
 
     ROW_COUNT = f'{RESERVED_PREFIX}row_count'
     """How many rows a source holds at one coordinate, which is more than one only where the source repeats it."""

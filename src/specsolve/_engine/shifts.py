@@ -289,9 +289,9 @@ class _Edge:
         return table.select(pl.col(InternalColumn.LABEL).alias(s.along), *keyed)
 
     def filled(self, scope: Scope, others: list[str], fill: float) -> pl.LazyFrame:
-        """``(dims…, CONSTANT=fill)`` at every coordinate the shift vacated, dense over *others*."""
+        """``(dims…, CONSTANT_TERM=fill)`` at every coordinate the shift vacated, dense over *others*."""
         edge = self.vacated(scope, (*others, self.shift.along), beside=None)
-        return edge.with_columns(pl.lit(fill, dtype=pl.Float64).alias(InternalColumn.CONSTANT))
+        return edge.with_columns(pl.lit(fill, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM))
 
     def vacated(self, scope: Scope, keys: tuple[str, ...], *, beside: pl.LazyFrame | None) -> pl.LazyFrame:
         """The coordinates the shift leaves with nothing to move in, under *keys*.

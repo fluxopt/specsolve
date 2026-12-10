@@ -135,7 +135,7 @@ class TestExpressions:
         assert not terms.linear
         assert terms.constant[0].dims == ('generator',)
         assert terms.constant[0].kind == 'constant'
-        assert columns(terms.constant[0].table) == ['generator', InternalColumn.CONSTANT]
+        assert columns(terms.constant[0].table) == ['generator', InternalColumn.CONSTANT_TERM]
 
     def test_addition_concatenates_terms_rather_than_joining(self):
         """An LP row is a sum of terms, so ``+`` needs no query at all."""
@@ -743,7 +743,7 @@ class TestTablesAndBounds:
 
         rows = q.expression(shifted, 'test').constant[0].table.collect().sort('snapshot')
         assert rows['snapshot'].to_list() == [0, 1, 2], 'the vacated snapshot has no row, so its zero is invisible'
-        assert rows[InternalColumn.CONSTANT].to_list() == [0.0, 10.0, 20.0], (
+        assert rows[InternalColumn.CONSTANT_TERM].to_list() == [0.0, 10.0, 20.0], (
             'the fill is the value at the vacated coordinate'
         )
 
