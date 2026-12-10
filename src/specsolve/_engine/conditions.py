@@ -38,28 +38,27 @@ _ATTACHED = itertools.count()
 class Carrier:
     """A table a walk joins onto, each attachment made at most once.
 
-    An attachment is keyed by what its column holds and what it reads, and
-    the carrier numbers the column: two reads share a column only where their
-    keys are equal, so a key holds everything the attached table is computed
-    from.
+    An attachment is keyed by what it reads, and the carrier numbers its
+    column: two reads share a column only where their keys are equal, so a
+    key holds everything the attached table is computed from, starting with a
+    word for what the column holds.
     """
 
     def __init__(self, table: pl.LazyFrame) -> None:
         self.table = table
-        self._columns: dict[tuple[InternalColumn, Hashable], str] = {}
+        self._columns: dict[Hashable, str] = {}
 
-    def attach(self, holds: InternalColumn, attach: Callable[[pl.LazyFrame, str], pl.LazyFrame]) -> str:
-        """Join *attach* onto the table under a column of *holds* no other attachment has, and return the column."""
-        column = holds.of(next(_ATTACHED))
+    def attach(self, attach: Callable[[pl.LazyFrame, str], pl.LazyFrame]) -> str:
+        """Join *attach* onto the table under a column no other attachment has, and return the column."""
+        column = InternalColumn.ATTACHED.of(next(_ATTACHED))
         self.table = attach(self.table, column)
         return column
 
-    def once(self, holds: InternalColumn, read: Hashable, attach: Callable[[pl.LazyFrame, str], pl.LazyFrame]) -> str:
-        """Join *attach* onto the table unless *holds* of *read* already is, and return the column it is read from."""
-        key = (holds, read)
-        if key not in self._columns:
-            self._columns[key] = self.attach(holds, attach)
-        return self._columns[key]
+    def once(self, read: Hashable, attach: Callable[[pl.LazyFrame, str], pl.LazyFrame]) -> str:
+        """Join *attach* onto the table unless *read* already is, and return the column it is read from."""
+        if read not in self._columns:
+            self._columns[read] = self.attach(attach)
+        return self._columns[read]
 
 
 def _defined(col: pl.Expr, dtype: program.ParameterDtype) -> pl.Expr:
@@ -134,7 +133,7 @@ def query_condition(
     certain = frozenset(name for name in _certain_names(mask) if _false_without_a_row(mask, name, scope))
     carrier = Carrier(table)
     if carried is not None:
-        carrier.once(InternalColumn.WHERE_PARAMETER, carried, lambda f, column: f.rename({VALUE: column}))
+        carrier.once(('parameter', carried), lambda f, column: f.rename({VALUE: column}))
     walker = _ConditionWalk(scope, carrier, dims, certain)
     condition = walker.walk(mask.root)
     return walker.carrier.table, condition
@@ -158,8 +157,7 @@ class _ConditionWalk:
         """*parameter* read at the walk's dimensions, keyed by its name: the dimensions and the join are the walk's."""
         how: JoinStrategy = 'inner' if parameter in self.certain else 'left'
         return self.carrier.once(
-            InternalColumn.WHERE_PARAMETER,
-            parameter,
+            ('parameter', parameter),
             lambda f, alias: self.scope.parameter_join(
                 f, parameter, self.dims, alias, f"where-parameter '{parameter}'", how
             ),
@@ -172,8 +170,7 @@ class _ConditionWalk:
     def _join_position(self, dimension: str) -> str:
         self._refuse_outside_table(f"dimension '{dimension}'", dimension)
         return self.carrier.once(
-            InternalColumn.WHERE_POSITION,
-            dimension,
+            ('position', dimension),
             lambda f, alias: f.join(
                 self.scope.attached.dimensions[dimension].table.select(
                     pl.col(InternalColumn.LABEL).alias(dimension), pl.col(InternalColumn.POSITION).alias(alias)
@@ -193,8 +190,7 @@ class _ConditionWalk:
         target = pl.lit(p.position) if p.position >= 0 else pl.col(InternalColumn.GROUP_SIZE) + p.position
         offset = pl.col(InternalColumn.GROUP_RANK) - target
         return self.carrier.once(
-            InternalColumn.WHERE_GROUP_OFFSET,
-            (p.partition, p.position),
+            ('group offset', p.partition, p.position),
             lambda f, alias: f.join(
                 grouping.table.select(
                     pl.col(InternalColumn.LABEL).alias(p.name), *grouping.joined, offset.alias(alias)
@@ -213,8 +209,7 @@ class _ConditionWalk:
         assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
         value = pl.col(column) if column is not None else pl.lit(value=True)
         return self.carrier.once(
-            InternalColumn.WHERE_RELATION,
-            (relation, column),
+            ('relation', relation, column),
             lambda f, alias: f.join(
                 self.scope.attached.relations[relation].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), value.alias(alias)
@@ -231,7 +226,7 @@ class _ConditionWalk:
         """
         for dimension in on:
             self._refuse_outside_table(f'where {label}', dimension)
-        return self.carrier.attach(InternalColumn.WHERE_REDUCTION, lambda f, a: join_on(f, build(a), on, 'left'))
+        return self.carrier.attach(lambda f, a: join_on(f, build(a), on, 'left'))
 
     def walk(self, p: program.Condition) -> pl.Expr:
         """*p* as a boolean column of the carrier's table, its leaves joined on as they are reached."""
@@ -286,8 +281,7 @@ class _ConditionWalk:
             if dtype == 'bool' or p.name not in self.scope.attached.given:
                 return defined
             given = self.carrier.once(
-                InternalColumn.WHERE_GIVEN,
-                p.name,
+                ('given', p.name),
                 lambda f, alias: join_on(
                     f, self.scope.attached.given[p.name].with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'
                 ),
@@ -297,13 +291,10 @@ class _ConditionWalk:
             on = list(self.scope.program.variables[p.name].dims)
             coordinates = self.scope.variables[p.name].table.select(*on)
             if p.name in self.certain:
-                self.carrier.once(
-                    InternalColumn.WHERE_DEFINED, p.name, lambda f, _: f.join(coordinates, on=on, how='semi')
-                )
+                self.carrier.once(('defined', p.name), lambda f, _: f.join(coordinates, on=on, how='semi'))
                 return pl.lit(value=True)
             flag = self.carrier.once(
-                InternalColumn.WHERE_DEFINED,
-                p.name,
+                ('defined', p.name),
                 lambda f, alias: f.join(
                     coordinates.unique().with_columns(pl.lit(value=True).alias(alias)), on=on, how='left'
                 ),

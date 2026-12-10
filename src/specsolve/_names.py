@@ -162,29 +162,8 @@ class InternalColumn(enum.StrEnum):
     ZERO_DIVISORS = f'{RESERVED_PREFIX}zero_divisors'
     """How many times a scalar divisor is zero, which is once or never."""
 
-    BOUND_PARAMETER = f'{RESERVED_PREFIX}bound_parameter'
-    """A parameter a variable's bound names, as ``bounds: {upper: cap}``, read at the variable's coordinates; numbered, like every column a [`Carrier`][specsolve._engine.conditions.Carrier] attaches."""
-
-    WHERE_PARAMETER = f'{RESERVED_PREFIX}where_parameter'
-    """A parameter a ``where`` reads, joined onto the condition's table once; numbered."""
-
-    WHERE_GIVEN = f'{RESERVED_PREFIX}where_given'
-    """True where a ``given:`` parameter a ``where`` tests has a row; numbered."""
-
-    WHERE_DEFINED = f'{RESERVED_PREFIX}where_defined'
-    """True where the variable a ``where`` tests is defined; numbered."""
-
-    WHERE_POSITION = f'{RESERVED_PREFIX}where_position'
-    """The position along a dimension a ``where`` compares; numbered."""
-
-    WHERE_GROUP_OFFSET = f'{RESERVED_PREFIX}where_group_offset'
-    """A coordinate's rank inside its group less the rank a ``where`` names; numbered."""
-
-    WHERE_RELATION = f'{RESERVED_PREFIX}where_relation'
-    """A relation's value column a ``where`` reads, or with no column its presence; numbered."""
-
-    WHERE_REDUCTION = f'{RESERVED_PREFIX}where_reduction'
-    """What one leaf of a ``where`` reduces its own product to; numbered, and never shared, since two leaves can reduce one table."""
+    ATTACHED = f'{RESERVED_PREFIX}attached'
+    """A column a [`Carrier`][specsolve._engine.conditions.Carrier] joins onto its table, numbered so no two share one: a parameter, flag, position or reduction a ``where`` or a variable's bound reads. What it holds is in the key the carrier keeps it under, not in its name."""
 
     SOLUTION = f'{RESERVED_PREFIX}solution'
     """A variable's values at the solution, read back in the order of its coordinates."""
