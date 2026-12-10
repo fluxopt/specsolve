@@ -143,7 +143,7 @@ class TestWhereThereIsNoneToRead:
                 REDUCED_COST_SOURCES,
                 outputs=REDUCED_COST_ONLY,
             ) as answer,
-            pytest.raises(KeyError),
+            pytest.raises(SpecsolveError),
         ):
             answer.reduced_cost('balance')
 

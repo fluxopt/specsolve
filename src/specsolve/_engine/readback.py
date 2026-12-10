@@ -55,12 +55,12 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     dimension's type ([`_label`][]).
 
     Raises:
-        KeyError: No constraint of that name.
-        SpecsolveError: A coordinate the entry cannot name, or one it built
+        SpecsolveError: No constraint of that name, a coordinate the entry cannot name, or one it built
             no row at.
     """
     if name not in model.constraints:
-        raise KeyError(unknown_name_message('constraint', name, sorted(model.constraints)))
+        raise SpecsolveError(unknown_name_message('constraint', name, sorted(model.constraints)))
+
     at, ordered = _row_index(model, name, coordinate)
     starts = model.tables.row_starts
     coefficients = model.tables.matrix.slice(int(starts[at]), int(starts[at + 1] - starts[at]))

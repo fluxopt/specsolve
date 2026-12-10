@@ -177,11 +177,6 @@ class Record(NamedTuple):
         """What produced the answer this row records."""
         return Provenance(*(getattr(self, name) for name in Provenance._fields))
 
-    @property
-    def solve_status(self) -> SolveStatus:
-        """The status this row records, without the solver's own wording."""
-        return SolveStatus(self.termination_condition, has_primal=self.has_primal)
-
 
 def _column_types(record: type[NamedTuple]) -> dict[str, pl.DataType | type[pl.DataType]]:
     """*record*'s columns as they are written, off its own annotations; ``X | None`` is ``X`` holding null."""

@@ -128,7 +128,7 @@ def negative_window_message(name: str, widths: Sequence[int]) -> str:
 
 
 def unknown_name_message(kind: str, name: str, known: Iterable[str]) -> str:
-    """``unknown <kind> '<name>'`` and its near misses, on one line, as a ``KeyError``'s ``str`` reprs a newline."""
+    """``unknown <kind> '<name>'`` and its near misses, on one line, so it can open a longer refusal."""
     candidates = sorted(known)
     family = [c for c in candidates if c.startswith(f'{name}_')]
     if family:
