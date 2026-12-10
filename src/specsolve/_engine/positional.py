@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from specsolve._collect import collected
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import AnswerColumn, InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -58,11 +58,11 @@ def parameter_values(scope: Scope, name: str) -> pl.Series:
         scope.attached.parameters[name]
         .select(
             scope.attached.positions(dims).of(scope.position_of).alias(InternalColumn.POSITION),
-            pl.col(VALUE).cast(pl.Float64),
+            pl.col(AnswerColumn.VALUE).cast(pl.Float64),
         )
         .pipe(collected)
     )
-    position, values = table.get_column(InternalColumn.POSITION), table.get_column(VALUE)
+    position, values = table.get_column(InternalColumn.POSITION), table.get_column(AnswerColumn.VALUE)
     if position.len() == size and (position == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
         return values
     placed = pl.repeat(None, size, dtype=pl.Float64, eager=True).scatter(position, values)

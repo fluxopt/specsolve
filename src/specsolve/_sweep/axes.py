@@ -22,7 +22,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
 from specsolve._inputs import as_table
-from specsolve._names import VALUE
+from specsolve._names import AnswerColumn
 from specsolve._sources import declared_dtype_of, dimension_labels, in_microseconds, least_value, parameter_table
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
@@ -87,7 +87,11 @@ class Stitch:
         """
         if why := self.unstitchable(table):
             raise SpecsolveError(why)
-        rest = [column for column in table.collect_schema().names() if column not in (key_name, self.dim, VALUE)]
+        rest = [
+            column
+            for column in table.collect_schema().names()
+            if column not in (key_name, self.dim, AnswerColumn.VALUE)
+        ]
         kept = table.lazy().join(self.horizon.lazy(), on=[key_name, self.dim], how='semi')
         stitched = kept.drop(key_name).sort(self.dim, *rest)
         return stitched if isinstance(table, pl.LazyFrame) else stitched.pipe(collected)  # pyrefly: ignore[bad-return]  — the branch matches the frame's own kind

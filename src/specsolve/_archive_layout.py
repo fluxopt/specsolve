@@ -35,7 +35,7 @@ from specsolve._answer.layout import (
 from specsolve._answer.outputs import OUTPUT_KINDS
 from specsolve._collect import collected
 from specsolve._inputs import as_program
-from specsolve._names import RESERVED_PREFIX, VALUE, InternalColumn
+from specsolve._names import RESERVED_PREFIX, AnswerColumn, InternalColumn
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -346,7 +346,9 @@ def _catalog(
 
 def _rows(head: tuple[object, ...], path: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
     """*head* once per column of labels *path* is written with, and once with no column where it has none."""
-    labels = [column for column in _columns(path) if column != VALUE and not column.startswith(RESERVED_PREFIX)]
+    labels = [
+        column for column in _columns(path) if column != AnswerColumn.VALUE and not column.startswith(RESERVED_PREFIX)
+    ]
     return [(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)]
 
 

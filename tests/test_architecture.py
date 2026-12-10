@@ -729,7 +729,8 @@ class TestTheSinksAndTheSharedFunctions:
         assert [name for name in spelled if not re.fullmatch(f'{names.RESERVED_PREFIX}[a-z][a-z0-9_]*', name)] == [], (
             'every member is the reserved prefix and lower-case words or numbers joined by underscores'
         )
-        assert names.VALUE not in spelled, 'no member spells the one column every answer carries'
+        answered = {str(member) for member in names.AnswerColumn}
+        assert answered.isdisjoint(spelled), 'no internal column spells a column a caller reads'
         assert names.InternalColumn.ADDED.of('a', 'b') != names.InternalColumn.ADDED.of('a_b'), 'parts stay apart'
 
 

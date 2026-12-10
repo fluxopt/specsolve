@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Literal
 
 from specsolve._answer import Answer, named_reasons, whole_kind_reason
 from specsolve._answer.layout import read_answer, read_spec, write_answer, write_format, write_reasons, write_spec
@@ -26,7 +26,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import AnswerColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -79,10 +79,10 @@ def tidy_to_dataarray(table: pd.DataFrame, name: str) -> xr.DataArray:
     if importlib.util.find_spec('xarray') is None:
         raise ModuleNotFoundError(_NEEDS_THE_EXTRA.format(module='xarray'))
 
-    dims = [column for column in table.columns if column != VALUE]
+    dims = [column for column in table.columns if column != AnswerColumn.VALUE]
     if not dims:
-        return table[VALUE].to_xarray().rename(name)
-    return table.set_index(dims).to_xarray()[VALUE].rename(name)
+        return table[AnswerColumn.VALUE].to_xarray().rename(name)
+    return table.set_index(dims).to_xarray()[AnswerColumn.VALUE].rename(name)
 
 
 def tidy_to_dataset(names: Sequence[str], one: Callable[[str], xr.DataArray]) -> xr.Dataset:
@@ -135,13 +135,6 @@ class ConstraintRow:
         constant: What the row's terms are compared against.
     """
 
-    #: The column of [`terms`][] that names each term's variable.
-    VARIABLE: ClassVar[str] = 'variable'
-    #: The column of [`terms`][] that holds each term's coordinate as one string.
-    COORDINATE: ClassVar[str] = 'coordinate'
-    #: The column of [`terms`][] that holds each term's coefficient.
-    COEFFICIENT: ClassVar[str] = 'coefficient'
-
     name: str
     coordinate: Mapping[str, object]
     terms: pl.DataFrame
@@ -173,10 +166,10 @@ class ConstraintRow:
         """``p: 300 (|coef| 1…50)`` per variable, in the row's own term order."""
         import polars as pl
 
-        grouped = self.terms.group_by(self.VARIABLE, maintain_order=True).agg(
+        grouped = self.terms.group_by(AnswerColumn.VARIABLE, maintain_order=True).agg(
             pl.len().alias('terms'),
-            pl.col(self.COEFFICIENT).abs().min().alias('low'),
-            pl.col(self.COEFFICIENT).abs().max().alias('high'),
+            pl.col(AnswerColumn.COEFFICIENT).abs().min().alias('low'),
+            pl.col(AnswerColumn.COEFFICIENT).abs().max().alias('high'),
         )
         return ', '.join(
             f'{variable}: {terms} (|coef| {_number(low)})'
@@ -192,42 +185,40 @@ class InfeasibleSubsystem:
 
     Irreducible: drop any one member and the rest can hold. A model can have
     several, and each solver may find a different one. Printed, it is one line
-    per member, constraints first.
+    per member: constraints, then lower bounds, then upper bounds.
 
-    A table names its two columns of its own under the reserved prefix, so a
-    dimension of any name sits beside them: read them as
-    [`SENSE`][specsolve.types.InfeasibleSubsystem.SENSE] and
-    [`BOUND`][specsolve.types.InfeasibleSubsystem.BOUND].
+    Every table is ``(dims…, value)``, as every other table an answer comes
+    back as, so a dimension of any name but ``value`` sits beside it.
 
     Attributes:
-        constraints: ``(dims…, specsolve_sense, value)`` per constraint with a
-            row in it, in entry order, its rows in index order. ``value`` is
-            the row's constant.
-        bounds: ``(dims…, specsolve_bound, value)`` per variable with a bound
-            in it, in entry order. ``specsolve_bound`` is ``lower`` or ``upper``.
+        constraints: ``(dims…, value)`` per constraint with a row in it, in
+            entry order, its rows in index order. ``value`` is the row's
+            constant.
+        senses: The comparison of each constraint in [`constraints`][],
+            ``<=``, ``>=`` or ``==``: one per constraint, since every row of
+            a constraint compares the same way.
+        lower: ``(dims…, value)`` per variable with a lower bound in it, in
+            entry order, its rows in index order. ``value`` is the bound.
+        upper: ``(dims…, value)`` per variable with an upper bound in it, as
+            [`lower`][].
     """
 
-    #: The column of a constraint's table that holds each row's comparison,
-    #: ``<=``, ``>=`` or ``==``: the column the solver's rows hold it in, passed through.
-    SENSE: ClassVar[str] = InternalColumn.SENSE
-    #: The column of a variable's table that says which of its bounds is in the
-    #: subsystem, ``lower`` or ``upper``.
-    BOUND: ClassVar[str] = InternalColumn.BOUND
-
     constraints: Mapping[str, pl.DataFrame]
-    bounds: Mapping[str, pl.DataFrame]
+    senses: Mapping[str, str]
+    lower: Mapping[str, pl.DataFrame]
+    upper: Mapping[str, pl.DataFrame]
 
     def __str__(self) -> str:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
-            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} {member[self.SENSE]} {_number(member[VALUE])}'
+            f'{_named_at(name, _coordinate(member))} {self.senses[name]} {_number(member[AnswerColumn.VALUE])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
         lines += [
-            f'{_named_at(name, {d: member[d] for d in table.columns[:-2]})} '
-            f'{_BOUND_SENSE[member[self.BOUND]]} {_number(member[VALUE])} ({member[self.BOUND]} bound)'
-            for name, table in self.bounds.items()
+            f'{_named_at(name, _coordinate(member))} {sense} {_number(member[AnswerColumn.VALUE])} ({side} bound)'
+            for side, sense, bounds in (('lower', '>=', self.lower), ('upper', '<=', self.upper))
+            for name, table in bounds.items()
             for member in table.iter_rows(named=True)
         ]
         return '\n'.join(lines)
@@ -236,8 +227,9 @@ class InfeasibleSubsystem:
     __repr__ = __str__
 
 
-#: How each side of a variable's bound reads as a comparison.
-_BOUND_SENSE = {'lower': '>=', 'upper': '<='}
+def _coordinate(member: Mapping[str, object]) -> dict[str, object]:
+    """A member row's dimensions: every column but ``value``."""
+    return {d: label for d, label in member.items() if d != AnswerColumn.VALUE}
 
 
 @dataclass(frozen=True)

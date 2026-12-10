@@ -19,7 +19,7 @@ from specsolve._engine.relations import Grouping, mapping, walk_join
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.shifts import translate_rows
 from specsolve._messages import position_out_of_range_message, short_groups_message
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import AnswerColumn, InternalColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -124,7 +124,7 @@ def query_condition(
     """The table with the condition's parameters joined, and the boolean expression.
 
     The parameter *carried* names is not joined: *table* already holds its
-    value under [`VALUE`][], one value per row.
+    value under [`AnswerColumn.VALUE`][specsolve._names.AnswerColumn.VALUE], one value per row.
 
     Walking joins the parameters, so the condition is built before the table is
     read. A name *mask* is certain of ([`_certain_names`][]) is inner- or
@@ -134,7 +134,7 @@ def query_condition(
     certain = frozenset(name for name in _certain_names(mask) if _false_without_a_row(mask, name, scope))
     carrier = Carrier(table)
     if carried is not None:
-        carrier.once(InternalColumn.WHERE_PARAMETER, carried, lambda f, column: f.rename({VALUE: column}))
+        carrier.once(InternalColumn.WHERE_PARAMETER, carried, lambda f, column: f.rename({AnswerColumn.VALUE: column}))
     walker = _ConditionWalk(scope, carrier, dims, certain)
     condition = walker.walk(mask.root)
     return walker.carrier.table, condition

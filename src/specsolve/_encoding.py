@@ -20,7 +20,7 @@ from specsolve._attached import AttachedSources, Dimension, Positions, label_pro
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import AnswerColumn, InternalColumn
 from specsolve._sources import checked_parameter, parameter_table
 from specsolve.errors import DataError
 
@@ -82,7 +82,7 @@ def encoded(
                 given[name] = last.given[name]
             continue
         table = _in_dimension_types(tidy[name], [(d, d) for d in p.dims], dimensions)
-        table = table.with_columns(pl.col(VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
+        table = table.with_columns(pl.col(AnswerColumn.VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
         lap('attach', 'encode', name)
         _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy[name], table, dimensions)
         if p.missing == 'refused':

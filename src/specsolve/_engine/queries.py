@@ -53,7 +53,7 @@ from specsolve._engine.terms import (
     to_the_power,
     where_present,
 )
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import AnswerColumn, InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -222,7 +222,7 @@ class QueryBuilder:
         """
         dims = self.scope.program.parameters[name].dims
         table = self.scope.attached.parameters[name].select(
-            *dims, pl.col(VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+            *dims, pl.col(AnswerColumn.VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT_TERM)
         )
         present = (
             table.select(*dims)

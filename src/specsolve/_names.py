@@ -1,14 +1,14 @@
 """The column names specsolve writes beside a spec's own, and the refusals that keep a spec from taking them.
 
-Every column specsolve names itself is a member of [`InternalColumn`][]. A column a
-caller reads is named on the class the caller reads it from, as
-[`InfeasibleSubsystem.SENSE`][specsolve.types.InfeasibleSubsystem.SENSE]; [`VALUE`][]
-alone is named here, where a dimension is refused it.
+Every column specsolve names is a member of one of two enums. An
+[`InternalColumn`][] is reserved: it carries [`RESERVED_PREFIX`][], so no declared
+name can take it, and no caller reads one. An [`AnswerColumn`][] is a plain word
+a caller reads in a table specsolve returns, under the name a docstring gives it.
 
 There are two rules, and they differ in shape and in reach. Every declared
 name is refused where it starts with [`RESERVED_PREFIX`][], which covers every
 column specsolve adds under it. A dimension alone is refused where it is
-[`VALUE`][], the one whole name, because only a dimension becomes a column
+[`AnswerColumn.VALUE`][], the one whole name, because only a dimension becomes a column
 beside it: a parameter or a variable called ``value`` is accepted.
 [`as_program`][specsolve._inputs.as_program] applies both, so
 [`check`][specsolve._api.check] and every other verb name the collision before
@@ -76,11 +76,7 @@ class InternalColumn(enum.StrEnum):
     """A row's constant, what its terms are compared against: its constant terms moved to the right, in the rows a sink reads."""
 
     SENSE = f'{RESERVED_PREFIX}sense'
-    """A row's comparison, ``<=``, ``>=`` or ``==``, in the rows a sink reads.
-
-    An infeasible subsystem passes it through, and a caller reads it as
-    [`InfeasibleSubsystem.SENSE`][specsolve.types.InfeasibleSubsystem.SENSE].
-    """
+    """A row's comparison, ``<=``, ``>=`` or ``==``, in the rows a sink reads."""
 
     LB = f'{RESERVED_PREFIX}lb'
     """A column's lower bound, in the columns a sink reads."""
@@ -108,17 +104,6 @@ class InternalColumn(enum.StrEnum):
     """The run a table came from, which an archive adds to every table it holds; read back, a table comes without it.
 
     Unlike every other member, a file holds it, so its value is part of the archive layout.
-    """
-
-    # ------------------------------------------------------------------
-    # an answer, which a caller reads under its class's name
-    # ------------------------------------------------------------------
-
-    BOUND = f'{RESERVED_PREFIX}bound'
-    """Which of a variable's bounds an infeasible subsystem holds, ``lower`` or ``upper``.
-
-    A caller reads it as [`InfeasibleSubsystem.BOUND`][specsolve.types.InfeasibleSubsystem.BOUND],
-    so its value is part of what an answer returns.
     """
 
     # ------------------------------------------------------------------
@@ -280,21 +265,42 @@ def refuse_reserved(name: str, which: str) -> None:
         )
 
 
-#: The column that holds the numbers beside an entry's dimensions, in a
-#: parameter's table and in every table an answer comes back as. Besides the
-#: names under [`RESERVED_PREFIX`][], it is the one name a dimension may not take.
-VALUE = 'value'
+@enum.unique
+class AnswerColumn(enum.StrEnum):
+    """Every plain-word column a caller reads in a table specsolve returns.
+
+    Unlike an [`InternalColumn`][], a member is not reserved: a declared name
+    may be one, except that a dimension may not be [`VALUE`][specsolve._names.AnswerColumn.VALUE],
+    the one that stands beside a caller's dimensions. The others stand in
+    tables with no dimensions beside them, so nothing can collide with them.
+    """
+
+    def __repr__(self) -> str:
+        """The plain word, as a caller writes it, so a message listing columns reads ``['g', 'value']``."""
+        return repr(self.value)
+
+    VALUE = 'value'
+    """The numbers beside an entry's dimensions, in a parameter's table and in every table an answer comes back as."""
+
+    VARIABLE = 'variable'
+    """The variable a term belongs to, in a [`ConstraintRow`][specsolve.types.ConstraintRow]'s terms."""
+
+    COORDINATE = 'coordinate'
+    """A term's coordinate as one string, ``t=1, g=gas``, in a [`ConstraintRow`][specsolve.types.ConstraintRow]'s terms."""
+
+    COEFFICIENT = 'coefficient'
+    """A term's coefficient, in a [`ConstraintRow`][specsolve.types.ConstraintRow]'s terms."""
 
 
 def refuse_value(name: str, which: str) -> None:
-    """Refuse *name*, which *which* describes, where it is [`VALUE`][] in any letter case.
+    """Refuse *name*, which *which* describes, where it is [`AnswerColumn.VALUE`][] in any letter case.
 
     Raises:
         SpecsolveError: A name the ``value`` column would collide with.
     """
-    if name.casefold() == VALUE:
+    if name.casefold() == AnswerColumn.VALUE:
         raise SpecsolveError(
-            f'{which} has the name of the column {VALUE!r}, which holds the numbers beside the dimensions '
+            f'{which} has the name of the column {AnswerColumn.VALUE!r}, which holds the numbers beside the dimensions '
             f"in a parameter's table and in every table an answer comes back as. Query engines read column "
             f'names without case, so the two columns would collide in any letter case. Rename it.'
         )
