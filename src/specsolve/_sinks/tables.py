@@ -180,13 +180,13 @@ class SinkTables:
         prepared = self.cols.select(
             _finite(pl.col(InternalColumn.LB), infinity).alias(InternalColumn.LB),
             _finite(pl.col(InternalColumn.UB), infinity).alias(InternalColumn.UB),
-            (pl.col(InternalColumn.DOMAIN) != 'continuous').alias('integral'),
+            (pl.col(InternalColumn.DOMAIN) != 'continuous').alias(InternalColumn.INTEGRAL),
         )
         return ColumnVectors(
             lb=prepared[InternalColumn.LB].to_numpy(),
             ub=prepared[InternalColumn.UB].to_numpy(),
             cost=self._dense_cost(),
-            integral=prepared['integral'].to_numpy(),
+            integral=prepared[InternalColumn.INTEGRAL].to_numpy(),
         )
 
     def _dense_cost(self) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
@@ -209,14 +209,16 @@ class SinkTables:
         """
         sided = self.rows.select(
             InternalColumn.ROW,
-            pl.col(InternalColumn.SENSE).to_physical().cast(pl.UInt8).alias('op'),
+            pl.col(InternalColumn.SENSE).to_physical().cast(pl.UInt8).alias(InternalColumn.SENSE_CODE),
             InternalColumn.CONSTANT,
         )
         if sided.height == self.row_count:
-            return RowVectors(sense=sided['op'].to_numpy(), constant=sided[InternalColumn.CONSTANT].to_numpy())
+            return RowVectors(
+                sense=sided[InternalColumn.SENSE_CODE].to_numpy(), constant=sided[InternalColumn.CONSTANT].to_numpy()
+            )
         at = sided[InternalColumn.ROW].to_numpy()
         return RowVectors(
-            sense=_scattered(self.row_count, at, sided['op'].to_numpy(), SENSE_CODES['>=']),
+            sense=_scattered(self.row_count, at, sided[InternalColumn.SENSE_CODE].to_numpy(), SENSE_CODES['>=']),
             constant=_scattered(self.row_count, at, sided[InternalColumn.CONSTANT].to_numpy(), -infinity),
         )
 

@@ -181,12 +181,16 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     order is its own index, doubled to leave the header a place before its
     first member.
     """
-    members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))
+    members = (
+        tables.sos.lazy()
+        .with_row_index(InternalColumn.SOS_ORDER)
+        .with_columns(pl.col(InternalColumn.SOS_ORDER).cast(pl.Int64))
+    )
     headers = (
         members.group_by(InternalColumn.SOS_SET, maintain_order=True)
-        .agg(pl.col(InternalColumn.SOS_TYPE).first(), pl.col('ord').min())
+        .agg(pl.col(InternalColumn.SOS_TYPE).first(), pl.col(InternalColumn.SOS_ORDER).min())
         .select(
-            (pl.col('ord') * 2).alias(InternalColumn.LINE_ORDER),
+            (pl.col(InternalColumn.SOS_ORDER) * 2).alias(InternalColumn.LINE_ORDER),
             pl.concat_str(
                 pl.lit(' S'),
                 digits(pl.col(InternalColumn.SOS_TYPE)),
@@ -196,7 +200,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
         )
     )
     lines = members.select(
-        (pl.col('ord') * 2 + 1).alias(InternalColumn.LINE_ORDER),
+        (pl.col(InternalColumn.SOS_ORDER) * 2 + 1).alias(InternalColumn.LINE_ORDER),
         pl.concat_str(
             pl.lit('    '),
             names.column(pl.col(InternalColumn.COL)),

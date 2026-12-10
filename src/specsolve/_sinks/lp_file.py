@@ -58,11 +58,11 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
         .with_row_index(InternalColumn.COL)
         .select(
             pl.concat_str(
-                _bound(pl.col(InternalColumn.LB), '-infinity').alias(InternalColumn.LB),
-                pl.lit(' <= ').alias('open'),
+                _bound(pl.col(InternalColumn.LB), '-infinity'),
+                pl.lit(' <= '),
                 names.column(pl.col(InternalColumn.COL)),
-                pl.lit(' <= ').alias('close'),
-                _bound(pl.col(InternalColumn.UB), '+infinity').alias(InternalColumn.UB),
+                pl.lit(' <= '),
+                _bound(pl.col(InternalColumn.UB), '+infinity'),
             )
         )
     )
@@ -118,14 +118,14 @@ def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     def _keyed(table: pl.LazyFrame, part: int, at: pl.Expr, line: pl.Expr) -> pl.LazyFrame:
         return table.select(
             pl.col(InternalColumn.ROW).cast(pl.Int64),
-            pl.lit(part, dtype=pl.Int64).alias('part'),
-            at.cast(pl.Int64).alias('at'),
+            pl.lit(part, dtype=pl.Int64).alias(InternalColumn.ROW_PART),
+            at.cast(pl.Int64).alias(InternalColumn.PART_ORDER),
             line.alias(InternalColumn.LINE),
         )
 
     rows = tables.rows.lazy().filter(pl.col(InternalColumn.ROW) >= lo)
     coefficients = tables.matrix_chunk(lo, tables.row_count).lazy()
-    pairs = tables.qmatrix.lazy().with_row_index('at')
+    pairs = tables.qmatrix.lazy().with_row_index(InternalColumn.PART_ORDER)
     zero = pl.lit(0)
     return (
         pl.concat(
@@ -138,11 +138,11 @@ def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
                     _term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names),
                 ),
                 _keyed(rows, 2, zero, pl.lit('+ [')),
-                _keyed(pairs, 3, pl.col('at'), _pair(pl.col(InternalColumn.COEFFICIENT), names)),
+                _keyed(pairs, 3, pl.col(InternalColumn.PART_ORDER), _pair(pl.col(InternalColumn.COEFFICIENT), names)),
                 _keyed(rows, 4, zero, pl.concat_str(pl.lit('] '), _footer())),
             ]
         )
-        .sort(InternalColumn.ROW, 'part', 'at')
+        .sort(InternalColumn.ROW, InternalColumn.ROW_PART, InternalColumn.PART_ORDER)
         .select(InternalColumn.LINE)
     )
 
@@ -183,7 +183,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
                 names.column(pl.col(InternalColumn.COL)), pl.lit(':'), digits(pl.col(InternalColumn.SOS_WEIGHT))
             )
             .str.join(' ')
-            .alias('members'),
+            .alias(InternalColumn.SOS_MEMBERS),
         )
         .select(
             pl.concat_str(
@@ -192,7 +192,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
                 pl.lit(': S'),
                 digits(pl.col(InternalColumn.SOS_TYPE)),
                 pl.lit(' :: '),
-                pl.col('members'),
+                pl.col(InternalColumn.SOS_MEMBERS),
             )
         )
     )
@@ -216,7 +216,7 @@ def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.Dat
     matrix = coefficients.lazy()
     header = rows.select(
         _key(pl.lit(0, dtype=pl.Int64)),
-        pl.concat_str(names.row(pl.col(InternalColumn.ROW)), pl.lit(':').alias('colon')).alias(InternalColumn.LINE),
+        pl.concat_str(names.row(pl.col(InternalColumn.ROW)), pl.lit(':')).alias(InternalColumn.LINE),
     )
     placeholder = rows.join(matrix.select(InternalColumn.ROW), on=InternalColumn.ROW, how='anti').select(
         _key(pl.lit(1, dtype=pl.Int64)),
@@ -251,8 +251,8 @@ def _signed(value: pl.Expr) -> tuple[pl.Expr, pl.Expr]:
     renders ``-0.0``, giving ``+-0.0``, which no LP parser accepts.
     """
     return (
-        pl.when(value >= 0).then(pl.lit('+')).otherwise(pl.lit('')).alias('sign'),
-        pl.when(value == 0).then(pl.lit('0.0')).otherwise(number(value)).alias('magnitude'),
+        pl.when(value >= 0).then(pl.lit('+')).otherwise(pl.lit('')),
+        pl.when(value == 0).then(pl.lit('0.0')).otherwise(number(value)),
     )
 
 

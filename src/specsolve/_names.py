@@ -216,8 +216,29 @@ class InternalColumn(enum.StrEnum):
     LINE_ORDER = f'{RESERVED_PREFIX}line_order'
     """A line's place in its file, which a section's lines are sorted by before they are written."""
 
+    ROW_PART = f'{RESERVED_PREFIX}row_part'
+    """Which part of a quadratic row a written line belongs to: header, linear terms, bracket, pairs or footer."""
+
+    PART_ORDER = f'{RESERVED_PREFIX}part_order'
+    """A line's place within its part of a quadratic row: a term by its column, a pair by its place among the row's pairs."""
+
+    SOS_MEMBERS = f'{RESERVED_PREFIX}sos_members'
+    """A set's members written as one text, ``x3:1 x4:2``, which the set's line is written from."""
+
+    SOS_ORDER = f'{RESERVED_PREFIX}sos_order'
+    """A member's place among every set's members, in the order the sets table holds them; its line's order is twice it."""
+
+    INTEGRAL = f'{RESERVED_PREFIX}integral'
+    """True where a column's domain is not continuous, as a solver is handed it, one flag per column."""
+
+    SENSE_CODE = f'{RESERVED_PREFIX}sense_code'
+    """A row's sense as its [`SENSE_CODES`][specsolve._sinks.tables.SENSE_CODES] byte, as a solver is handed it."""
+
+    SOLVER_COEFFICIENT = f'{RESERVED_PREFIX}solver_coefficient'
+    """A coefficient as a solver holds it, twice the model's own on a Hessian's diagonal, which a check of what the solver drops compares."""
+
     ROW_COUNT = f'{RESERVED_PREFIX}row_count'
-    """How many rows a source holds at one coordinate, which is more than one only where the source repeats it."""
+    """How many rows share a key: a source's at one coordinate, more than one only where the source repeats it, or a constraint row's terms per variable."""
 
     # ------------------------------------------------------------------
     # the one row of facts a collect reads off a table it builds
@@ -242,10 +263,10 @@ class InternalColumn(enum.StrEnum):
     """A key's largest value, by the key."""
 
     LOW = f'{RESERVED_PREFIX}low'
-    """The smallest finite magnitude of a column's values on one side of zero, by the side and the column's number."""
+    """The smallest magnitude among values: bare in a summary, of a variable's coefficients in a row or of those a solver drops; in a table's facts, the smallest finite one of a column's values on one side of zero, by the side and the column's number."""
 
     HIGH = f'{RESERVED_PREFIX}high'
-    """The largest finite magnitude of a column's values on one side of zero, by the side and the column's number."""
+    """The largest magnitude among values, as [`LOW`][specsolve._names.InternalColumn.LOW] is the smallest: bare in a summary, by the side and the column's number in a table's facts."""
 
     def of(self, *parts: str | int) -> str:
         """This column, one of several in a table, told apart by *parts*: names a spec declares, words or numbers.
