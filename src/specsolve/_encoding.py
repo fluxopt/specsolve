@@ -146,7 +146,9 @@ def _refuse_a_relation_that_does_not_fit(
     """
     key = list(relation.key)
     if tidy.select(key).is_duplicated().any():
-        twice = tidy.group_by(key).len().filter(pl.col('len') > 1).sort(key)
+        twice = (
+            tidy.group_by(key).len(name=InternalColumn.ROW_COUNT).filter(pl.col(InternalColumn.ROW_COUNT) > 1).sort(key)
+        )
         shown = coordinates_text(key, twice.select(key).head(5).rows())
         if relation.values:
             raise DataError(

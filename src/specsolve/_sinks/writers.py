@@ -120,10 +120,13 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
                 pl.lit(': S'),
                 digits(pl.col(InternalColumn.SOS_TYPE)),
                 pl.lit(' :: '),
-                'members',
+                InternalColumn.SOS_MEMBERS,
             )
             append_lines(
-                sets.agg(pl.col(InternalColumn.SOS_TYPE).first(), member.str.join(' ').alias('members')).select(line), f
+                sets.agg(
+                    pl.col(InternalColumn.SOS_TYPE).first(), member.str.join(' ').alias(InternalColumn.SOS_MEMBERS)
+                ).select(line),
+                f,
             )
 
         f.write(b'\nend\n')
@@ -145,7 +148,9 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
     linear, quadratic = rows.filter(pl.col(InternalColumn.ROW) < tail), rows.filter(pl.col(InternalColumn.ROW) >= tail)
     matrix = tables.matrix_chunk(lo, hi).lazy()
     pairs = (
-        tables.qmatrix.lazy().with_row_index('at').filter(pl.col(InternalColumn.ROW).is_between(lo, hi, closed='left'))
+        tables.qmatrix.lazy()
+        .with_row_index(InternalColumn.PART_ORDER)
+        .filter(pl.col(InternalColumn.ROW).is_between(lo, hi, closed='left'))
     )
     footer = pl.concat_str(
         pl.col(InternalColumn.SENSE).replace_strict({'<=': '<=', '>=': '>=', '==': '='}, return_dtype=pl.String),
@@ -169,7 +174,11 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
                 _term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names),
             ),
             _Lines(quadratic, width + 2, pl.lit('+ [')),
-            _Lines(pairs, pl.col('at').cast(pl.Int64) + width + 3, _pair(pl.col(InternalColumn.COEFFICIENT), names)),
+            _Lines(
+                pairs,
+                pl.col(InternalColumn.PART_ORDER).cast(pl.Int64) + width + 3,
+                _pair(pl.col(InternalColumn.COEFFICIENT), names),
+            ),
             _Lines(linear, stride - 1, footer),
             _Lines(quadratic, stride - 1, pl.concat_str(pl.lit('] '), footer)),
         ],
@@ -193,8 +202,8 @@ def _term(coeff: pl.Expr, col: pl.Expr, names: Names) -> pl.Expr:
     renders ``-0.0``, giving ``+-0.0``, which no LP parser accepts.
     """
     return pl.concat_str(
-        pl.when(coeff >= 0).then(pl.lit('+')).otherwise(pl.lit('')).alias('sign'),
-        pl.when(coeff == 0).then(pl.lit('0.0')).otherwise(number(coeff)).alias('magnitude'),
+        pl.when(coeff >= 0).then(pl.lit('+')).otherwise(pl.lit('')),
+        pl.when(coeff == 0).then(pl.lit('0.0')).otherwise(number(coeff)),
         pl.lit(' '),
         names.column(col),
     )
@@ -307,9 +316,9 @@ def _bound_lines(tables: SinkTables, names: Names) -> Iterator[pl.LazyFrame]:
 
 def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """The ``SOS`` section: each set's header, placed before its first member, then its members and their weights."""
-    members = tables.sos.lazy().with_row_index('ord')
+    members = tables.sos.lazy().with_row_index(InternalColumn.SOS_ORDER)
     headers = members.group_by(InternalColumn.SOS_SET, maintain_order=True).agg(
-        pl.col(InternalColumn.SOS_TYPE).first(), pl.col('ord').min()
+        pl.col(InternalColumn.SOS_TYPE).first(), pl.col(InternalColumn.SOS_ORDER).min()
     )
     header = pl.concat_str(
         pl.lit(' S'), digits(pl.col(InternalColumn.SOS_TYPE)), pl.lit(' s'), digits(pl.col(InternalColumn.SOS_SET))
@@ -317,7 +326,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     member = pl.concat_str(
         pl.lit('    '), names.column(pl.col(InternalColumn.COL)), pl.lit(' '), digits(pl.col(InternalColumn.SOS_WEIGHT))
     )
-    return _in_line_order('ord', 0, 2, [_Lines(headers, 0, header), _Lines(members, 1, member)])
+    return _in_line_order(InternalColumn.SOS_ORDER, 0, 2, [_Lines(headers, 0, header), _Lines(members, 1, member)])
 
 
 @dataclass(frozen=True)
