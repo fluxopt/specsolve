@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import specsolve as sps
-from specsolve.errors import NoSolutionError
+from specsolve.errors import NoSolutionError, SpecsolveError
 from tests.differential import differential
 from tests.models import ACTIVITY_ONLY, ACTIVITY_RTOL
 from tests.oracle import pd  # through the guard: a bare import would beat it
@@ -34,7 +34,7 @@ class TestWhatAnActivityIs:
                 'an == row holds at the solution, so its activity is its constant — a residual check, not a bug'
             )
 
-            with pytest.raises(KeyError, match='unknown constraint'):
+            with pytest.raises(SpecsolveError, match='unknown constraint'):
                 sol.activity('zzz')
 
 
