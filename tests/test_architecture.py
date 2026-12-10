@@ -702,16 +702,35 @@ class TestTheSinksAndTheSharedFunctions:
             f'under the prefix every declared name is refused'
         )
 
+    def test_no_module_builds_a_name_from_the_reserved_prefix(self):
+        """An f-string or a sum on ``RESERVED_PREFIX`` is a column named outside ``_names.InternalColumn``, which the literal check misses (#2376)."""
+
+        def reads_prefix(node: ast.AST) -> bool:
+            return any(
+                (isinstance(n, ast.Name) and n.id == 'RESERVED_PREFIX')
+                or (isinstance(n, ast.Attribute) and n.attr == 'RESERVED_PREFIX')
+                for n in ast.walk(node)
+            )
+
+        built = {
+            f'{path.relative_to(PKG).as_posix()}:{node.lineno}'
+            for path in _all_modules()
+            if path != PKG / '_names.py'
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, (ast.JoinedStr, ast.BinOp)) and reads_prefix(node)
+        }
+        assert not built, f'{sorted(built)} build a name from RESERVED_PREFIX; add a member to _names.InternalColumn'
+
     def test_every_column_specsolve_names_is_reserved_and_one_per_member_and_parts(self):
         """``InternalColumn.of`` joins its parts with a space, so a member with none keeps a space out of its own name (#2374)."""
         import specsolve._names as names
 
-        others = {value for key, value in vars(names).items() if key.isupper() and isinstance(value, str)}
         spelled = [str(member) for member in names.InternalColumn]
         assert [name for name in spelled if not re.fullmatch(f'{names.RESERVED_PREFIX}[a-z][a-z0-9_]*', name)] == [], (
             'every member is the reserved prefix and lower-case words or numbers joined by underscores'
         )
-        assert sorted(set(spelled) & others) == [], 'no member spells a column a caller reads'
+        answered = {str(member) for member in names.PublicColumn}
+        assert answered.isdisjoint(spelled), 'no internal column spells a column a caller sees'
         assert names.InternalColumn.ADDED.of('a', 'b') != names.InternalColumn.ADDED.of('a_b'), 'parts stay apart'
 
 
