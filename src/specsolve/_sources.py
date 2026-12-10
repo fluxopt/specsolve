@@ -61,9 +61,9 @@ def tidy_sources(
     """Read the caller's ``sources`` into the tables both lanes build against.
 
     Every source comes back as a table in memory: a parameter as tidy
-    ``(dims…, value)``, a dimension as ``(dim, specsolve_position)``, its labels
-    in the order they arrived beside the ``Int64`` position from 0 that
-    ``shift`` counts, and a relation as one column per declared column. They
+    ``(dims…, value)``, a dimension as ``(dim)``, its labels in the order they
+    arrived, which is the order ``shift`` counts, and a relation as one column
+    per declared column. They
     are the tables [`tidy`][specsolve._api.tidy] returns and an archive holds
     under ``sources/``. A dimension's labels are of its declared ``dtype``,
     ``str`` unless declared, and so is every column over it. Two types are
@@ -213,7 +213,7 @@ def _relation_needs_labels_message(dim: str, authors: Iterable[str]) -> str:
 
 
 def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
-    """One dimension as ``(dim, specsolve_position)``: its labels in the order they arrived, each beside its row.
+    """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position.
 
     Raises:
         DataError: A table with no column named after the dimension, labels
@@ -236,7 +236,7 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     _refuse_null_labels(dim, labels[dim])
     labels = _of_declared_dtype(dim, labels, dtype)
     _refuse_repeated_labels(dim, labels[dim], given_as_table=given is not None)
-    return labels.with_row_index(InternalColumn.POSITION).select(dim, pl.col(InternalColumn.POSITION).cast(pl.Int64))
+    return labels
 
 
 def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> pl.Series:

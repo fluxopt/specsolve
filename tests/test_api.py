@@ -633,7 +633,7 @@ class TestTidy:
     def test_tidy_returns_one_table_per_declared_name_in_its_canonical_columns(
         self, dispatch_yaml, dispatch_table_inputs
     ):
-        """A dimension is its labels and their positions, a parameter its dimensions and `value`."""
+        """A dimension is its labels in position order, a parameter its dimensions and `value` (#NNNN)."""
         generators = ['gas', 'wind', 'solar']
         sources = {
             **dispatch_table_inputs,
@@ -644,10 +644,10 @@ class TestTidy:
         tables = sps.tidy(dispatch_yaml, sources)
 
         assert sorted(tables) == ['cost', 'generator', 'load', 'p_max', 'snapshot'], 'one table per declared name'
-        assert tables['generator'].columns == ['generator', 'specsolve_position'], 'the extra column is gone'
+        assert tables['generator'].columns == ['generator'], (
+            'the extra column is gone, and no position stands beside it'
+        )
         assert tables['generator']['generator'].to_list() == generators, 'the labels keep the order they arrived in'
-        assert tables['generator']['specsolve_position'].to_list() == [0, 1, 2], 'positions count from 0 in that order'
-        assert tables['generator'].schema['specsolve_position'] == pl.Int64, 'the position is an Int64'
         assert tables['cost'].columns == ['generator', 'value'], 'a parameter is its dimensions and value, nothing else'
         assert tables['p_max'].columns == ['generator', 'value'], 'a plain-Python shape comes back as the same table'
 

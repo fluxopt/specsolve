@@ -94,12 +94,8 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
             'a positional sequence is spread over its labels'
         )
         assert cost['value'].to_list() == list(DISPATCH_COST), 'in label order'
-        assert snapshot.columns == ['snapshot', 'specsolve_position', InternalColumn.RUN], (
-            'a bare label range is written as a labels table'
-        )
-        assert snapshot['specsolve_position'].to_list() == list(range(DISPATCH_SNAPSHOTS)), (
-            'one row per label, numbered in label order'
-        )
+        assert snapshot.columns == ['snapshot', InternalColumn.RUN], 'a bare label range is written as a labels table'
+        assert snapshot['snapshot'].to_list() == list(range(DISPATCH_SNAPSHOTS)), 'one row per label, in label order'
 
     def test_the_archive_is_the_file_and_stored_parquet(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
