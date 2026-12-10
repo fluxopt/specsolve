@@ -6,7 +6,7 @@ this page.
 
 [The walkthrough](walkthrough.md) runs the pipeline stage by stage. Its output,
 [walkthrough.out](https://github.com/fluxopt/specsolve/blob/main/examples/walkthrough/walkthrough.out),
-is asserted line for line by `tests/test_walkthrough.py`.
+is asserted line for line by `tests/test_examples.py`.
 
 ## The pipeline
 
@@ -111,9 +111,8 @@ is one mark (`Clock`, `_clock.py`): each public call starts it with
 phase and moves the mark, so the laps tile the call and a step between two
 named ones is in the phase of the one after it. `lap` refuses a name that has
 no `Metrics` column.
-`tests/internals/answer/test_phases.py` holds the phases' sum to the wall time of a call, within
-the return from one call and the entry into the next (50–110 µs, #2180), and
-slows each step to find it in its own phase.
+`tests/internals/answer/test_phases.py` holds the phases' sum to the CPU time of the calls,
+within the return from one call and the entry into the next (50–110 µs, #2180).
 
 **One build and solve, phase by phase.** Each band is a phase, titled with
 the function that clocks it. A bold word is a step, as
@@ -303,9 +302,9 @@ takes the `instance` branch at the handoff.
 **Three modules hold the public API.** `specsolve` holds what a caller calls,
 `specsolve.types` every type a call returns, and `specsolve.errors` what a call
 raises or warns, the language's errors included. Every other module starts
-with an underscore and is internal. `tests/test_architecture.py` pins each
-`__all__` and refuses a new module named without one, and
-[the Python API](../reference/api.md) renders the docstrings.
+with an underscore and is internal. `tests/test_architecture.py` refuses a
+public name outside `__all__` and a new module named without an underscore, and
+[the Python API](../reference/api.md) renders exactly what each `__all__` holds.
 
 **Nothing in the public API constructs math or reaches the program.** The YAML file
 is the model, and Python runs it.

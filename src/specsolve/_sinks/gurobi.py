@@ -108,7 +108,7 @@ class Gurobi(Solver):
     )
 
     #: The only sink with no quadratic exclusion, as
-    #: ``tests/test_gurobi_capability_probes.py`` measures.
+    #: ``tests/test_sink_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(
         supports=frozenset(

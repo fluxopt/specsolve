@@ -10,7 +10,7 @@ python examples/walkthrough/walkthrough.py
 
 Its output is committed as
 [walkthrough.out](https://github.com/fluxopt/specsolve/blob/main/examples/walkthrough/walkthrough.out),
-and `tests/test_walkthrough.py` checks it line for line.
+and `tests/test_examples.py` checks it line for line.
 
 ## The spec
 

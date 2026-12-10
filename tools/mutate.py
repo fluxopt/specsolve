@@ -2,7 +2,7 @@
 
     pixi run python -m tools.mutate src/specsolve/_sources.py:98-99
     pixi run python -m tools.mutate 'src/a.py:98-99#the empty-parameter guard' src/b.py:88
-    pixi run python -m tools.mutate src/a.py:98-99 --tests tests/test_relational.py
+    pixi run python -m tools.mutate src/a.py:98-99 --tests tests/internals/engine/test_relational.py
 
 Prints one mutation-table row per guard as it finishes. Refuses to start while a
 tracked file has uncommitted changes, restores each file with ``git checkout --``,

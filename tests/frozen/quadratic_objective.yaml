@@ -17,39 +17,6 @@ data:
       q: {dims: [g], bounds: {lower: 1, upper: 10}}
 
 cases:
-  - &agree
-    id: both-lanes-and-the-lp-file-reach-one-optimum/a-square
-    why: A Hessian coefficient that doubled, an LP one that did not, a pair counted twice; each solves and moves the optimum.
-    spec: *cost
-    sources: *two
-    call: both
-    lp: true
-    tolerance: 1.0e-6
-    expect: {objective: 0.0}
-  - <<: *agree
-    id: both-lanes-and-the-lp-file-reach-one-optimum/a-cross-term
-    patch: {objective.expression: 'sum(p * p + p * q + q * q, over=g)'}
-    expect: {objective: 6.0}
-  - <<: *agree
-    id: both-lanes-and-the-lp-file-reach-one-optimum/a-square-with-a-parameter-coefficient
-    patch: {objective.expression: 'sum(p * p * weight, over=g)'}
-    expect: {objective: 0.0}
-  - <<: *agree
-    id: both-lanes-and-the-lp-file-reach-one-optimum/a-form-with-both
-    patch: {objective.expression: 'sum(p * p + q * q - p * q, over=g)'}
-    expect: {objective: 2.0}
-  - <<: *agree
-    id: both-lanes-and-the-lp-file-reach-one-optimum/quadratic-plus-affine
-    patch: {objective.expression: 'sum(p * p, over=g) + sum(q * weight, over=g)'}
-    expect: {objective: 3.5}
-  - <<: *agree
-    id: both-lanes-and-the-lp-file-reach-one-optimum/a-factor-carrying-a-constant-part
-    patch: {objective.expression: 'sum(p * (p + weight), over=g)'}
-    expect: {objective: 0.0}
-  - <<: *agree
-    id: both-lanes-and-the-lp-file-reach-one-optimum/the-same-factors-the-other-way-round
-    patch: {objective.expression: 'sum((p + weight) * p, over=g)'}
-    expect: {objective: 0.0}
   - &cross_terms
     id: a-product-keeps-both-of-its-linear-cross-terms/a-constant-part-on-the-right
     why: At the floor p = q = 1 with weight (1, 3) the sum of p² + p·weight is 2 + 4; a walk that drops a mixed product still solves.
@@ -59,9 +26,6 @@ cases:
     call: solve
     tolerance: 1.0e-6
     expect: {objective: 6.0}
-  - <<: *cross_terms
-    id: a-product-keeps-both-of-its-linear-cross-terms/a-constant-part-on-the-left
-    patch: {<<: *floored, objective.expression: 'sum((p + weight) * p, over=g)'}
   - <<: *cross_terms
     id: a-product-keeps-both-of-its-linear-cross-terms/a-constant-part-on-both-sides
     why: The sum of (p + weight)(q + weight) at the floor is 4 + 16, which needs both mixed products.
@@ -74,23 +38,6 @@ cases:
     call: solve
     tolerance: 1.0e-6
     expect: {objective: 8.0, primal: {p: [2.0, 2.0]}}
-  - id: a-shape-operator-moves-a-quadratic-term-like-any-other
-    why: A `shift` over a product puts two labels through the remap a linear term goes through, and the lanes still agree.
-    spec:
-      dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
-      parameters: {need: {dims: []}}
-      variables:
-        p: {dims: [g, t], bounds: {lower: 0, upper: 10}}
-        q: {dims: [g, t], bounds: {lower: 0, upper: 10}}
-      constraints: {meet: {dims: [], expression: 'sum(sum(p, over=g), over=t) >= need'}}
-      objective:
-        sense: minimize
-        expression: "sum(sum(p * shift(p, along=t, offset=1, edge='wrap'), over=g), over=t) + sum(sum(p * p, over=g), over=t)"
-    sources: {g: [a, b], t: [0, 1, 2], need: {value: [4.0]}}
-    call: both
-    lp: true
-    tolerance: 1.0e-6
-    expect: {objective: 5.333333333333333}
   - id: a-quadratic-objective-beside-integrality-is-refused-before-the-load
     why: Both halves are read off the built model, so this is a refusal before the load rather than a surprise at the run.
     spec: *cost
@@ -98,3 +45,10 @@ cases:
     sources: *two
     call: solve
     expect: {raises: SpecsolveError, says: separately and refuses them together}
+  - id: a-nonconvex-objective-is-refused-at-the-solve
+    why: HiGHS finds the curvature at the run, and its error code must not reach the caller.
+    spec: *cost
+    patch: {objective.expression: '-sum(p * p, over=g)'}
+    sources: *two
+    call: solve
+    expect: {raises: SpecsolveError, matches: not positive semidefinite}

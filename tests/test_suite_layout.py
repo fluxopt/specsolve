@@ -1,19 +1,8 @@
 """Where each test stands in the suite, checked rather than reviewed.
 
-A model, a helper or a fixture two test modules share lives in
-``tests/models.py`` or ``tests/conftest.py``. Importing it from the test module
-that happened to define it first makes that module a library: its tests are
-collected again under the importer's name wherever a fixture comes along, and
-moving a test means finding who else reads its file.
-
-Every test stands in a class named for the claim it is part of. A test at the
-top of its module belongs to none of the groups a reader was given, so the
-module's outline no longer says what the module tests.
-
-A test that patches a function or reads a private name of specsolve stands
-under ``tests/internals/``, in the folder of the component it reaches into. A
-module outside it calls specsolve as a user does, so a reader of one meets no
-internal name, and a change inside the package says which tests it may break.
+What two test modules share lives in ``tests/models.py`` or ``tests/conftest.py``, never in a test module another
+imports. Every test stands in a class named for its claim. A test that patches a function or reads a private name
+of specsolve stands under ``tests/internals/<component>/``; a module outside it calls specsolve as a user does.
 """
 
 from __future__ import annotations
@@ -112,21 +101,17 @@ def _private_reach(node: ast.Attribute) -> str | None:
 
 
 class TestTheSuiteLayout:
-    def test_no_test_module_imports_from_another(self) -> None:
+    def test_each_test_stands_in_a_class_where_its_reach_says_and_imports_no_test_module(self) -> None:
         borrowed = [found for path in sorted(TESTS.rglob('*.py')) for found in _imports_of_test_modules(path)]
         assert not borrowed, (
             'a test module is imported by another, so what they share has no home of its own — move a model to '
             'tests/models.py and a helper or a fixture to tests/conftest.py:\n  ' + '\n  '.join(borrowed)
         )
-
-    def test_every_test_stands_in_a_class(self) -> None:
         loose = [found for path in sorted(TESTS.rglob('test_*.py')) for found in _outside_a_class(path)]
         assert not loose, (
             'a test stands outside every class of its module — move it into the class whose claim it is part of, '
             'or give it one:\n  ' + '\n  '.join(loose)
         )
-
-    def test_a_test_of_the_inside_stands_under_internals(self) -> None:
         patching = _patching_fixtures()
         outside = [path for path in sorted(TESTS.glob('test_*.py')) if path.name not in OF_THE_REPOSITORY]
         reaching = [found for path in outside for found in _reaches_inside(path, patching)]

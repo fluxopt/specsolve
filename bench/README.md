@@ -247,11 +247,11 @@ variables -> Actions -> Variables.
 runner reachable from a `pull_request` runs a contributor's code on your
 machine — GitHub says not to do it, and the published benchmark is
 `workflow_dispatch` only so that it cannot happen here.
-`test_no_fork_can_reach_a_runner_we_own` in `tests/test_architecture.py` fails the
-moment a fork-reachable trigger is added to a workflow that names an owned
-runner. On top of that, keep *Fork pull request workflows* set to require
-approval for all outside collaborators, and prefer a throwaway cloud box to a
-machine that holds anything.
+`test_every_workflow_parses_names_real_files_and_no_fork_reaches_a_runner_we_own`
+in `tests/test_repository.py` fails the moment a fork-reachable trigger is added
+to a workflow that names an owned runner. On top of that, keep *Fork pull
+request workflows* set to require approval for all outside collaborators, and
+prefer a throwaway cloud box to a machine that holds anything.
 
 Nothing else should run on it while the ladder does: the harness refuses to
 start on a machine already under load, and a shared box makes the numbers

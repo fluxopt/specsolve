@@ -29,9 +29,7 @@ import pytest
 import yaml as pyyaml
 
 import specsolve as sps
-from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from specsolve._sinks.highs import Highs
 from specsolve._sources import attachable
 from tests.fixtures import (  # noqa: F401
     DISPATCH_SPEC,
@@ -46,7 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from specsolve._engine.assembly import BuiltModel
-    from specsolve.types import Result, Sweep
+    from specsolve.types import Sweep
 
 EXAMPLES_DIR = Path(__file__).parent.parent / 'examples'
 
@@ -254,20 +252,6 @@ def _dispatch_load() -> np.ndarray:
 
 
 @pytest.fixture
-def dispatch_inputs():
-    """Dispatch data as pandas — the shape the linopy lane takes."""
-    import pandas as pd
-
-    return {
-        'p_max': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True))),
-        'cost': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_COST, strict=True))),
-        'load': pd.Series(_dispatch_load(), index=pd.RangeIndex(DISPATCH_SNAPSHOTS, name='snapshot')),
-        'snapshot': pd.RangeIndex(DISPATCH_SNAPSHOTS, name='snapshot'),
-        'generator': list(DISPATCH_GENERATORS),
-    }
-
-
-@pytest.fixture
 def dispatch_table_inputs():
     """The same data as tidy tables — the shape the engine documents."""
     generators = list(DISPATCH_GENERATORS)
@@ -316,7 +300,7 @@ def load_by_scenario(names: list[str]) -> pl.DataFrame:
 
 @pytest.fixture
 def commitment_inputs():
-    """Data for the unit-commitment MILP in ``tests.test_milp``."""
+    """Data for the unit-commitment MILP of ``tests.models.COMMITMENT_YAML``."""
     import pandas as pd
 
     rng = np.random.default_rng(5)
@@ -421,39 +405,6 @@ def transport_data():
     return gens, lines, load
 
 
-def recomputed_row_values(built, result) -> Any:
-    """The value of every row's terms at the solution, recomputed from the model.
-
-    ``Ax`` for a linear row and ``xᵀQx + Ax`` for a quadratic one, from the
-    built tables and the primal alone. Scattered rather than ``reduceat``-ed: a
-    purely quadratic row owns no linear coefficients, and ``reduceat`` repeats the
-    previous row on an empty span.
-    """
-    tables = built.tables
-    x = np.zeros(tables.column_count)
-    for name, indexed in built.variables.items():
-        x[indexed.start : indexed.start + indexed.height] = result.primal(name)['value'].to_numpy()
-
-    values = np.zeros(tables.row_count)
-    spans = np.diff(tables.row_starts)
-    rows = np.repeat(np.arange(tables.row_count), spans)
-    np.add.at(
-        values,
-        rows,
-        tables.matrix[InternalColumn.COEFFICIENT].to_numpy() * x[tables.matrix[InternalColumn.COL].to_numpy()],
-    )
-
-    quadratic = tables.qmatrix
-    if quadratic.height:
-        pairs = (
-            quadratic[InternalColumn.COEFFICIENT].to_numpy()
-            * x[quadratic[InternalColumn.SMALLER_COL].to_numpy()]
-            * x[quadratic[InternalColumn.LARGER_COL].to_numpy()]
-        )
-        np.add.at(values, quadratic[InternalColumn.ROW].to_numpy(), pairs)
-    return values
-
-
 #: Three columns and three rows, every declared row built.
 SOLVER_VECTOR_SPEC = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
@@ -491,16 +442,8 @@ def build_program(program, sources) -> BuiltModel:
     return assembly.build(attach_sources(program, sources)[1], assembly.Measured(), untimed)
 
 
-def solve_built(built: BuiltModel) -> Result:
-    """*built* solved by HiGHS and read back, with no model around it."""
-    from specsolve._engine import readback
-
-    with Highs(built.tables) as solver:
-        return readback.result(built, solver.run(built.tables), 'highs', None)
-
-
 # ---------------------------------------------------------------------------
-# sweeps: what test_solve_over.py and test_solve_over_archive.py share
+# sweeps: the sweeps every module that reads one shares
 # ---------------------------------------------------------------------------
 
 
@@ -643,7 +586,7 @@ def sweep_shapes(*names: str) -> list:
 
 
 # ---------------------------------------------------------------------------
-# expression_reader: what tests/test_expression_reader.py shares with its tests of the inside
+# expression_reader: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 EXPRESSION_READER_SPEC = {
@@ -695,40 +638,42 @@ def expression_reader_archived(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# relational: what tests/test_relational.py shares with its tests of the inside
+# spy: what the engine's tests of the inside share
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def spy(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Wrap ``owner.name`` for one test, and hand back the list of what *record* makes of each call, None left out.
+
+    *record* reads the call's arguments, and with ``returned=True`` what it returned ahead of them.
+    """
+
+    def wrap(owner: Any, name: str, record: Any = lambda *args, **kwargs: args, *, returned: bool = False) -> list:
+        real, calls = getattr(owner, name), []
+
+        def spied(*args: Any, **kwargs: Any) -> Any:
+            seen = None if returned else record(*args, **kwargs)
+            out = real(*args, **kwargs)
+            if returned:
+                seen = record(out, *args, **kwargs)
+            if seen is not None:
+                calls.append(seen)
+            return out
+
+        monkeypatch.setattr(owner, name, spied)
+        return calls
+
+    return wrap
+
 
 # ---------------------------------------------------------------------------
 # model 1: dispatch (the spec example)
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def relational_dispatch_data():
-    """The spec's dispatch instance, with one generator retired to `p_max = 0`, which the `where` leaves absent."""
-    from tests.oracle import pd
-
-    rng = np.random.default_rng(7)
-    n_s, n_g = 40, 6
-    gens = pd.DataFrame(
-        {
-            'generator': [f'g{i}' for i in range(n_g)],
-            'p_max': rng.uniform(50, 200, n_g).round(3),
-            'cost': rng.uniform(5, 100, n_g).round(3),
-        }
-    )
-    gens.loc[1, 'p_max'] = 0.0
-    load = pd.DataFrame(
-        {
-            'snapshot': np.arange(n_s),
-            'value': (rng.uniform(0.2, 0.7, n_s) * gens['p_max'].sum()).round(3),
-        }
-    )
-    return gens, load
-
-
 # ---------------------------------------------------------------------------
-# update: what tests/test_update.py shares with its tests of the inside
+# update: what tests/internals/sinks/test_update.py uses
 # ---------------------------------------------------------------------------
 
 UPDATE_GENERATORS = ['wind', 'solar', 'gas']

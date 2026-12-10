@@ -168,8 +168,8 @@ model and stops there, which is what `bench/` measures.
 Import the solver **inside the function** and declare an extra for it — the
 module boundary is the fence, the lazy import is what keeps this package free
 to import for callers who will never use it. Copy linopy's status map for it
-and pin the copy in `tests/test_solve_status.py`, including anywhere you
-deliberately diverge. A reader reads one value and never tests the status or
+and pin the copy in `tests/internals/answer/test_solve_status.py`, including
+anywhere you deliberately diverge. A reader reads one value and never tests the status or
 the model: `Solver.run` calls it only where an answer may carry that value.
 Where a start depends on whether the model is discrete, an integer column or a
 set, read `self._is_discrete`, taken off the tables at the load, never the

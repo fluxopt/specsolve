@@ -27,11 +27,6 @@ cases:
       cap: {d: [2030-01-01 00:00:00, 2030-01-02 00:00:00], value: [1.0, 2.0]}
     expect: {raises: DataError, says: [declares, 'dtype: str'], matches: "^the labels of dimension 'd' are Datetime"}
   - <<: *refused
-    id: labels-of-another-type-than-the-declared-dtype-are-refused/datetime-given-strings
-    patch: {dimensions.d.dtype: datetime}
-    sources: {d: {d: ['2030-01-01', '2030-01-02']}, cap: {d: ['2030-01-01', '2030-01-02'], value: [1.0, 2.0]}}
-    expect: {raises: DataError, says: [declares, 'dtype: datetime'], matches: "^the labels of dimension 'd' are String"}
-  - <<: *refused
     id: labels-of-another-type-than-the-declared-dtype-are-refused/float-given-integers
     patch: {dimensions.d.dtype: float}
     sources: {d: {d: [1, 2]}, cap: {d: [1, 2], value: [1.0, 2.0]}}

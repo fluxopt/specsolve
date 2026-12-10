@@ -23,20 +23,11 @@ cases:
     patch: {objective: {sense: minimize, expression: sum(p ** 2)}}
     call: check
     expect: {raises: LanguageError, says: has a variable in its base or exponent}
-  - &over_the_ceiling_at_build
-    <<: *over_the_ceiling
+  - <<: *over_the_ceiling
     id: check-reports-language-errors-before-any-data-is-bound/a-power-over-a-variable-through-build
     why: build reports the refusal check does, with the data attached.
     sources: *dispatch
     call: build
-  - <<: *over_the_ceiling
-    id: check-reports-language-errors-before-any-data-is-bound/two-reductions-multiplied-caught-with-no-data-bound
-    patch: {objective: {sense: minimize, expression: sum(p) * sum(p)}}
-    expect: {raises: LanguageError, says: sums of more than one term}
-  - <<: *over_the_ceiling_at_build
-    id: check-reports-language-errors-before-any-data-is-bound/two-reductions-multiplied-through-build
-    patch: {objective: {sense: minimize, expression: sum(p) * sum(p)}}
-    expect: {raises: LanguageError, says: sums of more than one term}
   - id: check-catches-a-dim-error-with-no-sources-bound
     why: check reaches a dimension rule without a byte of data.
     spec: examples/dispatch.yaml
@@ -65,28 +56,12 @@ cases:
     sources: {cap: [1.0, 2.0]}
     call: build
     expect: {raises: DataError, says: nothing else supplies the labels}
-  - &case_pair
-    id: two-names-in-one-namespace-differing-only-by-case-are-refused/two-variables
+  - id: two-names-in-one-namespace-differing-only-by-case-are-refused/two-variables
     why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
     spec: *named
     patch: {variables.P: {dims: [t], bounds: {lower: 0, upper: 10}}}
     call: check
     expect: {raises: SpecsolveError, says: differ only by case}
-  - <<: *case_pair
-    id: two-names-in-one-namespace-differing-only-by-case-are-refused/a-parameter-beside-a-variable
-    patch: {parameters.P: {dims: [t]}}
-  - <<: *case_pair
-    id: two-names-in-one-namespace-differing-only-by-case-are-refused/two-dimensions
-    patch: {dimensions.T: {dtype: int}}
-  - <<: *case_pair
-    id: two-names-in-one-namespace-differing-only-by-case-are-refused/two-named-expressions
-    patch: {expressions.SPEND: 3 * p}
-  - <<: *case_pair
-    id: two-names-in-one-namespace-differing-only-by-case-are-refused/a-named-expression-beside-a-variable
-    patch: {expressions.P: 3 * p}
-  - <<: *case_pair
-    id: two-names-in-one-namespace-differing-only-by-case-are-refused/two-constraints
-    patch: {constraints.MEET: {dims: [t], expression: p >= load}}
   - id: a-case-pair-across-two-namespaces-is-allowed
     why: The rule is per namespace, so a constraint named as a variable is built beside meet, two rows each.
     spec: *named

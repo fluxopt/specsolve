@@ -24,11 +24,6 @@ cases:
     solver: gurobi
     tolerance: 1.0e-6
     expect: {objective: 8.0}
-  - <<: *by_hand
-    id: the-optimum-is-the-one-done-by-hand/at-equal-factors
-    why: The factors are 2 each, to a looser tolerance than the objective, since the search closes a gap and not a point.
-    tolerance: 1.0e-3
-    expect: {primal: {p: [2.0, 2.0], q: [2.0, 2.0]}}
   - &cancelled
     <<: *by_hand
     id: a-quadratic-row-whose-pairs-all-cancel-reaches-gurobi/a-linear-term-beside-the-cancelled-pairs

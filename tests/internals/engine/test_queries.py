@@ -123,30 +123,36 @@ def joins(table: pl.LazyFrame) -> int:
 class TestExpressions:
     def test_a_variable_turns_into_one_linear_term_over_its_dims(self):
         terms = builder().expression(P, 'test')
-        assert len(terms.linear) == 1
-        assert not terms.constant
+        assert len(terms.linear) == 1, 'one variable, one linear term'
+        assert not terms.constant, 'a variable alone carries no constant'
         term = terms.linear[0]
-        assert term.dims == ('snapshot', 'generator')
+        assert term.dims == ('snapshot', 'generator'), "the term keeps the variable's dimensions in order"
         assert term.kind == 'linear'
-        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT]
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT], (
+            'labels, then the column index and the coefficient'
+        )
 
     def test_a_parameter_is_a_constant_term_not_a_linear_one(self):
         terms = builder().expression(COST, 'test')
-        assert not terms.linear
-        assert terms.constant[0].dims == ('generator',)
+        assert not terms.linear, 'a parameter alone carries no linear term'
+        assert terms.constant[0].dims == ('generator',), "the constant keeps the parameter's dimension"
         assert terms.constant[0].kind == 'constant'
-        assert columns(terms.constant[0].table) == ['generator', InternalColumn.CONSTANT_TERM]
+        assert columns(terms.constant[0].table) == ['generator', InternalColumn.CONSTANT_TERM], (
+            'labels, then the constant'
+        )
 
     def test_addition_concatenates_terms_rather_than_joining(self):
         """An LP row is a sum of terms, so ``+`` needs no query at all."""
         terms = builder().expression(program.Add(P, P, dims=P.dims), 'test')
-        assert len(terms.linear) == 2
+        assert len(terms.linear) == 2, '`p + p` concatenates two terms rather than joining them'
 
     def test_multiplying_a_variable_by_a_parameter_joins_on_the_shared_dim(self):
         terms = builder().expression(program.Multiply(P, COST, dims=P.dims), 'test')
         term = terms.linear[0]
-        assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT]
+        assert term.dims == ('snapshot', 'generator'), "the product keeps the variable's dimensions"
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT], (
+            'labels, then the column index and the coefficient'
+        )
         assert 'JOIN' in query(term.table)
 
     def test_a_variable_referenced_twice_narrows_the_rows_once(self):
@@ -317,8 +323,10 @@ class TestShapeOperators:
         """The aggregate lives in the terminal assembly, not in the term."""
         terms = builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         term = terms.linear[0]
-        assert term.dims == ('snapshot',)
-        assert columns(term.table) == ['snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
+        assert term.dims == ('snapshot',), 'the summed dimension is gone'
+        assert columns(term.table) == ['snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT], (
+            'labels, then the column index and the coefficient'
+        )
         assert 'AGGREGATE' not in query(term.table)
 
     def test_a_factor_with_a_sum_under_it_is_added_up_before_the_product(self):
@@ -348,7 +356,9 @@ class TestShapeOperators:
         both = narrowed_builder().expression(
             program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
         )
-        assert [joins(t.table) for t in both.linear] == [1, 1]
+        assert [joins(t.table) for t in both.linear] == [1, 1], (
+            "each term is narrowed by the other's absence, with one join each"
+        )
         assert all('SEMI JOIN' in query(t.table) for t in both.linear)
 
         alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
@@ -585,8 +595,10 @@ class TestShapeOperators:
         onto = ('bus', 'snapshot')
         node = program.Sum(program.Join(P, GEN_BUS_JOIN, dims=onto), GEN_BUS_JOIN.axes, dims=onto)
         term = builder().expression(node, 'test').linear[0]
-        assert term.dims == ('snapshot', 'bus')
-        assert columns(term.table) == ['snapshot', 'bus', InternalColumn.COL, InternalColumn.COEFFICIENT]
+        assert term.dims == ('snapshot', 'bus'), '`generator` is swapped for `bus`'
+        assert columns(term.table) == ['snapshot', 'bus', InternalColumn.COL, InternalColumn.COEFFICIENT], (
+            'labels, then the column index and the coefficient'
+        )
         assert 'AGGREGATE' not in query(term.table)
         assert joins(term.table) == 1
 
@@ -595,8 +607,10 @@ class TestShapeOperators:
         term = (
             builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 'test').linear[0]
         )
-        assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['generator', 'snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
+        assert term.dims == ('snapshot', 'generator'), 'a shift keeps its dimensions'
+        assert columns(term.table) == ['generator', 'snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT], (
+            'the shifted dimension is rejoined last, then the column index and the coefficient'
+        )
         assert joins(term.table) == 2
         assert 'OVER' not in query(term.table)
 
@@ -713,12 +727,12 @@ class TestTablesAndBounds:
     def test_a_parameter_bound_joins_on_the_variable_table(self):
         variable = program.Variable(('snapshot', 'generator'), upper=COST)
         bounded = builder().bounds(VARIABLES['p'].table, 'p', variable)
-        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded))
+        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded)), 'both bounds are columns'
         assert joins(bounded) == 1
 
     def test_a_constant_bound_needs_no_join_at_all(self):
         bounded = builder().bounds(VARIABLES['p'].table, 'p', PROGRAM.variables['p'])
-        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded))
+        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded)), 'both bounds are columns'
         assert joins(bounded) == 0
 
     def test_a_side_the_program_leaves_open_is_an_infinite_column(self):

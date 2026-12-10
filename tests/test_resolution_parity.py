@@ -1,6 +1,7 @@
-"""The linopy lane refuses what the relational lane refuses, in the same place, and builds the same model.
+"""The linopy lane refuses what the relational lane refuses, in the same words, and builds the same model.
 
-A bool condition and the empty coordinate are in ``frozen/resolution_parity.yaml``.
+Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A bool condition and the empty coordinate are in
+``frozen/resolution_parity.yaml``, and a relation shape both lanes build in ``frozen/conditioned_relations.yaml``.
 """
 
 from __future__ import annotations
@@ -12,10 +13,11 @@ import pytest
 import yaml as pyyaml
 
 import specsolve as sps
+from specsolve.errors import LanguageError
 from tests.conftest import DISPATCH_SPEC, dispatch_spec_path, override
 from tests.differential import differential
 from tests.models import RESOLUTION_PARITY_ACCEPTED
-from tests.oracle import pd, specsolve_linopy  # skips the module without the oracle
+from tests.oracle import loader, pd, specsolve_linopy
 
 #: Conditions this sweep cannot host, with the test or frozen case that checks each instead. A
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
@@ -26,67 +28,83 @@ COVERED_ELSEWHERE = {
     'RelationPairComparison': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
     'RelationDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
     'JoinedCondition': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
-    'ConditionReference': 'tests/internals/engine/test_engine.py::test_a_named_condition_builds_the_model_its_condition_builds',
-}
-
-
-#: A dimension the data leaves with **no labels**, and a variable reduced over
-#: it. The empty sum is a number, so the row it lands in asserts something about
-#: constants alone.
-EMPTY_AXIS_SPEC = {
-    'dimensions': {'g': {'dtype': 'str'}, 'k': {'dtype': 'int'}},
-    'parameters': {'exists': {'dims': ['g', 'k'], 'dtype': 'bool', 'missing': False}},
-    'variables': {
-        'w': {'dims': ['g', 'k'], 'where': 'exists', 'bounds': {'lower': 0, 'upper': 1}},
-        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'constraints': {'convex': {'dims': ['g'], 'expression': 'sum(w, over=k) == 1'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-}
-
-
-#: The KVL shape: a constraint ranging over a dimension the data left with no
-#: labels, its expression summing over one that has some — PyPSA's
-#: Kirchhoff voltage law on a network with no cycles.
-EMPTY_FOREACH_SPEC = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'cycle': {'dtype': 'str'}, 'line': {'dtype': 'str'}},
-    'parameters': {'w': {'dims': ['cycle', 'line'], 'missing': 0}, 'cost': {'dims': ['line']}},
-    'variables': {'s': {'dims': ['t', 'line'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {'kvl': {'dims': ['t', 'cycle'], 'expression': 'sum(w * s, over=line) == 0'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(cost * s)'},
+    'ConditionReference': 'tests/internals/engine/test_engine.py::TestBothLanesResolveAConditionAlike',
 }
 
 
 class TestBothLanesResolveAConditionAlike:
     @pytest.mark.parametrize(
-        ('where', 'match'),
+        ('patch', 'match'),
         [
-            pytest.param('typo_name > 0', "'typo_name' not found", id='a-name-nothing-declares'),
-            pytest.param('generator == snapshot', 'compares against dimension', id='a-dimension-on-the-right'),
-            pytest.param('nonexistent', "'nonexistent' not found", id='a-bare-name-nothing-declares'),
-            pytest.param('snapshot', 'bare dimension name is true at every coordinate', id='a-bare-dimension-name'),
+            pytest.param({'variables.p.where': 'typo_name > 0'}, "'typo_name' not found", id='a-name-nothing-declares'),
+            pytest.param(
+                {'variables.p.where': 'generator == snapshot'},
+                'compares against dimension',
+                id='a-dimension-on-the-right',
+            ),
+            pytest.param(
+                {'variables.p.where': 'nonexistent'}, "'nonexistent' not found", id='a-bare-name-nothing-declares'
+            ),
+            pytest.param(
+                {'variables.p.where': 'snapshot'},
+                'bare dimension name is true at every coordinate',
+                id='a-bare-dimension-name',
+            ),
+            pytest.param(
+                {'constraints.balance.expression': 'p_max <= 1'},
+                'decides nothing',
+                id='a-comparison-that-carries-no-variable-1171',
+            ),
+            pytest.param(
+                {'objective.expression': 'sum(p) * sum(p)'},
+                'sums of more than one term',
+                id='two-reductions-multiplied-even-in-the-objective',
+            ),
+            pytest.param(
+                {'objective.expression': 'sum(cost / p)'}, 'divisor contains variables', id='a-variable-divisor'
+            ),
+            pytest.param(
+                {'objective.expression': 'sum(p ** 2)'},
+                'has a variable in its base or exponent',
+                id='a-power-over-a-variable',
+            ),
         ],
     )
-    def test_both_lanes_refuse_the_same_where(self, tmp_path, dispatch_spec_inputs, where, match):
-        data = dispatch_spec_inputs
-        path = dispatch_spec_path(tmp_path, **{'variables.p.where': where})
-
-        with pytest.raises(ValueError, match=match):
-            specsolve_linopy.build(path, data)
-
-        with pytest.raises(ValueError, match=match):
+    def test_both_lanes_refuse_the_same_spec_in_the_same_words(self, tmp_path, dispatch_spec_inputs, patch, match):
+        """A where, a row deciding nothing or degree 2: each refused at load on both lanes, in one sentence."""
+        path = dispatch_spec_path(tmp_path, **patch)
+        with pytest.raises(LanguageError, match=match) as linopy_lane:
+            specsolve_linopy.build(path, dispatch_spec_inputs)
+        with pytest.raises(LanguageError, match=match) as relational:
             sps.check(path)
+        assert str(relational.value).endswith(str(linopy_lane.value)), 'one refusal, in the same words'
 
-    def test_both_lanes_refuse_a_comparison_that_carries_no_variable(self, tmp_path, dispatch_spec_inputs):
-        """A constraint whose two sides are both constants decides nothing, so both lanes refuse it at load (#1171)."""
-        data = dispatch_spec_inputs
-        path = dispatch_spec_path(tmp_path, **{'constraints.balance.expression': 'p_max <= 1'})
-
-        with pytest.raises(ValueError, match='decides nothing'):
-            specsolve_linopy.build(path, data)
-
-        with pytest.raises(ValueError, match='decides nothing'):
-            sps.check(path)
+    def test_the_linopy_lane_refuses_a_partition_by_a_conditioned_map_and_names_the_lane_that_builds_it(self):
+        """Refused as the linopy lane starts, before any data is read; the relational lane checks it."""
+        spec = {
+            'dimensions': {
+                'generator': {'dtype': 'str'},
+                'bus': {'dtype': 'str'},
+                'period': {'dtype': 'int', 'ordered': True},
+            },
+            'relations': {'season_of': {'key': ['generator', 'period'], 'values': 'bus'}},
+            'parameters': {'load': {'dims': ['generator', 'period']}},
+            'variables': {'p': {'dims': ['generator', 'period'], 'bounds': {'lower': 0, 'upper': 10}}},
+            'constraints': {
+                'bal': {
+                    'dims': ['generator', 'period'],
+                    'expression': 'shift(p, along=period, offset=1, edge=0, within=season_of[bus]) >= load',
+                }
+            },
+            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
+        }
+        sps.check(spec)
+        with pytest.raises(
+            loader.OracleCannotBuildError,
+            match="the partition by 'season_of' is not that",
+        ) as caught:
+            specsolve_linopy.build(spec, {})
+        assert 'sps.build()/sps.solve()' in str(caught.value), 'the refusal names the route around it'
 
     def test_every_resolved_condition_is_parity_tested(self):
         """Every resolved condition is in ACCEPTED or COVERED_ELSEWHERE, so a new node cannot arrive untested."""
@@ -120,51 +138,56 @@ class TestBothLanesResolveAConditionAlike:
 
     def test_a_datetime_boundary_is_sayable_on_both_lanes(self, tmp_path):
         """A quoted ISO date in a `where` names a boundary on a datetime dimension (#460)."""
+        after = "snapshot > '2030-01-02'"
         path = tmp_path / 'm.yaml'
-        path.write_text(pyyaml.safe_dump(DATETIME_SPEC))
+        path.write_text(
+            pyyaml.safe_dump(
+                {
+                    'dimensions': {'snapshot': {'dtype': 'datetime', 'ordered': True}, 'generator': {'dtype': 'str'}},
+                    'parameters': {'cost': {'dims': ['generator']}, 'load': {'dims': ['snapshot']}},
+                    'variables': {'p': {'dims': ['snapshot', 'generator'], 'where': after, 'bounds': {'lower': 0}}},
+                    'constraints': {
+                        'bal': {'dims': ['snapshot'], 'where': after, 'expression': 'sum(p, over=generator) == load'}
+                    },
+                    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
+                }
+            )
+        )
         days = [datetime.date(2030, 1, d) for d in (1, 2, 3)]
+        linopy_lane = specsolve_linopy.build(
+            path,
+            {
+                'cost': pd.Series({'wind': 1.0, 'gas': 5.0}),
+                'load': pd.Series([10.0, 20.0, 30.0], index=pd.Index(days, name='snapshot')),
+                'snapshot': pd.Index(days, name='snapshot'),
+                'generator': pd.Index(['wind', 'gas'], name='generator'),
+            },
+        )
+        linopy_lane.solve(solver_name='highs')
         tables = {
             'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [1.0, 5.0]}),
             'load': pl.DataFrame({'snapshot': days, 'value': [10.0, 20.0, 30.0]}),
             'snapshot': pl.DataFrame({'snapshot': days}),
             'generator': pl.DataFrame({'generator': ['wind', 'gas']}),
         }
-        linopy_data = {
-            'cost': pd.Series({'wind': 1.0, 'gas': 5.0}),
-            'load': pd.Series([10.0, 20.0, 30.0], index=pd.Index(days, name='snapshot')),
-        }
-        linopy_data |= {
-            'snapshot': pd.Index(days, name='snapshot'),
-            'generator': pd.Index(['wind', 'gas'], name='generator'),
-        }
-
-        m = specsolve_linopy.build(path, linopy_data)
-        m.solve(solver_name='highs')
-        linopy_lane = float(m.objective.value)
-
         with sps.solve(path, tables) as result:
-            relational = result.objective
             assert result.primal('p')['snapshot'].dtype in (pl.Date, pl.Datetime('us')), (
                 'the coordinate keeps its dtype'
             )
             assert result.primal('p').height == 2, 'only the third day survives the boundary'
+            assert float(linopy_lane.objective.value) == result.objective == 30.0
 
-        assert linopy_lane == relational == 30.0
+
+def _both_lanes(spec, data) -> tuple[tuple[str, str], tuple[int, int]]:
+    """Each lane's termination condition and rows, ``(linopy, relational)``; the linopy lane keeps a zero's row."""
+    m = specsolve_linopy.build(spec, data)
+    linopy_status = m.solve(solver_name='highs', io_api='direct', sanitize_zeros=False)[1]
+    with sps.build(spec, data) as model:
+        return (linopy_status, model.solve().termination_condition), (m.ncons, model.metrics().rows)
 
 
-DATETIME_SPEC = {
-    'dimensions': {'snapshot': {'dtype': 'datetime', 'ordered': True}, 'generator': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['generator']}, 'load': {'dims': ['snapshot']}},
-    'variables': {'p': {'dims': ['snapshot', 'generator'], 'where': "snapshot > '2030-01-02'", 'bounds': {'lower': 0}}},
-    'constraints': {
-        'bal': {
-            'dims': ['snapshot'],
-            'where': "snapshot > '2030-01-02'",
-            'expression': 'sum(p, over=generator) == load',
-        }
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
+def _empty(**columns: str) -> pd.DataFrame:
+    return pd.DataFrame({name: pd.Series([], dtype=dtype) for name, dtype in columns.items()})
 
 
 class TestARowLeftWithNothing:
@@ -172,12 +195,11 @@ class TestARowLeftWithNothing:
 
     def test_a_constraint_row_left_with_no_variables(self, tmp_path, dispatch_spec_inputs):
         """A variable left absent at the first snapshot leaves ``0 == demand`` in a sum there, which neither lane drops."""
-        path = dispatch_spec_path(tmp_path, **{'variables.p.where': 'snapshot > 0'})
-        linopy_status, relational_status, rows = _both_lanes(path, dispatch_spec_inputs)
-        assert rows[0] == rows[1], f'the lanes build {rows} rows'
-        assert (linopy_status, relational_status) == ('infeasible', 'infeasible'), (
-            'demand at the first snapshot has no generator to meet it'
+        statuses, rows = _both_lanes(
+            dispatch_spec_path(tmp_path, **{'variables.p.where': 'snapshot > 0'}), dispatch_spec_inputs
         )
+        assert rows[0] == rows[1], f'the lanes build {rows} rows'
+        assert statuses == ('infeasible', 'infeasible'), 'demand at the first snapshot has no generator to meet it'
 
     @pytest.mark.parametrize(
         ('sense', 'status'),
@@ -186,52 +208,42 @@ class TestARowLeftWithNothing:
     )
     def test_a_row_over_a_dimension_with_no_members_compares_its_constants(self, sense: str, status: str):
         """A sum over a dimension with no labels is 0, so each row is ``0 {sense} 1``, built on both lanes (#1108)."""
-        spec = override(EMPTY_AXIS_SPEC, **{'constraints.convex.expression': f'sum(w, over=k) {sense} 1'})
+        spec = {
+            'dimensions': {'g': {'dtype': 'str'}, 'k': {'dtype': 'int'}},
+            'parameters': {'exists': {'dims': ['g', 'k'], 'dtype': 'bool', 'missing': False}},
+            'variables': {
+                'w': {'dims': ['g', 'k'], 'where': 'exists', 'bounds': {'lower': 0, 'upper': 1}},
+                'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+            },
+            'constraints': {'convex': {'dims': ['g'], 'expression': f'sum(w, over=k) {sense} 1'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
+        }
         data = {
             'g': pd.Index(['a', 'b'], name='g'),
             'k': pd.Index([], name='k', dtype='int64'),
-            'exists': pd.DataFrame(
-                {
-                    'g': pd.Series([], dtype='object'),
-                    'k': pd.Series([], dtype='int64'),
-                    'value': pd.Series([], dtype='bool'),
-                }
-            ),
+            'exists': _empty(g='object', k='int64', value='bool'),
         }
-        linopy_status, relational_status, rows = _both_lanes(spec, data)
+        statuses, rows = _both_lanes(spec, data)
         assert rows == (2, 2), 'one row per g on each lane'
-        assert (linopy_status, relational_status) == (status, status), '0 == 1 and 0 >= 1 cannot hold, 0 <= 1 does'
+        assert statuses == (status, status), '0 == 1 and 0 >= 1 cannot hold, 0 <= 1 does'
 
     def test_a_constraint_ranging_over_a_dimension_with_no_members_is_not_built_on_either_lane(self):
-        """The sum reduces a full dimension while its term carries the empty one, so every row it leaves is empty."""
+        """PyPSA's voltage law on a network with no cycles: the rows range over the empty dimension, so none is built."""
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'cycle': {'dtype': 'str'}, 'line': {'dtype': 'str'}},
+            'parameters': {'w': {'dims': ['cycle', 'line'], 'missing': 0}, 'cost': {'dims': ['line']}},
+            'variables': {'s': {'dims': ['t', 'line'], 'bounds': {'lower': 0, 'upper': 10}}},
+            'constraints': {'kvl': {'dims': ['t', 'cycle'], 'expression': 'sum(w * s, over=line) == 0'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(cost * s)'},
+        }
         data = {
             't': pd.Index([0, 1], name='t', dtype='int64'),
             'cycle': pd.Index([], name='cycle', dtype='object'),
             'line': pd.Index(['l1', 'l2'], name='line'),
-            'w': pd.DataFrame(
-                {
-                    'cycle': pd.Series([], dtype='object'),
-                    'line': pd.Series([], dtype='object'),
-                    'value': pd.Series([], dtype='float64'),
-                }
-            ),
+            'w': _empty(cycle='object', line='object', value='float64'),
             'cost': pd.DataFrame({'line': ['l1', 'l2'], 'value': [1.0, 2.0]}),
         }
-
-        with differential(EMPTY_FOREACH_SPEC, data) as run:
+        with differential(spec, data) as run:
             assert run.model.ncons == 0, 'the linopy lane built a row over an empty dimension'
             assert run.relational.metrics().rows == 0, 'the relational lane built a row over an empty dimension'
             assert run.oracle == 0.0, 'nothing pins `s` above its lower bound — an absent constraint constrains nothing'
-
-
-def _both_lanes(spec, data) -> tuple[str, str, tuple[int, int]]:
-    """Each lane's termination condition, and the rows each built as ``(linopy, relational)``.
-
-    The linopy lane solves with its zeros kept, so a row with a zero coefficient stays a row.
-    """
-    m = specsolve_linopy.build(spec, data)
-    linopy_status = m.solve(solver_name='highs', io_api='direct', sanitize_zeros=False)[1]
-    with sps.build(spec, data) as model:
-        relational_status = model.solve().termination_condition
-        relational_rows = model.metrics().rows
-    return linopy_status, relational_status, (m.ncons, relational_rows)

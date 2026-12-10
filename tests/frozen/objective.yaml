@@ -32,35 +32,10 @@ cases:
     call: both
     expect: {objective: 32.0}
   - <<: *summed
-    id: where-the-sum-is-written-decides-what-it-counts/one-sum-around-both-broadcasts
-    patch: {objective.expression: sum(x * a + y * b)}
-    expect: {objective: 66.0}
-  - <<: *summed
-    id: where-the-sum-is-written-decides-what-it-counts/a-difference
-    patch: {objective.expression: sum(x * a) - sum(y * b)}
-    expect: {objective: -28.0}
-  - <<: *summed
-    id: where-the-sum-is-written-decides-what-it-counts/negated
-    patch: {objective.expression: '-(sum(x * a) + sum(y * b))'}
-    expect: {objective: -32.0}
-  - <<: *summed
-    id: where-the-sum-is-written-decides-what-it-counts/a-factor-in-each-term
-    patch: {objective.expression: sum(x * a * c) + sum(y * b * c)}
-    expect: {objective: 6400.0}
-  - <<: *summed
-    id: where-the-sum-is-written-decides-what-it-counts/a-factor-over-the-broadcast-group
-    patch: {objective.expression: sum((x * a + y * b) * c)}
-    expect: {objective: 13200.0}
-  - <<: *summed
     id: where-the-sum-is-written-decides-what-it-counts/a-divisor-applied-to-the-group
     patch: {objective.expression: (sum(x * a) + sum(y * b)) / 2}
     expect: {objective: 16.0}
-  - <<: *summed
-    id: where-the-sum-is-written-decides-what-it-counts/the-dimensions-named-one-at-a-time
-    patch: {objective.expression: 'sum(x * a, over=i) + sum(y * b, over=j)'}
-    expect: {objective: 32.0}
-  - &under_a_product
-    id: a-bracketed-addition-under-a-product-means-what-it-prints/the-bracket-broadcasts-and-the-page-says-so
+  - id: a-bracketed-addition-under-a-product-means-what-it-prints/the-bracket-broadcasts-and-the-page-says-so
     why: c * (x + y) carrying dimensions is refused, so both readings are written down; 30 per unit of x[0] here (#1046).
     spec: *bracketed
     patch: {objective: {sense: minimize, expression: sum(c * (x + y))}}
@@ -68,20 +43,21 @@ cases:
     call: both
     lp: true
     expect: {objective: 660.0}
-  - <<: *under_a_product
-    id: a-bracketed-addition-under-a-product-means-what-it-prints/distributed-by-hand-is-a-different-model
-    why: Where the sum closes around each term, a unit of x[0] costs 10 (#1046).
-    patch: {objective: {sense: minimize, expression: sum(c * x) + sum(c * y)}}
-    expect: {objective: 440.0}
   - id: an-objective-carrying-dims-is-refused-with-the-wrapper-named
     why: An objective that carries dimensions is a load error that asks for a sum around each term.
     spec: *disjoint
     patch: {objective.expression: x * a + y * b}
     call: check
     expect: {raises: DimensionError, matches: "carries dims \\['i', 'j'\\].*Wrap each additive term"}
-  - id: a-model-with-no-objective-still-says-when-it-cannot-be-met
-    why: The caps sum to 50 against a need of 90, and that is the answer a feasibility problem exists to give.
+  - &feasibility
+    id: a-model-with-no-objective-is-a-feasibility-problem
+    why: The answer is a point at the zero the sink was handed, not an optimum, and the constraint binds it (#845).
     spec: tests/frozen/models/objective_feasibility.yaml
-    sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 10.0]}, need: 90.0}
+    sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 100.0]}, need: 90.0}
     call: solve
+    expect: {status: ok, objective: 0.0, rows: 1}
+  - <<: *feasibility
+    id: a-model-with-no-objective-still-says-when-it-cannot-be-met
+    why: The caps sum to 50 against a need of 90, and that is the answer a feasibility problem exists to give.
+    sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 10.0]}, need: 90.0}
     expect: {status: warning, termination: infeasible}

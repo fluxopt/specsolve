@@ -1,4 +1,8 @@
-"""Every installed solver ends each shared model as the model states, and answers it as HiGHS does, from the inside: these tests patch a function or read a private name."""
+"""Every installed solver ends each model of ``tests.models.MODELS`` as the model states, and answers it as HiGHS does.
+
+A difference that is a bug is in ``DIVERGENCES`` with the answer the solver gives and its issue; any other answer fails,
+and so does an entry that no longer differs, so the table only shrinks.
+"""
 
 from __future__ import annotations
 
@@ -25,28 +29,13 @@ if TYPE_CHECKING:
 
 REFERENCE = 'highs'
 
-#: Record columns that say who solved and when, which differ by design.
-PER_SOLVE = frozenset(
-    {
-        'solved_at',
-        'specsolve_run',
-        'slice_axis',
-        'slice',
-        'solver',
-        'solver_version',
-        'solver_options',
-        'specsolve_version',
-        'mathspec_version',
-    }
+#: Record columns that say who solved and when, and those the model states, which no solver is compared on.
+UNCOMPARED = frozenset(
+    {'solved_at', 'specsolve_run', 'slice_axis', 'slice', 'solver', 'solver_version', 'solver_options'}
+    | {'specsolve_version', 'mathspec_version', 'status', 'termination_condition', 'has_primal'}
 )
 
-#: Record columns the model states, so no solver is compared with HiGHS on them;
-#: ``status`` is ``status_of`` the termination condition.
-STATED = frozenset({'status', 'termination_condition', 'has_primal'})
-
-#: Record columns a limit decides: a search stopped early has proved a bound or
-#: has not, by where its solver was, so a model that ends at a limit compares
-#: neither with HiGHS.
+#: Record columns a limit decides, by where its solver was when it stopped.
 LIMIT_DECIDES = frozenset({'dual_bound', 'optimality_gap'})
 
 TOLERANCE = {'rel': 1e-6, 'abs': 1e-6}
@@ -73,7 +62,7 @@ def _record_differences(model: Model, got: Record, expected: Record) -> dict[str
     """Each record column that differs from HiGHS's, by name, leaving out what the model states."""
     found = {}
     for name in Record._fields:
-        if name in PER_SOLVE or name in STATED:
+        if name in UNCOMPARED:
             continue
         if name in LIMIT_DECIDES and 'terminated_by_limit' in model.termination:
             continue
@@ -127,29 +116,18 @@ def _ray_difference(model: Model, got: sps.types.Result) -> Difference | None:
     return None if weighted > 0 else Difference(weighted, 'Σ weight · constant has to be positive')
 
 
-def _differences_from_highs(model: Model, got: sps.types.Result, expected: sps.types.Result) -> dict[str, Difference]:
-    """Every field of *got* the model does not state that departs from *expected*, HiGHS's answer to the same model."""
-    found = _record_differences(model, got.record, expected.record)
-    reasons, reference_reasons = _refused(got), _refused(expected)
-    if reasons != reference_reasons:
-        found['reasons'] = Difference(sorted(reasons), f'HiGHS {sorted(reference_reasons)}')
-    found |= _value_differences(model, got, expected)
-    return found
-
-
 def _differences(model: Model, solver_name: str) -> dict[str, Difference]:
-    """Every field of *solver_name*'s answer to *model* that is not what it has to be.
-
-    HiGHS is checked against what the model states and to the ray, and is not compared with itself. Neither is a solver
-    compared with it on a model HiGHS refuses and that names no ``reference`` for it to answer instead.
-    """
+    """Every field of *solver_name*'s answer to *model* that is not what it has to be; HiGHS is compared with no one."""
     with _solved(_spec_for(model, solver_name), model, solver_name) as got:
         found = _stated_differences(model, got)
         if model.constant is not None and (why := _ray_difference(model, got)) is not None:
             found['dual_ray'] = why
         if solver_name != REFERENCE and _refusal(model, REFERENCE) is None:
             with _solved(_spec_for(model, REFERENCE), model, REFERENCE) as expected:
-                found |= _differences_from_highs(model, got, expected)
+                found |= _record_differences(model, got.record, expected.record)
+                if (reasons := _refused(got)) != (reference_reasons := _refused(expected)):
+                    found['reasons'] = Difference(sorted(reasons), f'HiGHS {sorted(reference_reasons)}')
+                found |= _value_differences(model, got, expected)
     return found
 
 
@@ -193,3 +171,10 @@ class TestEverySolverOnEveryModel:
         )
         agreed = sorted(set(declared) - set(found))
         assert not agreed, f'{solver_name} now answers {model} rightly on {agreed}: delete those DIVERGENCES entries'
+
+
+class TestTheDivergenceTable:
+    def test_every_divergence_names_a_model(self) -> None:
+        names = {model.name for model in MODELS}
+        stray = sorted(key for key in SOLVER_CONFORMANCE_DIVERGENCES if key[1] not in names)
+        assert not stray, f'these DIVERGENCES entries name no model, so nothing checks them: {stray}'

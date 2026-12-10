@@ -44,3 +44,14 @@ cases:
     id: a-narrowed-scalar-variable-takes-its-row-with-it/kept
     patch: {variables.slack.where: budget > 10.0}
     expect: {objective: 360.0, dual: {budget_row: {'': 2.0}}}
+  - id: a-constraint-over-a-dimension-with-no-labels-is-not-built
+    why: PyPSA's voltage law on a network with no cycles ranges over none, so no row is built and nothing pins `s` off zero.
+    spec:
+      dimensions: {t: {dtype: int, ordered: true}, cycle: {dtype: str}, line: {dtype: str}}
+      parameters: {cost: {dims: [line]}}
+      variables: {s: {dims: [t, line], bounds: {lower: 0, upper: 10}}, f: {dims: [t, cycle], bounds: {lower: 0, upper: 1}}}
+      constraints: {kvl: {dims: [t, cycle], expression: 'f + sum(s, over=line) == 1'}}
+      objective: {sense: minimize, expression: sum(cost * s)}
+    sources: {t: [0, 1], cycle: [], line: [l1, l2], cost: {line: [l1, l2], value: [1.0, 2.0]}}
+    call: both
+    expect: {objective: 0.0, rows: 0, linopy: {kvl: {rows: 0}}}

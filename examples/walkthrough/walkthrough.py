@@ -7,7 +7,7 @@ functions ``sps.solve`` calls internally.
     pixi run python examples/walkthrough/walkthrough.py
 
 Its output is committed as ``examples/walkthrough/walkthrough.out`` and asserted line for
-line by ``tests/test_walkthrough.py``, so everything printed is deterministic.
+line by ``tests/test_examples.py``, so everything printed is deterministic.
 
 A YAML math spec is a closed AST known before any data is touched: stages 1-3
 happen with no data attached at all; only stage 4 sees a number.

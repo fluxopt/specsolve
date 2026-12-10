@@ -1,0 +1,13 @@
+# language_boundary: the streaming subset is the language, so a construct outside it is a load error naming its context.
+cases:
+  - &inside
+    id: inside-the-language/binary-variable
+    why: Each of these compiles with no data attached, so both lanes accept it.
+    spec: examples/dispatch.yaml
+    patch: {variables.p.domain: binary, variables.p.bounds: {}}
+    call: check
+  - <<: *inside
+    id: outside-the-language/a-divisor-the-file-writes
+    why: The refusal reaches the caller through `check`, with no data attached.
+    patch: {objective.expression: sum(cost / p)}
+    expect: {raises: LanguageError, says: divisor contains variables}

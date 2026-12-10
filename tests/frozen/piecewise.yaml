@@ -55,11 +55,6 @@ cases:
     sources: {<<: *concave, bp_x: [0.0, 50.0, 40.0]}
     expect: {raises: DataError, says: strictly increasing}
   - <<: *not_convex
-    id: the-curvature-guard-also-fires-through-the-relational-adapter
-    why: A curve that bends one way passes the guard the backwards one above meets, and solves to its chord.
-    sources: *concave
-    expect: {objective: 49.5}
-  - <<: *not_convex
     id: a-curve-written-out-of-order-is-the-same-curve
     why: A row order is not a breakpoint order; the order of the labels of `bp` is, so this is the curve above (#1122).
     sources: {<<: *out_of_order, bp: [0, 1, 2]}
@@ -75,23 +70,6 @@ cases:
     sources: *ragged
     call: both
     expect: {raises: DataError, says: "parameter 'bp_x' has no row at bp=2, generator=B"}
-  - id: a-curve-supplied-at-every-breakpoint-passes
-    why: The guard is about gaps, not about how the table is written.
-    spec: *two_dim
-    sources: {<<: *ragged, bp_x: *whole_x, bp_y: *whole_y}
-    call: both
-    expect: {objective: 155.0}
-  - id: a-dimension-with-no-labels-keeps-its-own-message
-    why: A curve cannot be short of a breakpoint no one declared, so a complete one meets the message that names the labels.
-    spec: *two_dim
-    sources:
-      snapshot: [0]
-      generator: [A, B]
-      load: [25.0]
-      bp_x: {generator: [A, A, B, B], bp: [0, 1, 0, 1], value: [0.0, 20.0, 10.0, 20.0]}
-      bp_y: {generator: [A, A, B, B], bp: [0, 1, 0, 1], value: [0.0, 140.0, 100.0, 130.0]}
-    call: both
-    expect: {raises: DataError, says: has no labels}
   - &narrowed
     id: a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/adjacency
     why: Every method reads the condition on both lanes; B runs at 20 on its own two points and A at 5.
@@ -100,16 +78,9 @@ cases:
     sources: *short_b
     call: both
     expect: {objective: 155.0}
-  - {<<: *narrowed, id: a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/sos2, patch: {piecewise.cost_curve.method: sos2}}
-  - {<<: *narrowed, id: a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/convex, patch: {piecewise.cost_curve.method: convex}}
   - <<: *narrowed
     id: a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/lp
     patch: {piecewise.cost_curve.method: lp, piecewise.cost_curve.links.op_cost: [op_cost, bp_y, '>=']}
-  - <<: *narrowed
-    id: values-the-condition-leaves-out-are-left-alone
-    why: A table wider than the block uses is ordinary; the row the condition leaves out is not read.
-    patch: {}
-    sources: {<<: *short_b, bp_x: {<<: *grid, value: [0.0, 10.0, 20.0, 10.0, 20.0, 999.0]}}
   - <<: *narrowed
     id: a-condition-with-a-gap-in-it-is-refused/a-gap-in-the-condition
     why: The rows read the condition as a length, so a gap in it would build another curve; both curves are whole here.

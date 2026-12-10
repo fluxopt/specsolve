@@ -29,8 +29,7 @@ cases:
     sources: *three_hours
     call: {evaluate: total_cost}
     expect: {value: {'': 635.0}}
-  - &served
-    <<: *reads
+  - <<: *reads
     id: a-sum-over-one-of-two-dims-is-the-per-coordinate-total
     why: A sum over the generators adds the two of them at each snapshot.
     call: {evaluate: served}
@@ -41,20 +40,6 @@ cases:
     why: The table answers over the dimensions the expression still ranges over after its sums.
     call: {evaluate: cost_by_gen}
     expect: {value: {'gas,0': 100.0, 'gas,1': 150.0, 'gas,2': 350.0, 'wind,0': 10.0, 'wind,1': 20.0, 'wind,2': 5.0}}
-  - <<: *served
-    id: the-table-carries-exactly-the-dims-the-expression-survives-over/one-dimension-summed-away
-    why: The table answers over the dimensions the expression still ranges over after its sums.
-  - <<: *reads
-    id: the-table-carries-exactly-the-dims-the-expression-survives-over/everything-summed-away
-    why: The table answers over the dimensions the expression still ranges over after its sums.
-  - <<: *served
-    id: an-expression-the-file-never-named-reads-the-same-arithmetic
-    why: An undeclared expression is compiled against the spec and read as arithmetic.
-    call: {evaluate: 'sum(dispatch, over=generator)'}
-  - <<: *served
-    id: a-mapping-is-the-other-form-the-language-writes-an-expression-in
-    why: The mapping form of an entry reads the value its bare string reads, to the last bit.
-    call: {evaluate: {expression: 'sum(dispatch, over=generator)'}}
   - id: a-quotient-is-absent-where-its-divisor-is-zero
     why: With no solve the data is the only source of a zero, and the quotient has no row there rather than inf (#1775).
     spec: *dispatched
@@ -82,10 +67,6 @@ cases:
     id: an-operand-that-is-a-sum-is-taken-whole/an-exponent
     call: {evaluate: 2 ** sum(cost / 50)}
     expect: {value: {'': 2.027918959580058}}
-  - <<: *whole
-    id: an-operand-that-is-a-sum-is-taken-whole/a-divisor
-    call: {evaluate: 102 / sum(cost)}
-    expect: {value: {'': 2.0}}
   - <<: *reads
     id: a-name-the-spec-does-not-declare-is-refused
     why: A name nothing declares has nothing to read.

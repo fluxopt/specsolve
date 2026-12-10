@@ -1,11 +1,8 @@
-"""The certificate an infeasible solve leaves, and the one convention the sinks sign it with.
-
-``dual_ray`` alone answers on an infeasible solve; Gurobi signs a row the other way round and its sink negates.
-"""
+"""The certificate an infeasible solve leaves, and the one convention the sinks sign it with."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
@@ -15,81 +12,57 @@ from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError
 from tests.models import SHORT
 
-
-def certified(solver_name: str, options: dict[str, Any] | None) -> sps.types.Result:
-    """*SHORT* solved, which is infeasible on every sink."""
-    with sps.build(*SHORT.inputs) as model:
-        answer = model.solve(solver_name=solver_name, solver_options=options)
-        assert answer.termination_condition == 'infeasible'
-        return answer
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 class TestTheCertificate:
     def test_every_sink_signs_a_row_the_same_way(self, solver_name: str) -> None:
-        """The point of one convention: a driver reads a ray without asking who solved."""
-        answer = certified(solver_name, SHORT.options[solver_name])
-        assert answer.dual_ray('demand')['value'].to_list() == pytest.approx([1.0, 0.0]), (
-            'a >= row that cannot be met is weighted positively, and the slack snapshot not at all'
-        )
-        assert answer.dual_ray('limit')['value'].to_list() == pytest.approx([-1.0, 0.0]), (
-            'the <= row it contradicts carries the opposite sign'
-        )
-        answer.close()
-
-    def test_a_ray_spans_the_constraint_it_names(self, solver_name: str) -> None:
-        """One weight per row, by the constraint's own coordinates — ``dual``'s shape."""
-        answer = certified(solver_name, SHORT.options[solver_name])
-        ray = answer.dual_ray('demand')
-        assert ray.columns == ['snapshot', 'value'], (
-            'a ray is tidy over the dimensions of the constraint, like every other reader'
-        )
-        assert ray['snapshot'].to_list() == [0, 1], 'rows come back in label order'
+        """A driver reads a ray without asking who solved, one weight per row by the constraint's own coordinates."""
+        with sps.build(*SHORT.inputs) as model:
+            answer = model.solve(solver_name=solver_name, solver_options=SHORT.options[solver_name])
+        assert answer.termination_condition == 'infeasible'
+        demand = answer.dual_ray('demand')
+        assert demand.columns == ['snapshot', 'value'], 'a ray is tidy over the dimensions of the constraint'
+        assert demand['snapshot'].to_list() == [0, 1], 'rows come back in label order'
+        assert demand['value'].to_list() == pytest.approx([1.0, 0.0]), 'an unmet >= weighs positive, slack zero'
+        assert answer.dual_ray('limit')['value'].to_list() == pytest.approx([-1.0, 0.0]), 'the <= row: opposite sign'
         answer.close()
 
 
 class TestWhereThereIsNoneToRead:
     @pytest.mark.parametrize(
-        ('needs', 'names'),
+        ('solver', 'need', 'termination', 'names'),
         [
-            pytest.param('gurobi', 'InfUnbdInfo', id='gurobi-infunbdinfo'),
-            pytest.param('xpress', 'presolve', id='xpress-presolve'),
+            pytest.param('gurobi', [3.0, 0.0], 'infeasible', 'InfUnbdInfo', id='gurobi-not-asked-for-a-ray'),
+            pytest.param('xpress', [3.0, 0.0], 'infeasible', 'presolve', id='xpress-not-asked-for-a-ray'),
+            pytest.param('highs', [0.5, 0.0], 'optimal', 'terminated', id='a-solve-that-found-an-answer'),
         ],
     )
-    def test_a_sink_that_was_not_asked_names_what_to_ask(self, needs: str, names: str) -> None:
-        """Both solvers compute a certificate only on request, so the refusal is the rewrite."""
-        if not SOLVERS[needs].is_available():
-            pytest.skip(f'{needs} is not installed here')
-        answer = certified(needs, None)
-        with pytest.raises(SpecsolveError, match=names):
-            answer.dual_ray('demand')
-        answer.close()
-
-    def test_a_solve_that_found_an_answer_has_nothing_to_certify(self) -> None:
-        """A ray is about the absence of a solution, so a solve with one says to read dual() instead."""
-        feasible = {**SHORT.sources, 'need': pl.DataFrame({'snapshot': [0, 1], 'value': [0.5, 0.0]})}
-        with sps.solve(SHORT.spec, feasible) as answer:
-            assert answer.termination_condition == 'optimal'
-            with pytest.raises(SpecsolveError, match='terminated'):
+    def test_a_ray_that_is_not_there_names_the_rewrite(
+        self, solver: str, need: list[float], termination: str, names: str
+    ) -> None:
+        """Gurobi and Xpress certify only on request, and a solve with an answer says to read dual() instead."""
+        if not SOLVERS[solver].is_available():
+            pytest.skip(f'{solver} is not installed here')
+        sources = {**SHORT.sources, 'need': pl.DataFrame({'snapshot': [0, 1], 'value': need})}
+        with sps.solve(SHORT.spec, sources, solver_name=solver) as answer:
+            assert answer.termination_condition == termination
+            with pytest.raises(SpecsolveError, match=names):
                 answer.dual_ray('demand')
 
-    def test_an_archived_answer_says_it_holds_no_ray(self, tmp_path) -> None:
-        """A ray is live only, so an answer read back from an archive refuses it and says how to get one."""
-        sps.solve(*SHORT.inputs, archive=tmp_path / 'short')
-        with sps.read_archive(tmp_path / 'short') as answer:
-            assert answer.termination_condition == 'infeasible'
-            with pytest.raises(SpecsolveError, match='an archive holds none'):
-                answer.dual_ray('demand')
-
-    def test_a_closed_result_says_so_before_it_says_anything_else(self) -> None:
-        """A ray is released with the primals, and reports the same way they do."""
-        answer = certified('highs', {})
-        answer.close()
-        with pytest.raises(SpecsolveError, match='closed'):
-            answer.dual_ray('demand')
-
-    def test_a_constraint_nothing_declares_is_a_key_error(self) -> None:
-        """Named like every other reader, and wrong in the same way."""
-        answer = certified('highs', {})
+    def test_a_ray_is_named_like_every_reader_released_with_the_primals_and_never_archived(
+        self, tmp_path: Path
+    ) -> None:
+        """An unknown name is a SpecsolveError (#2388), a closed result says so, and an archive says how to get a ray."""
+        with sps.build(*SHORT.inputs) as model:
+            answer = model.solve(archive=tmp_path / 'short')
         with pytest.raises(SpecsolveError):
             answer.dual_ray('nope')
         answer.close()
+        with pytest.raises(SpecsolveError, match='closed'):
+            answer.dual_ray('demand')
+        with sps.read_archive(tmp_path / 'short') as archived:
+            assert archived.termination_condition == 'infeasible'
+            with pytest.raises(SpecsolveError, match='an archive holds none'):
+                archived.dual_ray('demand')

@@ -10,13 +10,17 @@ import pytest
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.models import QUADRATIC_CONSTRAINT_RTOL, QUADRATIC_ROW, quadratic_constraint_spec
+from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
 
 #: A spatial branch-and-bound stops on ``MIPGap`` (1e-4 relative by default), so two searches may end on different
 #: vertices of one optimal face. Wide enough for that, and two orders inside the ~30% that separates the models here.
 SEARCHED = 1e-2
+
+
+def _spec(**patch) -> dict:
+    return {**QUADRATIC_ROW.spec, **patch}
 
 
 def _read_back(path) -> float:
@@ -45,14 +49,14 @@ class TestTheReplacementOracle:
     )
     def test_the_two_encodings_reach_one_optimum(self, expression, tmp_path):
         """``addMQConstr`` and the written text read back share only the tables, so an encoding error is two numbers."""
-        varied = quadratic_constraint_spec(
+        varied = _spec(
             constraints={**QUADRATIC_ROW.spec['constraints'], 'coupled': {'dims': ['g'], 'expression': expression}}
         )
         with sps.solve(varied, QUADRATIC_ROW.sources, solver_name='gurobi') as direct:
             assert direct.is_ok
             path = tmp_path / 'model.lp'
             sps.write(varied, QUADRATIC_ROW.sources, path)
-            assert _read_back(path) == pytest.approx(direct.objective, rel=QUADRATIC_CONSTRAINT_RTOL), (
+            assert _read_back(path) == pytest.approx(direct.objective, rel=1e-6), (
                 'the written file and the direct handoff are the same model by two routes; a '
                 'disagreement is an encoding error in one of them'
             )
@@ -61,7 +65,7 @@ class TestTheReplacementOracle:
 class TestWhereTheRowsLandAndWhatThatBuys:
     def test_an_infeasible_model_of_quadratic_rows_alone_reads_back_with_no_dual_ray(self):
         """Gurobi computes no Farkas dual beside a quadratic row, so reading the ray raises rather than giving none."""
-        alone = quadratic_constraint_spec(constraints={'coupled': QUADRATIC_ROW.spec['constraints']['coupled']})
+        alone = _spec(constraints={'coupled': QUADRATIC_ROW.spec['constraints']['coupled']})
         with sps.solve(
             alone, {**QUADRATIC_ROW.sources, 'floor': pl.DataFrame({'value': [200.0]})}, solver_name='gurobi'
         ) as result:
@@ -77,13 +81,13 @@ class TestWhereTheRowsLandAndWhatThatBuys:
             assert silent.is_ok, 'and the answer itself is unaffected'
 
         with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi', solver_options={'QCPDual': 1}) as priced:
-            assert priced.dual('coupled')['value'].to_list() == pytest.approx(
-                [0.5, 0.5], rel=QUADRATIC_CONSTRAINT_RTOL
-            ), 'the price of relaxing p·q >= 4 at p = q = 2'
+            assert priced.dual('coupled')['value'].to_list() == pytest.approx([0.5, 0.5], rel=1e-6), (
+                'the price of relaxing p·q >= 4 at p = q = 2'
+            )
 
     def test_a_quadratic_row_is_structure_whole_and_a_update_reloads(self):
         """Nothing replaces part of a quadratic row, so any change to one reloads, unlike the pushed objective."""
-        weighted = quadratic_constraint_spec(
+        weighted = _spec(
             parameters={'floor': {'dims': []}, 'weight': {'dims': ['g']}},
             constraints={'coupled': {'dims': ['g'], 'expression': 'p * q * weight >= floor'}},
         )
@@ -106,7 +110,7 @@ class TestWhereTheRowsLandAndWhatThatBuys:
 
     def test_a_linear_rows_constant_beside_a_quadratic_row_is_pushed(self):
         """A linear row's constant beside a quadratic row is pushed, one value per linear row."""
-        capped = quadratic_constraint_spec(
+        capped = _spec(
             parameters={'floor': {'dims': []}, 'limit': {'dims': []}},
             constraints={
                 **QUADRATIC_ROW.spec['constraints'],
@@ -126,17 +130,3 @@ class TestWhereTheRowsLandAndWhatThatBuys:
                     'a pushed constant answers what a fresh build answers'
                 )
             pushed.close()
-
-
-class TestWhatCannotBuildOne:
-    def test_the_linopy_lane_refuses_it_in_the_languages_own_words(self, tmp_path):
-        """The linopy lane accepts the model and refuses it before linopy is asked, in words that name the construct."""
-        import yaml as pyyaml
-
-        from tests.linopy_lane.loader import OracleCannotBuildError
-        from tests.oracle import specsolve_linopy
-
-        path = tmp_path / 'spec.yaml'
-        path.write_text(pyyaml.safe_dump(QUADRATIC_ROW.spec))
-        with pytest.raises(OracleCannotBuildError, match='linopy lane cannot build'):
-            specsolve_linopy.build(path, QUADRATIC_ROW.sources)

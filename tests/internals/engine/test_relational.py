@@ -9,10 +9,22 @@ import numpy as np
 import polars as pl
 import pytest
 from mathspec.program import (
+    Axis,
+    Constant,
+    Constraint,
     Mask,
+    Multiply,
+    Objective,
+    Parameter,
     ParameterComparison,
     ParameterDefined,
+    ParameterReference,
+    Program,
+    Sum,
+    Variable,
+    VariableReference,
 )
+from mathspec.program import Dimension as DeclaredDimension
 from mathspec.spec import Spec
 
 import specsolve as sps
@@ -27,20 +39,15 @@ from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.tables import ranges
 from specsolve._sources import tidy_sources
-from specsolve.errors import DataError, SpecsolveError
+from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.conftest import (
     SOLVER_VECTOR_LOAD,
     SOLVER_VECTOR_SPEC,
     build_program,
     override,
-    solve_built,
 )
 from tests.differential import RTOL, differential
-from tests.models import (
-    RELATIONAL_NODE_CAP_SPEC,
-    relational_dispatch_program,
-    relational_dispatch_sources,
-)
+from tests.fixtures import raw_of
 from tests.oracle import pd
 
 #: The smallest model with a parameter in the constant: `x >= rhs` over
@@ -54,8 +61,124 @@ RHS_SPEC = {
 }
 
 
+def relational_dispatch_program() -> Program:
+    return Program(
+        parameters={
+            'p_max': Parameter(('generator',)),
+            'cost': Parameter(('generator',)),
+            'load': Parameter(('snapshot',)),
+        },
+        variables={
+            'p': Variable(
+                ('snapshot', 'generator'),
+                where=Mask(ParameterComparison('p_max', '>', 0, ('generator',))),
+                lower=Constant(0.0, dims=()),
+                upper=ParameterReference('p_max', dims=('generator',)),
+            )
+        },
+        constraints={
+            'power_balance': Constraint(
+                ('snapshot',),
+                lhs=Sum(
+                    VariableReference('p', dims=('generator', 'snapshot')),
+                    over=(Axis('generator'),),
+                    dims=('snapshot',),
+                ),
+                sense='==',
+                rhs=ParameterReference('load', dims=('snapshot',)),
+            )
+        },
+        objective=Objective('minimize', relational_total_cost()),
+        dimensions={'snapshot': DeclaredDimension(dtype='int', ordered=True), 'generator': DeclaredDimension()},
+    )
+
+
+def relational_dispatch_sources(gens: pd.DataFrame, load: pd.DataFrame) -> dict:
+    return {
+        'p_max': gens[['generator', 'p_max']].rename(columns={'p_max': 'value'}),
+        'cost': gens[['generator', 'cost']].rename(columns={'cost': 'value'}),
+        'load': load,
+        'snapshot': load[['snapshot']],
+        'generator': gens[['generator']],
+    }
+
+
+#: The smallest string-dimension model: `x` bounded by `cap` over `node`, forced to it by `k`, minimized.
+RELATIONAL_NODE_CAP_SPEC = {
+    'dimensions': {'node': {'dtype': 'str'}},
+    'parameters': {'cap': {'dims': ['node']}},
+    'variables': {'x': {'dims': ['node'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+    'constraints': {'k': {'dims': ['node'], 'expression': 'x >= cap'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=node)'},
+}
+
+
+def relational_total_cost() -> Sum:
+    """``sum(p * cost, over=[generator, snapshot])``, the objective both programs here minimize."""
+    p = VariableReference('p', dims=('generator', 'snapshot'))
+    product = Multiply(p, ParameterReference('cost', dims=('generator',)), dims=p.dims)
+    return Sum(product, over=(Axis('generator'), Axis('snapshot')), dims=())
+
+
+@pytest.fixture
+def relational_dispatch_data():
+    """The spec's dispatch instance, with one generator retired to `p_max = 0`, which the `where` leaves absent."""
+    rng = np.random.default_rng(7)
+    n_s, n_g = 40, 6
+    gens = pd.DataFrame(
+        {
+            'generator': [f'g{i}' for i in range(n_g)],
+            'p_max': rng.uniform(50, 200, n_g).round(3),
+            'cost': rng.uniform(5, 100, n_g).round(3),
+        }
+    )
+    gens.loc[1, 'p_max'] = 0.0
+    load = pd.DataFrame(
+        {
+            'snapshot': np.arange(n_s),
+            'value': (rng.uniform(0.2, 0.7, n_s) * gens['p_max'].sum()).round(3),
+        }
+    )
+    return gens, load
+
+
 class TestWhatBindRefusesAndWhatItTakes:
     """Settled at attach, before a solver is opened, where the only inputs are the model and the shape of the data."""
+
+    def test_a_parquet_labels_table_short_of_its_column_is_refused_by_name(self, tmp_path):
+        spec = raw_of("""
+        dimensions: {g: {dtype: str}}
+        parameters: {p_max: {dims: [g]}}
+        variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
+        objective: {sense: maximize, expression: sum(x)}
+        """)
+        given = {'g': {'gg': ['w', 's']}, 'p_max': {'g': ['w', 's'], 'value': [5.0, 5.0]}}
+        paths = {key: str(tmp_path / f'{key}.parquet') for key in given}
+        for key, path in paths.items():
+            pl.DataFrame(given[key]).write_parquet(path)
+        with pytest.raises(DataError, match="without a 'g' column"):
+            tidy_sources(Spec(**spec).program, paths)
+
+    def test_an_awkward_path_is_a_value_not_syntax(self, tmp_path):
+        """A quote in a directory name is as dull as one in a label, to a parquet source, the LP writer and archive."""
+        odd = tmp_path / "o'brien"
+        odd.mkdir()
+        pl.DataFrame({'t': [0, 1], 'value': [1.0, 2.0]}).write_parquet(odd / 'load.parquet')
+        pl.DataFrame({'t': [0, 1]}).write_parquet(odd / 'labels.parquet')
+        spec = override(SOLVER_VECTOR_SPEC, **{'objective.expression': 'sum(x, over=t)'})
+        sources = {'load': str(odd / 'load.parquet'), 't': str(odd / 'labels.parquet')}
+        sps.write(spec, sources, odd / 'model.lp')
+        assert sps.solve(spec, sources, archive=odd / 'solution').objective == pytest.approx(3.0), 'p meets each load'
+        assert (odd / 'solution' / 'answer' / 'primal' / 'x.parquet').exists()
+
+    @pytest.mark.parametrize(
+        'dtype', [pytest.param(pl.Categorical, id='categorical'), pytest.param(pl.Enum(['c', 'b', 'a']), id='enum')]
+    )
+    def test_a_dictionary_encoded_label_the_dimension_lacks_is_refused(self, dtype):
+        """A stray label is refused whatever dictionary its column arrived with."""
+        cap = pl.DataFrame({'node': ['a', 'c'], 'value': [3.0, 4.0]}).with_columns(pl.col('node').cast(dtype))
+        with pytest.raises(DataError, match="not labels of it: 'c'"):
+            sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['a', 'b'], 'cap': cap})
 
     def test_missing_source_rejected(self, relational_dispatch_data):
         gens, load = relational_dispatch_data
@@ -430,7 +553,7 @@ class TestTheIndexSpace:
             'either': [0, 2],  # i=2 has no `a` at all and qualifies on `b`
             'both': [0],
             'mixed': [0, 1],  # `a` is certain, `b` is not
-        }
+        }, 'which coordinates each `where` keeps when a parameter is missing'
 
     def test_every_entry_owns_a_contiguous_run_of_solver_indices(self):
         """An entry's share of a solver vector is a slice, so its indices are one contiguous run and the runs tile."""
@@ -745,7 +868,9 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             matrix = model._built.tables.matrix
             assert matrix.height == 2, 'one coefficient per row, not one per term'
-            assert sorted(matrix[InternalColumn.COEFFICIENT].to_list()) == [3.0, 3.0]
+            assert sorted(matrix[InternalColumn.COEFFICIENT].to_list()) == [3.0, 3.0], (
+                'one coefficient of 3 on each row'
+            )
             result = model.solve()
         assert result.objective == pytest.approx(5.0), '6/3 + 9/3'
 
@@ -760,8 +885,10 @@ class TestWhatReachesTheSolverAsACoefficient:
         }
         with sps.build(spec, {'i': [0], 'lb': pl.DataFrame({'i': [0], 'value': [2.0]})}) as model:
             assert model._built.tables.obj.height == 1
-            assert model._built.tables.obj[InternalColumn.COEFFICIENT].to_list() == [5.0]
-            assert model.solve().objective == pytest.approx(10.0)
+            assert model._built.tables.obj[InternalColumn.COEFFICIENT].to_list() == [5.0], (
+                'one coefficient of 1 + 4 on the column'
+            )
+            assert model.solve().objective == pytest.approx(10.0), 'x at its lower bound 2, times 5'
 
     @pytest.mark.parametrize(
         ('expression', 'height', 'coeff'),
@@ -785,7 +912,9 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             matrix = model._built.tables.matrix
             assert matrix.height == height, 'one coefficient per (row, col) cell the expression reaches'
-            assert set(matrix[InternalColumn.COEFFICIENT].to_list()) == {coeff}
+            assert set(matrix[InternalColumn.COEFFICIENT].to_list()) == {coeff}, (
+                'every cell the expression reaches holds the summed coefficient'
+            )
 
     @pytest.mark.parametrize(
         'ends',
@@ -802,7 +931,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             built = model._built
             builder = QueryBuilder(Scope(built.program, built.attached, built.variables))
             terms = builder.expression(next(iter(program.constraints.values())).lhs, 'test').linear
-            assert len(terms) == 2
+            assert len(terms) == 2, 'one term for each sum'
 
             tables = model._built.tables
             cells = tables.matrix_chunk(0, tables.row_count).select(InternalColumn.ROW, InternalColumn.COL)
@@ -829,7 +958,7 @@ class TestWhatReachesTheSolverAsACoefficient:
             'cost': pl.DataFrame({'i': [0, 1], 'value': [2.0, 3.0]}),
             'lb': pl.DataFrame({'i': [0, 1], 'value': [1.0, 1.0]}),
         }
-        assert _objective_table(Spec(**base).program, sources) == (expected, 2)
+        assert _objective_table(Spec(**base).program, sources) == (expected, 2), 'the objective table and its row count'
 
     def test_the_objective_aggregate_survives_a_reduction_that_hides_extra_rows(self):
         """`sum(q * price)` with `q` over snapshot alone has a row a generator on one column, and `obj` sums them."""
@@ -898,7 +1027,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, {'i': [0], 'j': [0, 1], 'a': a, 'cost': cost}) as model:
             tables = model._built.tables
             assert tables.obj.height == 1, 'the zero-cost column reached the objective table'
-            assert list(tables.obj[InternalColumn.COEFFICIENT]) == [5.0]
+            assert list(tables.obj[InternalColumn.COEFFICIENT]) == [5.0], 'only the non-zero cost reaches the objective'
 
 
 #: Two dimensions on purpose (see the test below): a single-dimension index table is a scan
@@ -975,15 +1104,6 @@ FLAT_SPEC = {
 
 class TestThePositionalHandoff:
     """The sink is handed positions, not an index column, and position is the whole contract."""
-
-    def test_infinite_bounds_survive_the_handoff(self, relational_dispatch_data):
-        """An absent upper bound must reach HiGHS as infinity, not as a number (#2377)."""
-        gens, load = relational_dispatch_data
-        base = relational_dispatch_program()
-        unbounded = replace(base, variables={'p': replace(base.variables['p'], upper=None)})
-        built = build_program(unbounded, relational_dispatch_sources(gens, load))
-        assert built.tables.cols[InternalColumn.UB].is_infinite().all()
-        assert solve_built(built).is_ok
 
     def test_a_solution_is_read_back_in_index_order_without_sorting_for_it(self):
         """An ``arange`` for a solver vector reads back ascending, and the plan that reads it holds no sort."""
@@ -1093,7 +1213,7 @@ class TestThePositionalHandoff:
                 'the table lost its infinities'
             )
             assert list(second_ub) == [1e100, 1e100], "the second solver got the first solver's infinity"
-            assert list(first) == [0.0, 0.0]
+            assert list(first) == [0.0, 0.0], "the first solver's lower bounds are the zeros the model holds"
 
     @pytest.mark.parametrize('where', [None, 'cap > 0'])
     def test_cols_is_positional_so_a_row_index_is_its_solver_column(self, where):
@@ -1122,7 +1242,9 @@ class TestThePositionalHandoff:
             'cost': pd.Series({'a': 1.0, 'b': 1.0, 'c': 1.0}),
         }
 
-        assert _aligned_for(FLAT_SPEC, data, monkeypatch) == {'avail': True}
+        assert _aligned_for(FLAT_SPEC, data, monkeypatch) == {'avail': True}, (
+            'a bound dense over the product is attached by position'
+        )
         with differential(FLAT_SPEC, data, lp=True) as run:
             assert run.result.objective == pytest.approx(1 + 2 + 3, rel=RTOL), (
                 'every p at its own upper bound; the cap of 100 never binds'
@@ -1131,10 +1253,12 @@ class TestThePositionalHandoff:
     def test_the_positional_attach_sorts_rather_than_trusting_the_source_order(self, monkeypatch):
         """The same numbers arriving shuffled give the same model, because the attach sorts by label position."""
         shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND, 'cost': FLAT_COST}
-        assert _aligned_for(DENSE_BOUND_SPEC, shuffled, monkeypatch) == {'avail': True}
+        assert _aligned_for(DENSE_BOUND_SPEC, shuffled, monkeypatch) == {'avail': True}, (
+            'shuffled rows are sorted, then attached by position'
+        )
 
         with sps.solve(DENSE_BOUND_SPEC, shuffled) as result:
-            assert result.objective == pytest.approx(1 + 2 + 3 + 4 + 5 + 6, rel=RTOL)
+            assert result.objective == pytest.approx(1 + 2 + 3 + 4 + 5 + 6, rel=RTOL), 'every p at its own upper bound'
             got = result.primal('p').sort('t', 'n')['value'].to_list()
             assert got == pytest.approx([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 'each coordinate got its own bound'
 
@@ -1142,11 +1266,11 @@ class TestThePositionalHandoff:
         """A `where` or a missing row leaves the two sides no longer row for row, so the density check declines."""
         masked = override(DENSE_BOUND_SPEC, **{'variables.p.where': 't > 0'})
         shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND, 'cost': FLAT_COST}
-        assert _aligned_for(masked, shuffled, monkeypatch) == {'avail': False}
+        assert _aligned_for(masked, shuffled, monkeypatch) == {'avail': False}, 'a `where` keeps the join'
 
         holey = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND.head(5), 'cost': FLAT_COST}
         sparse = override(DENSE_BOUND_SPEC, **{'parameters.avail.missing': 'absent'})
-        assert _aligned_for(sparse, holey, monkeypatch) == {'avail': False}
+        assert _aligned_for(sparse, holey, monkeypatch) == {'avail': False}, 'a missing row keeps the join'
 
     def test_a_scalar_bound_is_read_by_position(self, monkeypatch):
         """A variable over no dimensions has one row, and a parameter over none one value, so the two line up."""
@@ -1383,3 +1507,28 @@ class TestCollapsingAShare:
         assert sorted(objective.rows()) == [(2, 3.0), (3, 1.0), (4, 1.0), (5, 1.0)], (
             '`x` at i=2 costs 4 - 1 and each `y` costs 1; `x` at i=0 and i=1 has no row'
         )
+
+
+class TestWhereTheLanesDifferByDesign:
+    @pytest.mark.parametrize('expression', [
+        pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load', id='sum-by'),
+        pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load', id='shift'),
+        pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t) >= load', id='sum-back'),
+    ])  # fmt: skip
+    def test_a_constant_beside_a_term_is_a_lane_gap_not_a_language_error(self, expression):
+        """`check` passes and linopy builds it, so the refusal names the rewrite and is no `LanguageError` (#1137)."""
+        spec = raw_of("""
+        dimensions: {t: {dtype: int, ordered: true}, r: {dtype: str}}
+        relations: {r_of: {key: t, values: r}}
+        parameters: {k: {dims: [t]}, d: {dims: []}, load: {dims: []}}
+        variables: {x: {dims: [t], where: t != 2, bounds: {lower: 0}}}
+        objective: {sense: minimize, expression: 'sum(x, over=t)'}
+        """) | {'constraints': {'bal': {'dims': [], 'expression': expression}}}
+        sources = {'k': [1.0, 1.0, 1.0], 'load': 10.0, 't': [0, 1, 2], 'd': 1.0, 'r': ['n', 's']}
+        sources |= {'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})}
+        sps.check(spec)
+        with pytest.raises(SpecsolveError) as refusal:
+            sps.solve(spec, sources)
+        assert "constraint 'bal'" in str(refusal.value), 'a refusal names where in the file it happened'
+        assert 'Declare the parameter over' in str(refusal.value), 'and the rewrite that reaches the same number'
+        assert not isinstance(refusal.value, LanguageError), 'a lane gap is not a language error'

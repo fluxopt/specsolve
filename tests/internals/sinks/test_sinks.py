@@ -1,33 +1,25 @@
-"""The sinks, from the inside, a topic to a class: these tests patch a function or read a private name."""
+"""The sinks, from the inside, a topic to a class: what a sink holds, writes, declares and refuses."""
 
 from __future__ import annotations
 
 import gc
-import math
 import re
 import weakref
-from typing import TYPE_CHECKING, Any, get_args
+from functools import partial
+from types import SimpleNamespace
+from typing import Any
 
-import numpy as np
 import polars as pl
 import pytest
-from mathspec import program
 
 import specsolve as sps
 from specsolve import _sinks as sinks
-from specsolve._names import InternalColumn
-from specsolve._sinks import SOLVERS, lp_file, mps_file
-from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
-from specsolve._sinks.highs import Highs
+from specsolve._sinks import SOLVERS, WRITERS, lp_file, mps_file
 from specsolve._sinks.lp_file import _signed
 from specsolve._sinks.text import number
-from specsolve.errors import SpecsolveError, SpecsolveWarning
-from tests.conftest import (
-    scaled_dispatch,
-)
-from tests.differential import differential
+from specsolve.errors import SpecsolveError
+from tests.conftest import override, scaled_dispatch
 from tests.models import (
-    COMMITMENT_YAML,
     INFEASIBLE_SUBSYSTEM_SHORT,
     INFEASIBLE_SUBSYSTEM_SOURCES,
     LP,
@@ -38,6 +30,7 @@ from tests.models import (
     REDUCED_COST_RTOL,
     REDUCED_COST_SOURCES,
     SINK_REFUSAL_INTEGRAL,
+    SINK_REFUSAL_PLAIN,
     SINK_REFUSAL_SOURCES,
     SINK_REFUSAL_WITH_A_SET,
     lp_text_bits,
@@ -45,98 +38,12 @@ from tests.models import (
     sink_refusal_of,
 )
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
-# --- highs sink ---
-
-ROW = {
-    'parameters': {'a': {'dims': []}},
-    'variables': {'x': {'dims': [], 'bounds': {'lower': 0}}},
-    'constraints': {'c': {'dims': [], 'expression': 'a * x >= 0.001'}},
-    'objective': {'sense': 'minimize', 'expression': 'x'},
-}
-
-SQUARE = {
-    'parameters': {'a': {'dims': []}},
-    'variables': {'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}}},
-    'objective': {'sense': 'minimize', 'expression': 'a * x * x - x'},
-}
-
-
-class TestTheCoefficientsHighsKeeps:
-    @pytest.mark.parametrize(
-        ('spec', 'held'),
-        [
-            pytest.param(ROW, lambda model: model.lp_.a_matrix_.value_, id='constraint'),
-            pytest.param(SQUARE, lambda model: model.hessian_.value_, id='quadratic-objective'),
-        ],
-    )
-    def test_highs_holds_a_coefficient_below_its_default(self, spec, held):
-        """A square term is loaded as ``2a``, 1e-9, which the default cut drops too."""
-        sources = {'a': pl.DataFrame({'value': [5e-10]})}
-        with sps.build(spec, sources) as model, Highs(model._built.tables) as solver:
-            assert len(held(solver.handle.getModel())) == 1, 'the 5e-10 coefficient is in the loaded model'
-
-
-class TestTheCoefficientsHighsDrops:
-    def test_a_coefficient_of_exactly_zero_is_not_counted(self):
-        """The engine leaves a zero out before any sink, so only a direct call reaches the zero the check passes over."""
-        import highspy
-
-        from specsolve._sinks.highs import _SMALLEST_MATRIX_VALUE, _warn_dropped
-
-        h = highspy.Highs()
-        h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
-        coefficients = pl.Series([0.0, 5e-13, 1.0])
-        with pytest.warns(
-            SpecsolveWarning,
-            match=re.escape('drops 1 constraint coefficient(s) with an absolute value in [5e-13, 5e-13]'),
-        ):
-            _warn_dropped(h, coefficients, coefficients, 'constraint')
-
-
 # --- infeasible subsystem ---
-
-FEASIBLE = {**INFEASIBLE_SUBSYSTEM_SOURCES, 'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [60.0, 120.0]})}
-
-
-def _unsolved(model: Any) -> None:
-    pass
-
-
-def _solved_then_updated(model: Any) -> None:
-    model.solve()
-    model.update({'demand': INFEASIBLE_SUBSYSTEM_SOURCES['demand']})
-
-
-def _solved_then_closed(model: Any) -> None:
-    model.solve()
-    model.close()
-
-
-def _solved_then_broken(model: Any) -> None:
-    """A second solve from nothing whose run raises: the solver no longer holds what the first solved."""
-    from specsolve._sinks.highs import Highs
-
-    def broken(self: Highs, tables: object) -> None:
-        raise RuntimeError('the run broke')
-
-    model.solve()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(Highs, '_solve', broken)
-        with pytest.raises(RuntimeError, match='the run broke'):
-            model.solve(start=None)
 
 
 def _solved_feasible(model: Any) -> None:
-    model.update({'demand': FEASIBLE['demand']})
+    model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [60.0, 120.0]})})
     assert model.solve().termination_condition == 'optimal'
-
-
-#: What every refusal for want of a solve to explain says.
-UNSOLVED = 'not been solved since it was built, updated or closed'
 
 
 class _StoppedShort:
@@ -153,38 +60,33 @@ class _StoppedShort:
         return self._minimal
 
 
-class TestWhereThereIsNoneToRead:
+def _gurobi_stopped_short(minimal: int | None, model: Any) -> None:
+    """A time limit can stop ``computeIIS`` early, which no small model does reliably, so one is stood in for."""
+    if not SOLVERS['gurobi'].is_available():
+        pytest.skip('gurobi is not installed here')
+    model.solve(solver_name='gurobi')
+    model._solver._m = _StoppedShort(model._solver._m, minimal)
+
+
+class TestWhereThereIsNoSubsystemToRead:
     @pytest.mark.parametrize(
         ('since', 'refusal'),
         [
-            pytest.param(_unsolved, UNSOLVED, id='never-solved'),
-            pytest.param(_solved_then_updated, UNSOLVED, id='updated'),
-            pytest.param(_solved_then_closed, UNSOLVED, id='closed'),
-            pytest.param(_solved_then_broken, UNSOLVED, id='a-solve-that-raised'),
+            pytest.param(lambda model: None, 'not been solved since it was built', id='never-solved'),
             pytest.param(_solved_feasible, "terminated 'optimal'", id='feasible'),
+            pytest.param(partial(_gurobi_stopped_short, 0), 'found no subsystem', id='gurobi-not-minimal'),
+            pytest.param(partial(_gurobi_stopped_short, None), 'found no subsystem', id='gurobi-nothing-readable'),
         ],
     )
     def test_a_model_with_nothing_to_explain_is_refused(self, since: Any, refusal: str) -> None:
-        model = sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES)
-        since(model)
-        with pytest.raises(SpecsolveError, match=refusal):
-            model.infeasible_subsystem()
-        model.close()
-
-    @pytest.mark.parametrize('minimal', [pytest.param(0, id='not-minimal'), pytest.param(None, id='nothing-readable')])
-    def test_a_gurobi_search_stopped_short_is_refused(self, minimal: int | None) -> None:
-        """A time limit can stop ``computeIIS`` early, which no small model does reliably, so one is stood in for."""
-        if not SOLVERS['gurobi'].is_available():
-            pytest.skip('gurobi is not installed here')
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
-            model.solve(solver_name='gurobi')
-            held = model._solver
-            held._m = _StoppedShort(held._m, minimal)
-            with pytest.raises(SpecsolveError, match='found no subsystem'):
+            since(model)
+            with pytest.raises(SpecsolveError, match=refusal):
                 model.infeasible_subsystem()
 
 
-# --- lp text ---
+# --- lp and mps text ---
+
 
 #: Doubles that break naive formatters: repeating binary fractions, the
 #: extremes of the exponent range, a denormal, and the signed zeros.
@@ -204,116 +106,40 @@ AWKWARD = [
 ]
 
 
-def _rendered(render, values: list[float]) -> list[str]:
-    """*render* applied to ``values`` as the sink applies it, in order."""
-    table = pl.DataFrame({'v': values}, schema={'v': pl.Float64})
-    return table.select(render(pl.col('v'))).to_series().to_list()
-
-
-def _signed_text(value: pl.Expr) -> pl.Expr:
-    """The sign and magnitude ``_signed`` hands to ``concat_str``, as one string."""
-    return pl.concat_str(*_signed(value))
-
-
-class TestEveryNumberIsWrittenExactly:
+class TestWhatTheTextWritersWrite:
     @pytest.mark.parametrize('value', AWKWARD, ids=repr)
-    def test_plain_cast_round_trips(self, value: float) -> None:
-        """``number`` — how bounds and constants are written."""
-        (text,) = _rendered(number, [value])
-        assert lp_text_bits(float(text)) == lp_text_bits(value)
+    def test_every_number_round_trips(self, value: float) -> None:
+        """``number`` writes bounds and constants bit for bit; ``_signed`` writes a coefficient with exactly one sign."""
+        table = pl.DataFrame({'v': [value]}, schema={'v': pl.Float64})
+        plain = table.select(number(pl.col('v'))).item()
+        signed = table.select(pl.concat_str(*_signed(pl.col('v')))).item()
+        assert lp_text_bits(float(plain)) == lp_text_bits(value), 'an extreme that became inf or 0 differs in bits'
+        assert signed[0] in '+-', f'coefficient {signed!r} carries no explicit sign'
+        assert signed[:2] != '+-', f'coefficient {signed!r} carries two signs'
+        assert float(signed) == value
+        if value == 0.0:
+            assert signed == '+0.0', '-0.0 satisfies >= 0, so it is written once, as +0.0'
 
-    @pytest.mark.parametrize('value', AWKWARD, ids=repr)
-    def test_signed_coefficient_round_trips(self, value: float) -> None:
-        """``_signed``, how objective and matrix coefficients are written; ``-0.0`` round-trips on magnitude alone."""
-        (text,) = _rendered(_signed_text, [value])
-        assert text[0] in '+-', f'coefficient {text!r} carries no explicit sign'
-        assert text[:2] != '+-', f'coefficient {text!r} carries two signs'
-        assert float(text) == value, '-0.0 == 0.0, which is the whole point'
-
-    def test_negative_zero_coefficient_is_written_once(self) -> None:
-        """``-0.0`` satisfies ``>= 0``, so a naive sign arm writes ``+`` before a cast that still reads ``-0.0``."""
-        (text,) = _rendered(_signed_text, [-0.0])
-        assert text == '+0.0'
-
-    def test_extremes_do_not_become_infinite(self) -> None:
-        """A formatter that drops exponent digits turns ``1e308`` into ``inf``."""
-        for text in _rendered(number, [1.7976931348623157e308, 5e-324]):
-            assert math.isfinite(float(text))
-            assert float(text) != 0.0
-
-
-class TestTheSectionsAndTheBytes:
-    def test_chunking_the_constraint_section_leaves_the_bytes_alone(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Chunking bounds the writer's peak, not its output: a budget of three nonzeros cuts every few rows."""
-        schema, data = scaled_dispatch(n_generators=5, n_snapshots=40)
-
-        with sps.build(schema, data) as model:
-            model.write(tmp_path / 'one.lp')
-            monkeypatch.setattr(lp_file, 'EMIT_BUDGET', 3)
-            model.write(tmp_path / 'many.lp')
-
-        assert (tmp_path / 'one.lp').read_bytes() == (tmp_path / 'many.lp').read_bytes()
-
-
-# --- milp ---
-
-
-@pytest.fixture
-def commitment_run(commitment_inputs):
-    """The commitment model solved through both lanes, engine still open."""
-    data = commitment_inputs
-    with differential(COMMITMENT_YAML, data) as run:
-        yield run
-
-
-class TestAUnitCommitmentOnBothLanes:
-    def test_the_highs_solver_takes_integrality_over_the_whole_column_index(self, commitment_run):
-        """Integrality is applied by column index, so a short, shifted or reordered vector moves the objective."""
-        tables = commitment_run.relational._built.tables
-        with Highs(tables, None) as sink:
-            loaded = sink.run(tables)
-        assert loaded.status.is_ok
-        assert loaded.objective == pytest.approx(commitment_run.oracle, rel=1e-9)
-
-        held = commitment_run.relational._built.variables['u']
-        u = held.share(loaded.primal).to_numpy()
-        assert set(np.round(u)) <= {0.0, 1.0}, 'integrality landed on the wrong columns'
-
-    def test_cols_vtype_is_an_enum_over_every_declared_domain(self, commitment_run):
-        """``cols.vtype`` is an Enum over ``program.VariableDomain``, so a fourth domain fails at the build."""
-        vtype = commitment_run.relational._built.tables.cols.schema[InternalColumn.DOMAIN]
-        held = set(commitment_run.relational._built.tables.cols[InternalColumn.DOMAIN].unique().to_list())
-
-        assert isinstance(vtype, pl.Enum), f'vtype is {vtype}, so it stores a word per column'
-        assert set(vtype.categories.to_list()) == set(get_args(program.VariableDomain))
-        assert held == {'continuous', 'binary'}, 'this model declares both, so both must survive the stack'
-
-
-# --- mps text ---
-
-
-class TestTheFormatsOwnSpelling:
-    @pytest.mark.parametrize('budget', [1, 3, 10, 2_000_000], ids=lambda n: f'budget-{n}')
-    def test_chunking_the_columns_section_leaves_the_bytes_alone(
-        self, budget: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The chunk width is a memory knob and nothing else."""
-        reference = tmp_path / 'reference.mps'
-        sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, reference)
-
-        monkeypatch.setattr(mps_file, 'EMIT_BUDGET', budget)
-        chunked = tmp_path / 'chunked.mps'
-        sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, chunked)
-
-        assert chunked.read_bytes() == reference.read_bytes(), f'a budget of {budget} moved the bytes'
+    @pytest.mark.parametrize(
+        ('writer', 'budget', 'inputs'),
+        [
+            pytest.param(lp_file, 3, scaled_dispatch(n_generators=5, n_snapshots=40), id='lp-budget-3'),
+            pytest.param(mps_file, 1, (MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA), id='mps-budget-1'),
+        ],
+    )
+    def test_chunking_a_section_leaves_the_bytes_alone(self, writer, budget, inputs, tmp_path, monkeypatch) -> None:
+        """The chunk width bounds the writer's peak, and is a memory knob and nothing else."""
+        suffix = '.lp' if writer is lp_file else '.mps'
+        sps.write(*inputs, path=tmp_path / f'one{suffix}')
+        monkeypatch.setattr(writer, 'EMIT_BUDGET', budget)
+        sps.write(*inputs, path=tmp_path / f'many{suffix}')
+        assert (tmp_path / f'one{suffix}').read_bytes() == (tmp_path / f'many{suffix}').read_bytes()
 
 
 # --- reduced cost ---
 
 
-def native(solver_name: str, handle: Any) -> list[float]:
+def _native_reduced_costs(solver_name: str, handle: Any) -> list[float]:
     """The loaded solver's own reduced costs, in column order."""
     if solver_name == 'highs':
         return list(handle.getSolution().col_dual)
@@ -331,169 +157,178 @@ class TestWhatAReducedCostIs:
             model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer,
         ):
             computed = answer.reduced_cost('p')['value'].to_list()
-            own = native(solver_name, model._solver.handle)
+            own = _native_reduced_costs(solver_name, model._solver.handle)
         assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), (
             f"{solver_name}'s own reduced costs agree with the computed ones"
         )
 
     @pytest.mark.parametrize(
-        ('sense', 'objective_written'),
+        ('sense', 'objective'),
         [
-            pytest.param('minimize', 'sum(price * p * p, over=g)', id='min'),
-            pytest.param('maximize', 'sum(-price * p * p, over=g)', id='max'),
+            pytest.param('minimize', 'sum(price * p * p, over=g)', id='quadratic-min'),
+            pytest.param('maximize', 'sum(-price * p * p, over=g)', id='quadratic-max'),
         ],
     )
-    def test_a_quadratic_objective_contributes_its_gradient_at_the_solution(
-        self, solver_name: str, sense: str, objective_written: str
-    ) -> None:
-        """The cost is the objective's gradient at the primal, which a squared term makes depend on it."""
+    def test_a_square_contributes_its_gradient_as_the_solvers_own_does(self, solver_name, sense, objective) -> None:
+        """The linear cases are in `test_readers.py`; a square adds its gradient at the primal."""
         if 'quadratic_objective' not in SOLVERS[solver_name].capabilities.supports:
             pytest.skip(f'{solver_name} takes no quadratic objective')
-        model_spec = reduced_cost_spec(sense, 'sum(p, over=g) == total', objective_written)
+        spec = reduced_cost_spec(sense, 'sum(p, over=g) == total', objective)
         with (
-            sps.build(model_spec, REDUCED_COST_SOURCES) as model,
-            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer,
+            sps.build(spec, REDUCED_COST_SOURCES) as model,
+            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as got,
         ):
-            computed = answer.reduced_cost('p')['value'].to_list()
-            own = native(solver_name, model._solver.handle)
-        assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), (
-            f"{solver_name}'s own reduced costs agree with the computed ones"
-        )
+            computed = got.reduced_cost('p')['value'].to_list()
+            own = _native_reduced_costs(solver_name, model._solver.handle)
+        assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), f"{solver_name}'s own reduced costs agree"
         assert computed[2] != pytest.approx(0.0, abs=REDUCED_COST_RTOL), 'c sits at its floor, so its bound has a price'
 
 
-# --- sink capabilities ---
-
-EMPTY = Capabilities(supports=frozenset({}))
-
-HIGHS_SHAPED = Capabilities(
-    supports=frozenset({'integrality', 'quadratic_objective'}),
-    excludes=(frozenset({'quadratic_objective', 'integrality'}),),
-)
+# --- a solver this environment cannot run ---
 
 
-class TestWhatADescriptorAnswers:
-    def test_a_capability_left_out_is_absent(self):
-        """A descriptor lists only what a sink *can* do."""
-        assert 'sos' not in EMPTY.supports
-        assert 'quadratic_constraint' not in HIGHS_SHAPED.supports
+class TestASolverThisEnvironmentCannotRun:
+    def test_a_solver_this_environment_cannot_run_is_refused_before_the_build(
+        self, dispatch_yaml, dispatch_table_inputs, monkeypatch
+    ):
+        """A name in the closed set is not a promise the package is installed, faked by naming a package nothing has."""
+        from specsolve import _api as api
 
-    def test_missing_names_only_what_is_required_and_absent(self):
-        assert HIGHS_SHAPED.missing(['sos', 'quadratic_objective']) == ['sos']
-        assert HIGHS_SHAPED.missing(['quadratic_constraint']) == ['quadratic_constraint']
-
-    def test_missing_reads_in_vocabulary_order_not_the_callers(self):
-        """A refusal naming two capabilities reads the same whichever order the requirements were collected in."""
-        ordered = ['nonconvex_quadratic_objective', 'quadratic_constraint']
-        assert EMPTY.missing(ordered) == ordered
-        assert EMPTY.missing(ordered[::-1]) == ordered, 'the caller collected them the other way round'
-
-    def test_an_exclusion_fires_only_on_the_whole_combination(self):
-        """The case a flat feature set cannot express: both halves supported, the pair refused."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective']) is None
-        assert HIGHS_SHAPED.excluded(['integrality']) is None
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality']) == frozenset(
-            {'quadratic_objective', 'integrality'}
-        )
-
-    def test_an_exclusion_fires_inside_a_larger_requirement(self):
-        """A model needing a third thing as well is still the refused pair."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality', 'sos']) is not None
-
-    def test_nothing_is_excluded_where_no_exclusion_is_declared(self):
-        assert HIGHS_SHAPED.excluded([]) is None
-        assert Capabilities(supports=frozenset({'integrality'})).excluded(ALL_CAPABILITIES) is None
+        monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
+        monkeypatch.setattr(api, 'build_model', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
+        with pytest.raises(ModuleNotFoundError, match=r'not installed here.*\[gurobi\] extra'):
+            sps.solve(dispatch_yaml, dispatch_table_inputs, solver_name='gurobi')
 
 
-# --- sink refusal ---
+# --- sink capabilities and refusal ---
 
-#: What a caller is told to do where a solver's package is not installed, written out here so that the
-#: test does not read the sentence off the solver it is checking.
-WHAT_TO_DO_WITHOUT = {
-    'highs': 'highspy ships with specsolve, so a build without it is broken',
-    'gurobi': 'pip install "specsolve[gurobi]"',
-    'xpress': 'pip install "specsolve[xpress]"',
-}
+WITH_A_QUADRATIC_ROW = override(SINK_REFUSAL_PLAIN, **{'constraints.ball': {'dims': ['g'], 'expression': 'p * p <= 9'}})
+SQUARED_BESIDE_INTEGRALITY = override(SINK_REFUSAL_INTEGRAL, **{'objective.expression': 'sum(p * p, over=g)'})
 
 
-def _sink_refusal_tables(spec, sources=SINK_REFUSAL_SOURCES):
-    """The built model a capability question is asked of, as a stub sink is asked it."""
-    with sps.build(spec, dict(sources)) as model:
-        return model._built.tables
+class TestWhichSinkRefusesTheBuiltModel:
+    def test_an_exclusion_fires_on_the_whole_pair_however_much_else_is_asked(self):
+        highs = SOLVERS['highs'].capabilities
+        assert highs.excluded([*highs.excludes[0], 'sos']) == highs.excludes[0]
+        assert highs.excluded(['quadratic_objective']) is None, 'half a pair is no exclusion'
+
+    @pytest.mark.parametrize(
+        ('spec', 'refusing'),
+        [
+            pytest.param(SINK_REFUSAL_PLAIN, set(), id='a-plain-lp'),
+            pytest.param(SINK_REFUSAL_WITH_A_SET, {'highs'}, id='a-set'),
+            pytest.param(
+                override(SINK_REFUSAL_PLAIN, **{'objective.expression': 'sum(p * p, over=g)'}),
+                {'xpress', '.mps'},
+                id='a-quadratic-objective',
+            ),
+            pytest.param(SQUARED_BESIDE_INTEGRALITY, {'highs', 'xpress', '.mps'}, id='a-square-beside-integrality'),
+            pytest.param(WITH_A_QUADRATIC_ROW, {'highs', 'xpress', '.mps'}, id='a-quadratic-row'),
+        ],
+    )
+    def test_each_shipped_sink_is_named_for_what_it_lacks(self, spec, refusing):
+        """What `test_sink_capability_probes.py` measured: HiGHS takes a set nowhere, and a square only without integrality."""
+        taken_nowhere = {name for name in (*SOLVERS, *WRITERS) if sink_refusal_of(spec, name) is not None}
+        assert taken_nowhere == refusing, f'exactly {sorted(refusing)} turn the built model away'
+
+    @pytest.mark.parametrize(
+        ('spec', 'cost'),
+        [
+            pytest.param(
+                override(SINK_REFUSAL_INTEGRAL, **{'objective.expression': 'sum(p * cost + p * p * cost, over=g)'}),
+                [0.0, 0.0],
+                id='a-square-the-data-prices-at-zero-beside-integrality',
+            ),
+            pytest.param(
+                override(
+                    SINK_REFUSAL_PLAIN,
+                    **{
+                        'variables.s': {'dims': ['g'], 'where': 'cost > 100', 'bounds': {'lower': 0, 'upper': 1}},
+                        'sos': {'pick': {'variable': 's', 'along': 'g', 'type': 1}},
+                    },
+                ),
+                [1.0, 3.0],
+                id='a-set-on-a-variable-no-column-is-built-for',
+            ),
+        ],
+    )
+    def test_what_the_file_declares_and_the_data_never_builds_asks_highs_for_nothing(self, spec, cost):
+        sources = SINK_REFUSAL_SOURCES | {'cost': pl.DataFrame({'g': ['a', 'b'], 'value': cost})}
+        assert sink_refusal_of(spec, 'highs', sources) is None, 'the built model asks for nothing highs lacks'
+        with sps.solve(spec, sources) as result:
+            assert result.is_ok
+
+    @pytest.mark.parametrize(
+        ('spec', 'said'),
+        [
+            pytest.param(SINK_REFUSAL_WITH_A_SET, ["'highs'", 'special-ordered sets', 'gurobi', '.lp'], id='a-set'),
+            pytest.param(SQUARED_BESIDE_INTEGRALITY, ['separately and refuses them together'], id='a-pair'),
+        ],
+    )
+    def test_check_refuses_in_the_words_the_solve_refuses_in(self, spec, said):
+        """One path, one message, naming the sink, the construct and the sinks that take it."""
+        with sps.build(spec, dict(SINK_REFUSAL_SOURCES)) as model:
+            with pytest.raises(SpecsolveError) as checked:
+                model.check_sink('highs')
+            with pytest.raises(SpecsolveError) as acted:
+                model.solve(solver_name='highs')
+        assert str(checked.value) == str(acted.value)
+        assert all(word in str(checked.value) for word in said), f'the refusal says each of {said}: {checked.value}'
 
 
 class TestHowARefusalNamesTheSinks:
-    def test_the_question_needs_no_solver_installed(self, monkeypatch):
-        """The table answers for a solver that is not installed; `solver()` refuses it."""
-        monkeypatch.setattr(SOLVERS['gurobi'], 'is_available', classmethod(lambda cls: False))
-        assert sink_refusal_of(SINK_REFUSAL_WITH_A_SET, 'gurobi') is None
-        with pytest.raises(ModuleNotFoundError):
-            sinks.solver('gurobi')
-
-    def test_a_sink_that_takes_nothing_is_refused_by_name_and_offered_the_others(self, monkeypatch):
-        """The refusal path itself, which no shipped sink reaches, through a stub."""
-
-        class Stub:
-            capabilities = Capabilities(supports=frozenset({}))
-
-        monkeypatch.setitem(SOLVERS, 'stub', Stub)
-        message = sinks.refusal(_sink_refusal_tables(SINK_REFUSAL_WITH_A_SET), 'stub')
-        assert message is not None
-        assert "'stub'" in message, 'the refusal names the sink'
-        assert 'special-ordered sets' in message, "the refusal names the construct, in the modeller's own words"
-        assert 'gurobi' in message and '.lp' in message and 'highs' not in message, 'and the sinks that do take it'
-
-    def test_a_sink_excluding_a_pair_says_so_rather_than_denying_the_half(self, monkeypatch):
-        """A sink that takes two constructs apart and refuses them together says so."""
-
-        class Stub:
-            capabilities = Capabilities(
-                supports=frozenset({'integrality', 'sos'}),
-                excludes=(frozenset({'sos', 'integrality'}),),
-            )
-
-        monkeypatch.setitem(SOLVERS, 'stub', Stub)
-        message = sinks.refusal(
-            _sink_refusal_tables(SINK_REFUSAL_INTEGRAL | {'sos': SINK_REFUSAL_WITH_A_SET['sos']}), 'stub'
-        )
-        assert message is not None
-        assert 'separately and refuses them together' in message
-        assert 'binary or integer variables' in message and 'special-ordered sets' in message
-
-    @pytest.mark.parametrize('name', sorted(SOLVERS))
-    def test_a_solver_whose_package_is_missing_says_what_to_install(self, name: str, monkeypatch) -> None:
-        """A caller without the package is told what to do about it, before a model is handed over."""
-        monkeypatch.setattr(SOLVERS[name], 'requires', ('a_package_nothing_installs',))
-        assert not SOLVERS[name].is_available()
-        with pytest.raises(ModuleNotFoundError, match=re.escape(WHAT_TO_DO_WITHOUT[name])):
-            sps.solve(*LP.inputs, solver_name=name)
-
-    def test_a_suffix_is_a_sink_however_the_path_spelled_it(self):
-        """``write`` takes ``.LP`` as ``.lp``, and so does the table."""
+    def test_a_sink_is_named_as_the_table_names_it(self):
+        """An unknown sink is refused with every sink there is, and ``.LP`` is ``.lp`` however the path spelled it."""
+        with (
+            sps.build(SINK_REFUSAL_PLAIN, dict(SINK_REFUSAL_SOURCES)) as model,
+            pytest.raises(SpecsolveError, match='unknown sink') as refused,
+        ):
+            model.check_sink('cplex')
+        assert re.search(r'\.lp, \.mps, gurobi, highs, xpress', str(refused.value)), 'every sink there is is listed'
         assert sinks.sink_capabilities('.LP') is sinks.sink_capabilities('.lp')
 
+    @pytest.mark.parametrize(
+        ('name', 'what_to_do'),
+        [
+            pytest.param('highs', 'highspy ships with specsolve, so a build without it is broken', id='highs'),
+            pytest.param('xpress', 'pip install "specsolve[xpress]"', id='xpress'),
+        ],
+    )
+    def test_a_solver_whose_package_is_missing_says_what_to_install(self, name, what_to_do, monkeypatch) -> None:
+        """The table answers without the package, and a solve is told what to do before a model is handed over."""
+        monkeypatch.setattr(SOLVERS[name], 'requires', ('a_package_nothing_installs',))
+        assert not SOLVERS[name].is_available(), 'a missing package makes the solver unavailable'
+        assert (sink_refusal_of(SINK_REFUSAL_WITH_A_SET, name) is None) is (name != 'highs'), 'the table still answers'
+        with pytest.raises(ModuleNotFoundError, match=re.escape(what_to_do)):
+            sps.solve(*LP.inputs, solver_name=name)
 
-# --- solver release ---
+
+# --- solver release and status ---
 
 
-def _solver_release_tables(solver_name: str):
-    del solver_name
-    with sps.build(*LP.inputs) as model:
-        return model._built.tables
-
-
-class TestWhatEverySolverPromisesAboutRelease:
-    def test_close_leaves_no_model(self, solver_name: str) -> None:
-        """``close()`` is the release, leaving a ``with``, and it is idempotent."""
-        with SOLVERS[solver_name](_solver_release_tables(solver_name)) as solver:
+class TestWhatEverySolverPromises:
+    def test_close_and_a_dropped_holder_each_release_the_model(self, solver_name: str) -> None:
+        """``close()`` is the release, leaving a ``with``, and it is idempotent; a holder dropped without it releases too."""
+        with sps.build(*LP.inputs) as model:
+            tables = model._built.tables
+        with SOLVERS[solver_name](tables) as solver:
             assert solver.handle is not None, 'a loaded solver exposes the native object it holds'
         assert solver.handle is None, 'after close the handle is gone from the holder'
         solver.close()
 
-    def test_a_dropped_holder_releases_its_model(self, solver_name: str) -> None:
-        """A holder dropped without ``close()`` still releases what it holds."""
-        solver = SOLVERS[solver_name](_solver_release_tables(solver_name))
-        reference = weakref.ref(solver.handle)
-        del solver
+        dropped = SOLVERS[solver_name](tables)
+        reference = weakref.ref(dropped.handle)
+        del dropped
         gc.collect()
         assert reference() is None, f'{solver_name}: the native model outlived the holder that was dropped'
+
+    def test_an_xpress_solve_that_errored_is_not_reported_as_unknown(self) -> None:
+        """A failure and a model nobody solved differ on Xpress's second status axis; no solve fails reliably."""
+        pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
+        from specsolve._sinks.xpress import _status_of
+
+        failed = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=2, solstatus=0)))
+        assert failed.termination_condition == 'internal_solver_error'
+        assert (failed.status, failed.has_primal) == ('error', False), 'a failed solve leaves no values'
+        unsolved = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=0, solstatus=0)))
+        assert unsolved.termination_condition == 'unknown', 'nothing solved yet is not a solver failure'

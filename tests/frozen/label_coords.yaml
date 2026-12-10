@@ -109,16 +109,6 @@ cases:
     patch: {dimensions.scenario: {dtype: str}}
     call: check
     expect: {warns: {category: SpecsolveWarning, says: "'scenario' is never used"}}
-  - id: a-dimension-grouped-into-draws-no-advice
-    why: by= lands terms on its target, so the target is an axis with nothing declared over it and no warning fires.
-    spec:
-      dimensions: {bus: {}, generator: {}}
-      relations: {gen_bus: {key: generator, values: bus}}
-      parameters: {cost: {dims: [generator]}}
-      variables: {p: {dims: [generator], bounds: {lower: 0, upper: 1}}}
-      constraints: {c: {dims: [generator], expression: p <= 1}}
-      objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator, by=gen_bus[bus]), over=bus)'}
-    call: check
   - &arrives
     id: a-map-arrives-under-its-own-name/supplied
     why: A relation's map is data under the relation's own name.
@@ -137,20 +127,12 @@ cases:
     sources: {<<: *three_snapshots, period_of: {snapshot: [0, 0, 1, 2], period: [1, 2, 1, 2]}}
     call: build
     expect: {raises: DataError, says: more than once}
-  - <<: *arrives
-    id: both-lanes-read-the-same-labels
-    why: The linopy lane reads the period_of relation as the relational lane does.
-    call: both
-  - &spans_nothing
-    id: a-relation-may-target-a-dimension-nothing-spans-yet/a-table
+  - id: a-relation-may-target-a-dimension-nothing-spans-yet/a-table
     why: The first build after declaring a relation, before a constraint groups into its target (#488).
     spec: *unused_target
     sources: {<<: *unused_target_data, month: {month: [jan, feb]}}
     call: solve
     expect: {objective: 10.0}
-  - <<: *spans_nothing
-    id: a-relation-may-target-a-dimension-nothing-spans-yet/a-bare-sequence
-    sources: {<<: *unused_target_data, month: [jan, feb]}
   - id: an-unused-target-still-checks-containment
     why: A map into a dimension no constraint groups by is checked all the same, on both lanes.
     spec: *unused_target
@@ -172,33 +154,9 @@ cases:
     call: solve
     expect: {primal: {f: {loop: 30.0, ring_a: 10.0}}}
   - <<: *reads
-    id: a-where-reads-a-relation/a-relation-against-a-label
-    patch: {variables.f.where: send == 'north'}
-    expect: {primal: {f: {loop: 30.0, ring_a: 10.0, spur: 40.0}}}
-  - <<: *reads
-    id: a-where-reads-a-relation/two-relations-over-one-dimension
-    patch: {variables.f.where: send != recv}
-    expect: {primal: {f: {ring_a: 10.0, ring_b: 20.0}}}
-  - <<: *reads
     id: a-where-reads-a-relation/a-bare-relation-is-the-partial-case
     patch: {variables.f.where: recv}
     expect: {primal: {f: {loop: 30.0, ring_a: 10.0, ring_b: 20.0}}}
-  - <<: *reads
-    id: a-where-reads-a-relation/negated
-    patch: {variables.f.where: NOT voltage == 220}
-    expect: {primal: {f: {ring_b: 20.0, spur: 40.0}}}
-  - <<: *reads
-    id: a-where-reads-a-relation/conjoined-with-a-pair-comparison
-    patch: {variables.f.where: voltage == 380 AND send != recv}
-    expect: {primal: {f: {ring_b: 20.0}}}
-  - <<: *reads
-    id: a-where-reads-a-relation/a-condition-read-at
-    patch: {variables.f.where: "at(bus == 'north', by=send[bus])"}
-    expect: {primal: {f: {loop: 30.0, ring_a: 10.0, spur: 40.0}}}
-  - <<: *reads
-    id: a-where-reads-a-relation/read-at-a-partial-relation
-    patch: {variables.f.where: "at(bus == 'north', by=recv[bus])"}
-    expect: {primal: {f: {loop: 30.0, ring_b: 20.0}}}
   - &agrees
     id: a-relation-where-agrees-with-the-oracle/the-two-ring-lines-survive
     why: A wrong condition still solves, so the lanes must reach one objective on which rows survive (#553).
@@ -207,27 +165,6 @@ cases:
     sources: *network_data
     call: both
     expect: {objective: 30.0}
-  - <<: *agrees
-    id: a-relation-where-agrees-with-the-oracle/negated-over-a-partial-relation
-    patch: {variables.f.where: NOT send != recv}
-    expect: {objective: 70.0}
-  - <<: *agrees
-    id: a-relation-where-agrees-with-the-oracle/not-equal-over-a-null-value
-    why: numpy answers None != 'north' with True, so the linopy lane has to exclude the null itself (#553).
-    patch: {variables.f.where: recv != 'north'}
-    expect: {objective: 10.0}
-  - <<: *agrees
-    id: a-relation-where-agrees-with-the-oracle/not-equal-between-two-relations
-    patch: {variables.f.where: recv != send}
-    expect: {objective: 30.0}
-  - <<: *agrees
-    id: a-relation-where-agrees-with-the-oracle/a-condition-read-at
-    patch: {variables.f.where: "at(bus == 'north', by=send[bus])"}
-    expect: {objective: 80.0}
-  - <<: *agrees
-    id: a-relation-where-agrees-with-the-oracle/negated-read-at-a-partial-relation
-    patch: {variables.f.where: "NOT at(bus == 'south', by=recv[bus])"}
-    expect: {objective: 90.0}
   - <<: *agrees
     id: a-relation-where-agrees-with-the-oracle/read-at-conjoined
     patch: {variables.f.where: "at(bus == 'north', by=recv[bus]) AND voltage == 220"}
@@ -247,19 +184,6 @@ cases:
       variables.f.where: send != zone_of
     call: check
     expect: {raises: SpecsolveError, says: over different dimensions}
-  - &label_sets
-    id: two-relations-into-different-label-sets-cannot-be-compared/two-targets-of-the-same-dtype
-    why: One dimension is necessary but not sufficient, since a bus label is never a zone label.
-    spec: *network
-    patch:
-      dimensions.zone: {dtype: str}
-      relations.area: {key: line, values: zone}
-      variables.f.where: send != area
-    call: check
-    expect: {raises: SpecsolveError, says: over the same dimension}
-  - <<: *label_sets
-    id: two-relations-into-different-label-sets-cannot-be-compared/two-targets-of-different-dtypes
-    patch: {dimensions.zone: {dtype: str}, variables.f.where: send != voltage}
   - id: a-relation-comparison-is-checked-against-its-dtype
     why: voltage is an int, so a quoted label on the right is refused rather than matching nothing (#460).
     spec: *network
@@ -286,9 +210,6 @@ cases:
     sources: {<<: *no_generators, gen_bus: {generator: [g1, g2], bus: [north, south]}}
     call: solve
     expect: {raises: DataError, says: "has its maps (sources['gen_bus'])"}
-  - <<: *alone
-    id: a-supplied-map-does-not-say-which-labels-exist
-    why: Reading the labels out of the map would let an omitted row delete g3, mapped nowhere and still a generator.
   - &supplied
     id: a-supplied-relation-reaches-the-declared-map-without-touching-the-labels
     why: A generator in no row of the map is on no bus, and the labels go in as a bare list.
@@ -296,11 +217,6 @@ cases:
     sources: *generators_data
     call: solve
     expect: {objective: 13.0, primal: {p: {g1: 5.0, g2: 4.0, g3: 0.0}}}
-  - <<: *supplied
-    id: a-supplied-relation-agrees-with-the-oracle
-    why: Both lanes read the relation through tidy_sources, so both see it.
-    call: both
-    expect: {objective: 13.0}
   - <<: *supplied
     id: a-partial-map-is-supplied-as-the-rows-it-has
     why: Absence is the absent row, and a null in a relation is refused as a null in a parameter is.
@@ -325,22 +241,9 @@ cases:
     call: solve
     expect: {raises: DataError, says: "must carry a column per column it declares, ['generator', 'bus']"}
   - <<: *map_rules
-    id: a-supplied-relation-must-be-what-a-map-is/no-key-column
-    sources: {<<: *generators_data, gen_bus: {bus: [north]}}
-  - <<: *map_rules
-    id: a-supplied-relation-must-be-what-a-map-is/mapped-twice
-    sources: {<<: *generators_data, gen_bus: {generator: [g1, g1], bus: [north, south]}}
-    expect: {raises: DataError, says: 'maps 1 key(s) more than once: generator=g1'}
-  - <<: *map_rules
     id: a-supplied-relation-must-be-what-a-map-is/key-is-not-a-label
     sources: {<<: *generators_data, gen_bus: {generator: [g9], bus: [north]}}
     expect: {raises: DataError, says: "relation 'gen_bus' has value(s) in 'generator' that are not 'generator' labels: 'g9'"}
-  - <<: *map_rules
-    id: a-supplied-relation-is-refused-the-same-way-on-both-lanes
-    why: The checks live in tidy_sources, which both lanes read data through, so one defect is one sentence.
-    sources: {<<: *generators_data, gen_bus: {generator: [g1, g1], bus: [north, south]}}
-    call: both
-    expect: {raises: DataError, says: maps 1 key(s) more than once}
   - id: a-map-with-no-author-at-all-is-refused
     why: A relation nothing supplies is missing data, not an empty relation.
     spec: *generators

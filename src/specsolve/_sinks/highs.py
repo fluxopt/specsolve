@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
-#: ``Highs.CONDITION_MAP``; ``tests/test_solve_status.py`` asserts it still matches.
+#: ``Highs.CONDITION_MAP``; ``tests/internals/answer/test_solve_status.py`` asserts it still matches.
 _CONDITION_OF_HIGHS_STATUS = {
     'kNotset': 'unknown',
     'kLoadError': 'internal_solver_error',

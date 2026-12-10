@@ -25,39 +25,19 @@ import numpy as np
 import polars as pl
 import pytest
 import yaml as pyyaml
-from mathspec.program import (
-    Axis,
-    Constant,
-    Constraint,
-    Dimension,
-    Mask,
-    Multiply,
-    Objective,
-    Parameter,
-    ParameterComparison,
-    ParameterReference,
-    Program,
-    Sum,
-    Variable,
-    VariableReference,
-)
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from specsolve.types import Output, Result, Sweep
-from tests.conftest import (
-    SWEEP_SHAPES,
-    schema_of,
-)
+from tests.conftest import schema_of
 from tests.fixtures import DISPATCH_SPEC, expanded, override
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping
+    from collections.abc import Collection, Mapping
     from pathlib import Path
 
     from mathspec import Spec
 
-    from tests.oracle import pd
+    from specsolve.types import Output
 
 
 @dataclass(frozen=True)
@@ -720,21 +700,8 @@ MODELS = tuple(model for model in list(globals().values()) if isinstance(model, 
 
 
 # ---------------------------------------------------------------------------
-# activity: what tests/test_activity.py shares with its tests of the inside
+# archive: what tests/internals/answer/test_archive.py builds its archives from
 # ---------------------------------------------------------------------------
-
-ACTIVITY_RTOL = 1e-9
-ACTIVITY_ONLY = frozenset({'activity'})
-
-
-# ---------------------------------------------------------------------------
-# archive: what tests/test_archive.py shares with its tests of the inside
-# ---------------------------------------------------------------------------
-
-
-def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec, Mapping[str, object]]:
-    """The pair every verb takes, read off an archive."""
-    return archive.spec, archive.sources
 
 
 def archive_written(spec, sources, out: Path, outputs: frozenset[Output] = frozenset()) -> Path:
@@ -798,31 +765,14 @@ ARCHIVE_IN_ANOTHER_LAYOUT = {'layout': 0, 'specsolve': '0.0.1a359'}
 
 
 # ---------------------------------------------------------------------------
-# basis: what tests/test_basis.py shares with its tests of the inside
+# basis: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
 
 
 # ---------------------------------------------------------------------------
-# cases: what tests/test_cases.py shares with its tests of the inside
-# ---------------------------------------------------------------------------
-
-
-def cases_tables(sources):
-    """A dimension's labels as a Series and every parameter as a table, the shape both lanes take."""
-    built = {}
-    for name, value in sources.items():
-        if not isinstance(value, list):
-            built[name] = pl.DataFrame(value)
-            continue
-        dtype = pl.Int64 if isinstance(value[0], int) else pl.String
-        built[name] = pl.Series(name, value, dtype=dtype)
-    return built
-
-
-# ---------------------------------------------------------------------------
-# coefficient_fold: what tests/test_coefficient_fold.py shares with its tests of the inside
+# coefficient_fold: the model tests/internals/engine/test_engine.py folds
 # ---------------------------------------------------------------------------
 
 COEFFICIENT_FOLD_SPEC = {
@@ -862,7 +812,7 @@ COEFFICIENT_FOLD_SOURCES = {
 
 
 # ---------------------------------------------------------------------------
-# corpus_parity: what tests/test_corpus_parity.py shares with its tests of the inside
+# corpus_parity: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
 
@@ -925,7 +875,7 @@ DATA_PARITY_MAP = {'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
 
 
 # ---------------------------------------------------------------------------
-# dense_sources: what tests/test_dense_sources.py shares with its tests of the inside
+# dense_sources: what tests/test_data_parity.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 #: 300 by 200, 60,000 rows, enough to take the large-table path.
@@ -953,7 +903,7 @@ def dense_sources_dense() -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# empty_entries: what tests/test_empty_entries.py shares with its tests of the inside
+# empty_entries: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
 #: `e` has no label: `y`, `over_nothing` and `sized` span it. `cap` never
@@ -1021,54 +971,7 @@ EMPTY_ENTRIES_EVERYWHERE_PARAMETERS = {
 
 
 # ---------------------------------------------------------------------------
-# evaluate: what tests/test_evaluate.py shares with its tests of the inside
-# ---------------------------------------------------------------------------
-
-EVALUATE_SPEC = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
-        'node': {'dtype': 'str'},
-    },
-    'parameters': {
-        'dispatch': {'dims': ['snapshot', 'generator']},
-        'cost': {'dims': ['generator']},
-    },
-    'relations': {'bus': {'key': 'generator', 'values': 'node'}},
-    'expressions': {
-        'cost_by_gen': 'dispatch * cost',
-        'total_cost': 'sum(dispatch * cost)',
-        'served': 'sum(dispatch, over=generator)',
-        'by_node': 'sum(dispatch, over=generator, by=bus[node])',
-    },
-}
-
-EVALUATE_GENERATORS = ['wind', 'gas']
-
-
-def evaluate_sources() -> dict[str, object]:
-    return {
-        'snapshot': [0, 1, 2],
-        'generator': EVALUATE_GENERATORS,
-        'node': ['n1', 'n2'],
-        'cost': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'value': [1.0, 50.0]}),
-        'dispatch': pl.DataFrame(
-            {
-                'snapshot': [0, 0, 1, 1, 2, 2],
-                'generator': EVALUATE_GENERATORS * 3,
-                'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
-            }
-        ),
-        'bus': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'node': ['n1', 'n2']}),
-    }
-
-
-def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
-    return sps.evaluate(EVALUATE_SPEC, evaluate_sources(), expression)
-
-
-# ---------------------------------------------------------------------------
-# infeasible_subsystem: what tests/test_infeasible_subsystem.py shares with its tests of the inside
+# infeasible_subsystem: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 INFEASIBLE_SUBSYSTEM_SHORT = {
@@ -1091,7 +994,7 @@ INFEASIBLE_SUBSYSTEM_SOURCES = {
 
 
 # ---------------------------------------------------------------------------
-# lp_text: what tests/test_lp_text.py shares with its tests of the inside
+# lp_text: what tests/test_written_files.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 
@@ -1101,7 +1004,7 @@ def lp_text_bits(x: float) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# mps_text: what tests/test_mps_text.py shares with its tests of the inside
+# mps_text: what tests/test_written_files.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 MPS_TEXT_DISPATCH_DATA = {
@@ -1149,68 +1052,15 @@ MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [
 
 
 # ---------------------------------------------------------------------------
-# outputs: what tests/test_outputs.py shares with its tests of the inside
+# outputs: what tests/internals/answer/test_answer.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 NO_OUTPUTS: frozenset[Output] = frozenset()
 OUTPUTS_SCENARIO = sps.EachLabel('scenario')
 
-type Answer = Result | Sweep
-
-
-def outputs_live(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    return sps.solve(*DISPATCH.inputs, outputs=outputs)
-
-
-def outputs_scanned(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run')
-    return sps.scan_archive(tmp_path / 'run')
-
-
-def outputs_archived(outputs: frozenset[Output], tmp_path: Path) -> Answer:
-    sps.solve(*DISPATCH.inputs, outputs=outputs, archive=tmp_path / 'run.zip')
-    archive = sps.read_archive(tmp_path / 'run.zip')
-    assert isinstance(archive, sps.types.Result)
-    return archive
-
-
-def outputs_a_sweep(shape: Callable[..., Sweep]) -> Callable[[frozenset[Output], Path], Answer]:
-    return lambda outputs, tmp_path: shape(
-        tmp_path, DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs
-    )
-
-
-OUTPUTS_RESULTS = [
-    pytest.param(outputs_live, id='result'),
-    pytest.param(outputs_scanned, id='scanned-result'),
-    pytest.param(outputs_archived, id='archived-result'),
-]
-OUTPUTS_SWEEPS = [pytest.param(outputs_a_sweep(shape), id=f'{name}-sweep') for name, shape in SWEEP_SHAPES.items()]
-
 
 # ---------------------------------------------------------------------------
-# quadratic_constraint: what tests/test_quadratic_constraint.py shares with its tests of the inside
-# ---------------------------------------------------------------------------
-
-QUADRATIC_CONSTRAINT_RTOL = 1e-6
-
-
-def quadratic_constraint_spec(**patch) -> dict:
-    return {**QUADRATIC_ROW.spec, **patch}
-
-
-# ---------------------------------------------------------------------------
-# quadratic_objective: what tests/test_quadratic_objective.py shares with its tests of the inside
-# ---------------------------------------------------------------------------
-
-
-def quadratic_objective_spec(expression: str, **patch) -> dict:
-    """``QUADRATIC_COST.spec`` with another objective."""
-    return {**QUADRATIC_COST.spec, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
-
-
-# ---------------------------------------------------------------------------
-# reduced_cost: what tests/test_reduced_cost.py shares with its tests of the inside
+# reduced_cost: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 REDUCED_COST_RTOL = 1e-6
@@ -1230,6 +1080,17 @@ REDUCED_COST_SOURCES = {
 }
 
 
+#: The balance written each way round, under each sense: who holds the price may not move its sign.
+REDUCED_COST_CASES = [
+    pytest.param('minimize', 'sum(p, over=g) >= total', id='min-ge'),
+    pytest.param('minimize', 'total <= sum(p, over=g)', id='min-le-reversed'),
+    pytest.param('minimize', 'sum(p, over=g) == total', id='min-eq'),
+    pytest.param('maximize', 'sum(p, over=g) <= total', id='max-le'),
+    pytest.param('maximize', 'total >= sum(p, over=g)', id='max-ge-reversed'),
+    pytest.param('maximize', 'total == sum(p, over=g)', id='max-eq'),
+]
+
+
 def reduced_cost_spec(
     sense: str, balance: str, objective: str = 'sum(price * p, over=g)', domain: str = 'continuous'
 ) -> dict:
@@ -1246,85 +1107,6 @@ def reduced_cost_spec(
         'constraints': {'balance': {'dims': [], 'expression': balance}},
         'objective': {'sense': sense, 'expression': objective},
     }
-
-
-REDUCED_COST_CASES = [
-    pytest.param('minimize', 'sum(p, over=g) >= total', id='min-ge'),
-    pytest.param('minimize', 'total <= sum(p, over=g)', id='min-le-reversed'),
-    pytest.param('minimize', 'sum(p, over=g) == total', id='min-eq'),
-    pytest.param('maximize', 'sum(p, over=g) <= total', id='max-le'),
-    pytest.param('maximize', 'total >= sum(p, over=g)', id='max-ge-reversed'),
-    pytest.param('maximize', 'total == sum(p, over=g)', id='max-eq'),
-]
-
-
-def reduced_cost_objective(model_spec: dict, sources: dict, solver_name: str) -> float:
-    with sps.solve(model_spec, sources, solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer:
-        return answer.objective
-
-
-# ---------------------------------------------------------------------------
-# relational: what tests/test_relational.py shares with its tests of the inside
-# ---------------------------------------------------------------------------
-
-
-def relational_dispatch_program() -> Program:
-    return Program(
-        parameters={
-            'p_max': Parameter(('generator',)),
-            'cost': Parameter(('generator',)),
-            'load': Parameter(('snapshot',)),
-        },
-        variables={
-            'p': Variable(
-                ('snapshot', 'generator'),
-                where=Mask(ParameterComparison('p_max', '>', 0, ('generator',))),
-                lower=Constant(0.0, dims=()),
-                upper=ParameterReference('p_max', dims=('generator',)),
-            )
-        },
-        constraints={
-            'power_balance': Constraint(
-                ('snapshot',),
-                lhs=Sum(
-                    VariableReference('p', dims=('generator', 'snapshot')),
-                    over=(Axis('generator'),),
-                    dims=('snapshot',),
-                ),
-                sense='==',
-                rhs=ParameterReference('load', dims=('snapshot',)),
-            )
-        },
-        objective=Objective('minimize', relational_total_cost()),
-        dimensions={'snapshot': Dimension(dtype='int', ordered=True), 'generator': Dimension()},
-    )
-
-
-def relational_dispatch_sources(gens: pd.DataFrame, load: pd.DataFrame) -> dict:
-    return {
-        'p_max': gens[['generator', 'p_max']].rename(columns={'p_max': 'value'}),
-        'cost': gens[['generator', 'cost']].rename(columns={'cost': 'value'}),
-        'load': load,
-        'snapshot': load[['snapshot']],
-        'generator': gens[['generator']],
-    }
-
-
-#: The smallest string-dimension model: `x` bounded by `cap` over `node`, forced to it by `k`, minimized.
-RELATIONAL_NODE_CAP_SPEC = {
-    'dimensions': {'node': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['node']}},
-    'variables': {'x': {'dims': ['node'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'k': {'dims': ['node'], 'expression': 'x >= cap'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=node)'},
-}
-
-
-def relational_total_cost() -> Sum:
-    """``sum(p * cost, over=[generator, snapshot])``, the objective both programs here minimize."""
-    p = VariableReference('p', dims=('generator', 'snapshot'))
-    product = Multiply(p, ParameterReference('cost', dims=('generator',)), dims=p.dims)
-    return Sum(product, over=(Axis('generator'), Axis('snapshot')), dims=())
 
 
 # ---------------------------------------------------------------------------
@@ -1358,7 +1140,7 @@ RESOLUTION_PARITY_ACCEPTED = [
 
 
 # ---------------------------------------------------------------------------
-# row_reader: what tests/test_row_reader.py shares with its tests of the inside
+# row_reader: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 #: Two variables in one row, and a coefficient that only data knows — the two
@@ -1386,7 +1168,7 @@ ROW_READER_COMMITMENT_DATA = {
 
 
 # ---------------------------------------------------------------------------
-# sink_refusal: what tests/test_sink_refusal.py shares with its tests of the inside
+# sink_refusal: what tests/internals/sinks/test_sinks.py uses
 # ---------------------------------------------------------------------------
 
 #: A pure LP: every sink takes it whole.
@@ -1420,7 +1202,7 @@ def sink_refusal_of(spec, sink: str, sources=SINK_REFUSAL_SOURCES) -> str | None
 
 
 # ---------------------------------------------------------------------------
-# slack: what tests/test_slack.py shares with its tests of the inside
+# slack: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 
@@ -1436,7 +1218,7 @@ def slack_spec(rows: dict[str, str], domain: str = 'continuous') -> dict:
 
 
 # ---------------------------------------------------------------------------
-# solve_over: what tests/test_solve_over.py shares with its tests of the inside
+# solve_over: what tests/internals/sweep/test_solve_over.py sweeps
 # ---------------------------------------------------------------------------
 
 #: Dispatch, declaring no scenario: the slice column never appears in the model.
@@ -1453,20 +1235,15 @@ def solve_over_p_max_as_a_path(directory) -> tuple[dict[str, object], pl.DataFra
 
 
 # ---------------------------------------------------------------------------
-# solve_over_archive: what tests/test_solve_over_archive.py shares with its tests of the inside
+# solve_over_archive: what tests/internals/sweep/test_solve_over_archive.py archives
 # ---------------------------------------------------------------------------
 
 SOLVE_OVER_ARCHIVE_PRICED_AXIS = sps.EachWindow('snapshot', horizon=3, lookahead=3)
 SOLVE_OVER_ARCHIVE_CARRIED = replace(SOLVE_OVER_ARCHIVE_PRICED_AXIS, carry={'soc_initial': 'soc'})
 
 
-def solve_over_archive_scenarios(spec: dict = DISPATCH_SPEC, sources: dict | None = None):
-    """The scenario sweep of *spec* over *sources*, archived where it is given."""
-    return lambda out: sps.solve_over(spec, sources or scenario_sources(), sps.EachLabel('scenario'), archive=out)
-
-
 # ---------------------------------------------------------------------------
-# solver_conformance: what tests/test_solver_conformance.py shares with its tests of the inside
+# solver_conformance: what tests/internals/engine/test_solver_conformance.py uses
 # ---------------------------------------------------------------------------
 
 
@@ -1525,7 +1302,7 @@ def solver_conformance_unaccepted(
 
 
 # ---------------------------------------------------------------------------
-# start: what tests/test_start.py shares with its tests of the inside
+# start: what tests/internals/sinks/test_start.py uses
 # ---------------------------------------------------------------------------
 
 START_BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
@@ -1561,7 +1338,7 @@ START_BY_DRAW = sps.EachLabel('draw')
 
 
 # ---------------------------------------------------------------------------
-# timings: what tests/test_timings.py shares with its tests of the inside
+# timings: what tests/internals/engine/test_timings.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
 TIMINGS_SPEC = {
@@ -1606,7 +1383,7 @@ TIMINGS_GROUPED_DATA = {
 
 
 # ---------------------------------------------------------------------------
-# update: what tests/test_update.py shares with its tests of the inside
+# update: what tests/internals/sinks/test_update.py uses
 # ---------------------------------------------------------------------------
 
 #: Which plants may serve which zone, and how well. Every coefficient of
