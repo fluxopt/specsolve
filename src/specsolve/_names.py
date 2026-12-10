@@ -163,28 +163,28 @@ class InternalColumn(enum.StrEnum):
     """How many times a scalar divisor is zero, which is once or never."""
 
     BOUND_PARAMETER = f'{RESERVED_PREFIX}bound_parameter'
-    """A parameter a variable's bound names, as ``bounds: {upper: cap}``, by its name, read at the variable's coordinates."""
+    """A parameter a variable's bound names, as ``bounds: {upper: cap}``, read at the variable's coordinates; numbered, like every column a [`Carrier`][specsolve._engine.conditions.Carrier] attaches."""
 
     WHERE_PARAMETER = f'{RESERVED_PREFIX}where_parameter'
-    """A parameter a ``where`` reads, by its name, joined onto the condition's table once."""
+    """A parameter a ``where`` reads, joined onto the condition's table once; numbered."""
 
     WHERE_GIVEN = f'{RESERVED_PREFIX}where_given'
-    """True where a ``given:`` parameter a ``where`` tests has a row, by the parameter's name."""
+    """True where a ``given:`` parameter a ``where`` tests has a row; numbered."""
 
     WHERE_DEFINED = f'{RESERVED_PREFIX}where_defined'
-    """True where the variable a ``where`` tests is defined, by the variable's name."""
+    """True where the variable a ``where`` tests is defined; numbered."""
 
     WHERE_POSITION = f'{RESERVED_PREFIX}where_position'
-    """The position along a dimension a ``where`` compares, by the dimension's name."""
+    """The position along a dimension a ``where`` compares; numbered."""
 
     WHERE_GROUP_OFFSET = f'{RESERVED_PREFIX}where_group_offset'
-    """A coordinate's rank inside its group less the rank a ``where`` names, by the dimension and the relation."""
+    """A coordinate's rank inside its group less the rank a ``where`` names; numbered."""
 
     WHERE_RELATION = f'{RESERVED_PREFIX}where_relation'
-    """A relation's value column a ``where`` reads, by the relation and the column; with no column, its presence."""
+    """A relation's value column a ``where`` reads, or with no column its presence; numbered."""
 
     WHERE_REDUCTION = f'{RESERVED_PREFIX}where_reduction'
-    """What one leaf of a ``where`` reduces its own product to, numbered, since two leaves can reduce one table."""
+    """What one leaf of a ``where`` reduces its own product to; numbered, and never shared, since two leaves can reduce one table."""
 
     SOLUTION = f'{RESERVED_PREFIX}solution'
     """A variable's values at the solution, read back in the order of its coordinates."""
