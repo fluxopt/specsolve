@@ -16,7 +16,7 @@ import polars as pl
 
 from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
-from specsolve._sinks.tables import SENSE_CODES, ranges
+from specsolve._sinks.tables import IS_INTEGRAL, SENSE_LETTERS, ranges
 from specsolve._sinks.text import NUMBERED, Names, append_lines, chunk_key, digits, number
 
 if TYPE_CHECKING:
@@ -27,9 +27,6 @@ if TYPE_CHECKING:
 #: quadratic model is refused rather than written without its quadratic part.
 MPS_FILE_CAPABILITIES = Capabilities(supports=frozenset({'integrality', 'sos'}))
 
-
-#: The MPS spelling of each [`SENSE_CODES`][] comparison; a new sense raises here at import.
-_MPS_SENSE = {sense: {'<=': 'L', '>=': 'G', '==': 'E'}[sense] for sense in SENSE_CODES}
 
 #: What an integer column is wrapped in; the name field is a constant nothing reads.
 _MARKER = "    MARKER 'MARKER' '{}'"
@@ -84,7 +81,7 @@ def _row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     return tables.rows.lazy().select(
         pl.concat_str(
             pl.lit(' '),
-            pl.col(InternalColumn.SENSE).replace_strict(_MPS_SENSE, return_dtype=pl.String),
+            pl.col(InternalColumn.SENSE).replace_strict(SENSE_LETTERS, return_dtype=pl.String),
             pl.lit('  '),
             names.row(pl.col(InternalColumn.ROW)),
         )
@@ -123,7 +120,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
         .with_row_index(InternalColumn.COL, offset=lo)
         .with_columns(pl.col(InternalColumn.COL).cast(pl.Int64))
     )
-    integral = columns.filter(pl.col(InternalColumn.DOMAIN) != 'continuous')
+    integral = columns.filter(IS_INTEGRAL)
     name = pl.concat_str(pl.lit('    '), names.column(pl.col(InternalColumn.COL)))
     cost = columns.join(
         tables.obj.lazy().with_columns(pl.col(InternalColumn.COL).cast(pl.Int64)), on=InternalColumn.COL, how='left'

@@ -605,14 +605,16 @@ class TestAPushThatRaises:
             sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model,
             sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as reference,
         ):
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
             with monkeypatch.context() as patched:
                 patched.setattr(member, '_change_coefficients', stop_after_one)
                 with pytest.raises(KeyboardInterrupt):
-                    model.update({'eff': doubled}).solve(solver_name)
-            got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name).objective
-            assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
+                    model.update({'eff': doubled}).solve(solver_name=solver_name)
+            got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name=solver_name).objective
+            assert got == pytest.approx(reference.solve(solver_name=solver_name).objective), (
+                'a fresh build answers alike'
+            )
 
     def test_a_push_that_raises_closes_the_solver_it_drops(self, monkeypatch, solver_name):
         """A solver whose push raised is closed, not left for the finalizer with its licence and its memory."""
@@ -627,13 +629,13 @@ class TestAPushThatRaises:
             close(self)
 
         with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
             with monkeypatch.context() as patched:
                 patched.setattr(member, '_change_coefficients', interrupted)
                 patched.setattr(member, 'close', counted)
                 with pytest.raises(KeyboardInterrupt):
-                    model.update({'eff': doubled}).solve(solver_name)
+                    model.update({'eff': doubled}).solve(solver_name=solver_name)
             assert len(closed) == 1, 'the solver the push stopped on was closed once'
 
 

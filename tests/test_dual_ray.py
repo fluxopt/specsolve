@@ -19,7 +19,7 @@ from tests.models import SHORT
 def certified(solver_name: str, options: dict[str, Any] | None) -> sps.types.Result:
     """*SHORT* solved, which is infeasible on every sink."""
     with sps.build(*SHORT.inputs) as model:
-        answer = model.solve(solver_name, solver_options=options)
+        answer = model.solve(solver_name=solver_name, solver_options=options)
         assert answer.termination_condition == 'infeasible'
         return answer
 
@@ -90,6 +90,6 @@ class TestWhereThereIsNoneToRead:
     def test_a_constraint_nothing_declares_is_a_key_error(self) -> None:
         """Named like every other reader, and wrong in the same way."""
         answer = certified('highs', {})
-        with pytest.raises(KeyError):
+        with pytest.raises(SpecsolveError):
             answer.dual_ray('nope')
         answer.close()

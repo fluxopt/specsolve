@@ -27,6 +27,7 @@ from specsolve._sinks.solver import (
     solver_vector,
     spelled_senses,
 )
+from specsolve._sinks.tables import SENSE_LETTERS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -231,7 +232,7 @@ class Xpress(Solver):
         rows, columns = np.asarray(rows, dtype=np.int64), np.asarray(columns, dtype=np.int64)
         sides = np.asarray(sides, dtype=str)
         return InfeasibleSubsystemIndices(
-            rows[np.isin(np.asarray(senses, dtype=str), list(_XPRESS_SENSE.values()))],
+            rows[np.isin(np.asarray(senses, dtype=str), list(SENSE_LETTERS.values()))],
             columns[np.isin(sides, ['L', 'F'])],
             columns[np.isin(sides, ['U', 'F'])],
         )
@@ -276,7 +277,7 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> Any:
         p.chgColType(integral, ['I'] * integral.size)
 
     rows = tables.dense_rows(xpress.infinity)
-    spelling = spelled_senses(_XPRESS_SENSE)
+    spelling = spelled_senses(SENSE_LETTERS)
     (linear,) = tables.row_chunks(None)
     coefficients = linear.coefficients
     p.addRows(
@@ -301,10 +302,6 @@ def _add_sets(p: Any, tables: SinkTables, xpress: Any) -> None:
         return
     for set_type, cols, weights in tables.sets():
         p.addSOS(cols.to_list(), weights.cast(float).to_list(), type=set_type)
-
-
-#: Each comparison as an Optimizer row type.
-_XPRESS_SENSE = {'<=': 'L', '>=': 'G', '==': 'E'}
 
 
 def _xpress() -> Any:

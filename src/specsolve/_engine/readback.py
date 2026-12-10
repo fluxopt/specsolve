@@ -48,12 +48,11 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     """One built constraint row, spelled back out. See [`row`][specsolve._api.Model.row].
 
     Raises:
-        KeyError: No constraint of that name.
-        SpecsolveError: A coordinate the entry cannot name, or one it built
+        SpecsolveError: No constraint of that name, a coordinate the entry cannot name, or one it built
             no row at.
     """
     if name not in model.constraints:
-        raise KeyError(unknown_name_message('constraint', name, sorted(model.constraints)))
+        raise SpecsolveError(unknown_name_message('constraint', name, sorted(model.constraints)))
 
     at, ordered = _row_index(model, name, coordinate)
     starts = model.tables.row_starts
@@ -629,7 +628,7 @@ def result(
                 **{kind: _output(model, kind, answer) for kind in kinds_of(outputs)},
             },
             reasons={} if no_duals is None else {'dual': {WHOLE: no_duals}},
-            wording=status.solver_wording,
+            solver_wording=status.solver_wording,
         ),
         _expressions=_expressions(model, answer.primal, answer.dual, no_duals, expression_node),
         _dual_rays=rays,

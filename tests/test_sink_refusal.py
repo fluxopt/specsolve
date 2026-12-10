@@ -114,7 +114,9 @@ class TestWhatASinkIsAskedOf:
     @pytest.mark.parametrize(
         ('spec', 'sink', 'verb'),
         [
-            pytest.param(SINK_REFUSAL_WITH_A_SET, 'highs', lambda model, tmp: model.solve('highs'), id='solve'),
+            pytest.param(
+                SINK_REFUSAL_WITH_A_SET, 'highs', lambda model, tmp: model.solve(solver_name='highs'), id='solve'
+            ),
             pytest.param(WITH_A_QUADRATIC_ROW, '.mps', lambda model, tmp: model.write(tmp / 'm.mps'), id='write'),
         ],
     )

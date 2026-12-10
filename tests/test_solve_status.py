@@ -45,8 +45,7 @@ class TestWhatTheTwoAxesMean:
             'format.json',
             'metrics.parquet',
             'record.parquet',
-            'spec.yaml',
-        ], 'the record, its cost, the spec and the layout it is in; no values, so no primal/, dual/ or expression/'
+        ], 'the record, its cost and the layout it is in; no values, so no primal/, dual/ or expression/'
         record = pl.read_parquet(out / 'record.parquet')
         assert record.row(0, named=True)['termination_condition'] == 'infeasible'
         assert record['objective'].to_list() == [None], 'no objective was reached, so the column holds none'
@@ -197,7 +196,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     ):
         """The bound is the solver's own, on the objective the record holds, constant included."""
         pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-        with sps.solve(*_knapsack_with_a_constant(knapsack, sense), solver_name) as result:
+        with sps.solve(*_knapsack_with_a_constant(knapsack, sense), solver_name=solver_name) as result:
             record = result.record
         assert record.termination_condition == 'optimal'
         assert record.objective is not None
@@ -217,7 +216,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     def test_a_linear_solve_records_no_bound_and_no_gap(self, solver_name: str):
         """An LP solved to optimality has no branch-and-bound, so no solver-proved bound distinct from its objective."""
         pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-        with sps.solve(*LP.inputs, solver_name) as result:
+        with sps.solve(*LP.inputs, solver_name=solver_name) as result:
             assert (result.record.dual_bound, result.record.optimality_gap) == (None, None), (
                 'null on a model with no integers'
             )
@@ -251,7 +250,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     ) -> None:
         """Gurobi searches a nonconvex model spatially, though no column is an integer, and proves a bound."""
         pytest.importorskip('gurobipy')
-        with sps.solve(*_toll_market(), 'gurobi', solver_options=options) as result:
+        with sps.solve(*_toll_market(), solver_name='gurobi', solver_options=options) as result:
             record = result.record
         assert (record.termination_condition, record.has_primal) == (condition, True), 'a solution, from a search'
         assert record.dual_bound is not None, 'the search proved a bound'
@@ -270,7 +269,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     def test_a_solve_stopped_before_its_first_solution_keeps_the_bound_it_proved(self, solver_name: str, options):
         """The root relaxation bounds the optimum before any solution, so a limit there leaves a bound and no gap."""
         pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy'}[solver_name])
-        with sps.solve(*_market_split(), solver_name, solver_options=options) as result:
+        with sps.solve(*_market_split(), solver_name=solver_name, solver_options=options) as result:
             record = result.record
         assert (record.termination_condition, record.has_primal) == ('terminated_by_limit', False), (
             'stopped at the root'
@@ -288,7 +287,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
             'constraints': {'odd': {'dims': [], 'expression': '2 * sum(x) == 3'}},
             'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
         }
-        with sps.solve(spec, {'i': [0, 1]}, solver_name) as result:
+        with sps.solve(spec, {'i': [0, 1]}, solver_name=solver_name) as result:
             record = result.record
         assert (record.termination_condition, record.dual_bound) == ('infeasible', None), (
             'no bound on what has no optimum'
@@ -301,7 +300,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
             'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
             'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
         }
-        with sps.solve(spec, {'i': [0]}, 'highs', solver_options={'solve_relaxation': True}) as result:
+        with sps.solve(spec, {'i': [0]}, solver_name='highs', solver_options={'solve_relaxation': True}) as result:
             record = result.record
         assert (record.objective, record.dual_bound, record.optimality_gap) == (10.0, None, None), (
             'the relaxation reached the optimum, and proved no bound a search would have'

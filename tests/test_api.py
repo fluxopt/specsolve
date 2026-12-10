@@ -86,6 +86,13 @@ class TestTheVerbs:
         balance = dispatch_result.primal('p').group_by('snapshot').agg(pl.col('value').sum()).sort('snapshot')
         assert np.allclose(balance['value'], sources['load']['value'])
 
+    def test_a_name_the_result_does_not_hold_is_a_specsolve_error(self, dispatch_result):
+        """One type for every unknown name, as a sweep raises, and its message printed as written (#2388)."""
+        with pytest.raises(sps.errors.SpecsolveError) as raised:
+            dispatch_result.primal('nope')
+        assert not isinstance(raised.value, KeyError), 'not a KeyError, whose str quotes the message'
+        assert str(raised.value).startswith("unknown variable 'nope'"), 'the message as written, unquoted'
+
     def test_build_context_manager_and_write(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
         sources = dispatch_table_inputs
         with sps.build(dispatch_yaml, sources) as model:
@@ -102,6 +109,15 @@ class TestTheVerbs:
         assert out.stat().st_size > 0
         with pytest.raises(ValueError, match='unknown output format'):
             sps.write(dispatch_yaml, sources, tmp_path / 'm.nc')
+
+    def test_both_writes_take_a_path_and_return_it(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
+        """`sps.write` and `Model.write` take *path* by one name and hand back the path written (#2387)."""
+        written = sps.write(dispatch_yaml, dispatch_table_inputs, path=str(tmp_path / 'a.lp'))
+        assert written == tmp_path / 'a.lp', 'the module-level write hands back the path, as a Path'
+        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            again = model.write(path=str(tmp_path / 'b.lp'))
+        assert again == tmp_path / 'b.lp', "and so does the model's"
+        assert again.read_bytes() == written.read_bytes(), 'one model, one file'
 
     @pytest.mark.parametrize('suffix', sorted(WRITERS))
     def test_one_model_writes_the_same_bytes_every_time(self, suffix: str, tmp_path) -> None:
@@ -171,7 +187,7 @@ class TestTheVerbs:
             'check compiles it, and the program is the same one whichever form the model arrived as'
         )
         with sps.build(spec, dispatch_table_inputs) as model:
-            assert model.solve('highs').objective == pytest.approx(expected, rel=1e-9), 'build takes it'
+            assert model.solve(solver_name='highs').objective == pytest.approx(expected, rel=1e-9), 'build takes it'
         with sps.solve(spec, dispatch_table_inputs) as result:
             assert result.objective == pytest.approx(expected, rel=1e-9), 'and so does solve'
         assert sps.write(spec, dispatch_table_inputs, tmp_path / f'{form}.lp').exists(), 'and write'
