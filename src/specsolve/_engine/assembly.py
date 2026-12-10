@@ -626,7 +626,7 @@ class Assembly:
             )
         divisors = divisor_parameters(o.expression)
         counted = undefined_constant_counts([p.table for p in terms.constant], divisors)
-        sums = [p.table.select(pl.col(InternalColumn.CONSTANT).sum()) for p in terms.constant]
+        sums = [p.table.select(pl.col(InternalColumn.CONSTANT_TERM).sum()) for p in terms.constant]
         asked = self._objective_queries(terms)
         constants, totals, shares = collected_groups(counted, sums, asked.values())
         refuse_undefined(constants, divisors, 'objective')
@@ -789,10 +789,10 @@ def divisor_parameters(*expressions: program.Expression) -> frozenset[str]:
 
 
 def undefined_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collection[str]) -> list[pl.LazyFrame]:
-    """The ``#null`` and ``#non_finite`` count of each constant term in *tables*, read before a sum hides a null."""
+    """The [`InternalColumn.NULLS`][] and [`InternalColumn.NON_FINITE`][] count of each constant term in *tables*, read before a sum hides a null."""
     if not divisors:
         return []
-    value = pl.col(InternalColumn.CONSTANT)
+    value = pl.col(InternalColumn.CONSTANT_TERM)
     return [
         table.select(
             value.null_count().alias(InternalColumn.NULLS),
@@ -838,7 +838,7 @@ def constant_query(
     gaps: dict[str, frozenset[str]] = {}
     for i, p in enumerate(terms):
         column = InternalColumn.CONSTANT_TERM.of(i)
-        rows = join_on(rows, constant_scalar(p).rename({InternalColumn.CONSTANT: column}), p.dims, 'left')
+        rows = join_on(rows, constant_scalar(p).rename({InternalColumn.CONSTANT_TERM: column}), p.dims, 'left')
         accumulated = accumulated - pl.col(column).fill_null(0.0)
         if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):
             continue

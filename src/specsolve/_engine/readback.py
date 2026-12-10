@@ -359,23 +359,25 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     for i, p in enumerate(terms):
         column = InternalColumn.UNCOVERED.of(i)
         if p.dims:
-            gap = p.table.filter(pl.col(InternalColumn.CONSTANT).is_null()).select(*p.dims).unique()
+            gap = p.table.filter(pl.col(InternalColumn.CONSTANT_TERM).is_null()).select(*p.dims).unique()
             gaps = gaps.join(gap.with_columns(pl.lit(True).alias(column)), on=list(p.dims), how='left')
         else:
-            gaps = gaps.join(p.table.select(pl.col(InternalColumn.CONSTANT).is_null().any().alias(column)), how='cross')
+            gaps = gaps.join(
+                p.table.select(pl.col(InternalColumn.CONSTANT_TERM).is_null().any().alias(column)), how='cross'
+            )
         any_gap = any_gap | pl.col(column).fill_null(False)
     divisors = divisor_parameters(expr)
     counted = undefined_constant_counts(
         [
-            gaps.select(pl.when(any_gap).then(None).otherwise(0.0).alias(InternalColumn.CONSTANT)),
-            *(p.table.with_columns(pl.col(InternalColumn.CONSTANT).fill_null(0.0)) for p in terms),
+            gaps.select(pl.when(any_gap).then(None).otherwise(0.0).alias(InternalColumn.CONSTANT_TERM)),
+            *(p.table.with_columns(pl.col(InternalColumn.CONSTANT_TERM).fill_null(0.0)) for p in terms),
         ],
         divisors,
     )
     refuse_undefined(collected_all(counted), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
-    out = added.select(InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT).alias(VALUE)).pipe(
+    out = added.select(InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT_TERM).alias(VALUE)).pipe(
         collected
     )
     ordered = conditions.in_position_order(out, InternalColumn.EXPRESSION_ROW).drop(InternalColumn.EXPRESSION_ROW)

@@ -7,7 +7,7 @@ table                columns
 ===================  ==========================================
 linear term          ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COEFFICIENT``
 quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.SECOND_COL``, ``InternalColumn.COEFFICIENT``
-constant term        ``dims…``, ``InternalColumn.CONSTANT``
+constant term        ``dims…``, ``InternalColumn.CONSTANT_TERM``
 ===================  ==========================================
 """
 
@@ -128,8 +128,8 @@ class Term:
 
     @property
     def value_column(self) -> str:
-        """``InternalColumn.COEFFICIENT`` where a variable is under it, ``InternalColumn.CONSTANT`` otherwise."""
-        return InternalColumn.CONSTANT if self.kind == 'constant' else InternalColumn.COEFFICIENT
+        """``InternalColumn.COEFFICIENT`` where a variable is under it, ``InternalColumn.CONSTANT_TERM`` otherwise."""
+        return InternalColumn.CONSTANT_TERM if self.kind == 'constant' else InternalColumn.COEFFICIENT
 
     @property
     def signed_variable(self) -> tuple[str, float] | None:
@@ -229,10 +229,10 @@ class ExpressionTerms:
 
 
 def constant_scalar(p: Term) -> pl.LazyFrame:
-    """The constant term summed per coordinate: ``(dims…, InternalColumn.CONSTANT)``."""
+    """The constant term summed per coordinate: ``(dims…, InternalColumn.CONSTANT_TERM)``."""
     if not p.dims:
-        return p.table.select(pl.col(InternalColumn.CONSTANT).sum())
-    return p.table.group_by(p.dims).agg(pl.col(InternalColumn.CONSTANT).sum())
+        return p.table.select(pl.col(InternalColumn.CONSTANT_TERM).sum())
+    return p.table.group_by(p.dims).agg(pl.col(InternalColumn.CONSTANT_TERM).sum())
 
 
 def presences_of(terms: Sequence[Term]) -> list[Presence]:
@@ -364,7 +364,7 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     right = b.table.rename(
         {InternalColumn.COL: InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT: operand}
         if quadratic
-        else {InternalColumn.CONSTANT: operand}
+        else {InternalColumn.CONSTANT_TERM: operand}
     )
     joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':

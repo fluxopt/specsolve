@@ -132,7 +132,7 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
 def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFrame:
     """Every constraint line for rows ``[lo, hi)``, as in ``c7: +1 x0 + [ 2 x0 * x1 ] >= 4``, as one sorted table.
 
-    A row's keys hold its header, placeholder, each term at its column index,
+    A row's places in its line order hold its header, placeholder, each term at its column index,
     bracket, each pair at its place in ``qmatrix``, and sense. A termless
     linear row gets the ``+0 x0`` a parser needs. The terms are sorted although
     they arrive sorted, so the union sort merges runs rather than permuting
@@ -152,7 +152,7 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
         pl.lit(' '),
         number(pl.col(InternalColumn.CONSTANT)),
     )
-    return _in_key_order(
+    return _in_line_order(
         InternalColumn.ROW,
         lo,
         stride,
@@ -209,7 +209,7 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
     its speed. A reader given every lower bound does not apply the MPS rule
     that an ``UP`` below zero implies an unbounded lower one, so every
     column's lower bound is written, then every column's upper. A set's header
-    takes the key before its first member, the members arriving grouped by set
+    takes the place before its first member, the members arriving grouped by set
     and ascending in weight.
     """
     coefficients = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.COL, InternalColumn.ROW)
@@ -252,7 +252,7 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
 def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
     """Every ``COLUMNS`` line for columns ``[lo, hi)``, as one sorted table.
 
-    A column's keys hold the integer marker, its objective coefficient, each
+    A column's places in its line order hold the integer marker, its objective coefficient, each
     coefficient at its row index, and the closing marker. Every column gets an
     objective line, coefficient or not: a column MPS never names is a column
     the reader does not have.
@@ -266,7 +266,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
     )
     integral = columns.filter(pl.col(InternalColumn.DOMAIN) != 'continuous')
     name = pl.concat_str(pl.lit('    '), names.column(pl.col(InternalColumn.COL)))
-    return _in_key_order(
+    return _in_line_order(
         InternalColumn.COL,
         lo,
         stride,
@@ -306,7 +306,7 @@ def _bound_lines(tables: SinkTables, names: Names) -> Iterator[pl.LazyFrame]:
 
 
 def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
-    """The ``SOS`` section: each set's header, keyed before its first member, then its members and their weights."""
+    """The ``SOS`` section: each set's header, placed before its first member, then its members and their weights."""
     members = tables.sos.lazy().with_row_index('ord')
     headers = members.group_by(InternalColumn.SOS_SET, maintain_order=True).agg(
         pl.col(InternalColumn.SOS_TYPE).first(), pl.col('ord').min()
@@ -317,7 +317,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     member = pl.concat_str(
         pl.lit('    '), names.column(pl.col(InternalColumn.COL)), pl.lit(' '), digits(pl.col(InternalColumn.SOS_WEIGHT))
     )
-    return _in_key_order('ord', 0, 2, [_Lines(headers, 0, header), _Lines(members, 1, member)])
+    return _in_line_order('ord', 0, 2, [_Lines(headers, 0, header), _Lines(members, 1, member)])
 
 
 @dataclass(frozen=True)
@@ -329,19 +329,20 @@ class _Lines:
     line: pl.Expr
 
 
-def _in_key_order(index: str, lo: int, stride: int, parts: list[_Lines]) -> pl.LazyFrame:
-    """The lines of *parts* in one table sorted by ``(index - lo) * stride + within``.
+def _in_line_order(index: str, lo: int, stride: int, parts: list[_Lines]) -> pl.LazyFrame:
+    """The lines of *parts* in one table sorted by their line order, ``(index - lo) * stride + within``.
 
     One sort fixes both the order of the units and the order within one, and
-    the key, relative to a chunk's first unit, is bounded by a chunk's height.
+    the line order, relative to a chunk's first unit, is bounded by a chunk's height.
     """
-    keyed = [
+    ordered = [
         part.table.select(
-            ((pl.col(index).cast(pl.Int64) - lo) * stride + part.within).alias('key'), part.line.alias('line')
+            ((pl.col(index).cast(pl.Int64) - lo) * stride + part.within).alias(InternalColumn.LINE_ORDER),
+            part.line.alias(InternalColumn.LINE),
         )
         for part in parts
     ]
-    return pl.concat(keyed).sort('key').select('line')
+    return pl.concat(ordered).sort(InternalColumn.LINE_ORDER).select(InternalColumn.LINE)
 
 
 def append_lines(table: pl.LazyFrame, f: IO[bytes]) -> None:

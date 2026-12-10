@@ -246,7 +246,7 @@ class _ConditionQuery:
     def _compare_expressions(self, p: program.ExpressionComparison) -> pl.Expr:
         """Two expressions compared, each side added up per coordinate and joined on as a reduction ([`_values`][])."""
         columns = [
-            self._join_reduction('value', lambda a, v=values: v.rename({InternalColumn.CONSTANT: a}), on)
+            self._join_reduction('value', lambda a, v=values: v.rename({InternalColumn.CONSTANT_TERM: a}), on)
             for values, on in (_values(self.scope, side) for side in (p.left, p.right))
         ]
         return _COMPARED[p.op](*map(pl.col, columns))
@@ -319,7 +319,7 @@ class _ConditionQuery:
 
 
 def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple[str, ...]]:
-    """One side of a comparison of expressions as ``(dims…, InternalColumn.CONSTANT)``, and the dimensions it is keyed by.
+    """One side of a comparison of expressions as ``(dims…, InternalColumn.CONSTANT_TERM)``, and the dimensions it is keyed by.
 
     Read by the query builder, so it cannot drift from the rows; its terms
     are added so that a null spreads, which the join reads as false.
@@ -332,7 +332,7 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
     assert not (terms.linear or terms.quadratic), 'a where compares expressions free of variables'
     on = scope.spanned(terms.constant)
     return builder.summed_onto(terms.constant, scope.product(on), absent='spreads').select(
-        *on, InternalColumn.CONSTANT
+        *on, InternalColumn.CONSTANT_TERM
     ), on
 
 

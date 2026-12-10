@@ -232,7 +232,7 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
     if not s.wrap and s.fill is not None and p.kind == 'constant':
         filled = edge.vacated((*(d for d in p.dims if d != s.along), s.along), None)
         table = pl.concat(
-            [table, filled.with_columns(pl.lit(s.fill, dtype=pl.Float64).alias(InternalColumn.CONSTANT))],
+            [table, filled.with_columns(pl.lit(s.fill, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM))],
             how='vertical_relaxed',
         )
     return replace(p, table=table, presences=edge.presences(p, over_a_variable=over_a_variable))
