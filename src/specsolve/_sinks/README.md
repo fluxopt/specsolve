@@ -87,9 +87,11 @@ keeps `gurobipy` off the import path of a caller who solves with HiGHS.
 ## The contract
 
 A sink takes a `SinkTables` and nothing else: the tables `cols`
-(lb, ub, vtype), `obj` (col, coeff), `rows` (row, sense, constant), `matrix`
-(col, coeff) in CSR with its row starts, `quad` (col_l, col_r, coeff),
-`qmatrix` (row, col_l, col_r, coeff) and `sos` (set, type, col, weight), plus
+(`LB`, `UB`, `DOMAIN`), `obj` (`COL`, `COEFFICIENT`), `rows` (`ROW`, `SENSE`,
+`CONSTANT`), `matrix` (`COL`, `COEFFICIENT`) in CSR with its row starts, `quad`
+(`SMALLER_COL`, `LARGER_COL`, `COEFFICIENT`), `qmatrix` (`ROW`, `SMALLER_COL`,
+`LARGER_COL`, `COEFFICIENT`) and `sos` (`SOS_SET`, `SOS_TYPE`, `COL`,
+`SOS_WEIGHT`), each column a member of `_names.InternalColumn`, plus
 the counts it chunks by and the objective's sense and constant — those last
 two live outside the tables because a constant has no column to attach to.
 

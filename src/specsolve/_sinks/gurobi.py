@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
-from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
@@ -113,7 +113,11 @@ class Gurobi(Solver):
             linear = tables.linear_row_count
             coefficients, starts = tables.row_chunk(0, linear)
             matrix = scipy.sparse.csr_matrix(
-                (coefficients[COEFF].to_numpy(), coefficients[COL].to_numpy(), starts),
+                (
+                    coefficients[InternalColumn.COEFFICIENT].to_numpy(),
+                    coefficients[InternalColumn.COL].to_numpy(),
+                    starts,
+                ),
                 shape=(linear, tables.column_count),
             ).tocsc()
             quad = tables.quad
@@ -130,7 +134,10 @@ class Gurobi(Solver):
                 constr_csc=(matrix.data, matrix.indices, matrix.indptr),
                 sense=spelling.astype('S1')[rows.sense[:linear]],
                 rhs=rows.constant[:linear],
-                qobj_coo=(quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
+                qobj_coo=(
+                    quad[InternalColumn.COEFFICIENT].to_numpy(),
+                    (quad[InternalColumn.SMALLER_COL].to_numpy(), quad[InternalColumn.LARGER_COL].to_numpy()),
+                ),
             )
             started.callback(m.dispose)
             m.update()
@@ -163,7 +170,10 @@ class Gurobi(Solver):
         m.ObjCon = tables.objective_constant
         if (quad := tables.quad).height:
             pairs = scipy.sparse.csr_matrix(
-                (quad[COEFF].to_numpy(), (quad[COL_L].to_numpy(), quad[COL_R].to_numpy())),
+                (
+                    quad[InternalColumn.COEFFICIENT].to_numpy(),
+                    (quad[InternalColumn.SMALLER_COL].to_numpy(), quad[InternalColumn.LARGER_COL].to_numpy()),
+                ),
                 shape=(tables.column_count, tables.column_count),
             )
             m.setMObjective(pairs, vectors.cost, tables.objective_constant)
@@ -301,22 +311,30 @@ def _completed(m: Any, tables: SinkTables, senses: Any, constant: Any, grb: Any)
 
     columns = m.getVars()
     order = {1: grb.SOS_TYPE1, 2: grb.SOS_TYPE2}
-    for members in tables.sos.partition_by('set', maintain_order=True):
-        m.addSOS(order[members.item(0, 'type')], [columns[at] for at in members[COL]], members['weight'].to_list())
+    for members in tables.sos.partition_by(InternalColumn.SOS_SET, maintain_order=True):
+        m.addSOS(
+            order[members.item(0, InternalColumn.SOS_TYPE)],
+            [columns[at] for at in members[InternalColumn.COL]],
+            members[InternalColumn.SOS_WEIGHT].to_list(),
+        )
 
-    owned = tables.qmatrix.partition_by(ROW, as_dict=True)
+    owned = tables.qmatrix.partition_by(InternalColumn.ROW, as_dict=True)
     for row in range(tables.linear_row_count, tables.row_count):
         pairs = owned.get((row,), tables.qmatrix.clear())
-        used, at = np.unique(np.concatenate([pairs[COL_L].to_numpy(), pairs[COL_R].to_numpy()]), return_inverse=True)
+        used, at = np.unique(
+            np.concatenate([pairs[InternalColumn.SMALLER_COL].to_numpy(), pairs[InternalColumn.LARGER_COL].to_numpy()]),
+            return_inverse=True,
+        )
         quadratic = scipy.sparse.csr_matrix(
-            (pairs[COEFF].to_numpy(), (at[: pairs.height], at[pairs.height :])), shape=(used.size, used.size)
+            (pairs[InternalColumn.COEFFICIENT].to_numpy(), (at[: pairs.height], at[pairs.height :])),
+            shape=(used.size, used.size),
         )
         on = [columns[col] for col in used]
         coefficients = tables.matrix_chunk(row, row + 1)
-        linear = [columns[col] for col in coefficients[COL]]
+        linear = [columns[col] for col in coefficients[InternalColumn.COL]]
         m.addMQConstr(
             quadratic,
-            coefficients[COEFF].to_numpy() if linear else None,
+            coefficients[InternalColumn.COEFFICIENT].to_numpy() if linear else None,
             senses[row],
             float(constant[row]),
             on,

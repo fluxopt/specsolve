@@ -20,7 +20,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import as_table, is_dense_array, is_multi_indexed
 from specsolve._messages import coordinates_text
-from specsolve._names import POSITION, VALUE, Internal
+from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -206,7 +206,7 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     _refuse_null_labels(dim, labels[dim])
     labels = _of_declared_dtype(dim, labels, dtype)
     _refuse_repeated_labels(dim, labels[dim], given_as_table=given is not None)
-    return labels.with_row_index(POSITION).select(dim, pl.col(POSITION).cast(pl.Int64))
+    return labels.with_row_index(InternalColumn.POSITION).select(dim, pl.col(InternalColumn.POSITION).cast(pl.Int64))
 
 
 def _labels_from_sequence(dim: str, source: Source, dtype: str) -> pl.LazyFrame:
@@ -463,10 +463,10 @@ def _broadcast(
 ) -> pl.LazyFrame:
     """One number over every coordinate of *dims*, in the column type of its Python type."""
     dtype = pl.Boolean if isinstance(value, bool) else pl.Int64 if isinstance(value, int) else pl.Float64
-    spread = pl.LazyFrame({Internal.UNIT: [0]})
+    spread = pl.LazyFrame({InternalColumn.UNIT: [0]})
     for dim in dims:
         spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
-    return spread.drop(Internal.UNIT).with_columns(pl.lit(value, dtype=dtype).alias(VALUE))
+    return spread.drop(InternalColumn.UNIT).with_columns(pl.lit(value, dtype=dtype).alias(VALUE))
 
 
 def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> pl.Series:

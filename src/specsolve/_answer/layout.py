@@ -18,7 +18,7 @@ import polars as pl
 from specsolve import _parquet as parquet
 from specsolve._answer import OUTPUTS, WHOLE, Answer, kinds_of
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record, installed_version
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve.errors import LayoutError
 
 if TYPE_CHECKING:
@@ -147,7 +147,7 @@ def write_answer(under: Path, answer: Answer, write: TableWriter, position: int 
 def read_answer(under: Path, *, eager: bool) -> Answer:
     """The answer one solve left under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
 
-    An archive's [`RUN`][] column is left on disk, so a table read out of one
+    An archive's [`InternalColumn.RUN`][] column is left on disk, so a table read out of one
     equals the table the solve returned.
     """
     if not (under / RECORD_FILE).is_file():
@@ -159,7 +159,9 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
     for kind in ('primal', 'dual', 'expression', *kinds_of(read_outputs(under))):
         files = sorted((under / kind).glob('*.parquet'))
         read = [parquet.read(file).lazy() if eager else parquet.scan(file) for file in files]
-        tables[kind] = {file.stem: table.drop(RUN, strict=False) for file, table in zip(files, read, strict=True)}
+        tables[kind] = {
+            file.stem: table.drop(InternalColumn.RUN, strict=False) for file, table in zip(files, read, strict=True)
+        }
     return Answer(
         row_of(Record, under / RECORD_FILE),
         row_of(Metrics, under / METRICS_FILE),

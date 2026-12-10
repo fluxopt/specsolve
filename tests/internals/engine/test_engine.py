@@ -20,7 +20,7 @@ import specsolve as sps
 from specsolve import _api as api
 from specsolve._engine import assembly, queries, readback
 from specsolve._engine.queries import QueryBuilder
-from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS, solver
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.conftest import (
@@ -360,7 +360,12 @@ def _same_matrix(name: str, run: Any) -> None:
 
 def _canonical(matrix: pl.DataFrame) -> list[tuple[float, ...]]:
     """``(row, col, coeff)`` as a sorted multiset of sorted coefficient rows."""
-    rows = matrix.group_by(ROW).agg(pl.col(COEFF).sort()).get_column(COEFF).to_list()
+    rows = (
+        matrix.group_by(InternalColumn.ROW)
+        .agg(pl.col(InternalColumn.COEFFICIENT).sort())
+        .get_column(InternalColumn.COEFFICIENT)
+        .to_list()
+    )
     return sorted(tuple(r) for r in rows)
 
 
@@ -421,7 +426,7 @@ class TestARowWithNoTerm:
         data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [0.0, 4.0, 6.0]})}
         with sps.build(spec, data) as model:
             tables = model._built.tables
-            occupied = sorted(set(tables.matrix_chunk(0, tables.row_count)[ROW].to_list()))
+            occupied = sorted(set(tables.matrix_chunk(0, tables.row_count)[InternalColumn.ROW].to_list()))
             assert (tables.row_count, occupied) == (3, [1, 2]), 'row 0 is built as 0 == 0 and holds no coefficient'
             assert model.diagnostics().omissions.is_empty(), 'a row with no term is not an omission'
             with solver(solver_name)(tables) as sink:
@@ -527,9 +532,9 @@ class TestTheHoleACoordinateCloses:
         """`generator` reaches `x` by broadcast from `w`, so two generators on one bus merge into one coefficient."""
         with sps.build(BROADCAST_GROUP_SUM, BROADCAST_SOURCES) as model:
             tables = model._built.tables
-            matrix = tables.matrix_chunk(0, tables.row_count).sort(ROW, COL)
+            matrix = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.ROW, InternalColumn.COL)
             assert matrix.height == 4, 'a column appears twice on a row'
-            assert matrix[COEFF].to_list() == [3.0, 3.0, 5.0, 5.0], (
+            assert matrix[InternalColumn.COEFFICIENT].to_list() == [3.0, 3.0, 5.0, 5.0], (
                 'the 1.0 and the 2.0 merged, at b1 in both snapshots before b2'
             )
 
@@ -548,7 +553,7 @@ class TestTheHoleACoordinateCloses:
         )
         with sps.build(spec, BROADCAST_SOURCES) as model:
             tables = model._built.tables
-            matrix = tables.matrix_chunk(0, tables.row_count).sort(ROW, COL)
+            matrix = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.ROW, InternalColumn.COL)
             assert matrix.height == 6, 'one coefficient per (row, generator-on-that-bus), not one per bus'
             assert model.solve().termination_condition == 'optimal'
 
@@ -580,17 +585,17 @@ class TestTheObjectivesOwnKey:
     def test_an_objective_term_carrying_dims_is_still_summed_per_column(self):
         """A coefficient is the sum over the dimensions the objective projects away."""
         with sps.build(BROADCAST_OBJECTIVE, BROADCAST_OBJECTIVE_SOURCES) as model:
-            obj = model._built.tables.obj.sort(COL)
+            obj = model._built.tables.obj.sort(InternalColumn.COL)
             assert obj.height == 3, 'one row per column, not one per (bus, snapshot)'
-            assert obj[COEFF].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
+            assert obj[InternalColumn.COEFFICIENT].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
 
     def test_an_objective_over_the_variables_own_dims_keeps_its_coefficients(self):
         """A projection that merges nothing changes nothing: each column holds one row and keeps its coefficient."""
         spec = override(BROADCAST_OBJECTIVE, **{'objective.expression': 'sum(y * floor)'})
         with sps.build(spec, BROADCAST_OBJECTIVE_SOURCES) as model:
-            obj = model._built.tables.obj.sort(COL)
+            obj = model._built.tables.obj.sort(InternalColumn.COL)
             assert obj.height == 3
-            assert obj[COEFF].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
+            assert obj[InternalColumn.COEFFICIENT].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
 
 
 # --- order ---
@@ -621,12 +626,12 @@ def _built(port: dict[str, Any], given: Mapping[str, Any]) -> tuple[bytes, ...]:
     with sps.build(expanded(port['spec']), given) as model:
         tables = model._built.tables
         numbers = (
-            tables.matrix[COEFF],
-            tables.cols['lb'],
-            tables.cols['ub'],
-            tables.quad[COEFF],
-            tables.rows[ROW],
-            tables.rows['constant'],
+            tables.matrix[InternalColumn.COEFFICIENT],
+            tables.cols[InternalColumn.LB],
+            tables.cols[InternalColumn.UB],
+            tables.quad[InternalColumn.COEFFICIENT],
+            tables.rows[InternalColumn.ROW],
+            tables.rows[InternalColumn.CONSTANT],
         )
         return (
             tables.structure,
@@ -738,19 +743,23 @@ class TestTheFormTheEngineHandsOver:
         written = quad_of('sum(p * q, over=g)')
         reversed_ = quad_of('sum(q * p, over=g)')
         assert written.equals(reversed_), 'the order the factors were written in is not part of the model'
-        assert (written[COL_L] <= written[COL_R]).all(), 'a pair is ordered by column index'
+        assert (written[InternalColumn.SMALLER_COL] <= written[InternalColumn.LARGER_COL]).all(), (
+            'a pair is ordered by column index'
+        )
 
     def test_the_same_pair_twice_is_summed_rather_than_repeated(self):
         """``p·p + p·p`` is one row of ``2p²``, since a sink scatters by pair and would keep the last write."""
         once = quad_of('sum(p * p, over=g)')
         twice = quad_of('sum(p * p + p * p, over=g)')
         assert twice.height == once.height, 'a repeated pair collapses to one row'
-        assert twice[COEFF].to_list() == pytest.approx([2 * c for c in once[COEFF].to_list()])
+        assert twice[InternalColumn.COEFFICIENT].to_list() == pytest.approx(
+            [2 * c for c in once[InternalColumn.COEFFICIENT].to_list()]
+        )
 
     def test_the_stream_leaves_sorted_whatever_order_the_terms_were_written_in(self):
         """Naming the higher-numbered variable first must not arrive unsorted, or `structure` reads a moved pattern."""
         backwards = quad_of('sum(q * q, over=g) + sum(p * p, over=g)')
-        assert backwards[COL_L].to_list() == [0, 1, 2, 3], (
+        assert backwards[InternalColumn.SMALLER_COL].to_list() == [0, 1, 2, 3], (
             'the quadratic stream leaves in (col_l, col_r) order however the expression was written'
         )
 
@@ -775,7 +784,7 @@ class TestAbsenceShapeOperatorsAndTheDegreeCeiling:
 
         with sps.build(masked, QUADRATIC_COST.sources) as model:
             pairs = model._built.tables.quad
-            assert pairs.filter(pl.col(COL_L) != pl.col(COL_R)).height == 1, (
+            assert pairs.filter(pl.col(InternalColumn.SMALLER_COL) != pl.col(InternalColumn.LARGER_COL)).height == 1, (
                 "the cross term exists only where 'q' does — one coordinate of two"
             )
 
@@ -845,11 +854,11 @@ class TestWhatARowSays:
                 for offset in range(indexed.height):
                     at = indexed.start + offset
                     given = tables.matrix_chunk(at, at + 1)
-                    where = {d: coordinates.item(offset, d) for d in coordinates.columns if d != ROW}
+                    where = {d: coordinates.item(offset, d) for d in coordinates.columns if d != InternalColumn.ROW}
                     read = model.row(name, **where)
-                    assert read.terms['coefficient'].to_list() == pytest.approx(given[COEFF].to_list()), (
-                        f'{name} at {where} does not carry the coefficients the sink was handed for row {at}'
-                    )
+                    assert read.terms['coefficient'].to_list() == pytest.approx(
+                        given[InternalColumn.COEFFICIENT].to_list()
+                    ), f'{name} at {where} does not carry the coefficients the sink was handed for row {at}'
                     assert read.terms.height == given.height
 
 
@@ -878,7 +887,9 @@ class TestWhatASetDoesToTheRestOfTheModel:
         }
         with sps.build(raw, SOS_DATA) as model:
             sets = model._built.tables.sos
-        assert sets['weight'].to_list() == [1, 3, 4] * 2, 'the absent member is still in the list, or the order moved'
+        assert sets[InternalColumn.SOS_WEIGHT].to_list() == [1, 3, 4] * 2, (
+            'the absent member is still in the list, or the order moved'
+        )
 
     def test_regrouping_the_members_is_a_different_model_to_a_loaded_solver(self):
         """Two builds that differ only in which sets their columns fall into have different structure digests."""
@@ -925,9 +936,13 @@ class TestWhatASetDoesToTheRestOfTheModel:
         assert sps.check(raw).variables['take'].dims == ('size', 'unit'), 'the set runs along the leading dim'
         with sps.build(raw, data) as model:
             sets = model._built.tables.sos
-            assert sets['set'].to_list() == [0, 0, 0, 0, 1, 1, 1, 1], 'the members of a set did not end up together'
-            assert sets['weight'].to_list() == [1, 2, 3, 4] * 2, 'a set is not in weight order'
-            assert sets[COL].to_list() == [0, 2, 4, 6, 1, 3, 5, 7], 'a member is not the column its coordinate got'
+            assert sets[InternalColumn.SOS_SET].to_list() == [0, 0, 0, 0, 1, 1, 1, 1], (
+                'the members of a set did not end up together'
+            )
+            assert sets[InternalColumn.SOS_WEIGHT].to_list() == [1, 2, 3, 4] * 2, 'a set is not in weight order'
+            assert sets[InternalColumn.COL].to_list() == [0, 2, 4, 6, 1, 3, 5, 7], (
+                'a member is not the column its coordinate got'
+            )
 
     @pytest.mark.parametrize('dims', [['site', 'size'], ['size', 'site']], ids=['over-last', 'over-first'])
     def test_a_condition_that_drops_nothing_places_the_sets_where_the_arithmetic_does(self, dims: list[str]):
@@ -955,7 +970,7 @@ class TestWhatASetDoesToTheRestOfTheModel:
             {(site, size): float(site == 'south') for site in SOS_SITES for size in SOS_SIZES}
         ).with_columns(pl.col('value').cast(pl.Boolean))
         with sps.build(raw, SOS_DATA | {'live': live}) as model:
-            assert model._built.tables.sos['set'].to_list() == [0, 0, 0, 0], (
+            assert model._built.tables.sos[InternalColumn.SOS_SET].to_list() == [0, 0, 0, 0], (
                 'the emptied set left a gap, so a set number is a position rather than an index'
             )
 
@@ -971,5 +986,8 @@ class TestTheRowStarts:
     )
     def test_each_row_starts_at_its_first_coefficient(self, chunks, row_count, starts):
         """A row with no coefficient starts where the next one does, whatever chunks the matrix arrived in."""
-        matrix = pl.concat([pl.DataFrame({ROW: rows}, schema={ROW: pl.Int64}) for rows in chunks], rechunk=False)
+        matrix = pl.concat(
+            [pl.DataFrame({InternalColumn.ROW: rows}, schema={InternalColumn.ROW: pl.Int64}) for rows in chunks],
+            rechunk=False,
+        )
         assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'

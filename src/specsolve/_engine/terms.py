@@ -5,9 +5,9 @@ Column conventions:
 ===================  ==========================================
 table                columns
 ===================  ==========================================
-linear term          ``dims…``, ``COL``, ``COEFF``
-quadratic term       ``dims…``, ``COL``, ``COL_2``, ``COEFF``
-constant term        ``dims…``, ``CONSTANT``
+linear term          ``dims…``, ``InternalColumn.COL``, ``InternalColumn.COEFFICIENT``
+quadratic term       ``dims…``, ``InternalColumn.COL``, ``InternalColumn.SECOND_COL``, ``InternalColumn.COEFFICIENT``
+constant term        ``dims…``, ``InternalColumn.CONSTANT``
 ===================  ==========================================
 """
 
@@ -21,7 +21,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._engine.scope import join_on
-from specsolve._names import COEFF, COL, COL_2, CONSTANT, Internal
+from specsolve._names import InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ class Presence:
 
     Attributes:
         table: ``(keys…)``, one row per coordinate; with no key, the one
-            column [`Internal.PRESENT`][] and a row where the scalar is present.
+            column [`InternalColumn.PRESENT`][] and a row where the scalar is present.
         keys: As few dimensions as say it, so narrowing by it joins few rows.
         unclaimed: The ``cases:`` regions that relaxed this presence: a
             coordinate outside all of them is present whatever *table* holds.
@@ -77,10 +77,10 @@ class Presence:
         if not self.unclaimed:
             if keys:
                 return table.join(self.table.select(keys), on=keys, how='semi')
-            return table.join(self.table.select(Internal.PRESENT), how='cross').drop(Internal.PRESENT)
+            return table.join(self.table.select(InternalColumn.PRESENT), how='cross').drop(InternalColumn.PRESENT)
         assert keys, 'a presence a region relaxed has a key'
-        present = Internal.IN_PRESENCE
-        flags = [Internal.CLAIMED.of(i) for i in range(len(self.unclaimed))]
+        present = InternalColumn.IN_PRESENCE
+        flags = [InternalColumn.IN_REGION.of(i) for i in range(len(self.unclaimed))]
         marked = table.join(
             self.table.select(keys).unique().with_columns(pl.lit(value=True).alias(present)), on=keys, how='left'
         )
@@ -128,8 +128,8 @@ class Term:
 
     @property
     def value_column(self) -> str:
-        """``COEFF`` where a variable is under it, ``CONSTANT`` otherwise."""
-        return CONSTANT if self.kind == 'constant' else COEFF
+        """``InternalColumn.COEFFICIENT`` where a variable is under it, ``InternalColumn.CONSTANT`` otherwise."""
+        return InternalColumn.CONSTANT if self.kind == 'constant' else InternalColumn.COEFFICIENT
 
     @property
     def signed_variable(self) -> tuple[str, float] | None:
@@ -155,7 +155,11 @@ class Term:
     @property
     def carried(self) -> list[str]:
         """The columns besides its dimensions: the column indices, then the value."""
-        indices = {'linear': [COL], 'quadratic': [COL, COL_2], 'constant': []}[self.kind]
+        indices = {
+            'linear': [InternalColumn.COL],
+            'quadratic': [InternalColumn.COL, InternalColumn.SECOND_COL],
+            'constant': [],
+        }[self.kind]
         return [*indices, self.value_column]
 
 
@@ -225,10 +229,10 @@ class ExpressionTerms:
 
 
 def constant_scalar(p: Term) -> pl.LazyFrame:
-    """The constant term summed per coordinate: ``(dims…, CONSTANT)``."""
+    """The constant term summed per coordinate: ``(dims…, InternalColumn.CONSTANT)``."""
     if not p.dims:
-        return p.table.select(pl.col(CONSTANT).sum())
-    return p.table.group_by(p.dims).agg(pl.col(CONSTANT).sum())
+        return p.table.select(pl.col(InternalColumn.CONSTANT).sum())
+    return p.table.group_by(p.dims).agg(pl.col(InternalColumn.CONSTANT).sum())
 
 
 def presences_of(terms: Sequence[Term]) -> list[Presence]:
@@ -356,15 +360,19 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     report. Both sides' presences travel out: at a read *b* may be a variable
     at its primal.
     """
-    quadratic, operand = b.kind == 'linear', Internal.RIGHT_OPERAND
-    right = b.table.rename({COL: COL_2, COEFF: operand} if quadratic else {CONSTANT: operand})
+    quadratic, operand = b.kind == 'linear', InternalColumn.RIGHT_OPERAND
+    right = b.table.rename(
+        {InternalColumn.COL: InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT: operand}
+        if quadratic
+        else {InternalColumn.CONSTANT: operand}
+    )
     joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':
         joined = where_present(joined, b.presences)
     dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
     value, other = pl.col(a.value_column), pl.col(operand)
     result = {'*': value * other, '/': value / other, '**': value.pow(other)}[op]
-    columns = [COL, COL_2, COEFF] if quadratic else a.carried
+    columns = [InternalColumn.COL, InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT] if quadratic else a.carried
     return Term(
         dims,
         joined.with_columns(result.alias(a.value_column)).select(*dims, *columns),

@@ -23,7 +23,7 @@ from specsolve._answer.layout import SPEC_FILE, read_answer, write_answer, write
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, unknown_name_message
-from specsolve._names import VALUE
+from specsolve._names import BOUND_SIDE, ROW_CONSTANT, ROW_SENSE, TERM_COEFFICIENT, TERM_VARIABLE, VALUE
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -134,10 +134,10 @@ class ConstraintRow:
         else:
             import polars as pl
 
-            grouped = self.terms.group_by('variable', maintain_order=True).agg(
+            grouped = self.terms.group_by(TERM_VARIABLE, maintain_order=True).agg(
                 pl.len().alias('terms'),
-                pl.col('coefficient').abs().min().alias('low'),
-                pl.col('coefficient').abs().max().alias('high'),
+                pl.col(TERM_COEFFICIENT).abs().min().alias('low'),
+                pl.col(TERM_COEFFICIENT).abs().max().alias('high'),
             )
             per_variable = ', '.join(
                 f'{variable}: {terms} (|coef| {_number(low)}{"" if low == high else f"…{_number(high)}"})'
@@ -172,13 +172,13 @@ class InfeasibleSubsystem:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
             f'{_named_at(name, coordinate_text({d: member[d] for d in table.columns[:-2]}))} '
-            f'{member["sense"]} {_number(member["constant"])}'
+            f'{member[ROW_SENSE]} {_number(member[ROW_CONSTANT])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
         lines += [
             f'{_named_at(name, coordinate_text({d: member[d] for d in table.columns[:-2]}))} '
-            f'{"<=" if member["bound"] == "upper" else ">="} {_number(member["value"])} ({member["bound"]} bound)'
+            f'{"<=" if member[BOUND_SIDE] == "upper" else ">="} {_number(member[VALUE])} ({member[BOUND_SIDE]} bound)'
             for name, table in self.bounds.items()
             for member in table.iter_rows(named=True)
         ]

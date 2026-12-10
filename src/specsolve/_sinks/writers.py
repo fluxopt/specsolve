@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 from mathspec import program
 
-from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks.tables import ranges
 
 if TYPE_CHECKING:
@@ -68,10 +68,15 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
         f.write((b'max' if tables.objective_sense == 'maximize' else b'min') + b'\n\nobj:\n')
         if tables.objective_constant:
             f.write(f'{tables.objective_constant:+.17g}\n'.encode())
-        append_lines(tables.obj.lazy().sort(COL).select(_term(pl.col(COEFF), pl.col(COL), names)), f)
+        append_lines(
+            tables.obj.lazy()
+            .sort(InternalColumn.COL)
+            .select(_term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names)),
+            f,
+        )
         if tables.quad.height:
             f.write(b'+ [\n')
-            append_lines(tables.quad.lazy().select(_pair(pl.col(COEFF) * 2, names)), f)
+            append_lines(tables.quad.lazy().select(_pair(pl.col(InternalColumn.COEFFICIENT) * 2, names)), f)
             f.write(b'] / 2\n')
 
         f.write(b'\ns.t.\n\n')
@@ -82,25 +87,44 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
         f.write(b'\nbounds\n')
         bound = {
             side: pl.when(pl.col(side).is_infinite()).then(pl.lit(infinite)).otherwise(number(pl.col(side)))
-            for side, infinite in (('lb', '-infinity'), ('ub', '+infinity'))
+            for side, infinite in ((InternalColumn.LB, '-infinity'), (InternalColumn.UB, '+infinity'))
         }
-        line = pl.concat_str(bound['lb'], pl.lit(' <= '), names.column(pl.col(COL)), pl.lit(' <= '), bound['ub'])
-        append_lines(tables.cols.lazy().with_row_index(COL).select(line), f)
+        line = pl.concat_str(
+            bound[InternalColumn.LB],
+            pl.lit(' <= '),
+            names.column(pl.col(InternalColumn.COL)),
+            pl.lit(' <= '),
+            bound[InternalColumn.UB],
+        )
+        append_lines(tables.cols.lazy().with_row_index(InternalColumn.COL).select(line), f)
 
         for domain, keyword in _LP_DOMAIN_SECTION.items():
-            if (tables.cols['vtype'] == domain).any():
+            if (tables.cols[InternalColumn.DOMAIN] == domain).any():
                 f.write(f'\n{keyword}\n'.encode())
-                chosen = tables.cols.lazy().with_row_index(COL).filter(pl.col('vtype') == domain)
-                append_lines(chosen.select(names.column(pl.col(COL))), f)
+                chosen = (
+                    tables.cols.lazy()
+                    .with_row_index(InternalColumn.COL)
+                    .filter(pl.col(InternalColumn.DOMAIN) == domain)
+                )
+                append_lines(chosen.select(names.column(pl.col(InternalColumn.COL))), f)
 
         if tables.sos.height:
             f.write(b'\nsos\n')
-            member = pl.concat_str(names.column(pl.col(COL)), pl.lit(':'), digits(pl.col('weight')))
-            sets = tables.sos.lazy().group_by('set', maintain_order=True)
-            line = pl.concat_str(
-                pl.lit('s'), digits(pl.col('set')), pl.lit(': S'), digits(pl.col('type')), pl.lit(' :: '), 'members'
+            member = pl.concat_str(
+                names.column(pl.col(InternalColumn.COL)), pl.lit(':'), digits(pl.col(InternalColumn.SOS_WEIGHT))
             )
-            append_lines(sets.agg(pl.col('type').first(), member.str.join(' ').alias('members')).select(line), f)
+            sets = tables.sos.lazy().group_by(InternalColumn.SOS_SET, maintain_order=True)
+            line = pl.concat_str(
+                pl.lit('s'),
+                digits(pl.col(InternalColumn.SOS_SET)),
+                pl.lit(': S'),
+                digits(pl.col(InternalColumn.SOS_TYPE)),
+                pl.lit(' :: '),
+                'members',
+            )
+            append_lines(
+                sets.agg(pl.col(InternalColumn.SOS_TYPE).first(), member.str.join(' ').alias('members')).select(line), f
+            )
 
         f.write(b'\nend\n')
 
@@ -117,29 +141,35 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
     """
     width, tail = tables.cols.height, tables.linear_row_count
     stride = width + tables.qmatrix.height + 4
-    rows = tables.rows.lazy().filter(pl.col(ROW).is_between(lo, hi, closed='left'))
-    linear, quadratic = rows.filter(pl.col(ROW) < tail), rows.filter(pl.col(ROW) >= tail)
+    rows = tables.rows.lazy().filter(pl.col(InternalColumn.ROW).is_between(lo, hi, closed='left'))
+    linear, quadratic = rows.filter(pl.col(InternalColumn.ROW) < tail), rows.filter(pl.col(InternalColumn.ROW) >= tail)
     matrix = tables.matrix_chunk(lo, hi).lazy()
-    pairs = tables.qmatrix.lazy().with_row_index('at').filter(pl.col(ROW).is_between(lo, hi, closed='left'))
+    pairs = (
+        tables.qmatrix.lazy().with_row_index('at').filter(pl.col(InternalColumn.ROW).is_between(lo, hi, closed='left'))
+    )
     footer = pl.concat_str(
-        pl.col('sense').replace_strict({'<=': '<=', '>=': '>=', '==': '='}, return_dtype=pl.String),
+        pl.col(InternalColumn.SENSE).replace_strict({'<=': '<=', '>=': '>=', '==': '='}, return_dtype=pl.String),
         pl.lit(' '),
-        number(pl.col('constant')),
+        number(pl.col(InternalColumn.CONSTANT)),
     )
     return _in_key_order(
-        ROW,
+        InternalColumn.ROW,
         lo,
         stride,
         [
-            _Lines(rows, 0, pl.concat_str(names.row(pl.col(ROW)), pl.lit(':'))),
+            _Lines(rows, 0, pl.concat_str(names.row(pl.col(InternalColumn.ROW)), pl.lit(':'))),
             _Lines(
-                linear.join(matrix.select(ROW), on=ROW, how='anti'),
+                linear.join(matrix.select(InternalColumn.ROW), on=InternalColumn.ROW, how='anti'),
                 1,
                 pl.concat_str(pl.lit('+0 '), names.column(pl.lit(0))),
             ),
-            _Lines(matrix.sort(ROW, COL), pl.col(COL).cast(pl.Int64) + 2, _term(pl.col(COEFF), pl.col(COL), names)),
+            _Lines(
+                matrix.sort(InternalColumn.ROW, InternalColumn.COL),
+                pl.col(InternalColumn.COL).cast(pl.Int64) + 2,
+                _term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names),
+            ),
             _Lines(quadratic, width + 2, pl.lit('+ [')),
-            _Lines(pairs, pl.col('at').cast(pl.Int64) + width + 3, _pair(pl.col(COEFF), names)),
+            _Lines(pairs, pl.col('at').cast(pl.Int64) + width + 3, _pair(pl.col(InternalColumn.COEFFICIENT), names)),
             _Lines(linear, stride - 1, footer),
             _Lines(quadratic, stride - 1, pl.concat_str(pl.lit('] '), footer)),
         ],
@@ -149,10 +179,10 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
 def _pair(coeff: pl.Expr, names: Names) -> pl.Expr:
     """One quadratic pair as ``+2 x3 * x7``, or ``+2 x3 ^ 2`` for a squared column: no parser accepts ``x3 * x3``."""
     return pl.concat_str(
-        _term(coeff, pl.col(COL_L), names),
-        pl.when(pl.col(COL_L) == pl.col(COL_R))
+        _term(coeff, pl.col(InternalColumn.SMALLER_COL), names),
+        pl.when(pl.col(InternalColumn.SMALLER_COL) == pl.col(InternalColumn.LARGER_COL))
         .then(pl.lit(' ^ 2'))
-        .otherwise(pl.concat_str(pl.lit(' * '), names.column(pl.col(COL_R)))),
+        .otherwise(pl.concat_str(pl.lit(' * '), names.column(pl.col(InternalColumn.LARGER_COL)))),
     )
 
 
@@ -182,16 +212,18 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
     takes the key before its first member, the members arriving grouped by set
     and ascending in weight.
     """
-    coefficients = tables.matrix_chunk(0, tables.row_count).sort(COL, ROW)
-    starts = np.concatenate(([0], np.cumsum(np.bincount(coefficients[COL].to_numpy(), minlength=tables.column_count))))
-    row = names.row(pl.col(ROW))
+    coefficients = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.COL, InternalColumn.ROW)
+    starts = np.concatenate(
+        ([0], np.cumsum(np.bincount(coefficients[InternalColumn.COL].to_numpy(), minlength=tables.column_count)))
+    )
+    row = names.row(pl.col(InternalColumn.ROW))
     with open(Path(path), 'wb') as f:
         f.write(b'NAME\n')
         if tables.objective_sense == 'maximize':
             f.write(b'OBJSENSE\n    MAX\n')
 
         f.write(b'ROWS\n N  obj\n')
-        sense = pl.col('sense').replace_strict({'<=': 'L', '>=': 'G', '==': 'E'}, return_dtype=pl.String)
+        sense = pl.col(InternalColumn.SENSE).replace_strict({'<=': 'L', '>=': 'G', '==': 'E'}, return_dtype=pl.String)
         append_lines(tables.rows.lazy().select(pl.concat_str(pl.lit(' '), sense, pl.lit('  '), row)), f)
 
         f.write(b'COLUMNS\n')
@@ -203,7 +235,7 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
         f.write(b'RHS\n')
         if tables.objective_constant:
             f.write(f'    rhs obj {-tables.objective_constant!r}\n'.encode())
-        constant = pl.concat_str(pl.lit('    rhs '), row, pl.lit(' '), number(pl.col('constant')))
+        constant = pl.concat_str(pl.lit('    rhs '), row, pl.lit(' '), number(pl.col(InternalColumn.CONSTANT)))
         append_lines(tables.rows.lazy().select(constant), f)
 
         f.write(b'BOUNDS\n')
@@ -227,25 +259,34 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
     """
     stride = tables.row_count + 3
     columns = (
-        tables.cols.lazy().slice(lo, hi - lo).with_row_index(COL, offset=lo).with_columns(pl.col(COL).cast(pl.Int32))
+        tables.cols.lazy()
+        .slice(lo, hi - lo)
+        .with_row_index(InternalColumn.COL, offset=lo)
+        .with_columns(pl.col(InternalColumn.COL).cast(pl.Int32))
     )
-    integral = columns.filter(pl.col('vtype') != 'continuous')
-    name = pl.concat_str(pl.lit('    '), names.column(pl.col(COL)))
+    integral = columns.filter(pl.col(InternalColumn.DOMAIN) != 'continuous')
+    name = pl.concat_str(pl.lit('    '), names.column(pl.col(InternalColumn.COL)))
     return _in_key_order(
-        COL,
+        InternalColumn.COL,
         lo,
         stride,
         [
             _Lines(integral, 0, pl.lit("    MARKER 'MARKER' 'INTORG'")),
             _Lines(
-                columns.join(tables.obj.lazy(), on=COL, how='left'),
+                columns.join(tables.obj.lazy(), on=InternalColumn.COL, how='left'),
                 1,
-                pl.concat_str(name, pl.lit(' obj '), number(pl.col(COEFF).fill_null(0.0))),
+                pl.concat_str(name, pl.lit(' obj '), number(pl.col(InternalColumn.COEFFICIENT).fill_null(0.0))),
             ),
             _Lines(
                 coefficients.lazy(),
-                pl.col(ROW).cast(pl.Int64) + 2,
-                pl.concat_str(name, pl.lit(' '), names.row(pl.col(ROW)), pl.lit(' '), number(pl.col(COEFF))),
+                pl.col(InternalColumn.ROW).cast(pl.Int64) + 2,
+                pl.concat_str(
+                    name,
+                    pl.lit(' '),
+                    names.row(pl.col(InternalColumn.ROW)),
+                    pl.lit(' '),
+                    number(pl.col(InternalColumn.COEFFICIENT)),
+                ),
             ),
             _Lines(integral, stride - 1, pl.lit("    MARKER 'MARKER' 'INTEND'")),
         ],
@@ -254,22 +295,28 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
 
 def _bound_lines(tables: SinkTables, names: Names) -> Iterator[pl.LazyFrame]:
     """The ``BOUNDS`` section: every column's lower bound, then every column's upper, an infinite one as ``MI`` or ``PL``."""
-    name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(COL)))
-    for keyword, unbounded, side in (('LO', 'MI', 'lb'), ('UP', 'PL', 'ub')):
+    name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(InternalColumn.COL)))
+    for keyword, unbounded, side in (('LO', 'MI', InternalColumn.LB), ('UP', 'PL', InternalColumn.UB)):
         bound = (
             pl.when(pl.col(side).is_infinite())
             .then(pl.concat_str(pl.lit(f' {unbounded}'), name))
             .otherwise(pl.concat_str(pl.lit(f' {keyword}'), name, pl.lit(' '), number(pl.col(side))))
         )
-        yield tables.cols.lazy().with_row_index(COL).select(bound)
+        yield tables.cols.lazy().with_row_index(InternalColumn.COL).select(bound)
 
 
 def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """The ``SOS`` section: each set's header, keyed before its first member, then its members and their weights."""
     members = tables.sos.lazy().with_row_index('ord')
-    headers = members.group_by('set', maintain_order=True).agg(pl.col('type').first(), pl.col('ord').min())
-    header = pl.concat_str(pl.lit(' S'), digits(pl.col('type')), pl.lit(' s'), digits(pl.col('set')))
-    member = pl.concat_str(pl.lit('    '), names.column(pl.col(COL)), pl.lit(' '), digits(pl.col('weight')))
+    headers = members.group_by(InternalColumn.SOS_SET, maintain_order=True).agg(
+        pl.col(InternalColumn.SOS_TYPE).first(), pl.col('ord').min()
+    )
+    header = pl.concat_str(
+        pl.lit(' S'), digits(pl.col(InternalColumn.SOS_TYPE)), pl.lit(' s'), digits(pl.col(InternalColumn.SOS_SET))
+    )
+    member = pl.concat_str(
+        pl.lit('    '), names.column(pl.col(InternalColumn.COL)), pl.lit(' '), digits(pl.col(InternalColumn.SOS_WEIGHT))
+    )
     return _in_key_order('ord', 0, 2, [_Lines(headers, 0, header), _Lines(members, 1, member)])
 
 

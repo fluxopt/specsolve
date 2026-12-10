@@ -37,7 +37,7 @@ from specsolve._answer.layout import (
 )
 from specsolve._collect import collected
 from specsolve._inputs import as_program
-from specsolve._names import RESERVED_PREFIX, RUN, VALUE
+from specsolve._names import RESERVED_PREFIX, VALUE, InternalColumn
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -251,7 +251,9 @@ def _refuse_other_inputs(
         f'{SOURCES_DIR}/{name}.parquet'
         for name in sorted(stored.keys() | tables.keys())
         if name not in stored.keys() & tables.keys()
-        or not parquet.read(stored[name]).drop(RUN, strict=False).equals(tables[name].lazy().pipe(collected))
+        or not parquet.read(stored[name])
+        .drop(InternalColumn.RUN, strict=False)
+        .equals(tables[name].lazy().pipe(collected))
     ]
     if differ:
         raise SpecsolveError(
@@ -262,7 +264,7 @@ def _refuse_other_inputs(
 
 
 def _writer_for(run: str) -> TableWriter:
-    """The writer that lands a table whole with [`RUN`][] set to *run*, in types parquet readers agree on.
+    """The writer that lands a table whole with [`InternalColumn.RUN`][] set to *run*, in types parquet readers agree on.
 
     An unsigned integer up to ``UInt32`` becomes ``Int64``; ``UInt64`` stays,
     as ``Int64`` cannot hold it. A timestamp in a time zone becomes UTC.
@@ -272,7 +274,7 @@ def _writer_for(run: str) -> TableWriter:
         archived = table.lazy().with_columns(
             cs.by_dtype(pl.UInt8, pl.UInt16, pl.UInt32).cast(pl.Int64),
             cs.datetime(time_zone='*').dt.convert_time_zone('UTC'),
-            pl.lit(run, dtype=pl.String).alias(RUN),
+            pl.lit(run, dtype=pl.String).alias(InternalColumn.RUN),
         )
         write_whole(archived, path)
 
@@ -339,7 +341,9 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
             {**axis_dims, **entry.dims},
         )
     ]
-    schema = dict.fromkeys((RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
+    schema = dict.fromkeys(
+        (InternalColumn.RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String
+    )
     write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / CATALOG_MEMBER)
 
 

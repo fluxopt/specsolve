@@ -385,9 +385,9 @@ solve's vectors out as a `Result`. `scope.py` sits under them all. `Model`
 **`AttachedSources` and `BuiltModel` are frozen**, so a build that raises
 leaves no model.
 
-**Tables are tidy.** The engine's own columns are named once, in `_names.py`,
-under the `specsolve_` prefix a dimension cannot take; a column a build adds
-for a while is an [internal column](#internal-names). Parameters are
+**Tables are tidy.** Every column specsolve names itself is an
+[internal column](#internal-names), under the `specsolve_` prefix a dimension
+cannot take. Parameters are
 `(dims…, value)`. A variable's index table is `(dims…, COL)`. A linear expression is `(dims…, COL, COEFF)` plus a
 constant term. An absent coordinate is a missing row, and broadcasting is a join.
 
@@ -515,9 +515,12 @@ The names the code uses for its own parts. The names a caller meets are in
   coordinate of the other dimensions.
 
 **Internal column**
-: A column a build adds to a table for a while and drops before a caller can
-  read it: a member of `_names.Internal`, one of several told apart by
-  `Internal.of`. The suite refuses a column name spelled anywhere else.
+: A column specsolve names itself, a member of `_names.InternalColumn`: a dimension
+  table's label and position, the sink tables' columns, the archive's run,
+  and every column a build adds for a while and drops. One of several is told
+  apart by `InternalColumn.of`. The suite refuses such a name spelled anywhere else.
+  The columns a caller reads beside the coordinates, `value` among them, are
+  the plain constants beside it.
 
 **Admitted coordinates**
 : The coordinates of some dimensions that a condition admits, read off the

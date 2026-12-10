@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import polars as pl
 
-from specsolve._names import COEFF, COL, VALUE
+from specsolve._names import VALUE, InternalColumn
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
@@ -146,7 +146,7 @@ class Solver(ABC):
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
         self._structure: SinkTables | bytes = tables
-        self._coefficients = tables.matrix[COEFF].to_numpy()
+        self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
@@ -168,17 +168,19 @@ class Solver(ABC):
         if self._options != dict(solver_options or {}) or self.structure() != tables.structure:
             return False
         tail = int(tables.row_starts[tables.linear_row_count])
-        return bool(_unchanged(tables.matrix[COEFF].to_numpy()[tail:], self._coefficients[tail:]).all())
+        return bool(
+            _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
+        )
 
     def push(self, tables: SinkTables) -> None:
         """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""
         import numpy as np
 
-        new = tables.matrix[COEFF].to_numpy()
+        new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         unchanged = _unchanged(new, self._coefficients)
         changed = np.flatnonzero(~unchanged)
         rows = np.searchsorted(tables.row_starts, changed, side='right') - 1
-        self._push(tables, rows, tables.matrix[COL].to_numpy()[changed], new[changed])
+        self._push(tables, rows, tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed])
         if changed.size:
             self._coefficients = np.where(unchanged, self._coefficients, new)
 

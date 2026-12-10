@@ -37,7 +37,7 @@ from specsolve._api import build
 from specsolve._archive_layout import ANSWER_DIR, AXIS_MEMBER, INPUTS_LAYOUT, SOURCES_DIR, SPEC_MEMBER, opened
 from specsolve._collect import collected
 from specsolve._inputs import expression_node
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sweep.axes import Stitch, as_built, axis_from
 from specsolve._sweep.solve_over import slice_sources
 from specsolve._sweep.sweep import Sweep, slice_tables
@@ -164,7 +164,7 @@ def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
         )
     spec = to_spec(under / SPEC_MEMBER)
     sources: dict[str, Source] = {
-        member.stem: parquet.read(member).drop(RUN, strict=False) if eager else member
+        member.stem: parquet.read(member).drop(InternalColumn.RUN, strict=False) if eager else member
         for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
     }
     axis_member = under / AXIS_MEMBER
@@ -232,7 +232,7 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
         _outputs=read_outputs(under),
         _stitch=None
         if found['stitch'] is None
-        else Stitch(found['stitch']['dim'], parquet.read(under / HORIZON_FILE).drop(RUN, strict=False)),
+        else Stitch(found['stitch']['dim'], parquet.read(under / HORIZON_FILE).drop(InternalColumn.RUN, strict=False)),
     )
     return replace(sweep, _evaluate=_sweep_evaluator(sweep, spec, sources, axis))
 

@@ -18,7 +18,7 @@ from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sources import tidy_sources
 from tests.conftest import (
     DISPATCH_COST,
@@ -90,9 +90,11 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
         cost = pl.read_parquet(unpacked['cost'])
         snapshot = pl.read_parquet(unpacked['snapshot'])
 
-        assert cost.columns == ['generator', 'value', RUN], 'a positional sequence is spread over its labels'
+        assert cost.columns == ['generator', 'value', InternalColumn.RUN], (
+            'a positional sequence is spread over its labels'
+        )
         assert cost['value'].to_list() == list(DISPATCH_COST), 'in label order'
-        assert snapshot.columns == ['snapshot', 'specsolve_position', RUN], (
+        assert snapshot.columns == ['snapshot', 'specsolve_position', InternalColumn.RUN], (
             'a bare label range is written as a labels table'
         )
         assert snapshot['specsolve_position'].to_list() == list(range(DISPATCH_SNAPSHOTS)), (
@@ -136,10 +138,10 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
         member = archive / 'sources' / 'load.parquet'
 
         held = pl.read_parquet(member)
-        assert held.drop(RUN).equals(sps.tidy(dispatch_yaml, sources)['load']), (
+        assert held.drop(InternalColumn.RUN).equals(sps.tidy(dispatch_yaml, sources)['load']), (
             'the stray column is gone, as it is at attach, and the run column is the only one added'
         )
-        assert held[RUN].unique().to_list() == ['dispatch'], 'stamped with the run that wrote it'
+        assert held[InternalColumn.RUN].unique().to_list() == ['dispatch'], 'stamped with the run that wrote it'
 
 
 def _solved(how: str, spec: Path, sources: dict, tmp_path: Path) -> sps.types.Result:
@@ -281,9 +283,11 @@ class TestTheAnswerBesideTheQuestion:
         assert all(second.sources[name].equals(table) for name, table in first.sources.items()), (
             'the same tables are archived again, whichever reader gave them back'
         )
-        assert pl.read_parquet(tmp_path / 'second' / 'sources' / 'load.parquet')[RUN].unique().to_list() == [
-            'second'
-        ], 'and the member is stamped with the run that wrote it, not the one it was read from'
+        assert pl.read_parquet(tmp_path / 'second' / 'sources' / 'load.parquet')[
+            InternalColumn.RUN
+        ].unique().to_list() == ['second'], (
+            'and the member is stamped with the run that wrote it, not the one it was read from'
+        )
 
     def test_a_sweep_archive_holds_the_sources_it_was_cut_from(
         self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
@@ -300,7 +304,7 @@ class TestTheAnswerBesideTheQuestion:
         assert held['scenario'].unique().sort().to_list() == ['high', 'low'], (
             'the member is the whole source the sweep was cut from, not one slice of it'
         )
-        assert held[RUN].unique().to_list() == ['study'], (
+        assert held[InternalColumn.RUN].unique().to_list() == ['study'], (
             'stamped with the archive name as a solve archive is, '
             'the sweep key belonging to the slices and not the data'
         )
@@ -333,7 +337,7 @@ class TestTheCatalog:
         catalog = pl.read_parquet(tmp_path / 'case' / 'catalog.parquet')
         places = catalog.filter(pl.col('path') == 'sources/p_max.parquet').select('column', 'dim').rows()
 
-        assert list(held) == ['generator', 'snapshot', 'value', RUN], (
+        assert list(held) == ['generator', 'snapshot', 'value', InternalColumn.RUN], (
             "the archived file is the tidy table: the declared order rather than the caller's, the stray column gone"
         )
         assert places == [('generator', 'generator'), ('snapshot', 'snapshot')], (
@@ -371,11 +375,13 @@ class TestTheCatalog:
             'every source and answer file is listed by its path, and every path is there'
         )
         assert catalog.select('path', 'column').is_duplicated().sum() == 0, 'a path and a column name one row'
-        assert catalog[RUN].unique().to_list() == ['case'], 'every row carries the archive it came from'
+        assert catalog[InternalColumn.RUN].unique().to_list() == ['case'], 'every row carries the archive it came from'
         for path, column in catalog.drop_nulls('column').select('path', 'column').iter_rows():
             assert column in archive_columns_of(out / path), f'{path} holds the column {column!r} its row names'
-        assert all(RUN in archive_columns_of(out / path) for path in held), 'every file listed carries the run'
-        assert RUN not in set(catalog['column']), (
+        assert all(InternalColumn.RUN in archive_columns_of(out / path) for path in held), (
+            'every file listed carries the run'
+        )
+        assert InternalColumn.RUN not in set(catalog['column']), (
             'the run on every file holds no labels, so the catalog lists it nowhere'
         )
 
@@ -404,7 +410,9 @@ class TestTheCatalog:
         assert {'answer/reasons.parquet', f'answer/{activity}'} <= held, (
             'the case writes the two files the catalog test does not reach'
         )
-        assert not [path for path in held if RUN not in pl.read_parquet_schema(out / path)], 'a file without the run'
+        assert not [path for path in held if InternalColumn.RUN not in pl.read_parquet_schema(out / path)], (
+            'a file without the run'
+        )
 
 
 class TestSeveralArchivesReadAsOneTable:
@@ -443,8 +451,10 @@ class TestSeveralArchivesReadAsOneTable:
         assert len({tuple(schema.items()) for schema in schemas.values()}) == 1, (
             f'one schema across a solve and two kinds of sweep: {schemas}'
         )
-        globbed = pl.concat([pl.read_parquet(str(solves)), pl.read_parquet(str(slices))]).sort(RUN, 'slice')
-        assert globbed.select(RUN, 'slice_axis', 'slice').rows() == [
+        globbed = pl.concat([pl.read_parquet(str(solves)), pl.read_parquet(str(slices))]).sort(
+            InternalColumn.RUN, 'slice'
+        )
+        assert globbed.select(InternalColumn.RUN, 'slice_axis', 'slice').rows() == [
             ('rolling', 'snapshot_start', '0'),
             ('rolling', 'snapshot_start', '4'),
             ('rolling', 'snapshot_start', '8'),

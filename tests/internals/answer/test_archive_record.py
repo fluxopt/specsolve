@@ -16,7 +16,7 @@ from specsolve._answer import Answer
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._answer.records import Provenance, Record, settings_of
 from specsolve._answer.result import Result
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve.types import Metrics, Model
 from tests.conftest import load_by_scenario
 
@@ -63,7 +63,7 @@ class TestWhatAnArchiveRecordsOfEachSolve:
             'readback_seconds',
             'write_seconds',
             'archive_seconds',
-            RUN,
+            InternalColumn.RUN,
             'slice_axis',
             'slice',
         ), (
@@ -102,7 +102,7 @@ class TestWhatAnArchiveRecordsOfEachSolve:
         sps.read_archive(tmp_path / 'nightly-2026-09-10.zip', tmp_path / 'out')
         record = pl.read_parquet(tmp_path / 'out' / 'answer' / 'record.parquet')
 
-        assert record[RUN].to_list() == ['nightly-2026-09-10'], "the archive's own name, suffix dropped"
+        assert record[InternalColumn.RUN].to_list() == ['nightly-2026-09-10'], "the archive's own name, suffix dropped"
         answer = sps.read_archive(tmp_path / 'nightly-2026-09-10.zip')
         assert answer.record.specsolve_run == 'nightly-2026-09-10', (
             'the answer read back carries the name its record was stamped with'
@@ -126,13 +126,15 @@ class TestWhatAnArchiveRecordsOfEachSolve:
         tables = sorted((tmp_path / 'out').rglob('*.parquet'))
 
         assert {
-            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[RUN].unique().to_list()
+            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[InternalColumn.RUN]
+            .unique()
+            .to_list()
             for table in tables
         } == {table.relative_to(tmp_path / 'out').as_posix(): ['nightly-2026-09-10'] for table in tables}, (
             'every table carries the archive name, sources and answer tables alike'
         )
         assert case.primal('p').equals(live), 'a table read back is the table the solve returned'
-        assert all(RUN not in source.columns for source in case.sources.values()), (
+        assert all(InternalColumn.RUN not in source.columns for source in case.sources.values()), (
             'and a source read back is the table given'
         )
 

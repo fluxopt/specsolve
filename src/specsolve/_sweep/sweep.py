@@ -35,7 +35,7 @@ from specsolve._answer.layout import (
 from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -128,7 +128,7 @@ def slice_tables(directory: Path, *, eager: bool) -> dict[str, dict[str, pl.Lazy
             ]
             if files:
                 table = parquet.read(files).lazy() if eager else parquet.scan(files)
-                out.setdefault(kind, {})[named.name] = table.drop(RUN, strict=False)
+                out.setdefault(kind, {})[named.name] = table.drop(InternalColumn.RUN, strict=False)
     return out
 
 

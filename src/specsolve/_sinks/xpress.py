@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from specsolve._answer import SolveStatus
-from specsolve._names import COEFF, COL
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
@@ -109,11 +109,15 @@ class Xpress(Solver):
             rowtype=np.array([_XPRESS_SENSE[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
             rhs=rows.constant[:linear],
             start=starts,
-            colind=coefficients[COL].to_numpy(),
-            rowcoef=coefficients[COEFF].to_numpy(),
+            colind=coefficients[InternalColumn.COL].to_numpy(),
+            rowcoef=coefficients[InternalColumn.COEFFICIENT].to_numpy(),
         )
-        for members in tables.sos.partition_by('set', maintain_order=True):
-            p.addSOS(members[COL].to_list(), members['weight'].cast(float).to_list(), type=members.item(0, 'type'))
+        for members in tables.sos.partition_by(InternalColumn.SOS_SET, maintain_order=True):
+            p.addSOS(
+                members[InternalColumn.COL].to_list(),
+                members[InternalColumn.SOS_WEIGHT].cast(float).to_list(),
+                type=members.item(0, InternalColumn.SOS_TYPE),
+            )
         if tables.objective_sense == 'maximize':
             p.chgObjSense(xpress.ObjSense.MAXIMIZE)
         if tables.objective_constant:

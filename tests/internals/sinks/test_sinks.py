@@ -15,6 +15,7 @@ from mathspec import program
 
 import specsolve as sps
 from specsolve import _sinks as sinks
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS, writers
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Capability, Refusal
 from specsolve._sinks.highs import Highs
@@ -282,8 +283,8 @@ class TestAUnitCommitmentOnBothLanes:
 
     def test_cols_vtype_is_an_enum_over_every_declared_domain(self, commitment_run):
         """``cols.vtype`` is an Enum over ``program.VariableDomain``, so a fourth domain fails at the build."""
-        vtype = commitment_run.relational._built.tables.cols.schema['vtype']
-        held = set(commitment_run.relational._built.tables.cols['vtype'].unique().to_list())
+        vtype = commitment_run.relational._built.tables.cols.schema[InternalColumn.DOMAIN]
+        held = set(commitment_run.relational._built.tables.cols[InternalColumn.DOMAIN].unique().to_list())
 
         assert isinstance(vtype, pl.Enum), f'vtype is {vtype}, so it stores a word per column'
         assert set(vtype.categories.to_list()) == set(get_args(program.VariableDomain))

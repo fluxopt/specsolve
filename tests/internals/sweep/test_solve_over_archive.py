@@ -16,7 +16,7 @@ from specsolve import _archive_layout as archive_layout
 from specsolve._answer import whole_kind_reason
 from specsolve._answer.layout import read_reasons, write_reasons, write_whole
 from specsolve._inputs import as_program
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import CarryRule, Slice, as_built
@@ -384,8 +384,8 @@ class TestASweepArchive:
         study = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
 
         assert study.axis == axis, 'the axis comes back as the value it went in as'
-        assert study.records.drop(RUN).equals(runs.records.drop(RUN))
-        assert study.records[RUN].unique().to_list() == ['study'], (
+        assert study.records.drop(InternalColumn.RUN).equals(runs.records.drop(InternalColumn.RUN))
+        assert study.records[InternalColumn.RUN].unique().to_list() == ['study'], (
             'and the archive stamped its own name on every slice, which the sweep in memory had none of'
         )
         assert study.sources['load'].columns == ['scenario', 'snapshot', 'value'], (
@@ -453,7 +453,9 @@ class TestASweepArchive:
         assert archived == {file.relative_to(laid).as_posix() for file in laid.rglob('*') if file.is_file()}, (
             'the same files, under the same names'
         )
-        assert first[RUN].unique().to_list() == [out.stem], 'the archived file carries the run it came from'
+        assert first[InternalColumn.RUN].unique().to_list() == [out.stem], (
+            'the archived file carries the run it came from'
+        )
         assert first.equals(pl.read_parquet(laid / 'answer' / 'primal' / name / '000000.parquet')), (
             'and it is the file the directory holds'
         )
@@ -472,9 +474,11 @@ class TestASweepArchive:
         saved = sps.read_archive(out, tmp_path / 'loaded')
 
         assert saved.primal(name).equals(runs.primal(name)), 'the answer comes back'
-        assert saved.metrics.drop(RUN).equals(runs.metrics.drop(RUN)), 'and the metrics are the slices own'
-        assert saved.metrics[RUN].unique().to_list() == [out.stem], 'naming the run they came from'
-        assert saved.metrics[RUN].equals(saved.records[RUN]), 'as the record does'
+        assert saved.metrics.drop(InternalColumn.RUN).equals(runs.metrics.drop(InternalColumn.RUN)), (
+            'and the metrics are the slices own'
+        )
+        assert saved.metrics[InternalColumn.RUN].unique().to_list() == [out.stem], 'naming the run they came from'
+        assert saved.metrics[InternalColumn.RUN].equals(saved.records[InternalColumn.RUN]), 'as the record does'
 
     def test_a_reason_for_one_dual_is_not_a_reason_for_every_dual(self, tmp_path: Path) -> None:
         """A dual left out by name reads back under its name, never as the reason the whole kind is absent."""
@@ -497,7 +501,9 @@ class TestARollingHorizonArchive:
         scanned = sps.scan_archive(out, tmp_path / 'out')
         tables = sorted((tmp_path / 'out').rglob('*.parquet'))
         stamps = {
-            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[RUN].unique().to_list()
+            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[InternalColumn.RUN]
+            .unique()
+            .to_list()
             for table in tables
         }
         kept = {'answer/horizon.parquet', 'answer/keys.parquet', 'answer/primal/soc/000000.parquet'}

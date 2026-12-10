@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._names import COL_L, COL_R
+from specsolve._names import InternalColumn
 from specsolve.errors import SpecsolveError
 from tests.conftest import recomputed_row_values
 from tests.models import QUADRATIC_CONSTRAINT_RTOL, QUADRATIC_ROW, quadratic_constraint_spec
@@ -79,14 +79,16 @@ class TestWhereTheRowsLandAndWhatThatBuys:
         written = _coefficients('p * q >= floor')
         reversed_ = _coefficients('q * p >= floor')
         assert written.equals(reversed_), 'the order the factors were written in is not part of the model'
-        assert (written[COL_L] <= written[COL_R]).all(), 'a pair is ordered by column index'
+        assert (written[InternalColumn.SMALLER_COL] <= written[InternalColumn.LARGER_COL]).all(), (
+            'a pair is ordered by column index'
+        )
 
     def test_the_pair_a_row_holds_is_structure_even_at_the_same_coefficient(self):
         """No data change reaches this, so the tables are edited: a coefficient at another column changes the digest."""
         with sps.build(*QUADRATIC_ROW.inputs) as model:
             tables = model._built.tables
             assert tables.qmatrix.height, 'the model under test carries a quadratic row'
-            moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(COL_R) + 1))
+            moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(InternalColumn.LARGER_COL) + 1))
             assert moved.structure != tables.structure, (
                 'the same coefficient on a different pair is a different row, and a digest that '
                 'missed it would push new numbers onto a solver holding the old constraint'

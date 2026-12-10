@@ -15,7 +15,7 @@ from specsolve._engine.conditions import Placement, admitted, narrowed
 from specsolve._engine.queries import QueryBuilder, Solution, _ExpressionQuery
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
-from specsolve._names import COEFF, COL, CONSTANT, Internal
+from specsolve._names import InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -73,7 +73,7 @@ PARAMETERS = {
 VARIABLES = {
     'p': Placement(
         ('snapshot', 'generator'),
-        pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, COL: pl.Int64}),
+        pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, InternalColumn.COL: pl.Int64}),
         0,
         0,
         None,
@@ -127,14 +127,14 @@ class TestExpressions:
         term = terms.linear[0]
         assert term.dims == ('snapshot', 'generator')
         assert term.kind == 'linear'
-        assert columns(term.table) == ['snapshot', 'generator', COL, COEFF]
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT]
 
     def test_a_parameter_is_a_constant_term_not_a_linear_one(self):
         terms = builder().expression(COST, 'test')
         assert not terms.linear
         assert terms.constant[0].dims == ('generator',)
         assert terms.constant[0].kind == 'constant'
-        assert columns(terms.constant[0].table) == ['generator', CONSTANT]
+        assert columns(terms.constant[0].table) == ['generator', InternalColumn.CONSTANT]
 
     def test_addition_concatenates_terms_rather_than_joining(self):
         """An LP row is a sum of terms, so ``+`` needs no query at all."""
@@ -145,7 +145,7 @@ class TestExpressions:
         terms = builder().expression(program.Multiply(P, COST, dims=P.dims), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['snapshot', 'generator', COL, COEFF]
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert 'JOIN' in query(term.table)
 
     def test_a_variable_referenced_twice_narrows_the_rows_once(self):
@@ -255,7 +255,7 @@ def _wholly_conditioned() -> QueryBuilder:
     nowhere = pl.LazyFrame(schema={'generator': pl.String})
     held = Placement(
         ('generator',),
-        nowhere.with_columns(pl.lit(0, dtype=pl.Int64).alias(COL)),
+        nowhere.with_columns(pl.lit(0, dtype=pl.Int64).alias(InternalColumn.COL)),
         0,
         0,
         Presence(nowhere, ('generator',), of=('variable', 'r')),
@@ -267,7 +267,9 @@ def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
     """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
     where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
-    held = Placement(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, None)
+    held = Placement(
+        ('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], InternalColumn.COL: [0, 1, 2]}), 0, 3, None
+    )
     solution = Solution(pl.Series([1.0, 2.0, 3.0]), None, {}, 'the probe solved nothing')
     return QueryBuilder(Scope(masked, attached(), {'r': held}), solution)
 
@@ -316,7 +318,7 @@ class TestShapeOperators:
         terms = builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot',)
-        assert columns(term.table) == ['snapshot', COL, COEFF]
+        assert columns(term.table) == ['snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert 'AGGREGATE' not in query(term.table)
 
     def test_a_factor_with_a_sum_under_it_is_added_up_before_the_product(self):
@@ -330,7 +332,7 @@ class TestShapeOperators:
             {
                 'snapshot': [s for s in snapshots for _ in generators],
                 'generator': generators * len(snapshots),
-                COL: range(len(snapshots) * len(generators)),
+                InternalColumn.COL: range(len(snapshots) * len(generators)),
             }
         )
         total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
@@ -339,7 +341,7 @@ class TestShapeOperators:
         ).expression(program.Multiply(P, total, dims=P.dims), 'test')
         rows = terms.linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'
-        assert rows[COEFF].unique().to_list() == [24.0], 'every term carries the whole total'
+        assert rows[InternalColumn.COEFFICIENT].unique().to_list() == [24.0], 'every term carries the whole total'
 
     def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
         """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
@@ -590,7 +592,7 @@ class TestShapeOperators:
         node = program.Sum(program.Join(P, GEN_BUS_JOIN, dims=onto), GEN_BUS_JOIN.axes, dims=onto)
         term = builder().expression(node, 'test').linear[0]
         assert term.dims == ('snapshot', 'bus')
-        assert columns(term.table) == ['snapshot', 'bus', COL, COEFF]
+        assert columns(term.table) == ['snapshot', 'bus', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert 'AGGREGATE' not in query(term.table)
         assert joins(term.table) == 1
 
@@ -600,7 +602,7 @@ class TestShapeOperators:
             builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 'test').linear[0]
         )
         assert term.dims == ('snapshot', 'generator')
-        assert columns(term.table) == ['generator', 'snapshot', COL, COEFF]
+        assert columns(term.table) == ['generator', 'snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert joins(term.table) == 2
         assert 'OVER' not in query(term.table)
 
@@ -686,7 +688,7 @@ class TestConditions:
 class TestTablesAndBounds:
     def test_a_table_cross_joins_its_dim_tables_and_carries_their_positions(self):
         table = narrowed(builder().scope, ('snapshot', 'generator'), None)
-        positions = [Internal.POSITION_OF.of('snapshot'), Internal.POSITION_OF.of('generator')]
+        positions = [InternalColumn.POSITION.of('snapshot'), InternalColumn.POSITION.of('generator')]
         assert columns(table) == ['snapshot', positions[0], 'generator', positions[1]], (
             'each dimension, then its position, in the order the product was asked for'
         )
@@ -717,19 +719,19 @@ class TestTablesAndBounds:
     def test_a_parameter_bound_joins_on_the_variable_table(self):
         variable = program.Variable(('snapshot', 'generator'), upper=COST)
         bounded = builder().bounds(VARIABLES['p'].table, 'p', variable)
-        assert {'lb', 'ub'} <= set(columns(bounded))
+        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded))
         assert joins(bounded) == 1
 
     def test_a_constant_bound_needs_no_join_at_all(self):
         bounded = builder().bounds(VARIABLES['p'].table, 'p', PROGRAM.variables['p'])
-        assert {'lb', 'ub'} <= set(columns(bounded))
+        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded))
         assert joins(bounded) == 0
 
     def test_a_side_the_program_leaves_open_is_an_infinite_column(self):
         """A program says an open side is `None`, and a relational sink reads an infinity in `lb` and `ub`."""
         variable = program.Variable(('snapshot', 'generator'), lower=None, upper=None)
-        table = pl.LazyFrame({'snapshot': [0], 'generator': ['a'], COL: [0]})
-        bounded = builder().bounds(table, 'p', variable).select('lb', 'ub').collect()
+        table = pl.LazyFrame({'snapshot': [0], 'generator': ['a'], InternalColumn.COL: [0]})
+        bounded = builder().bounds(table, 'p', variable).select(InternalColumn.LB, InternalColumn.UB).collect()
         assert bounded.row(0) == (float('-inf'), float('inf')), 'an open side is the infinity on that side'
 
     def test_a_zero_edge_writes_its_rows_like_any_other_fill(self):
@@ -747,7 +749,9 @@ class TestTablesAndBounds:
 
         rows = q.expression(shifted, 'test').constant[0].table.collect().sort('snapshot')
         assert rows['snapshot'].to_list() == [0, 1, 2], 'the vacated snapshot has no row, so its zero is invisible'
-        assert rows[CONSTANT].to_list() == [0.0, 10.0, 20.0], 'the fill is the value at the vacated coordinate'
+        assert rows[InternalColumn.CONSTANT].to_list() == [0.0, 10.0, 20.0], (
+            'the fill is the value at the vacated coordinate'
+        )
 
         bare = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=None, dims=LOAD.dims)
         vacated = q.expression(bare, 'test').constant[0].table.collect().sort('snapshot')

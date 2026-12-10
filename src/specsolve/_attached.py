@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._collect import collected
-from specsolve._names import LABEL, POSITION, VALUE
+from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -96,8 +96,13 @@ class Dimension:
 
     @cached_property
     def table(self) -> pl.LazyFrame:
-        """The dimension as ``(LABEL, POSITION)``."""
-        return pl.LazyFrame({LABEL: self.labels, POSITION: pl.int_range(self.size, dtype=pl.Int64, eager=True)})
+        """The dimension as ``(InternalColumn.LABEL, InternalColumn.POSITION)``."""
+        return pl.LazyFrame(
+            {
+                InternalColumn.LABEL: self.labels,
+                InternalColumn.POSITION: pl.int_range(self.size, dtype=pl.Int64, eager=True),
+            }
+        )
 
     def encoded(self, column: str) -> pl.Expr | None:
         """The cast of the column called *column* into the labels' type, or ``None`` where it arrives in it."""
@@ -126,7 +131,9 @@ class Dimension:
 
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     """The row-major product of *columns*' labels, one column per name."""
-    tables = [dimension.table.select(pl.col(LABEL).alias(column)) for column, dimension in columns.items()]
+    tables = [
+        dimension.table.select(pl.col(InternalColumn.LABEL).alias(column)) for column, dimension in columns.items()
+    ]
     product = tables[0]
     for table in tables[1:]:
         product = product.join(table, how='cross', maintain_order='left_right')
@@ -176,8 +183,12 @@ class AttachedSources:
         dims = tuple(self.program.parameters[name].dims)
         size = self.product_size(dims)
         position = self.positions(dims).of(lambda d: self.dimensions[d].position(pl.col(d)))
-        table = self.parameters[name].select(position.alias(POSITION), pl.col(VALUE).cast(pl.Float64)).pipe(collected)
-        at, values = table.get_column(POSITION), table.get_column(VALUE)
+        table = (
+            self.parameters[name]
+            .select(position.alias(InternalColumn.POSITION), pl.col(VALUE).cast(pl.Float64))
+            .pipe(collected)
+        )
+        at, values = table.get_column(InternalColumn.POSITION), table.get_column(VALUE)
         if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
             return values
         placed = pl.repeat(None, size, dtype=pl.Float64, eager=True).scatter(at, values)

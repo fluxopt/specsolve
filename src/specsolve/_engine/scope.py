@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 
-from specsolve._names import LABEL, POSITION, VALUE, Internal
+from specsolve._names import VALUE, InternalColumn
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -66,7 +66,7 @@ class Scope:
         return not self.attached.is_dense(parameter)
 
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
-        """The labels and positions of *dims*, crossed in row-major order; the empty product is one [`Internal.UNIT`][] row.
+        """The labels and positions of *dims*, crossed in row-major order; the empty product is one [`InternalColumn.UNIT`][] row.
 
         Each cross join keeps its sides' order: left to itself, the streaming
         engine picks the side it buffers by size, and the order with it.
@@ -74,11 +74,12 @@ class Scope:
         out: pl.LazyFrame | None = None
         for d in dims:
             table = self.attached.dimensions[d].table.select(
-                pl.col(LABEL).alias(d), pl.col(POSITION).alias(Internal.POSITION_OF.of(d))
+                pl.col(InternalColumn.LABEL).alias(d),
+                pl.col(InternalColumn.POSITION).alias(InternalColumn.POSITION.of(d)),
             )
             out = table if out is None else out.join(table, how='cross', maintain_order='left_right')
         if out is None:
-            return pl.LazyFrame({Internal.UNIT: [0]})
+            return pl.LazyFrame({InternalColumn.UNIT: [0]})
         return out
 
     def parameter_join(
@@ -117,7 +118,9 @@ class Scope:
         """
         for d in want:
             if d not in have:
-                table = table.join(self.attached.dimensions[d].table.select(pl.col(LABEL).alias(d)), how='cross')
+                table = table.join(
+                    self.attached.dimensions[d].table.select(pl.col(InternalColumn.LABEL).alias(d)), how='cross'
+                )
         return table.select(*want, *carried)
 
     def spanned(self, terms: Sequence[Term]) -> tuple[str, ...]:

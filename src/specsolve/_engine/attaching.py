@@ -20,7 +20,7 @@ from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
 from specsolve._engine.scope import Scope
 from specsolve._messages import coordinate_text
-from specsolve._names import VALUE, Internal
+from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -100,7 +100,7 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
         dims = scope.in_dimension_order(failing.dims)
         if rules_out(assumption.where, attached) or any(not attached.dimensions[d].size for d in dims):
             continue
-        in_order = narrowed(scope, dims, failing).sort([Internal.POSITION_OF.of(d) for d in dims])
+        in_order = narrowed(scope, dims, failing).sort([InternalColumn.POSITION.of(d) for d in dims])
         offending = in_order.head(1).pipe(collected)
         if offending.height:
             row = offending.row(0, named=True)

@@ -12,7 +12,7 @@ import polars as pl
 
 from specsolve._answer import SolveStatus
 from specsolve._collect import collected
-from specsolve._names import COEFF, COL, COL_L, COL_R
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     AT_LOWER,
@@ -111,7 +111,9 @@ class Highs(Solver):
         _refuse_quadratic_rows(tables)
         inf = highspy.kHighsInf
         h = _configured(self._options)
-        _warn_dropped(h, tables.matrix[COEFF], tables.matrix[COEFF], 'constraint')
+        _warn_dropped(
+            h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
+        )
 
         self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
         lower, upper = _row_bounds(self._rows, inf)
@@ -134,8 +136,8 @@ class Highs(Solver):
                 lower,
                 upper,
                 tables.row_starts.astype(np.int32),
-                tables.matrix[COL].to_numpy(),
-                tables.matrix[COEFF].to_numpy(),
+                tables.matrix[InternalColumn.COL].to_numpy(),
+                tables.matrix[InternalColumn.COEFFICIENT].to_numpy(),
                 empty_i,
                 empty_i,
                 empty_f,
@@ -314,10 +316,14 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
 
     if not tables.quad.height:
         return
-    lower = tables.quad[COL_R].to_numpy().astype(np.int32, copy=False)
-    upper = tables.quad[COL_L].to_numpy().astype(np.int32, copy=False)
-    values = np.where(lower == upper, tables.quad[COEFF].to_numpy() * 2.0, tables.quad[COEFF].to_numpy())
-    _warn_dropped(h, pl.Series(values), tables.quad[COEFF], 'quadratic objective')
+    lower = tables.quad[InternalColumn.LARGER_COL].to_numpy().astype(np.int32, copy=False)
+    upper = tables.quad[InternalColumn.SMALLER_COL].to_numpy().astype(np.int32, copy=False)
+    values = np.where(
+        lower == upper,
+        tables.quad[InternalColumn.COEFFICIENT].to_numpy() * 2.0,
+        tables.quad[InternalColumn.COEFFICIENT].to_numpy(),
+    )
+    _warn_dropped(h, pl.Series(values), tables.quad[InternalColumn.COEFFICIENT], 'quadratic objective')
 
     order = np.lexsort((lower, upper))
     starts = np.concatenate(([0], np.cumsum(np.bincount(upper, minlength=tables.column_count)))).astype(np.int32)

@@ -10,7 +10,7 @@ from specsolve import _encoding
 from specsolve._engine import attaching, conditions
 from specsolve._engine import queries as queries_module
 from specsolve._engine.assembly import Assembly
-from specsolve._names import COL, ROW
+from specsolve._names import InternalColumn
 from tests.models import (
     EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
     EMPTY_ENTRIES_EVERYWHERE_SOURCES,
@@ -130,7 +130,7 @@ class TestAnEntryThatHoldsNoRow:
         table, unnarrowed = conditions.table, []
 
         def spied_table(scope, dims, where, index, start, presences=()):
-            if index == ROW and where is None and not presences:
+            if index == InternalColumn.ROW and where is None and not presences:
                 unnarrowed.append(tuple(dims))
             return table(scope, dims, where, index, start, presences)
 
@@ -204,7 +204,7 @@ class TestAnEntryThatHoldsNoRow:
             EMPTY_ENTRIES_TABLED_SOURCES,
         ).close()
         built = sorted(tables.values())
-        assert built == [(('e', 'g'), COL), (('e', 'g'), ROW)], (
+        assert built == [(('e', 'g'), InternalColumn.COL), (('e', 'g'), InternalColumn.ROW)], (
             f'empty tables were built for {built}, where one per dimensions and index column is enough'
         )
 

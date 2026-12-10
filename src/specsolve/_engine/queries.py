@@ -5,10 +5,10 @@ Column conventions, relied on by the engine:
 ===================  ==========================================
 table                columns
 ===================  ==========================================
-dimension table      ``LABEL``, ``POSITION``
+dimension table      ``InternalColumn.LABEL``, ``POSITION``
 relation table       its declared columns, each under its own name
 parameter table      ``dims…``, ``value``
-variable table       ``dims…``, ``COL``
+variable table       ``dims…``, ``InternalColumn.COL``
 ===================  ==========================================
 
 A term's columns are in ``terms.py``.
@@ -45,7 +45,7 @@ from specsolve._engine.terms import (
     where_present,
 )
 from specsolve._messages import negative_window_message
-from specsolve._names import COEFF, COL, CONSTANT, LABEL, VALUE, Internal
+from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -56,7 +56,12 @@ if TYPE_CHECKING:
 
 def _totalled(p: Term) -> pl.LazyFrame:
     """Constant term *p* added up per coordinate, null where any row is: a null is a divisor's gap, kept for the refusal."""
-    total = pl.when(pl.col(CONSTANT).is_null().any()).then(None).otherwise(pl.col(CONSTANT).sum()).alias(CONSTANT)
+    total = (
+        pl.when(pl.col(InternalColumn.CONSTANT).is_null().any())
+        .then(None)
+        .otherwise(pl.col(InternalColumn.CONSTANT).sum())
+        .alias(InternalColumn.CONSTANT)
+    )
     return p.table.group_by(p.dims).agg(total) if p.dims else p.table.select(total)
 
 
@@ -103,7 +108,7 @@ def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
     dims = terms[0].dims
     if any(set(p.dims) != set(dims) or p.presences for p in terms):
         return terms
-    stacked = Term(dims, pl.concat([p.table.select(*dims, CONSTANT) for p in terms]), 'constant')
+    stacked = Term(dims, pl.concat([p.table.select(*dims, InternalColumn.CONSTANT) for p in terms]), 'constant')
     parameters = frozenset[str]().union(*(p.parameters for p in terms))
     return (Term(dims, _totalled(stacked), 'constant', parameters=parameters),)
 
@@ -163,7 +168,7 @@ class QueryBuilder:
         placement, attached = self.scope.variables[variable], self.scope.attached
         named = (e.name for e in (v.lower, v.upper) if isinstance(e, program.ParameterReference))
         for name in dict.fromkeys(named):
-            alias = Internal.BOUND.of(name)
+            alias = InternalColumn.BOUND_PARAMETER.of(name)
             dims = tuple(self.scope.program.parameters[name].dims)
             if placement.dense and dims == placement.dims and attached.is_dense(name):
                 table = table.with_columns(attached.dense_values(name).alias(alias))
@@ -177,7 +182,7 @@ class QueryBuilder:
             if isinstance(e, program.Constant):
                 return pl.lit(float(e.value), dtype=pl.Float64)
             if isinstance(e, program.ParameterReference):
-                read = pl.col(Internal.BOUND.of(e.name)).cast(pl.Float64)
+                read = pl.col(InternalColumn.BOUND_PARAMETER.of(e.name)).cast(pl.Float64)
                 if self.scope.absent(e.name):
                     return read.fill_null(open_side)
                 fill = missing_value(self.scope.program, e.name)
@@ -185,7 +190,9 @@ class QueryBuilder:
             msg = f"unsupported node {type(e).__name__} in bounds of variable '{variable}'"
             raise AssertionError(msg)
 
-        return table.with_columns(bound(v.lower, -math.inf).alias('lb'), bound(v.upper, math.inf).alias('ub'))
+        return table.with_columns(
+            bound(v.lower, -math.inf).alias(InternalColumn.LB), bound(v.upper, math.inf).alias(InternalColumn.UB)
+        )
 
     def expression(
         self, expr: program.Expression, context: str, *, admits_quadratic: bool = False, reported: bool = False
@@ -209,8 +216,14 @@ class QueryBuilder:
         rest times a dimension's size cover that dimension.
         """
         dims = self.scope.program.parameters[name].dims
-        table = self.scope.attached.parameters[name].select(*dims, pl.col(VALUE).cast(pl.Float64).alias(CONSTANT))
-        present = table.select(*dims) if dims else table.select(pl.col(CONSTANT).is_not_null().alias(Internal.PRESENT))
+        table = self.scope.attached.parameters[name].select(
+            *dims, pl.col(VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT)
+        )
+        present = (
+            table.select(*dims)
+            if dims
+            else table.select(pl.col(InternalColumn.CONSTANT).is_not_null().alias(InternalColumn.PRESENT))
+        )
         presences = ()
         if self.scope.absent(name):
             if name not in self._sparse_dims:
@@ -239,16 +252,18 @@ class QueryBuilder:
         dims = placement.dims
         presences = () if placement.present is None or entry.missing != 'absent' else (placement.present,)
         if self.solution is None:
-            table = placement.table.select(*dims, COL, pl.lit(1.0, dtype=pl.Float64).alias(COEFF))
+            table = placement.table.select(
+                *dims, InternalColumn.COL, pl.lit(1.0, dtype=pl.Float64).alias(InternalColumn.COEFFICIENT)
+            )
             return Term(dims, table, 'linear', presences=presences).as_signed_variable(name, 1.0)
-        keys = dims or (Internal.UNIT,)
-        share = self.solution.primal.slice(placement.start, placement.height).alias(CONSTANT)
+        keys = dims or (InternalColumn.UNIT,)
+        share = self.solution.primal.slice(placement.start, placement.height).alias(InternalColumn.CONSTANT)
         rows = placement.table.select(*keys).with_columns(share)
         if not placement.dense and not isinstance(entry.missing, str):
             everywhere = self.scope.product(dims).select(*keys)
-            filled = pl.col(CONSTANT).fill_null(float(entry.missing))
+            filled = pl.col(InternalColumn.CONSTANT).fill_null(float(entry.missing))
             rows = join_on(everywhere, rows, keys, 'left').with_columns(filled)
-        return Term(dims, rows.select(*dims, CONSTANT), 'constant', presences=presences)
+        return Term(dims, rows.select(*dims, InternalColumn.CONSTANT), 'constant', presences=presences)
 
     def _added_up(
         self, terms: ExpressionTerms, operand: program.Expression, *, absent: Literal['zero', 'spreads']
@@ -280,7 +295,7 @@ class QueryBuilder:
     def summed_onto(
         self, terms: Sequence[Term], rows: pl.LazyFrame, *, absent: Literal['zero', 'gap', 'spreads']
     ) -> pl.LazyFrame:
-        """Constant *terms* added per coordinate onto *rows*, one per coordinate they span: its columns, then ``CONSTANT``.
+        """Constant *terms* added per coordinate onto *rows*, one per coordinate they span: its columns, then ``InternalColumn.CONSTANT``.
 
         *absent* is what a term with no value adds: ``zero``; ``gap``, null
         where no term has one; ``spreads``, null where any term has none inside
@@ -289,19 +304,27 @@ class QueryBuilder:
         """
         assert terms, 'an expression has at least one term'
         assert all(p.kind == 'constant' for p in terms), 'a read turns every variable into its value'
-        columns = [Internal.TERM.of(i) for i in range(len(terms))]
+        columns = [InternalColumn.CONSTANT_TERM.of(i) for i in range(len(terms))]
         dims = self.scope.spanned(terms)
         for p, column in zip(terms, columns, strict=True):
-            rows = join_on(rows, constant_scalar(p).rename({CONSTANT: column}), p.dims, 'left')
+            rows = join_on(rows, constant_scalar(p).rename({InternalColumn.CONSTANT: column}), p.dims, 'left')
             if absent == 'spreads' and p.region is not None:
-                keys = list(dims or (Internal.UNIT,))
-                claimed = narrowed(self.scope, dims, p.region).select(*keys).with_columns(pl.lit(True).alias('#in'))
-                value = pl.when(pl.col('#in')).then(pl.col(column)).otherwise(0.0)
-                rows = rows.join(claimed, on=keys, how='left').with_columns(value.alias(column)).drop('#in')
+                keys = list(dims or (InternalColumn.UNIT,))
+                claimed = (
+                    narrowed(self.scope, dims, p.region)
+                    .select(*keys)
+                    .with_columns(pl.lit(True).alias(InternalColumn.IN_REGION))
+                )
+                value = pl.when(pl.col(InternalColumn.IN_REGION)).then(pl.col(column)).otherwise(0.0)
+                rows = (
+                    rows.join(claimed, on=keys, how='left')
+                    .with_columns(value.alias(column))
+                    .drop(InternalColumn.IN_REGION)
+                )
         total = pl.sum_horizontal(columns, ignore_nulls=absent != 'spreads')
         if absent == 'gap':
             total = pl.when(pl.any_horizontal([pl.col(c).is_not_null() for c in columns])).then(total).otherwise(None)
-        return rows.select(pl.exclude(columns), total.alias(CONSTANT))
+        return rows.select(pl.exclude(columns), total.alias(InternalColumn.CONSTANT))
 
     def _empty_sums(self, p: Term) -> Term:
         """Reduced constant *p* with a zero row at every coordinate no label lands in, inside its presences.
@@ -313,12 +336,14 @@ class QueryBuilder:
         if p.kind != 'constant':
             return p
         if not p.dims:
-            zero = pl.LazyFrame({CONSTANT: [0.0]}, schema={CONSTANT: pl.Float64})
+            zero = pl.LazyFrame({InternalColumn.CONSTANT: [0.0]}, schema={InternalColumn.CONSTANT: pl.Float64})
             return replace(p, table=pl.concat([p.table.select(*p.carried), zero.select(*p.carried)]))
-        first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(LABEL).alias(p.dims[0]))
+        first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(InternalColumn.LABEL).alias(p.dims[0]))
         universe = self.scope.widen(first, p.dims[:1], p.dims)
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
-        zeros = where_present(empty, p.presences).with_columns(pl.lit(0.0, dtype=pl.Float64).alias(CONSTANT))
+        zeros = where_present(empty, p.presences).with_columns(
+            pl.lit(0.0, dtype=pl.Float64).alias(InternalColumn.CONSTANT)
+        )
         return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros.select(*p.dims, *p.carried)]))
 
     def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[Presence, ...]:
@@ -331,7 +356,7 @@ class QueryBuilder:
         kept = tuple(a.dim(role) for role in a.kept)
         fine = (*kept, *a.added_dims)
         table = mapping(self.scope.attached.relations, a)
-        reachable = table.select(*kept, *(pl.col(Internal.LANDING.of(d)).alias(d) for d in a.added_dims)).unique()
+        reachable = table.select(*kept, *(pl.col(InternalColumn.ADDED.of(d)).alias(d) for d in a.added_dims)).unique()
         if not p.presences:
             total = self.scope.attached.product_size(fine)
             reached = reachable.select(pl.len()).pipe(collected).item()
@@ -371,7 +396,9 @@ class _ExpressionQuery:
     def terms(self, e: program.Expression) -> ExpressionTerms:
         """*e*'s terms, one operator at a time, in the position [`expression`][specsolve._engine.queries.QueryBuilder.expression] set."""
         if isinstance(e, program.Constant):
-            table = pl.LazyFrame({CONSTANT: [float(e.value)]}, schema={CONSTANT: pl.Float64})
+            table = pl.LazyFrame(
+                {InternalColumn.CONSTANT: [float(e.value)]}, schema={InternalColumn.CONSTANT: pl.Float64}
+            )
             return ExpressionTerms((Term((), table, 'constant'),))
         if isinstance(e, program.ParameterReference):
             return ExpressionTerms((self.builder._parameter_term(e.name),))
@@ -416,7 +443,7 @@ class _ExpressionQuery:
             assert self.builder.solution.no_duals is not None, 'a solve without duals says why'
             raise SpecsolveError(self.builder.solution.no_duals)
         placement = self.builder.solution.constraints[constraint]
-        table = placement.by_coordinate(self.builder.solution.dual.alias(CONSTANT))
+        table = placement.by_coordinate(self.builder.solution.dual.alias(InternalColumn.CONSTANT))
         presences = () if placement.present is None else (placement.present,)
         return Term(placement.dims, table, 'constant', presences=presences)
 
@@ -543,18 +570,18 @@ class _ExpressionQuery:
         assert len(b.constant) == 1, 'a variable-free divisor is added up to one term'
         divisor = b.constant[0]
         if self.reported:
-            zeros = divisor.table.filter(pl.col(CONSTANT) == 0)
+            zeros = divisor.table.filter(pl.col(InternalColumn.CONSTANT) == 0)
             if divisor.dims:
                 present = self.scope.product(divisor.dims).select(*divisor.dims)
                 present = present.join(zeros.select(*divisor.dims), on=list(divisor.dims), how='anti')
             else:
-                count = zeros.select(pl.len().alias(Internal.ZEROS))
+                count = zeros.select(pl.len().alias(InternalColumn.ZERO_DIVISORS))
                 present = (
-                    pl.LazyFrame({Internal.PRESENT: [True]})
+                    pl.LazyFrame({InternalColumn.PRESENT: [True]})
                     .join(count, how='cross')
-                    .filter(pl.col(Internal.ZEROS) == 0)
+                    .filter(pl.col(InternalColumn.ZERO_DIVISORS) == 0)
                 )
-                present = present.select(Internal.PRESENT)
+                present = present.select(InternalColumn.PRESENT)
             divisor = replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
         return map_terms(a, lambda p: combined(spread_term(self.scope, p, divisor.dims), divisor, '/'))
 
@@ -640,11 +667,11 @@ class _ExpressionQuery:
             complement = narrowed(self.scope, on, ~when)
             if not join_columns:
                 marks = [
-                    f.with_columns(pl.lit(True).alias(Internal.PRESENT)).select(Internal.PRESENT)
+                    f.with_columns(pl.lit(True).alias(InternalColumn.PRESENT)).select(InternalColumn.PRESENT)
                     for f in (x.table, complement)
                 ]
                 return Presence(pl.concat(marks).unique(), join_columns)
-            elsewhere = complement.select(*on) if on else complement.select(Internal.UNIT)
+            elsewhere = complement.select(*on) if on else complement.select(InternalColumn.UNIT)
             widened = [self.scope.widen(x.table, x.keys, join_columns), self.scope.widen(elsewhere, on, join_columns)]
             return Presence(pl.concat(widened, how='vertical_relaxed').unique(), join_columns)
 
