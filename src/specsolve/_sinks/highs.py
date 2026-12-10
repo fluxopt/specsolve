@@ -107,7 +107,9 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
     for option, value in (solver_options or {}).items():
         h.setOptionValue(option, value)
-    _warn_dropped(h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint')
+    _assess_coefficients(
+        h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
+    )
 
     cols = tables.dense_columns(inf)
     rows = tables.dense_rows(inf)
@@ -116,7 +118,6 @@ def _built(tables: SinkTables, solver_options: Mapping[str, Any] | None) -> tupl
     empty_i = np.empty(0, dtype=np.int32)
     empty_f = np.empty(0, dtype=np.float64)
     _loaded(
-        h,
         h.passModel(
             tables.column_count,
             tables.row_count,
@@ -174,13 +175,12 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
         tables.quad[InternalColumn.COEFFICIENT].to_numpy() * 2.0,
         tables.quad[InternalColumn.COEFFICIENT].to_numpy(),
     )
-    _warn_dropped(h, pl.Series(values), tables.quad[InternalColumn.COEFFICIENT], 'quadratic objective')
+    _assess_coefficients(h, pl.Series(values), tables.quad[InternalColumn.COEFFICIENT], 'quadratic objective')
 
     order = np.lexsort((lower, upper))
     starts = np.zeros(tables.column_count + 1, dtype=np.int32)
     np.add.at(starts, upper + 1, 1)
     _loaded(
-        h,
         h.passHessian(
             tables.column_count,
             len(order),
@@ -193,28 +193,54 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     )
 
 
-def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: str) -> None:
-    """Warn of the nonzero *compared* values at or below the ``small_matrix_value`` *h* holds, which HiGHS drops on loading.
+def _assess_coefficients(h: Any, compared: pl.Series, coefficients: pl.Series, what: str) -> None:
+    """Refuse the *compared* values at or above the ``large_matrix_value`` *h* holds, and warn of the nonzero ones at or below its ``small_matrix_value``.
 
-    *compared* are what HiGHS compares, and *coefficients* the model's own,
-    which the message shows: a Hessian holds a diagonal twice. The scan is one
-    lazy query, so a matrix of tens of millions of entries is read in parallel
-    and without a copy.
+    HiGHS refuses a matrix or Hessian holding the first, and drops the second
+    on loading. Its refusal goes to its log alone, and ``changeCoeff`` in
+    1.15.1 takes such a value without one, so the check comes before the
+    handoff. *compared* are what HiGHS compares, and *coefficients* the model's
+    own, which the messages show: a Hessian holds a diagonal twice. The scan is
+    one lazy query that keeps the values past either cut before it counts them,
+    so a matrix of tens of millions of entries is read once, in parallel and
+    without a copy.
+
+    Raises:
+        SpecsolveError: Where a value is at or above ``large_matrix_value``.
     """
-    _, cut = h.getOptionValue('small_matrix_value')
+    _, small = h.getOptionValue('small_matrix_value')
+    _, large = h.getOptionValue('large_matrix_value')
+    magnitude = pl.col(InternalColumn.SOLVER_COEFFICIENT).abs()
     shown = pl.col(InternalColumn.COEFFICIENT).abs()
-    count, low, high = (
+    sides = {'dropped': magnitude.is_between(0.0, small, closed='right'), 'refused': magnitude >= large}
+    dropped, low, high, refused, lowest, highest = (
         pl.LazyFrame({InternalColumn.SOLVER_COEFFICIENT: compared, InternalColumn.COEFFICIENT: coefficients})
-        .filter(pl.col(InternalColumn.SOLVER_COEFFICIENT).abs().is_between(0.0, cut, closed='right'))
-        .select(pl.len(), shown.min().alias(InternalColumn.LOW), shown.max().alias(InternalColumn.HIGH))
+        .filter(pl.any_horizontal(sides.values()))
+        .select(
+            expression
+            for side, past in sides.items()
+            for expression in (
+                past.sum().alias(InternalColumn.ROW_COUNT.of(side)),
+                shown.filter(past).min().alias(InternalColumn.LOW.of(side)),
+                shown.filter(past).max().alias(InternalColumn.HIGH.of(side)),
+            )
+        )
         .pipe(collected)
         .row(0)
     )
-    if not count:
+    if refused:
+        raise SpecsolveError(
+            f'HiGHS refuses {refused} {what} coefficient(s) with an absolute value in '
+            f'[{lowest:.3g}, {highest:.3g}], at or above its large_matrix_value of {large:g}, and '
+            'loads no model in their place. Check the data behind them, rescale the model so its '
+            f'coefficients sit below {large:g}, raise large_matrix_value in solver_options, or '
+            'solve with another solver.'
+        )
+    if not dropped:
         return
     warnings.warn(
-        f'HiGHS drops {count} {what} coefficient(s) with an absolute value in '
-        f'[{low:.3g}, {high:.3g}], at or below its small_matrix_value of {cut:g}, '
+        f'HiGHS drops {dropped} {what} coefficient(s) with an absolute value in '
+        f'[{low:.3g}, {high:.3g}], at or below its small_matrix_value of {small:g}, '
         'and solves the model without them; sps.write keeps them. Rescale the model so its '
         f'coefficients sit above {_SMALLEST_MATRIX_VALUE:g}, the lowest value HiGHS accepts, or solve with another solver.',
         SpecsolveWarning,
@@ -274,13 +300,13 @@ class Highs(Solver):
         """``changeCoeff``, one call per coefficient: HiGHS has no call that takes several.
 
         It drops a value at or below ``small_matrix_value`` here as at a load,
-        and says nothing, so the same warning goes first.
+        and says nothing, so the same check goes first.
         """
         h = self._handle
         pushed = pl.Series(values)
-        _warn_dropped(h, pushed, pushed, 'constraint')
+        _assess_coefficients(h, pushed, pushed, 'constraint')
         for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
-            _loaded(h, h.changeCoeff(row, col, value), 'a new coefficient')
+            _loaded(h.changeCoeff(row, col, value), 'a new coefficient')
 
     def _push(self, tables: SinkTables) -> None:
         """Send only the elements that differ from what the model holds: HiGHS spends its time per element sent, moved or not."""
@@ -293,12 +319,12 @@ class Highs(Solver):
         rows, had = tables.dense_rows(inf), self._row_vectors
 
         cost = np.flatnonzero(cols.cost != was.cost).astype(np.int32)
-        _loaded(h, h.changeColsCost(len(cost), cost, cols.cost[cost]), 'new costs')
+        _loaded(h.changeColsCost(len(cost), cost, cols.cost[cost]), 'new costs')
         bounds = np.flatnonzero((cols.lb != was.lb) | (cols.ub != was.ub)).astype(np.int32)
-        _loaded(h, h.changeColsBounds(len(bounds), bounds, cols.lb[bounds], cols.ub[bounds]), 'new bounds')
+        _loaded(h.changeColsBounds(len(bounds), bounds, cols.lb[bounds], cols.ub[bounds]), 'new bounds')
         moved = np.flatnonzero((rows.sense != had.sense) | (rows.constant != had.constant)).astype(np.int32)
         lower, upper = _row_bounds(rows, inf)
-        _loaded(h, h.changeRowsBounds(len(moved), moved, lower[moved], upper[moved]), 'new constants')
+        _loaded(h.changeRowsBounds(len(moved), moved, lower[moved], upper[moved]), 'new constants')
         self._column_vectors, self._row_vectors = cols, rows
         _pass_hessian(h, tables)
 
@@ -430,16 +456,17 @@ def _row_bounds(rows: RowVectors, inf: float) -> tuple[Any, Any]:
     )
 
 
-def _loaded(h: Any, status: Any, what: str) -> None:
+def _loaded(status: Any, what: str) -> None:
     """Raise unless HiGHS accepted the handoff; it reports a refusal by return value alone."""
     import highspy
 
     if status == highspy.HighsStatus.kError:
         raise SpecsolveError(
-            f'the solver refused {what}: {h.modelStatusToString(h.getModelStatus())!r}. '
-            f'The model it holds is not the one handed over, so any answer would describe a '
-            f'different one. This is an engine bug rather than a problem with the model — '
-            f'please report it.'
+            f'HiGHS refused {what}, so the model it holds is not the one handed over and any '
+            'answer would describe a different one. HiGHS writes its reason to its log alone: '
+            "solve again with solver_options={'output_flag': True} to read it. The coefficients "
+            'it refuses are checked before the handoff, so this is an engine bug rather than a '
+            'problem with the model — please report it.'
         )
 
 

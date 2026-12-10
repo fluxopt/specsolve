@@ -274,6 +274,26 @@ class TestWhenTheSolverIsLoadedAgain:
                 model.update({'a': pl.DataFrame({'value': [5e-13]})}).solve().close()
             assert model.metrics().solver_instances == 1, 'the coefficient went in place, not by a load'
 
+    def test_a_coefficient_an_update_moves_to_the_highs_limit_is_refused_and_the_next_update_loads_again(self):
+        """A coefficient of 1e16 taken in place is refused as on a load, which HiGHS 1.15.1 took without an error and solved to unknown (PyPSA/linopy#1232)."""
+        spec = {
+            'parameters': {'a': {'dims': []}},
+            'variables': {'x': {'dims': [], 'bounds': {'lower': 0}}},
+            'constraints': {'c': {'dims': [], 'expression': 'a * x >= 0.001'}},
+            'objective': {'sense': 'minimize', 'expression': 'x'},
+        }
+        with sps.build(spec, {'a': pl.DataFrame({'value': [1.0]})}) as model:
+            model.solve().close()
+            with pytest.raises(sps.errors.SpecsolveError, match=r'refuses 1 constraint coefficient.*1e\+16.*1e\+15'):
+                model.update({'a': pl.DataFrame({'value': [1e16]})}).solve()
+            back = model.update({'a': pl.DataFrame({'value': [1.0]})}).solve()
+            assert back.objective == pytest.approx(0.001), (
+                'the solve after the refusal answers the model as updated back'
+            )
+            assert model.metrics().solver_instances == 2, (
+                'the refused push left no solver loaded, so the next solve loaded one'
+            )
+
 
 class TestWhatAnUpdateTakesAndLeaves:
     def test_a_update_takes_a_change_at_a_time_and_keeps_the_rest(self, dispatch_yaml, update_model):

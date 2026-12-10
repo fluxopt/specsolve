@@ -85,7 +85,7 @@ class TestTheCoefficientsHighsDrops:
         """The engine leaves a zero out before any sink, so only a direct call reaches the zero the check passes over."""
         import highspy
 
-        from specsolve._sinks.highs import _SMALLEST_MATRIX_VALUE, _warn_dropped
+        from specsolve._sinks.highs import _SMALLEST_MATRIX_VALUE, _assess_coefficients
 
         h = highspy.Highs()
         h.setOptionValue('small_matrix_value', _SMALLEST_MATRIX_VALUE)
@@ -94,7 +94,7 @@ class TestTheCoefficientsHighsDrops:
             SpecsolveWarning,
             match=re.escape('drops 1 constraint coefficient(s) with an absolute value in [5e-13, 5e-13]'),
         ):
-            _warn_dropped(h, coefficients, coefficients, 'constraint')
+            _assess_coefficients(h, coefficients, coefficients, 'constraint')
 
 
 # --- infeasible subsystem ---
