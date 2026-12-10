@@ -235,10 +235,10 @@ class InternalColumn(enum.StrEnum):
     """A row's sense as its [`SENSE_CODES`][specsolve._sinks.tables.SENSE_CODES] byte, as a solver is handed it."""
 
     SOLVER_COEFFICIENT = f'{RESERVED_PREFIX}solver_coefficient'
-    """A coefficient as a solver holds it, twice the model's own on a Hessian's diagonal, which a check of what the solver drops compares."""
+    """A coefficient as a solver holds it, twice the model's own on a Hessian's diagonal, which a check of what the solver drops or refuses compares."""
 
     ROW_COUNT = f'{RESERVED_PREFIX}row_count'
-    """How many rows share a key: a source's at one coordinate, more than one only where the source repeats it, or a constraint row's terms per variable."""
+    """How many rows share a key: a source's at one coordinate, more than one only where the source repeats it, or a constraint row's terms per variable; or how many coefficients a solver drops or refuses, by which (``.of(side)``)."""
 
     # ------------------------------------------------------------------
     # the one row of facts a collect reads off a table it builds
@@ -263,7 +263,7 @@ class InternalColumn(enum.StrEnum):
     """A key's largest value, by the key."""
 
     LOW = f'{RESERVED_PREFIX}low'
-    """The smallest magnitude among values: bare in a summary, of a variable's coefficients in a row or of those a solver drops; in a table's facts, the smallest finite one of a column's values on one side of zero, by the side and the column's number."""
+    """The smallest magnitude among values: bare in a summary, of a variable's coefficients in a row or of those a solver drops or refuses, by which (``.of(side)``); in a table's facts, the smallest finite one of a column's values on one side of zero, by the side and the column's number."""
 
     HIGH = f'{RESERVED_PREFIX}high'
     """The largest magnitude among values, as [`LOW`][specsolve._names.InternalColumn.LOW] is the smallest: bare in a summary, by the side and the column's number in a table's facts."""
