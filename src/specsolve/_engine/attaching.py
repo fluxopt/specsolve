@@ -20,7 +20,7 @@ from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
 from specsolve._engine.scope import Scope
 from specsolve._messages import coordinate_text
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -56,10 +56,12 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
             if p.dims:
                 product = label_product({d: data.dimensions[d] for d in p.dims})
                 whole = product.join(table.lazy(), on=list(p.dims), how='left', maintain_order='left')
-                value = pl.col(VALUE).fill_null(p.missing).cast(table.schema[VALUE])
+                value = pl.col(PublicColumn.VALUE).fill_null(p.missing).cast(table.schema[PublicColumn.VALUE])
                 table = whole.select(*p.dims, value).pipe(collected)
             elif not table.height:
-                table = pl.DataFrame({VALUE: [p.missing]}, schema={VALUE: table.schema[VALUE]})
+                table = pl.DataFrame(
+                    {PublicColumn.VALUE: [p.missing]}, schema={PublicColumn.VALUE: table.schema[PublicColumn.VALUE]}
+                )
             parameters[name], rows[name] = table.lazy(), table.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import polars as pl
 
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
@@ -332,7 +332,7 @@ class Solver(ABC):
 
 def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
     """One quantity a solver produced, in its own index, as a float column; ``None`` where it produced none."""
-    return None if values is None else pl.Series(VALUE, values, dtype=pl.Float64)
+    return None if values is None else pl.Series(PublicColumn.VALUE, values, dtype=pl.Float64)
 
 
 def _finite(bound: float | None) -> float | None:

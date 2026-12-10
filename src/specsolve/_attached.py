@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._collect import collected
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -185,10 +185,10 @@ class AttachedSources:
         position = self.positions(dims).of(lambda d: self.dimensions[d].position(pl.col(d)))
         table = (
             self.parameters[name]
-            .select(position.alias(InternalColumn.POSITION), pl.col(VALUE).cast(pl.Float64))
+            .select(position.alias(InternalColumn.POSITION), pl.col(PublicColumn.VALUE).cast(pl.Float64))
             .pipe(collected)
         )
-        at, values = table.get_column(InternalColumn.POSITION), table.get_column(VALUE)
+        at, values = table.get_column(InternalColumn.POSITION), table.get_column(PublicColumn.VALUE)
         if at.len() == size and (at == pl.int_range(size, dtype=pl.Int64, eager=True)).all():
             return values
         placed = pl.repeat(None, size, dtype=pl.Float64, eager=True).scatter(at, values)

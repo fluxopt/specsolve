@@ -38,7 +38,7 @@ from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, as_table, expression_node
 from specsolve._messages import unknown_name_message
-from specsolve._names import VALUE
+from specsolve._names import PublicColumn
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import refuse_unknown_sources, tidy_sources
 from specsolve._sweep.sweep import Sweep
@@ -1061,7 +1061,7 @@ def _refuse_unknown_statuses_of(tables: _StartTables) -> None:
     """
     for reader, named in tables.items():
         for name, (_, table) in named.items():
-            if reader != 'primal' and table is not None and VALUE in table.collect_schema().names():
+            if reader != 'primal' and table is not None and PublicColumn.VALUE in table.collect_schema().names():
                 refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
 
 

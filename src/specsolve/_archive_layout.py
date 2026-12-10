@@ -37,7 +37,7 @@ from specsolve._answer.layout import (
 )
 from specsolve._collect import collected
 from specsolve._inputs import as_program
-from specsolve._names import RESERVED_PREFIX, VALUE, InternalColumn
+from specsolve._names import RESERVED_PREFIX, InternalColumn, PublicColumn
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -389,7 +389,7 @@ def _declared_files(program: Program) -> Iterator[_Cataloged]:
 def _rows(head: tuple[object, ...], file: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
     """*head* once per column of labels *file* is written with, and once with no column where it has none."""
     written = parquet.scan(min(file.glob('*.parquet')) if file.is_dir() else file).collect_schema().names()
-    labels = [column for column in written if column != VALUE and not column.startswith(RESERVED_PREFIX)]
+    labels = [column for column in written if column != PublicColumn.VALUE and not column.startswith(RESERVED_PREFIX)]
     return [(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)]
 
 

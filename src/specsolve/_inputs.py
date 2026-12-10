@@ -21,7 +21,7 @@ from mathspec import to_spec
 from mathspec.program import Program
 
 from specsolve import _parquet as parquet
-from specsolve._names import VALUE, refuse_reserved, refuse_value
+from specsolve._names import PublicColumn, refuse_reserved, refuse_value
 from specsolve.errors import LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -224,7 +224,9 @@ def _series_to_table(series: pd.Series, dims: Sequence[str]) -> pd.DataFrame | N
     """A pandas Series with its one index level promoted to a column, or ``None`` where *dims* is not one dimension."""
     if len(dims) != 1:
         return None
-    return (series.rename_axis(dims[0]) if series.index.name is None else series).rename(VALUE).reset_index()
+    return (
+        (series.rename_axis(dims[0]) if series.index.name is None else series).rename(PublicColumn.VALUE).reset_index()
+    )
 
 
 #: The numpy datetime units polars reads; a coarser one is cast to microseconds without loss.

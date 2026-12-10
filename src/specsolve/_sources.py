@@ -20,7 +20,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import as_table, is_dense_array, is_multi_indexed
 from specsolve._messages import coordinates_text
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -95,7 +95,7 @@ def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[st
     wanted = (
         {name: [name] for name in program.dimensions}
         | {name: list(relation.roles) for name, relation in program.relations.items()}
-        | {name: [*p.dims, VALUE] for name, p in program.parameters.items()}
+        | {name: [*p.dims, PublicColumn.VALUE] for name, p in program.parameters.items()}
     )
     scans: dict[str, pl.LazyFrame] = {}
     for name, source in data.items():
@@ -417,7 +417,7 @@ def parameter_table(
         raise DataError(
             f"{kind} '{name}': a pandas Series with a MultiIndex is not a source. An index is "
             f'a pandas idea with no counterpart in the tables a build reads, and its depth is a '
-            f"second claim about what '{name}' is over. Pass a tidy table carrying {[*p.dims, VALUE]} — "
+            f"second claim about what '{name}' is over. Pass a tidy table carrying {[*p.dims, PublicColumn.VALUE]} — "
             f'series.reset_index() is the whole change.'
         )
     table = as_table(obj, p.dims)
@@ -438,10 +438,10 @@ def _spread(
                 else 'a sequence runs along one dimension'
             )
             raise DataError(
-                f"{kind} '{name}': {said}, and '{name}' is over {dims}. Pass a table with columns {[*dims, VALUE]} instead."
+                f"{kind} '{name}': {said}, and '{name}' is over {dims}. Pass a table with columns {[*dims, PublicColumn.VALUE]} instead."
             )
         if isinstance(obj, Mapping):
-            return pl.LazyFrame({dims[0]: list(obj.keys()), VALUE: list(obj.values())})
+            return pl.LazyFrame({dims[0]: list(obj.keys()), PublicColumn.VALUE: list(obj.values())})
         labels, values = _labels(name, dims[0], sources, kind), list(obj)
         if len(values) != len(labels):
             raise DataError(
@@ -449,11 +449,11 @@ def _spread(
                 f"'{dims[0]}' labels. A sequence is positional, so it must have "
                 f'one value per label, in label order.'
             )
-        return pl.LazyFrame({dims[0]: labels, VALUE: values})
+        return pl.LazyFrame({dims[0]: labels, PublicColumn.VALUE: values})
     raise DataError(
         f"{kind} '{name}': cannot adapt {type(obj).__name__} to a tidy "
         f'table — pass any table polars can read with columns '
-        f'{[*dims, VALUE]} (polars, pyarrow, pandas), a parquet path, or the '
+        f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a parquet path, or the '
         f'plain-Python shapes: a dict, a sequence, or one number.'
     )
 
@@ -466,7 +466,7 @@ def _broadcast(
     spread = pl.LazyFrame({InternalColumn.UNIT: [0]})
     for dim in dims:
         spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
-    return spread.drop(InternalColumn.UNIT).with_columns(pl.lit(value, dtype=dtype).alias(VALUE))
+    return spread.drop(InternalColumn.UNIT).with_columns(pl.lit(value, dtype=dtype).alias(PublicColumn.VALUE))
 
 
 def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> pl.Series:
@@ -493,7 +493,10 @@ def least_value(program: Program, sources: Mapping[str, Source], name: str) -> i
         least = min(map(float, obj), default=None)  # pyrefly: ignore[bad-argument-type]  — a parameter's sequence holds numbers; a label sequence is a dimension's
     else:
         least = (
-            parameter_table(name, program.parameters[name], obj, {}).select(pl.col(VALUE).min()).pipe(collected).item()
+            parameter_table(name, program.parameters[name], obj, {})
+            .select(pl.col(PublicColumn.VALUE).min())
+            .pipe(collected)
+            .item()
         )
     return 0 if least is None else int(least)
 
@@ -511,12 +514,12 @@ def checked_parameter(
     which polars types ``Null``, is told it has no values rather than the
     wrong kind.
     """
-    wanted = [*p.dims, VALUE]
+    wanted = [*p.dims, PublicColumn.VALUE]
     available = table.collect_schema().names()
     if missing := set(wanted) - set(available):
         raise DataError(
             f"source for {kind} '{name}' is missing columns {sorted(missing)} "
-            f'(need dimensions {list(p.dims)} plus {VALUE!r}; has {available}). Rename them to '
+            f'(need dimensions {list(p.dims)} plus {PublicColumn.VALUE!r}; has {available}). Rename them to '
             f'the declared dimensions, or drop the index names to attach positionally.'
         )
     over = [(d, d) for d in p.dims]
@@ -540,10 +543,10 @@ def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame,
 
 def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
     """Refuse a row with a null or NaN value: the absence of a value is the absence of its row."""
-    values = table.get_column(VALUE)
+    values = table.get_column(PublicColumn.VALUE)
     if not (gaps := values.null_count() + (int(values.is_nan().sum()) if values.dtype.is_float() else 0)):
         return
-    value = pl.col(VALUE)
+    value = pl.col(PublicColumn.VALUE)
     gap = value.is_null() | value.is_nan() if values.dtype.is_float() else value.is_null()
     shown = coordinates_text(p.dims, table.filter(gap).select(p.dims).head(3).rows()) if p.dims else ''
     at = f': {shown}' if shown else ''
@@ -551,7 +554,7 @@ def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: st
         f"{kind} '{name}' carries {gaps} row(s) with no value — null or NaN{at}. "
         f'In long form the absence of a value is the absence of the row, and such a row '
         f'says the coordinate exists and denies it in the same breath.\n'
-        f'  Drop them     polars .drop_nulls({VALUE!r}).drop_nans({VALUE!r}), pandas .dropna(subset=[{VALUE!r}])\n'
+        f'  Drop them     polars .drop_nulls({PublicColumn.VALUE!r}).drop_nans({PublicColumn.VALUE!r}), pandas .dropna(subset=[{PublicColumn.VALUE!r}])\n'
         f'  Supply them   if a number was what was meant'
     )
 
@@ -578,7 +581,7 @@ def declared_dtype_of(column: pl.DataType) -> str | None:
 
 def _refuse_another_value_dtype(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
     """Refuse values of another type than the entry declares; an ``int`` serving a ``float`` is the one widening."""
-    column = table.schema[VALUE]
+    column = table.schema[PublicColumn.VALUE]
     if column in ACCEPTED_VALUE_TYPES[p.dtype]:
         return
     arrived = declared_dtype_of(column) or str(column)

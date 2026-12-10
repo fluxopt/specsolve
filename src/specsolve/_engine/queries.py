@@ -45,7 +45,7 @@ from specsolve._engine.terms import (
     where_present,
 )
 from specsolve._messages import negative_window_message
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -91,10 +91,10 @@ def _refuse_a_negative_window(scope: Scope, width: str) -> None:
     Raises:
         DataError: Naming the parameter and its negative values.
     """
-    widths = scope.attached.parameters[width].select(pl.col(VALUE))
-    negative = widths.filter(pl.col(VALUE) < 0).unique().sort(VALUE).pipe(collected)
+    widths = scope.attached.parameters[width].select(pl.col(PublicColumn.VALUE))
+    negative = widths.filter(pl.col(PublicColumn.VALUE) < 0).unique().sort(PublicColumn.VALUE).pipe(collected)
     if negative.height:
-        raise DataError(negative_window_message(width, negative[VALUE].to_list()))
+        raise DataError(negative_window_message(width, negative[PublicColumn.VALUE].to_list()))
 
 
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
@@ -217,7 +217,7 @@ class QueryBuilder:
         """
         dims = self.scope.program.parameters[name].dims
         table = self.scope.attached.parameters[name].select(
-            *dims, pl.col(VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+            *dims, pl.col(PublicColumn.VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT_TERM)
         )
         present = (
             table.select(*dims)

@@ -28,16 +28,7 @@ from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
-from specsolve._names import (
-    BOUND_SIDE,
-    ROW_CONSTANT,
-    ROW_SENSE,
-    TERM_COEFFICIENT,
-    TERM_COORDINATE,
-    TERM_VARIABLE,
-    VALUE,
-    InternalColumn,
-)
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.writers import Names
@@ -50,7 +41,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import BuiltModel
     from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Ints, SinkTables
 
 #: How an expression the caller writes is compiled to a program node.
 type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
@@ -76,15 +67,21 @@ def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> Const
     stated = model.tables.rows.slice(at, 1)
     named = [
         table.select(
-            pl.lit(variable).alias(TERM_VARIABLE),
-            coordinate_expr(table.drop(InternalColumn.COEFFICIENT).schema).alias(TERM_COORDINATE),
-            pl.col(InternalColumn.COEFFICIENT).alias(TERM_COEFFICIENT),
+            pl.lit(variable).alias(PublicColumn.VARIABLE),
+            coordinate_expr(table.drop(InternalColumn.COEFFICIENT).schema).alias(PublicColumn.COORDINATE),
+            pl.col(InternalColumn.COEFFICIENT).alias(PublicColumn.COEFFICIENT),
         )
         for variable, table in _members(
             model.attached, model.variables, coefficients, InternalColumn.COL, (InternalColumn.COEFFICIENT,)
         ).items()
     ]
-    empty = pl.DataFrame(schema={TERM_VARIABLE: pl.String, TERM_COORDINATE: pl.String, TERM_COEFFICIENT: pl.Float64})
+    empty = pl.DataFrame(
+        schema={
+            PublicColumn.VARIABLE: pl.String,
+            PublicColumn.COORDINATE: pl.String,
+            PublicColumn.COEFFICIENT: pl.Float64,
+        }
+    )
     return ConstraintRow(
         name=name,
         coordinate=ordered,
@@ -139,30 +136,34 @@ def _label(name: str, dim: str, value: object, dtype: pl.DataType) -> pl.Expr:
 
 
 def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
-    """*found*'s solver indices as the entries and coordinates that built them, a row with its sense and constant, a bound with its side and value."""
+    """*found*'s solver indices as the entries and coordinates that built them, a row with its constant and its constraint's sense, a bound with its value."""
     rows = pl.DataFrame({InternalColumn.ROW: found.rows}).join(
         model.tables.rows.select(
             pl.col(InternalColumn.ROW).cast(pl.Int64),
-            pl.col(InternalColumn.SENSE).cast(pl.String).alias(ROW_SENSE),
-            pl.col(InternalColumn.CONSTANT).alias(ROW_CONSTANT),
+            pl.col(InternalColumn.SENSE).cast(pl.String),
+            pl.col(InternalColumn.CONSTANT).alias(PublicColumn.VALUE),
         ),
         on=InternalColumn.ROW,
     )
-    columns = model.tables.cols
-    bounds = pl.concat(
-        [
-            pl.DataFrame({InternalColumn.COL: at, VALUE: columns[column].gather(at)}).select(
-                InternalColumn.COL, pl.lit(side).alias(BOUND_SIDE), VALUE
-            )
-            for side, column, at in (
-                ('lower', InternalColumn.LB, found.lower),
-                ('upper', InternalColumn.UB, found.upper),
-            )
-        ]
+    stated = _members(
+        model.attached, model.constraints, rows, InternalColumn.ROW, (InternalColumn.SENSE, PublicColumn.VALUE)
     )
+    senses = {}
+    for name, table in stated.items():
+        compared = table[InternalColumn.SENSE].unique().to_list()
+        assert len(compared) == 1, f"every row of constraint '{name}' compares one way"
+        senses[name] = compared[0]
+    columns = model.tables.cols
+
+    def bounds(column: str, at: Ints) -> dict[str, pl.DataFrame]:
+        found_at = pl.DataFrame({InternalColumn.COL: at, PublicColumn.VALUE: columns[column].gather(at)})
+        return _members(model.attached, model.variables, found_at, InternalColumn.COL, (PublicColumn.VALUE,))
+
     return InfeasibleSubsystem(
-        constraints=_members(model.attached, model.constraints, rows, InternalColumn.ROW, (ROW_SENSE, ROW_CONSTANT)),
-        bounds=_members(model.attached, model.variables, bounds, InternalColumn.COL, (BOUND_SIDE, VALUE)),
+        constraints={name: table.drop(InternalColumn.SENSE) for name, table in stated.items()},
+        senses=senses,
+        lower=bounds(InternalColumn.LB, found.lower),
+        upper=bounds(InternalColumn.UB, found.upper),
     )
 
 
@@ -255,7 +256,7 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
     ):
         reduced += summed(table[InternalColumn.SMALLER_COL], weights * x[table[InternalColumn.LARGER_COL].to_numpy()])
         reduced += summed(table[InternalColumn.LARGER_COL], weights * x[table[InternalColumn.SMALLER_COL].to_numpy()])
-    return pl.Series(VALUE, reduced, dtype=pl.Float64)
+    return pl.Series(PublicColumn.VALUE, reduced, dtype=pl.Float64)
 
 
 def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
@@ -264,7 +265,7 @@ def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
     gap = rows.constant - activity.to_numpy()
     sense = rows.sense
     slack = np.where(sense == SENSE_CODES['<='], gap, np.where(sense == SENSE_CODES['>='], -gap, -np.abs(gap)))
-    return pl.Series(VALUE, slack, dtype=pl.Float64)
+    return pl.Series(PublicColumn.VALUE, slack, dtype=pl.Float64)
 
 
 def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSources, dims: Sequence[str]) -> F:
@@ -296,19 +297,19 @@ def reordered(
             )
         dims = placement.dims
         if not dims:
-            aligned.append(stored[VALUE])
+            aligned.append(stored[PublicColumn.VALUE])
             continue
         order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(
             InternalColumn.INDEX_ORDER
         )
         joined = order.join(stored, on=list(dims), how='left').sort(InternalColumn.INDEX_ORDER)
-        if joined[VALUE].null_count():
+        if joined[PublicColumn.VALUE].null_count():
             raise SpecsolveError(
                 f"the saved answer's '{name}' table does not cover every coordinate this model builds, so it "
                 f'is not an answer to this model. Re-solve rather than read.'
             )
-        aligned.append(joined[VALUE])
-    return pl.concat(aligned) if aligned else pl.Series(VALUE, [], dtype=pl.Float64)
+        aligned.append(joined[PublicColumn.VALUE])
+    return pl.concat(aligned) if aligned else pl.Series(PublicColumn.VALUE, [], dtype=pl.Float64)
 
 
 def expressions_of(
@@ -377,9 +378,9 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     refuse_undefined(collected_all(counted), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
-    out = added.select(InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT_TERM).alias(VALUE)).pipe(
-        collected
-    )
+    out = added.select(
+        InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT_TERM).alias(PublicColumn.VALUE)
+    ).pipe(collected)
     ordered = conditions.in_position_order(out, InternalColumn.EXPRESSION_ROW).drop(InternalColumn.EXPRESSION_ROW)
     return _as_strings(ordered, builder.scope.attached, dims)
 
@@ -405,18 +406,19 @@ def _place(value: pl.Expr, *targets: _StartTarget) -> None:
     placed = 0
     for target in targets:
         into = target.into
-        positions = pl.Series(VALUE, np.arange(len(into), dtype=np.int64))
+        positions = pl.Series(PublicColumn.VALUE, np.arange(len(into), dtype=np.int64))
         for name, placement in target.placements.items():
             dims = list(placement.dims)
             before = target.given.get(name)
-            if before is None or set(before.collect_schema().names()) != {*dims, VALUE}:
+            if before is None or set(before.collect_schema().names()) != {*dims, PublicColumn.VALUE}:
                 continue
             here = placement.by_coordinate(positions).select(
-                *(pl.col(dim).cast(pl.String) for dim in dims), pl.col(VALUE).alias(InternalColumn.INDEX_ORDER)
+                *(pl.col(dim).cast(pl.String) for dim in dims),
+                pl.col(PublicColumn.VALUE).alias(InternalColumn.INDEX_ORDER),
             )
             given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
             found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
-            into[found[InternalColumn.INDEX_ORDER].to_numpy()] = found[VALUE].to_numpy()
+            into[found[InternalColumn.INDEX_ORDER].to_numpy()] = found[PublicColumn.VALUE].to_numpy()
             placed += found.height
     if not placed:
         raise SpecsolveError(
@@ -494,7 +496,7 @@ def result(
 def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, pl.LazyFrame]:
     """The tables of output *kind*, empty where a vector it needs is absent."""
     activity, basis = answer.activity, answer.basis
-    statuses = BASIS_STATUSES.categories.cast(BASIS_STATUSES).alias(VALUE)
+    statuses = BASIS_STATUSES.categories.cast(BASIS_STATUSES).alias(PublicColumn.VALUE)
     match kind:
         case 'activity':
             return _per_entry(model, 'constraints', activity)
@@ -625,7 +627,7 @@ def matched_start(
     if not given.get('primal'):
         raise SpecsolveError(_nothing_to_start_message(discrete))
     values = np.full(model.tables.column_count, np.nan)
-    _place(pl.col(VALUE).cast(pl.Float64), _StartTarget(values, model.variables, given['primal']))
+    _place(pl.col(PublicColumn.VALUE).cast(pl.Float64), _StartTarget(values, model.variables, given['primal']))
     if not discrete:
         _refuse_an_lp_start_the_solver_cannot_take(solver_name, values)
     return values
@@ -641,7 +643,7 @@ def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows:
     column_statuses = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
     row_statuses = np.full(tables.row_count, BASIC, dtype=np.int8)
     _place(
-        pl.col(VALUE).cast(BASIS_STATUSES).to_physical(),
+        pl.col(PublicColumn.VALUE).cast(BASIS_STATUSES).to_physical(),
         _StartTarget(column_statuses, model.variables, columns),
         _StartTarget(row_statuses, model.constraints, rows),
     )

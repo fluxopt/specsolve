@@ -20,7 +20,7 @@ from specsolve._attached import AttachedSources, Dimension, Positions, label_pro
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sources import checked_parameter, parameter_table
 from specsolve.errors import DataError, SpecsolveError
@@ -81,7 +81,7 @@ def _encoded_parameter(
 ) -> pl.DataFrame:
     """One parameter's tidy table in its dimensions' types, a ``float``'s values as ``Float64``, refused where it does not fit."""
     table = _in_dimension_types(tidy, [(d, d) for d in p.dims], dimensions)
-    table = table.with_columns(pl.col(VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
+    table = table.with_columns(pl.col(PublicColumn.VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
     lap('attach', 'encode', name)
     _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy, table, dimensions)
     if p.missing == 'refused':
@@ -120,7 +120,9 @@ def read_start(
 
 def refuse_unknown_statuses(kind: str, name: str, table: pl.DataFrame | pl.LazyFrame) -> None:
     """Refuse a basis status outside [`BASIS_STATUSES`][]."""
-    statuses = table.lazy().select(pl.col(VALUE).cast(pl.String).unique()).pipe(collected)[VALUE]
+    statuses = (
+        table.lazy().select(pl.col(PublicColumn.VALUE).cast(pl.String).unique()).pipe(collected)[PublicColumn.VALUE]
+    )
     if unknown := sorted(set(statuses.drop_nulls()) - set(BASIS_STATUSES.categories)):
         raise SpecsolveError(
             f"{kind} '{name}' gives the basis status {', '.join(map(repr, unknown))}, and a status is one of "

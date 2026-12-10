@@ -19,7 +19,7 @@ from specsolve._engine.relations import Grouping, mapping, relation_join
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.terms import Presence, where_present
 from specsolve._messages import position_out_of_range_message, short_groups_message
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -107,7 +107,7 @@ def query_condition(
 ) -> tuple[pl.LazyFrame, pl.Expr]:
     """*table* with the condition's leaves joined on, and the condition as a boolean expression.
 
-    *table* already holds parameter *carried* under [`VALUE`][]. A name on the ``AND``
+    *table* already holds parameter *carried* under [`PublicColumn.VALUE`][specsolve._names.PublicColumn.VALUE]. A name on the ``AND``
     spine whose absence alone makes the mask false is inner- or semi-joined.
     No join maintains order: its reader verifies it ([`in_position_order`][]).
     """
@@ -116,7 +116,7 @@ def query_condition(
     certain = frozenset(name for name in names if _false_without_a_row(mask, name, scope))
     query = _ConditionQuery(scope, table, dims, certain)
     if carried is not None:
-        query.once(InternalColumn.WHERE_PARAMETER, carried, lambda f, column: f.rename({VALUE: column}))
+        query.once(InternalColumn.WHERE_PARAMETER, carried, lambda f, column: f.rename({PublicColumn.VALUE: column}))
     condition = query.condition(mask.root)
     return query.table, condition
 

@@ -15,7 +15,7 @@ from mathspec import program
 from specsolve._collect import collected
 from specsolve._engine.scope import join_on
 from specsolve._engine.terms import Presence, Term, refuse_a_term_without_the_dims
-from specsolve._names import VALUE, InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -194,7 +194,9 @@ def window_term(scope: Scope, p: Term, s: program.WindowSum, context: str) -> Te
 def _lags(scope: Scope, s: program.WindowSum) -> pl.LazyFrame:
     """[`InternalColumn.LAG`][], every lag up to the widest window the data asks for, and no more than the dimension has positions."""
     if isinstance(s.width, str):
-        widest = int(scope.attached.parameters[s.width].select(pl.col(VALUE).max()).pipe(collected).item() or 0)
+        widest = int(
+            scope.attached.parameters[s.width].select(pl.col(PublicColumn.VALUE).max()).pipe(collected).item() or 0
+        )
     else:
         widest = s.width
     return pl.LazyFrame(
@@ -363,6 +365,6 @@ class _Amount:
         keys = [grouping.columns.get(d, d) for d in dims]
         table = scope.attached.parameters[name].select(
             *(pl.col(d).alias(key) for d, key in zip(dims, keys, strict=True)),
-            pl.col(VALUE).cast(pl.Int64).alias(column),
+            pl.col(PublicColumn.VALUE).cast(pl.Int64).alias(column),
         )
         return cls(table, keys)
