@@ -157,64 +157,72 @@ def solve_over(
     slicing = slice_sources(spec, sources, axis)
     spec, sources, program, keys, slices = slicing.spec, slicing.sources, slicing.program, slicing.keys, slicing.slices
     starts = slice_starts(start, axis, slices, program)
-
-    def folded(on_disk: SliceFiles | None) -> Sweep:
-        """Every slice's answer absorbed in slice order, whatever a slice raises noting the slice.
-
-        Closing the stream releases the serial fold's model. An archived sweep
-        reads its tables and reasons off the archive, so a resume counts the
-        slices it reads back.
-        """
-        if executor is None:
-            answered = _serially(spec, slices, options, slicing.carry, on_disk, starts)
-        else:
-            answered = _pooled(executor, spec, slices, options, on_disk, starts)
-        rows: list[Record] = []
-        taken: list[Metrics] = []
-        tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
-        reasons: Reasons = {}
-        with closing(answered) as stream:
-            try:
-                for key, answer in stream:
-                    reasons = merged_reasons(reasons, answer.reasons)
-                    named = answer.sliced(keys, key)
-                    assert named.metrics is not None, 'a slice is solved, and a solve always hands back its metrics'
-                    rows.append(named.record)
-                    taken.append(named.metrics)
-                    for kind, produced in named.tables.items() if on_disk is None else ():
-                        for name, keyed in produced.items():
-                            tables[kind][name].append(keyed)
-            except Exception as exc:
-                exc.add_note(f'in slice {slices[len(rows)].key!r} ({len(rows) + 1} of {len(slices)})')
-                raise
-        ran = keys[: len(rows)]
-        if on_disk is None:
-            per_name = _collected_per_name(tables)
-        else:
-            per_name = slice_tables(on_disk.directory, eager=False)
-            reasons = read_reasons(on_disk.directory)
-        return Sweep(
-            key_name=keys.name,
-            records=_by_slice(rows, RECORD_SCHEMA, ran),
-            metrics=_by_slice(taken, METRICS_SCHEMA, ran),
-            spec=spec,
-            axis=axis,
-            _slices=per_name,
-            _reasons=reasons,
-            _stitch=slicing.stitch,
-            _outputs=options.outputs,
-        )
-
     if out is None:
-        return folded(None)
+        return _folded(slicing, axis, options, starts, executor, None)
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = _archived_sources(program, axis, sources, slices[0].sources)
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as (answer, write):
-        on_disk = SliceFiles(answer, keys, write)
-        sweep = replace(folded(on_disk), sources=carried_sources(out, tables))
+        sweep = _folded(slicing, axis, options, starts, executor, SliceFiles(answer, keys, write))
+        sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
     return sweep
+
+
+def _folded(
+    slicing: Slicing,
+    axis: Axis,
+    options: SolveOptions,
+    starts: Sequence[Start | Literal['previous'] | None],
+    executor: Executor | None,
+    on_disk: SliceFiles | None,
+) -> Sweep:
+    """Every slice's answer absorbed in slice order, whatever a slice raises noting the slice.
+
+    Closing the stream releases the serial fold's model. An archived sweep
+    reads its tables and reasons off the archive, so a resume counts the
+    slices it reads back.
+    """
+    spec, slices, keys = slicing.spec, slicing.slices, slicing.keys
+    if executor is None:
+        answered = _serially(spec, slices, options, slicing.carry, on_disk, starts)
+    else:
+        answered = _pooled(executor, spec, slices, options, on_disk, starts)
+    rows: list[Record] = []
+    taken: list[Metrics] = []
+    tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
+    reasons: Reasons = {}
+    with closing(answered) as stream:
+        try:
+            for key, answer in stream:
+                reasons = merged_reasons(reasons, answer.reasons)
+                named = answer.sliced(keys, key)
+                assert named.metrics is not None, 'a slice is solved, and a solve always hands back its metrics'
+                rows.append(named.record)
+                taken.append(named.metrics)
+                for kind, produced in named.tables.items() if on_disk is None else ():
+                    for name, keyed in produced.items():
+                        tables[kind][name].append(keyed)
+        except Exception as exc:
+            exc.add_note(f'in slice {slices[len(rows)].key!r} ({len(rows) + 1} of {len(slices)})')
+            raise
+    ran = keys[: len(rows)]
+    if on_disk is None:
+        per_name = _collected_per_name(tables)
+    else:
+        per_name = slice_tables(on_disk.directory, eager=False)
+        reasons = read_reasons(on_disk.directory)
+    return Sweep(
+        key_name=keys.name,
+        records=_by_slice(rows, RECORD_SCHEMA, ran),
+        metrics=_by_slice(taken, METRICS_SCHEMA, ran),
+        spec=spec,
+        axis=axis,
+        _slices=per_name,
+        _reasons=reasons,
+        _stitch=slicing.stitch,
+        _outputs=options.outputs,
+    )
 
 
 def slice_starts(
