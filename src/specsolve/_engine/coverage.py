@@ -27,7 +27,7 @@ from specsolve._engine.conditions import narrowed
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.terms import constant_scalar
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
-from specsolve._names import CONSTANT, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks.tables import SENSE
 from specsolve.errors import DataError
 
@@ -65,10 +65,11 @@ def undefined_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collecti
     """
     if not divisors:
         return []
-    cval = pl.col(CONSTANT)
+    cval = pl.col(InternalColumn.CONSTANT_TERM)
     return [
         table.select(
-            cval.null_count().alias('#null'), cval.cast(pl.Float64).is_finite().not_().sum().alias('#non_finite')
+            cval.null_count().alias(InternalColumn.NULLS),
+            cval.cast(pl.Float64).is_finite().not_().sum().alias(InternalColumn.NON_FINITE),
         )
         for table in tables
     ]
@@ -90,8 +91,8 @@ def refuse_undefined_constants(
     Raises:
         DataError: Naming *divisors* and the count of undefined values.
     """
-    undefined = sum(int(count.item(0, '#null')) for count in counts)
-    non_finite = sum(int(count.item(0, '#non_finite')) for count in counts)
+    undefined = sum(int(count.item(0, InternalColumn.NULLS)) for count in counts)
+    non_finite = sum(int(count.item(0, InternalColumn.NON_FINITE)) for count in counts)
     _refuse_undefined(undefined, non_finite, divisors, subject, message)
 
 
@@ -119,7 +120,7 @@ def narrowed_to_rows(rows: pl.LazyFrame, terms: Sequence[Term]) -> list[pl.LazyF
     return [
         p.table.join(rows.select(*p.dims), on=list(p.dims), how='semi')
         if p.dims
-        else p.table.join(rows.select(ROW).head(1), how='cross')
+        else p.table.join(rows.select(InternalColumn.ROW).head(1), how='cross')
         for p in terms
     ]
 
@@ -150,25 +151,25 @@ def constant_query(
     gaps: dict[str, frozenset[str]] = {}
     carrier = rows
     for i, p in enumerate(terms):
-        column = f'__const {i}__'
-        aggregated = constant_scalar(p).rename({CONSTANT: column})
+        column = InternalColumn.CONSTANT_TERM.of(i)
+        aggregated = constant_scalar(p).rename({InternalColumn.CONSTANT_TERM: column})
         carrier = join_on(carrier, aggregated, p.dims, 'left')
         accumulated = accumulated - pl.col(column).fill_null(0.0)
         if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):
             continue
         gap = pl.col(column).is_null()
         if p.region is not None:
-            inside = f'__inside {i}__'
+            inside = InternalColumn.IN_REGION.of(i)
             claimed = narrowed(scope, c.dims, p.region).select(*c.dims).with_columns(pl.lit(True).alias(inside))
             carrier = join_on(carrier, claimed, c.dims, 'left')
             gap = gap & pl.col(inside).fill_null(False)
-        carrier = carrier.with_columns(gap.alias(f'__gap {i}__'))
-        gaps[f'__gap {i}__'] = p.parameters
+        carrier = carrier.with_columns(gap.alias(InternalColumn.UNCOVERED.of(i)))
+        gaps[InternalColumn.UNCOVERED.of(i)] = p.parameters
 
     built = carrier.select(
-        ROW,
-        pl.lit(c.sense, dtype=SENSE).alias('sense'),
-        accumulated.cast(pl.Float64).alias('constant'),
+        InternalColumn.ROW,
+        pl.lit(c.sense, dtype=SENSE).alias(InternalColumn.SENSE),
+        accumulated.cast(pl.Float64).alias(InternalColumn.CONSTANT),
         *gaps,
     )
     return built, gaps

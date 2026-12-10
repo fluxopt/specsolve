@@ -386,8 +386,9 @@ solve's vectors out as a `Result`. `scope.py` sits under them all. `Model`
 **`AttachedSources` and `BuiltModel` are frozen**, so a build that raises
 leaves no model.
 
-**Tables are tidy.** The engine's own columns are named once, in `_names.py`,
-under the `specsolve_` prefix a dimension cannot take. Parameters are
+**Tables are tidy.** Every column specsolve names itself is an
+[internal column](#internal-names), under the `specsolve_` prefix a dimension
+cannot take. Parameters are
 `(dims…, value)`. A variable's index table is `(dims…, COL)`. A linear expression is `(dims…, COL, COEFF)` plus a
 constant term. An absent coordinate is a missing row, and broadcasting is a join.
 
@@ -434,7 +435,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
 | `_collect.py` | how polars materialises a lazy table |
 | `_parquet.py` | every parquet file, through polars, or pyarrow where polars has none |
-| `_names.py` | the columns specsolve writes beside a spec's own |
+| `_names.py` | the columns specsolve writes beside a spec's own, and every internal column |
 | `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension with what turns a label into its position, and the one row-major rule |
 | `_messages.py` | a wording two modules raise |
 | `_engine/scope.py` | the program, its attached data, the variables' index tables built so far and the coordinates each condition admits |
@@ -543,6 +544,18 @@ The names the code uses for its own parts. The names a caller meets are in
   the other dimensions. Where an entry is built, which rows a
   `missing: absent` parameter has and what a `cases:` region claims are each
   a presence (`terms.py`).
+
+**Internal column**
+: A column specsolve names itself, a member of `_names.InternalColumn`: a dimension
+  table's label and position, the sink tables' columns, the archive's run,
+  and every column a build adds for a while and drops. One of several is told
+  apart by `InternalColumn.of`. The suite refuses such a name spelled, or built
+  from the prefix, anywhere else. A caller sees one only in an archive: the
+  run stamp, beside every table's dimensions there. Every other column a caller sees in a table shaped by a spec is
+  a plain word, a member of `_names.PublicColumn`: `value`, which a caller
+  writes in a source table and reads in every table an answer comes back as,
+  and is the one name a dimension is refused, and a constraint row's
+  `variable`, `coordinate` and `coefficient`, which a caller only reads.
 
 **Carrier**
 : A table of one row per coordinate that values are joined onto: a

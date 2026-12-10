@@ -23,7 +23,7 @@ from specsolve import _parquet as parquet
 from specsolve._answer import WHOLE, Answer
 from specsolve._answer.outputs import is_output, kinds_of
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record, installed_version
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve.errors import LayoutError
 
 if TYPE_CHECKING:
@@ -228,7 +228,7 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
 def saved_tables(under: Path, *, eager: bool) -> dict[str, pl.LazyFrame]:
     """Every ``<name>.parquet`` under *under*, keyed by name; empty where *under* does not exist.
 
-    An archive's [`RUN`][] column is left on disk, so a table read out of one
+    An archive's [`InternalColumn.RUN`][] column is left on disk, so a table read out of one
     equals the table the solve returned.
 
     Args:
@@ -239,7 +239,7 @@ def saved_tables(under: Path, *, eager: bool) -> dict[str, pl.LazyFrame]:
     if not under.is_dir():
         return {}
     return {
-        file.stem: (parquet.read(file).lazy() if eager else parquet.scan(file)).drop(RUN, strict=False)
+        file.stem: (parquet.read(file).lazy() if eager else parquet.scan(file)).drop(InternalColumn.RUN, strict=False)
         for file in sorted(under.glob('*.parquet'))
     }
 

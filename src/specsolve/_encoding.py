@@ -20,7 +20,7 @@ from specsolve._attached import AttachedSources, Dimension, Positions, label_pro
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
-from specsolve._names import VALUE
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sources import checked_parameter, parameter_table
 from specsolve.errors import DataError
 
@@ -82,7 +82,7 @@ def encoded(
                 given[name] = last.given[name]
             continue
         table = _in_dimension_types(tidy[name], [(d, d) for d in p.dims], dimensions)
-        table = table.with_columns(pl.col(VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
+        table = table.with_columns(pl.col(PublicColumn.VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
         lap('attach', 'encode', name)
         _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy[name], table, dimensions)
         if p.missing == 'refused':
@@ -152,7 +152,9 @@ def _refuse_a_relation_that_does_not_fit(
     """
     key = list(relation.key)
     if tidy.select(key).is_duplicated().any():
-        twice = tidy.group_by(key).len().filter(pl.col('len') > 1).sort(key)
+        twice = (
+            tidy.group_by(key).len(name=InternalColumn.ROW_COUNT).filter(pl.col(InternalColumn.ROW_COUNT) > 1).sort(key)
+        )
         shown = coordinates_text(key, twice.select(key).head(5).rows())
         if relation.values:
             raise DataError(
@@ -215,9 +217,14 @@ def _refuse_unknown_or_repeated_coordinates(
     repeated = table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
     if not repeated:
         return
-    duplicated = tidy.group_by(dims).agg(pl.len().alias('#rows')).filter(pl.col('#rows') > 1).head(3)
+    duplicated = (
+        tidy.group_by(dims)
+        .agg(pl.len().alias(InternalColumn.ROW_COUNT))
+        .filter(pl.col(InternalColumn.ROW_COUNT) > 1)
+        .head(3)
+    )
     shown = '; '.join(
-        f'{coordinate_text({d: row[d] for d in dims})} ({row["#rows"]} rows)'
+        f'{coordinate_text({d: row[d] for d in dims})} ({row[InternalColumn.ROW_COUNT]} rows)'
         for row in duplicated.iter_rows(named=True)
     )
     raise DataError(

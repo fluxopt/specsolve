@@ -13,7 +13,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._names import COEFF, COL, COL_L, COL_R, ROW
+from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.text import NUMBERED, Names, append_lines, chunk_key, digits, number
@@ -48,17 +48,21 @@ EMIT_BUDGET = 2_000_000
 def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
     """Write the model as LP text, its columns and rows called what *names* calls them."""
     path = Path(path)
-    objective = tables.obj.lazy().sort(COL).select(_term(pl.col(COEFF), pl.col(COL), names))
+    objective = (
+        tables.obj.lazy()
+        .sort(InternalColumn.COL)
+        .select(_term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names))
+    )
     bounds = (
         tables.cols.lazy()
-        .with_row_index(COL)
+        .with_row_index(InternalColumn.COL)
         .select(
             pl.concat_str(
-                _bound(pl.col('lb'), '-infinity').alias('lb'),
-                pl.lit(' <= ').alias('open'),
-                names.column(pl.col(COL)),
-                pl.lit(' <= ').alias('close'),
-                _bound(pl.col('ub'), '+infinity').alias('ub'),
+                _bound(pl.col(InternalColumn.LB), '-infinity'),
+                pl.lit(' <= '),
+                names.column(pl.col(InternalColumn.COL)),
+                pl.lit(' <= '),
+                _bound(pl.col(InternalColumn.UB), '+infinity'),
             )
         )
     )
@@ -85,11 +89,13 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
         append_lines(bounds, f)
 
         for domain, keyword in _LP_DOMAIN_SECTION.items():
-            chosen = tables.cols.lazy().with_row_index(COL).filter(pl.col('vtype') == domain)
+            chosen = (
+                tables.cols.lazy().with_row_index(InternalColumn.COL).filter(pl.col(InternalColumn.DOMAIN) == domain)
+            )
             if chosen.select(pl.len()).pipe(collected).item() == 0:
                 continue
             f.write(f'\n{keyword}\n'.encode())
-            append_lines(chosen.select(names.column(pl.col(COL))), f)
+            append_lines(chosen.select(names.column(pl.col(InternalColumn.COL))), f)
 
         if tables.sos.height:
             f.write(b'\nsos\n')
@@ -101,7 +107,7 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
 def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Every quadratic constraint, ``c7: +1 x0 + [ 2 x0 * x1 ] >= 4``, as one sorted table.
 
-    A line's key is ``(row, part, at)``: ``part`` orders header, linear terms,
+    A line's order is ``(row, part, at)``: ``part`` orders header, linear terms,
     bracket, pairs and footer within a row, and ``at`` orders lines within a
     part — a term by its column, a pair by its place in ``qmatrix``, which
     arrives ordered. Not doubled: the format divides only the objective's
@@ -111,28 +117,33 @@ def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
 
     def _keyed(table: pl.LazyFrame, part: int, at: pl.Expr, line: pl.Expr) -> pl.LazyFrame:
         return table.select(
-            pl.col(ROW).cast(pl.Int64),
-            pl.lit(part, dtype=pl.Int64).alias('part'),
-            at.cast(pl.Int64).alias('at'),
-            line.alias('line'),
+            pl.col(InternalColumn.ROW).cast(pl.Int64),
+            pl.lit(part, dtype=pl.Int64).alias(InternalColumn.ROW_PART),
+            at.cast(pl.Int64).alias(InternalColumn.PART_ORDER),
+            line.alias(InternalColumn.LINE),
         )
 
-    rows = tables.rows.lazy().filter(pl.col(ROW) >= lo)
+    rows = tables.rows.lazy().filter(pl.col(InternalColumn.ROW) >= lo)
     coefficients = tables.matrix_chunk(lo, tables.row_count).lazy()
-    pairs = tables.qmatrix.lazy().with_row_index('at')
+    pairs = tables.qmatrix.lazy().with_row_index(InternalColumn.PART_ORDER)
     zero = pl.lit(0)
     return (
         pl.concat(
             [
-                _keyed(rows, 0, zero, pl.concat_str(names.row(pl.col(ROW)), pl.lit(':'))),
-                _keyed(coefficients, 1, pl.col(COL), _term(pl.col(COEFF), pl.col(COL), names)),
+                _keyed(rows, 0, zero, pl.concat_str(names.row(pl.col(InternalColumn.ROW)), pl.lit(':'))),
+                _keyed(
+                    coefficients,
+                    1,
+                    pl.col(InternalColumn.COL),
+                    _term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names),
+                ),
                 _keyed(rows, 2, zero, pl.lit('+ [')),
-                _keyed(pairs, 3, pl.col('at'), _pair(pl.col(COEFF), names)),
+                _keyed(pairs, 3, pl.col(InternalColumn.PART_ORDER), _pair(pl.col(InternalColumn.COEFFICIENT), names)),
                 _keyed(rows, 4, zero, pl.concat_str(pl.lit('] '), _footer())),
             ]
         )
-        .sort(ROW, 'part', 'at')
-        .select('line')
+        .sort(InternalColumn.ROW, InternalColumn.ROW_PART, InternalColumn.PART_ORDER)
+        .select(InternalColumn.LINE)
     )
 
 
@@ -143,7 +154,7 @@ def _quadratic_terms(tables: SinkTables, names: Names) -> pl.LazyFrame:
     the diagonal and off it alike. A pair arrives ordered, summed and
     deduplicated, so nothing here sorts.
     """
-    return tables.quad.lazy().select(_pair(pl.col(COEFF) * 2, names))
+    return tables.quad.lazy().select(_pair(pl.col(InternalColumn.COEFFICIENT) * 2, names))
 
 
 def _pair(coeff: pl.Expr, names: Names) -> pl.Expr:
@@ -151,10 +162,10 @@ def _pair(coeff: pl.Expr, names: Names) -> pl.Expr:
     return pl.concat_str(
         *_signed(coeff),
         pl.lit(' '),
-        names.column(pl.col(COL_L)),
-        pl.when(pl.col(COL_L) == pl.col(COL_R))
+        names.column(pl.col(InternalColumn.SMALLER_COL)),
+        pl.when(pl.col(InternalColumn.SMALLER_COL) == pl.col(InternalColumn.LARGER_COL))
         .then(pl.lit(' ^ 2'))
-        .otherwise(pl.concat_str(pl.lit(' * '), names.column(pl.col(COL_R)))),
+        .otherwise(pl.concat_str(pl.lit(' * '), names.column(pl.col(InternalColumn.LARGER_COL)))),
     )
 
 
@@ -165,21 +176,23 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """
     return (
         tables.sos.lazy()
-        .group_by('set', maintain_order=True)
+        .group_by(InternalColumn.SOS_SET, maintain_order=True)
         .agg(
-            pl.col('type').first(),
-            pl.concat_str(names.column(pl.col(COL)), pl.lit(':'), digits(pl.col('weight')))
+            pl.col(InternalColumn.SOS_TYPE).first(),
+            pl.concat_str(
+                names.column(pl.col(InternalColumn.COL)), pl.lit(':'), digits(pl.col(InternalColumn.SOS_WEIGHT))
+            )
             .str.join(' ')
-            .alias('members'),
+            .alias(InternalColumn.SOS_MEMBERS),
         )
         .select(
             pl.concat_str(
                 pl.lit('s'),
-                digits(pl.col('set')),
+                digits(pl.col(InternalColumn.SOS_SET)),
                 pl.lit(': S'),
-                digits(pl.col('type')),
+                digits(pl.col(InternalColumn.SOS_TYPE)),
                 pl.lit(' :: '),
-                pl.col('members'),
+                pl.col(InternalColumn.SOS_MEMBERS),
             )
         )
     )
@@ -188,7 +201,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
 def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
     """Every constraint line for rows ``[lo, hi)``, as one sorted table.
 
-    A row's lines occupy ``slots`` consecutive keys — header, placeholder, each
+    A row's lines take ``slots`` consecutive places in its line order — header, placeholder, each
     term at its column index, sense — so one sort fixes both the row order and
     the order within a row. The anti-join gives a termless row the ``+0 x0`` a
     parser needs. The terms are sorted although they arrive sorted, so the union
@@ -197,32 +210,32 @@ def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.Dat
     slots = tables.cols.height + 3
 
     def _key(within: pl.Expr) -> pl.Expr:
-        return chunk_key(pl.col(ROW), lo, slots, within)
+        return chunk_key(pl.col(InternalColumn.ROW), lo, slots, within)
 
-    rows = tables.rows.lazy().filter(pl.col(ROW).is_between(lo, hi, closed='left'))
+    rows = tables.rows.lazy().filter(pl.col(InternalColumn.ROW).is_between(lo, hi, closed='left'))
     matrix = coefficients.lazy()
     header = rows.select(
         _key(pl.lit(0, dtype=pl.Int64)),
-        pl.concat_str(names.row(pl.col(ROW)), pl.lit(':').alias('colon')).alias('line'),
+        pl.concat_str(names.row(pl.col(InternalColumn.ROW)), pl.lit(':')).alias(InternalColumn.LINE),
     )
-    placeholder = rows.join(matrix.select(ROW), on=ROW, how='anti').select(
+    placeholder = rows.join(matrix.select(InternalColumn.ROW), on=InternalColumn.ROW, how='anti').select(
         _key(pl.lit(1, dtype=pl.Int64)),
-        pl.concat_str(pl.lit('+0 '), names.column(pl.lit(0))).alias('line'),
+        pl.concat_str(pl.lit('+0 '), names.column(pl.lit(0))).alias(InternalColumn.LINE),
     )
-    terms = matrix.sort(ROW, COL).select(
-        _key(pl.col(COL).cast(pl.Int64) + 2),
-        _term(pl.col(COEFF), pl.col(COL), names).alias('line'),
+    terms = matrix.sort(InternalColumn.ROW, InternalColumn.COL).select(
+        _key(pl.col(InternalColumn.COL).cast(pl.Int64) + 2),
+        _term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names).alias(InternalColumn.LINE),
     )
-    footer = rows.select(_key(pl.lit(slots - 1, dtype=pl.Int64)), _footer().alias('line'))
-    return pl.concat([header, placeholder, terms, footer]).sort('key').select('line')
+    footer = rows.select(_key(pl.lit(slots - 1, dtype=pl.Int64)), _footer().alias(InternalColumn.LINE))
+    return pl.concat([header, placeholder, terms, footer]).sort(InternalColumn.LINE_ORDER).select(InternalColumn.LINE)
 
 
 def _footer() -> pl.Expr:
     """A row's comparison and constant, ``>= 4``, off its ``sense`` and ``constant`` columns."""
     return pl.concat_str(
-        pl.col('sense').replace_strict(_LP_SENSE, return_dtype=pl.String),
+        pl.col(InternalColumn.SENSE).replace_strict(_LP_SENSE, return_dtype=pl.String),
         pl.lit(' '),
-        number(pl.col('constant')),
+        number(pl.col(InternalColumn.CONSTANT)),
     )
 
 
@@ -238,8 +251,8 @@ def _signed(value: pl.Expr) -> tuple[pl.Expr, pl.Expr]:
     renders ``-0.0``, giving ``+-0.0``, which no LP parser accepts.
     """
     return (
-        pl.when(value >= 0).then(pl.lit('+')).otherwise(pl.lit('')).alias('sign'),
-        pl.when(value == 0).then(pl.lit('0.0')).otherwise(number(value)).alias('magnitude'),
+        pl.when(value >= 0).then(pl.lit('+')).otherwise(pl.lit('')),
+        pl.when(value == 0).then(pl.lit('0.0')).otherwise(number(value)),
     )
 
 
