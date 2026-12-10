@@ -106,7 +106,7 @@ def _constant_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
 def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
     """Every ``COLUMNS`` line for columns ``[lo, hi)``, as one sorted table.
 
-    A column's lines occupy ``slots`` consecutive keys — the integer marker, its
+    A column's lines take ``slots`` consecutive places in its line order — the integer marker, its
     objective coefficient, each coefficient at its row index, the closing
     marker — so one sort fixes both the column order and the order within a
     column. Every column gets an objective line, coefficient or not: a column
@@ -129,7 +129,9 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
         tables.obj.lazy().with_columns(pl.col(InternalColumn.COL).cast(pl.Int64)), on=InternalColumn.COL, how='left'
     ).select(
         _key(pl.lit(1, dtype=pl.Int64)),
-        pl.concat_str(name, pl.lit(' obj '), number(pl.col(InternalColumn.COEFFICIENT).fill_null(0.0))).alias('line'),
+        pl.concat_str(name, pl.lit(' obj '), number(pl.col(InternalColumn.COEFFICIENT).fill_null(0.0))).alias(
+            InternalColumn.LINE
+        ),
     )
     terms = (
         coefficients.lazy()
@@ -142,14 +144,14 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
                 names.row(pl.col(InternalColumn.ROW)),
                 pl.lit(' '),
                 number(pl.col(InternalColumn.COEFFICIENT)),
-            ).alias('line'),
+            ).alias(InternalColumn.LINE),
         )
     )
     markers = [
-        integral.select(_key(pl.lit(at, dtype=pl.Int64)), pl.lit(_MARKER.format(word)).alias('line'))
+        integral.select(_key(pl.lit(at, dtype=pl.Int64)), pl.lit(_MARKER.format(word)).alias(InternalColumn.LINE))
         for at, word in ((0, 'INTORG'), (slots - 1, 'INTEND'))
     ]
-    return pl.concat([*markers, cost, terms]).sort('key').select('line')
+    return pl.concat([*markers, cost, terms]).sort(InternalColumn.LINE_ORDER).select(InternalColumn.LINE)
 
 
 def _write_bounds(tables: SinkTables, f: IO[bytes], names: Names) -> None:
@@ -175,31 +177,31 @@ def _write_bounds(tables: SinkTables, f: IO[bytes], names: Names) -> None:
 def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Each special-ordered set as its header line and one line per member.
 
-    The table arrives grouped by set and ascending in weight, so the key is the
-    member's own index, doubled to leave the header a key before its first
-    member.
+    The table arrives grouped by set and ascending in weight, so a member's line
+    order is its own index, doubled to leave the header a place before its
+    first member.
     """
     members = tables.sos.lazy().with_row_index('ord').with_columns(pl.col('ord').cast(pl.Int64))
     headers = (
         members.group_by(InternalColumn.SOS_SET, maintain_order=True)
         .agg(pl.col(InternalColumn.SOS_TYPE).first(), pl.col('ord').min())
         .select(
-            (pl.col('ord') * 2).alias('key'),
+            (pl.col('ord') * 2).alias(InternalColumn.LINE_ORDER),
             pl.concat_str(
                 pl.lit(' S'),
                 digits(pl.col(InternalColumn.SOS_TYPE)),
                 pl.lit(' s'),
                 digits(pl.col(InternalColumn.SOS_SET)),
-            ).alias('line'),
+            ).alias(InternalColumn.LINE),
         )
     )
     lines = members.select(
-        (pl.col('ord') * 2 + 1).alias('key'),
+        (pl.col('ord') * 2 + 1).alias(InternalColumn.LINE_ORDER),
         pl.concat_str(
             pl.lit('    '),
             names.column(pl.col(InternalColumn.COL)),
             pl.lit(' '),
             digits(pl.col(InternalColumn.SOS_WEIGHT)),
-        ).alias('line'),
+        ).alias(InternalColumn.LINE),
     )
-    return pl.concat([headers, lines]).sort('key').select('line')
+    return pl.concat([headers, lines]).sort(InternalColumn.LINE_ORDER).select(InternalColumn.LINE)

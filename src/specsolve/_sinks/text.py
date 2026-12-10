@@ -1,4 +1,4 @@
-"""What every format writes the same way: numbers, indices, sort keys, and lines appended to the file."""
+"""What every format writes the same way: numbers, indices, line orders, and lines appended to the file."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import IO
 
 import polars as pl
+
+from specsolve._names import InternalColumn
 
 __all__ = ['NUMBERED', 'Names', 'append_lines', 'chunk_key', 'digits', 'number']
 
@@ -52,12 +54,12 @@ def append_lines(table: pl.LazyFrame, f: IO[bytes]) -> None:
 
 
 def chunk_key(axis: pl.Expr, lo: int, slots: int, within: pl.Expr) -> pl.Expr:
-    """The one sort key of a chunked section: ``slots`` consecutive keys per *axis* value.
+    """The [`InternalColumn.LINE_ORDER`][] of a chunked section: ``slots`` consecutive places per *axis* value.
 
     Chunk-relative, so the product is bounded by a chunk's height rather than
     the model's.
     """
-    return ((axis - lo) * slots + within).alias('key')
+    return ((axis - lo) * slots + within).alias(InternalColumn.LINE_ORDER)
 
 
 def number(value: pl.Expr) -> pl.Expr:

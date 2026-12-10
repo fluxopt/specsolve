@@ -73,7 +73,7 @@ class InternalColumn(enum.StrEnum):
     """A term's coefficient, in a term's table and in the matrix and the objective a sink reads."""
 
     CONSTANT = f'{RESERVED_PREFIX}constant'
-    """A constant: a constant term's value at a coordinate, and a row's constant in the rows a sink reads."""
+    """A row's constant, what its terms are compared against: its constant terms moved to the right, in the rows a sink reads."""
 
     SENSE = f'{RESERVED_PREFIX}sense'
     """A row's comparison, ``<=``, ``>=`` or ``==``, in the rows a sink reads."""
@@ -156,7 +156,7 @@ class InternalColumn(enum.StrEnum):
     """The right operand's value while a join holds both operands of a product, a quotient or a power."""
 
     CONSTANT_TERM = f'{RESERVED_PREFIX}constant_term'
-    """One constant term's value, numbered among the terms added up at a coordinate."""
+    """A constant term's value at a coordinate: bare in one term's table, by the term's number (``.of(i)``) where several are joined side by side."""
 
     UNCOVERED = f'{RESERVED_PREFIX}uncovered'
     """True where a numbered constant term owes a value at the coordinate and has none, which the missing-data check reports."""
@@ -165,28 +165,28 @@ class InternalColumn(enum.StrEnum):
     """How many times a scalar divisor is zero, which is once or never."""
 
     BOUND_PARAMETER = f'{RESERVED_PREFIX}bound_parameter'
-    """A parameter a variable's bound names, as ``bounds: {upper: cap}``, by its name, read at the variable's coordinates."""
+    """A parameter a variable's bound names, as ``bounds: {upper: cap}``, read at the variable's coordinates; numbered, like every column a [`Carrier`][specsolve._engine.conditions.Carrier] attaches."""
 
     WHERE_PARAMETER = f'{RESERVED_PREFIX}where_parameter'
-    """A parameter a ``where`` reads, by its name, joined onto the condition's table once."""
+    """A parameter a ``where`` reads, joined onto the condition's table once; numbered."""
 
     WHERE_GIVEN = f'{RESERVED_PREFIX}where_given'
-    """True where a ``given:`` parameter a ``where`` tests has a row, by the parameter's name."""
+    """True where a ``given:`` parameter a ``where`` tests has a row; numbered."""
 
     WHERE_DEFINED = f'{RESERVED_PREFIX}where_defined'
-    """True where the variable a ``where`` tests is defined, by the variable's name."""
+    """True where the variable a ``where`` tests is defined; numbered."""
 
     WHERE_POSITION = f'{RESERVED_PREFIX}where_position'
-    """The position along a dimension a ``where`` compares, by the dimension's name."""
+    """The position along a dimension a ``where`` compares; numbered."""
 
     WHERE_GROUP_OFFSET = f'{RESERVED_PREFIX}where_group_offset'
-    """A coordinate's rank inside its group less the rank a ``where`` names, by the dimension and the relation."""
+    """A coordinate's rank inside its group less the rank a ``where`` names; numbered."""
 
     WHERE_RELATION = f'{RESERVED_PREFIX}where_relation'
-    """A relation's value column a ``where`` reads, by the relation and the column; with no column, its presence."""
+    """A relation's value column a ``where`` reads, or with no column its presence; numbered."""
 
     WHERE_REDUCTION = f'{RESERVED_PREFIX}where_reduction'
-    """What one leaf of a ``where`` reduces its own product to, numbered, since two leaves can reduce one table."""
+    """What one leaf of a ``where`` reduces its own product to; numbered, and never shared, since two leaves can reduce one table."""
 
     SOLUTION = f'{RESERVED_PREFIX}solution'
     """A variable's values at the solution, read back in the order of its coordinates."""
@@ -205,6 +205,12 @@ class InternalColumn(enum.StrEnum):
 
     WRITTEN_NAME = f'{RESERVED_PREFIX}written_name'
     """A coordinate's name as a written file spells it, before two coordinates spelled alike are refused."""
+
+    LINE = f'{RESERVED_PREFIX}line'
+    """One line of a written file's text, as [`append_lines`][specsolve._sinks.text.append_lines] writes it."""
+
+    LINE_ORDER = f'{RESERVED_PREFIX}line_order'
+    """A line's place in its file, which a section's lines are sorted by before they are written."""
 
     ROW_COUNT = f'{RESERVED_PREFIX}row_count'
     """How many rows a source holds at one coordinate, which is more than one only where the source repeats it."""
