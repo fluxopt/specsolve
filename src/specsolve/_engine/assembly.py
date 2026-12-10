@@ -30,7 +30,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
-from specsolve._collect import collected, collected_groups, in_memory
+from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty, specialized_on
 from specsolve._engine.queries import QueryBuilder
@@ -502,11 +502,18 @@ class Assembly:
         constants, (built,), shares = collected_groups(counted, [rows_query], asked.values())
         refuse_undefined(constants, divisors, subject)
         rows = conditions.in_position_order(_without_gap_columns(built, gaps, subject), InternalColumn.ROW)
-        self.measured.constant[name] = _magnitude_range(rows, InternalColumn.CONSTANT)
+        constant_range, *facts = collected_all(
+            [
+                rows.lazy().select(_magnitude_extremes(InternalColumn.CONSTANT)),
+                *(_share_facts(share, keys) for keys, share in zip(asked, shares, strict=True)),
+            ]
+        )
+        self.measured.constant[name] = _read_range(constant_range)
         if not linear and not quadratic:
             return _ConstraintShare(rows, None, None)
         collapsed = {
-            keys: _collapsed(share, keys, divisors, subject) for keys, share in zip(asked, shares, strict=True)
+            keys: _collapsed(share, fact, keys, divisors, subject)
+            for keys, share, fact in zip(asked, shares, facts, strict=True)
         }
         coefficients = collapsed.get(
             (InternalColumn.ROW, InternalColumn.COL), _CollapsedShare(_stack([], 'matrix'), None)
@@ -631,9 +638,13 @@ class Assembly:
         constants, totals, shares = collected_groups(counted, sums, asked.values())
         refuse_undefined(constants, divisors, 'objective')
         constant = sum((total.item() or 0.0 for total in totals), 0.0)
+        spaces = [self.n_cols if keys == (InternalColumn.COL,) else None for keys in asked]
+        facts = collected_all(
+            _share_facts(share, keys, space) for keys, share, space in zip(asked, shares, spaces, strict=True)
+        )
         collapsed = {
-            keys: _collapsed(share, keys, divisors, 'objective', self.n_cols if keys == (InternalColumn.COL,) else None)
-            for keys, share in zip(asked, shares, strict=True)
+            keys: _collapsed(share, fact, keys, divisors, 'objective', space)
+            for keys, share, fact, space in zip(asked, shares, facts, spaces, strict=True)
         }
         linear = collapsed.get((InternalColumn.COL,), _CollapsedShare(_stack([], 'obj'), None))
         self.measured.objective_range = linear.magnitude_range
@@ -917,12 +928,45 @@ def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
 
 def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] | None:
     """The smallest and largest finite nonzero magnitude in *columns*, as a solver prints them, or ``None``."""
+    return _read_range(table.select(_magnitude_extremes(*columns)))
+
+
+def _magnitude_extremes(*columns: str) -> list[pl.Expr]:
+    """[`InternalColumn.LOW`][] and [`InternalColumn.HIGH`][], the extremes [`_magnitude_range`][] reads.
+
+    Expressions rather than a query, so they ride on whichever collect reads the table.
+    """
     values = [pl.col(c).filter(pl.col(c).is_finite() & (pl.col(c) != 0)).abs() for c in columns]
-    smallest, largest = table.select(
+    return [
         pl.min_horizontal([v.min() for v in values]).alias(InternalColumn.LOW),
         pl.max_horizontal([v.max() for v in values]).alias(InternalColumn.HIGH),
-    ).row(0)
-    return None if smallest is None else (smallest, largest)
+    ]
+
+
+def _read_range(extremes: pl.DataFrame) -> tuple[float, float] | None:
+    """The range one row of [`_magnitude_extremes`][] holds, or ``None`` where it found no magnitude."""
+    extreme = extremes.row(0, named=True)
+    return None if extreme[InternalColumn.LOW] is None else (extreme[InternalColumn.LOW], extreme[InternalColumn.HIGH])
+
+
+def _tied(keys: tuple[str, ...]) -> pl.Expr:
+    """Whether each row carries the same *keys* as the one before it; null on the first row."""
+    return pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
+
+
+def _share_facts(share: pl.DataFrame, keys: tuple[str, ...], space: int | None = None) -> pl.LazyFrame:
+    """The one row [`_collapsed`][] decides on, as a query, so every share of a build step is read in one collect.
+
+    Without *space*, it also says whether two neighbouring rows tie on *keys*.
+    """
+    coeff = pl.col(InternalColumn.COEFFICIENT)
+    return share.lazy().select(
+        coeff.null_count().alias(InternalColumn.NULLS),
+        coeff.is_finite().not_().sum().alias(InternalColumn.NON_FINITE),
+        coeff.eq(0).any().alias(InternalColumn.HAS_ZERO),
+        *([] if space is not None else [_tied(keys).any().alias(InternalColumn.REPEATED)]),
+        *_magnitude_extremes(InternalColumn.COEFFICIENT),
+    )
 
 
 def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], sizes: tuple[int, ...]) -> pl.LazyFrame:
@@ -932,9 +976,14 @@ def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], sizes: tuple[int, 
 
 
 def _collapsed(
-    share: pl.DataFrame, keys: tuple[str, ...], divisors: Collection[str], subject: str, space: int | None = None
+    share: pl.DataFrame,
+    facts: pl.DataFrame,
+    keys: tuple[str, ...],
+    divisors: Collection[str],
+    subject: str,
+    space: int | None = None,
 ) -> _CollapsedShare:
-    """*share* collapsed.
+    """*share* collapsed, read off *facts*, its [`_share_facts`][].
 
     Without *space*, *share* runs in key order and a run of tied keys is summed
     off neighbouring rows, since a group-by would hand them back in no order.
@@ -945,13 +994,6 @@ def _collapsed(
         DataError: A coefficient without a value or not finite ([`refuse_undefined`][]).
     """
     coeff = pl.col(InternalColumn.COEFFICIENT)
-    tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
-    facts = share.select(
-        coeff.null_count().alias(InternalColumn.NULLS),
-        coeff.is_finite().not_().sum().alias(InternalColumn.NON_FINITE),
-        coeff.eq(0).any().alias(InternalColumn.HAS_ZERO),
-        *([] if space is not None else [tied.any().alias(InternalColumn.REPEATED)]),
-    )
     refuse_undefined([facts], divisors, subject)
     if space is not None:
         seen = np.zeros(space, dtype=bool)
@@ -960,7 +1002,7 @@ def _collapsed(
         if repeated:
             share = share.group_by(*keys).agg(coeff.sum())
     elif repeated := bool(facts.item(0, InternalColumn.REPEATED)):
-        starts = share.select(tied.not_().fill_null(value=True)).to_series()
+        starts = share.select(_tied(keys).not_().fill_null(value=True)).to_series()
         sums = np.add.reduceat(share.get_column(InternalColumn.COEFFICIENT).to_numpy(), starts.arg_true().to_numpy())
         share = (
             share.select(*keys)
@@ -969,7 +1011,9 @@ def _collapsed(
         )
     if repeated or facts.item(0, InternalColumn.HAS_ZERO):
         share = share.filter(coeff != 0)
-    return _CollapsedShare(share, _magnitude_range(share, InternalColumn.COEFFICIENT))
+    # a sum makes new magnitudes; dropping a zero alone changes none, since the extremes skip zeros
+    magnitude_range = _magnitude_range(share, InternalColumn.COEFFICIENT) if repeated else _read_range(facts)
+    return _CollapsedShare(share, magnitude_range)
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:

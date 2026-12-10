@@ -18,7 +18,7 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension, Positions
 from specsolve._engine import assembly, conditions, queries, readback
-from specsolve._engine.assembly import Assembly, _collapsed, _sorted_query
+from specsolve._engine.assembly import Assembly, _collapsed, _magnitude_range, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term
@@ -1350,15 +1350,24 @@ class TestCollapsingAShare:
     def test_a_share_collapses_to_what_a_sort_and_a_group_by_give(
         self, stacked: pl.DataFrame, keys: tuple[str, ...]
     ) -> None:
-        """The share's query sorts it and the collapse sums the runs that order lays side by side, so together they match a group-by."""
+        """The share's query sorts it and the collapse sums the runs that order lays side by side, so together they match a group-by.
+
+        The magnitude range is read off the facts unless a sum made new coefficients, and either way it is the collapsed share's (#2369).
+        """
         nonzero = pl.col(InternalColumn.COEFFICIENT) != 0
         summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(InternalColumn.COEFFICIENT).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
         sizes = tuple(stacked.get_column(k).max() + 1 for k in keys)
-        share = _collapsed(_sorted_query(stacked.lazy(), keys, sizes).collect(), keys, (), 'a share').table
+        ordered = _sorted_query(stacked.lazy(), keys, sizes).collect()
+        collapsed = _collapsed(ordered, _share_facts(ordered, keys).collect(), keys, (), 'a share')
 
-        assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
+        assert collapsed.table.equals(expected), (
+            'each cell once, in key order, at the sum of its coefficients, and no zero'
+        )
+        assert collapsed.magnitude_range == _magnitude_range(expected, InternalColumn.COEFFICIENT), (
+            'the range the facts or the sum give is the range of the collapsed share'
+        )
 
     def test_objective_terms_that_cancel_on_a_column_leave_no_coefficient(self):
         """`a` and `b` are equal at two coordinates, so `x` sums to zero there and holds no row of the objective."""
