@@ -506,7 +506,7 @@ class TestBuildSlice:
 
     @pytest.mark.parametrize('opened', [sps.scan_archive, sps.read_archive], ids=['scanned', 'read'])
     def test_a_carried_sweep_that_stopped_evaluates_the_slices_it_solved(self, opened, tmp_path):
-        """Past the window a carried sweep stopped at, nothing was built, so `evaluate` reads the windows before it (#NNNN)."""
+        """Past the window a carried sweep stopped at, nothing was built, so `evaluate` reads the windows before it (#2392)."""
         _stopped_at_the_second_window(tmp_path / 'runs')
         sweep = opened(tmp_path / 'runs')
         per_window = sweep.evaluate('sum(p * cost)', per_window=True)
