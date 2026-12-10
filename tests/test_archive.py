@@ -116,7 +116,7 @@ class TestAnArchivedSolution:
         }, 'the row carries what the result itself reports, not a second reading of the solve'
 
     def test_an_export_writes_the_kinds_the_solve_answered_with(self, tmp_path):
-        """An integer variable leaves no duals, and an expression that reads one no value, so the export has neither."""
+        """An integer variable leaves no duals, and an expression that reads one no value, so the export has neither (#2386)."""
         with sps.solve(INTEGER, INTEGER_SOURCES, archive=tmp_path / 'case') as result:
             out = tmp_path / 'case' / 'answer'
             with pytest.raises(sps.errors.SpecsolveError):
@@ -130,8 +130,10 @@ class TestAnArchivedSolution:
             'primal',
             'reasons.parquet',
             'record.parquet',
-            'spec.yaml',
-        ], 'no dual/ — there are none to write, and reasons.parquet says so; no activity/, which was not asked for'
+        ], (
+            'no dual/ — there are none to write, and reasons.parquet says so; no activity/, which was not asked for; '
+            'no spec.yaml, which the archive holds once, beside answer/'
+        )
         assert [p.name for p in (out / 'expression').iterdir()] == ['twice.parquet'], 'the one that evaluated'
         assert pl.read_parquet(out / 'expression' / 'twice.parquet')['value'].to_list() == [4.0, 6.0], (
             'twice the integer dispatch that meets 1.5 and 2.5'

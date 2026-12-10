@@ -32,7 +32,6 @@ from specsolve._answer.layout import (
     METRICS_FILE,
     other_layout,
     write_format,
-    write_spec,
     write_whole,
 )
 from specsolve._collect import collected
@@ -176,7 +175,6 @@ def sweep_archive(
             _write_inputs(tree, spec, tables, axis, write)
         if not stamped:
             write_format(answer, outputs)
-            write_spec(answer, spec)
             write(keys.to_frame(), answer / KEYS_FILE)
             if stitch is not None:
                 write(stitch.horizon, answer / HORIZON_FILE)

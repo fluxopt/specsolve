@@ -6,8 +6,6 @@ import importlib.util
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
-from mathspec import to_spec
-
 from specsolve._answer import (
     ENTRIES,
     NO_BASIS,
@@ -19,7 +17,7 @@ from specsolve._answer import (
     not_requested_message,
     whole_kind_reason,
 )
-from specsolve._answer.layout import SPEC_FILE, read_answer, write_answer, write_format, write_reasons, write_spec
+from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, unknown_name_message
@@ -681,13 +679,12 @@ class Result:
         return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind))
 
     def _save(self, out: Path, write: TableWriter) -> Path:
-        """This answer into an archive's *out*; a solve that left no values writes the record and the spec alone.
+        """This answer into an archive's *out*; a solve that left no values writes the record alone; the archive holds the spec.
 
         The metrics are the archive's to write, once every other member is.
         """
         self._unclosed('the solution')
         write_format(out, frozenset(OUTPUT_KINDS[kind].output for kind in self._answer.tables if kind in OUTPUT_KINDS))
-        write_spec(out, self._spec)
         whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
         write_answer(out, replace(whole, metrics=None), write)
         write_reasons(out, whole.reasons, write)
@@ -735,10 +732,8 @@ def read_result(out: Path, *, eager: bool) -> Result:
         'an archive holds none. Solve the archived spec and sources again, sps.solve(result.spec, result.sources), '
         'and read dual_ray() off that answer.'
     )
-    spec = out / SPEC_FILE
     return Result(
         replace(answer, tables=tables),
         Expressions(expressions, absent=named_reasons(answer.reasons, 'expression')),
         _no_dual_ray=no_dual_ray,
-        _spec=to_spec(spec) if spec.is_file() else None,
     )

@@ -2,10 +2,11 @@
 
 ``<kind>/<name>.parquet`` per name, or ``<kind>/<name>/<position>.parquet``
 per slice; ``record.parquet`` and ``metrics.parquet``, one row each per result
-or slice; ``spec.yaml``; ``reasons.parquet`` for what is deliberately absent;
+or slice; ``reasons.parquet`` for what is deliberately absent;
 ``format.json`` stamping [`ANSWER_LAYOUT`][]. A sweep adds ``sweep.json``,
 ``keys.parquet`` and, where it cut windows, ``horizon.parquet``. An archive
-holds this under its own ``answer/``.
+holds this under its own ``answer/``, beside the ``spec.yaml`` the answer came
+from.
 """
 
 from __future__ import annotations
@@ -25,20 +26,16 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from pathlib import Path
 
-    from mathspec.spec import Spec
-
     from specsolve._answer import Output, Reasons
 
 #: The layout of what an archive holds under its ``answer/``, a result's or a
 #: sweep's. A change to any of them raises it. Compared, never branched on.
-ANSWER_LAYOUT = 6
+ANSWER_LAYOUT = 7
 FORMAT_FILE = 'format.json'
 
 #: The three files beside the tables: how the solve terminated, what reaching
 #: it cost, and the reasons behind whatever is deliberately not there.
 RECORD_FILE = 'record.parquet'
-#: The spec an answer came from, as the YAML it round-trips to.
-SPEC_FILE = 'spec.yaml'
 METRICS_FILE = 'metrics.parquet'
 REASONS_FILE = 'reasons.parquet'
 #: A sweep's manifest, its keys as their own type, and the coordinates
@@ -99,13 +96,6 @@ def row_of[R](row_type: Callable[..., R], file: Path) -> R:
 def stored(under: Path, file: str, position: int | None = None) -> Path:
     """Where *file* lies under *under*: there, or for the sweep slice at *position*, in a directory named for its stem."""
     return under / file if position is None else under / file.removesuffix('.parquet') / f'{position:06d}.parquet'
-
-
-def write_spec(directory: Path, spec: Spec | None) -> None:
-    """*spec* as ``spec.yaml`` in *directory*; no file where there is none."""
-    if spec is not None:
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / SPEC_FILE).write_text(spec.to_yaml())
 
 
 def write_reasons(directory: Path, reasons: Reasons, write: TableWriter) -> None:
