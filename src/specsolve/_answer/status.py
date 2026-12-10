@@ -38,7 +38,8 @@ class SolveStatus:
     #: Exactly what the solver called it, for a message a user can search for.
     solver_wording: str = ''
     #: Whether the solver reports an actual primal, which the termination
-    #: condition does not say.
+    #: condition does not say. Whether it can be read is [`is_readable`][],
+    #: which a record's and a result's ``has_primal`` hold.
     has_primal: bool = True
 
     @property

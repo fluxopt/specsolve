@@ -45,8 +45,7 @@ class TestWhatTheTwoAxesMean:
             'format.json',
             'metrics.parquet',
             'record.parquet',
-            'spec.yaml',
-        ], 'the record, its cost, the spec and the layout it is in; no values, so no primal/, dual/ or expression/'
+        ], 'the record, its cost and the layout it is in; no values, so no primal/, dual/ or expression/'
         record = pl.read_parquet(out / 'record.parquet')
         assert record.row(0, named=True)['termination_condition'] == 'infeasible'
         assert record['objective'].to_list() == [None], 'no objective was reached, so the column holds none'

@@ -66,12 +66,12 @@ class Answer:
     tables: Tables = field(default_factory=dict)
     reasons: Reasons = field(default_factory=dict)
     #: What the solver called the outcome, which the record does not hold.
-    wording: str = ''
+    solver_wording: str = ''
 
     @property
     def status(self) -> SolveStatus:
         """How the solve ended, with the solver's own wording where it is known."""
-        return SolveStatus(self.record.termination_condition, self.wording, self.record.has_primal)
+        return SolveStatus(self.record.termination_condition, self.solver_wording, self.record.has_primal)
 
     @property
     def objective(self) -> float:
