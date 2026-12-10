@@ -87,7 +87,7 @@ class TestTheVerbs:
         assert np.allclose(balance['value'], sources['load']['value'])
 
     def test_a_name_the_result_does_not_hold_is_a_specsolve_error(self, dispatch_result):
-        """One type for every unknown name, as a sweep raises, and its message printed as written (#PRNUM)."""
+        """One type for every unknown name, as a sweep raises, and its message printed as written (#2388)."""
         with pytest.raises(sps.errors.SpecsolveError) as raised:
             dispatch_result.primal('nope')
         assert not isinstance(raised.value, KeyError), 'not a KeyError, whose str quotes the message'
