@@ -234,11 +234,13 @@ class TestWhenTheSolverIsLoadedAgain:
         """`eff` of `a` doubles and comes back, and each answer is a fresh build's with the solver loaded once."""
         doubled = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 1.0]))}
         with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             for data in (UPDATE_ROLE_DATA | doubled, UPDATE_ROLE_DATA):
                 with sps.build(UPDATE_PER_ROW, data) as reference:
-                    got = model.update({'eff': data['eff']}).solve(solver_name).objective
-                    assert got == pytest.approx(reference.solve(solver_name).objective), 'a fresh build answers alike'
+                    got = model.update({'eff': data['eff']}).solve(solver_name=solver_name).objective
+                    assert got == pytest.approx(reference.solve(solver_name=solver_name).objective), (
+                        'a fresh build answers alike'
+                    )
             assert model.metrics().solver_instances == 1, (
                 'the coefficients changed in place, so the solver stayed loaded'
             )
@@ -251,9 +253,11 @@ class TestWhenTheSolverIsLoadedAgain:
         )
         changed = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 4.0]))}
         with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | changed) as reference:
-            model.solve('gurobi')
-            got = model.update(changed).solve('gurobi').objective
-            assert got == pytest.approx(reference.solve('gurobi').objective, rel=1e-6), 'a fresh build answers alike'
+            model.solve(solver_name='gurobi')
+            got = model.update(changed).solve(solver_name='gurobi').objective
+            assert got == pytest.approx(reference.solve(solver_name='gurobi').objective, rel=1e-6), (
+                'a fresh build answers alike'
+            )
             assert model.metrics().solver_instances == 2, 'a quadratic row whose linear part changed was kept'
 
     def test_a_coefficient_an_update_moves_below_the_highs_cut_warns(self):
