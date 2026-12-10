@@ -104,7 +104,7 @@ class TestTheVerbs:
             sps.write(dispatch_yaml, sources, tmp_path / 'm.nc')
 
     def test_both_writes_take_a_path_and_return_it(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
-        """`sps.write` and `Model.write` take *path* by one name and hand back the path written (#PRNUM)."""
+        """`sps.write` and `Model.write` take *path* by one name and hand back the path written (#2387)."""
         written = sps.write(dispatch_yaml, dispatch_table_inputs, path=str(tmp_path / 'a.lp'))
         assert written == tmp_path / 'a.lp', 'the module-level write hands back the path, as a Path'
         with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
