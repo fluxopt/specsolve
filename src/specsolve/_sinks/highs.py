@@ -201,8 +201,9 @@ def _assess_coefficients(h: Any, compared: pl.Series, coefficients: pl.Series, w
     1.15.1 takes such a value without one, so the check comes before the
     handoff. *compared* are what HiGHS compares, and *coefficients* the model's
     own, which the messages show: a Hessian holds a diagonal twice. The scan is
-    one lazy query for both cuts, so a matrix of tens of millions of entries is
-    read once, in parallel and without a copy.
+    one lazy query that keeps the values past either cut before it counts them,
+    so a matrix of tens of millions of entries is read once, in parallel and
+    without a copy.
 
     Raises:
         SpecsolveError: Where a value is at or above ``large_matrix_value``.
@@ -214,6 +215,7 @@ def _assess_coefficients(h: Any, compared: pl.Series, coefficients: pl.Series, w
     sides = {'dropped': magnitude.is_between(0.0, small, closed='right'), 'refused': magnitude >= large}
     dropped, low, high, refused, lowest, highest = (
         pl.LazyFrame({InternalColumn.SOLVER_COEFFICIENT: compared, InternalColumn.COEFFICIENT: coefficients})
+        .filter(pl.any_horizontal(sides.values()))
         .select(
             expression
             for side, past in sides.items()
