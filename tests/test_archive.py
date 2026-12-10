@@ -130,8 +130,10 @@ class TestAnArchivedSolution:
             'primal',
             'reasons.parquet',
             'record.parquet',
-            'spec.yaml',
-        ], 'no dual/ — there are none to write, and reasons.parquet says so; no activity/, which was not asked for'
+        ], (
+            'no dual/ — there are none to write, and reasons.parquet says so; no activity/, which was not asked for; '
+            'no spec.yaml, which the archive holds once, beside answer/'
+        )
         assert [p.name for p in (out / 'expression').iterdir()] == ['twice.parquet'], 'the one that evaluated'
         assert pl.read_parquet(out / 'expression' / 'twice.parquet')['value'].to_list() == [4.0, 6.0], (
             'twice the integer dispatch that meets 1.5 and 2.5'
