@@ -141,9 +141,6 @@ class InternalColumn(enum.StrEnum):
     GROUP_SIZE = f'{RESERVED_PREFIX}group_size'
     """How many coordinates the coordinate's group holds, which a wrap reads."""
 
-    RANK_FROM = f'{RESERVED_PREFIX}rank_from'
-    """A coordinate's rank inside its group before ``shift`` or ``sum_back`` moves it."""
-
     RANK_TO = f'{RESERVED_PREFIX}rank_to'
     """The rank inside the group that ``shift`` or ``sum_back`` moves a coordinate to."""
 
@@ -180,9 +177,6 @@ class InternalColumn(enum.StrEnum):
     WHERE_DEFINED = f'{RESERVED_PREFIX}where_defined'
     """True where the variable a ``where`` tests is defined; numbered."""
 
-    WHERE_POSITION = f'{RESERVED_PREFIX}where_position'
-    """The position along a dimension a ``where`` compares; numbered."""
-
     WHERE_GROUP_OFFSET = f'{RESERVED_PREFIX}where_group_offset'
     """A coordinate's rank inside its group less the rank a ``where`` names; numbered."""
 
@@ -191,9 +185,6 @@ class InternalColumn(enum.StrEnum):
 
     WHERE_REDUCTION = f'{RESERVED_PREFIX}where_reduction'
     """What one leaf of a ``where`` reduces its own product to; numbered, and never shared, since two leaves can reduce one table."""
-
-    SOLUTION = f'{RESERVED_PREFIX}solution'
-    """A variable's values at the solution, read back in the order of its coordinates."""
 
     INDEX_ORDER = f'{RESERVED_PREFIX}index_order'
     """A coordinate's place in solver index order, kept through a join that does not keep order."""
@@ -216,9 +207,6 @@ class InternalColumn(enum.StrEnum):
     LINE_ORDER = f'{RESERVED_PREFIX}line_order'
     """A line's place in its file, which a section's lines are sorted by before they are written."""
 
-    ROW_PART = f'{RESERVED_PREFIX}row_part'
-    """Which part of a quadratic row a written line belongs to: header, linear terms, bracket, pairs or footer."""
-
     PART_ORDER = f'{RESERVED_PREFIX}part_order'
     """A line's place within its part of a quadratic row: a term by its column, a pair by its place among the row's pairs."""
 
@@ -227,12 +215,6 @@ class InternalColumn(enum.StrEnum):
 
     SOS_ORDER = f'{RESERVED_PREFIX}sos_order'
     """A member's place among every set's members, in the order the sets table holds them; its line's order is twice it."""
-
-    INTEGRAL = f'{RESERVED_PREFIX}integral'
-    """True where a column's domain is not continuous, as a solver is handed it, one flag per column."""
-
-    SENSE_CODE = f'{RESERVED_PREFIX}sense_code'
-    """A row's sense as its [`SENSE_CODES`][specsolve._sinks.tables.SENSE_CODES] byte, as a solver is handed it."""
 
     SOLVER_COEFFICIENT = f'{RESERVED_PREFIX}solver_coefficient'
     """A coefficient as a solver holds it, twice the model's own on a Hessian's diagonal, which a check of what the solver drops compares."""
@@ -253,14 +235,8 @@ class InternalColumn(enum.StrEnum):
     HAS_ZERO = f'{RESERVED_PREFIX}has_zero'
     """Whether any coefficient of a share is exactly zero."""
 
-    ORDERED = f'{RESERVED_PREFIX}ordered'
-    """Whether a table's rows run in key order."""
-
     REPEATED = f'{RESERVED_PREFIX}repeated'
     """Whether two neighbouring rows share every key."""
-
-    LARGEST = f'{RESERVED_PREFIX}largest'
-    """A key's largest value, by the key."""
 
     LOW = f'{RESERVED_PREFIX}low'
     """The smallest magnitude among values: bare in a summary, of a variable's coefficients in a row or of those a solver drops; in a table's facts, the smallest finite one of a column's values on one side of zero, by the side and the column's number."""
