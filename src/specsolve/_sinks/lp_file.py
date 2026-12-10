@@ -107,7 +107,7 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
 def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """Every quadratic constraint, ``c7: +1 x0 + [ 2 x0 * x1 ] >= 4``, as one sorted table.
 
-    A line's key is ``(row, part, at)``: ``part`` orders header, linear terms,
+    A line's order is ``(row, part, at)``: ``part`` orders header, linear terms,
     bracket, pairs and footer within a row, and ``at`` orders lines within a
     part — a term by its column, a pair by its place in ``qmatrix``, which
     arrives ordered. Not doubled: the format divides only the objective's
@@ -120,7 +120,7 @@ def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
             pl.col(InternalColumn.ROW).cast(pl.Int64),
             pl.lit(part, dtype=pl.Int64).alias('part'),
             at.cast(pl.Int64).alias('at'),
-            line.alias('line'),
+            line.alias(InternalColumn.LINE),
         )
 
     rows = tables.rows.lazy().filter(pl.col(InternalColumn.ROW) >= lo)
@@ -143,7 +143,7 @@ def _quadratic_row_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
             ]
         )
         .sort(InternalColumn.ROW, 'part', 'at')
-        .select('line')
+        .select(InternalColumn.LINE)
     )
 
 
@@ -201,7 +201,7 @@ def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
 def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
     """Every constraint line for rows ``[lo, hi)``, as one sorted table.
 
-    A row's lines occupy ``slots`` consecutive keys — header, placeholder, each
+    A row's lines take ``slots`` consecutive places in its line order — header, placeholder, each
     term at its column index, sense — so one sort fixes both the row order and
     the order within a row. The anti-join gives a termless row the ``+0 x0`` a
     parser needs. The terms are sorted although they arrive sorted, so the union
@@ -216,18 +216,18 @@ def _constraint_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.Dat
     matrix = coefficients.lazy()
     header = rows.select(
         _key(pl.lit(0, dtype=pl.Int64)),
-        pl.concat_str(names.row(pl.col(InternalColumn.ROW)), pl.lit(':').alias('colon')).alias('line'),
+        pl.concat_str(names.row(pl.col(InternalColumn.ROW)), pl.lit(':').alias('colon')).alias(InternalColumn.LINE),
     )
     placeholder = rows.join(matrix.select(InternalColumn.ROW), on=InternalColumn.ROW, how='anti').select(
         _key(pl.lit(1, dtype=pl.Int64)),
-        pl.concat_str(pl.lit('+0 '), names.column(pl.lit(0))).alias('line'),
+        pl.concat_str(pl.lit('+0 '), names.column(pl.lit(0))).alias(InternalColumn.LINE),
     )
     terms = matrix.sort(InternalColumn.ROW, InternalColumn.COL).select(
         _key(pl.col(InternalColumn.COL).cast(pl.Int64) + 2),
-        _term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names).alias('line'),
+        _term(pl.col(InternalColumn.COEFFICIENT), pl.col(InternalColumn.COL), names).alias(InternalColumn.LINE),
     )
-    footer = rows.select(_key(pl.lit(slots - 1, dtype=pl.Int64)), _footer().alias('line'))
-    return pl.concat([header, placeholder, terms, footer]).sort('key').select('line')
+    footer = rows.select(_key(pl.lit(slots - 1, dtype=pl.Int64)), _footer().alias(InternalColumn.LINE))
+    return pl.concat([header, placeholder, terms, footer]).sort(InternalColumn.LINE_ORDER).select(InternalColumn.LINE)
 
 
 def _footer() -> pl.Expr:

@@ -226,7 +226,7 @@ class _ConditionWalk:
         if isinstance(p, program.ExpressionComparison):
             left, right = (_values(self.scope, side) for side in (p.left, p.right))
             columns = tuple(
-                self._join_reduction('value', lambda a, v=values: v.rename({InternalColumn.CONSTANT: a}), on)
+                self._join_reduction('value', lambda a, v=values: v.rename({InternalColumn.CONSTANT_TERM: a}), on)
                 for values, on in (left, right)
             )
             return _COLUMN_COMPARISONS[p.op](pl.col(columns[0]), pl.col(columns[1]))
@@ -304,7 +304,7 @@ class _ConditionWalk:
 
 
 def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple[str, ...]]:
-    """One side of a comparison of expressions as ``(dims…, InternalColumn.CONSTANT)``, and the dimensions it is keyed by.
+    """One side of a comparison of expressions as ``(dims…, InternalColumn.CONSTANT_TERM)``, and the dimensions it is keyed by.
 
     Read by the query builder, so it cannot drift from the rows. Its terms
     are added so that a null spreads, which [`falsy_if_null`][] reads as false.
@@ -319,7 +319,7 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
     )
     dims = scope.spanned(terms.constant)
     added = builder.summed_onto(terms.constant, scope.product(dims), absent='spreads')
-    return added.select(*dims, InternalColumn.CONSTANT), dims
+    return added.select(*dims, InternalColumn.CONSTANT_TERM), dims
 
 
 def _counted(scope: Scope, p: program.CountComparison, alias: str) -> pl.LazyFrame:

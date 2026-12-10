@@ -65,7 +65,7 @@ def undefined_constant_counts(tables: Sequence[pl.LazyFrame], divisors: Collecti
     """
     if not divisors:
         return []
-    cval = pl.col(InternalColumn.CONSTANT)
+    cval = pl.col(InternalColumn.CONSTANT_TERM)
     return [
         table.select(
             cval.null_count().alias(InternalColumn.NULLS),
@@ -152,7 +152,7 @@ def constant_query(
     carrier = rows
     for i, p in enumerate(terms):
         column = InternalColumn.CONSTANT_TERM.of(i)
-        aggregated = constant_scalar(p).rename({InternalColumn.CONSTANT: column})
+        aggregated = constant_scalar(p).rename({InternalColumn.CONSTANT_TERM: column})
         carrier = join_on(carrier, aggregated, p.dims, 'left')
         accumulated = accumulated - pl.col(column).fill_null(0.0)
         if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):

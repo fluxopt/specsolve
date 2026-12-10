@@ -429,13 +429,16 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
 
     divisors = program.parameters_of(*coverage.divisors_of(expr))
     counted = coverage.undefined_constant_counts(
-        [_gaps(carrier, terms), *(p.table.with_columns(pl.col(InternalColumn.CONSTANT).fill_null(0.0)) for p in terms)],
+        [
+            _gaps(carrier, terms),
+            *(p.table.with_columns(pl.col(InternalColumn.CONSTANT_TERM).fill_null(0.0)) for p in terms),
+        ],
         divisors,
     )
     coverage.refuse_undefined_constants(collected_all(counted), divisors, context, reported_divisor_message)
 
     added = builder.summed_onto(terms, carrier, absent='zero')
-    out = added.select(InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT).alias(VALUE)).pipe(
+    out = added.select(InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT_TERM).alias(VALUE)).pipe(
         collected
     )
     ordered = indices.in_position_order(out, InternalColumn.EXPRESSION_ROW).drop(InternalColumn.EXPRESSION_ROW)
@@ -443,7 +446,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
 
 
 def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
-    """One ``InternalColumn.CONSTANT`` per row of *carrier*, null where any of *terms* holds a null there, else zero.
+    """One ``InternalColumn.CONSTANT_TERM`` per row of *carrier*, null where any of *terms* holds a null there, else zero.
 
     The refusal counts the coordinates the expression divides at, and two
     terms can hold a gap at one coordinate, as ``v / p - v / p`` does.
@@ -453,7 +456,7 @@ def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
         column = InternalColumn.UNCOVERED.of(i)
         if p.dims:
             gap = (
-                p.table.filter(pl.col(InternalColumn.CONSTANT).is_null())
+                p.table.filter(pl.col(InternalColumn.CONSTANT_TERM).is_null())
                 .select(*p.dims)
                 .unique()
                 .with_columns(pl.lit(True).alias(column))
@@ -461,10 +464,10 @@ def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:
             carrier = carrier.join(gap, on=list(p.dims), how='left')
         else:
             carrier = carrier.join(
-                p.table.select(pl.col(InternalColumn.CONSTANT).is_null().any().alias(column)), how='cross'
+                p.table.select(pl.col(InternalColumn.CONSTANT_TERM).is_null().any().alias(column)), how='cross'
             )
         any_gap = any_gap | pl.col(column).fill_null(False)
-    return carrier.select(pl.when(any_gap).then(None).otherwise(0.0).alias(InternalColumn.CONSTANT))
+    return carrier.select(pl.when(any_gap).then(None).otherwise(0.0).alias(InternalColumn.CONSTANT_TERM))
 
 
 def matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
