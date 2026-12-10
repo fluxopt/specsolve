@@ -19,7 +19,7 @@ from tests.models import SHORT
 def certified(solver_name: str, options: dict[str, Any] | None) -> sps.types.Result:
     """*SHORT* solved, which is infeasible on every sink."""
     with sps.build(*SHORT.inputs) as model:
-        answer = model.solve(solver_name, solver_options=options)
+        answer = model.solve(solver_name=solver_name, solver_options=options)
         assert answer.termination_condition == 'infeasible'
         return answer
 

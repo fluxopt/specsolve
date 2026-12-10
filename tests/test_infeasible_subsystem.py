@@ -65,7 +65,7 @@ class TestWhatTheSubsystemNames:
     def test_the_subsystem_is_the_row_and_the_bounds_that_conflict(self, solver_name: str) -> None:
         """Snapshot 1 asks 200 of two technologies capped at 100 and 50: that row, and those two caps."""
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
-            assert model.solve(solver_name).termination_condition == 'infeasible'
+            assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
             found = model.infeasible_subsystem()
 
         assert list(found.constraints) == ['balance'], 'ramp and its 1000 are slack, so only the balance row conflicts'
@@ -83,7 +83,7 @@ class TestWhatTheSubsystemNames:
     def test_two_rows_that_conflict_with_no_bound_between_them(self, solver_name: str) -> None:
         """A conflict no bound takes part in, which HiGHS's default search, a check of bounds alone, misses."""
         with sps.build(TWO_ROWS, TWO_ROWS_SOURCES) as model:
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             found = model.infeasible_subsystem()
         assert {name: table.to_dicts() for name, table in found.constraints.items()} == {
             'demand': [{'snapshot': 0, VALUE: 3.0}],
@@ -107,7 +107,7 @@ class TestWhatTheSubsystemNames:
     def test_a_lower_and_an_upper_bound_come_back_in_their_own_tables(self, solver_name: str) -> None:
         """``p`` at least 5 cannot stay under ``q`` at most 1: the row, p's lower bound and q's upper bound (#2376)."""
         with sps.build(BOTH_SIDES, {}) as model:
-            assert model.solve(solver_name).termination_condition == 'infeasible'
+            assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
             found = model.infeasible_subsystem()
         assert found.senses == {'under': '<='}, 'the one row, compared its declared way'
         assert {name: table.to_dicts() for name, table in found.lower.items()} == {'p': [{VALUE: 5.0}]}, (
@@ -123,9 +123,9 @@ class TestWhatTheSubsystemNames:
     def test_the_last_solve_is_the_one_explained(self, solver_name: str) -> None:
         """New numbers pushed onto the loaded solver move the conflict, and the subsystem moves with it."""
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [200.0, 60.0]})})
-            model.solve(solver_name)
+            model.solve(solver_name=solver_name)
             assert model.metrics().solver_instances == 1, 'only numbers moved, so the solver kept the model'
             found = model.infeasible_subsystem()
         assert found.constraints['balance'].to_dicts() == [{'snapshot': 0, VALUE: 200.0}], (
@@ -135,7 +135,7 @@ class TestWhatTheSubsystemNames:
     def test_a_discrete_model_names_the_row_where_the_solver_finds_one(self, solver_name: str) -> None:
         """Integrality is what makes ``odd`` fail, and no sink reports it: the row is the whole report."""
         with sps.build(INTEGER, INTEGER_SOURCES) as model:
-            assert model.solve(solver_name).termination_condition == 'infeasible'
+            assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
             try:
                 found = model.infeasible_subsystem()
             except SpecsolveError as refused:

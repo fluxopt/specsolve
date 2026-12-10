@@ -97,7 +97,7 @@ class TestWhatADualIs:
 
         def solved(b: float) -> tuple[float, float]:
             sources = {'snapshot': pl.DataFrame({'snapshot': [0]}), 'b': pl.DataFrame({'snapshot': [0], 'value': [b]})}
-            with sps.solve(_floor_model(row, sense), sources, solver_name) as answer:
+            with sps.solve(_floor_model(row, sense), sources, solver_name=solver_name) as answer:
                 return answer.objective, answer.dual('floor')['value'].item()
 
         objective, dual = solved(1.0)
@@ -157,7 +157,7 @@ class TestWhereThereIsNoneToRead:
     def test_a_mixed_integer_model_prices_nothing(self, model: Model, solver_name: str) -> None:
         """A solver refuses the read or hands back a vector, and neither is a price."""
         (variable,) = model.spec['variables']
-        with sps.solve(*model.inputs, solver_name, outputs={'reduced_cost'}) as result:
+        with sps.solve(*model.inputs, solver_name=solver_name, outputs={'reduced_cost'}) as result:
             assert result.has_primal, 'the values are there, only the prices are not'
             with pytest.raises(SpecsolveError, match='mixed-integer model'):
                 result.reduced_cost(variable)
