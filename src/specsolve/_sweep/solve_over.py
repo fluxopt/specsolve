@@ -175,12 +175,13 @@ def solve_over(
             try:
                 for key, answer in stream:
                     reasons = merged_reasons(reasons, answer.reasons)
-                    named = answer.sliced(keys.name, key)
+                    named = answer.sliced(keys, key)
                     assert named.metrics is not None, 'a slice is solved, and a solve always hands back its metrics'
                     rows.append(named.record)
                     taken.append(named.metrics)
-                    for kind, name, keyed in _keyed_tables(answer, keys, key) if on_disk is None else ():
-                        tables[kind][name].append(keyed)
+                    for kind, produced in named.tables.items() if on_disk is None else ():
+                        for name, keyed in produced.items():
+                            tables[kind][name].append(keyed)
             except Exception as exc:
                 exc.add_note(f'in slice {slices[len(rows)].key!r} ({len(rows) + 1} of {len(slices)})')
                 raise
@@ -212,13 +213,6 @@ def solve_over(
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
     return sweep
-
-
-def _keyed_tables(answer: Answer, keys: pl.Series, key: Label) -> Iterator[tuple[str, str, pl.LazyFrame]]:
-    """Each table of one slice's answer, by kind and name, with the slice's *key* as its first column, typed as *keys*."""
-    for kind, produced in answer.tables.items():
-        for name, table in produced.items():
-            yield kind, name, table.select(pl.lit(key, dtype=keys.dtype).alias(keys.name), pl.all())
 
 
 def _collected_per_name(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
