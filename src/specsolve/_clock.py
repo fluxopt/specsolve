@@ -105,7 +105,14 @@ class Clock:
         else:
             clocks, solves, instances = self._totals[run], self._solves[run], self._instances[run]
         seconds = {f'{phase}_seconds': clocks[phase] for phase in PHASES}
-        return Metrics(columns, rows, nonzeros, solves, instances, **seconds)  # pyrefly: ignore[bad-argument-type] — only the float *_seconds fields
+        return Metrics(
+            columns=columns,
+            rows=rows,
+            nonzeros=nonzeros,
+            solves=solves,
+            solver_instances=instances,
+            **seconds,  # pyrefly: ignore[bad-argument-type] — it holds only the float *_seconds fields
+        )
 
     def timings(self) -> pl.DataFrame:
         """Every lap as a row ``(run, phase, step, entry, seconds)``, in the order they ran."""
