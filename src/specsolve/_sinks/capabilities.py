@@ -18,8 +18,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, get_args
 
-from specsolve._names import InternalColumn
-
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
 
@@ -69,7 +67,7 @@ def required(tables: SinkTables, /) -> frozenset[Capability]:
     with no members asks for nothing. Convexity never appears.
     """
     needed: set[Capability] = set()
-    if (tables.cols[InternalColumn.DOMAIN] != 'continuous').any():
+    if tables.has_integral:
         needed.add('integrality')
     if tables.quad.height:
         needed.add('quadratic_objective')
