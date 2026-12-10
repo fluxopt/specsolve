@@ -202,11 +202,11 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
     and without a copy.
     """
     _, cut = h.getOptionValue('small_matrix_value')
-    shown = pl.col('shown').abs()
+    shown = pl.col(InternalColumn.COEFFICIENT).abs()
     count, low, high = (
-        pl.LazyFrame({'compared': compared, 'shown': coefficients})
-        .filter(pl.col('compared').abs().is_between(0.0, cut, closed='right'))
-        .select(pl.len(), shown.min().alias('low'), shown.max().alias('high'))
+        pl.LazyFrame({InternalColumn.SOLVER_COEFFICIENT: compared, InternalColumn.COEFFICIENT: coefficients})
+        .filter(pl.col(InternalColumn.SOLVER_COEFFICIENT).abs().is_between(0.0, cut, closed='right'))
+        .select(pl.len(), shown.min().alias(InternalColumn.LOW), shown.max().alias(InternalColumn.HIGH))
         .pipe(collected)
         .row(0)
     )

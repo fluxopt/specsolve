@@ -26,7 +26,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
-from specsolve._names import BOUND_SIDE, ROW_CONSTANT, ROW_SENSE, TERM_COEFFICIENT, TERM_VARIABLE, VALUE
+from specsolve._names import BOUND_SIDE, ROW_CONSTANT, ROW_SENSE, TERM_COEFFICIENT, TERM_VARIABLE, VALUE, InternalColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -167,9 +167,9 @@ class ConstraintRow:
         import polars as pl
 
         grouped = self.terms.group_by(TERM_VARIABLE, maintain_order=True).agg(
-            pl.len().alias('terms'),
-            pl.col(TERM_COEFFICIENT).abs().min().alias('low'),
-            pl.col(TERM_COEFFICIENT).abs().max().alias('high'),
+            pl.len().alias(InternalColumn.ROW_COUNT),
+            pl.col(TERM_COEFFICIENT).abs().min().alias(InternalColumn.LOW),
+            pl.col(TERM_COEFFICIENT).abs().max().alias(InternalColumn.HIGH),
         )
         return ', '.join(
             f'{variable}: {terms} (|coef| {_number(low)})'
