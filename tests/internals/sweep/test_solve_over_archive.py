@@ -67,9 +67,10 @@ class TestArchivingAsTheFoldGoes:
         out = tmp_path / 'sweep' / 'answer'
         assert sorted(p.name for p in out.iterdir()) == [
             'dual', 'expression', 'format.json', 'horizon.parquet', 'keys.parquet', 'metrics', 'primal', 'record',
-            'spec.yaml', 'sweep.json',
+            'sweep.json',
         ], (
-            'the three kinds, the record, the spec, the manifest, the keys, the layout it is in, and the way back'
+            'the three kinds, the record, the manifest, the keys, the layout it is in, and the way back; the spec is '
+            "the archive's, beside answer/"
         )  # fmt: skip
         assert sorted(p.name for p in (out / 'expression').iterdir()) == ['spend', 'window_spend'], (
             'every declared expression the slices evaluated'

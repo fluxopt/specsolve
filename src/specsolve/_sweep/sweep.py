@@ -28,14 +28,12 @@ from specsolve._answer.layout import (
     other_layout,
     read_outputs,
     read_reasons,
-    read_spec,
     row_file,
     row_of,
     table_file,
     write_answer,
     write_format,
     write_reasons,
-    write_spec,
 )
 from specsolve._answer.outputs import (
     BASES,
@@ -160,7 +158,7 @@ class SliceFiles:
     ``record/`` and ``metrics/`` the rows, which name their slice as text in
     ``slice_axis`` and ``slice``; ``keys.parquet`` holds the keys as their own
     type. ``sweep.json`` names the key, the keys and the outputs, so a
-    directory answers for one sweep, and ``spec.yaml`` is the spec it answered. Every file lands whole. A slice's record file is written
+    directory answers for one sweep; the archive holds the spec it answered. Every file lands whole. A slice's record file is written
     last and marks it done; ``sweep.json`` lands after the files a scan reads
     beside it and marks the directory stamped.
     """
@@ -187,7 +185,6 @@ class SliceFiles:
         key_dtype: pl.DataType,
         stitch: Stitch | None,
         outputs: frozenset[Output],
-        spec: Spec,
         writer: TableWriter,
     ) -> SliceFiles:
         """The directory ready to take this sweep: stamped if it holds none, checked and never re-stamped if it does."""
@@ -197,7 +194,6 @@ class SliceFiles:
         record = directory / MANIFEST_FILE
         if not refuse_another_sweep(directory, manifest):
             write_format(directory, outputs)
-            write_spec(directory, spec)
             files._write(pl.DataFrame([pl.Series(key_name, keys, dtype=key_dtype)]), directory / KEYS_FILE)
             if stitch is not None:
                 files._write(stitch.horizon, directory / HORIZON_FILE)
@@ -878,7 +874,7 @@ def _opened_sweep(under: Path) -> Sweep:
         key_name=key_name,
         records=_rekeyed(consolidated(under, RECORD_FILE), keys, found['keys']),
         metrics=_rekeyed(consolidated(under, METRICS_FILE), keys, found['keys']),
-        spec=read_spec(under),
+        spec=None,
         _reasons=read_reasons(under),
         _outputs=read_outputs(under),
         _stitch=None
