@@ -1,10 +1,13 @@
 """The column names specsolve gives beside a spec's own, and the refusals that keep a spec from taking them.
 
-Every column specsolve names is a member of one of two enums. An
-[`InternalColumn`][] is reserved: it carries [`RESERVED_PREFIX`][], so no declared
-name can take it, and no caller sees one. A [`PublicColumn`][] is a plain word a
-caller writes in a source table or reads in a table specsolve returns, under the
-name a docstring gives it.
+Every column specsolve names in a table shaped by a spec is a member of one of
+two enums. An [`InternalColumn`][] is reserved: it carries [`RESERVED_PREFIX`][],
+so no declared name can take it. A caller sees one only in an archive, the
+[`RUN`][specsolve._names.InternalColumn.RUN] stamp that stands beside a table's
+dimensions there. A [`PublicColumn`][] is a plain word a caller writes in a
+source table or reads in a table specsolve returns. A report with a fixed
+layout, as [`timings`][specsolve._api.Model.timings] or an archive's catalog, names
+its columns in its own schema, beside no dimension of a spec's.
 
 There are two rules, and they differ in shape and in reach. Every declared
 name is refused where it starts with [`RESERVED_PREFIX`][], which covers every
@@ -270,7 +273,8 @@ def refuse_reserved(name: str, which: str) -> None:
 class PublicColumn(enum.StrEnum):
     """Every plain-word column a caller writes in a source table or reads in a table specsolve returns.
 
-    Unlike an [`InternalColumn`][], a member is not reserved: a declared name
+    These are the columns of a table shaped by a spec: an entry's
+    ``(dims…, value)`` and a constraint row's terms. Unlike an [`InternalColumn`][], a member is not reserved: a declared name
     may be one, except that a dimension may not be [`VALUE`][specsolve._names.PublicColumn.VALUE],
     the one that stands beside a caller's dimensions, going in and coming out.
     The others a caller only reads, in tables with no dimensions beside them,
