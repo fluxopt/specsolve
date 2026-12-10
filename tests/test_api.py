@@ -633,7 +633,7 @@ class TestTidy:
     def test_tidy_returns_one_table_per_declared_name_in_its_canonical_columns(
         self, dispatch_yaml, dispatch_table_inputs
     ):
-        """A dimension is its labels in position order, a parameter its dimensions and `value` (#NNNN)."""
+        """A dimension is its labels in position order, a parameter its dimensions and `value` (#2383)."""
         generators = ['gas', 'wind', 'solar']
         sources = {
             **dispatch_table_inputs,
