@@ -8,6 +8,7 @@ reads as false everywhere a condition reads it.
 from __future__ import annotations
 
 import itertools
+import operator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, assert_never
 
@@ -66,7 +67,7 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
     queried: dict[program.ParameterDefined | program.ParameterComparison, pl.LazyFrame] = {}
     for atom in {atom for condition in conditions for atom in condition.atoms}:
         if isinstance(atom, program.CountComparison) and not attached.dimensions[atom.over].size:
-            out[atom] = pl.select(_COMPARED[atom.op](pl.lit(0), pl.lit(atom.value))).item()
+            out[atom] = _COMPARED[atom.op](0, atom.value)
         elif isinstance(atom, program.ParameterDefined | program.ParameterComparison):
             if attached.parameter_rows[atom.name]:
                 queried[atom] = _passing(scope, atom)
@@ -399,22 +400,22 @@ def _false_without_a_row(mask: program.Mask, name: str, scope: Scope) -> bool:
         return True
     return any(
         isinstance(atom, program.ParameterDefined)
-        or (
-            isinstance(atom, program.ParameterComparison)
-            and not pl.select(_COMPARED[atom.op](pl.lit(fill), pl.lit(atom.value))).item()
-        )
+        or (isinstance(atom, program.ParameterComparison) and not _COMPARED[atom.op](fill, atom.value))
         for atom in mask.conjuncts
         if getattr(atom, 'name', None) == name
     )
 
 
-_COMPARED: dict[program.ComparisonOperator, Callable[[pl.Expr, pl.Expr], pl.Expr]] = {
-    '==': lambda left, right: left == right,
-    '!=': lambda left, right: left != right,
-    '<': lambda left, right: left < right,
-    '<=': lambda left, right: left <= right,
-    '>': lambda left, right: left > right,
-    '>=': lambda left, right: left >= right,
+#: Each operator, on two expressions or on two scalars: Python and polars
+#: compare a scalar alike unless it is NaN, which no ``missing:`` value and no
+#: literal is.
+_COMPARED = {
+    '==': operator.eq,
+    '!=': operator.ne,
+    '<': operator.lt,
+    '<=': operator.le,
+    '>': operator.gt,
+    '>=': operator.ge,
 }
 
 
