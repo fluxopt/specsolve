@@ -153,7 +153,7 @@ def negative_window_message(name: str, widths: Sequence[int]) -> str:
 def unknown_name_message(kind: str, name: str, known: Iterable[str]) -> str:
     """``unknown <kind> '<name>'``, plus the near miss, or every entry the name prefixes.
 
-    Single-line: it is raised as ``KeyError``, whose ``str`` reprs a newline.
+    Single-line, so it can open a longer refusal.
     """
     candidates = sorted(known)
 

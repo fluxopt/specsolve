@@ -90,6 +90,6 @@ class TestWhereThereIsNoneToRead:
     def test_a_constraint_nothing_declares_is_a_key_error(self) -> None:
         """Named like every other reader, and wrong in the same way."""
         answer = certified('highs', {})
-        with pytest.raises(KeyError):
+        with pytest.raises(SpecsolveError):
             answer.dual_ray('nope')
         answer.close()

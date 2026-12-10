@@ -258,7 +258,7 @@ class TestWhatARowReadRefuses:
     def test_an_unknown_constraint_lists_the_declared_ones(self) -> None:
         with (
             sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model,
-            pytest.raises(KeyError, match='balance'),
+            pytest.raises(SpecsolveError, match='balance'),
         ):
             model.row('nope', t=0, g='wind')
 

@@ -150,7 +150,7 @@ class TestWhereThereIsNoneToRead:
     def test_reading_back_an_unknown_name_says_what_was_built(self, asked, expected):
         """A name that was never built is refused with the names that were, in one line."""
         sources = {'t': [0, 1, 2], 'lim': pl.DataFrame({'t': [0, 1, 2], 'value': [10.0, 10.0, 10.0]})}
-        with sps.solve(RAMP_BLOCK, sources) as sol, pytest.raises(KeyError, match=re.escape(expected)):
+        with sps.solve(RAMP_BLOCK, sources) as sol, pytest.raises(SpecsolveError, match=re.escape(expected)):
             sol.dual(asked)
 
     @pytest.mark.parametrize('model', [MIP, KNAPSACK, INTEGER_NO_ROWS], ids=str)

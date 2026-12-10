@@ -282,7 +282,7 @@ def _named(tables: Mapping[str, pl.LazyFrame], name: str, kind: str) -> pl.LazyF
     try:
         return tables[name]
     except KeyError:
-        raise KeyError(unknown_name_message(kind, name, tables)) from None
+        raise SpecsolveError(unknown_name_message(kind, name, tables)) from None
 
 
 @dataclass(frozen=True)
@@ -491,7 +491,7 @@ class Result:
         Raises:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed.
-            KeyError: No variable is called *name*.
+            SpecsolveError: No variable is called *name*.
         """
         return self._read('primal', name)
 
@@ -512,7 +512,7 @@ class Result:
             SpecsolveError: This result was closed, or it left primals but no
                 duals — an integer variable or an ``sos:`` set makes them
                 undefined, whichever solver branched on it.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('dual', name)
 
@@ -534,7 +534,7 @@ class Result:
             SpecsolveError: This result was closed; the solve was not asked
                 for reduced costs; or it left primals but no duals, as
                 [`dual`][] raises.
-            KeyError: No variable is called *name*.
+            SpecsolveError: No variable is called *name*.
         """
         return self._read('reduced_cost', name)
 
@@ -562,7 +562,7 @@ class Result:
                 archive; the solve was not infeasible; or the sink produced no
                 ray, in which case the message names the solver option that
                 would have.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         self._unclosed(f"the dual ray of '{name}'")
         if self._no_dual_ray is not None:
@@ -581,7 +581,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, or the solve was not asked
                 for its activity.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('activity', name)
 
@@ -600,7 +600,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, or the solve was not asked
                 for its slack.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('slack', name)
 
@@ -617,7 +617,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, the solve was not asked for
                 its basis, or it ended on none.
-            KeyError: No variable is called *name*.
+            SpecsolveError: No variable is called *name*.
         """
         return self._read('variable_basis', name)
 
@@ -635,7 +635,7 @@ class Result:
             NoSolutionError: The solve left no values to read.
             SpecsolveError: This result was closed, the solve was not asked for
                 its basis, or it ended on none.
-            KeyError: No constraint is called *name*.
+            SpecsolveError: No constraint is called *name*.
         """
         return self._read('constraint_basis', name)
 

@@ -682,8 +682,7 @@ class Model:
             comparison and the constant.
 
         Raises:
-            KeyError: No constraint is called *name*.
-            SpecsolveError: The coordinate names the wrong dimensions, holds a label
+            SpecsolveError: No constraint is called *name*, or the coordinate names the wrong dimensions, holds a label
                 its dimension cannot hold, matches no row the build produced,
                 or the model has been closed.
 
