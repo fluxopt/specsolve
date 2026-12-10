@@ -189,7 +189,7 @@ def _dtype_holding(column: pl.DataType) -> str | None:
 
 
 def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
-    """One dimension as ``(dim, specsolve_position)``: its labels in the order they arrived, each beside its row."""
+    """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position."""
     given = as_table(source, (dim,))
     table = given if given is not None else _labels_from_sequence(dim, source, dtype)
     available = table.collect_schema().names()
@@ -206,7 +206,7 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     _refuse_null_labels(dim, labels[dim])
     labels = _of_declared_dtype(dim, labels, dtype)
     _refuse_repeated_labels(dim, labels[dim], given_as_table=given is not None)
-    return labels.with_row_index(InternalColumn.POSITION).select(dim, pl.col(InternalColumn.POSITION).cast(pl.Int64))
+    return labels
 
 
 def _labels_from_sequence(dim: str, source: Source, dtype: str) -> pl.LazyFrame:

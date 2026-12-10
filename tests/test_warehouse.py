@@ -224,7 +224,7 @@ STRICT = {
         'column': pl.String,
         'dim': pl.String,
     },
-    'sources/generator.parquet': {'generator': pl.String, 'specsolve_position': pl.Int64, 'specsolve_run': pl.String},
+    'sources/generator.parquet': {'generator': pl.String, 'specsolve_run': pl.String},
     'sources/p_max.parquet': {'generator': pl.String, 'value': pl.Float64, 'specsolve_run': pl.String},
     'sources/sited.parquet': {'generator': pl.String, 'bus': pl.String, 'specsolve_run': pl.String},
     'sources/connection.parquet': {'generator': pl.String, 'bus': pl.String, 'specsolve_run': pl.String},

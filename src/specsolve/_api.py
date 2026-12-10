@@ -109,8 +109,8 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
         sources: As [`build`][] takes them.
 
     Returns:
-        Each dimension as ``(dim, specsolve_position)``: its labels once each,
-        and the ``Int64`` position from 0 that ``shift`` counts. The labels
+        Each dimension as ``(dim)``: its labels once each, in the order
+        ``shift`` counts, so a label's row is its position. The labels
         of a ``str`` dimension are ``String``, whatever encoding they arrived
         in. Each parameter as ``(dims…, value)`` and each relation as the
         columns it declares. Every other column is in the type it arrived in,

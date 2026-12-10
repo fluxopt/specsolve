@@ -519,10 +519,8 @@ The names the code uses for its own parts. The names a caller meets are in
   table's label and position, the sink tables' columns, the archive's run,
   and every column a build adds for a while and drops. One of several is told
   apart by `InternalColumn.of`. The suite refuses such a name spelled, or built
-  from the prefix, anywhere else. A caller sees two, each beside names a spec
-  chose: a dimension's position, beside its labels in what `tidy()` returns
-  and an archive holds, and the run stamp, beside every table's dimensions in
-  an archive. Every other column a caller sees in a table shaped by a spec is
+  from the prefix, anywhere else. A caller sees one only in an archive: the
+  run stamp, beside every table's dimensions there. Every other column a caller sees in a table shaped by a spec is
   a plain word, a member of `_names.PublicColumn`: `value`, which a caller
   writes in a source table and reads in every table an answer comes back as,
   and is the one name a dimension is refused, and a constraint row's

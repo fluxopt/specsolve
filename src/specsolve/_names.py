@@ -2,11 +2,9 @@
 
 Every column specsolve names in a table shaped by a spec is a member of one of
 two enums. An [`InternalColumn`][] is reserved: it carries [`RESERVED_PREFIX`][],
-so no declared name can take it. A caller sees two, each beside names a spec
-chose: [`POSITION`][specsolve._names.InternalColumn.POSITION], beside a
-dimension's labels in the tables [`tidy`][specsolve._api.tidy] returns and an
-archive holds, and [`RUN`][specsolve._names.InternalColumn.RUN], beside every
-table's dimensions in an archive. A [`PublicColumn`][] is a plain word a caller writes in a
+so no declared name can take it. A caller sees one only in an archive, the
+[`RUN`][specsolve._names.InternalColumn.RUN] stamp beside every table's
+dimensions there. A [`PublicColumn`][] is a plain word a caller writes in a
 source table or reads in a table specsolve returns. A report with a fixed
 layout, as [`timings`][specsolve._api.Model.timings] or an archive's catalog, names
 its columns in its own schema, beside no dimension of a spec's.
