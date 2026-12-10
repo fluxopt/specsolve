@@ -8,6 +8,7 @@ caller-facing rules are [sweeps](https://specsolve.readthedocs.io/en/latest/refe
 from __future__ import annotations
 
 import io
+import warnings
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
@@ -15,22 +16,24 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import polars as pl
 
 from specsolve import _parquet as parquet
-from specsolve._answer import Answer, merged_reasons
+from specsolve._answer import ENTRIES, Answer, merged_reasons
 from specsolve._answer.layout import read_reasons
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
-from specsolve._api import SolveOptions, attach_sources, build, check, slice_starts
+from specsolve._answer.result import Result
+from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
 from specsolve._archive_layout import carried_sources, check_the_target, refuse_another_sweep, sweep_archive
 from specsolve._collect import collected
+from specsolve._encoding import refuse_unknown_statuses
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
 from specsolve._sweep.axes import Axis, CarryRule, EachWindow, Slice, Stitch, as_built, axis_from
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
-from specsolve.errors import DataError, SpecsolveError
+from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Sequence
@@ -39,7 +42,6 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer import Output, Reasons
-    from specsolve._answer.result import Result
     from specsolve._api import Model, Start
     from specsolve._inputs import Label, Source, SpecLike
 
@@ -213,6 +215,87 @@ def solve_over(
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
     return sweep
+
+
+def slice_starts(
+    start: Sweep | Result | Start | Literal['previous'] | None,
+    axis: Axis,
+    slices: Sequence[Slice],
+    program: Program,
+) -> Sequence[Start | Literal['previous'] | None]:
+    """What each slice starts from: its cut of *start*, as it cut its sources, or the slice before it.
+
+    Every cut is taken and checked before a slice is built, so a bad start
+    stops the sweep before anything is solved, and a slice in another process
+    takes its start as data in memory. A table without the sliced column, or a
+    shape that is no table, reaches every slice whole.
+    """
+    if start is None or isinstance(start, str):
+        refuse_unknown_start(start, program)
+        return [start] * len(slices)
+    column = axis.dim
+    given = _start_tables(start, column)
+    refuse_unknown_start(given, program)
+    tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
+    _refuse_unknown_statuses_of(tables)
+    starts = [_slice_start(tables, column, current) for current in slices]
+    if empty := [current.key for current, cut in zip(slices, starts, strict=True) if cut is None]:
+        warnings.warn(
+            f'start= gives the slices {empty} no row, so they start from nothing: no table carries their '
+            f'{column!r}, and none reaches every slice. The answer is the same; only the time it takes changes.',
+            SpecsolveWarning,
+            stacklevel=3,
+        )
+    return starts
+
+
+type _StartTables = Mapping[str, Mapping[str, tuple[Source, pl.LazyFrame | None]]]
+
+
+def _start_tables(start: Sweep | Result | Start, column: str) -> Mapping[str, Mapping[str, Source]]:
+    """*start* as tables keyed as [`Start`][] is, an earlier sweep's keyed by *column*."""
+    if isinstance(start, Result):
+        return {
+            reader: {name: table.pipe(collected) for name, table in tables.items()}
+            for reader, tables in start._start().items()
+        }
+    if isinstance(start, Sweep):
+        return start._start(column)
+    return cast('Mapping[str, Mapping[str, Source]]', start)
+
+
+def _refuse_unknown_statuses_of(tables: _StartTables) -> None:
+    """Refuse a basis table of a start that holds a status outside the basis statuses, before a slice is cut.
+
+    Each slice checks its own cut when it is solved, which is after the
+    slices before it have solved and been archived.
+    """
+    for reader, named in tables.items():
+        for name, (_, table) in named.items():
+            if reader != 'primal' and table is not None and PublicColumn.VALUE in table.collect_schema().names():
+                refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
+
+
+def _slice_start(tables: _StartTables, column: str, current: Slice) -> Start | None:
+    """What *current* starts from, or ``None`` where its cut leaves no table a row."""
+    cut: dict[str, dict[str, Source]] = {}
+    for reader, named in tables.items():
+        for name, (obj, table) in named.items():
+            if (piece := _cut_one(obj, table, column, current)) is not None:
+                cut.setdefault(reader, {})[name] = piece
+    return cast('Start', cut) if cut else None
+
+
+def _cut_one(obj: Source, table: pl.LazyFrame | None, column: str, current: Slice) -> Source | None:
+    """*obj* as one slice takes it: a table cut, read into memory to cross a process, or ``None`` where the cut leaves no row.
+
+    A shape that is not a table, such as one number, carries no column to cut
+    on and reaches the slice whole.
+    """
+    if table is None:
+        return obj
+    piece = (current.cut(table) if column in table.collect_schema().names() else table).pipe(collected)
+    return piece if piece.height else None
 
 
 def _collected_per_name(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
