@@ -548,11 +548,13 @@ The names the code uses for its own parts. The names a caller meets are in
 **Internal column**
 : A column specsolve names itself, a member of `_names.InternalColumn`: a dimension
   table's label and position, the sink tables' columns, the archive's run,
-  and every column a build adds for a while and drops. One of several is told
-  apart by `InternalColumn.of`. The suite refuses such a name spelled anywhere else.
+  an infeasible subsystem's bound, and every column a build adds for a while
+  and drops. One of several is told apart by `InternalColumn.of`. The suite
+  refuses such a name spelled, or built from the prefix, anywhere else.
   A column a caller reads is named on the class the caller reads it from
-  (`InfeasibleSubsystem.SENSE`, `ConstraintRow.VARIABLE`), and `value` in
-  `_names.VALUE`, where a dimension is refused it.
+  (`InfeasibleSubsystem.SENSE`, `ConstraintRow.VARIABLE`), which passes a
+  member through where the name is prefixed, and `value` in `_names.VALUE`,
+  where a dimension is refused it.
 
 **Carrier**
 : A table of one row per coordinate that values are joined onto: a

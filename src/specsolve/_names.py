@@ -76,7 +76,11 @@ class InternalColumn(enum.StrEnum):
     """A row's constant, what its terms are compared against: its constant terms moved to the right, in the rows a sink reads."""
 
     SENSE = f'{RESERVED_PREFIX}sense'
-    """A row's comparison, ``<=``, ``>=`` or ``==``, in the rows a sink reads."""
+    """A row's comparison, ``<=``, ``>=`` or ``==``, in the rows a sink reads.
+
+    An infeasible subsystem passes it through, and a caller reads it as
+    [`InfeasibleSubsystem.SENSE`][specsolve.types.InfeasibleSubsystem.SENSE].
+    """
 
     LB = f'{RESERVED_PREFIX}lb'
     """A column's lower bound, in the columns a sink reads."""
@@ -104,6 +108,17 @@ class InternalColumn(enum.StrEnum):
     """The run a table came from, which an archive adds to every table it holds; read back, a table comes without it.
 
     Unlike every other member, a file holds it, so its value is part of the archive layout.
+    """
+
+    # ------------------------------------------------------------------
+    # an answer, which a caller reads under its class's name
+    # ------------------------------------------------------------------
+
+    BOUND = f'{RESERVED_PREFIX}bound'
+    """Which of a variable's bounds an infeasible subsystem holds, ``lower`` or ``upper``.
+
+    A caller reads it as [`InfeasibleSubsystem.BOUND`][specsolve.types.InfeasibleSubsystem.BOUND],
+    so its value is part of what an answer returns.
     """
 
     # ------------------------------------------------------------------

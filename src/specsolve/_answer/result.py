@@ -26,7 +26,7 @@ from specsolve._answer.outputs import (
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
-from specsolve._names import RESERVED_PREFIX, VALUE, InternalColumn
+from specsolve._names import VALUE, InternalColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -212,7 +212,7 @@ class InfeasibleSubsystem:
     SENSE: ClassVar[str] = InternalColumn.SENSE
     #: The column of a variable's table that says which of its bounds is in the
     #: subsystem, ``lower`` or ``upper``.
-    BOUND: ClassVar[str] = f'{RESERVED_PREFIX}bound'
+    BOUND: ClassVar[str] = InternalColumn.BOUND
 
     constraints: Mapping[str, pl.DataFrame]
     bounds: Mapping[str, pl.DataFrame]
