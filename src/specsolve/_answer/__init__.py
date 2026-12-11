@@ -176,7 +176,7 @@ class Answer:
         """How the solve ended, with the solver's own wording where it is known."""
         return SolveStatus(self.record.termination_condition, self.solver_wording, self.record.has_primal)
 
-    def sliced(self, keys: pl.Series, key: Label) -> Answer:
+    def as_slice(self, key: Label, keys: pl.Series) -> Answer:
         """This answer as the sweep slice *key*: its record and metrics rows name it, and each table leads with it, typed as *keys*."""
         text, column = str(key), pl.lit(key, dtype=keys.dtype).alias(keys.name)
         return replace(

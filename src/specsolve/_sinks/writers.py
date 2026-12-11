@@ -255,12 +255,12 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
         append_lines(tables.rows.lazy().select(constant), f)
 
         f.write(b'BOUNDS\n')
-        for bounds in _bound_lines(tables, names):
+        for bounds in _mps_bound_lines(tables, names):
             append_lines(bounds, f)
 
         if tables.sos.height:
             f.write(b'SOS\n')
-            append_lines(_set_lines(tables, names), f)
+            append_lines(_mps_set_lines(tables, names), f)
 
         f.write(b'ENDATA\n')
 
@@ -309,7 +309,7 @@ def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFra
     )
 
 
-def _bound_lines(tables: SinkTables, names: Names) -> Iterator[pl.LazyFrame]:
+def _mps_bound_lines(tables: SinkTables, names: Names) -> Iterator[pl.LazyFrame]:
     """The ``BOUNDS`` section: every column's lower bound, then every column's upper, an infinite one as ``MI`` or ``PL``."""
     name = pl.concat_str(pl.lit(' bnd '), names.column(pl.col(InternalColumn.COL)))
     for keyword, unbounded, side in (('LO', 'MI', InternalColumn.LB), ('UP', 'PL', InternalColumn.UB)):
@@ -321,7 +321,7 @@ def _bound_lines(tables: SinkTables, names: Names) -> Iterator[pl.LazyFrame]:
         yield tables.cols.lazy().with_row_index(InternalColumn.COL).select(bound)
 
 
-def _set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
+def _mps_set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
     """The ``SOS`` section: each set's header, placed before its first member, then its members and their weights."""
     members = tables.sos.lazy().with_row_index(InternalColumn.SOS_ORDER)
     headers = members.group_by(InternalColumn.SOS_SET, maintain_order=True).agg(

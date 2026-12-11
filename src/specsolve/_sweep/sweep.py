@@ -73,7 +73,7 @@ class SliceFiles:
         answer. The reasons join the sweep's before the record lands, since a
         slice read back on resume gives none again.
         """
-        answer = answer.sliced(self.keys, key)
+        answer = answer.as_slice(key, self.keys)
         for kind in ENTRIES:
             under = self.directory / kind
             for named in under.iterdir() if under.is_dir() else []:

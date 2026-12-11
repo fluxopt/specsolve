@@ -158,18 +158,18 @@ def solve_over(
     spec, sources, program, keys, slices = slicing.spec, slicing.sources, slicing.program, slicing.keys, slicing.slices
     starts = _slice_starts(start, axis, slices, program)
     if out is None:
-        return _folded(slicing, axis, options, starts, executor, None)
+        return _swept(slicing, axis, options, starts, executor, None)
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = _archived_sources(program, axis, sources, slices[0].sources)
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as (answer, write):
-        sweep = _folded(slicing, axis, options, starts, executor, SliceFiles(answer, keys, write))
+        sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, write))
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
     return sweep
 
 
-def _folded(
+def _swept(
     slicing: Slicing,
     axis: Axis,
     options: SolveOptions,
@@ -196,7 +196,7 @@ def _folded(
         try:
             for key, answer in stream:
                 reasons = merged_reasons(reasons, answer.reasons)
-                named = answer.sliced(keys, key)
+                named = answer.as_slice(key, keys)
                 assert named.metrics is not None, 'a slice is solved, and a solve always hands back its metrics'
                 rows.append(named.record)
                 taken.append(named.metrics)
