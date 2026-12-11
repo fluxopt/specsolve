@@ -156,7 +156,7 @@ def solve_over(
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
     slicing = slice_sources(spec, sources, axis)
     spec, sources, program, keys, slices = slicing.spec, slicing.sources, slicing.program, slicing.keys, slicing.slices
-    starts = slice_starts(start, axis, slices, program)
+    starts = _slice_starts(start, axis, slices, program)
     if out is None:
         return _folded(slicing, axis, options, starts, executor, None)
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
@@ -225,7 +225,7 @@ def _folded(
     )
 
 
-def slice_starts(
+def _slice_starts(
     start: Sweep | Result | Start | Literal['previous'] | None,
     axis: Axis,
     slices: Sequence[Slice],
