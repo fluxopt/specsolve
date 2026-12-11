@@ -255,14 +255,19 @@ def _per_slice(
 
     A slice a carry wrote into takes what the slice before it handed on, read
     off that slice's saved primal. From the seed alone it is another model
-    wherever a ``where`` reads the carried parameter.
+    wherever a ``where`` reads the carried parameter. A carried sweep stops at
+    its first slice without a primal, or wherever it was cut off, so no slice
+    past that one was built, and none is read.
     """
     program = as_program(spec)
     solved = {key: tables for _, key, tables in sweep._tables_by_slice(('primal', 'dual'))}
     slices, _ = axis._slice(program, sources, sweep.key_name)
-    for current in as_built(slices, carry_plan(program, axis), lambda before: solved[before.key]['primal']):
+    plan = carry_plan(program, axis)
+    for current in as_built(slices, plan, lambda before: solved[before.key]['primal']):
         tables = solved.get(current.key, {})
         if not tables.get('primal'):
+            if plan:
+                return
             continue
         model = build(spec, current.sources)
         yield (
