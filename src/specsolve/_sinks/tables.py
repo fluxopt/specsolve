@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
+import numpy as np
 import polars as pl
 from mathspec import program
 
@@ -18,7 +19,6 @@ from specsolve._names import InternalColumn
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-    import numpy as np
 
 #: A solver index array.
 type Ints = np.ndarray[tuple[int, ...], np.dtype[np.int64]]
@@ -125,8 +125,6 @@ class SinkTables:
 
     def dense_columns(self, infinity: float) -> ColumnVectors:
         """The column vectors over the column index, each fresh; a bound beyond *infinity* is absent."""
-        import numpy as np
-
         return ColumnVectors(
             lb=np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
             ub=np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
@@ -170,8 +168,6 @@ class SinkTables:
         """
         import hashlib
 
-        import numpy as np
-
         digest = hashlib.blake2b(
             f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
         )
@@ -206,8 +202,6 @@ class SinkTables:
 
     def matrix_chunk(self, lo: int, hi: int) -> pl.DataFrame:
         """Rows ``[lo, hi)`` of the matrix with their ``InternalColumn.ROW`` indices spelled back out of ``row_starts``."""
-        import numpy as np
-
         coefficients, starts = self.row_chunk(lo, hi)
         rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(starts))
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
@@ -215,8 +209,6 @@ class SinkTables:
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's
     """*values* at the indices *at*, *absent* elsewhere."""
-    import numpy as np
-
     dense = np.full(count, absent, dtype=values.dtype)
     dense[at] = values
     return dense

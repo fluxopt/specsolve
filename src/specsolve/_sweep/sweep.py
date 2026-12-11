@@ -8,8 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-import polars as pl
-
 from specsolve import _parquet as parquet
 from specsolve._answer import (
     ENTRIES,
@@ -43,6 +41,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import pandas as pd
+    import polars as pl
     import xarray as xr
     from mathspec.spec import Spec
 
@@ -74,7 +73,7 @@ class SliceFiles:
         answer. The reasons join the sweep's before the record lands, since a
         slice read back on resume gives none again.
         """
-        answer = answer.sliced(self.keys.name, key)
+        answer = answer.as_slice(key, self.keys)
         for kind in ENTRIES:
             under = self.directory / kind
             for named in under.iterdir() if under.is_dir() else []:
@@ -83,14 +82,7 @@ class SliceFiles:
             known = read_reasons(self.directory)
             if (gathered := merged_reasons(known, answer.reasons)) != known:
                 write_reasons(self.directory, gathered, self.writer)
-        keyed = {
-            kind: {
-                name: table.select(pl.lit(key, dtype=self.keys.dtype).alias(self.keys.name), pl.all())
-                for name, table in produced.items()
-            }
-            for kind, produced in answer.tables.items()
-        }
-        write_answer(self.directory, replace(answer, tables=keyed), self.writer, position)
+        write_answer(self.directory, answer, self.writer, position)
         return replace(answer, tables={})
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:

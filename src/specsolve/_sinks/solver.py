@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
+import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
@@ -16,8 +17,6 @@ from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence, Sized
-
-    import numpy as np
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
@@ -174,8 +173,6 @@ class Solver(ABC):
 
     def push(self, tables: SinkTables) -> None:
         """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""
-        import numpy as np
-
         new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         unchanged = _unchanged(new, self._coefficients)
         changed = np.flatnonzero(~unchanged)
@@ -349,8 +346,6 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
     else is ``superbasic`` (free, at zero), and is ``fixed`` where its bounds
     are equal. A row's bound follows from its sense.
     """
-    import numpy as np
-
     cols = tables.dense_columns(np.inf)
     lb, ub = cols.lb, cols.ub
     lower, upper = np.isfinite(lb), np.isfinite(ub)
@@ -364,8 +359,6 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
 
 def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
     """``table[value]`` for each of *values*; a mapping that leaves out a value from 0 up raises ``KeyError``."""
-    import numpy as np
-
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
 
 
@@ -373,6 +366,4 @@ def _unchanged(
     new: np.ndarray[tuple[int], np.dtype[np.float64]], previous: np.ndarray[tuple[int], np.dtype[np.float64]]
 ) -> np.ndarray[tuple[int], np.dtype[np.bool_]]:
     """Which of *new* is within 1e-12 relative of *previous*: a coefficient summed over rows in another order moves in its last bits."""
-    import numpy as np
-
     return np.isclose(new, previous, rtol=1e-12, atol=0.0)

@@ -12,13 +12,13 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, get_args
 
+import polars as pl
+
 from specsolve._collect import collected
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
-
-    import polars as pl
 
     from specsolve._answer.records import Metrics, Record
     from specsolve._inputs import Label
@@ -176,13 +176,17 @@ class Answer:
         """How the solve ended, with the solver's own wording where it is known."""
         return SolveStatus(self.record.termination_condition, self.solver_wording, self.record.has_primal)
 
-    def sliced(self, key_name: str, key: Label) -> Answer:
-        """This answer with its record and metrics rows naming the sweep slice they are."""
-        text = str(key)
+    def as_slice(self, key: Label, keys: pl.Series) -> Answer:
+        """This answer as the sweep slice *key*: its record and metrics rows name it, and each table leads with it, typed as *keys*."""
+        text, column = str(key), pl.lit(key, dtype=keys.dtype).alias(keys.name)
         return replace(
             self,
-            record=self.record._replace(slice_axis=key_name, slice=text),
-            metrics=None if self.metrics is None else self.metrics._replace(slice_axis=key_name, slice=text),
+            record=self.record._replace(slice_axis=keys.name, slice=text),
+            metrics=None if self.metrics is None else self.metrics._replace(slice_axis=keys.name, slice=text),
+            tables={
+                kind: {name: table.select(column, pl.all()) for name, table in named.items()}
+                for kind, named in self.tables.items()
+            },
         )
 
     def in_memory(self) -> Answer:

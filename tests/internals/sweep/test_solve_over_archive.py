@@ -13,7 +13,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
-from specsolve._answer import whole_kind_reason
+from specsolve._answer import Answer, whole_kind_reason
 from specsolve._answer.layout import read_reasons, write_reasons, write_whole
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
@@ -165,17 +165,17 @@ class TestArchivingAsTheFoldGoes:
 
     def test_an_archived_sweep_evaluates_each_slice_by_the_key_its_rows_carry(self, monkeypatch, tmp_path):
         """A name is stored per slice that produced it, so evaluate reads the key off the rows and skips a slice with none."""
-        answered = driver._answers
+        answered = Answer.in_memory
         calls: list[object] = []
 
-        def the_second_without_a_primal(result):
-            answer = answered(result)
+        def the_second_without_a_primal(whole):
+            answer = answered(whole)
             calls.append(answer)
             if len(calls) != 2:
                 return answer
             return replace(answer, tables={kind: held for kind, held in answer.tables.items() if kind != 'primal'})
 
-        monkeypatch.setattr(driver, '_answers', the_second_without_a_primal)
+        monkeypatch.setattr(Answer, 'in_memory', the_second_without_a_primal)
         sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path)
         valued = sps.read_archive(tmp_path).evaluate('sum(p, over=generator)')
         assert sorted(valued['scenario'].unique()) == ['high', 'mid'], (
@@ -208,17 +208,17 @@ class TestResuming:
     def test_an_archived_sweep_resumes_after_the_slice_that_failed(self, builds, monkeypatch, tmp_path):
         """The third of three scenarios fails, and the second run builds one model and equals a sweep that never did."""
         axis = sps.EachLabel('scenario')
-        answered = driver._answers
+        answered = Answer.in_memory
         seen: list[int] = []
 
-        def two_then_fail(result):
+        def two_then_fail(whole):
             if len(seen) == 2:
                 raise RuntimeError('the box went away')
             seen.append(1)
-            return answered(result)
+            return answered(whole)
 
         with monkeypatch.context() as patched:
-            patched.setattr(driver, '_answers', two_then_fail)
+            patched.setattr(Answer, 'in_memory', two_then_fail)
             with pytest.raises(RuntimeError, match='went away'):
                 sps.solve_over(DISPATCH_SPEC, scenario_sources(), axis, archive=tmp_path)
 
@@ -257,7 +257,7 @@ class TestResuming:
 
     def test_a_resumed_carry_reads_its_state_off_the_disk(self, monkeypatch, tmp_path):
         """Interrupted after two windows, a rolling horizon goes on from the second's file, each window started cold."""
-        answered = driver._answers
+        answered = Answer.in_memory
         seen: list[int] = []
 
         def two_then_fail(*args):
@@ -266,10 +266,10 @@ class TestResuming:
             seen.append(1)
             return answered(*args)
 
-        monkeypatch.setattr(driver, '_answers', two_then_fail)
+        monkeypatch.setattr(Answer, 'in_memory', two_then_fail)
         with pytest.raises(RuntimeError, match='went away'):
             _archiving(tmp_path, start=None)
-        monkeypatch.setattr(driver, '_answers', answered)
+        monkeypatch.setattr(Answer, 'in_memory', answered)
         assert sps.scan_archive(tmp_path).keys == [0, 3], (
             'the interrupted archive reads back keyed by the two it finished'
         )
@@ -298,13 +298,13 @@ class TestResuming:
         """The retry wrote only the tables it produced, so a primal its first attempt left was read as the answer."""
         solve_over_archive_scenarios()(tmp_path)
         (tmp_path / 'answer' / 'record' / '000001.parquet').unlink()
-        answered = driver._answers
+        answered = Answer.in_memory
 
-        def without_a_primal(result):
-            answer = answered(result)
+        def without_a_primal(whole):
+            answer = answered(whole)
             return replace(answer, tables={kind: held for kind, held in answer.tables.items() if kind != 'primal'})
 
-        monkeypatch.setattr(driver, '_answers', without_a_primal)
+        monkeypatch.setattr(Answer, 'in_memory', without_a_primal)
         resumed = solve_over_archive_scenarios()(tmp_path)
         assert sorted(resumed.scan('p').collect()['scenario'].unique()) == ['high', 'mid'], (
             "the retried slice wrote no primal, so its first attempt's is gone"
