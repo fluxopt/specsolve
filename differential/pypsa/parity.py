@@ -439,7 +439,7 @@ def conjunct_verdicts(built_model, program) -> dict[str, str]:
     :attr:`mathspec.program.Mask.conjuncts` is deterministic for a program.
     """
     model = built_model._built
-    scope = Scope(model.program, model.attached, model.variables)
+    scope = Scope(model.attached.program, model.attached, model.variables)
     verdicts: dict[str, str] = {}
     for name, block in {**program.constraints, **program.variables}.items():
         where = getattr(block, 'where', None)

@@ -63,7 +63,7 @@ INSTEAD = _instead()
 #: Uses left in another sense, such as a dtype declaration.
 #: A ratchet: lower it in the PR that lowers the count.
 CEILING = {
-    'declaration': 5,
+    'declaration': 4,
     'declarations': 1,
     'dim': 1,
     'dims': 2,
@@ -71,15 +71,17 @@ CEILING = {
     'lowered': 1,
     'lowers': 2,
     'rhs': 5,
+    'walk': 14,
+    'walked': 1,
+    'walks': 4,
 }
 
 #: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
 NAME_CEILING = {
-    'frame': 4,
+    'frame': 3,
     'lhs': 2,
     'owned': 3,
     'rhs': 2,
-    'slots': 3,
 }
 
 #: Words a name keeps: ``dims`` is mathspec's own attribute and key.

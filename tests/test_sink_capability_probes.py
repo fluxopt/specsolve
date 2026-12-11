@@ -190,6 +190,6 @@ class TestTheDescriptor:
         assert 'sos' not in capabilities.supports, (
             'HiGHS has no set concept — its own LP reader refusing the section is that same fact from the other side'
         )
-        assert capabilities.excluded(['quadratic_objective', 'integrality']) is not None, (
+        assert frozenset({'quadratic_objective', 'integrality'}) in capabilities.excludes, (
             'the pair returned kError above, and a flat set of features cannot say so'
         )

@@ -1,10 +1,4 @@
-"""What a caller reads back — a solve's [`Result`][], a build's [`Diagnostics`][].
-
-A [`Result`][] reads one [`Answer`][specsolve._answer.Answer]: one finished
-table per entry, each value already beside its coordinate.
-``archive=`` writes one to disk, and [`read_result`][] reads it back out of an
-archive's ``answer/``.
-"""
+"""What a caller reads back: a solve's [`Result`][], a built row, an infeasible subsystem, a build's [`Diagnostics`][]."""
 
 from __future__ import annotations
 
@@ -12,20 +6,21 @@ import importlib.util
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
-from specsolve._answer import Answer, named_reasons, whole_kind_reason
-from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons
-from specsolve._answer.outputs import (
-    BASES,
+from specsolve._answer import (
     ENTRIES,
     NO_BASIS,
     OUTPUT_KINDS,
+    Answer,
     checked_kind,
+    kinds_of,
+    named_reasons,
     not_requested_message,
-    outputs_of,
+    whole_kind_reason,
 )
+from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons
 from specsolve._answer.records import settings_of
 from specsolve._collect import collected
-from specsolve._messages import coordinate_text, no_model_behind_this_answer_message, unknown_name_message
+from specsolve._messages import coordinate_text, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
 
@@ -39,14 +34,11 @@ if TYPE_CHECKING:
     import xarray as xr
     from mathspec.spec import Spec
 
-    from specsolve._answer import Tables
     from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import Metrics, Provenance, Record, SolverSettings
     from specsolve._inputs import Source
 
 
-#: What the bridges out say when the environment cannot serve them, ``{module}``
-#: being pandas or xarray.
 _NEEDS_THE_EXTRA = (
     '{module} is not installed, and specsolve does not install it, so this build cannot bridge out to it: '
     'pip install {module}. A result needs nothing added to be read as it stands — primal() and dual() return '
@@ -55,11 +47,7 @@ _NEEDS_THE_EXTRA = (
 
 
 def tidy_to_pandas(table: pl.DataFrame) -> pd.DataFrame:
-    """A tidy polars table as pandas, column by column.
-
-    Raises:
-        ModuleNotFoundError: On an install without pandas, naming the extra.
-    """
+    """A tidy polars table as pandas, column by column, without pyarrow."""
     try:
         import pandas as pd
     except ModuleNotFoundError as exc:
@@ -69,13 +57,7 @@ def tidy_to_pandas(table: pl.DataFrame) -> pd.DataFrame:
 
 
 def tidy_to_dataarray(table: pd.DataFrame, name: str) -> xr.DataArray:
-    """A tidy table as an ``xarray.DataArray``, labelled by its non-``value`` columns.
-
-    A scalar entry has none and comes back 0-dimensional.
-
-    Raises:
-        ModuleNotFoundError: On an install without xarray, naming the extra.
-    """
+    """A tidy table as an ``xarray.DataArray``, labelled by its non-``value`` columns; 0-dimensional where it has none."""
     if importlib.util.find_spec('xarray') is None:
         raise ModuleNotFoundError(_NEEDS_THE_EXTRA.format(module='xarray'))
 
@@ -96,19 +78,13 @@ def tidy_to_dataset(names: Sequence[str], one: Callable[[str], xr.DataArray]) ->
 
 def _number(value: float, *, sign: bool = False) -> str:
     """*value* as the shortest string that reads back as itself, without a trailing ``.0``."""
-    text = repr(float(value))
-    text = text.removesuffix('.0')
+    text = repr(float(value)).removesuffix('.0')
     return f'+{text}' if sign and not text.startswith('-') else text
 
 
-def _bracket(coordinate: str) -> str:
-    """``[t=1, g=wind]``, or nothing at all for an entry over no dimensions."""
-    return f'[{coordinate}]' if coordinate else ''
-
-
-def _named_at(name: str, coordinate: Mapping[str, object]) -> str:
-    """``balance[snapshot=1, g=gas]`` — an entry at one coordinate, in its dimension order."""
-    return name + _bracket(coordinate_text(coordinate))
+def _named_at(name: str, coordinate: str) -> str:
+    """``balance[snapshot=1, g=gas]``, or ``total`` alone for an entry over no dimensions."""
+    return f'{name}[{coordinate}]' if coordinate else name
 
 
 @dataclass(frozen=True)
@@ -145,38 +121,31 @@ class ConstraintRow:
     display_terms = 12
 
     def __str__(self) -> str:
-        """The row as one line: ``balance[snapshot=1]: +1 p[…] +50 p[…] >= 60``."""
-        return f'{_named_at(self.name, self.coordinate)}: {self._body()} {self.sense} {_number(self.constant)}'
+        """``balance[snapshot=1]: +1 p[…] +50 p[…] >= 60``, a wide row summarised per variable: ``p: 300 (|coef| 1…50)``."""
+        if not self.terms.height:
+            body = '(no terms)'
+        elif self.terms.height <= self.display_terms:
+            body = ' '.join(
+                f'{_number(coefficient, sign=True)} {_named_at(variable, coordinate)}'
+                for variable, coordinate, coefficient in self.terms.iter_rows()
+            )
+        else:
+            import polars as pl
+
+            grouped = self.terms.group_by(PublicColumn.VARIABLE, maintain_order=True).agg(
+                pl.len().alias(InternalColumn.ROW_COUNT),
+                pl.col(PublicColumn.COEFFICIENT).abs().min().alias(InternalColumn.LOW),
+                pl.col(PublicColumn.COEFFICIENT).abs().max().alias(InternalColumn.HIGH),
+            )
+            per_variable = ', '.join(
+                f'{variable}: {terms} (|coef| {_number(low)}{"" if low == high else f"…{_number(high)}"})'
+                for variable, terms, low, high in grouped.iter_rows()
+            )
+            body = f'{self.terms.height} terms — {per_variable}'
+        return f'{_named_at(self.name, coordinate_text(self.coordinate))}: {body} {self.sense} {_number(self.constant)}'
 
     #: The line, not the field-by-field dataclass dump.
     __repr__ = __str__
-
-    def _body(self) -> str:
-        """The terms, spelled out or summarised."""
-        if not self.terms.height:
-            return '(no terms)'
-        if self.terms.height <= self.display_terms:
-            return ' '.join(
-                f'{_number(coefficient, sign=True)} {variable}{_bracket(coordinate)}'
-                for variable, coordinate, coefficient in self.terms.iter_rows()
-            )
-        return f'{self.terms.height} terms — {self._per_variable()}'
-
-    def _per_variable(self) -> str:
-        """``p: 300 (|coef| 1…50)`` per variable, in the row's own term order."""
-        import polars as pl
-
-        grouped = self.terms.group_by(PublicColumn.VARIABLE, maintain_order=True).agg(
-            pl.len().alias(InternalColumn.ROW_COUNT),
-            pl.col(PublicColumn.COEFFICIENT).abs().min().alias(InternalColumn.LOW),
-            pl.col(PublicColumn.COEFFICIENT).abs().max().alias(InternalColumn.HIGH),
-        )
-        return ', '.join(
-            f'{variable}: {terms} (|coef| {_number(low)})'
-            if low == high
-            else f'{variable}: {terms} (|coef| {_number(low)}…{_number(high)})'
-            for variable, terms, low, high in grouped.iter_rows()
-        )
 
 
 @dataclass(frozen=True)
@@ -211,12 +180,14 @@ class InfeasibleSubsystem:
     def __str__(self) -> str:
         """``balance[snapshot=1] == 200``, then ``p[snapshot=1, tech=gas] <= 100 (upper bound)``."""
         lines = [
-            f'{_named_at(name, _coordinate(member))} {self.senses[name]} {_number(member[PublicColumn.VALUE])}'
+            f'{_named_at(name, coordinate_text(_coordinate(member)))} {self.senses[name]} '
+            f'{_number(member[PublicColumn.VALUE])}'
             for name, table in self.constraints.items()
             for member in table.iter_rows(named=True)
         ]
         lines += [
-            f'{_named_at(name, _coordinate(member))} {sense} {_number(member[PublicColumn.VALUE])} ({side} bound)'
+            f'{_named_at(name, coordinate_text(_coordinate(member)))} {sense} {_number(member[PublicColumn.VALUE])} '
+            f'({side} bound)'
             for side, sense, bounds in (('lower', '>=', self.lower), ('upper', '<=', self.upper))
             for name, table in bounds.items()
             for member in table.iter_rows(named=True)
@@ -287,32 +258,27 @@ def _named(tables: Mapping[str, pl.LazyFrame], name: str, kind: str) -> pl.LazyF
 
 @dataclass(frozen=True)
 class Expressions:
-    """How an answer values an expression: a reader per name the spec declares, and the reader of one it does not.
+    """How an answer values an expression: a deferred reader per declared name, why one has none, and the reader of any other."""
 
-    Nothing is computed until a reader is called.
-    """
-
-    #: One deferred reader per declared named expression.
     declared: Mapping[str, Callable[[], pl.DataFrame]] = field(default_factory=dict)
-    #: Values an expression the file never named. ``None`` where there is no
-    #: spec as written to compile one against: an answer read back off disk, or
-    #: a build off an already-compiled ``Program``.
+    #: ``None`` where there is no spec as written to compile one against.
     undeclared: Callable[[str | Mapping[str, object]], pl.DataFrame] | None = None
+    #: Why each declared name with no reader has none: the data it was archived from could not value it.
+    absent: Mapping[str, str] = field(default_factory=dict)
 
     def value(self, expression: str | Mapping[str, object]) -> pl.DataFrame:
-        """*expression* valued: by the declared reader that holds it, else as an undeclared one.
-
-        A declared name is served by its own reader first, so it answers off an
-        archive that retains no model.
-
-        Raises:
-            SpecsolveError: *expression* is not a declared name, and there is
-                nothing to compile it against.
-        """
+        """*expression* valued, a declared name by its own reader first, so it answers off an archive with no model."""
+        if isinstance(expression, str) and expression in self.absent:
+            raise SpecsolveError(self.absent[expression])
         if isinstance(expression, str) and expression in self.declared:
             return self.declared[expression]()
         if self.undeclared is None:
-            raise SpecsolveError(no_model_behind_this_answer_message())
+            raise SpecsolveError(
+                'this answer has no model behind it, so a quantity the file never named cannot be read from '
+                'it: an answer read back off disk carries the values without the model to splice the '
+                'expression into. Re-ask with sps.solve(result.spec, result.sources), which reads any '
+                'expression; a name the spec declares is readable either way.'
+            )
         return self.undeclared(expression)
 
 
@@ -327,25 +293,14 @@ class Result:
     alive until [`close`][], which is optional.
     """
 
-    #: The answer itself: its record, its metrics, and under ``primal``,
-    #: ``dual`` and each of the [`OUTPUT_KINDS`][specsolve._answer.outputs.OUTPUT_KINDS]
-    #: the solve asked for, one lazy ``(dims…, value)`` table per entry in
-    #: index order. The kinds its tables are keyed by are what it carries.
-    #: [`close`][] leaves it no table.
+    #: The kinds its tables are keyed by are what it carries.
     _answer: Answer
-    #: What [`evaluate`][] reads through. ``None`` after [`close`][], which is what
-    #: "closed" means.
+    #: ``None`` after [`close`][], which is what "closed" means.
     _expressions: Expressions | None = field(default_factory=Expressions)
-    #: One ``(dims…, value)`` table per constraint, by coordinate exactly as the
-    #: duals are, carrying the certificate an infeasible solve left.
-    #: Empty on every solve that was not infeasible.
     _dual_rays: Mapping[str, pl.LazyFrame] | None = None
-    #: Why there is no certificate — the status, or the solver setting that
-    #: would have produced one. ``None`` whenever [`_dual_rays`][] holds it.
+    #: Why there is no certificate, ``None`` whenever ``_dual_rays`` holds it.
     _no_dual_ray: str | None = None
-    #: The spec this answered, or ``None`` for a solve run off a compiled program.
     _spec: Spec | None = None
-    #: The data this answered, where an archive holds it. ``None`` where none does.
     _sources: Mapping[str, Source] | None = None
 
     @property
@@ -375,7 +330,8 @@ class Result:
     @property
     def objective(self) -> float:
         """The objective value, or ``nan`` when there is no solution."""
-        return self._answer.objective
+        reached = self._answer.record.objective
+        return float('nan') if reached is None else reached
 
     @property
     def spec(self) -> Spec | None:
@@ -453,12 +409,8 @@ class Result:
         """
         return self._answer.record
 
-    def _taking(self, metrics: Metrics) -> Result:
-        """This result with *metrics* as what reaching it took."""
-        return replace(self, _answer=replace(self._answer, metrics=metrics))
-
-    def _unclosed(self, what: str) -> Tables:
-        """Every table collected, by kind, or why nothing here can be read: this result was closed."""
+    def _unclosed(self, what: str) -> Expressions:
+        """The expression readers, or why nothing here can be read: this result was closed."""
         if self._expressions is None:
             raise SpecsolveError(
                 f'cannot read {what}: this result was closed, and closing releases its values and its '
@@ -466,11 +418,11 @@ class Result:
                 f'their own data — so read what you need before close(), or drop the `with` and close '
                 f'when you are done.'
             )
-        return self._answer.tables
+        return self._expressions
 
     def _readable(self, kind: str, what: str) -> Mapping[str, pl.LazyFrame]:
-        """The tables of *kind*, one this answer carries, or why they cannot be read — closed first, then the status."""
-        tables = self._unclosed(what)[kind]
+        """The tables of *kind*, one this answer carries, or why they cannot be read: closed first, then the status."""
+        self._unclosed(what)
         if not self.has_primal:
             wording = f' ({self._answer.solver_wording})' if self._answer.solver_wording else ''
             raise NoSolutionError(
@@ -480,7 +432,7 @@ class Result:
                 f'hands back a full-length vector of zeros either way and it is '
                 f'indistinguishable from an answer.'
             )
-        return tables
+        return self._answer.tables[kind]
 
     def primal(self, name: str) -> pl.DataFrame:
         """The tidy solution of variable *name* — ``(dims…, value)``.
@@ -639,44 +591,32 @@ class Result:
         """
         return self._read('constraint_basis', name)
 
-    @property
-    def _no_duals(self) -> str | None:
-        """Why there are no duals, when a solve that left values still has none."""
-        return whole_kind_reason(self._answer.reasons, 'dual')
-
     def _start(self) -> dict[str, Mapping[str, pl.LazyFrame]]:
-        """What this answer gives a solve to start from, keyed as [`Start`][specsolve.types.Start] is: its primal, and its basis where it carries one.
-
-        Raises:
-            NoSolutionError: The solve left no values to read.
-            SpecsolveError: This result was closed.
-        """
-        given = {'primal': self._readable('primal', 'the values to start from')}
-        for kind in BASES:
-            if tables := self._unclosed('the basis to start from').get(kind):
-                given[kind] = tables
-        return given
+        """What this answer starts a solve from, keyed as [`Start`][specsolve.types.Start] is: its primal, and its basis."""
+        primal = self._readable('primal', 'the values to start from')
+        return {
+            'primal': primal,
+            **{kind: tables for kind in kinds_of({'basis'}) if (tables := self._answer.tables.get(kind))},
+        }
 
     def _read(self, kind: str, name: str) -> pl.DataFrame:
-        """*name*'s table of *kind*: what the reader of every kind but an expression returns."""
+        """*name*'s table of *kind*, any kind but an expression."""
         return _named(self._carried(kind, name), name, ENTRIES[kind]).pipe(collected)
 
     def _carried(self, kind: str, name: str | None = None) -> Mapping[str, pl.LazyFrame]:
-        """The tables of *kind*, any of the [`KINDS`][specsolve._answer.outputs.KINDS] but ``expression``, or why they cannot be read.
+        """The tables of *kind*, any but ``expression``, or why they cannot be read; *name* is what a refusal is about.
 
-        Closed first, then not asked for, then the status, then, for a kind
-        that exists only where the duals do, the duals' reason, and for a basis,
-        [`NO_BASIS`][specsolve._answer.outputs.NO_BASIS] where the
-        solve ended on none. *name* is the one table a refusal is about, where
-        there is one.
+        Closed first, then not asked for, then the status, then the whole kind's
+        reason, then no basis.
         """
         what = f'the {kind.replace("_", " ")}' + (f" of '{name}'" if name is not None else '')
-        if kind not in self._unclosed(what):
+        self._unclosed(what)
+        if kind not in self._answer.tables:
             raise SpecsolveError(not_requested_message(kind, name or 'anything'))
         tables = self._readable(kind, what)
         if (absent := whole_kind_reason(self._answer.reasons, kind)) is not None:
             raise SpecsolveError(absent)
-        if kind in BASES and not tables:
+        if kind in kinds_of({'basis'}) and not tables:
             raise SpecsolveError(NO_BASIS)
         return tables
 
@@ -704,31 +644,7 @@ class Result:
                 read.
         """
         self._readable('primal', 'an expression')
-        return self._open_expressions().value(expression)
-
-    def _open_expressions(self) -> Expressions:
-        """The expression readers of a result that is not closed, which every caller has checked."""
-        assert self._expressions is not None, 'close() releases the expression readers together with the tables'
-        return self._expressions
-
-    def _table(self, name: str, kind: str) -> pl.DataFrame:
-        """*name* through the reader *kind* names — the dispatch every bridge shares."""
-        kind = checked_kind(kind)
-        return self.evaluate(name) if kind == 'expression' else self._read(kind, name)
-
-    def _names(self, kind: str) -> tuple[str, ...]:
-        """Every name of *kind* this result can read — what a bridge takes by default.
-
-        Raises:
-            NoSolutionError: The solve left no values to read.
-            SpecsolveError: This result was closed, *kind* is ``dual`` or
-                ``reduced_cost`` and the duals are undefined, or *kind* is an
-                output the solve was not asked for.
-        """
-        if checked_kind(kind) != 'expression':
-            return tuple(self._carried(kind))
-        self._readable('primal', 'the expressions')
-        return tuple(self._open_expressions().declared)
+        return self._unclosed('an expression').value(expression)
 
     def to_pandas(self, name: str, kind: str = 'primal') -> pd.DataFrame:
         """One name's values as a tidy `pandas.DataFrame`.
@@ -738,7 +654,8 @@ class Result:
         [`Output`][specsolve.types.Output] the solve was asked for. Needs pandas, which specsolve does not install; the xarray
         bridges need xarray too.
         """
-        return tidy_to_pandas(self._table(name, kind))
+        table = self.evaluate(name) if checked_kind(kind) == 'expression' else self._read(kind, name)
+        return tidy_to_pandas(table)
 
     def to_dataarray(self, name: str, kind: str = 'primal') -> xr.DataArray:
         """One name's values as a labelled `xarray.DataArray`, [`to_pandas`][]'s arguments.
@@ -753,42 +670,38 @@ class Result:
         Each arrives dense over its own dimensions, all at once — on a large model
         name the few you need.
         """
-        return tidy_to_dataset(names or self._names(kind), lambda name: self.to_dataarray(name, kind))
+        if not names and checked_kind(kind) == 'expression':
+            self._readable('primal', 'the expressions')
+            expressions = self._unclosed('the expressions')
+            names = (*expressions.declared, *expressions.absent)
+        elif not names:
+            names = tuple(self._carried(kind))
+        return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind))
 
     def _save(self, out: Path, write: TableWriter) -> Path:
-        """Every kind this solve answered with, one file per name, into an archive's *out*, each table written with *write*.
+        """This answer into an archive's *out*; a solve that left no values writes the record alone; the archive holds the spec.
 
-        The layout is [`specsolve._answer.layout`][]'s; a solve that left no
-        values writes the record alone; the archive holds the spec. The metrics are the
-        archive's to write, once every other member is.
+        The metrics are the archive's to write, once every other member is.
         """
-        carried = self._unclosed('the solution')
-        write_format(out, outputs_of(kind for kind in carried if kind in OUTPUT_KINDS))
+        self._unclosed('the solution')
+        write_format(out, frozenset(OUTPUT_KINDS[kind].output for kind in self._answer.tables if kind in OUTPUT_KINDS))
         whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
         write_answer(out, replace(whole, metrics=None), write)
         write_reasons(out, whole.reasons, write)
         return out
 
     def _whole(self) -> Answer:
-        """This answer with every declared expression in it, evaluated now.
-
-        What [`_save`][] writes and a sweep keeps of a slice. An expression
-        this data cannot evaluate has no table under ``expression`` and a
-        reason instead.
-
-        Raises:
-            SpecsolveError: This result was closed.
-        """
-        tables = self._unclosed('the solution')
+        """This answer with every declared expression evaluated now, or the reason this data cannot evaluate it."""
+        readers = self._unclosed('the solution')
         expressions: dict[str, pl.LazyFrame] = {}
-        absent: dict[str, str] = {}
-        for name, reader in self._open_expressions().declared.items():
+        absent = dict(readers.absent)
+        for name, reader in readers.declared.items():
             try:
                 expressions[name] = reader().lazy()
             except SpecsolveError as why:
                 absent[name] = str(why)
         reasons = {**self._answer.reasons, **({'expression': absent} if absent else {})}
-        return replace(self._answer, tables={**tables, 'expression': expressions}, reasons=reasons)
+        return replace(self._answer, tables={**self._answer.tables, 'expression': expressions}, reasons=reasons)
 
     def close(self) -> None:
         """Release this result's tables, and its hold on the build's index tables, early. Optional.
@@ -807,34 +720,20 @@ class Result:
         return False
 
 
-def _absent(reason: str) -> Callable[[], pl.DataFrame]:
-    """A named expression's reader that raises *reason* at the read."""
-
-    def read() -> pl.DataFrame:
-        raise SpecsolveError(reason)
-
-    return read
-
-
 def read_result(out: Path, *, eager: bool) -> Result:
-    """The result an archive holds under *out*, its tables read into memory now where *eager*, else scanned.
-
-    Scanned, *out* has to outlive the result. A declared expression is read
-    off its saved table, or refused with the reason the solve left. A dual ray
-    is refused: an archive holds none.
-    """
+    """The result an archive holds under *out*, read into memory now where *eager*, else scanned, so *out* must outlive it."""
     answer = read_answer(out, eager=eager)
     expressions: dict[str, Callable[[], pl.DataFrame]] = {
         name: (lambda table=table: table.pipe(collected)) for name, table in answer.tables['expression'].items()
     }
-    expressions.update({name: _absent(why) for name, why in named_reasons(answer.reasons, 'expression').items()})
     tables = {kind: named for kind, named in answer.tables.items() if kind != 'expression'}
-    return Result(replace(answer, tables=tables), Expressions(expressions), _no_dual_ray=_NO_ARCHIVED_RAY)
-
-
-#: Why an answer read out of an archive has no dual ray.
-_NO_ARCHIVED_RAY = (
-    'a dual ray certifies that a model has no solution, and only the solver that found it infeasible holds one: '
-    'an archive holds none. Solve the archived spec and sources again, sps.solve(result.spec, result.sources), '
-    'and read dual_ray() off that answer.'
-)
+    no_dual_ray = (
+        'a dual ray certifies that a model has no solution, and only the solver that found it infeasible holds one: '
+        'an archive holds none. Solve the archived spec and sources again, sps.solve(result.spec, result.sources), '
+        'and read dual_ray() off that answer.'
+    )
+    return Result(
+        replace(answer, tables=tables),
+        Expressions(expressions, absent=named_reasons(answer.reasons, 'expression')),
+        _no_dual_ray=no_dual_ray,
+    )

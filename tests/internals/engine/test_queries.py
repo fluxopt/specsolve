@@ -11,9 +11,8 @@ import pytest
 from mathspec import program
 
 from specsolve._attached import AttachedSources, Dimension
-from specsolve._engine.conditions import narrowed
-from specsolve._engine.indices import Placement, admitted
-from specsolve._engine.queries import QueryBuilder, Solution, shared_expressions
+from specsolve._engine.conditions import Placement, admitted, narrowed
+from specsolve._engine.queries import QueryBuilder, Solution, _ExpressionQuery
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
 from specsolve._names import InternalColumn
@@ -171,7 +170,7 @@ class TestExpressions:
             narrowed,
             scope=replace(narrowed.scope, program=replace(narrowed.scope.program, constraints=rows)),
             builds=True,
-            shared=shared_expressions(replace(narrowed.scope.program, constraints=rows)),
+            shared=frozenset({'pp'}),
         )
         terms = builder.expression(read(shared), 'test')
         assert len(presences_of(terms.linear)) == 1, 'one presence for p, however it was read'
@@ -213,12 +212,12 @@ class TestExpressions:
 
     def test_a_dense_variable_carries_no_presence(self) -> None:
         """A condition that admits every coordinate leaves nothing for a presence to narrow, and each one costs a join."""
-        term = _dense_under_a_condition('absent')._variable_term('r')
+        term = replace(_dense_under_a_condition('absent'), solution=None).expression(R, 'test').linear[0]
         assert term.presences == (), '`r` is built at every generator, so no row can lie outside it'
 
     def test_a_dense_variable_is_read_back_with_nothing_to_fill(self) -> None:
         """A numeric `missing:` fills the coordinates a condition leaves out by a join, and a dense variable has none."""
-        term = _dense_under_a_condition(0)._solved_term('r')
+        term = _dense_under_a_condition(0).expression(R, 'test').constant[0]
         assert joins(term.table) == 0, '`r` has a value at every generator, so no join looks for one to fill'
 
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
@@ -307,7 +306,8 @@ def _reading_cost_p(entries: int) -> QueryBuilder:
     zero = program.Constant(0.0, dims=())
     rows = {f'c{i}': program.Constraint(P.dims, COST_P, '>=', zero) for i in range(entries)}
     reading = replace(PROGRAM, constraints=rows)
-    return QueryBuilder(Scope(reading, attached(), VARIABLES), builds=True, shared=shared_expressions(reading))
+    shared = frozenset({'cost_p'} if entries > 1 else ())
+    return QueryBuilder(Scope(reading, attached(), VARIABLES), builds=True, shared=shared)
 
 
 class TestShapeOperators:
@@ -377,15 +377,17 @@ class TestShapeOperators:
         ('presence', 'keys'),
         [
             pytest.param(
-                lambda: narrowed_builder()._variable_term('p'), ('generator',), id='a variable by its condition'
+                lambda: narrowed_builder().expression(P, 'test').linear[0],
+                ('generator',),
+                id='a variable by its condition',
             ),
             pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT)._parameter_term('pu'),
+                lambda: _with_pu(_EVERY_SNAPSHOT).expression(PU, 'test').constant[0],
                 ('generator',),
                 id='a parameter whole along one dimension',
             ),
             pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT.slice(1))._parameter_term('pu'),
+                lambda: _with_pu(_EVERY_SNAPSHOT.slice(1)).expression(PU, 'test').constant[0],
                 ('snapshot', 'generator'),
                 id='a parameter with a gap along both',
             ),
@@ -428,15 +430,19 @@ class TestShapeOperators:
             pytest.param(1, 2, id='read by one entry, built at each ask'),
         ],
     )
-    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(self, entries: int, built: int) -> None:
+    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(
+        self, monkeypatch: pytest.MonkeyPatch, entries: int, built: int
+    ) -> None:
         """Each entry runs its own query, so an expression two of them read is collected into memory once; one entry's stays a query its joins push into."""
-        builder, calls = _reading_cost_p(entries), []
+        builder, calls, real = _reading_cost_p(entries), [], _ExpressionQuery.terms
 
-        def build() -> ExpressionTerms:
-            calls.append(1)
-            return ExpressionTerms()
+        def counted(self: _ExpressionQuery, e: program.Expression) -> ExpressionTerms:
+            if e is COST_P.body:
+                calls.append(1)
+            return real(self, e)
 
-        first, second = builder._shared_terms('cost_p', build), builder._shared_terms('cost_p', build)
+        monkeypatch.setattr(_ExpressionQuery, 'terms', counted)
+        first, second = builder.expression(COST_P, 'first'), builder.expression(COST_P, 'second')
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 

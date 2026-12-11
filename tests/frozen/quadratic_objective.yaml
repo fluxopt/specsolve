@@ -52,7 +52,7 @@ cases:
     expect: {objective: 0.0}
   - &cross_terms
     id: a-product-keeps-both-of-its-linear-cross-terms/a-constant-part-on-the-right
-    why: At the floor p = q = 1 with weight (1, 3) the sum of p² + p·weight is 2 + 4; a walk that drops a mixed product still solves.
+    why: At the floor p = q = 1 with weight (1, 3) the sum of p² + p·weight is 2 + 4; a build that drops a mixed product still solves.
     spec: *cost
     patch: {<<: *floored, objective.expression: 'sum(p * (p + weight), over=g)'}
     sources: *two

@@ -3,9 +3,9 @@
 The language's relation is a table over any number of dimensions, keyed by
 any number of its columns. What this lane builds of it is the **single-valued
 map**: one value column read at the key, so the map is one dense array over
-the key's dimensions and a walk is an ``assign_coords`` and a ``groupby``, or
+the key's dimensions and a join is an ``assign_coords`` and a ``groupby``, or
 a vectorised ``sel``. A relation may carry several value columns and each is
-its own array, since a call names the column it walks.
+its own array, since a call names the column it joins to.
 :func:`refuse_relations_the_lane_does_not_build` turns the rest away before
 the lane reads any data, naming the relational lane, which builds every shape the language
 admits.
@@ -22,7 +22,7 @@ import polars as pl
 import xarray as xr
 from mathspec import program as _program
 
-from specsolve._inputs import to_pandas
+from specsolve._answer.result import tidy_to_pandas
 from specsolve._messages import coordinate_text, missing_row_message
 from specsolve.errors import DataError, SpecsolveError
 
@@ -41,7 +41,7 @@ def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
 
     Raises:
         OracleCannotBuildError: A partition grouped by a map keyed on more than the
-            dimension it walks or by more than one column.
+            dimension it joins on or by more than one column.
     """
     for node in _partitioning(program):
         assert node.partition is not None, '_partitioning yields only the nodes that carry one'
@@ -50,7 +50,7 @@ def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
                 _relation_shape_message(
                     f"a partition by '{node.partition.name}' groups by a map keyed by {list(node.partition.relation.key)}, "
                     f'and this lane groups a shift, sum_back or position by a map keyed by the dimension it '
-                    f'walks alone'
+                    f'joins on alone'
                 )
             )
         if len(node.partition.grouped) != 1:
@@ -112,7 +112,7 @@ def dimension_coords(
         DataError: A relation that refuses a missing row has none at some
             combination of its key's labels.
     """
-    master = {d: pd.Index(to_pandas(tidy[d].select(d))[d], name=d) for d in program.dimensions}
+    master = {d: pd.Index(tidy_to_pandas(tidy[d].select(d))[d], name=d) for d in program.dimensions}
     for name, relation in program.relations.items():
         if relation.missing == 'refused':
             key = relation.key or relation.roles
@@ -163,7 +163,7 @@ def _relation_arrays(
     out: dict[tuple[str, str], xr.DataArray] = {}
     for name, relation in program.relations.items():
         dims = [relation.dim(role) for role in relation.key]
-        table = to_pandas(tidy[name])
+        table = tidy_to_pandas(tidy[name])
         keys = [table[role].to_numpy() for role in relation.key]
         keyed = pd.Index(keys[0], name=dims[0]) if len(dims) == 1 else pd.MultiIndex.from_arrays(keys, names=dims)
         index = pd.MultiIndex.from_product([master[d] for d in dims], names=dims) if len(dims) > 1 else master[dims[0]]

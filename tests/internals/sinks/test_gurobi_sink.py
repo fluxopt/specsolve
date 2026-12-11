@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import builtins
 import gc
+import importlib.util
 from typing import Any
 
 import polars as pl
@@ -13,7 +13,7 @@ import specsolve as sps
 from specsolve._names import InternalColumn
 from specsolve._sinks import gurobi as gurobi_sink
 from specsolve._sinks.gurobi import Gurobi
-from tests.models import LP, MAX, MIP
+from tests.models import LP, MAX, MIP, SOS_DATA, sos_spec
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
 
@@ -28,8 +28,7 @@ class TestWhatGurobiTakesAndAnswers:
         def refused(*args: Any) -> None:
             raise AssertionError('a linear model reached the step that reads the variable list')
 
-        monkeypatch.setattr(gurobi_sink, '_add_sets', refused)
-        monkeypatch.setattr(gurobi_sink, '_add_quadratic_rows', refused)
+        monkeypatch.setattr(gurobi_sink, '_completed', refused)
         with sps.build(*MIP.inputs) as model, Gurobi(model._built.tables) as loaded:
             assert loaded.handle.NumVars == model._built.tables.column_count
 
@@ -41,7 +40,7 @@ class TestWhatGurobiTakesAndAnswers:
         def refused(*args: Any) -> None:
             raise AssertionError('a push into a linear model rebuilt the objective')
 
-        monkeypatch.setattr(gurobi_sink, '_set_quadratic', refused)
+        monkeypatch.setattr(gurobipy.Model, 'setMObjective', refused)
         with sps.build(*LP.inputs) as model:
             model.solve(solver_name='gurobi').close()
             model.update(LP.sources)
@@ -116,8 +115,14 @@ class TestOptionsLoadingAndDisposal:
             with pytest.raises(gurobipy.GurobiError, match='freed'):
                 _ = m.NumVars
 
-    @pytest.mark.parametrize('step', ['_loaded', '_completed'], ids=['before-the-model', 'after-the-model'])
-    def test_a_load_that_fails_releases_its_environment(self, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    @pytest.mark.parametrize(
+        ('owner', 'step'),
+        [(gurobipy, 'loadModel'), (gurobi_sink, '_completed')],
+        ids=['before-the-model', 'after-the-model'],
+    )
+    def test_a_load_that_fails_releases_its_environment(
+        self, monkeypatch: pytest.MonkeyPatch, owner: Any, step: str
+    ) -> None:
         """An environment started for a load that raises is disposed before the error leaves, not at collection."""
         events: list[str] = []
         real_env = gurobipy.Env
@@ -128,8 +133,8 @@ class TestOptionsLoadingAndDisposal:
                 super().dispose()
 
         monkeypatch.setattr(gurobipy, 'Env', Env)
-        monkeypatch.setattr(gurobi_sink, step, lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
-        with sps.build(*MIP.inputs) as model:
+        monkeypatch.setattr(owner, step, lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('mid-load')))
+        with sps.build(sos_spec(2), SOS_DATA) as model:
             try:
                 Gurobi(model._built.tables)
             except RuntimeError:
@@ -141,29 +146,27 @@ class TestOptionsLoadingAndDisposal:
     def test_a_load_that_fails_after_the_model_exists_frees_the_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A model loaded before the failure is freed too, not left to the collector with the licence it holds."""
         loaded: list[Any] = []
-        real_loaded = gurobi_sink._loaded
+        real_load = gurobipy.loadModel
 
-        def keep(*args: Any) -> Any:
-            loaded.append(real_loaded(*args))
+        def keep(*args: Any, **kwargs: Any) -> Any:
+            loaded.append(real_load(*args, **kwargs))
             return loaded[-1]
 
-        monkeypatch.setattr(gurobi_sink, '_loaded', keep)
+        monkeypatch.setattr(gurobipy, 'loadModel', keep)
         monkeypatch.setattr(gurobi_sink, '_completed', lambda *args: (_ for _ in ()).throw(RuntimeError('mid-load')))
-        with sps.build(*MIP.inputs) as model, pytest.raises(RuntimeError):
+        with sps.build(sos_spec(2), SOS_DATA) as model, pytest.raises(RuntimeError):
             Gurobi(model._built.tables)
         with pytest.raises(gurobipy.GurobiError, match='freed'):
             loaded[0].getAttr('NumVars')
 
     def test_the_missing_extra_is_named(self) -> None:
-        """A caller without gurobipy is told both halves of the extra, since the absent one is as often scipy."""
-        real_import = builtins.__import__
+        """A caller without scipy is told both halves of the extra, since the absent one is as often scipy as gurobipy."""
+        real_find_spec = importlib.util.find_spec
 
-        def refuse(name: str, *args: Any, **kwargs: Any) -> Any:
-            if name in {'gurobipy', 'scipy.sparse'}:
-                raise ModuleNotFoundError(f'No module named {name!r}')
-            return real_import(name, *args, **kwargs)
+        def absent(name: str, *args: Any, **kwargs: Any) -> Any:
+            return None if name == 'scipy' else real_find_spec(name, *args, **kwargs)
 
         with sps.build(*LP.inputs) as model, pytest.MonkeyPatch.context() as patch:
-            patch.setattr(builtins, '__import__', refuse)
+            patch.setattr(importlib.util, 'find_spec', absent)
             with pytest.raises(ModuleNotFoundError, match=r'\[gurobi\] extra \(gurobipy, scipy\)'):
                 model.solve(solver_name='gurobi')

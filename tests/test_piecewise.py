@@ -227,7 +227,7 @@ OUT_OF_ORDER_BP = pd.Index([2, 0, 1], name='bp')
 
 class TestTheCurveIsReadInTheOrderTheModelBuildsIt:
     def test_the_linopy_lane_reads_the_curve_in_label_order(self, nonconvex_inputs, tmp_path):
-        """The linopy loader walks the dimension's order: the shuffled curve attaches, the backwards labels do not."""
+        """The linopy loader reads the dimension's order: the shuffled curve attaches, the backwards labels do not."""
         path = tmp_path / 'convex.yaml'
         path.write_text(pyyaml.safe_dump(CONVEX_SPEC))
         shuffled = {

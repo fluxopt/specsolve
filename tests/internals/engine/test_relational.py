@@ -17,8 +17,8 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension, Positions
-from specsolve._engine import coverage, indices, positional, queries, readback
-from specsolve._engine.assembly import Assembly, _collapsed_share, _share_facts, _sorted_query
+from specsolve._engine import assembly, conditions, queries, readback
+from specsolve._engine.assembly import Assembly, _collapsed, _magnitude_range, _share_facts, _sorted_query
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term
@@ -98,14 +98,14 @@ class TestTheConstantSideOfAConstraint:
     def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
         """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
         i = [0, 1, 2]
-        constant_query = coverage.constant_query
+        constant_query = assembly.constant_query
 
         def backwards(*args):
             query, gaps = constant_query(*args)
             return query.sort(InternalColumn.ROW, descending=True), gaps
 
         with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
-            monkeypatch.setattr(coverage, 'constant_query', backwards)
+            monkeypatch.setattr(assembly, 'constant_query', backwards)
             model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
             rows = model._built.tables.rows
         assert rows.select(InternalColumn.ROW, InternalColumn.CONSTANT).rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], (
@@ -142,7 +142,7 @@ SHARED_CONDITION_SOURCES = {
 def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Mask, tuple[str, ...]]]:
     """Every condition a build goes on to read off the data, beside the dimensions it is read over, in order."""
     read: list[tuple[Mask, tuple[str, ...]]] = []
-    for module in (indices, queries):
+    for module in (conditions, queries):
         real = module.narrowed
 
         def spied(scope, dims, where, real=real):
@@ -281,14 +281,14 @@ class TestTheIndexSpace:
         }
         expected = [k for k in np.ndindex(*sizes.values()) if live[tuple(k[list(sizes).index(d)] for d in reads)]]
         emitted: list[bool] = []
-        ordered = indices.in_position_order
+        ordered = conditions.in_position_order
 
         def recording(materialised: pl.DataFrame, position: str) -> pl.DataFrame:
             if set(sizes) <= set(materialised.columns):
                 emitted.append(materialised.get_column(position).is_sorted())
             return ordered(materialised, position)
 
-        monkeypatch.setattr(indices, 'in_position_order', recording)
+        monkeypatch.setattr(conditions, 'in_position_order', recording)
         with sps.build(spec, sources) as model:
             indexed = model._built.variables['x'].table.collect()
 
@@ -346,7 +346,7 @@ class TestTheIndexSpace:
             {'where': where} if where else {}
         )
         narrowed: list[set[str]] = []
-        real = indices.where_present
+        real = conditions.where_present
 
         def recording(table: pl.LazyFrame, presences: object) -> pl.LazyFrame:
             narrowed.append({'a', 'b', 'c'} & set(table.collect_schema().names()))
@@ -356,14 +356,14 @@ class TestTheIndexSpace:
             with sps.build(spec, sources) as model:
                 return model._built.constraints['c'].table.collect()
 
-        monkeypatch.setattr(indices, 'where_present', recording)
+        monkeypatch.setattr(conditions, 'where_present', recording)
         built = index_table()
         assert narrowed == [read], (
             'the presence narrowed the dimensions it and the condition read, not the product of all'
         )
         assert built.height == rows, 'the survivors over the dimensions read, at each coordinate of the rest'
 
-        monkeypatch.setattr(indices, '_condition_dims', lambda dims, condition, presences=(): dims)
+        monkeypatch.setattr(conditions, '_condition_dims', lambda dims, condition, presences=(): dims)
         assert built.equals(index_table()), 'the index table narrowing the full product gives'
 
     def test_a_constraint_its_terms_narrow_is_present_at_its_own_rows(self):
@@ -658,7 +658,7 @@ class TestWhatReachesTheSolverAsACoefficient:
                 return model._built.tables.matrix, model._built.tables.qmatrix
 
         computed = coefficients()
-        monkeypatch.setattr(indices.Placement, 'dense', property(lambda self: False))
+        monkeypatch.setattr(conditions.Placement, 'dense', property(lambda self: False))
         joined = coefficients()
 
         for part, by_coordinate, by_join in zip(('linear', 'quadratic'), computed, joined, strict=True):
@@ -705,7 +705,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         stacked: list[int] = []
         query = Assembly._linear_query
 
-        def recording(self: Assembly, held: indices.Placement, linear: list) -> pl.LazyFrame | None:
+        def recording(self: Assembly, held: conditions.Placement, linear: list) -> pl.LazyFrame | None:
             stacked.append(len(linear))
             return query(self, held, linear)
 
@@ -800,7 +800,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         with sps.build(spec, sources) as model:
             program = Spec(**spec).program
             built = model._built
-            builder = QueryBuilder(Scope(built.program, built.attached, built.variables))
+            builder = QueryBuilder(Scope(built.attached.program, built.attached, built.variables))
             terms = builder.expression(next(iter(program.constraints.values())).lhs, 'test').linear
             assert len(terms) == 2
 
@@ -914,7 +914,7 @@ POSITIONAL_COLS_SPEC = {
 
 #: A bound parameter dense over the whole variable product — a profile per
 #: node, per hour. `p`'s upper bound spans exactly `p`'s dimensions, so alignment
-#: is read by position rather than by join (`positional.bound`).
+#: is read by position rather than by join (`AttachedSources.dense_values`).
 DENSE_BOUND_SPEC = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'n': {'dtype': 'str'}},
     'parameters': {'avail': {'dims': ['t', 'n']}, 'cost': {'dims': ['n']}},
@@ -945,21 +945,19 @@ FLAT_LABELS = {'n': ['a', 'b', 'c']}
 
 def _aligned_for(spec, data, monkeypatch):
     """Which bound parameters were read by position building *spec*."""
-    from specsolve._engine import positional
+    real = AttachedSources.dense_values
+    read = set()
 
-    real = positional.bound
-    seen = {}
+    def spy(self, name):
+        read.add(name)
+        return real(self, name)
 
-    def spy(scope, param, placement):
-        out = real(scope, param, placement)
-        seen[param] = out is not None
-        return out
-
-    monkeypatch.setattr(positional, 'bound', spy)
+    monkeypatch.setattr(AttachedSources, 'dense_values', spy)
     # the decision is recorded while the plan is built, before it runs
     with contextlib.suppress(SpecsolveError):
         sps.build(spec, data).close()
-    return seen
+    bounds = {b for v in spec['variables'].values() for b in v.get('bounds', {}).values() if isinstance(b, str)}
+    return {name: name in read for name in bounds}
 
 
 #: One dimension, so the linopy lane can take it: the linopy loader wants a
@@ -1003,7 +1001,8 @@ class TestThePositionalHandoff:
         with sps.build(spec, sources) as model:
             primal = pl.Series('value', np.arange(model._built.tables.column_count, dtype=np.float64))
             dual = pl.Series('value', np.arange(model._built.tables.row_count, dtype=np.float64))
-            primals, duals, _ = readback.read_back(model._built, primal, dual, None)
+            primals = readback._per_entry(model._built, 'variables', primal)
+            duals = readback._per_entry(model._built, 'constraints', dual)
             assert 'SORT' not in primals['p'].explain(optimized=False), (
                 'assigning the solver indices already ordered this'
             )
@@ -1015,13 +1014,14 @@ class TestThePositionalHandoff:
         """A short or a long vector is another model's answer, refused by the base's `run` for whichever sink."""
 
         class Crooked(Highs):
-            def _primal(self):
-                return pl.Series('value', [*super()._primal(), *([0.0] * length)]).head(length)
+            def _solution(self, tables, *, dual, basis):
+                read = super()._solution(tables, dual=dual, basis=basis)
+                return replace(read, primal=[*read.primal, *([0.0] * length)][:length])
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         with (
             sps.build(SOLVER_VECTOR_SPEC, SOLVER_VECTOR_LOAD) as model,
-            pytest.raises(SpecsolveError, match=f'returned {length} primal values for a model with 3'),
+            pytest.raises(SpecsolveError, match=f'has {length} primal values for a model with 3'),
         ):
             model.solve()
 
@@ -1058,7 +1058,7 @@ class TestThePositionalHandoff:
             return max(int(tables.row_starts[hi] - tables.row_starts[lo]) for lo, hi in ranges)
 
         budget = 100
-        assert widest(tables._spans(budget)) <= budget
+        assert widest(ranges(tables.row_count, budget, tables.matrix.height / tables.row_count)) <= budget
 
         assert widest(ranges(tables.row_count, budget, 1.0)) == n_g * n_s, (
             'the same budget spent as if a row cost one element puts every coefficient in one chunk'
@@ -1178,7 +1178,7 @@ class TestThePositionalHandoff:
         )
         assert data.is_dense('a'), 'a table of three rows over three labels is taken for whole'
         with pytest.raises(SpecsolveError, match="parameter 'a' is as tall as the product"):
-            positional.parameter_values(Scope(program, data, {}), 'a')
+            data.dense_values('a')
 
 
 NETWORK = {
@@ -1270,7 +1270,7 @@ class TestAttachingAnIndexToADimension:
             | {InternalColumn.COEFFICIENT: rng.random(1_000)}
         )
         keys = (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
-        ordered = _sorted_query(share.lazy(), keys, [share.get_column(k).max() for k in keys]).collect()
+        ordered = _sorted_query(share.lazy(), keys, tuple(share.get_column(k).max() + 1 for k in keys)).collect()
         assert ordered.equals(share.sort(*keys)), 'the share comes back in (row, col_l, col_r) order'
 
 
@@ -1350,16 +1350,24 @@ class TestCollapsingAShare:
     def test_a_share_collapses_to_what_a_sort_and_a_group_by_give(
         self, stacked: pl.DataFrame, keys: tuple[str, ...]
     ) -> None:
-        """The collapse sums the runs its key order lays side by side, so it must match a group-by over them."""
+        """The share's query sorts it and the collapse sums the runs that order lays side by side, so together they match a group-by.
+
+        The magnitude range is read off the facts unless a sum made new coefficients, and either way it is the collapsed share's (#2369).
+        """
         nonzero = pl.col(InternalColumn.COEFFICIENT) != 0
         summed = stacked.filter(nonzero).group_by(*keys).agg(pl.col(InternalColumn.COEFFICIENT).sum()).sort(*keys)
         expected = summed.filter(nonzero)
 
-        facts = _share_facts(stacked.lazy(), keys).collect().row(0, named=True)
+        sizes = tuple(stacked.get_column(k).max() + 1 for k in keys)
+        ordered = _sorted_query(stacked.lazy(), keys, sizes).collect()
+        collapsed = _collapsed(ordered, _share_facts(ordered, keys).collect(), keys, (), 'a share')
 
-        share, _ = _collapsed_share(stacked, facts, keys)
-
-        assert share.equals(expected), 'each cell once, in key order, at the sum of its coefficients, and no zero'
+        assert collapsed.table.equals(expected), (
+            'each cell once, in key order, at the sum of its coefficients, and no zero'
+        )
+        assert collapsed.magnitude_range == _magnitude_range(expected, InternalColumn.COEFFICIENT), (
+            'the range the facts or the sum give is the range of the collapsed share'
+        )
 
     def test_objective_terms_that_cancel_on_a_column_leave_no_coefficient(self):
         """`a` and `b` are equal at two coordinates, so `x` sums to zero there and holds no row of the objective."""

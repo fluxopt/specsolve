@@ -51,7 +51,7 @@ class TestWhereTheRowsLandAndWhatThatBuys:
         with sps.build(first, QUADRATIC_ROW.sources) as model:
             tables = model._built.tables
             assert model._built.constraints['cap'].start == 0, 'the linear entry is built first'
-            assert [row for row, _ in tables.quadratic_rows()] == [1, 2], (
+            assert list(range(tables.linear_row_count, tables.row_count)) == [1, 2], (
                 'the quadratic rows are the tail, however the file was written'
             )
             assert tables.linear_row_count == 1

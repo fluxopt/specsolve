@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,8 +11,8 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._answer.outputs import NO_BASIS, OUTPUT_KINDS, OUTPUTS
-from specsolve._archive_layout import _with_run
+from specsolve._answer import ENTRIES, NO_BASIS, OUTPUT_KINDS, OUTPUTS
+from specsolve._archive_layout import _writer_for
 from specsolve.errors import SpecsolveError
 from tests.conftest import sweep_shapes
 from tests.fixtures import DISPATCH_SPEC
@@ -87,9 +88,11 @@ class TestTheBasisOfOneSolve:
         from specsolve._sinks.highs import Highs
 
         class Crooked(Highs):
-            def _basis(self):
-                columns, rows = super()._basis()
-                return (columns[:-1], rows) if side == 'columns' else (columns, rows[:-1])
+            def _solution(self, tables, *, dual, basis):
+                read = super()._solution(tables, dual=dual, basis=basis)
+                if side == 'columns':
+                    return replace(read, column_basis=read.column_basis[:-1])
+                return replace(read, row_basis=read.row_basis[:-1])
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         which = {'columns': 'column basis values for a model with 5', 'rows': 'row basis values for a model with 4'}
@@ -115,14 +118,17 @@ class TestTheBasisOfASweep:
 EVERY: frozenset[Output] = frozenset(OUTPUTS)
 
 #: An entry of the dispatch model for each kind of table an output carries: its one constraint, or its one variable.
-ENTRY = {kind: 'balance' if carried.per == 'constraint' else 'p' for kind, carried in OUTPUT_KINDS.items()}
-KINDS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
+ENTRY = {kind: 'balance' if ENTRIES[kind] == 'constraint' else 'p' for kind in OUTPUT_KINDS}
+OUTPUT_KIND_PARAMS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
 
 
 class TestTheRequest:
     def test_every_output_carries_a_kind_and_every_kind_has_its_output(self) -> None:
         assert {carried.output for carried in OUTPUT_KINDS.values()} == set(OUTPUTS), (
             'an output that carries no kind would be asked for and hold nothing'
+        )
+        assert ('primal', 'dual', 'expression', *OUTPUT_KINDS) == tuple(ENTRIES), (
+            'every kind but the three every solve answers with is carried by an output'
         )
 
     @pytest.mark.parametrize(
@@ -172,7 +178,7 @@ def alone() -> dict[str, Result]:
 
 
 class TestEveryShapeAnAnswerTakes:
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize('swept', sweep_shapes())
     def test_a_sweep_reads_each_slice_as_that_slice_solved_alone(
         self, swept, kind: str, alone: dict[str, Result], tmp_path: Path
@@ -193,7 +199,7 @@ class TestEveryShapeAnAnswerTakes:
                 f'the {kind} of slice {key!r} is what that slice reads solved alone'
             )
 
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize(
         'opened', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scanned')]
     )
@@ -205,7 +211,7 @@ class TestEveryShapeAnAnswerTakes:
         )
 
     @pytest.mark.parametrize('answered', [*OUTPUTS_RESULTS, *OUTPUTS_SWEEPS])
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize(
         'read',
         [
@@ -226,8 +232,9 @@ class TestEveryShapeAnAnswerTakes:
 
 
 class TestTheTypesEveryReaderAgreesOn:
-    def test_an_unsigned_integer_int64_cannot_hold_is_archived_as_it_arrived(self) -> None:
-        table = _with_run(pl.LazyFrame({'id': pl.Series([2**64 - 1], dtype=pl.UInt64)}), 'run').collect()
+    def test_an_unsigned_integer_int64_cannot_hold_is_archived_as_it_arrived(self, tmp_path: Path) -> None:
+        _writer_for('run')(pl.LazyFrame({'id': pl.Series([2**64 - 1], dtype=pl.UInt64)}), tmp_path / 'id.parquet')
+        table = pl.read_parquet(tmp_path / 'id.parquet')
         assert table['id'].to_list() == [2**64 - 1], (
             'a UInt64 past Int64 keeps its value rather than failing the archive'
         )

@@ -27,7 +27,7 @@ import specsolve as sps
 from specsolve._api import attach_sources
 from specsolve._clock import untimed
 from specsolve._engine import readback
-from specsolve._engine.assembly import Measured, build
+from specsolve._engine.assembly import Assembly, Measured
 from specsolve._names import InternalColumn
 from specsolve._sinks import WRITERS
 from specsolve._sinks.highs import Highs
@@ -148,7 +148,7 @@ def sink_tables(program: Any) -> BuiltModel:
     program, and the engine assembles the model from them.
     """
     banner(4, 'program + data -> the sink tables', '_engine/assembly.py')
-    built = build(attach_sources(program, SOURCES)[1], Measured(), untimed)
+    built = Assembly(attach_sources(program, SOURCES)[1], Measured(), untimed).run()
     tables = built.tables
     for name, table in (
         ('cols', tables.cols),

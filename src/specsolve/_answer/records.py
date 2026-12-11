@@ -1,8 +1,4 @@
-"""The rows an answer records beside its tables: how the solve terminated, what it took, and what produced it.
-
-One [`Record`][] and one [`Metrics`][] per solve, with the same columns whoever
-writes them: a result, a sweep's slice, or an archive.
-"""
+"""The rows an answer records beside its tables: how the solve terminated, what it took, and what produced it."""
 
 from __future__ import annotations
 
@@ -15,7 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict, get_args, get_type_hint
 
 import polars as pl
 
-from specsolve._answer.status import status_of
+from specsolve._answer import SolveStatus
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -24,10 +20,7 @@ if TYPE_CHECKING:
 
 @cache
 def installed_version(distribution: str) -> str | None:
-    """The installed version of *distribution*, or ``None`` from a source tree nothing installed.
-
-    Read once per process, as every solve records three.
-    """
+    """The installed version of *distribution*, or ``None``; read once per process, as every solve records three."""
     try:
         return version(distribution)
     except PackageNotFoundError:
@@ -57,9 +50,6 @@ class Provenance(NamedTuple):
     mathspec_version: str | None = None
 
 
-#: The provenance of an answer no solve wrote.
-NO_PROVENANCE = Provenance()
-
 #: What a record writes in place of the value of an option it does not keep.
 NOT_RECORDED = '<not recorded>'
 
@@ -85,11 +75,8 @@ class SolverSettings(TypedDict):
 def settings_of(provenance: Provenance, what: str) -> SolverSettings:
     """The keywords *provenance* recorded, each value as the record holds it.
 
-    Nothing is read back as another type: the record's JSON does not say
-    whether ``'inf'`` was a number or a file name, so a conversion would guess.
-
-    Raises:
-        SpecsolveError: No solve wrote *what*, so it records no solver.
+    Nothing is converted: the record's JSON does not say whether ``'inf'`` was
+    a number or a file name, so a conversion would guess.
     """
     if provenance.solver is None or provenance.solver_options is None:
         raise SpecsolveError(
@@ -160,7 +147,7 @@ class Record(NamedTuple):
         *,
         has_primal: bool,
         solved_at: datetime | None,
-        provenance: Provenance = NO_PROVENANCE,
+        provenance: Provenance | None = None,
         dual_bound: float | None = None,
     ) -> Record:
         """The row a solve that terminated this way writes; each argument fills the column of its name.
@@ -171,15 +158,18 @@ class Record(NamedTuple):
         *provenance* fills its own fields' columns.
         """
         reached = objective if has_primal else None
+        gap = None
+        if reached is not None and dual_bound is not None and reached != 0 and math.isfinite(reached):
+            gap = abs(reached - dual_bound) / abs(reached)
         return cls(
-            status=status_of(termination_condition),
+            status=SolveStatus(termination_condition).status,
             termination_condition=termination_condition,
             objective=reached,
             has_primal=has_primal,
             dual_bound=dual_bound,
-            optimality_gap=_relative_gap(reached, dual_bound),
+            optimality_gap=gap,
             solved_at=solved_at,
-            **provenance._asdict(),
+            **(provenance or Provenance())._asdict(),
         )
 
     @property
@@ -188,43 +178,29 @@ class Record(NamedTuple):
         return Provenance(*(getattr(self, name) for name in Provenance._fields))
 
 
-#: The column type each Python annotation of a record column is written as.
-_WRITTEN_AS: Mapping[type, pl.DataType | type[pl.DataType]] = {
-    str: pl.String,
-    float: pl.Float64,
-    bool: pl.Boolean,
-    int: pl.Int64,
-    datetime: pl.Datetime(time_zone='UTC'),
-}
-
-
 def _column_types(record: type[NamedTuple]) -> dict[str, pl.DataType | type[pl.DataType]]:
-    """*record*'s columns as they are written, off its own annotations.
-
-    ``X | None`` is written as ``X`` holding null.
-    """
+    """*record*'s columns as they are written, off its own annotations; ``X | None`` is ``X`` holding null."""
+    written_as: Mapping[type, pl.DataType | type[pl.DataType]] = {
+        str: pl.String,
+        float: pl.Float64,
+        bool: pl.Boolean,
+        int: pl.Int64,
+        datetime: pl.Datetime(time_zone='UTC'),
+    }
     written: dict[str, pl.DataType | type[pl.DataType]] = {}
     for name, hint in get_type_hints(record).items():
         declared = next((arg for arg in get_args(hint) if arg is not type(None)), hint)
-        if declared not in _WRITTEN_AS:
+        if declared not in written_as:
             raise SpecsolveError(
                 f'{record.__name__}.{name} is annotated {declared!r}, which nothing here writes. A record '
-                f'column has to say what type it is written as: add it to _WRITTEN_AS.'
+                f'column has to say what type it is written as: add it to _column_types.'
             )
-        written[name] = _WRITTEN_AS[declared]
+        written[name] = written_as[declared]
     return written
 
 
-#: [`Record`][]'s columns as they are written, so an absent value keeps its
-#: column's type rather than the ``Null`` one polars infers from a single row.
+#: So an absent value keeps its column's type rather than the ``Null`` polars infers from one row.
 RECORD_SCHEMA = _column_types(Record)
-
-
-def _relative_gap(objective: float | None, dual_bound: float | None) -> float | None:
-    """``|objective - dual_bound| / |objective|``, Gurobi's definition, or ``None`` where it divides by nothing."""
-    if objective is None or dual_bound is None or objective == 0 or not math.isfinite(objective):
-        return None
-    return abs(objective - dual_bound) / abs(objective)
 
 
 class Metrics(NamedTuple):
@@ -325,9 +301,6 @@ class Metrics(NamedTuple):
         return pl.DataFrame({'phase': PHASES, 'seconds': [getattr(self, f'{phase}_seconds') for phase in PHASES]})
 
 
-#: The phases a model is clocked in, in the order they run, each named as its
-#: [`Metrics`][] column is less ``_seconds``.
 PHASES = tuple(field.removesuffix('_seconds') for field in Metrics._fields if field.endswith('_seconds'))
 
-#: [`Metrics`][]'s columns as they are written, as [`RECORD_SCHEMA`][].
 METRICS_SCHEMA = _column_types(Metrics)

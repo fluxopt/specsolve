@@ -255,8 +255,10 @@ class TestWhatMayImportWhat:
         """The fence that keeps an optional dependency optional."""
         offenders = {}
         for family, members in _families().items():
-            shareable = {f'specsolve._sinks.{name}' for name in ('tables', 'capabilities', FAMILY_SHARED[family])}
-            for member in sorted(members | {FAMILY_SHARED[family]}):
+            shareable = {
+                f'specsolve._sinks.{name}' for name in ('tables', 'capabilities', *FAMILY_SHARED.get(family, ()))
+            }
+            for member in sorted(members | set(FAMILY_SHARED.get(family, ()))):
                 reached = {
                     name
                     for name in _imported(ast.parse((SINKS / f'{member}.py').read_text()))
@@ -265,7 +267,7 @@ class TestWhatMayImportWhat:
                 if reached:
                     offenders[member] = sorted(reached)
         assert not offenders, (
-            f"sink modules reaching a sibling: {offenders} — a sink reads tables.py, its family's shared "
+            f"sink modules reaching a sibling: {offenders} — a sink reads tables.py, capabilities.py, its family's shared "
             f'module and its own dependency; anything else shared belongs on one of those two'
         )
 
@@ -366,8 +368,8 @@ def _api_problems(module: Any, declared: set[str]) -> list[str]:
 
 SINKS = PKG / '_sinks'
 
-#: The one module each sink family shares: the solver lifecycle, the text renderings.
-FAMILY_SHARED = {'solvers': 'solver', 'writers': 'text'}
+#: The module a sink family shares beside its members: the solver lifecycle. Both writers are one module.
+FAMILY_SHARED = {'solvers': ('solver',)}
 
 
 def _families() -> dict[str, set[str]]:
@@ -575,7 +577,7 @@ class TestTheSinksAndTheSharedFunctions:
         from specsolve._sinks import SOLVERS, WRITERS, Solver
 
         families = _families()
-        shared = {'__init__', 'tables', 'capabilities', *FAMILY_SHARED.values()}
+        shared = {'__init__', 'tables', 'capabilities', *(name for names in FAMILY_SHARED.values() for name in names)}
         held = families['solvers'] | families['writers']
         on_disk = {path.stem for path in SINKS.glob('*.py')} - shared
         assert held == on_disk, f'sink modules and registry keys disagree: {sorted(held ^ on_disk)}'
@@ -599,13 +601,13 @@ class TestTheSinksAndTheSharedFunctions:
         """Both families answer the capability axis, in one vocabulary."""
 
         from specsolve._sinks import SOLVERS, WRITERS
-        from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
+        from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
 
         described = {f'solver {name}': held.capabilities for name, held in SOLVERS.items()}
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}
         for sink, capabilities in described.items():
             assert isinstance(capabilities, Capabilities), f'{sink} declares no capabilities'
-            strangers = sorted(set(capabilities.supports) - set(ALL_CAPABILITIES))
+            strangers = sorted(set(capabilities.supports) - set(CAPABILITIES))
             assert not strangers, f'{sink} names capabilities the vocabulary has not got: {strangers}'
             for combination in capabilities.excludes:
                 unsupported = sorted(combination - capabilities.supports)
@@ -624,6 +626,14 @@ class TestTheSinksAndTheSharedFunctions:
         assert set(_DECLARED) == set(get_args(DimensionDtype)), (
             'the two homes of the dimension dtype vocabulary disagree'
         )
+
+    def test_the_door_holds_labels_of_every_declared_dimension_dtype(self):
+        """``_sources._HOLDS`` has a test for each dtype a dimension declares, and none for another."""
+        from mathspec.program import DimensionDtype
+
+        from specsolve._sources import _HOLDS
+
+        assert set(_HOLDS) == set(get_args(DimensionDtype)), 'the label table and the language disagree'
 
     def test_the_door_accepts_the_declared_parameter_dtype_vocabulary(self):
         """Every declared dtype has a key in the column table, and ``int`` for ``float`` is the only widening."""
@@ -652,7 +662,7 @@ class TestTheSinksAndTheSharedFunctions:
         }
         assert reading == {'_inputs.py'}, (
             f'a program is read off a freshly opened model in {sorted(reading)}; every lane compiles through '
-            f'inputs.as_program, which is what refuses a spec this package cannot build or write down'
+            f'_inputs.as_program, which is what refuses a spec this package cannot build or write down'
         )
 
     def test_every_parquet_file_goes_through_one_module(self):
@@ -874,7 +884,7 @@ class TestEveryPlanNode:
 DELIBERATE_LAZY_IMPORTS: dict[tuple[str, str], str] = {
     ('_engine/conditions.py', 'specsolve._engine.queries'): (
         'the same comparison on the relational lane, and the query builder reads this module for the condition '
-        'walk and the carrier both of its walks join on'
+        'query and the carrier both of its relation joins join on'
     ),
 }
 
