@@ -263,7 +263,9 @@ def _sweep_evaluator(
 
     A slice a carry wrote into is rebuilt from the saved primal of the slice
     before it: from the seed alone it is another model wherever a ``where``
-    reads the carried parameter.
+    reads the carried parameter. A carried sweep stops at its first slice
+    without a primal, or wherever it was cut off, so no slice past that one
+    was built, and none is read.
     """
     key_name = sweep.key_name
 
@@ -275,10 +277,13 @@ def _sweep_evaluator(
         no_duals = whole_kind_reason(sweep._reasons, 'dual')
         for current in as_built(slicing.slices, slicing.carry, lambda before: solved[before.key]['primal']):
             answered = solved.get(current.key, {})
-            if answered.get('primal'):
-                one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)
-                key = pl.lit(current.key, dtype=sweep.records.schema[key_name]).alias(key_name)
-                pieces.append(one(expression).select(key, pl.all()))
+            if not answered.get('primal'):
+                if slicing.carry:
+                    break
+                continue
+            one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)
+            key = pl.lit(current.key, dtype=sweep.records.schema[key_name]).alias(key_name)
+            pieces.append(one(expression).select(key, pl.all()))
         if not pieces:
             raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
         return pl.concat(pieces)
