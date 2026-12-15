@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(engine)!: a model declares mappings, dimensions with members and aliases as mathspec now does, and its data arrives as one table per mapping, at inputs layout 5 and answer layout 8 ([#2396](https://github.com/fluxopt/specsolve/pull/2396))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))
 - fix(api)!: reading a name a result does not hold raises SpecsolveError, as a sweep does, rather than KeyError, and Record.solve_status is gone ([#2388](https://github.com/fluxopt/specsolve/pull/2388))
