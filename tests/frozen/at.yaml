@@ -223,6 +223,26 @@ cases:
     why: Without missing=, f3's lookup is absent and its row with it, so take[f3] runs to its bound of 10.
     patch: {}
     expect: {rows: 2, objective: 10.0}
+  - id: a-lookup-with-a-missing-value-reads-it-where-one-variable-of-its-operand-is-absent
+    why: boost is not built at c2, so level + boost is absent there and f2's lookup reads 0 rather than level[c2] alone.
+    spec:
+      dimensions: {flow: {dtype: str}, component: {dtype: str}}
+      mappings: {flow: {component: {dim: component}}}
+      parameters: {gate: {dims: [component], dtype: bool}}
+      variables:
+        level: {dims: [component], bounds: {lower: 0, upper: 10}}
+        boost: {dims: [component], where: gate, bounds: {lower: 0, upper: 10}}
+        take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+      constraints: {link: {dims: [flow], expression: 'take <= at(level + boost, by=flow[component], missing=0)'}}
+      objective: {sense: maximize, expression: 'sum(take) - 0.5 * sum(level) - 0.5 * sum(boost)'}
+    sources:
+      flow: [f1, f2]
+      component: [c1, c2]
+      flow.component: {flow: [f1, f2], component: [c1, c2]}
+      gate: {component: [c1, c2], value: [true, false]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 5.0, primal: {take: [10.0, 0.0]}}
   - &filled_constant
     id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/a-key-the-mapping-gives-no-label
     why: b has no kind, so at(limit, missing=2) reads 2 there and caps x[b] at 2 instead of leaving it to its bound of 10.
