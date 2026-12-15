@@ -1,6 +1,6 @@
 """``examples/reserves.yaml``: every many-to-many shape at once, each with the data mutation that moves the optimum.
 
-A pair set reified as a dimension with leg relations, and weighted membership as an incidence parameter.
+A pair set reified as a dimension with a mapping per leg, and weighted membership as an incidence parameter.
 """
 
 from __future__ import annotations
@@ -25,19 +25,19 @@ OPTIMUM = 915.0
 
 
 def _drop_line(sources: dict, line: str) -> dict:
-    for key in ('line', 'cap', 'neg_cap', 'line_from', 'line_to'):
+    for key in ('line', 'cap', 'neg_cap', 'line.line_from', 'line.line_to'):
         sources[key] = sources[key].filter(pl.col('line') != line)
     return sources
 
 
 def _drop_offer(sources: dict, offer: str) -> dict:
-    for key in ('offer', 'offer_cost', 'gen_of', 'market_of', 'tranche_of'):
+    for key in ('offer', 'offer_cost', 'offer.generator', 'offer.market', 'offer.tranche'):
         sources[key] = sources[key].filter(pl.col('offer') != offer)
     return sources
 
 
 def _repoint_dangling(sources: dict) -> dict:
-    sources['line_to'] = pl.concat([sources['line_to'], pl.DataFrame({'line': ['l4'], 'bus': ['b1']})])
+    sources['line.line_to'] = pl.concat([sources['line.line_to'], pl.DataFrame({'line': ['l4'], 'line_to': ['b1']})])
     return sources
 
 
@@ -81,23 +81,26 @@ class TestReserves:
     def test_the_instance_actually_holds_every_shape(self):
         """The mutations above prove effect; this pins presence, so neither can rot alone."""
         program = sps.check(RESERVES_YAML)
-        maps = {name for name, r in program.relations.items() if 'offer' in {r.dim(k) for k in r.key}}
-        assert maps == {'gen_of', 'market_of', 'tranche_of'}, 'the offer set is three-legged — the k-ary case'
+        assert set(program.mappings_of('offer')) == {'generator', 'market', 'tranche'}, (
+            'the offer set is three-legged — the k-ary case'
+        )
         sources = port_sources('reserves')
         endpoints = (
-            sources['line_from']
-            .join(sources['line_to'], on='line', how='left', suffix='_to')
-            .select(pl.col('bus').alias('from'), pl.col('bus_to').alias('to'))
+            sources['line.line_from']
+            .join(sources['line.line_to'], on='line', how='left')
+            .select(pl.col('line_from').alias('from'), pl.col('line_to').alias('to'))
             .to_dicts()
         )
         assert endpoints.count({'from': 'b2', 'to': 'b1'}) == 2, 'l1 and l2 are parallel edges between one bus pair'
-        assert any(row['to'] is None for row in endpoints), 'l4 dangles: line_to has no row for it, so its leg is open'
+        assert any(row['to'] is None for row in endpoints), (
+            'l4 dangles: line.line_to has no row for it, so its leg is open'
+        )
         zones_of_g2 = port_sources('reserves')['zone_share'].filter(pl.col('generator') == 'g2')
         assert zones_of_g2.height == 2, 'g2 backs two zones — membership is many-to-many'
         assert set(zones_of_g2['value'].to_list()) == {0.5, 1.0}, 'and at different weights, so the value is a weight'
 
     def test_the_offer_cap_is_two_pullbacks_through_two_legs(self):
-        """An offer's cap is ``at()`` through ``tranche_of`` times ``at()`` through ``gen_of``: o4 sits at 0.25 * 80."""
+        """An offer's cap is ``at()`` through ``offer[tranche]`` times ``at()`` through ``offer[generator]``: o4 sits at 0.25 * 80."""
         with differential(RESERVES_YAML, port_sources('reserves')) as run:
             r = run.result.primal('r')
             assert r.filter(pl.col('offer') == 'o4')['value'][0] == pytest.approx(20.0, rel=RTOL), (

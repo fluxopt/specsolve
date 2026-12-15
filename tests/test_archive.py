@@ -602,13 +602,22 @@ class TestTheCatalog:
             ('base', 'sources/bus.parquet', 'bus', 'dimension', 'nodes', 'str', 'bus', 'bus'),
             ('base', 'sources/cost.parquet', 'cost', 'parameter', None, 'float', 'generator', 'generator'),
             ('base', 'sources/generator.parquet', 'generator', 'dimension', None, 'str', 'generator', 'generator'),
+            (
+                'base',
+                'sources/generator.site.parquet',
+                'generator.site',
+                'mapping',
+                None,
+                None,
+                'generator',
+                'generator',
+            ),
+            ('base', 'sources/generator.site.parquet', 'generator.site', 'mapping', None, None, 'site', 'bus'),
             ('base', 'sources/load.parquet', 'load', 'parameter', None, 'float', 'bus', 'bus'),
             ('base', 'sources/p_max.parquet', 'p_max', 'parameter', 'rating', 'float', 'generator', 'generator'),
-            ('base', 'sources/sited.parquet', 'sited', 'relation', None, None, 'at', 'bus'),
-            ('base', 'sources/sited.parquet', 'sited', 'relation', None, None, 'generator', 'generator'),
         ], (
             'one row per column that holds labels of each file, in path and column order: the constraint load and the '
-            'parameter load are told apart by path, a relation names each role and its dimension, a name over no '
+            'parameter load are told apart by path, a mapping names each column and its dimension, a name over no '
             'dimension has one row with no column, and dtype is only what the spec declares'
         )
 

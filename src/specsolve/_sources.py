@@ -48,7 +48,9 @@ def attachable(program: Program) -> frozenset[str]:
 def mapping_sources(program: Program) -> tuple[tuple[str, str, str], ...]:
     """Each mapping of *program* as ``(subject, source, mapping)``, its source named ``subject.mapping``."""
     return tuple(
-        (subject, f'{subject}.{mapping}', mapping) for subject in program.tables for mapping in program.mappings_of(subject)
+        (subject, f'{subject}.{mapping}', mapping)
+        for subject in program.tables
+        for mapping in program.mappings_of(subject)
     )
 
 
@@ -153,6 +155,7 @@ def tidy_sources(
         if dname in data and declared.over:
             columns = tuple((m, m) for m in declared.over)
             sources[dname] = _read_rows(data[dname], f"dimension '{dname}'", columns, labels_by_dimension)
+            _refuse_repeated_tuples(dname, declared.over, sources[dname])
             lap('tidy', 'shape', dname)
     for subject, source, mapping in mapping_sources(program):
         columns = mapping_columns(program, subject, mapping)
@@ -191,7 +194,10 @@ def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[st
     """
     wanted = (
         {name: list(subject_key(program, name)) for name in program.dimensions}
-        | {source: [c for c, _ in mapping_columns(program, subject, m)] for subject, source, m in mapping_sources(program)}
+        | {
+            source: [c for c, _ in mapping_columns(program, subject, m)]
+            for subject, source, m in mapping_sources(program)
+        }
         | {name: [*p.dims, PublicColumn.VALUE] for name, p in program.parameters.items()}
     )
     scans: dict[str, pl.LazyFrame] = {}
@@ -282,6 +288,18 @@ def _refuse_null_labels(dim: str, labels: pl.Series) -> None:
     raise DataError(
         f"the labels of dimension '{dim}' hold a null ({nulls} row(s)). A coordinate is a label, and a "
         'null names none. Drop it: polars .drop_nulls(), pandas .dropna().'
+    )
+
+
+def _refuse_repeated_tuples(dim: str, over: tuple[str, ...], rows: pl.DataFrame) -> None:
+    """Refuse tuples given twice: a tuple is one label of *dim*, and a label is listed once."""
+    twice = rows.filter(rows.is_duplicated()).unique(maintain_order=True)
+    if not twice.height:
+        return
+    shown = coordinates_text(over, twice.head(5).rows())
+    raise DataError(
+        f"dimension '{dim}' holds {twice.height} tuple(s) more than once: {shown}. Each tuple of {list(over)} is one "
+        f'label, listed once: table.unique(maintain_order=True) keeps the first.'
     )
 
 
@@ -391,7 +409,7 @@ def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str
         if declared.alias is not None and dim in data:
             raise DataError(
                 f"dimension '{dim}' is an alias of '{declared.alias}' and takes its labels from it, so it has no "
-                f"source. Drop sources[{dim!r}]."
+                f'source. Drop sources[{dim!r}].'
             )
         if dim in data and not declared.over:
             _refuse_a_mapping_on_the_labels(program, dim, data[dim])
@@ -535,12 +553,12 @@ def _read_rows(
 
     nulls = rows.filter(pl.any_horizontal(pl.col(c).is_null() for c in names))
     if nulls.height:
-        held = [c for c in names if nulls[c].null_count()]
-        where = repr(held[0]) if len(held) == 1 else str(held)
+        empty = [c for c in names if nulls[c].null_count()]
+        where = repr(empty[0]) if len(empty) == 1 else str(empty)
         shown = coordinates_text(names, nulls.head(5).rows())
         raise DataError(
-            f'{owner} carries {nulls.height} row(s) with a null in {where}: {shown}. A label with no label in a '
-            f'mapping is a row left out, not a row holding nothing: drop the row.'
+            f'{owner} carries {nulls.height} row(s) with a null in {where}: {shown}. A gap is a row left out, '
+            f'not a row holding a null: drop the row.'
         )
     return rows
 

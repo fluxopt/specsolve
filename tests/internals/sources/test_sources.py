@@ -125,12 +125,12 @@ class TestADenseParameterTable:
         spec = {
             **DENSE_SOURCES_SPEC,
             'dimensions': {**DENSE_SOURCES_SPEC['dimensions'], 'site': {}},
-            'relations': {'sited': {'key': 'g', 'values': 'site'}},
+            'mappings': {'g': {'site': {'dim': 'site'}}},
             'parameters': {**DENSE_SOURCES_SPEC['parameters'], 'cost': {'dims': ['g']}, 'floor': {'dims': ['g', 't']}},
         }
         sources = dense_sources_sources(dense_sources_dense()) | {
             'site': ['north', 'south'],
-            'sited': pl.DataFrame(
+            'g.site': pl.DataFrame(
                 {'g': DENSE_SOURCES_GENERATORS, 'site': ['north', 'south'] * (len(DENSE_SOURCES_GENERATORS) // 2)}
             ),
             'cost': pl.DataFrame({'g': DENSE_SOURCES_GENERATORS, 'value': 1.0}),

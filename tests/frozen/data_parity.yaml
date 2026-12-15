@@ -20,17 +20,17 @@ models:
     objective: {sense: maximize, expression: sum(x)}
   - &mapped
     dimensions: {g: {}, b: {dtype: str}}
-    relations: {gen_bus: {key: g, values: b}}
+    mappings: {g: {b: {dim: b}}}
     parameters: {p_max: {dims: [g]}}
     variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
-    constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 10'}}
+    constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=g[b]) <= 10'}}
     objective: {sense: maximize, expression: sum(x)}
   - &entities
     dimensions: {g: {}, b: {dtype: str}}
-    relations: {gen_bus: {key: g, values: b}}
+    mappings: {g: {b: {dim: b}}}
     parameters: {cap: {dims: [g]}}
     variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
-    constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 100'}}
+    constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=g[b]) <= 100'}}
     objective: {sense: maximize, expression: sum(x)}
 data:
   - &p_max {p_max: {g: [w, s], value: [5.0, 5.0]}}
@@ -42,7 +42,7 @@ data:
   - &entity_tables
     g: {g: [w, s], cap: [10.0, 20.0], note: [a, b]}
     b: {b: [n, e]}
-    gen_bus: {g: [w, s], b: [n, e]}
+    g.b: {g: [w, s], b: [n, e]}
     cap: {g: [w, s], value: [10.0, 20.0]}
   - &three_priced
     cost: {f: [a, b, c], value: [1.0, 2.0, 3.0]}
@@ -114,64 +114,64 @@ cases:
     call: solve
     expect: {objective: 1.0}
   - &defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-and-no-labels
+    id: a-mapping-defect-reads-the-same-on-both-lanes/a-mapping-and-no-labels
     why: One wording, not two, from the reader both lanes take data through.
     spec: *mapped
-    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}}
+    sources: {<<: *p_max, g.b: {g: [w, s], b: [n, e]}}
     call: both
-    expect: {raises: DataError, says: has its maps}
+    expect: {raises: DataError, says: 'has no labels: pass them under key'}
   - <<: *defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/labels-and-no-map
+    id: a-mapping-defect-reads-the-same-on-both-lanes/labels-and-no-mapping
     sources: *labelled
-    expect: {raises: DataError, says: no data provided for relation}
+    expect: {raises: DataError, says: "no data provided for mapping 'g.b'"}
   - <<: *defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-named-after-itself-and-not-its-target
-    sources: {<<: *labelled, gen_bus: {g: [w, s], gen_bus: [n, e]}}
-    expect: {raises: DataError, says: "must carry a column per column it declares, ['g', 'b']"}
+    id: a-mapping-defect-reads-the-same-on-both-lanes/a-value-column-named-after-the-source-and-not-the-mapping
+    sources: {<<: *labelled, g.b: {g: [w, s], g.b: [n, e]}}
+    expect: {raises: DataError, says: "mapping 'g.b' must carry the columns ['g', 'b']"}
   - <<: *defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/labels-without-the-label-column
-    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, g: {gg: [w, s]}}
+    id: a-mapping-defect-reads-the-same-on-both-lanes/labels-without-the-label-column
+    sources: {<<: *p_max, g.b: {g: [w, s], b: [n, e]}, g: {gg: [w, s]}}
     expect: {raises: DataError, says: without a 'g' column}
   - <<: *defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/a-relation-value-that-is-no-label-of-its-target
-    sources: {<<: *labelled, gen_bus: {g: [w, s], b: [n, zz]}}
+    id: a-mapping-defect-reads-the-same-on-both-lanes/a-mapping-value-that-is-no-label-of-its-target
+    sources: {<<: *labelled, g.b: {g: [w, s], b: [n, zz]}}
     expect: {raises: DataError, says: not 'b' labels}
   - <<: *defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/a-relation-with-two-values-for-one-label
-    sources: {<<: *labelled, gen_bus: {g: [w, w, s], b: [n, e, e]}}
+    id: a-mapping-defect-reads-the-same-on-both-lanes/a-mapping-with-two-values-for-one-label
+    sources: {<<: *labelled, g.b: {g: [w, w, s], b: [n, e, e]}}
     expect: {raises: DataError, says: more than once}
   - <<: *defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/a-relation-mapping-a-label-to-nothing
-    sources: {<<: *labelled, gen_bus: {g: [w, s], b: [null, e]}}
+    id: a-mapping-defect-reads-the-same-on-both-lanes/a-mapping-of-a-label-to-nothing
+    sources: {<<: *labelled, g.b: {g: [w, s], b: [null, e]}}
     expect: {raises: DataError, says: null in 'b'}
   - <<: *defect
-    id: a-relation-defect-reads-the-same-on-both-lanes/a-map-carried-on-the-labels-it-runs-over
-    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, g: {g: [w, s], gen_bus: [n, e]}}
-    expect: {raises: DataError, says: is a relation with a column over 'g'}
+    id: a-mapping-defect-reads-the-same-on-both-lanes/a-mapping-carried-on-the-labels-of-its-subject
+    sources: {<<: *p_max, g.b: {g: [w, s], b: [n, e]}, g: {g: [w, s], b: [n, e]}}
+    expect: {raises: DataError, says: "the labels table of dimension 'g' carries a 'b' column"}
   - <<: *defect
-    id: the-labels-a-declared-map-is-read-against-are-checked-before-the-read
+    id: the-labels-a-declared-mapping-is-read-against-are-checked-before-the-read
     why: The shared reader, not the engine, refuses a labels table without its label column.
-    sources: {<<: *p_max, gen_bus: {g: [w, s], b: [n, e]}, b: {b: [n, e]}, g: {gg: [w, s]}}
+    sources: {<<: *p_max, g.b: {g: [w, s], b: [n, e]}, b: {b: [n, e]}, g: {gg: [w, s]}}
     expect: {raises: DataError, says: without a 'g' column}
-  - id: a-relation-a-label-holds-twice-is-refused-before-it-can-drop-a-row
+  - id: a-mapping-a-label-holds-twice-is-refused-before-it-can-drop-a-row
     why: A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts.
     spec: *mapped
-    patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
-    sources: {<<: *labelled, gen_bus: {g: [w, w, s], b: [null, n, n]}}
+    patch: {constraints.k.expression: 'sum(x, over=g, by=g[b]) <= 3'}
+    sources: {<<: *labelled, g.b: {g: [w, w, s], b: [null, n, n]}}
     call: both
     expect: {raises: DataError, says: null in 'b'}
   - id: and-where-the-labels-are-clean-the-bus-caps-both-generators
     why: Both generators are on the one bus, whose cap of 3 both lanes reach.
     spec: *mapped
-    patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
-    sources: {<<: *labelled, gen_bus: {g: [w, s], b: [n, n]}}
+    patch: {constraints.k.expression: 'sum(x, over=g, by=g[b]) <= 3'}
+    sources: {<<: *labelled, g.b: {g: [w, s], b: [n, n]}}
     call: both
     expect: {objective: 3.0}
-  - id: a-stray-relation-value-reads-the-same-over-an-int-labelled-target
+  - id: a-stray-mapping-value-reads-the-same-over-an-int-labelled-target
     why: One sentence, with the label spelled as the caller wrote it and not as numpy holds it.
     spec: *mapped
     patch: {dimensions.b: {dtype: int}}
-    sources: {<<: *p_max, g: {g: [w, s]}, b: {b: [1, 2]}, gen_bus: {g: [w, s], b: [1, 99]}}
+    sources: {<<: *p_max, g: {g: [w, s]}, b: {b: [1, 2]}, g.b: {g: [w, s], b: [1, 99]}}
     call: both
     expect: {raises: DataError, says: [not 'b' labels, '99.']}
   - id: a-source-key-the-model-does-not-declare-is-refused-on-both-lanes
@@ -195,12 +195,12 @@ cases:
     sources: {<<: *entity_tables, cap: {gg: [w, s], value: [10.0, 20.0]}}
     call: build
     expect: {raises: DataError, says: "missing columns ['g']"}
-  - id: and-a-column-named-after-a-relation-names-the-key-it-belongs-under
-    why: A labels table carrying a column named after a relation over its dimension is refused.
+  - id: and-a-column-named-after-a-mapping-names-the-key-it-belongs-under
+    why: A labels table carrying a column named after a mapping of its dimension is refused, with the key it belongs under.
     spec: *entities
-    sources: {<<: *entity_tables, g: {g: [w, s], cap: [10.0, 20.0], gen_bus: [n, e]}}
+    sources: {<<: *entity_tables, g: {g: [w, s], cap: [10.0, 20.0], b: [n, e]}}
     call: build
-    expect: {raises: DataError, says: the labels table of dimension 'g' carries a 'gen_bus' column}
+    expect: {raises: DataError, says: ["the labels table of dimension 'g' carries a 'b' column", "sources['g.b']"]}
   - &twice
     id: labels-holding-a-label-twice-name-the-labels-and-the-fix/a-bare-sequence
     why: Two rows give one label two positions, so the refusal names them and the rewrite for the shape that was given.

@@ -27,10 +27,10 @@ PyPSA linear optimal power flow on a meshed AC-DC network whose generators sit o
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{gen\_bus}: \mathcal{E} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_from}: \mathcal{I} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{I} \to \mathcal{B}`$ — network nodes |
-| $`\mathcal{C}`$ | index $`c`$ — `carrier` with $`\mathrm{gen\_carrier}: \mathcal{E} \to \mathcal{C}`$ — what a generator burns, and what its emissions are a property of |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{E} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_from}: \mathcal{I} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{I} \to \mathcal{B}`$ — network nodes |
+| $`\mathcal{C}`$ | index $`c`$ — `carrier` with $`\mathrm{carrier}: \mathcal{E} \to \mathcal{C}`$ — what a generator burns, and what its emissions are a property of |
 | $`\mathcal{Y}`$ | index $`y`$ — `cycle` — one independent loop per meshed sub-network |
-| $`\mathcal{E}`$ | index $`e`$ — `generator` with $`\mathrm{gen\_bus}: \mathcal{E} \to \mathcal{B},\ \mathrm{gen\_carrier}: \mathcal{E} \to \mathcal{C}`$ — generating units, each sitting on a bus and burning a carrier — two coordinates on one dimension, landing on two different axes |
+| $`\mathcal{E}`$ | index $`e`$ — `generator` with $`\mathrm{bus}: \mathcal{E} \to \mathcal{B},\ \mathrm{carrier}: \mathcal{E} \to \mathcal{C}`$ — generating units, each sitting on a bus and burning a carrier — two coordinates on one dimension, landing on two different axes |
 | $`\mathcal{L}`$ | index $`l`$ — `line` with $`\mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$ — passive AC lines, each joining two buses |
 | $`\mathcal{I}`$ | index $`i`$ — `link` with $`\mathrm{link\_from}: \mathcal{I} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{I} \to \mathcal{B}`$ — controllable connections, each joining two buses |
 | $`\mathcal{T}`$ | index $`t`$ — `snapshot` — dispatch periods |
@@ -113,7 +113,7 @@ s^{\mathrm{nom}}_{l} \ge 0 \qquad \forall\, l \in \mathcal{L}
 **`co2_budget`**
 
 ```math
-\sum_{t \in \mathcal{T}} \sum_{e \in \mathcal{E}} \frac{p_{e,t} \cdot \mathrm{co2\_per\_mwh}_{\mathrm{gen\_carrier}(e)}}{\mathrm{efficiency}_{e}} \le \mathrm{co2\_limit}
+\sum_{t \in \mathcal{T}} \sum_{e \in \mathcal{E}} \frac{p_{e,t} \cdot \mathrm{co2\_per\_mwh}_{\mathrm{carrier}(e)}}{\mathrm{efficiency}_{e}} \le \mathrm{co2\_limit}
 ```
 
 **`kirchhoff_voltage_law`**
@@ -149,7 +149,7 @@ g_{i,t} \le \mathit{link\_p\_nom}_{i} \cdot \mathrm{link\_p\_max\_pu}_{i} \qquad
 **`nodal_balance`**
 
 ```math
-\sum_{e \in \mathcal{E} \,:\, \mathrm{gen\_bus}(e) = b} p_{e,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_from}(l) = b} f_{l,t} \right) + \sum_{i \in \mathcal{I} \,:\, \mathrm{link\_to}(i) = b} g_{i,t} - \left( \sum_{i \in \mathcal{I} \,:\, \mathrm{link\_from}(i) = b} g_{i,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
+\sum_{e \in \mathcal{E} \,:\, \mathrm{bus}(e) = b} p_{e,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_from}(l) = b} f_{l,t} \right) + \sum_{i \in \mathcal{I} \,:\, \mathrm{link\_to}(i) = b} g_{i,t} - \left( \sum_{i \in \mathcal{I} \,:\, \mathrm{link\_from}(i) = b} g_{i,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
 ```
 
 **`within_capacity`**
@@ -200,31 +200,16 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: one independent loop per meshed sub-network
         dtype: str
 
-    relations:
-      gen_bus:
-        description: the bus a generator sits on
-        key: generator
-        values: bus
-      gen_carrier:
-        description: the carrier a generator burns
-        key: generator
-        values: carrier
-      line_from:
-        description: the bus a line leaves
-        key: line
-        values: bus
-      line_to:
-        description: the bus a line arrives at
-        key: line
-        values: bus
-      link_from:
-        description: the bus a link leaves
-        key: link
-        values: bus
-      link_to:
-        description: the bus a link arrives at
-        key: link
-        values: bus
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on}
+        carrier: {dim: carrier, description: the carrier a generator burns}
+      line:
+        line_from: {dim: bus, description: the bus a line leaves}
+        line_to: {dim: bus, description: the bus a line arrives at}
+      link:
+        link_from: {dim: bus, description: the bus a link leaves}
+        link_to: {dim: bus, description: the bus a link arrives at}
 
     parameters:
       load:
@@ -327,9 +312,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
           meets the load there
         dims: [snapshot, bus]
         expression: >-
-          sum(p, over=generator, by=gen_bus[bus])
-          + sum(f, over=line, by=line_to[bus]) - sum(f, over=line, by=line_from[bus])
-          + sum(g, over=link, by=link_to[bus]) - sum(g, over=link, by=link_from[bus])
+          sum(p, over=generator, by=generator[bus])
+          + sum(f, over=line, by=line[line_to]) - sum(f, over=line, by=line[line_from])
+          + sum(g, over=link, by=link[link_to]) - sum(g, over=link, by=link[link_from])
           == load
 
       kirchhoff_voltage_law:
@@ -344,7 +329,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
           total over every snapshot stays inside the budget
         dims: []
         expression: >-
-          sum(sum(p * at(co2_per_mwh, by=gen_carrier[carrier]) / efficiency, over=generator), over=snapshot)
+          sum(sum(p * at(co2_per_mwh, by=generator[carrier]) / efficiency, over=generator), over=snapshot)
           <= co2_limit
 
     objective:
@@ -394,7 +379,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         generators = (
             tables['generator']
             .set_index('generator')
-            .join([tables['gen_bus'].set_index('generator'), tables['gen_carrier'].set_index('generator')])
+            .join([tables['generator.bus'].set_index('generator'), tables['generator.carrier'].set_index('generator')])
         )
         p_max_pu = _wide(tables['p_max_pu'], 'generator')
         for g, row in generators.iterrows():
@@ -412,8 +397,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
                 p_max_pu=p_max_pu[g],
             )
 
-        bus0_of = tables['line_from'].set_index('line')['bus']
-        bus1_of = tables['line_to'].set_index('line')['bus']
+        bus0_of = tables['line.line_from'].set_index('line')['line_from']
+        bus1_of = tables['line.line_to'].set_index('line')['line_to']
         for line in tables['line']['line']:
             bus0, bus1 = bus0_of[line], bus1_of[line]
             n.add(
@@ -428,8 +413,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
                 capital_cost=_series(tables['line_capital_cost'], 'line')[line],
             )
 
-        bus0_of = tables['link_from'].set_index('link')['bus']
-        bus1_of = tables['link_to'].set_index('link')['bus']
+        bus0_of = tables['link.link_from'].set_index('link')['link_from']
+        bus1_of = tables['link.link_to'].set_index('link')['link_to']
         for link in tables['link']['link']:
             bus0, bus1 = bus0_of[link], bus1_of[link]
             n.add(
@@ -474,7 +459,7 @@ outright, so the recorded figure is `n.objective + n.objective_constant`.
 
 ## What it exercises
 
-Two relations keyed over one dimension onto different dimensions, and `at()` reading a
+Two mappings of one dimension into different dimensions, and `at()` reading a
 parameter that lives only on the coarse end. Beside them, the shapes the
 models above already established: `sum(by=)` on both ends of two different branch
 dimensions, and a cycle basis as a sparse `(cycle, line)` parameter.

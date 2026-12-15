@@ -210,13 +210,13 @@ class TestAHole:
 _LABELS = {'g': data_parity_tidy(g=['w', 's']), 'b': data_parity_tidy(b=['n', 'e'])}
 
 
-#: A relation whose target is a temporal dimension.
-TEMPORAL_RELATION_SPEC = {
+#: A mapping into a temporal dimension.
+TEMPORAL_MAPPING_SPEC = {
     'dimensions': {'g': {}, 'd': {'dtype': 'datetime', 'ordered': True}},
-    'relations': {'day_of': {'key': 'g', 'values': 'd'}},
+    'mappings': {'g': {'d': {'dim': 'd'}}},
     'parameters': {'p_max': {'dims': ['g']}, 'cap': {'dims': ['d']}},
     'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['d'], 'expression': 'sum(x, over=g, by=day_of[d]) <= cap'}},
+    'constraints': {'k': {'dims': ['d'], 'expression': 'sum(x, over=g, by=g[d]) <= cap'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(x, over=g)'},
 }
 
@@ -256,7 +256,7 @@ _SPELLINGS = {
 class TestARelation:
     @pytest.mark.parametrize('column', list(_SPELLINGS), ids=[f'column-{i}' for i in _SPELLINGS.values()])
     @pytest.mark.parametrize('labels', list(_SPELLINGS), ids=[f'labels-{i}' for i in _SPELLINGS.values()])
-    def test_a_relation_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
+    def test_a_mapping_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
         """A date and a midnight datetime are one instant, whichever spells the labels or the columns (#1630)."""
         days = _days()
         sources = {
@@ -264,9 +264,9 @@ class TestARelation:
             'd': _spelled(labels, {'d': days}, tmp_path / 'd.parquet'),
             'g': ['w', 's'],
             'cap': _spelled(column, {'d': days, 'value': [3.0, 7.0]}, tmp_path / 'cap.parquet'),
-            'day_of': _spelled(column, {'g': ['w', 's'], 'd': [days[0], days[0]]}, tmp_path / 'day_of.parquet'),
+            'g.d': _spelled(column, {'g': ['w', 's'], 'd': [days[0], days[0]]}, tmp_path / 'g.d.parquet'),
         }
-        with differential(data_parity_written(tmp_path, TEMPORAL_RELATION_SPEC), sources) as run:
+        with differential(data_parity_written(tmp_path, TEMPORAL_MAPPING_SPEC), sources) as run:
             assert run.oracle == pytest.approx(3.0), 'one day, one cap, both generators under it, on both lanes'
 
 
@@ -313,14 +313,14 @@ def _instants(unit: str, time_zone: str | None = None, *, nanoseconds: int = 0) 
     return instants.dt.replace_time_zone(time_zone).dt.cast_time_unit(unit)
 
 
-def _temporal_sources(*, labels: pl.Series, cap: pl.Series, day_of: pl.Series) -> dict[str, Any]:
-    """The temporal relation model's sources, its three datetime columns given."""
+def _temporal_sources(*, labels: pl.Series, cap: pl.Series, d: pl.Series) -> dict[str, Any]:
+    """The temporal mapping model's sources, its three datetime columns given."""
     return {
         **DATA_PARITY_P_MAX,
         'cap': pl.DataFrame({'d': cap, 'value': [3.0, 7.0]}),
         'd': pl.DataFrame({'d': labels}),
         'g': ['w', 's'],
-        'day_of': pl.DataFrame({'g': ['w', 's'], 'd': day_of}),
+        'g.d': pl.DataFrame({'g': ['w', 's'], 'd': d}),
     }
 
 
@@ -364,46 +364,46 @@ class TestTheLabelsOfADimension:
         ('sources', 'owner', 'match'),
         [
             pytest.param(
-                _temporal_sources(labels=_FINE, cap=_FINE, day_of=_FINE),
+                _temporal_sources(labels=_FINE, cap=_FINE, d=_FINE),
                 "the labels table of dimension 'd'",
                 'finer',
                 id='labels-finer',
             ),
             pytest.param(
-                _temporal_sources(labels=_EVEN, cap=_FINE, day_of=_EVEN),
+                _temporal_sources(labels=_EVEN, cap=_FINE, d=_EVEN),
                 "parameter 'cap'",
                 'finer',
                 id='parameter-finer',
             ),
             pytest.param(
-                _temporal_sources(labels=_EVEN, cap=_EVEN, day_of=_FINE),
-                "relation 'day_of'",
+                _temporal_sources(labels=_EVEN, cap=_EVEN, d=_FINE),
+                "mapping 'g.d'",
                 'finer',
-                id='relation-finer',
+                id='mapping-finer',
             ),
             pytest.param(
-                _temporal_sources(labels=_DATES, cap=_DATES, day_of=_instants('ns', nanoseconds=3_600_000_000_000)),
-                "relation 'day_of'",
+                _temporal_sources(labels=_DATES, cap=_DATES, d=_instants('ns', nanoseconds=3_600_000_000_000)),
+                "mapping 'g.d'",
                 "not 'd' labels",
-                id='relation-past-midnight-of-a-date',
+                id='mapping-past-midnight-of-a-date',
             ),
             pytest.param(
-                _temporal_sources(labels=_UTC, cap=_EVEN, day_of=_UTC),
+                _temporal_sources(labels=_UTC, cap=_EVEN, d=_UTC),
                 "parameter 'cap'",
                 'convert_time_zone',
                 id='parameter-zone',
             ),
             pytest.param(
                 _temporal_sources(
-                    labels=_instants('us', 'Europe/Berlin'), cap=_instants('us', 'Europe/Berlin'), day_of=_UTC
+                    labels=_instants('us', 'Europe/Berlin'), cap=_instants('us', 'Europe/Berlin'), d=_UTC
                 ),
-                "relation 'day_of'",
+                "mapping 'g.d'",
                 'convert_time_zone',
-                id='relation-other-zone',
+                id='mapping-other-zone',
             ),
         ],
     )
     def test_a_datetime_label_the_dimension_cannot_hold_is_refused_on_both_lanes(self, tmp_path, sources, owner, match):
         """A cast that drops a nanosecond, or a compare across two clocks, is refused rather than made."""
-        sentence = both_lanes_refuse(data_parity_written(tmp_path, TEMPORAL_RELATION_SPEC), sources, match=match)
+        sentence = both_lanes_refuse(data_parity_written(tmp_path, TEMPORAL_MAPPING_SPEC), sources, match=match)
         assert sentence.startswith(owner), 'the refusal names what carried the label'

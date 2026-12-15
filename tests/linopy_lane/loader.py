@@ -6,7 +6,7 @@ column read at the key, so the map is one dense array over the key's
 dimensions and a walk is an ``assign_coords`` and a ``groupby``, or a
 vectorised ``sel``. Each column is its own array, since a call names the
 column it walks.
-:func:`refuse_relations_the_lane_does_not_build` turns the rest away before
+:func:`refuse_tables_the_lane_does_not_build` turns the rest away before
 the lane reads any data, naming the relational lane, which builds every shape the language
 admits.
 """
@@ -37,8 +37,8 @@ class OracleCannotBuildError(SpecsolveError):
     """The language accepts the spec and this lane cannot build it."""
 
 
-def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
-    """Refuse a relation shape this lane does not build, before any data is read.
+def refuse_tables_the_lane_does_not_build(program: program.Program) -> None:
+    """Refuse a table shape this lane does not build, before any data is read.
 
     Raises:
         OracleCannotBuildError: A partition grouped by a map keyed on more than the
@@ -48,7 +48,7 @@ def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
         assert node.partition is not None, '_partitioning yields only the nodes that carry one'
         if node.partition.joined:
             raise OracleCannotBuildError(
-                _relation_shape_message(
+                _table_shape_message(
                     f"a partition by '{node.partition.name}' groups by a map keyed by {list(node.partition.table.key)}, "
                     f'and this lane groups a shift, sum_back or position by a map keyed by the dimension it '
                     f'walks alone'
@@ -56,14 +56,14 @@ def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
             )
         if len(node.partition.grouped) != 1:
             raise OracleCannotBuildError(
-                _relation_shape_message(
+                _table_shape_message(
                     f"a partition by '{node.partition.name}' groups by {list(node.partition.grouped)}, and this "
                     f'lane groups a shift, sum_back or position by one column'
                 )
             )
 
 
-def _relation_shape_message(what: str) -> str:
+def _table_shape_message(what: str) -> str:
     return (
         f'the linopy lane builds the single-valued map — one value column read at the key — '
         f'and {what}. The language accepts it and the relational '
@@ -114,21 +114,20 @@ def dimension_coords(
     tables: dict[str, pd.DataFrame] = {}
     for name in program.tables:
         declared = program.dimensions[name]
-        rows = pd.DataFrame({name: master[name].to_numpy()})
+        rows = labels_of(program, tidy, name).to_frame()
         if declared.alias is not None:
-            rows[declared.alias] = master[name].to_numpy()
+            rows = rows.with_columns(pl.col(name).alias(declared.alias))
         if declared.over:
             if declared.missing == 'refused':
                 _refuse_a_missing_row('dimension', name, tidy[name], declared.over, lambda d: d, tidy)
-            rows = pd.concat([rows, to_pandas(tidy[name].select(*declared.over))], axis=1)
+            rows = pl.concat([rows, tidy[name].select(*declared.over)], how='horizontal')
         key = list(declared.over or (name,))
         for mapping in program.mappings_of(name):
-            mapped = to_pandas(tidy[f'{name}.{mapping}'])
-            rows = rows.merge(mapped, on=key, how='left')
-            if mapping not in program.tables[name].partial and (gaps := rows[rows[mapping].isna()]).shape[0]:
-                first = coordinate_text({k: gaps[k].iloc[0] for k in key})
-                raise DataError(missing_row_message('mapping', f'{name}.{mapping}', first, gaps.shape[0]))
-        tables[name] = rows
+            rows = rows.join(tidy[f'{name}.{mapping}'], on=key, how='left', maintain_order='left')
+            if mapping not in program.tables[name].partial and (gaps := rows.filter(pl.col(mapping).is_null())).height:
+                first = coordinate_text(gaps.select(key).row(0, named=True))
+                raise DataError(missing_row_message('mapping', f'{name}.{mapping}', first, gaps.height))
+        tables[name] = to_pandas(rows)
     return master, tables
 
 

@@ -8,10 +8,10 @@ models:
     objective: {sense: maximize, expression: 'sum(x, over=t)'}
   - &grouped_constant
     dimensions: {generator: {}, bus: {dtype: str}}
-    relations: {gen_bus: {key: generator, values: bus}}
+    mappings: {generator: {bus: {dim: bus}}}
     parameters: {capacity: {dims: [generator]}}
     variables: {imports: {dims: [bus], bounds: {lower: 0, upper: 100}}}
-    constraints: {import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}}
+    constraints: {import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=generator[bus])'}}
     objective: {sense: maximize, expression: 'sum(imports, over=bus)'}
   - &absent_variable
     dimensions: {f: {dtype: str}}
@@ -26,7 +26,7 @@ data:
   - &two_on_north
     bus: [north, south]
     generator: {generator: [g1, g2]}
-    gen_bus: {generator: [g1, g2], bus: [north, north]}
+    generator.bus: {generator: [g1, g2], bus: [north, north]}
     capacity: {generator: [g1, g2], value: [3.0, 4.0]}
   - &gated_at_a
     f: [a, b]
@@ -131,21 +131,22 @@ cases:
     tolerance: 1.0e-9
     expect: {objective: 9.0, primal: {imports: {'north,0': 7.0, 'north,1': 2.0, 'south,0': 0.0, 'south,1': 0.0}}}
   - id: an-empty-combination-of-two-groups-is-a-zero-and-not-a-gap
-    why: A combination of two groups that no label sits at holds the empty sum, where a relation maps to two columns.
+    why: A combination of two groups that no label sits at holds the empty sum, where two mappings of one subject group together.
     spec: *grouped_constant
     patch:
       dimensions.technology: {dtype: str}
-      relations: {gen_placement: {key: generator, values: [bus, technology]}}
+      mappings: {generator: {bus: {dim: bus}, technology: {dim: technology}}}
       variables: {imports: {dims: [bus, technology], bounds: {lower: 0, upper: 100}}}
       constraints.import_limit:
         dims: [bus, technology]
-        expression: 'imports <= sum(capacity, over=generator, by=gen_placement[bus, technology])'
+        expression: 'imports <= sum(capacity, over=generator, by=generator[bus, technology])'
       objective.expression: 'sum(sum(imports, over=bus), over=technology)'
     sources:
       bus: [north, south]
       technology: [wind, solar]
       generator: {generator: [g1, g2]}
-      gen_placement: {generator: [g1, g2], bus: [north, north], technology: [wind, solar]}
+      generator.bus: &gen_placement_1 {generator: [g1, g2], bus: [north, north], technology: [wind, solar]}
+      generator.technology: *gen_placement_1
       capacity: {generator: [g1, g2], value: [3.0, 4.0]}
     call: both
     lp: true

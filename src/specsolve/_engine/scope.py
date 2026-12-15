@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import polars as pl
+from mathspec.program import MissingBy
 
 from specsolve._names import InternalColumn, PublicColumn
 
@@ -31,7 +32,7 @@ def missing_value(program: program.Program, name: str) -> float | bool | None:
     ``None`` too for a name that is no parameter, such as a variable a mask tests.
     """
     entry = program.parameters.get(name)
-    if entry is None or isinstance(entry.missing, str):
+    if entry is None or isinstance(entry.missing, (str, MissingBy)):
         return None
     return entry.missing
 

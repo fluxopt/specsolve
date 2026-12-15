@@ -29,7 +29,7 @@ models:
   # A constant beside a term absent at t = 2; the powers of ten make a disagreement name the coordinate it kept.
   - &absent_slot
     dimensions: {t: {dtype: int, ordered: true}, r: {dtype: str}}
-    relations: {r_of: {key: t, values: r}}
+    mappings: {t: {r: {dim: r}}}
     parameters: {k: {dims: [t]}, d: {dims: [t]}, load: {dims: []}}
     variables: {x: {dims: [t], where: t != 2, bounds: {lower: 0}}}
     objective: {sense: minimize, expression: 'sum(x, over=t)'}
@@ -37,7 +37,7 @@ data:
   - &two_caps {f: [a, b], value: [5.0, 5.0]}
   - &two_costs {f: [a, b], value: [1.0, 2.0]}
   - &rewritten {k: [1.0, 1.0, 1.0], load: 10.0, t: {t: [0, 1, 2]}, d: [1.0, 1.0, 1.0]}
-  - &slots {t: {t: [0, 1, 2]}, r_of: {t: [0, 1, 2], r: [n, n, s]}, r: [n, s], k: [1.0, 1.0, 1.0], d: [1.0, 10.0, 100.0], load: 1000.0}
+  - &slots {t: {t: [0, 1, 2]}, t.r: {t: [0, 1, 2], r: [n, n, s]}, r: [n, s], k: [1.0, 1.0, 1.0], d: [1.0, 10.0, 100.0], load: 1000.0}
 
 cases:
   - id: a-bound-parameter-short-of-a-coordinate-reads-its-declared-zero
@@ -147,10 +147,10 @@ cases:
     call: solve
     expect: {objective: 5.0}
   - id: every-multi-valued-coordinate-is-named-at-once
-    why: The pass is over the relation's rows, so both lines it maps twice arrive in one count and one refusal (#273).
+    why: The pass is over the mapping's rows, so both lines it maps twice arrive in one count and one refusal (#273).
     spec:
       dimensions: {bus: {dtype: str}, line: {}}
-      relations: {from: {key: line, values: bus}, to: {key: line, values: bus}}
+      mappings: {line: {from: {dim: bus}, to: {dim: bus}}}
       parameters: {cap: {dims: [line]}}
       variables: {f: {dims: [line], bounds: {lower: 0, upper: cap}}}
       constraints: {k: {dims: [line], expression: f <= cap}}
@@ -159,8 +159,8 @@ cases:
       cap: {line: [l1, l2], value: [1.0, 1.0]}
       line: {line: [l1, l2]}
       bus: [b1, b2]
-      from: {line: [l1, l1, l2, l2], bus: [b1, b2, b1, b2]}
-      to: {line: [l1, l2], bus: [b2, b1]}
+      line.from: {line: [l1, l1, l2, l2], from: [b1, b2, b1, b2]}
+      line.to: {line: [l1, l2], to: [b2, b1]}
     call: solve
     expect: {raises: DataError, says: [l1, l2]}
   - id: equal-bounds-pin-a-variable-so-one-equation-covers-both-regimes
@@ -192,9 +192,9 @@ cases:
     id: the-rewrite-the-lane-gap-names-reaches-the-answer/sum-by
     patch:
       dimensions.r: {dtype: str}
-      relations: {r_of: {key: t, values: r}}
-      constraints.bal: {dims: [], expression: 'sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load'}
-    sources: {<<: *rewritten, r: [n, s], r_of: {t: [0, 1, 2], r: [n, n, s]}}
+      mappings: {t: {r: {dim: r}}}
+      constraints.bal: {dims: [], expression: 'sum(sum(x * k + d, over=t, by=t[r]), over=r) >= load'}
+    sources: {<<: *rewritten, r: [n, s], t.r: {t: [0, 1, 2], r: [n, n, s]}}
   - <<: *rewrite
     id: the-rewrite-the-lane-gap-names-reaches-the-answer/shift
     patch: {constraints.bal: {dims: [], expression: 'sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load'}}
@@ -213,7 +213,7 @@ cases:
     expect: {objective: 989.0}
   - <<: *slot
     id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/sum-by
-    patch: {constraints.bal: {dims: [], expression: 'sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load'}}
+    patch: {constraints.bal: {dims: [], expression: 'sum(sum(x * k + d, over=t, by=t[r]), over=r) >= load'}}
   - <<: *slot
     id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/shift-forward
     patch: {constraints.bal: {dims: [], expression: 'sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load'}}
@@ -226,7 +226,7 @@ cases:
     patch: {constraints.bal: {dims: [], expression: "sum(shift(x * k + d, along=t, offset=1, edge='wrap'), over=t) >= load"}}
   - <<: *slot
     id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/at
-    patch: {constraints.bal: {dims: [], expression: 'sum(at(sum(x * k + d, over=t, by=r_of[r]), by=r_of[r]), over=t) >= load'}}
+    patch: {constraints.bal: {dims: [], expression: 'sum(at(sum(x * k + d, over=t, by=t[r]), by=t[r]), over=t) >= load'}}
     expect: {objective: 489.0}
   - <<: *slot
     id: a-constant-at-an-absent-coordinate-reads-the-same-on-both-lanes/sum-back

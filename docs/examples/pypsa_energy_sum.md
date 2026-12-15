@@ -24,8 +24,8 @@ PyPSA energy-total bounds: a generator's dispatch reduced over every snapshot an
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B}`$ — network nodes |
-| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B}`$ — network nodes |
+| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
 | $`\mathcal{T}`$ | index $`t`$ — `snapshot` — dispatch periods |
 
 #### Parameters
@@ -76,7 +76,7 @@ PyPSA energy-total bounds: a generator's dispatch reduced over every snapshot an
 **`nodal_balance`**
 
 ```math
-\sum_{g \in \mathcal{G} \,:\, \mathrm{gen\_bus}(g) = b} p_{g,t} = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
+\sum_{g \in \mathcal{G} \,:\, \mathrm{bus}(g) = b} p_{g,t} = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
 ```
 
 </details>
@@ -104,11 +104,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: generating units, each sitting on one bus
         dtype: str
 
-    relations:
-      gen_bus:
-        description: the bus a generator sits on
-        key: generator
-        values: bus
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on}
 
     parameters:
       weighting:
@@ -148,7 +146,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
       nodal_balance:
         description: what is generated at a bus meets the load there
         dims: [snapshot, bus]
-        expression: sum(p, over=generator, by=gen_bus[bus]) == load
+        expression: sum(p, over=generator, by=generator[bus]) == load
 
       energy_cap:
         description: >-
@@ -206,7 +204,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add(
             'Generator',
             generators.index,
-            bus=tables['gen_bus'].set_index('generator')['bus'],
+            bus=tables['generator.bus'].set_index('generator')['bus'],
             p_nom=tables['p_nom'].set_index('generator')['value'],
             marginal_cost=tables['marginal_cost'].set_index('generator')['value'],
             e_sum_max=e_sum_max,

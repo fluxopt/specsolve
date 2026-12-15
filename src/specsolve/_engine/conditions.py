@@ -15,9 +15,9 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._engine.tables import Grouping, mapping, walk_join
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.shifts import translate_rows
+from specsolve._engine.tables import Grouping, mapping, walk_join
 from specsolve._messages import position_out_of_range_message, short_groups_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError

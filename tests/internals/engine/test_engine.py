@@ -500,13 +500,13 @@ BROADCAST_GROUP_SUM = {
         'generator': {'dtype': 'str'},
         'bus': {'dtype': 'str'},
     },
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
+    'mappings': {'generator': {'bus': {'dim': 'bus'}}},
     'parameters': {'w': {'dims': ['generator']}, 'limit': {'dims': ['snapshot', 'bus']}},
     'variables': {'x': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 10}}},
     'constraints': {
         'cap': {
             'dims': ['snapshot', 'bus'],
-            'expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
+            'expression': 'sum(x * w, over=generator, by=generator[bus]) <= limit',
         }
     },
     'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
@@ -520,7 +520,7 @@ BROADCAST_SOURCES = {
     'w': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'value': [1.0, 2.0, 5.0]}),
     'limit': pl.DataFrame({'snapshot': [0, 0, 1, 1], 'bus': ['b1', 'b2'] * 2, 'value': [9.0, 100.0, 9.0, 100.0]}),
     'generator': ['g1', 'g2', 'g3'],
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'bus': ['b1', 'b1', 'b2']}),
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'bus': ['b1', 'b1', 'b2']}),
     'bus': pl.DataFrame({'bus': ['b1', 'b2']}),
 }
 
@@ -548,7 +548,7 @@ class TestTheHoleACoordinateCloses:
             BROADCAST_GROUP_SUM,
             **{
                 'variables.x.dims': ['snapshot', 'generator'],
-                'constraints.cap.expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
+                'constraints.cap.expression': 'sum(x * w, over=generator, by=generator[bus]) <= limit',
             },
         )
         with sps.build(spec, BROADCAST_SOURCES) as model:

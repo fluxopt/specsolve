@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from tests.fuzz.generate import Case
 
-SECTIONS = ('constraints', 'expressions', 'variables', 'parameters', 'relations')
+SECTIONS = ('constraints', 'expressions', 'variables', 'parameters', 'mappings')
 
 
 def reduce(case: Case, signature: str, *, log: Callable[[str], None] = lambda _: None) -> Case:

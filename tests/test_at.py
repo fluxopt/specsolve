@@ -1,6 +1,6 @@
 """``at()`` over ``examples/multi_period.yaml``, a window read from an incidence table, and a lookup with no labels.
 
-A pullback through a reduction, through a partial relation and where it cannot be written are in ``frozen/at.yaml``.
+A pullback through a reduction, through a partial mapping and where it cannot be written are in ``frozen/at.yaml``.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR, relation
+from tests.conftest import EXAMPLES_DIR, mapping_table
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 PAGE = Path('docs/examples/multi_period.md')
@@ -25,7 +25,7 @@ GENERATORS = ['wind', 'gas']
 def _sources(capex_2050_wind: float = 8.0):
     return {
         'snapshot': pl.DataFrame({'snapshot': SNAPSHOTS}),
-        'period_of': pl.DataFrame({'snapshot': SNAPSHOTS, 'period': PERIOD_OF}),
+        'snapshot.period': pl.DataFrame({'snapshot': SNAPSHOTS, 'period': PERIOD_OF}),
         'period': pl.DataFrame({'period': [2030, 2050]}),
         'generator': pl.DataFrame({'generator': GENERATORS}),
         'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 20.0, 40.0, 60.0]}),
@@ -76,7 +76,7 @@ class TestTheModelsAPullbackMakesSayable:
                 't': {'dtype': 'int', 'ordered': True},
                 'tf': {'dtype': 'int', 'ordered': True},
             },
-            'relations': {'same_moment': {'key': 'tf', 'values': 't'}},
+            'mappings': {'tf': {'same_moment': {'dim': 't'}}},
             'parameters': {
                 'window': {'dims': ['unit', 't', 'tf'], 'missing': 0},
                 'load': {'dims': ['t']},
@@ -93,7 +93,7 @@ class TestTheModelsAPullbackMakesSayable:
                 'a_start_turns_it_on': {
                     'dims': ['unit', 'tf'],
                     'expression': (
-                        'started >= at(on, by=same_moment[t]) - shift(at(on, by=same_moment[t]), along=tf, offset=1, edge=0)'
+                        'started >= at(on, by=tf[same_moment]) - shift(at(on, by=tf[same_moment]), along=tf, offset=1, edge=0)'
                     ),
                 },
                 'stays_up_its_own_time': {
@@ -124,7 +124,7 @@ class TestTheModelsAPullbackMakesSayable:
             'unit': pl.DataFrame({'unit': list(up_time)}),
             't': pl.DataFrame({'t': hours}),
             'tf': pl.DataFrame({'tf': hours}),
-            'same_moment': relation('tf', 't', hours, hours),
+            'tf.same_moment': mapping_table('tf', 'same_moment', hours, hours),
         }
         with sps.solve(spec, sources) as result:
             assert result.objective == pytest.approx(13.0), (
@@ -144,16 +144,16 @@ class TestWhereAPullbackHasNothingToRead:
 
         spec = {
             'dimensions': {'g': {'dtype': 'str'}, 'k': {'dtype': 'str'}},
-            'relations': {'on': {'key': 'g', 'values': 'k', 'missing': 'absent'}},
+            'mappings': {'g': {'k': {'dim': 'k', 'missing': 'absent'}}},
             'parameters': {'cap': {'dims': ['k']}},
             'variables': {'y': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 5}}},
-            'constraints': {'c': {'dims': ['g'], 'expression': 'y <= at(cap, by=on[k])'}},
+            'constraints': {'c': {'dims': ['g'], 'expression': 'y <= at(cap, by=g[k])'}},
             'objective': {'sense': 'maximize', 'expression': 'sum(y)'},
         }
         sources = {
             'g': ['a', 'b'],
             'k': pl.DataFrame({'k': []}, schema={'k': pl.String}),
-            'on': pl.DataFrame({'g': [], 'k': []}, schema={'g': pl.String, 'k': pl.String}),
+            'g.k': pl.DataFrame({'g': [], 'k': []}, schema={'g': pl.String, 'k': pl.String}),
             'cap': pl.DataFrame({'k': [], 'value': []}, schema={'k': pl.String, 'value': pl.Float64}),
         }
         with differential(spec, sources) as run:

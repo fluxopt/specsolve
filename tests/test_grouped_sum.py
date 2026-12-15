@@ -41,9 +41,9 @@ def _inputs(gens, lines, load):
         'generator': gens[['generator']],
         'bus': pd.Index(sorted(load['bus'].unique()), name='bus'),
         'line': lines[['line']],
-        'gen_bus': gens[['generator', 'bus']],
-        'line_from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'bus'}),
-        'line_to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'bus'}),
+        'generator.bus': gens[['generator', 'bus']],
+        'line.line_from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'line_from'}),
+        'line.line_to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'line_to'}),
     }
 
 
@@ -82,18 +82,18 @@ class TestTheTransportModel:
         grouped = {
             (
                 t.operand.operand.name,
-                t.operand.columns.dropped_dims,
                 t.operand.columns.name,
-                t.operand.columns.added_dims,
+                t.operand.columns.joined,
+                t.operand.columns.grouped,
             )
             for t in terms
             if isinstance(t, Sum) and isinstance(t.operand, Join)
         }
-        assert ('p', ('generator',), 'gen_bus', ('bus',)) in grouped, (
-            'generation is grouped out of generator onto bus, through gen_bus and nothing else'
+        assert ('p', 'generator', ('generator',), ('bus',)) in grouped, (
+            'generation is grouped out of generator onto bus, through generator[bus] and nothing else'
         )
-        assert ('f', ('line',), 'line_to', ('bus',)) in grouped, (
-            'inflow is grouped out of line onto bus, through line_to and nothing else'
+        assert ('f', 'line', ('line',), ('line_to',)) in grouped, (
+            'inflow is grouped out of line onto bus, through line[line_to] and nothing else'
         )
 
 
@@ -105,8 +105,9 @@ PARTIAL_YAML = """
 dimensions:
   g: {dtype: str}
   item: {dtype: str}
-relations:
-  grp: {key: item, values: g, missing: absent}
+mappings:
+  item:
+    g: {dim: g, missing: absent}
 parameters:
   cap: {dims: [item]}
   target: {dims: [g]}
@@ -117,7 +118,7 @@ variables:
 constraints:
   meet:
     dims: [g]
-    expression: sum(x, over=item, by=grp[g]) >= target
+    expression: sum(x, over=item, by=item[g]) >= target
 objective:
   sense: minimize
   expression: sum(x, over=item)
@@ -125,14 +126,14 @@ objective:
 
 
 def _partial_inputs():
-    """`item` carries relation `grp`: i0 and i1 in group g0, i2 in none."""
+    """`item` carries mapping `g`: i0 and i1 in group g0, i2 in none."""
     items = ['i0', 'i1', 'i2']
     labels = pd.DataFrame({'item': items})
     grp = pd.DataFrame({'item': ['i0', 'i1'], 'g': ['g0', 'g0']})
     return (
         {  # relational sources
             'item': labels,
-            'grp': grp,
+            'item.g': grp,
             'g': pd.DataFrame({'g': ['g0']}),
             'cap': pd.DataFrame({'item': items, 'value': [5.0, 5.0, 5.0]}),
             'target': pd.DataFrame({'g': ['g0'], 'value': [3.0]}),
@@ -141,7 +142,7 @@ def _partial_inputs():
             'cap': pd.Series([5.0, 5.0, 5.0], index=pd.Index(items, name='item')),
             'target': pd.Series([3.0], index=pd.Index(['g0'], name='g')),
             'item': labels,
-            'grp': grp,
+            'item.g': grp,
             'g': pd.Index(['g0'], name='g'),
         },
     )
@@ -163,11 +164,11 @@ class TestTheHoleACoordinateCloses:
             specsolve_linopy.build(TRANSPORT_YAML, data)
 
     def test_a_coordinate_must_be_single_valued(self, transport_data):
-        """Two rows that disagree about a generator's bus are refused, with the relation alone doubled."""
+        """Two rows that disagree about a generator's bus are refused, with the mapping alone doubled."""
         gens, lines, load = transport_data
         other = 's' if gens['bus'].iloc[0] != 's' else 'n'
         data = _inputs(gens, lines, load)
-        data['gen_bus'] = pd.concat([data['gen_bus'], data['gen_bus'].head(1).assign(bus=other)])
+        data['generator.bus'] = pd.concat([data['generator.bus'], data['generator.bus'].head(1).assign(bus=other)])
 
         with pytest.raises(DataError, match='more than once'):
             _relationally(data)
@@ -182,12 +183,12 @@ class TestTheHoleACoordinateCloses:
             _relationally(data)
 
     def test_a_coordinate_bearing_dim_needs_a_labels_source(self, transport_data):
-        """Labels are inferred neither from the parameters over a dimension nor from a map over it."""
+        """Labels are inferred neither from the parameters over a dimension nor from a mapping of it."""
         gens, lines, load = transport_data
         data = _inputs(gens, lines, load)
         del data['generator']
 
-        with pytest.raises(DataError, match=re.escape("has its maps (sources['gen_bus'])")):
+        with pytest.raises(DataError, match="dimension 'generator' has no labels"):
             _relationally(data)
 
     def test_a_partial_coordinate_places_its_orphans_nowhere(self, tmp_path):
@@ -214,7 +215,7 @@ MONTHLY_PAGE = Path('docs/examples/monthly_budget.md')
 
 @pytest.fixture
 def monthly():
-    """The `month_of` table and the sources: six snapshots over three calendar months, wind capped in the first."""
+    """The `snapshot.month` table and the sources: six snapshots over three calendar months, wind capped in the first."""
     import datetime as dt
 
     hours = [dt.datetime(2030, 1, 1) + dt.timedelta(days=15 * i) for i in range(6)]
@@ -226,7 +227,7 @@ def monthly():
         month_of,
         {
             'snapshot': snapshots,
-            'month_of': month_of,
+            'snapshot.month': month_of,
             'month': pl.DataFrame({'month': months}),
             'generator': pl.DataFrame({'generator': gens}),
             'p_max': pl.DataFrame({'generator': gens, 'value': [10.0, 100.0]}),
@@ -265,12 +266,12 @@ class TestGroupingTime:
             assert duals['value'].to_list() == pytest.approx([-49.0, 0.0, 0.0])
 
     def test_the_monthly_grouping_is_a_column_and_nothing_else(self, monthly):
-        """Quarters instead of months is one different column in `month_of`, and the model is untouched."""
+        """Quarters instead of months is one different column in `snapshot.month`, and the model is untouched."""
         month_of, sources = monthly
         quarters = month_of.with_columns(pl.lit('2030-Q1').alias('month'))
         regrouped = {
             **sources,
-            'month_of': quarters,
+            'snapshot.month': quarters,
             'month': pl.DataFrame({'month': ['2030-Q1']}),
             'monthly_cap': pl.DataFrame({'month': ['2030-Q1'] * 2, 'generator': ['wind', 'gas'], 'value': [5.0, 1e4]}),
         }
@@ -287,9 +288,9 @@ class TestGroupingTime:
             pl.when(pl.col('month') == '2030-03').then(pl.lit('2030-3')).otherwise(pl.col('month')).alias('month')
         )
         with pytest.raises(
-            DataError, match=r"relation 'month_of' has value\(s\) in 'month' that are not 'month' labels"
+            DataError, match=r"mapping 'snapshot.month' has value\(s\) in 'month' that are not 'month' labels"
         ):
-            sps.solve(MONTHLY_YAML, {**sources, 'month_of': typo})
+            sps.solve(MONTHLY_YAML, {**sources, 'snapshot.month': typo})
 
     def test_the_table_the_page_prints_is_the_table_it_solves(self, monthly):
         """The one table the page prints is the table these tests build, formatted with polars' defaults restored."""

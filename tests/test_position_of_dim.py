@@ -13,7 +13,7 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.conftest import EXAMPLES_DIR, primal_by_coordinate, relation
+from tests.conftest import EXAMPLES_DIR, mapping_table, primal_by_coordinate
 from tests.differential import RTOL, differential
 
 #: Irregular on purpose: two snapshots in the first period, three in the second,
@@ -26,21 +26,21 @@ NARROWED_SPEC = (Path(__file__).parent / 'frozen' / 'models' / 'position_of_dim_
 
 
 def _grouped_sources():
-    """One mapping both lanes take, in polars: pandas reads a partial relation as ``float64`` beside ``i64``."""
+    """One mapping both lanes take, in polars: pandas reads a partial mapping as ``float64`` beside ``i64``."""
     return {
         'snapshot': pl.DataFrame({'snapshot': GROUPED_SNAPSHOTS}),
-        'period_of': relation('snapshot', 'period', GROUPED_SNAPSHOTS, GROUPED_PERIODS),
+        'snapshot.period': mapping_table('snapshot', 'period', GROUPED_SNAPSHOTS, GROUPED_PERIODS),
         'period': pl.DataFrame({'period': [0, 1]}),
         'price': pl.DataFrame({'snapshot': GROUPED_SNAPSHOTS, 'value': [1.0] * len(GROUPED_SNAPSHOTS)}),
     }
 
 
 class TestTheBoundaryOfEachGroup:
-    """`by=` a relation: a position counts inside each group."""
+    """`within=` a mapping: a position counts inside each group."""
 
     def test_a_group_shorter_than_the_position_is_an_error_at_bind(self, tmp_path):
         """Position 2 exists in the three-snapshot period and not in the two-snapshot one, which would go unseeded."""
-        spec = NARROWED_SPEC.replace('WHERE', 'position(snapshot, within=period_of[period]) == 2')
+        spec = NARROWED_SPEC.replace('WHERE', 'position(snapshot, within=snapshot[period]) == 2')
         path = tmp_path / 'spec.yaml'
         path.write_text(spec)
         sources = _grouped_sources()
@@ -67,7 +67,7 @@ def _seasons_sources():
     snapshots = [1, 2, 3, 4, 5, 6, 7]
     return {
         'snapshot': pl.DataFrame({'snapshot': snapshots}),
-        'season_of': relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3),
+        'snapshot.season': mapping_table('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3),
         'season': pl.DataFrame({'season': ['winter', 'summer']}),
         'inflow': pl.DataFrame({'snapshot': snapshots, 'value': [0.0, 10.0, 0.0, 0.0, 0.0, 6.0, 0.0]}),
         'price': pl.DataFrame({'snapshot': snapshots, 'value': [1.0, 2.0, 5.0, 3.0, 4.0, 1.0, 2.0]}),
@@ -82,8 +82,9 @@ dimensions:
   snapshot: {dtype: int, ordered: true}
   season: {dtype: str}
 
-relations:
-  season_of: {key: snapshot, values: season, missing: absent}
+mappings:
+  snapshot:
+    season: {dim: season, missing: absent}
 
 parameters:
   inflow: {dims: [snapshot]}
@@ -125,7 +126,7 @@ class TestTheTeachingModel:
 
     def test_a_bare_partitioned_shift_vacates_each_group_s_first(self):
         """Bare, the vacated position is each season's first and takes its row with it, so two rows drop."""
-        spec = _partitioned('within=season_of[season]')
+        spec = _partitioned('within=snapshot[season]')
         with differential(spec, _seasons_sources()) as run:
             assert run.result.is_ok, 'both lanes reach the same answer with two rows missing from it'
         with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
@@ -134,7 +135,7 @@ class TestTheTeachingModel:
 
     def test_a_filled_partitioned_edge_builds_every_row(self):
         """`edge=0` per group: the row survives and its first snapshot starts empty."""
-        spec = _partitioned('edge=0, within=season_of[season]')
+        spec = _partitioned('edge=0, within=snapshot[season]')
         with differential(spec, _seasons_sources()) as run:
             held = primal_by_coordinate(run.result, 'soc', 'snapshot')
         with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
@@ -148,23 +149,25 @@ class TestTheTeachingModel:
             held = primal_by_coordinate(run.result, 'soc', 'snapshot')
         assert held[1] == pytest.approx(6.0), "winter's first snapshot opens on what summer left"
 
-        with differential(_partitioned("edge='wrap', within=season_of[season]"), _seasons_sources()) as run:
+        with differential(_partitioned("edge='wrap', within=snapshot[season]"), _seasons_sources()) as run:
             assert run.oracle == pytest.approx(74.0, rel=RTOL), 'each season closed on itself, and 6 poorer for it'
 
     @pytest.mark.parametrize(
         ('edge', 'omissions'),
         [
-            pytest.param("edge='wrap', within=season_of[season]", 2, id='wrap'),
-            pytest.param('edge=0, within=season_of[season]', 2, id='zero'),
-            pytest.param('within=season_of[season]', 4, id='bare'),
+            pytest.param("edge='wrap', within=snapshot[season]", 2, id='wrap'),
+            pytest.param('edge=0, within=snapshot[season]', 2, id='zero'),
+            pytest.param('within=snapshot[season]', 4, id='bare'),
         ],
     )
     def test_coordinates_in_no_group_translate_from_nothing(self, edge, omissions):
-        """Two snapshots the relation sends nowhere are in no group and reach nothing under any edge (#1061)."""
+        """Two snapshots the mapping sends nowhere are in no group and reach nothing under any edge (#1061)."""
         sources = _seasons_sources()
         snapshots = [1, 2, 3, 4, 5, 6, 7, 98, 99]
         sources['snapshot'] = pl.DataFrame({'snapshot': snapshots})
-        sources['season_of'] = relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None])
+        sources['snapshot.season'] = mapping_table(
+            'snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None]
+        )
         for name in ('inflow', 'price'):
             sources[name] = pl.concat([sources[name], pl.DataFrame({'snapshot': [98, 99], 'value': [1.0, 1.0]})])
 

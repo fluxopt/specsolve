@@ -295,7 +295,7 @@ class EachWindow:
                 f"EachWindow('{self.dim}', …) windows '{self.dim}', which the model reaches along through a "
                 f'table whose groups a window may split, and this driver does not resolve a reach the '
                 f'table decides:\n'
-                f'{bulleted({r.label: f"through the table {r.name!r}" for r in verdict.undecided})}\n'
+                f'{bulleted({r.label: f"through {r.name}" for r in verdict.undecided})}\n'
                 f'Cut a dimension the table does not group.'
             )
         if self.lookahead < verdict.ahead:

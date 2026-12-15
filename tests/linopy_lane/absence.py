@@ -42,7 +42,7 @@ def present(model: Any, name: str) -> Any:
 
 
 def unmapped(key: object) -> bool:
-    """Whether a relation left this label in no group: ``None``, or the NaN that never equals itself."""
+    """Whether a mapping left this label in no group: ``None``, or the NaN that never equals itself."""
     return key is None or key != key
 
 

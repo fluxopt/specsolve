@@ -76,7 +76,8 @@ class TestTheDataPreparationPage:
         exec(_block('n.generators'), scope)
         instance = json.loads((FOLDER.parent / 'transport.json').read_text())
         sources = scope['sources'] | {
-            key: pl.DataFrame(instance[key]) for key in ('line', 'cap', 'neg_cap', 'generator', 'line_from', 'line_to')
+            key: pl.DataFrame(instance[key])
+            for key in ('line', 'cap', 'neg_cap', 'generator', 'line.line_from', 'line.line_to')
         }
         with sps.solve(str(ROOT / 'examples' / 'transport.yaml'), sources) as result:
             assert result.objective == pytest.approx(4400.0, rel=1e-9), (

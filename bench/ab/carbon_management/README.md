@@ -25,3 +25,12 @@ code, which is MIT.
   dimension is written `YYYY-MM-DD HH:MM:SS`, an `int` dimension is `Int64`.
 - The four `*_nom_max` parameters read a dropped row as `missing: absent`.
 - Every table is written as zstd-compressed parquet.
+- PyPSA hands its tables over as relations, which mathspec has replaced with
+  mappings and dimensions with members. Each one-to-one relation is a mapping
+  of its key, named for its column: `Generator_bus` is `Generator[bus]`,
+  `Line_bus0` is `Line[bus0]`. A unit's ports are the dimension `Link_port`
+  over `[Link, port]` with the mappings `bus` and `owner`, a delayed port's
+  source is `Link_delayed[source]` over `[Link, port, snapshot]`, and a
+  maintenance cover is a dimension over `[Generator, scenario, snapshot, start]`,
+  `start` an alias of `snapshot`; `Process` likewise. `capture.py` still writes
+  PyPSA's own relations, so this is a hand edit on top of its output.

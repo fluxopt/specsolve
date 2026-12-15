@@ -32,7 +32,7 @@ import specsolve as sps
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
-from specsolve._sources import attachable
+from specsolve._sources import attachable, table_sources
 from tests.fixtures import (  # noqa: F401
     DISPATCH_SPEC,
     expanded,
@@ -55,10 +55,10 @@ PORTS_DIR = EXAMPLES_DIR / 'ports'
 PORT_REFERENCES: dict[str, dict[str, Any]] = constructs.REFERENCES
 
 
-def relation(over: str, into: str, labels: Sequence[Any], values: Sequence[Any]) -> pl.DataFrame:
-    """A relation's map from one value per label, `None` where the label maps nowhere."""
+def mapping_table(subject: str, mapping: str, labels: Sequence[Any], values: Sequence[Any]) -> pl.DataFrame:
+    """The source of mapping *subject*[*mapping*], one value per label, `None` where the label maps nowhere."""
     rows = [(a, b) for a, b in zip(labels, values, strict=True) if b is not None]
-    return pl.DataFrame({over: [a for a, _ in rows], into: [b for _, b in rows]})
+    return pl.DataFrame({subject: [a for a, _ in rows], mapping: [b for _, b in rows]})
 
 
 def port_sources(name: str) -> dict[str, Any]:
@@ -72,7 +72,7 @@ def port_sources(name: str) -> dict[str, Any]:
     spec = PORTS_DIR / f'{name}.yaml'
     program = expanded(spec if spec.exists() else EXAMPLES_DIR / f'{name}.yaml', 'piecewise').program
     timed = {d for d, dim in program.dimensions.items() if dim.dtype == 'datetime'}
-    timed_roles = {name: {r for r, d in rel.columns if d in timed} for name, rel in program.relations.items()}
+    timed_roles = {name: {c for c, d in columns if d in timed} for name, columns in table_sources(program).items()}
     tables = {}
     for key, value in data.items():
         if key not in attachable(program):

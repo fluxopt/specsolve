@@ -19,13 +19,13 @@ from tests.oracle import pd, specsolve_linopy  # skips the module without the or
 
 #: Conditions this sweep cannot host, with the test or frozen case that checks each instead. A
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
-#: ``balance`` does not (#469); dispatch declares no relation.
+#: ``balance`` does not (#469); dispatch declares no mapping.
 COVERED_ELSEWHERE = {
     'VariableDefined': 'tests/frozen/absence.yaml::a-bare-variable-name-in-a-where-asks-whether-it-exists',
-    'RelationComparison': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
-    'RelationPairComparison': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
-    'RelationDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
-    'JoinedCondition': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
+    'TableComparison': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
+    'TablePairComparison': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
+    'TableDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
+    'JoinedCondition': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
     'ConditionReference': 'tests/internals/engine/test_engine.py::test_a_named_condition_builds_the_model_its_condition_builds',
 }
 

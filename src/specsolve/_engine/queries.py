@@ -30,9 +30,9 @@ from specsolve._engine import positional
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
 from specsolve._engine.indices import admitted
-from specsolve._engine.tables import landed, mapping, walk_join
 from specsolve._engine.scope import Scope, missing_value
 from specsolve._engine.shifts import shift_keys, translate_term, window_term
+from specsolve._engine.tables import landed, mapping, walk_join
 from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,

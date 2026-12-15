@@ -65,7 +65,7 @@ written in Python. It is an entry in the file of its construct under
 |---|---|
 | `id`, `why` | the case's name in `pytest -k`, and one sentence with its `#nnn` |
 | `spec`, `patch` | a mapping, usually an anchor under the file's `models:`, or a path from the repository root; then dotted paths to replace |
-| `sources` | a mapping of columns is a table, a list is labels, a scalar is a scalar; a relation leaves out the label it does not map |
+| `sources` | a mapping of columns is a table, a list is labels, a scalar is a scalar; a mapping leaves out the label it does not map |
 | `call` | `check`, `build`, `solve`, `both` for the two lanes, or `{evaluate: <expression>}`; `over:` makes a solve a sweep |
 | `solver`, `options`, `lp`, `tolerance`, `xfail` | which solver and how; `lp: true` re-solves the written file; `tolerance: 0` compares exactly; `xfail` is the reason a filed bug still fails |
 | `expect` | a refusal (`raises` with `says`, `matches`, `unsaid`, `message`), a warning (`warns`), the model (`rows`, `columns`), the answer (`status`, `termination`, `objective`, `primal`, `dual`, `expression`, `value`), a sweep (`keys`, `objectives`), the reference lane (`linopy`) |

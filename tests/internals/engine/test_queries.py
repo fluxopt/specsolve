@@ -22,8 +22,8 @@ from specsolve.errors import SpecsolveError
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-#: A generator's bus: the single-valued map, keyed by the generator.
-GEN_BUS = program.Relation((('generator', 'generator'), ('bus', 'bus')), ('generator',))
+#: The table of `generator`, with its one mapping `bus`, keyed by the generator.
+GEN_BUS = program.Table((('generator', 'generator'), ('bus', 'bus')), ('generator',))
 
 PROGRAM = program.Program(
     parameters={
@@ -39,7 +39,7 @@ PROGRAM = program.Program(
         'generator': program.Dimension(),
         'bus': program.Dimension(),
     },
-    relations={'gen_bus': GEN_BUS},
+    tables={'generator': GEN_BUS},
 )
 
 P = program.VariableReference('p', dims=('generator', 'snapshot'))
@@ -57,7 +57,7 @@ R = program.VariableReference('r', dims=('generator',))
 LOADED = program.Mask(program.ParameterComparison('load', '>', 0.0, ('snapshot',)))
 
 #: The join every grouping case here reads: out of `generator`, into `bus`.
-GEN_BUS_JOIN = program.JoinColumns('gen_bus', GEN_BUS, joined=('generator',), grouped=('bus',))
+GEN_BUS_JOIN = program.JoinColumns('generator', GEN_BUS, joined=('generator',), grouped=('bus',))
 
 #: Each dimension's labels as they arrived, kept uncast, so a table over one stays the plain type its schema names.
 DIMENSIONS = {
@@ -65,7 +65,7 @@ DIMENSIONS = {
     'generator': Dimension('generator', pl.Series(['g0', 'g1', 'g2']), None),
     'bus': Dimension('bus', pl.Series(['b0', 'b1']), None),
 }
-RELATIONS = {'gen_bus': pl.LazyFrame(schema={'generator': pl.String, 'bus': pl.String})}
+TABLES = {'generator': pl.LazyFrame(schema={'generator': pl.String, 'bus': pl.String})}
 PARAMETERS = {
     'cost': pl.LazyFrame(schema={'generator': pl.String, 'value': pl.Float64}),
     'load': pl.LazyFrame(schema={'snapshot': pl.Int64, 'value': pl.Float64}),
@@ -87,7 +87,7 @@ def attached() -> AttachedSources:
     return AttachedSources(
         parameters=PARAMETERS,
         dimensions=DIMENSIONS,
-        relations=RELATIONS,
+        tables=TABLES,
         parameter_rows={},
         program=PROGRAM,
         given={},
@@ -733,7 +733,7 @@ class TestTablesAndBounds:
         sources = AttachedSources(
             parameters={'load': pl.LazyFrame({'snapshot': [0, 1, 2], 'value': [10.0, 20.0, 30.0]})},
             dimensions={'snapshot': Dimension.of('snapshot', pl.Series([0, 1, 2]))},
-            relations={},
+            tables={},
             parameter_rows={'load': 3},
             program=PROGRAM,
             given={},

@@ -178,18 +178,18 @@ def _relabelled(
     at its path brings new labels though its name is not in *changed*, and a
     parameter kept over it would hold the old labels' type.
     """
-    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
+    return {d for d in tables.keys() & program.dimensions.keys() if d not in changed and not tables[d].equals(read[d])}
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
     """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
 
     A parameter's checks read its own source and the labels of each of its
-    dimensions, so it is unchanged only where none of them is in *changed*.
+    dimensions, an alias's being those of the dimension it aliases, so it is
+    unchanged only where none of them is in *changed*.
     """
-    return frozenset(
-        name for name, p in program.parameters.items() if name not in changed and not set(p.dims) & set(changed)
-    )
+    read = {name: {program.dimensions[d].alias or d for d in p.dims} for name, p in program.parameters.items()}
+    return frozenset(name for name, dims in read.items() if name not in changed and not dims & set(changed))
 
 
 def _refuse_a_decision(program: Program) -> None:

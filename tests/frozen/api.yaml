@@ -122,15 +122,11 @@ cases:
     patch: {expressions.specsolve_spend: 3 * p}
     expect: {raises: SpecsolveError, matches: "^named expression 'specsolve_spend' starts with 'specsolve_', which is reserved"}
   - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-relation
-    patch: {relations: {specsolve_next: {key: {here: t}, values: {there: t}, missing: absent}}}
-    expect: {raises: SpecsolveError, matches: "^relation 'specsolve_next' starts with 'specsolve_', which is reserved"}
-  - <<: *reserved
-    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-column-of-a-relation
-    patch: {relations: {next: {key: {specsolve_here: t}, values: {there: t}, missing: absent}}}
+    id: a-name-that-starts-with-the-reserved-prefix-is-refused/a-mapping
+    patch: {mappings: {t: {specsolve_next: {dim: t, missing: absent}}}}
     expect:
       raises: SpecsolveError
-      matches: "^column 'specsolve_here' of relation 'next' starts with 'specsolve_', which is reserved"
+      matches: "^mapping 'specsolve_next' of 't' starts with 'specsolve_', which is reserved"
   - <<: *reserved
     id: a-name-that-starts-with-the-reserved-prefix-is-refused/an-sos-set
     patch: {sos: {specsolve_pick: {variable: p, along: t, type: 1}}}

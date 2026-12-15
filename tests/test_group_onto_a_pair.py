@@ -44,6 +44,6 @@ class TestCompiling:
         columns = limit.lhs.operand.columns
         assert (columns.dropped_dims, columns.name, columns.added_dims) == (
             ('generator',),
-            'gen_placement',
+            'generator',
             ('bus', 'technology'),
         ), 'one join carrying one set of columns, each column read paired with the dimension it lands on'

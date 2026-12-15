@@ -416,7 +416,7 @@ class TestTheNamesAModelMayNotTake:
             sps.check(_over(name))
 
     @pytest.mark.parametrize(
-        'name', ['row', 'col', 'col_index', 'coeff', 'cval', 'constant', 'val', 'ord', 'label', 'position'], ids=str
+        'name', ['row', 'col', 'col_index', 'coeff', 'cval', 'constant', 'val', 'ord', 'label'], ids=str
     )
     def test_a_dimension_named_like_a_column_the_build_writes_builds(self, name):
         """The engine's own columns carry the ``specsolve_`` prefix, so a dimension called ``row`` is none of them."""

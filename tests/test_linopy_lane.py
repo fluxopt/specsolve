@@ -330,7 +330,7 @@ class TestErrorNotes:
                 "    where: '<<<'\n",
                 {},
                 ValueError,
-                'Cannot parse the condition',
+                "Cannot parse '<<<'",
                 "Variable 'p'",
                 id='malformed-where',
             ),

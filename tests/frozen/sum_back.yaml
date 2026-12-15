@@ -18,10 +18,10 @@ models:
     objective: {sense: minimize, expression: sum(x)}
   - &unmapped_width
     dimensions: {t: {dtype: int, ordered: true}, season: {dtype: str}}
-    relations: {season_of: {key: t, values: season, missing: absent}}
+    mappings: {t: {season: {dim: season, missing: absent}}}
     parameters: {w: {dims: [season], dtype: int}, price: {dims: [t]}}
     variables: {x: {dims: [t], bounds: {lower: 0, upper: 5}}}
-    constraints: {rolling: {dims: [t], expression: 'sum_back(x, along=t, window=w, within=season_of[season]) <= 4'}}
+    constraints: {rolling: {dims: [t], expression: 'sum_back(x, along=t, window=w, within=t[season]) <= 4'}}
     objective: {sense: maximize, expression: 'sum(x * price, over=t)'}
   - &per_entity_window
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
@@ -34,12 +34,12 @@ models:
   - &day_window
     description: A minimum up time that stops at each representative day.
     dimensions: {t: {dtype: int, ordered: true}, day: {dtype: str}}
-    relations: {day_of: {key: t, values: day, missing: absent}}
+    mappings: {t: {day: {dim: day, missing: absent}}}
     parameters: {must_start: {dims: [t]}}
     variables: {started: {dims: [t], domain: binary}, 'on': {dims: [t], domain: binary}}
     constraints:
       starts_when_told: {dims: [t], expression: started >= must_start}
-      stays_up_inside_its_day: {dims: [t], expression: 'sum_back(started, along=t, window=3, within=day_of[day]) <= on'}
+      stays_up_inside_its_day: {dims: [t], expression: 'sum_back(started, along=t, window=3, within=t[day]) <= on'}
     objective: {sense: minimize, expression: sum(on)}
   - &scalar_width
     dimensions: {t: {dtype: int, ordered: true}}
@@ -83,7 +83,7 @@ data:
   - &two_days
     t: [0, 1, 2, 3, 4, 5]
     day: [early, late]
-    day_of: {t: [0, 1, 2, 3, 4, 5], day: [early, early, early, late, late, late]}
+    t.day: {t: [0, 1, 2, 3, 4, 5], day: [early, early, early, late, late, late]}
     must_start: {t: [0, 1, 2, 3, 4, 5], value: [0, 0, 1, 0, 0, 0]}
 
 cases:
@@ -177,13 +177,13 @@ cases:
     call: both
     lp: true
     expect: {rows: 9, objective: 6.0}
-  - id: a-width-read-through-a-relation-that-maps-nothing-there-builds-no-row
+  - id: a-width-read-through-a-mapping-that-maps-nothing-there-builds-no-row
     why: A coordinate in no group has no width, which is a window of nothing, so it holds no row and reaches its own bound (#1535).
     spec: *unmapped_width
     sources:
       t: [0, 1, 2, 3]
       season: [summer]
-      season_of: {t: [0, 1, 2], season: [summer, summer, summer]}
+      t.season: {t: [0, 1, 2], season: [summer, summer, summer]}
       w: {season: [summer], value: [2]}
       price: {t: [0, 1, 2, 3], value: [1.0, 1.0, 1.0, 1.0]}
     call: both
@@ -195,7 +195,7 @@ cases:
     spec: *day_window
     patch:
       parameters.up: {dims: [day], dtype: int}
-      constraints.stays_up_inside_its_day.expression: 'sum_back(started, along=t, window=up, within=day_of[day]) <= on'
+      constraints.stays_up_inside_its_day.expression: 'sum_back(started, along=t, window=up, within=t[day]) <= on'
     sources:
       <<: *two_days
       must_start: {t: [0, 1, 2, 3, 4, 5], value: [0, 1, 0, 1, 0, 0]}
@@ -212,13 +212,13 @@ cases:
   - <<: *per_group
     id: a-partitioned-window-wraps-inside-its-own-group
     why: edge='wrap' closes on the group's size and not the axis's, so the start reaches every hour of its own day and no other.
-    patch: {constraints.stays_up_inside_its_day.expression: "sum_back(started, along=t, window=3, within=day_of[day], edge='wrap') <= on"}
+    patch: {constraints.stays_up_inside_its_day.expression: "sum_back(started, along=t, window=3, within=t[day], edge='wrap') <= on"}
     sources: *two_days
     expect: {objective: 3.0, primal: {'on': [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]}}
-  - id: an-hour-the-relation-places-in-no-day-reaches-nothing
+  - id: an-hour-the-mapping-places-in-no-day-reaches-nothing
     why: An hour in no group reaches nothing, not even itself, so its window row has no terms and is not built.
     spec: *day_window
-    sources: {<<: *two_days, day_of: {t: [0, 1, 2, 3, 4], day: [early, early, early, late, late]}}
+    sources: {<<: *two_days, t.day: {t: [0, 1, 2, 3, 4], day: [early, early, early, late, late]}}
     call: both
     expect: {rows: 11}
   - &dimensionless

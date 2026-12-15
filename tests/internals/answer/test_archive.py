@@ -61,7 +61,7 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
         spec, unpacked = archive_question(sps.read_archive(archive, tmp_path / 'out'))
 
         assert set(unpacked) == set(attachable(program)), (
-            'the archive holds one member per attachable key — every declared parameter, dimension and relation, '
+            'the archive holds one member per attachable key — every declared parameter, dimension and mapping, '
             'and nothing a piecewise block derives'
         )
         before = tidy_sources(program, sources)

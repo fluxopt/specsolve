@@ -260,9 +260,9 @@ class TestTheStepsOfATidy:
         [
             pytest.param(_sources, '_read_paths_at_once', ('tidy', 'read', None), id='reading-the-paths'),
             pytest.param(_sources, '_labels_table', ('tidy', 'shape', 'bus'), id='a-dimension-s-labels'),
-            pytest.param(_sources, '_read_relation', ('tidy', 'shape', 'gen_bus'), id='a-relation'),
+            pytest.param(_sources, '_read_rows', ('tidy', 'shape', 'generator.bus'), id='a-mapping'),
             pytest.param(_sources, 'checked_parameter', ('tidy', 'shape', 'load'), id='a-parameter-s-shape'),
-            pytest.param(_encoding, '_in_dimension_types', ('attach', 'encode', 'gen_bus'), id='encoding-a-table'),
+            pytest.param(_encoding, '_in_dimension_types', ('attach', 'encode', 'generator'), id='encoding-a-table'),
             pytest.param(
                 _encoding,
                 '_refuse_unknown_or_repeated_coordinates',

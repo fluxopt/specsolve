@@ -21,8 +21,8 @@ from mathspec.program import (
     Parameter,
     ParameterReference,
     Program,
-    Relation,
     Sum,
+    Table,
     Variable,
     VariableReference,
 )
@@ -62,18 +62,17 @@ def dispatch_linopy_objective(gens: pd.DataFrame, load: pd.DataFrame) -> float:
     return float(m.objective.value)
 
 
-#: The transport network's wiring, as the three maps a nodal balance reads.
+#: The transport network's wiring, as the two tables a nodal balance reads: a generator's bus, and a line's two ends.
 WIRING = {
-    'gen_bus': Relation((('generator', 'generator'), ('bus', 'bus')), ('generator',)),
-    'from': Relation((('line', 'line'), ('bus', 'bus')), ('line',)),
-    'to': Relation((('line', 'line'), ('bus', 'bus')), ('line',)),
+    'generator': Table((('generator', 'generator'), ('bus', 'bus')), ('generator',)),
+    'line': Table((('line', 'line'), ('from', 'bus'), ('to', 'bus')), ('line',)),
 }
 
 
-def _onto_bus(operand: Expression, name: str) -> Sum:
-    """*operand* summed through relation *name* the way a nodal balance reads it: out of its key, onto the bus."""
-    relation = WIRING[name]
-    columns = JoinColumns(name, relation, joined=relation.key, grouped=relation.values)
+def _onto_bus(operand: Expression, name: str, column: str) -> Sum:
+    """*operand* summed through mapping *column* of table *name* the way a nodal balance reads it, onto the bus."""
+    table = WIRING[name]
+    columns = JoinColumns(name, table, joined=table.key, grouped=(column,))
     onto = tuple(sorted({*operand.dims} - {*columns.joined_dims} | {*columns.grouped_dims}))
     return Sum(Join(operand, columns, dims=onto), columns.axes, dims=onto)
 
@@ -81,11 +80,11 @@ def _onto_bus(operand: Expression, name: str) -> Sum:
 def transport_program() -> Program:
     injection = Add(
         Add(
-            _onto_bus(VariableReference('p', dims=('generator', 'snapshot')), 'gen_bus'),
-            _onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'to'),
+            _onto_bus(VariableReference('p', dims=('generator', 'snapshot')), 'generator', 'bus'),
+            _onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'line', 'to'),
             dims=('bus', 'snapshot'),
         ),
-        Negate(_onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'from'), dims=('bus', 'snapshot')),
+        Negate(_onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'line', 'from'), dims=('bus', 'snapshot')),
         dims=('bus', 'snapshot'),
     )
     return Program(
@@ -123,12 +122,12 @@ def transport_program() -> Program:
             'generator': Dimension(),
             'line': Dimension(),
         },
-        relations=WIRING,
+        tables=WIRING,
     )
 
 
 def transport_sources(gens, lines, load) -> dict:
-    """The transport instance as `tidy_sources` hands it to the engine: a labels table a dimension, a relation a map."""
+    """The transport instance as `tidy_sources` hands it to the engine: a labels table a dimension, a mapping its own source."""
     return {
         'p_max': gens[['generator', 'p_max']].rename(columns={'p_max': 'value'}),
         'cost': gens[['generator', 'cost']].rename(columns={'cost': 'value'}),
@@ -139,9 +138,9 @@ def transport_sources(gens, lines, load) -> dict:
         'bus': load[['bus']].drop_duplicates(),
         'generator': gens[['generator']],
         'line': lines[['line']],
-        'gen_bus': gens[['generator', 'bus']],
-        'from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'bus'}),
-        'to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'bus'}),
+        'generator.bus': gens[['generator', 'bus']],
+        'line.from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'from'}),
+        'line.to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'to'}),
     }
 
 
@@ -307,26 +306,26 @@ CONSTANT_BESIDE_A_TERM = {
 #: Every operator that acts along a dimension the constant does not carry.
 REFUSAL_CASES = [
     pytest.param('sum(x * k + d, over=t) >= load', id='sum-over'),
-    pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load', id='sum-by'),
+    pytest.param('sum(sum(x * k + d, over=t, by=t[r]), over=r) >= load', id='sum-by'),
     pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load', id='shift'),
     pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t) >= load', id='sum-back'),
 ]
 
 
 def _constant_beside_a_term(expression: str) -> dict:
-    """The model above with *expression* its one row, and `r` with its relation only where the row groups into it."""
+    """The model above with *expression* its one row, and `r` with its mapping only where the row groups into it."""
     spec = {**CONSTANT_BESIDE_A_TERM, 'constraints': {'bal': {'dims': [], 'expression': expression}}}
-    if 'r_of' in expression:
+    if 't[r]' in expression:
         spec['dimensions'] = {**spec['dimensions'], 'r': {'dtype': 'str'}}
-        spec['relations'] = {'r_of': {'key': 't', 'values': 'r'}}
+        spec['mappings'] = {'t': {'r': {'dim': 'r'}}}
     return spec
 
 
 def _constant_beside_a_term_sources(expression: str) -> dict:
     """Data for that model, carrying only what it declares; the variable is absent at ``t = 2``."""
     sources: dict = {'k': [1.0, 1.0, 1.0], 'load': 10.0, 't': pl.DataFrame({'t': [0, 1, 2]}), 'd': 1.0}
-    if 'r_of' in expression:
-        sources |= {'r': ['n', 's'], 'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})}
+    if 't[r]' in expression:
+        sources |= {'r': ['n', 's'], 't.r': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})}
     return sources
 
 

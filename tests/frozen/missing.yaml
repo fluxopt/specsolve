@@ -1,4 +1,4 @@
-# missing: what a missing row means as each parameter or relation declares it; the data gives a and leaves b out.
+# missing: what a missing row means as each parameter or mapping declares it; the data gives a and leaves b out.
 models:
   - &capped
     dimensions: {f: {dtype: str}}
@@ -16,17 +16,17 @@ cases:
     sources: *only_a
     call: both
     expect: {raises: DataError, says: [parameter 'cap' has no row at f=b, 'missing: absent']}
-  - id: a-relation-short-of-a-key-is-refused-by-default-and-the-key-is-named
-    why: A map with no missing value has a row for every key, so a unit on no bus is refused on both lanes.
+  - id: a-mapping-short-of-a-key-is-refused-by-default-and-the-key-is-named
+    why: A mapping with no missing value has a row for every key, so a unit on no bus is refused on both lanes.
     spec: *capped
     patch:
       dimensions.bus: {dtype: str}
-      relations.on_bus: {key: f, values: bus}
+      mappings.f.bus: {dim: bus}
       parameters: {load: {dims: [bus]}}
-      constraints.c: {dims: [bus], expression: 'sum(x, over=f, by=on_bus[bus]) <= load'}
-    sources: {f: [a, b], bus: [n], on_bus: {f: [a], bus: [n]}, load: {bus: [n], value: [4.0]}}
+      constraints.c: {dims: [bus], expression: 'sum(x, over=f, by=f[bus]) <= load'}
+    sources: {f: [a, b], bus: [n], f.bus: {f: [a], bus: [n]}, load: {bus: [n], value: [4.0]}}
     call: both
-    expect: {raises: DataError, says: relation 'on_bus' has no row at f=b}
+    expect: {raises: DataError, says: mapping 'f.bus' has no row at f=b}
   - &absent
     id: an-absent-row-is-absence-in-every-position/absent-constant-side-drops-the-row
     why: Declared absent, b's missing row is absence whatever position reads it, so b runs to whatever is left.
@@ -98,3 +98,25 @@ cases:
     sources: {f: [a, b], cap: {f: [a], value: [1.0]}}
     call: solve
     expect: {rows: 2, termination: infeasible}
+  - id: a-missing-row-read-by-a-mapping-is-refused-until-it-is-built
+    why: A missing row read by the label a mapping gives its coordinate is language the engine does not build yet, so it is refused by name.
+    spec: *capped
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind}
+      parameters.cap.missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: refused}
+    sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a, b], kind: [main, spare]}, cap: {f: [a], value: [4.0]}}
+    call: check
+    expect: {raises: LanguageError, says: [parameter 'cap' reads a missing row by a mapping, 'plain missing:']}
+  - id: a-bound-read-through-a-mapping-is-refused-until-it-is-built
+    why: A bound that reads a parameter through a mapping is language the engine does not build yet, so it is refused by name.
+    spec: *capped
+    patch:
+      dimensions.kind: {dtype: str}
+      mappings.f.kind: {dim: kind}
+      parameters: {limit: {dims: [kind]}}
+      variables.x.bounds: {lower: 0, upper: 'at(limit, by=f[kind])'}
+      constraints: {}
+    sources: {f: [a, b], kind: [main], f.kind: {f: [a, b], kind: [main, main]}, limit: {kind: [main], value: [4.0]}}
+    call: check
+    expect: {raises: LanguageError, says: [variable 'x' reads its upper bound through a table, write it as a constraint]}

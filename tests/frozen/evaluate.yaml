@@ -3,12 +3,12 @@ models:
   - &dispatched
     dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}, node: {dtype: str}}
     parameters: {dispatch: {dims: [snapshot, generator]}, cost: {dims: [generator]}}
-    relations: {bus: {key: generator, values: node}}
+    mappings: {generator: {node: {dim: node}}}
     expressions:
       cost_by_gen: dispatch * cost
       total_cost: sum(dispatch * cost)
       served: 'sum(dispatch, over=generator)'
-      by_node: 'sum(dispatch, over=generator, by=bus[node])'
+      by_node: 'sum(dispatch, over=generator, by=generator[node])'
 data:
   - &three_hours
     snapshot: [0, 1, 2]
@@ -19,7 +19,7 @@ data:
       snapshot: [0, 0, 1, 1, 2, 2]
       generator: [wind, gas, wind, gas, wind, gas]
       value: [10.0, 2.0, 20.0, 3.0, 5.0, 7.0]
-    bus: {generator: [wind, gas], node: [n1, n2]}
+    generator.node: {generator: [wind, gas], node: [n1, n2]}
 
 cases:
   - &reads

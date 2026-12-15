@@ -110,9 +110,9 @@ class TestLinksAndTheNav:
 
 
 def _gen_bus_lookup(program: Any) -> Any:
-    """One map joined as a lookup, ``at(x, by=gen_bus[bus])``."""
-    gen_bus = program.Relation((('g', 'g'), ('bus', 'bus')), ('g',))
-    return program.JoinColumns('gen_bus', gen_bus, joined=('bus',), grouped=('g',))
+    """One mapping joined as a lookup, ``at(x, by=g[bus])``."""
+    g = program.Table((('g', 'g'), ('bus', 'bus')), ('g',))
+    return program.JoinColumns('g', g, joined=('bus',), grouped=('g',))
 
 
 class TestTheTablesThePagesPrint:

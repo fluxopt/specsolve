@@ -64,10 +64,10 @@ def operator_grouped_sum(
     joined: tuple[str, ...] = (),
     labels: Mapping[str, pd.Index],
 ) -> Any:
-    """Sum *array* through a declared relation, producing dimensions *into*.
+    """Sum *array* through a declared table, producing dimensions *into*.
 
     YAML: ``sum(p, over=generator, by=gen_bus[bus])``. *mappings* are the
-    walked columns' values as arrays over the dimensions the relation's key
+    walked columns' values as arrays over the dimensions the table's key
     names — one dimension for a plain map, and one more per condition where the
     key is several columns. The walked dimension is summed out and *into* holds
     the group labels, one dimension per column walked to, so a walk to two columns is
@@ -131,7 +131,7 @@ def _into_nothing(
 
 
 def operator_at(array: Any, mappings: tuple[Any, ...], *, into: tuple[str, ...]) -> Any:
-    """Read *array* through a declared relation — the adjoint of a group.
+    """Read *array* through a declared table — the adjoint of a group.
 
     YAML: ``at(on, by=component[bus])``. *mappings* are the same
     arrays ``sum`` takes; grouping sums *along* them, this indexes *through*
@@ -245,9 +245,9 @@ def operator_sum_back(array: Any, *, over: str, within: Any, wrap: bool, by: Any
     stays, with its constants alone.
 
     ``by=`` stops the window at each group's edge. A coordinate with no
-    window is absent: one the relation places in no group, or one a
+    window is absent: one the mapping places in no group, or one a
     ``missing: absent`` width arrives NaN at. A width declared over the
-    group's own dimension is read through the relation first (:func:`_per_group`).
+    group's own dimension is read through the mapping first (:func:`_per_group`).
     """
     within = _per_group(within, by) if by is not None else within
     asked = _widest(within)
@@ -275,7 +275,7 @@ def operator_sum_back(array: Any, *, over: str, within: Any, wrap: bool, by: Any
 def _widest(within: Any) -> int:
     """The widest window the data asks for, which bounds how many lags are gathered.
 
-    A coordinate the relation maps nowhere asks for no window: a width read
+    A coordinate the mapping maps nowhere asks for no window: a width read
     through one carries the operand's own absence there (:func:`_per_group`),
     so the maximum skips the gaps rather than coming back absent itself, and
     a width no coordinate carries at all is a window of nothing. The lag loop
@@ -375,8 +375,8 @@ def _per_group(offset: Any, groups: Any) -> Any:
 
     One lag per group — a lead time that differs by period, which a
     ``(period, timestep)`` model writes as an offset over ``period`` because
-    ``period`` is not the axis it walks. The group *is* the relation's value, so
-    the lag a coordinate moves by is its group's, read through that relation:
+    ``period`` is not the axis it walks. The group *is* the mapping's value, so
+    the lag a coordinate moves by is its group's, read through that mapping:
     the pullback ``at()`` already is. Every other offset is returned as it
     came.
     """
@@ -388,7 +388,7 @@ def _per_group(offset: Any, groups: Any) -> Any:
 
 @dataclass(frozen=True)
 class _Groups:
-    """How one relation partitions an axis, as the arrays every in-group gather reads.
+    """How one mapping partitions an axis, as the arrays every in-group gather reads.
 
     Computed once per operand and shared across a window's lags: the partition
     does not depend on the lag.
@@ -417,7 +417,7 @@ class _Groups:
 def _grouped(over: str, labels: np.ndarray, groups: Any) -> _Groups:
     """The partition *groups* makes of the axis *over* carrying *labels*.
 
-    A coordinate the relation sends nowhere belongs to no group: its ``within``
+    A coordinate the mapping sends nowhere belongs to no group: its ``within``
     is 0, its ``size`` 1 and its ``grouped`` False, and every gather reads the
     last of those first.
     """
@@ -471,7 +471,7 @@ def _gather_in_groups(array: Any, over: str, offset: Any, *, groups: _Groups, ed
     label, and carries the offset's own dimensions.
 
     A coordinate in no group reaches nothing — the null reading a partial
-    relation gets everywhere else. That is not the same as reaching *off* a
+    mapping gets everywhere else. That is not the same as reaching *off* a
     group's edge, which is what a policy speaks for, so the two are tracked
     apart and only the second is filled.
     """

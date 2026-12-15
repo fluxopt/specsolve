@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, field, replace
-from functools import reduce
 from typing import TYPE_CHECKING, Any, assert_never
 
 import numpy as np
@@ -27,8 +26,6 @@ from tests.linopy_lane.operators import _grouped, operator_at
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
-
-    import pandas as pd
 
     import linopy
     import pandas as pd
@@ -96,7 +93,7 @@ def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
     coordinate outside its ``where:`` is absent (:func:`absence.present`), and a
     comparison over NaN comes back false.
 
-    **A null relation value is excluded explicitly rather than by ``fillna``.**
+    **A null mapping value is excluded explicitly rather than by ``fillna``.**
     A partial map arrives as an object array holding ``None``, and numpy
     answers ``None != 'north'`` with *True* rather than with null — so a ``!=``
     would keep exactly the labels that map nowhere.

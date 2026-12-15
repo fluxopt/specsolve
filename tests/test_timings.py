@@ -110,7 +110,7 @@ class TestTheStepsOfAHandoff:
 
 class TestTheStepsOfATidy:
     def test_a_tidy_logs_the_read_and_each_source_held_to_its_shape_in_order(self):
-        """The paths read at once, each dimension, relation and parameter shaped, then the check over them all."""
+        """The paths read at once, each dimension, mapping and parameter shaped, then the check over them all."""
         with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
             steps = _tidy_steps(model)
             tidy = model.timings().filter(phase='tidy').get_column('seconds').sum()
@@ -119,7 +119,7 @@ class TestTheStepsOfATidy:
             ('read', None),
             ('shape', 'bus'),
             ('shape', 'generator'),
-            ('shape', 'gen_bus'),
+            ('shape', 'generator.bus'),
             ('shape', 'load'),
             ('shape', 'p_max'),
             ('shape', None),
@@ -127,14 +127,14 @@ class TestTheStepsOfATidy:
         assert tidy == pytest.approx(whole, rel=1e-12), 'and the tidy still adds up'
 
     def test_an_attach_logs_each_table_encoded_and_checked_then_what_the_model_makes_of_it(self):
-        """Each relation and parameter encoded and checked for its content, then the fill, the specializing and the assumptions."""
+        """Each table and parameter encoded and checked for its content, then the fill, the specializing and the assumptions."""
         with sps.build(TIMINGS_GROUPED, TIMINGS_GROUPED_DATA) as model:
             steps = _attach_steps(model)
             attach = model.timings().filter(phase='attach').get_column('seconds').sum()
             whole = model.metrics().attach_seconds
         assert steps == [
-            ('encode', 'gen_bus'),
-            ('content', 'gen_bus'),
+            ('encode', 'generator'),
+            ('content', 'generator'),
             ('encode', 'load'),
             ('content', 'load'),
             ('encode', 'p_max'),
@@ -155,13 +155,13 @@ class TestTheStepsOfATidy:
             ('read', None),
             ('shape', 'bus'),
             ('shape', 'generator'),
-            ('shape', 'gen_bus'),
+            ('shape', 'generator.bus'),
             ('shape', 'load'),
             ('shape', None),
         ], 'every tidy step but the kept p_max, in order'
         assert attach == [
-            ('encode', 'gen_bus'),
-            ('content', 'gen_bus'),
+            ('encode', 'generator'),
+            ('content', 'generator'),
             ('encode', 'load'),
             ('content', 'load'),
             ('fill', None),
@@ -178,7 +178,7 @@ class TestTheStepsOfATidy:
                 model.update({'p_max': stray})
             second = _attach_steps(model)[first:]
         assert second == [
-            ('encode', 'gen_bus'),
-            ('content', 'gen_bus'),
+            ('encode', 'generator'),
+            ('content', 'generator'),
             ('encode', 'p_max'),
         ], 'the rows up to the refused content check, none for it or after it, and none for the kept load'

@@ -10,7 +10,7 @@ data:
   - &ports
     unit: [a, b]
     port: [0, 1]
-    home: {unit: [a, b], port: [0, 1]}
+    unit.port: {unit: [a, b], port: [0, 1]}
     eff: {unit: [a, a, b, b], port: [0, 1, 0, 1], value: [1.0, 1.0, 1.0, 1.0]}
     delay: {unit: [a], port: [1], value: [1.0]}
 
@@ -23,9 +23,9 @@ cases:
     call: both
     expect: {raises: DataError, says: holds, matches: "^parameter 'delay' holds 'port' as String"}
   - <<: *typed
-    id: a-label-column-of-another-type-than-its-labels-is-refused-by-name/an-int-dimension-given-as-strings-in-a-relation
-    sources: {<<: *ports, home: {unit: [a, b], port: ['0', '1']}}
-    expect: {raises: DataError, says: holds, matches: "^relation 'home' holds 'port' as String"}
+    id: a-label-column-of-another-type-than-its-labels-is-refused-by-name/an-int-dimension-given-as-strings-in-a-mapping
+    sources: {<<: *ports, unit.port: {unit: [a, b], port: ['0', '1']}}
+    expect: {raises: DataError, says: holds, matches: "^mapping 'unit.port' holds 'port' as String"}
   - <<: *typed
     id: a-label-column-of-another-type-than-its-labels-is-refused-by-name/string-labels-given-as-datetimes
     spec: *snapshots

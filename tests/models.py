@@ -743,19 +743,19 @@ def archive_written(spec, sources, out: Path, outputs: frozenset[Output] = froze
         return out
 
 
-#: A relation with a role, a named expression over no dimension, and a
+#: A mapping named after no dimension, a named expression over no dimension, and a
 #: constraint sharing its name with a parameter, which names outside the flat
 #: namespace may do.
 ARCHIVE_CATALOGED = {
     'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str', 'description': 'nodes'}},
-    'relations': {'sited': {'key': 'generator', 'values': {'at': 'bus'}}},
+    'mappings': {'generator': {'site': {'dim': 'bus'}}},
     'parameters': {
         'p_max': {'dims': ['generator'], 'description': 'rating'},
         'cost': {'dims': ['generator']},
         'load': {'dims': ['bus']},
     },
     'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'load': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=sited[at]) == load'}},
+    'constraints': {'load': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=generator[site]) == load'}},
     'expressions': {'spend': {'expression': 'sum(p * cost)', 'description': 'what the dispatch costs'}},
     'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
 }
@@ -767,7 +767,7 @@ def archive_cataloged_sources(north: float) -> dict[str, object]:
     return {
         'generator': generators,
         'bus': ['north', 'south'],
-        'sited': pl.DataFrame({'generator': generators, 'at': ['north', 'south']}),
+        'generator.site': pl.DataFrame({'generator': generators, 'site': ['north', 'south']}),
         'p_max': pl.DataFrame({'generator': generators, 'value': [100.0, 200.0]}),
         'cost': pl.DataFrame({'generator': generators, 'value': [1.0, 50.0]}),
         'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [north, 80.0]}),
@@ -910,18 +910,18 @@ def data_parity_written(tmp_path: Path, spec: dict) -> Path:
     return path
 
 
-#: A relation-carrying dimension.
+#: A dimension with a mapping.
 DATA_PARITY_RELATION_SPEC = {
     'dimensions': {'g': {}, 'b': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'g', 'values': 'b'}},
+    'mappings': {'g': {'b': {'dim': 'b'}}},
     'parameters': {'p_max': {'dims': ['g']}},
     'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=gen_bus[b]) <= 10'}},
+    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=g[b]) <= 10'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
 }
 
 DATA_PARITY_P_MAX = {'p_max': data_parity_tidy(g=['w', 's'], value=[5.0, 5.0])}
-DATA_PARITY_MAP = {'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
+DATA_PARITY_MAP = {'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
 
 
 # ---------------------------------------------------------------------------
@@ -1034,12 +1034,12 @@ EVALUATE_SPEC = {
         'dispatch': {'dims': ['snapshot', 'generator']},
         'cost': {'dims': ['generator']},
     },
-    'relations': {'bus': {'key': 'generator', 'values': 'node'}},
+    'mappings': {'generator': {'node': {'dim': 'node'}}},
     'expressions': {
         'cost_by_gen': 'dispatch * cost',
         'total_cost': 'sum(dispatch * cost)',
         'served': 'sum(dispatch, over=generator)',
-        'by_node': 'sum(dispatch, over=generator, by=bus[node])',
+        'by_node': 'sum(dispatch, over=generator, by=generator[node])',
     },
 }
 
@@ -1059,7 +1059,7 @@ def evaluate_sources() -> dict[str, object]:
                 'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
             }
         ),
-        'bus': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'node': ['n1', 'n2']}),
+        'generator.node': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'node': ['n1', 'n2']}),
     }
 
 
@@ -1590,16 +1590,16 @@ TIMINGS_BUILD = [
 
 TIMINGS_GROUPED = {
     'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
+    'mappings': {'generator': {'bus': {'dim': 'bus'}}},
     'parameters': {'p_max': {'dims': ['generator']}, 'load': {'dims': ['bus']}},
     'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'balance': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=gen_bus[bus]) >= load'}},
+    'constraints': {'balance': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=generator[bus]) >= load'}},
     'objective': {'sense': 'minimize', 'expression': 'sum(p, over=generator)'},
 }
 TIMINGS_GROUPED_DATA = {
     'bus': ['north', 'south'],
     'generator': ['g1', 'g2'],
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
     'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
     'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [4.0, 6.0]}),
 }

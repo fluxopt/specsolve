@@ -172,20 +172,20 @@ cases:
     id: an-offset-the-data-decides-is-read-off-the-data/and-an-overlap-of-three-covers-it
     sources: {<<: *span8, delay: {generator: [wind, gas], value: [-1, -3]}}
     over: {each: window, dim: snapshot, horizon: 4, lookahead: 3}
-  - id: a-reach-a-relation-decides-is-refused-with-the-relation-named
-    why: A shift within the groups of a relation reaches as far as the groups do, which the driver does not compute.
+  - id: a-reach-a-mapping-decides-is-refused-with-the-table-named
+    why: A shift within the groups of a mapping reaches as far as the groups do, which the driver does not compute.
     spec: *window
     patch:
       dimensions.day: {dtype: int, ordered: true}
-      relations.day_of: {key: snapshot, values: day}
+      mappings.snapshot.day: {dim: day}
       parameters.day_cap: {dims: [day]}
       constraints.extra:
         dims: [snapshot, generator]
-        expression: 'p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0) - at(day_cap, by=day_of[day])'
+        expression: 'p >= shift(p, along=snapshot, offset=1, within=snapshot[day], edge=0) - at(day_cap, by=snapshot[day])'
     sources: *span8
     call: solve
     over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
-    expect: {raises: SpecsolveError, says: "constraint 'extra': through the relation 'day_of'"}
+    expect: {raises: SpecsolveError, says: "constraint 'extra': through snapshot[day]"}
   - id: a-window-over-a-dimension-the-spec-does-not-declare-is-refused-by-name
     why: A window cuts a declared dimension, and the refusal names the near miss and the axis for a column of the data.
     spec: *window
@@ -403,19 +403,19 @@ cases:
     over: {each: label, dim: scenario, key_name: build_seconds}
     expect: {raises: SpecsolveError, matches: key_name='build_seconds' .* column}
   - &seasoned
-    id: a-window-refuses-labels-that-carry-a-relation-as-a-single-solve-does/alone
-    why: A labels table that carries a relation's column is refused for one solve and for a window alike.
+    id: a-window-refuses-labels-that-carry-a-mapping-as-a-single-solve-does/alone
+    why: A labels table that carries a mapping's column is refused for one solve and for a window alike.
     spec: *window
-    patch: {dimensions.season: {dtype: str}, relations.season_of: {key: snapshot, values: season}}
+    patch: {dimensions.season: {dtype: str}, mappings.snapshot.season: {dim: season}}
     sources:
       <<: *span8
       season: [winter, summer]
-      season_of: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], season: [winter, winter, winter, winter, summer, summer, summer, summer]}
-      snapshot: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], season_of: [winter, winter, winter, winter, summer, summer, summer, summer]}
+      snapshot.season: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], season: [winter, winter, winter, winter, summer, summer, summer, summer]}
+      snapshot: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], season: [winter, winter, winter, winter, summer, summer, summer, summer]}
     call: solve
-    expect: {raises: DataError, says: the labels table of dimension 'snapshot' carries a 'season_of' column}
+    expect: {raises: DataError, says: the labels table of dimension 'snapshot' carries a 'season' column}
   - <<: *seasoned
-    id: a-window-refuses-labels-that-carry-a-relation-as-a-single-solve-does/windowed
+    id: a-window-refuses-labels-that-carry-a-mapping-as-a-single-solve-does/windowed
     over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
   - id: a-label-the-dimension-does-not-have-is-refused-under-windows-as-for-a-single-solve
     why: A row at a label the dimension lacks falls in no window, so every window keeps it and the build refuses it.

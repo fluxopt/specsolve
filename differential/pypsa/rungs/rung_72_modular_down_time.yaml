@@ -19,28 +19,22 @@ dimensions:
       then one term in the balance'}
   load: {description: 'demands, each on one bus'}
   period: {dtype: int, ordered: true, description: investment periods. It is PyPSA's `investment_periods`}
-  process: {description: 'generalised multi-port converters, each with an internal power that every port
-      draws or delivers at its own rate'}
-  process_output: {description: 'a process''s ports, one label per port a process declares. The labels
-      are PyPSA''s `bus0`, `bus1`, …, each with a signed `rate`, data prep. A process of any number of
-      ports is then one term in the balance'}
   scenario: {description: 'the futures dispatch is chosen in, each with a weight'}
   snapshot: {dtype: datetime, ordered: true, description: dispatch periods}
-relations:
-  Generator_bus: {key: generator, values: bus, description: the bus a generator sits on}
-  Link_bus0: {key: link, values: bus, description: the bus a link leaves}
-  Link_output_bus: {key: link_output, values: bus, description: 'the bus an output port delivers to. It
-      is PyPSA''s `bus1`, `bus2`, … columns. A link of three output ports is three labels here rather
-      than a third relation, so the file states any number of them'}
-  Link_output_link: {key: link_output, values: link, description: the link an output port belongs to}
-  Load_bus: {key: load, values: bus, description: the bus a load sits on}
-  Process_output_bus: {key: process_output, values: bus, description: 'the bus a port draws from or delivers
-      to. It is PyPSA''s `bus0`, `bus1`, … columns. A process of three ports is three labels here rather
-      than a third relation, so the file states any number of them'}
-  Process_output_process: {key: process_output, values: process, description: the process a port belongs
-      to}
-  snapshot_period: {key: snapshot, values: period, description: the investment period a snapshot falls
-      in}
+mappings:
+  generator:
+    bus: {dim: bus, description: the bus a generator sits on}
+  link:
+    bus0: {dim: bus, description: the bus a link leaves}
+  link_output:
+    bus: {dim: bus, description: 'the bus an output port delivers to. It is PyPSA''s `bus1`, `bus2`, …
+        columns. A link of three output ports is three labels here rather than a third mapping, so the
+        file states any number of them'}
+    link: {dim: link, description: the link an output port belongs to}
+  load:
+    bus: {dim: bus, description: the bus a load sits on}
+  snapshot:
+    period: {dim: period, description: the investment period a snapshot falls in}
 parameters:
   Bus_attached:
     dims: [bus, snapshot]
@@ -198,30 +192,6 @@ parameters:
     dims: [load]
     description: the sign a load's demand enters its bus's balance with. It is PyPSA's `sign`, `-1` unless
       given, `1` for a load that feeds its bus. PyPSA refuses one that differs by scenario (`constants.py:46`)
-  Process_active:
-    dims: [process, snapshot]
-    dtype: bool
-    description: whether a process is active in a snapshot's period. It is PyPSA's `active`, data prep
-  Process_output_cyclic_delay:
-    dims: [process_output]
-    dtype: bool
-    description: whether a delayed port's transfer wraps from the end of its investment period (PyPSA's
-      `cyclic_delay0`, `cyclic_delay1`, …). Where it does not, the energy still in transit at each period's
-      first snapshots is lost. The flag is the same in every scenario, as the delay is
-  Process_output_delay:
-    dims: [process_output]
-    dtype: int
-    description: snapshots a port's transfer lags its process's internal power (PyPSA's `delay0`, `delay1`,
-      … read long). In data prep you divide it by the `snapshot_weightings.generators` value and round
-      it up. It is zero for a port that transfers at once. A port has the same delay in every scenario,
-      as a link's port has
-  Process_rate:
-    dims: [process_output, scenario, snapshot]
-    description: the energy a port draws or delivers per unit of internal power (PyPSA's `rate0`, `rate1`,
-      … read long). It is negative where the port withdraws and positive where it injects. A link is a
-      process whose `bus0` rate is minus one and whose output rates are its efficiencies. The rate at
-      the snapshot the transfer arrives applies, so a delayed port transfers at its arrival snapshot's
-      rate (`constraints.py:1575`)
   period_weight_objective:
     dims: [period]
     description: PyPSA's `investment_period_weightings.objective` — what a period's cost weighs. PyPSA
@@ -274,13 +244,8 @@ variables:
   Link_p:
     dims: [link, scenario, snapshot]
     where: Link_active
-    description: '`Link-p` — PyPSA''s `p0`, the flow measured at the `Link_bus0` end. A positive value
+    description: '`Link-p` — PyPSA''s `p0`, the flow measured at the `link[bus0]` end. A positive value
       withdraws there and injects at every bus the link''s output ports deliver to'
-  Process_p:
-    dims: [process, scenario, snapshot]
-    where: Process_active
-    description: '`Process-p` — PyPSA''s internal power `p`. A positive value drives every port at its
-      own rate, withdrawing where the rate is negative and injecting where it is positive'
   Generator_marginal_cost_piecewise:
     dims: [generator, scenario, snapshot]
     where: Generator_marginal_cost_curve AND Generator_active
@@ -411,16 +376,16 @@ constraints:
 expressions:
   Bus_injection:
     dims: [bus, scenario, snapshot]
-    expression: ((Generator_injection + Link_injection) + Load_injection) + Process_injection
+    expression: (Generator_injection + Link_injection) + Load_injection
     description: what every component puts into a bus, less what it takes out of it. PyPSA writes each
       term into the balance, and a load on its right-hand side
   Generator_capex: {expression: sum(scenario_weight * Generator_p_nom_ext * Generator_capital_cost * Generator_capital_weight)}
   Generator_commitment_opex: {expression: 'sum(sum(((Generator_status * Generator_stand_by_cost) * snapshot_weightings_objective)
-      * at(period_weight_objective, by=snapshot_period[period]), over=generator), over=snapshot) + sum(sum((Generator_start_up
-      * Generator_start_up_cost) * at(period_weight_objective, by=snapshot_period[period]), over=generator),
+      * at(period_weight_objective, by=snapshot[period]), over=generator), over=snapshot) + sum(sum((Generator_start_up
+      * Generator_start_up_cost) * at(period_weight_objective, by=snapshot[period]), over=generator),
       over=snapshot) + sum(sum((Generator_shut_down * Generator_shut_down_cost) * at(period_weight_objective,
-      by=snapshot_period[period]), over=generator), over=snapshot)'}
-  Generator_injection: {expression: 'sum(Generator_sign * Generator_p, over=generator, by=Generator_bus[bus])'}
+      by=snapshot[period]), over=generator), over=snapshot)'}
+  Generator_injection: {expression: 'sum(Generator_sign * Generator_p, over=generator, by=generator[bus])'}
   Generator_modules:
     dims: [generator, scenario]
     description: 'how many modules a committed unit''s status counts: the chosen number where the build
@@ -429,9 +394,9 @@ expressions:
       chosen: {when: Generator_p_nom_extendable AND Generator_p_nom_mod > 0, expression: Generator_n_mod}
     otherwise: Generator_modules_installed
   Generator_opex: {expression: 'sum(sum((Generator_running_cost * snapshot_weightings_objective) * at(period_weight_objective,
-      by=snapshot_period[period]), over=generator), over=snapshot) + sum(sum((((Generator_p * Generator_p)
-      * Generator_marginal_cost_quadratic) * snapshot_weightings_objective) * at(period_weight_objective,
-      by=snapshot_period[period]), over=generator), over=snapshot)'}
+      by=snapshot[period]), over=generator), over=snapshot) + sum(sum((((Generator_p * Generator_p) *
+      Generator_marginal_cost_quadratic) * snapshot_weightings_objective) * at(period_weight_objective,
+      by=snapshot[period]), over=generator), over=snapshot)'}
   Generator_previous_status:
     dims: [generator, scenario, snapshot]
     description: the commitment state a generator carries into a snapshot. It is off at the first snapshot
@@ -456,11 +421,11 @@ expressions:
     cases:
       opening: {when: position(snapshot) == 0, expression: Generator_status_initial}
     otherwise: shift(Generator_status, along=snapshot, offset=1)
-  Link_injection: {expression: '-sum(Link_p, over=link, by=Link_bus0[bus]) + sum(Link_output_arrival,
-      over=link_output, by=Link_output_bus[bus])'}
+  Link_injection: {expression: '-sum(Link_p, over=link, by=link[bus0]) + sum(Link_output_arrival, over=link_output,
+      by=link_output[bus])'}
   Link_opex: {expression: 'sum(sum(((Link_p * Link_marginal_cost) * snapshot_weightings_objective) * at(period_weight_objective,
-      by=snapshot_period[period]), over=link), over=snapshot) + sum(sum((((Link_p * Link_p) * Link_marginal_cost_quadratic)
-      * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot_period[period]), over=link),
+      by=snapshot[period]), over=link), over=snapshot) + sum(sum((((Link_p * Link_p) * Link_marginal_cost_quadratic)
+      * snapshot_weightings_objective) * at(period_weight_objective, by=snapshot[period]), over=link),
       over=snapshot)'}
   Link_output_arrival:
     dims: [link_output, scenario, snapshot]
@@ -470,10 +435,10 @@ expressions:
       Where it is not, the flow still in transit at the period's first snapshots is lost. A port that
       does not delay (`delay` zero) delivers its flow unshifted, cyclic or not
     cases:
-      wrapping: {when: Link_output_cyclic_delay, expression: 'shift(at(Link_p, by=Link_output_link[link]),
-          along=snapshot, offset=Link_output_delay, edge=''wrap'', within=snapshot_period[period]) * Link_efficiency'}
-    otherwise: shift(at(Link_p, by=Link_output_link[link]), along=snapshot, offset=Link_output_delay,
-      edge=0, within=snapshot_period[period]) * Link_efficiency
+      wrapping: {when: Link_output_cyclic_delay, expression: 'shift(at(Link_p, by=link_output[link]),
+          along=snapshot, offset=Link_output_delay, edge=''wrap'', within=snapshot[period]) * Link_efficiency'}
+    otherwise: shift(at(Link_p, by=link_output[link]), along=snapshot, offset=Link_output_delay, edge=0,
+      within=snapshot[period]) * Link_efficiency
   Load_demand:
     dims: [load, scenario, snapshot]
     description: what a load draws from its bus's balance. It is its demand times its sign where it is
@@ -481,21 +446,7 @@ expressions:
     cases:
       active: {when: Load_active, expression: Load_sign * Load_p_set}
     otherwise: '0'
-  Load_injection: {expression: 'sum(Load_demand, over=load, by=Load_bus[bus])'}
-  Process_injection: {expression: 'sum(Process_output_arrival, over=process_output, by=Process_output_bus[bus])'}
-  Process_output_arrival:
-    dims: [process_output, scenario, snapshot]
-    description: what a process transfers at a port at a snapshot. It is its internal power delayed by
-      the port's `delay` within its investment period. It is multiplied by the port's rate at the snapshot
-      the transfer arrives. Where the port is `cyclic_delay`, the delayed transfer wraps from the period's
-      end. Where it is not, the energy still in transit at the period's first snapshots is lost. A port
-      that does not delay (`delay` zero) transfers at once, cyclic or not
-    cases:
-      wrapping: {when: Process_output_cyclic_delay, expression: 'shift(at(Process_p, by=Process_output_process[process]),
-          along=snapshot, offset=Process_output_delay, edge=''wrap'', within=snapshot_period[period])
-          * Process_rate'}
-    otherwise: shift(at(Process_p, by=Process_output_process[process]), along=snapshot, offset=Process_output_delay,
-      edge=0, within=snapshot_period[period]) * Process_rate
+  Load_injection: {expression: 'sum(Load_demand, over=load, by=load[bus])'}
   risk_weighted_opex: {expression: 'sum(scenario_weight * scenario_opex, over=scenario)'}
   scenario_opex:
     dims: [scenario]

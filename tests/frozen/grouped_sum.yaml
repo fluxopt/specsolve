@@ -2,18 +2,18 @@
 cases:
   - &lands
     id: a-grouped-sum-lands-on-the-dimension-it-declares/a label no generator reaches
-    why: The result spans the labels bus is given, in their order, and not the sorted ones the relation reaches.
+    why: The result spans the labels bus is given, in their order, and not the sorted ones the mapping reaches.
     spec:
       dimensions: {generator: {dtype: str}, bus: {dtype: str}}
-      relations: {gen_bus: {key: generator, values: bus}}
+      mappings: {generator: {bus: {dim: bus}}}
       parameters: {p_max: {dims: [generator]}, load: {dims: [bus]}}
       variables: {p: {dims: [generator], bounds: {lower: 0, upper: p_max}}}
-      constraints: {balance: {dims: [bus], expression: 'sum(p, over=generator, by=gen_bus[bus]) >= load'}}
+      constraints: {balance: {dims: [bus], expression: 'sum(p, over=generator, by=generator[bus]) >= load'}}
       objective: {sense: minimize, expression: 'sum(p, over=generator)'}
     sources:
       bus: {bus: [north, south, east]}
       generator: [g1, g2]
-      gen_bus: {generator: [g1, g2], bus: [north, south]}
+      generator.bus: {generator: [g1, g2], bus: [north, south]}
       p_max: {generator: [g1, g2], value: [10.0, 10.0]}
       load: {bus: [north, south, east], value: [4.0, 6.0, 0.0]}
     call: both
@@ -24,7 +24,7 @@ cases:
     sources:
       bus: {bus: [south, north]}
       generator: [g1, g2]
-      gen_bus: {generator: [g1, g2], bus: [north, south]}
+      generator.bus: {generator: [g1, g2], bus: [north, south]}
       p_max: {generator: [g1, g2], value: [10.0, 10.0]}
       load: {bus: [north, south], value: [4.0, 6.0]}
   - id: the-broadcast-objective-agrees-with-the-linopy-lane
@@ -47,16 +47,16 @@ cases:
     why: Every load stands, so the otherwise region is empty at both buses, a sum of nothing and not a missing value.
     spec:
       dimensions: {bus: {dtype: str}, load: {dtype: str}}
-      relations: {load_bus: {key: load, values: bus}}
+      mappings: {load: {bus: {dim: bus}}}
       parameters: {p_set: {dims: [load]}, active: {dims: [load], dtype: bool, missing: false}}
       variables: {g: {dims: [bus], bounds: {lower: 0}}}
       expressions: {demand: {dims: [load], cases: {'on': {when: active, expression: p_set}}, otherwise: 0}}
-      constraints: {balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load_bus[bus])'}}
+      constraints: {balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load[bus])'}}
       objective: {sense: minimize, expression: sum(g)}
     sources:
       bus: [north, south]
       load: [a, b]
-      load_bus: {load: [a, b], bus: [north, south]}
+      load.bus: {load: [a, b], bus: [north, south]}
       p_set: {load: [a, b], value: [3.0, 4.0]}
       active: {load: [a, b], value: [true, true]}
     call: both

@@ -16,8 +16,8 @@ models:
       y: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 50}}
       v: {dims: [f, t], where: gate2, bounds: {lower: 0, upper: 50}}
     objective: {sense: maximize, expression: sum(x)}
-  # `g` and `grp` only for the grouped cases (#488).
-  - &wide_grouped {<<: *wide, dimensions: {g: {}, f: {}, t: {dtype: int, ordered: true}}, relations: {grp: {key: f, values: g}}}
+  # `g` and `f[g]` only for the grouped cases (#488).
+  - &wide_grouped {<<: *wide, dimensions: {g: {}, f: {}, t: {dtype: int, ordered: true}}, mappings: {f: {g: {dim: g}}}}
   - &over_two {dimensions: {f: {}, t: {dtype: int, ordered: true}}, objective: {sense: maximize, expression: sum(x)}}
   - &divisor
     dimensions: {f: {dtype: str}}
@@ -42,7 +42,7 @@ data:
     gate2: {f: [a, c], value: [true, true]}
     w: {f: [a, b, c, d], value: [2.0, 3.0, 4.0, 5.0]}
   - &wide_data {<<: *wide_gates, f: [a, b, c, d], t: [0, 1]}
-  - &wide_grouped_data {<<: *wide_gates, f: {f: [a, b, c, d]}, grp: {f: [a, b, c, d], g: [g0, g0, g1, g1]}, g: [g0, g1], t: [0, 1]}
+  - &wide_grouped_data {<<: *wide_gates, f: {f: [a, b, c, d]}, f.g: {f: [a, b, c, d], g: [g0, g0, g1, g1]}, g: [g0, g1], t: [0, 1]}
   # `d` covers `a` and not `b`; has a row at every coordinate; and is zero at `b`.
   - &sparse_d {f: [a, b], d: {f: [a], value: [2.0]}}
   - &dense_d {f: [a, b], d: {f: [a, b], value: [2.0, 5.0]}}
@@ -94,7 +94,7 @@ cases:
     id: sum-does-not-distribute-over-addition-either/together
     why: A grouped sum is a reduction, so the non-law applies to it unchanged (#314).
     spec: *wide_grouped
-    patch: {constraints.c: {dims: [g, t], expression: 'sum(x + y, over=f, by=grp[g]) <= 120'}}
+    patch: {constraints.c: {dims: [g, t], expression: 'sum(x + y, over=f, by=f[g]) <= 120'}}
     sources: *wide_grouped_data
     call: both
     lp: true
@@ -102,7 +102,7 @@ cases:
     expect: {objective: 640.0}
   - <<: *wider
     id: sum-does-not-distribute-over-addition-either/apart
-    patch: {constraints.c: {dims: [g, t], expression: 'sum(x, over=f, by=grp[g]) + sum(y, over=f, by=grp[g]) <= 120'}}
+    patch: {constraints.c: {dims: [g, t], expression: 'sum(x, over=f, by=f[g]) + sum(y, over=f, by=f[g]) <= 120'}}
     expect: {objective: 480.0}
   - &wide_plain
     <<: *wider

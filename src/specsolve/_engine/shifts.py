@@ -15,8 +15,8 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._engine.tables import Grouping
 from specsolve._engine.scope import join_on
+from specsolve._engine.tables import Grouping
 from specsolve._engine.terms import Presence, Term, refuse_a_term_without_the_dims
 from specsolve._names import InternalColumn, PublicColumn
 

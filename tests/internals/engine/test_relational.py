@@ -68,18 +68,18 @@ class TestWhatBindRefusesAndWhatItTakes:
 #: `south` has no generator, so the sum that caps its imports is empty there.
 EMPTY_GROUP_SPEC = {
     'dimensions': {'generator': {}, 'bus': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
+    'mappings': {'generator': {'bus': {'dim': 'bus'}}},
     'parameters': {'capacity': {'dims': ['generator']}},
     'variables': {'imports': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
     'constraints': {
-        'import_limit': {'dims': ['bus'], 'expression': 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}
+        'import_limit': {'dims': ['bus'], 'expression': 'imports <= sum(capacity, over=generator, by=generator[bus])'}
     },
     'objective': {'sense': 'maximize', 'expression': 'sum(imports, over=bus)'},
 }
 EMPTY_GROUP_SOURCES = {
     'bus': ['north', 'south'],
     'generator': pl.DataFrame({'generator': ['g1', 'g2']}),
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
     'capacity': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [3.0, 4.0]}),
 }
 
@@ -505,16 +505,13 @@ def _network(ends: tuple[str, str]) -> tuple[dict, dict]:
             'bus': {'dtype': 'str'},
             'line': {},
         },
-        'relations': {
-            'from': {'key': 'line', 'values': 'bus'},
-            'to': {'key': 'line', 'values': 'bus'},
-        },
+        'mappings': {'line': {'from': {'dim': 'bus'}, 'to': {'dim': 'bus'}}},
         'parameters': {'cap': {'dims': ['line']}, 'load': {'dims': ['snapshot', 'bus']}},
         'variables': {'f': {'dims': ['snapshot', 'line'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
         'constraints': {
             'balance': {
                 'dims': ['snapshot', 'bus'],
-                'expression': 'sum(f, over=line, by=to[bus]) - sum(f, over=line, by=from[bus]) == load',
+                'expression': 'sum(f, over=line, by=line[to]) - sum(f, over=line, by=line[from]) == load',
             }
         },
         'objective': {'sense': 'minimize', 'expression': 'sum(sum(f, over=line), over=snapshot)'},
@@ -523,8 +520,8 @@ def _network(ends: tuple[str, str]) -> tuple[dict, dict]:
         'snapshot': [0, 1],
         'bus': ['b0', 'b1'],
         'line': pl.DataFrame({'line': ['l0', 'l1']}),
-        'from': pl.DataFrame({'line': ['l0', 'l1'], 'bus': ['b0', ends[0]]}),
-        'to': pl.DataFrame({'line': ['l0', 'l1'], 'bus': ['b1', ends[1]]}),
+        'line.from': pl.DataFrame({'line': ['l0', 'l1'], 'from': ['b0', ends[0]]}),
+        'line.to': pl.DataFrame({'line': ['l0', 'l1'], 'to': ['b1', ends[1]]}),
         'cap': pl.DataFrame({'line': ['l0', 'l1'], 'value': [10.0, 10.0]}),
         'load': pl.DataFrame(
             {'snapshot': [0, 0, 1, 1], 'bus': ['b0', 'b1', 'b0', 'b1'], 'value': [0.0, 0.0, 0.0, 0.0]}
@@ -795,7 +792,7 @@ class TestWhatReachesTheSolverAsACoefficient:
         ],
     )
     def test_two_sums_of_one_variable_collide_only_where_the_coordinates_meet(self, ends):
-        """`by=to` and `by=from` reach one cell only on a line to itself, where `+f - f` lands twice and collapses."""
+        """`by=line[to]` and `by=line[from]` reach one cell only on a line to itself, where `+f - f` lands twice and collapses."""
         spec, sources = _network(ends)
         with sps.build(spec, sources) as model:
             program = Spec(**spec).program
@@ -1172,7 +1169,7 @@ class TestThePositionalHandoff:
         data = AttachedSources(
             parameters={'a': pl.LazyFrame({'i': [0, 0, 2], 'value': [1.0, 2.0, 3.0]})},
             dimensions={'i': Dimension.of('i', pl.Series('i', [0, 1, 2]))},
-            relations={},
+            tables={},
             parameter_rows={'a': 3},
             program=program,
         )
@@ -1204,13 +1201,13 @@ def _tidy_cap(names):
     return dict(zip(zip(columns['from_bus'], columns['to_bus'], strict=True), columns['value'], strict=True))
 
 
-#: A dimension, a relation and a parameter, so each kind of source can come short of a column.
+#: A dimension, a mapping and a parameter, so each kind of source can come short of a column.
 MAPPED = {
     'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'g', 'values': 'b'}},
+    'mappings': {'g': {'b': {'dim': 'b'}}},
     'parameters': {'p_max': {'dims': ['g']}},
     'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=gen_bus[b]) <= 10'}},
+    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=g[b]) <= 10'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
 }
 
@@ -1228,10 +1225,10 @@ class TestAttachingAnIndexToADimension:
         [
             pytest.param('g', {'gg': ['w', 's']}, "without a 'g' column", id='a-labels-table'),
             pytest.param(
-                'gen_bus',
+                'g.b',
                 {'g': ['w', 's'], 'bus': ['n', 'e']},
-                r"must carry a column per column it declares, \['g', 'b'\]",
-                id='a-relation',
+                r"mapping 'g.b' must carry the columns \['g', 'b'\]",
+                id='a-mapping',
             ),
             pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
         ],
@@ -1241,7 +1238,7 @@ class TestAttachingAnIndexToADimension:
         sources = {
             'g': pl.DataFrame({'g': ['w', 's']}),
             'b': pl.DataFrame({'b': ['n', 'e']}),
-            'gen_bus': pl.DataFrame({'g': ['w', 's'], 'b': ['n', 'e']}),
+            'g.b': pl.DataFrame({'g': ['w', 's'], 'b': ['n', 'e']}),
             'p_max': pl.DataFrame({'g': ['w', 's'], 'value': [5.0, 5.0]}),
         }
         paths = {}

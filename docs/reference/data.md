@@ -50,11 +50,15 @@ sequence.
 **A dimension nothing supplies raises.** Attach never reads labels out of the
 parameters, so a misspelled label, such as `gsa` for `gas`, is refused by name.
 
-**A relation goes under
-[its own name](https://mathspec.readthedocs.io/en/latest/reference/language/relations/#the-data-contract)**,
-as a table of its rows with one column per column it declares. A value matching
-no label is refused. A keyed relation holds one row per key; a bare relation
-holds each row at most once.
+**A dimension with members goes under its own name, and a mapping under
+`subject.mapping`**
+([the data contract](https://mathspec.readthedocs.io/en/latest/reference/language/mappings/#the-data-contract)).
+A dimension with members is a table of its tuples, one column per member. A
+mapping is a table keyed by its subject, the subject's column or one column per
+member, with one more column named after the mapping, such as `generator.bus`
+with the columns `generator` and `bus`. A value matching no label is refused, a
+tuple is listed once, and a mapping holds one row per label of its subject. An
+alias takes the labels of the dimension it aliases and no source.
 
 ## The type of a label
 
@@ -112,25 +116,23 @@ An infinite bound never binds either. A reported quotient by zero is absent
 | a dict or a sequence for a parameter over more than one dimension | |
 | a sequence whose length is not the dimension's | |
 | a sequence for a dimension nothing else supplies labels for | names the three ways to supply them |
-| a key naming neither a parameter, a dimension nor a relation | names the near miss |
-| a relation table short of a column it declares | names them, and what each is |
-| a relation table with a null in any column | |
-| a map with both authors, or neither | names them, and says which way out |
-| a labels table carrying a column named after a relation with a column over it | names the key it belongs under |
+| a key naming neither a parameter, a dimension nor a mapping | names the near miss |
+| a key naming an alias | names the dimension whose labels it takes |
+| a declared mapping with no source | names the `subject.mapping` key |
+| a mapping or a dimension with members whose table is short of a column | names the columns it needs |
+| a mapping or a dimension with members whose table holds a null | names the rows |
+| a labels table carrying a column named after a mapping of that dimension | names the key it belongs under |
 | a datetime label finer than a microsecond | names a label, and the rounding |
 | a table missing a declared dimension column, or `value` | names the columns needed |
 | a dimension's labels, or a column over it, of another type than its `dtype` | names both types, and the `dtype` to declare or the column to convert |
 | a label the dimension does not have | names the parameter and the strays |
 | two rows for one coordinate | |
-| a relation with two values for one key | |
-| a dimension carrying relations, with no labels | |
+| a mapping with two rows for one label of its subject | names the labels |
+| a dimension with members holding one tuple twice | names the tuples |
+| a mapping row for a tuple its dimension does not list | names the tuples |
 | a dimension nothing can supply labels for | names both ways to fix it |
-| a dimension the spec declares and the caller also supplies | names the entry and the colliding key |
-| a relation whose map the spec declares and the caller also supplies | names the map and the colliding column |
-| a declared map whose labels nothing supplies | names the map, and asks only for the labels |
-| a declared map keyed by something the labels do not carry | names the relation and the strays |
 | a column that is not the declared `dtype` | names both, and the entry the data would satisfy |
-| a parameter or a relation with no row at a coordinate, under the default `missing: refused` | names the first such coordinate and how many more have no row ([a missing row](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter)) |
+| a parameter, a mapping or a dimension with members with no row at a coordinate, under the default `missing: refused` | names the first such coordinate and how many more have no row ([a missing row](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter)) |
 | a `missing: 0` divisor parameter with no row where the spec divides by it | names the parameter and how many rows ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)) |
 | a constant term with no value where its comparison's row is built, from parameters none of which declares a `missing:` value | names the constraint and the parameters |
 
@@ -154,7 +156,8 @@ attaches**, after every check above:
 |---|---|
 | a dimension | `<dim>`: each label once, in position order, so a label's row is its position |
 | a parameter | its dimensions, then `value` |
-| a relation | the columns it declares |
+| a dimension with members | one column per member, each tuple once |
+| a mapping, as `subject.mapping` | the subject's columns, then one named after the mapping |
 
 An [archive](../howto/archiving.md) holds these tables under `sources/`, each
 with `specsolve_run` added, and each goes back into `sources` as it is.

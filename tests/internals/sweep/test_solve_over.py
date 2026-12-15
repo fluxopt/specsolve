@@ -307,4 +307,4 @@ class TestAWindowIsCutAsASingleSolveReads:
             pytest.raises(sps.errors.DataError, match=re.escape(match)) as refused,
         ):
             sps.solve_over(spec, sources(), axis)
-        assert 'in a parameter or a relation over' in str(refused.value), 'the message names the rewrite'
+        assert 'in a parameter over' in str(refused.value), 'the message names the rewrite'

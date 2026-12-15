@@ -57,7 +57,7 @@ from tests.linopy_lane.loader import (
     dimension_coords,
     given_rows,
     load_parameters,
-    refuse_relations_the_lane_does_not_build,
+    refuse_tables_the_lane_does_not_build,
 )
 from tests.linopy_lane.where import EvaluationContext
 
@@ -90,14 +90,14 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> linopy.Model:
             compile step, so neither lane accepts a file the other refuses.
         DataError: A source that is missing, unreadable, or the wrong shape, or
             one short of a row its ``missing:`` refuses.
-        OracleCannotBuildError: A relation shape this lane does not build — a
-            sum through a relation's value columns that is no map, or a
+        OracleCannotBuildError: A table shape this lane does not build — a
+            sum through a table's columns that is no map, or a
             partition grouped by a map keyed on more than the dimension it
             walks or by more than one column.
     """
     with note(f'while loading {_named(spec)}'):
         program = as_program(spec)
-        refuse_relations_the_lane_does_not_build(program)
+        refuse_tables_the_lane_does_not_build(program)
 
         tidy, _ = attach_sources(program, sources)
         master_coords, tables = dimension_coords(program, tidy)
@@ -145,7 +145,7 @@ def evaluate(
         written = as_spec(spec)
         node = expression_node(written, expression)
         program = as_program(written)
-        refuse_relations_the_lane_does_not_build(program)
+        refuse_tables_the_lane_does_not_build(program)
         tidy, _ = attach_sources(program, sources)
         master_coords, tables = dimension_coords(program, tidy)
         dataset = load_parameters(program, tidy, master_coords)

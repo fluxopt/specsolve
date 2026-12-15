@@ -2,13 +2,13 @@
 models:
   - &in_groups
     dimensions: {t: {dtype: int, ordered: true}, season: {dtype: str}}
-    relations: {season_of: {key: t, values: season}}
+    mappings: {t: {season: {dim: season}}}
     parameters: {usable: {dims: [t]}}
     variables:
       level: {dims: [t], where: usable > 0, bounds: {lower: 0, upper: 10}}
       take: {dims: [t], bounds: {lower: 0, upper: 10}}
     constraints:
-      link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0, within=season_of[season])'}
+      link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0, within=t[season])'}
     objective: {sense: maximize, expression: 'sum(take, over=t) - 1000 * sum(level, over=t)'}
   - &by_parameter
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
@@ -26,29 +26,29 @@ models:
     objective: {sense: maximize, expression: 'sum(sum(x, over=g), over=t)'}
   - &per_group_offset
     dimensions: {t: {dtype: int, ordered: true}, period: {dtype: int, ordered: true}}
-    relations: {period_of: {key: t, values: period}}
+    mappings: {t: {period: {dim: period}}}
     parameters: {lead: {dims: [period], dtype: int}, v: {dims: [t]}}
     variables: {p: {dims: [t], bounds: {lower: -100, upper: 100}}}
     constraints:
-      reads: {dims: [t], expression: 'p == shift(v, along=t, offset=lead, within=period_of[period], edge=0)'}
+      reads: {dims: [t], expression: 'p == shift(v, along=t, offset=lead, within=t[period], edge=0)'}
     objective: {sense: minimize, expression: sum(p)}
   - &per_group_offset_terms
     dimensions: {t: {dtype: int, ordered: true}, season: {dtype: str}}
-    relations: {season_of: {key: t, values: season, missing: absent}}
+    mappings: {t: {season: {dim: season, missing: absent}}}
     parameters: {lead: {dims: [season], dtype: int}, cap: {dims: [t]}}
     variables:
       level: {dims: [t], bounds: {lower: cap, upper: cap}}
       take: {dims: [t], bounds: {lower: 0, upper: 100}}
     constraints:
-      link: {dims: [t], expression: 'take <= shift(level, along=t, offset=lead, within=season_of[season], edge=0)'}
+      link: {dims: [t], expression: 'take <= shift(level, along=t, offset=lead, within=t[season], edge=0)'}
     objective: {sense: maximize, expression: 'sum(take, over=t)'}
   - &per_entity_and_per_group
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}, season: {dtype: str}}
-    relations: {season_of: {key: t, values: season}}
+    mappings: {t: {season: {dim: season}}}
     parameters: {lead: {dims: [g, season], dtype: int}, v: {dims: [g, t]}}
     variables: {p: {dims: [g, t], bounds: {lower: -100, upper: 100}}}
     constraints:
-      reads: {dims: [g, t], expression: 'p == shift(v, along=t, offset=lead, within=season_of[season], edge=0)'}
+      reads: {dims: [g, t], expression: 'p == shift(v, along=t, offset=lead, within=t[season], edge=0)'}
     objective: {sense: minimize, expression: sum(p)}
   - &orders
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
@@ -92,7 +92,7 @@ models:
 data:
   - &groupless
     t: [0, 1, 2, 3]
-    season_of: {t: [0, 1, 2], season: [s1, s1, s2]}
+    t.season: {t: [0, 1, 2], season: [s1, s1, s2]}
     season: [s1, s2]
   - &one_unit {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}}
   - &two_units
@@ -134,17 +134,17 @@ cases:
     spec: *in_groups
     sources:
       t: [0, 1, 2, 3]
-      season_of: {t: [0, 1, 2, 3], season: [s1, s1, s2, s2]}
+      t.season: {t: [0, 1, 2, 3], season: [s1, s1, s2, s2]}
       season: [s1, s2]
       usable: {t: [0, 1, 2, 3], value: [0.0, 1.0, 1.0, 1.0]}
     call: both
     lp: true
     expect: {rows: 3, objective: 10.0}
-  - id: a-coordinate-the-relation-sends-nowhere-is-absent-rather-than-vacated
+  - id: a-coordinate-the-mapping-sends-nowhere-is-absent-rather-than-vacated
     why: A snapshot in no season never had a predecessor to lose, so edge=0 does not speak for it (#1061).
     spec: *in_groups
     patch:
-      relations.season_of.missing: absent
+      mappings.t.season.missing: absent
       parameters: {}
       variables.level: {dims: [t], bounds: {lower: 0, upper: 10}}
     sources: *groupless
@@ -154,7 +154,7 @@ cases:
   - id: a-group-less-coordinate-stays-absent-under-a-condition-that-removes-nothing
     why: A condition that removes no row decides no row, with a presence table or without one.
     spec: *in_groups
-    patch: {relations.season_of.missing: absent}
+    patch: {mappings.t.season.missing: absent}
     sources: {<<: *groupless, usable: {t: [0, 1, 2, 3], value: [1.0, 1.0, 1.0, 1.0]}}
     call: both
     lp: true
@@ -171,7 +171,7 @@ cases:
     spec: *per_group_offset
     sources:
       t: [0, 1, 2, 3, 4, 5]
-      period_of: {t: [0, 1, 2, 3, 4, 5], period: [2030, 2030, 2030, 2050, 2050, 2050]}
+      t.period: {t: [0, 1, 2, 3, 4, 5], period: [2030, 2030, 2030, 2050, 2050, 2050]}
       period: [2030, 2050]
       lead: {period: [2030, 2050], value: [1, 2]}
       v: {t: [0, 1, 2, 3, 4, 5], value: [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]}
@@ -187,7 +187,7 @@ cases:
     spec: *per_group_offset_terms
     sources:
       t: [0, 1, 2, 3, 4, 5, 6]
-      season_of: {t: [0, 1, 2, 3, 4, 5], season: [s1, s1, s1, s2, s2, s2]}
+      t.season: {t: [0, 1, 2, 3, 4, 5], season: [s1, s1, s1, s2, s2, s2]}
       season: [s1, s2]
       lead: {season: [s1, s2], value: [1, 2]}
       cap: {t: [0, 1, 2, 3, 4, 5, 6], value: [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0]}
@@ -200,7 +200,7 @@ cases:
     sources:
       g: [a, b]
       t: [0, 1, 2, 3]
-      season_of: {t: [0, 1, 2, 3], season: [s1, s1, s2, s2]}
+      t.season: {t: [0, 1, 2, 3], season: [s1, s1, s2, s2]}
       season: [s1, s2]
       lead: {g: [a, a, b, b], season: [s1, s2, s1, s2], value: [1, 1, 1, 2]}
       v: {g: [a, a, a, a, b, b, b, b], t: [0, 1, 2, 3, 0, 1, 2, 3], value: [10.0, 20.0, 30.0, 40.0, 1.0, 2.0, 3.0, 4.0]}
@@ -284,7 +284,7 @@ cases:
     id: a-quoted-keyword-outside-a-kwarg-does-not-parse
     why: Quotes are for closed keywords in kwarg values, not for arithmetic.
     patch: {constraints.r: {dims: [t, wrap], expression: "x - 'wrap' <= 1"}}
-    expect: {raises: ValueError, says: Cannot parse the expression}
+    expect: {raises: ValueError, says: "'wrap' is a quoted keyword, which is allowed only as an operator argument"}
   - &bare
     id: the-bare-shift-refusal-names-the-pair-that-omits-the-row/bare
     why: edge=0 alone builds, solves and is wrong, so the refusal names where and the trap, and a where does not lift it.

@@ -20,7 +20,7 @@ def _ports(**replaced: object) -> dict[str, object]:
     return {
         'unit': ['a', 'b'],
         'port': [0, 1],
-        'home': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
+        'unit.port': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
         'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': 1.0}),
         'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
     } | replaced
