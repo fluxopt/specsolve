@@ -6,7 +6,7 @@ InternalColumn conventions, relied on by the engine:
 table                columns
 ===================  ==========================================
 dimension table      ``InternalColumn.LABEL``, ``POSITION``
-relation table       its declared columns, each under its own name
+mapping table        its columns, each under its own name; null where a mapping gives none
 parameter table      ``dims…``, ``value``
 variable table       ``dims…``, ``InternalColumn.COL``
 ===================  ==========================================
@@ -30,7 +30,7 @@ from specsolve._engine import positional
 from specsolve._engine.attaching import refuse_a_negative_window
 from specsolve._engine.conditions import Carrier, falsy_if_null, narrowed, query_condition
 from specsolve._engine.indices import admitted
-from specsolve._engine.relations import landed, mapping, walk_join
+from specsolve._engine.tables import landed, mapping, walk_join
 from specsolve._engine.scope import Scope, missing_value
 from specsolve._engine.shifts import shift_keys, translate_term, window_term
 from specsolve._engine.terms import (
@@ -462,9 +462,9 @@ class QueryBuilder:
         return self._empty_sums(summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable))
 
     def _group_term(self, p: Term, columns: program.JoinColumns, context: str) -> Term:
-        """Relabel the dimensions the join drops to the ones it adds, through its relation.
+        """Relabel the dimensions the join drops to the ones it adds, through its table.
 
-        No aggregate, as for [`_sum_term`][]: a keyed relation neither
+        No aggregate, as for [`_sum_term`][]: a keyed table neither
         duplicates nor drops a term, and a bare one fans out into the
         many-to-many sum.
         """
@@ -479,9 +479,9 @@ class QueryBuilder:
 
         An empty sum is zero, not a gap, and [`coverage.constant_query`][]
         cannot tell the two apart, so the zero is written here: a dimension
-        with no labels, a group its relation maps no label to, a window of
+        with no labels, a group its table maps no label to, a window of
         width zero or over no row, and a label a ``cases:`` region leaves out
-        all land nowhere. Asked of the term rather than the relation for that
+        all land nowhere. Asked of the term rather than the table for that
         last reason. A `missing: 0` parameter short of a label leaves the sum one
         term fewer. Only for a constant term: a sum of no variable has no column
         to put a zero on, and its row stands on its constants alone. A zero
@@ -524,12 +524,12 @@ class QueryBuilder:
         """Where a lookup's variables exist, joined on the fine dimensions they now span, as [`Presence`][] requires.
 
         [`_remap_term`][]'s inner join swallows both the operand's absence and
-        the relation's; unreported, the row survives to assert ``x <= 0`` where
+        the table's; unreported, the row survives to assert ``x <= 0`` where
         the model said nothing.
         """
         joined = tuple(a.dim(role) for role in a.kept)
         fine = (*joined, *a.added_dims)
-        table = mapping(self.scope.attached.relations, a)
+        table = mapping(self.scope.attached.tables, a)
         reachable = landed(table, a).unique()
         if not p.presences:
             total = self.scope.attached.product_size(fine)
@@ -552,8 +552,8 @@ class QueryBuilder:
         return tuple(pulled(x) for x in p.presences)
 
     def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
-        table, dims = walk_join(p.table, mapping(self.scope.attached.relations, columns), columns, p.dims, p.carried)
+        """Trade the dimensions *columns* drops for the ones it adds, through its table."""
+        table, dims = walk_join(p.table, mapping(self.scope.attached.tables, columns), columns, p.dims, p.carried)
         return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
 
 
@@ -607,7 +607,7 @@ class _ExpressionWalk:
         if isinstance(e, program.Sum):
             if isinstance(e.operand, program.Join) and e.operand.columns.axes:
                 join = e.operand
-                assert e.over == join.columns.axes, 'a sum through a relation sums exactly the axes its join opens'
+                assert e.over == join.columns.axes, 'a sum through a table sums exactly the axes its join opens'
                 columns = join.columns
                 return self._shaped(
                     e,

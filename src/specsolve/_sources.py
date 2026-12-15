@@ -28,19 +28,49 @@ from specsolve.errors import DataError
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from mathspec.program import Dimension, Parameter, Program, Relation
+    from mathspec.program import Parameter, Program
 
     from specsolve._clock import Lap
     from specsolve._inputs import Label, Source
 
 
-def attachable(program: Program) -> dict[str, Parameter | Dimension | Relation]:
-    """Every name data may be attached to — declared parameters, dimensions and relations, one flat namespace."""
-    return {**program.parameters, **program.dimensions, **program.relations}
+def attachable(program: Program) -> frozenset[str]:
+    """Every name data may be attached to: a parameter, a dimension that is no alias, and a mapping as ``subject.mapping``."""
+    return frozenset(
+        (
+            *program.parameters,
+            *(name for name, d in program.dimensions.items() if d.alias is None),
+            *(source for _, source, _ in mapping_sources(program)),
+        )
+    )
+
+
+def mapping_sources(program: Program) -> tuple[tuple[str, str, str], ...]:
+    """Each mapping of *program* as ``(subject, source, mapping)``, its source named ``subject.mapping``."""
+    return tuple(
+        (subject, f'{subject}.{mapping}', mapping) for subject in program.tables for mapping in program.mappings_of(subject)
+    )
+
+
+def subject_key(program: Program, subject: str) -> tuple[str, ...]:
+    """The columns a row of *subject*'s data is identified by: its members, or the dimension itself."""
+    return program.dimensions[subject].over or (subject,)
+
+
+def mapping_columns(program: Program, subject: str, mapping: str) -> tuple[tuple[str, str], ...]:
+    """The columns of the source of *subject*'s *mapping*, ``(column, dimension)``: the subject's key, then the mapping."""
+    return (*((c, c) for c in subject_key(program, subject)), (mapping, program.tables[subject].dim(mapping)))
+
+
+def table_sources(program: Program) -> dict[str, tuple[tuple[str, str], ...]]:
+    """Each source of rows over labels, by name: a dimension's tuples and each mapping, as ``(column, dimension)``."""
+    return {name: tuple((m, m) for m in d.over) for name, d in program.dimensions.items() if d.over} | {
+        source: mapping_columns(program, subject, mapping) for subject, source, mapping in mapping_sources(program)
+    }
 
 
 def refuse_unknown_sources(program: Program, data: Mapping[str, object]) -> None:
-    """Refuse a key of *data* that names no parameter, dimension or relation *program* declares.
+    """Refuse a key of *data* that names no parameter, dimension or mapping *program* declares.
 
     Raises:
         DataError: A key naming nothing the spec declares.
@@ -62,8 +92,10 @@ def tidy_sources(
 
     Every source comes back as a table in memory: a parameter as tidy
     ``(dims…, value)``, a dimension as ``(dim)``, its labels in the order they
-    arrived, which is the order ``shift`` counts, and a relation as one column
-    per declared column. They
+    arrived, which is the order ``shift`` counts, a dimension with members as
+    one column per member and one row per tuple, and a mapping as the key of
+    its subject and one column named after the mapping. An alias has no
+    table. They
     are the tables [`tidy`][specsolve._api.tidy] returns and an archive holds
     under ``sources/``. A dimension's labels are of its declared ``dtype``,
     ``str`` unless declared, and so is every column over it. Two types are
@@ -83,7 +115,7 @@ def tidy_sources(
         program: The compiled spec.
         data: The caller's sources, by the name each is declared under.
         lap: Ends a lap of ``tidy`` after each step: ``read``, every path read
-            at once, and ``shape``, one per dimension, relation and parameter
+            at once, and ``shape``, one per dimension, mapping and parameter
             and a last one for the refusal that needs every source read. The
             parameters' lazy shaping runs before the first parameter's check,
             and is in its row.
@@ -93,35 +125,39 @@ def tidy_sources(
 
     Raises:
         DataError: A key naming nothing the spec declares; a declared
-            dimension, relation or parameter with no data; a source no reader
+            dimension, mapping or parameter with no data; a source no reader
             accepts or short of the columns its entry needs; a dimension's
             labels of another type than its ``dtype``, or holding one twice; a
             parameter with a null or NaN value, or a column of another type
-            than it declares; a relation with a null; a column over a
+            than it declares; a mapping or a tuple with a null; a column over a
             dimension holding another kind of label than its labels; or a
             datetime label finer than a microsecond, or in another time zone
             than its dimension's labels.
     """
     earlier = last or {}
     refuse_unknown_sources(program, data)
-    _refuse_unsupplied_or_misplaced_relations(program, data)
+    _refuse_unsupplied_or_misplaced_mappings(program, data)
     data = _read_paths_at_once(program, {name: source for name, source in data.items() if name not in kept})
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
     for dname, declared in program.dimensions.items():
-        if dname in data:
+        if dname in data and not declared.over:
             sources[dname] = _labels_table(data[dname], dname, declared.dtype)
             labels_by_dimension[dname] = sources[dname][dname]
             lap('tidy', 'shape', dname)
-    relations: dict[str, pl.DataFrame] = {}
-    for name, relation in program.relations.items():
-        relations[name] = _read_relation(data[name], name, relation, labels_by_dimension)
-        lap('tidy', 'shape', name)
-    for dname in program.dimensions:
-        if dname not in sources and (authors := [f'sources[{name!r}]' for name in _relations_over(program, dname)]):
-            raise DataError(_relation_needs_labels_message(dname, authors))
-    sources |= relations
+    for dname, declared in program.dimensions.items():
+        if declared.alias is not None and declared.alias in labels_by_dimension:
+            labels_by_dimension[dname] = labels_by_dimension[declared.alias].rename(dname)
+    for dname, declared in program.dimensions.items():
+        if dname in data and declared.over:
+            columns = tuple((m, m) for m in declared.over)
+            sources[dname] = _read_rows(data[dname], f"dimension '{dname}'", columns, labels_by_dimension)
+            lap('tidy', 'shape', dname)
+    for subject, source, mapping in mapping_sources(program):
+        columns = mapping_columns(program, subject, mapping)
+        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, labels_by_dimension)
+        lap('tidy', 'shape', source)
 
     shaped: dict[str, pl.LazyFrame] = {}
     for pname, pdef in program.parameters.items():
@@ -137,8 +173,8 @@ def tidy_sources(
         sources[pname] = checked_parameter(pname, pdef, shaped[pname], labels_by_dimension)
         lap('tidy', 'shape', pname)
 
-    for dname in program.dimensions:
-        if dname not in sources:
+    for dname, declared in program.dimensions.items():
+        if dname not in sources and declared.alias is None:
             raise DataError(_no_labels_source_message(dname))
     lap('tidy', 'shape', None)
 
@@ -154,8 +190,8 @@ def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[st
     names the missing column refuses it.
     """
     wanted = (
-        {name: [name] for name in program.dimensions}
-        | {name: list(relation.roles) for name, relation in program.relations.items()}
+        {name: list(subject_key(program, name)) for name in program.dimensions}
+        | {source: [c for c, _ in mapping_columns(program, subject, m)] for subject, source, m in mapping_sources(program)}
         | {name: [*p.dims, PublicColumn.VALUE] for name, p in program.parameters.items()}
     )
     scans: dict[str, pl.LazyFrame] = {}
@@ -174,7 +210,7 @@ def _unknown_source_keys_message(keys: Iterable[str], known: Iterable[str]) -> s
     unknown = sorted(keys)
     lead = f'source key {unknown[0]!r} names' if len(unknown) == 1 else f'source keys {unknown} name'
     return (
-        f'{lead} neither a parameter, a dimension nor a relation this spec declares. '
+        f'{lead} neither a parameter, a dimension nor a mapping this spec declares. '
         f'{did_you_mean(unknown[0], known, label="Declared")} Pass only what the '
         f'spec takes — a table carrying more than that is filtered here, not attached.'
     )
@@ -195,20 +231,8 @@ def _no_labels_source_message(dim: str) -> str:
     )
 
 
-def _relation_needs_labels_message(dim: str, authors: Iterable[str]) -> str:
-    """A dimension whose relations have an author and whose labels have none."""
-    declared = ', '.join(sorted(authors))
-    return (
-        f"dimension '{dim}' has its maps ({declared}) but no labels of its own, so nothing says "
-        f'which of its labels exist. A relation is a table over the dimension, not the dimension '
-        f"itself — it may omit labels, and its row order is arbitrary. Pass the labels of '{dim}' "
-        f"under key '{dim}': every relation column over it is checked against them, and a label no "
-        f'row mentions is unmapped.'
-    )
-
-
 # ---------------------------------------------------------------------------
-# dimensions and relations
+# dimensions and mappings
 # ---------------------------------------------------------------------------
 
 
@@ -247,7 +271,7 @@ def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> 
     """
     if dim not in data:
         raise DataError(_no_labels_source_message(dim))
-    _refuse_a_relation_on_the_labels(program, dim, data[dim])
+    _refuse_a_mapping_on_the_labels(program, dim, data[dim])
     return _labels_table(data[dim], dim, program.dimensions[dim].dtype)[dim]
 
 
@@ -354,27 +378,34 @@ def _not_labels(dim: str, values: object) -> str:
     )
 
 
-def _refuse_unsupplied_or_misplaced_relations(program: Program, data: Mapping[str, Source]) -> None:
-    """Refuse a relation nothing supplies, and a relation column carried beside a dimension's labels."""
-    for name, relation in program.relations.items():
-        if name not in data:
-            raise DataError(_unsupplied_relation_message(name, relation))
-
-    for dim in program.dimensions:
-        if dim in data:
-            _refuse_a_relation_on_the_labels(program, dim, data[dim])
-
-
-def _refuse_a_relation_on_the_labels(program: Program, dim: str, source: Source) -> None:
-    """Refuse the labels *source* of *dim* where it carries a column named for a relation over *dim*."""
-    carried = _column_names(source, dim)
-    for name in _relations_over(program, dim):
-        if name in carried:
+def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str, Source]) -> None:
+    """Refuse a mapping nothing supplies, a source for an alias, and a mapping carried beside its subject's labels."""
+    for subject, source, mapping in mapping_sources(program):
+        if source not in data:
+            columns = [c for c, _ in mapping_columns(program, subject, mapping)]
             raise DataError(
-                f"the labels table of dimension '{dim}' carries a '{name}' column, and '{name}' "
-                f"is a relation with a column over '{dim}'. A relation is supplied under its own key, not "
-                f'beside the labels of a dimension it runs over: pass it as sources[{name!r}], a table of '
-                f'the rows it holds.'
+                f"no data provided for mapping '{source}'. Pass it under key '{source}' as a table with columns "
+                f'{columns}: one row per label of {subject!r} it maps, and no row for one it gives no label.'
+            )
+    for dim, declared in program.dimensions.items():
+        if declared.alias is not None and dim in data:
+            raise DataError(
+                f"dimension '{dim}' is an alias of '{declared.alias}' and takes its labels from it, so it has no "
+                f"source. Drop sources[{dim!r}]."
+            )
+        if dim in data and not declared.over:
+            _refuse_a_mapping_on_the_labels(program, dim, data[dim])
+
+
+def _refuse_a_mapping_on_the_labels(program: Program, dim: str, source: Source) -> None:
+    """Refuse the labels *source* of *dim* where it carries a column named for a mapping of *dim*."""
+    carried = _column_names(source, dim)
+    for mapping in program.mappings_of(dim):
+        if mapping in carried:
+            raise DataError(
+                f"the labels table of dimension '{dim}' carries a '{mapping}' column, and '{mapping}' is a "
+                f"mapping of '{dim}'. A mapping is supplied under its own key, not beside the labels of its "
+                f"subject: pass sources['{dim}.{mapping}'], a table of '{dim}' and '{mapping}'."
             )
 
 
@@ -471,74 +502,46 @@ def _refuse_another_clock(owner: str, column: str, dim: str, given: pl.DataType,
         )
 
 
-def _relations_over(program: Program, dim: str) -> tuple[str, ...]:
-    """The relations with a column over *dim*, in entry order."""
-    return tuple(name for name, lk in program.relations.items() if any(over == dim for _, over in lk.columns))
-
-
-def _unsupplied_relation_message(name: str, relation: Relation) -> str:
-    """A relation nothing gives a table for."""
-    rows = f'one row per {list(relation.key)} it maps' if relation.values else 'one row per tuple it relates'
-    return (
-        f"no data provided for relation '{name}'. Pass it under key '{name}' as a table with "
-        f'columns {list(relation.roles)} — {rows}, and no row for one it does not.'
-    )
-
-
 def _column_names(source: Source, dim: str) -> frozenset[str]:
     """What a supplied labels table carries, or nothing where it is a bare label sequence."""
     table = as_table(source, (dim,))
     return frozenset(table.collect_schema().names()) if table is not None else frozenset()
 
 
-def _read_relation(
-    source: Source, name: str, relation: Relation, labels_by_dimension: Mapping[str, pl.Series]
+def _read_rows(
+    source: Source, owner: str, columns: tuple[tuple[str, str], ...], labels_by_dimension: Mapping[str, pl.Series]
 ) -> pl.DataFrame:
-    """One supplied relation as the table both lanes read: one column per declared column, under its own name.
+    """The tuples of a dimension with members, or a mapping, as the table both lanes read: one column per label column.
 
-    A column is read in its dimension's label type, from *labels_by_dimension*.
+    *columns* are ``(column, dimension)``. A column is read in its
+    dimension's label type, from *labels_by_dimension*.
 
     Raises:
-        DataError: A source no reader accepts, a table short of a column,
-            carrying a null, or holding a row twice.
+        DataError: A source no reader accepts, a table short of a column, or
+            one carrying a null.
     """
-    roles = list(relation.roles)
-    table = as_table(source, tuple(roles))
+    names = [c for c, _ in columns]
+    table = as_table(source, tuple(names))
     if table is None:
         raise DataError(
-            f"relation '{name}': cannot adapt {type(source).__name__} to a table — pass any "
-            f'table polars can read with columns {roles} (polars, pyarrow, pandas), or a parquet '
-            f'path.'
+            f'{owner}: cannot adapt {type(source).__name__} to a table — pass any table polars can read with '
+            f'columns {names} (polars, pyarrow, pandas), or a parquet path.'
         )
     available = table.collect_schema().names()
-    if any(c not in available for c in roles):
-        keyed = (
-            f'{list(relation.key)} is the key it is single-valued per'
-            if relation.values
-            else 'it is a bare relation, every column in its key'
-        )
-        raise DataError(
-            f"relation '{name}' must carry a column per column it declares, {roles} (has "
-            f'{list(available)}). {keyed}, and every column is over a dimension of its own.'
-        )
-    owner = f"relation '{name}'"
-    rows = in_microseconds(
-        table.select(*roles).pipe(collected), owner, _over_datetimes(relation.columns, labels_by_dimension)
-    )
-    rows = _typed_as_labels(owner, rows, relation.columns, labels_by_dimension)
+    if any(c not in available for c in names):
+        raise DataError(f'{owner} must carry the columns {names} (has {list(available)}).')
+    rows = in_microseconds(table.select(*names).pipe(collected), owner, _over_datetimes(columns, labels_by_dimension))
+    rows = _typed_as_labels(owner, rows, columns, labels_by_dimension)
 
-    nulls = rows.filter(pl.any_horizontal(pl.col(c).is_null() for c in roles))
+    nulls = rows.filter(pl.any_horizontal(pl.col(c).is_null() for c in names))
     if nulls.height:
-        columns = [c for c in roles if nulls[c].null_count()]
-        where = repr(columns[0]) if len(columns) == 1 else str(columns)
-        shown = coordinates_text(roles, nulls.head(5).rows())
+        held = [c for c in names if nulls[c].null_count()]
+        where = repr(held[0]) if len(held) == 1 else str(held)
+        shown = coordinates_text(names, nulls.head(5).rows())
         raise DataError(
-            f"relation '{name}' carries {nulls.height} row(s) with a null in {where}: {shown}. A relation "
-            f'is partial by leaving a row out, not by relating a label to nothing — drop the row and '
-            f'the label is unmapped, which is what every operator reading the relation already '
-            f'means by it.'
+            f'{owner} carries {nulls.height} row(s) with a null in {where}: {shown}. A label with no label in a '
+            f'mapping is a row left out, not a row holding nothing: drop the row.'
         )
-
     return rows
 
 

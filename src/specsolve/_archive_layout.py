@@ -36,6 +36,7 @@ from specsolve._answer.outputs import OUTPUT_KINDS
 from specsolve._collect import collected
 from specsolve._inputs import as_program
 from specsolve._names import RESERVED_PREFIX, InternalColumn, PublicColumn
+from specsolve._sources import table_sources
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -58,7 +59,7 @@ ANSWER_DIR = 'answer'
 #: change to what an archive writes, ``catalog.parquet`` included, raises
 #: [`ANSWER_LAYOUT`][specsolve._answer.layout.ANSWER_LAYOUT] instead.
 #: Stamped in the archive's own ``format.json``.
-INPUTS_LAYOUT = 4
+INPUTS_LAYOUT = 5
 
 
 def check_the_target(out: Path, *, resumable: bool = False) -> None:
@@ -286,7 +287,7 @@ def _answered_under(under: str) -> dict[str, list[str]]:
 _STORED_UNDER = MappingProxyType(
     {
         'dimension': [SOURCES_DIR],
-        'relation': [SOURCES_DIR],
+        'mapping': [SOURCES_DIR],
         'parameter': [SOURCES_DIR],
         **_answered_under(ANSWER_DIR),
     }
@@ -369,10 +370,13 @@ def _declared_files(
     program: Program,
 ) -> Iterator[tuple[str, str, str | None, str | None, Sequence[tuple[str, str]]]]:
     """``(name, kind, description, dtype, (column, dim) pairs)`` per name, in the order the spec declares them."""
+    rows = table_sources(program)
     for name, dimension in program.dimensions.items():
-        yield name, 'dimension', dimension.description, dimension.dtype, [(name, name)]
-    for name, relation in program.relations.items():
-        yield name, 'relation', relation.description, None, relation.columns
+        if dimension.alias is None:
+            yield name, 'dimension', dimension.description, dimension.dtype, rows.get(name, [(name, name)])
+    for name, columns in rows.items():
+        if name not in program.dimensions:
+            yield name, 'mapping', None, None, columns
     for name, parameter in program.parameters.items():
         yield name, 'parameter', parameter.description, parameter.dtype, [(d, d) for d in parameter.dims]
     answered = {'variable': program.variables, 'constraint': program.constraints, 'expression': program.expressions}

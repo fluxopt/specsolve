@@ -50,10 +50,10 @@ def coordinates_text(dims: Sequence[str], rows: Iterable[Sequence[object]]) -> s
 
 
 def missing_row_message(kind: str, name: str, coordinate: str, missing: int) -> str:
-    """The message for a parameter or a relation with no row at a coordinate, where the spec refuses a missing row."""
+    """The message for a parameter, a mapping or a dimension's tuples with no row at a coordinate, where the spec refuses that."""
     more = f', and {missing - 1} more coordinates have no row' if missing > 1 else ''
-    if kind == 'relation':
-        ways = '  Declare `missing: absent` on the relation, if a key with no row is meant.'
+    if kind in ('mapping', 'dimension'):
+        ways = f'  Declare `missing: absent` on the {kind}, if a key with no row is meant.'
     else:
         ways = (
             '  Declare `missing: absent`, if the parameter does not exist there.\n'

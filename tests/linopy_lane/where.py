@@ -22,10 +22,13 @@ from mathspec import program
 from specsolve._messages import position_out_of_range_message, short_groups_message
 from specsolve.errors import DataError
 from tests.linopy_lane import absence
+from tests.linopy_lane.loader import table_array
 from tests.linopy_lane.operators import _grouped, operator_at
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
+
+    import pandas as pd
 
     import linopy
     import pandas as pd
@@ -44,17 +47,17 @@ _CONDITION_OPS: dict[str, Callable[[Any, Any], Any]] = {
 
 @dataclass(frozen=True)
 class EvaluationContext:
-    """Everything evaluating a program node needs beyond the node: the data, the axes, the model, the relations, the program.
+    """Everything evaluating a program node needs beyond the node: the data, the axes, the model, the tables, the program.
 
-    ``relations`` carries one array per value column, keyed by its relation's
-    name and its own, over the dimensions the key names — what a condition on a
-    relation and a grouped operator both read instead of the parameter dataset.
+    ``tables`` carries each dimension's table, which a condition on a table and
+    a grouped operator read instead of the parameter dataset
+    (:func:`~tests.linopy_lane.loader.table_array`).
     """
 
     dataset: xr.Dataset
     master_coords: Mapping[str, pd.Index]
     model: linopy.Model
-    relations: Mapping[tuple[str, str], xr.DataArray]
+    tables: Mapping[str, pd.DataFrame]
     program: program.Program
     #: Whether *model* is solved and the program is read at its solution — a
     #: variable is then its ``.solution`` and ``dual(c)`` the constraint's
@@ -147,7 +150,7 @@ def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
         if node.partition is not None:
             by = node.partition.name
             (column,) = node.partition.grouped
-            arr = _group_offsets(node, by, bound_relation(by, column, ctx.relations), np.asarray(labels))
+            arr = _group_offsets(node, by, read_column(ctx, by, node.partition.table.key, column), np.asarray(labels))
             return (_CONDITION_OPS[node.op](arr, 0) & arr.notnull()).fillna(value=False).astype(bool)
         at = node.position + len(labels) if node.position < 0 else node.position
         if not 0 <= at < len(labels):
@@ -155,18 +158,21 @@ def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
         arr = xr.DataArray(np.arange(len(labels)), coords={node.name: labels}, dims=[node.name])
         return _CONDITION_OPS[node.op](arr, at).astype(bool)
 
-    if isinstance(node, program.RelationComparison):
-        arr = bound_relation(node.name, node.column, ctx.relations)
+    if isinstance(node, program.TableComparison):
+        arr = read_column(ctx, node.name, ctx.program.table(node.name, node.dims).key, node.column)
         return (_CONDITION_OPS[node.op](arr, node.value) & arr.notnull()).fillna(value=False).astype(bool)
 
-    if isinstance(node, program.RelationPairComparison):
-        left = bound_relation(node.name, node.column, ctx.relations)
-        right = bound_relation(node.other, node.other_column, ctx.relations)
+    if isinstance(node, program.TablePairComparison):
+        left = read_column(ctx, node.name, ctx.program.table(node.name, node.dims).key, node.column)
+        right = read_column(ctx, node.other, ctx.program.table(node.other, node.dims).key, node.other_column)
         defined = left.notnull() & right.notnull()
         return (_CONDITION_OPS[node.op](left, right) & defined).fillna(value=False).astype(bool)
 
-    if isinstance(node, program.RelationDefined):
-        return _relation_has_a_row(node, ctx)
+    if isinstance(node, program.TableDefined):
+        key = ctx.program.table(node.name, node.dims).key
+        if node.column is None:
+            return read_column(ctx, node.name, key, '') > 0
+        return read_column(ctx, node.name, key, node.column).notnull()
 
     if isinstance(node, program.ConditionReference):
         return evaluate(node.body)
@@ -203,10 +209,10 @@ def _value(side: program.Expression, ctx: EvaluationContext) -> xr.DataArray:
 
 
 def _joined(node: program.JoinedCondition, ctx: EvaluationContext) -> xr.DataArray:
-    """Where the operand holds at the coordinate the relation's row reads, for each row of the relation.
+    """Where the operand holds at the coordinate the table's row reads, for each row of the table.
 
-    The expression ``at`` answers, so the condition is read through the relation
-    as an array is. A coordinate the relation has no row for reads the
+    The expression ``at`` answers, so the condition is read through the table
+    as an array is. A coordinate the table has no row for reads the
     absence ``at`` leaves there, which is false in a condition.
     """
     # in-function: the builder imports this module
@@ -248,7 +254,7 @@ def _group_offsets(node: program.DimensionPosition, by: str, groups: xr.DataArra
     """Each coordinate's distance from the boundary of *its own* group.
 
     Zero marks the coordinate the position names, so every comparator reads the
-    same as it does ungrouped. ``nan`` where the relation sends a coordinate
+    same as it does ungrouped. ``nan`` where the table sends a coordinate
     nowhere: in no group, so no group's boundary.
 
     Raises:
@@ -264,35 +270,9 @@ def _group_offsets(node: program.DimensionPosition, by: str, groups: xr.DataArra
     return partition.within.where(partition.grouped) - target
 
 
-def _relation_has_a_row(node: program.RelationDefined, ctx: EvaluationContext) -> xr.DataArray:
-    """Where the relation holds a row at the frame's coordinates.
-
-    The arrays are padded to the key's whole product, so a key the table leaves
-    out is null in every column; a row it does hold carries at least one value,
-    a column left null in it being a value the model reads as absent. A bare
-    relation has no value column to ask, and arrives as its membership over
-    the key's roles instead, which the entry reads at its dimensions.
-    """
-    relation = ctx.program.relations[node.name]
-    if not relation.values:
-        membership = bound_relation(node.name, '', ctx.relations)
-        return membership.rename({role: relation.dim(role) for role in relation.key if relation.dim(role) != role}) > 0
-    return reduce(
-        operator.or_, (bound_relation(node.name, column, ctx.relations).notnull() for column in relation.values)
-    )
-
-
-def unbound_relation_message(name: str) -> str:
-    """A declared relation read with no attached map."""
-    return f"relation '{name}' has no attached values. Pass it under key '{name}' as a table of the rows it holds."
-
-
-def bound_relation(name: str, column: str, relations: Mapping[tuple[str, str], xr.DataArray]) -> xr.DataArray:
-    """One value column of a map as an array over the dimensions its key names."""
-    try:
-        return relations[name, column]
-    except KeyError:
-        raise DataError(unbound_relation_message(name)) from None
+def read_column(ctx: EvaluationContext, name: str, key: Sequence[str], column: str) -> xr.DataArray:
+    """Column *column* of table *name* over the dimensions *key* names; ``''`` for where the table has a row."""
+    return table_array(ctx.tables, ctx.master_coords, name, key, column)
 
 
 def as_linopy_mask(mask: xr.DataArray) -> xr.DataArray | None:

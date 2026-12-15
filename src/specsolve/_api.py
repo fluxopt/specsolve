@@ -119,8 +119,9 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
         Each dimension as ``(dim)``: its labels once each, in the order
         ``shift`` counts, so a label's row is its position. The labels
         of a ``str`` dimension are ``String``, whatever encoding they arrived
-        in. Each parameter as ``(dims…, value)`` and each relation as the
-        columns it declares. Every other column is in the type it arrived in,
+        in. A dimension with members as one column per member, each tuple
+        once. Each parameter as ``(dims…, value)`` and each mapping, under
+        ``subject.mapping``, as its subject's key and its own column. Every other column is in the type it arrived in,
         a datetime in microseconds.
 
     Raises:
@@ -147,7 +148,7 @@ def attach_sources(
         last: What an earlier call returned, before the sources named
             *changed* were replaced. A parameter that replacement leaves alone
             ([`_unchanged`][]) is taken from it as it is: neither read nor
-            checked again, and with no lap. Dimensions, relations and the
+            checked again, and with no lap. Dimensions, mappings and the
             assumptions are read and checked every time, and a dimension
             whose labels were read otherwise than in *last* counts as
             changed.
@@ -203,7 +204,7 @@ def _refuse_a_decision(program: Program) -> None:
     if not declared:
         return
     raise SpecsolveError(
-        f'evaluate takes a spec with no variables — dimensions, parameters, relations and expressions, '
+        f'evaluate takes a spec with no variables — dimensions, parameters, mappings and expressions, '
         f'evaluated as arithmetic. This one declares {", ".join(declared)}, which makes it a problem to solve: a '
         f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
         f'drop the decision to evaluate the arithmetic that remains.'
@@ -213,7 +214,7 @@ def _refuse_a_decision(program: Program) -> None:
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:
     """The value of *expression* over a spec with no variables — arithmetic, no solver.
 
-    A spec with only dimensions, parameters, relations and ``expressions:``
+    A spec with only dimensions, parameters, mappings and ``expressions:``
     is a calculation: each expression reads only the attached data. This
     attaches *sources* and values one expression, the way
     [`evaluate`][specsolve._answer.result.Result.evaluate] does at a
@@ -791,13 +792,13 @@ class Model:
         what a solver is handed. An entry's seconds are its own: they hold when the
         entries build in another order. An update that gives only new numbers
         logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
-        path read at once, and ``shape``, one row per dimension, relation and
+        path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
         with no entry for the refusal that needs every source read. The
-        attach's steps are ``encode``, one row per relation and parameter,
+        attach's steps are ``encode``, one row per table and parameter,
         its labels turned into its dimensions' own type; ``content``, one row
-        per relation and parameter, checked to hold only its dimensions'
+        per table and parameter, checked to hold only its dimensions'
         labels, no coordinate twice, and a row wherever it refuses to lack
         one; ``fill``, the missing rows a divisor reads written in;
         ``specialize``, each condition the data decides read once and the

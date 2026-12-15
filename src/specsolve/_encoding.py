@@ -21,13 +21,13 @@ from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sources import checked_parameter, parameter_table
+from specsolve._sources import checked_parameter, mapping_columns, parameter_table, subject_key
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
 
-    from mathspec.program import Program, Relation
+    from mathspec.program import Program
 
     from specsolve._clock import Lap
     from specsolve._inputs import Source
@@ -53,7 +53,7 @@ def encoded(
         program: The compiled spec.
         tidy: Its sources, as [`tidy_sources`][specsolve._sources.tidy_sources] returns them.
         lap: Ends a lap of ``attach`` after each step: ``encode`` and
-            ``content``, one of each per relation and per parameter.
+            ``content``, one of each per table and per parameter.
         last: What an earlier [`attach`][specsolve._engine.attaching.attach] returned.
         kept: Parameters taken from *last* as it left them, filled and with
             the coordinates the data gave: a kept parameter is neither encoded
@@ -61,16 +61,15 @@ def encoded(
             to hold the labels it had in *last*.
 
     Raises:
-        DataError: A relation or a parameter holding a label its dimension
-            lacks or one coordinate twice, or lacking a row where it declares
-            ``missing: refused``.
+        DataError: A mapping, a dimension's tuples or a parameter holding a
+            label its dimension lacks or one coordinate twice, or lacking a
+            row where it declares ``missing: refused``.
     """
-    dimensions = {d: Dimension.of(d, tidy[d][d]) for d in program.dimensions}
-    relations: dict[str, pl.DataFrame] = {}
-    for name, relation in program.relations.items():
-        relations[name] = _in_dimension_types(tidy[name], relation.columns, dimensions)
+    dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
+    tables: dict[str, pl.DataFrame] = {}
+    for name in program.tables:
+        tables[name] = _table(program, name, tidy, dimensions)
         lap('attach', 'encode', name)
-        _refuse_a_relation_that_does_not_fit(name, relation, tidy[name], relations[name], dimensions)
         lap('attach', 'content', name)
     parameters: dict[str, pl.LazyFrame] = {}
     rows: dict[str, int] = {}
@@ -92,7 +91,7 @@ def encoded(
     return AttachedSources(
         parameters=parameters,
         dimensions=dimensions,
-        relations={name: table.lazy() for name, table in relations.items()},
+        tables={name: table.lazy() for name, table in tables.items()},
         parameter_rows=rows,
         program=program,
         given=given,
@@ -142,41 +141,90 @@ def _in_dimension_types(
     return table.with_columns(casts) if casts else table
 
 
-def _refuse_a_relation_that_does_not_fit(
-    name: str, relation: Relation, tidy: pl.DataFrame, rows: pl.DataFrame, dimensions: Mapping[str, Dimension]
-) -> None:
-    """Refuse a relation holding a key twice, a label its column's dimension lacks, or no row where it refuses that.
+def labels_of(program: Program, tidy: Mapping[str, pl.DataFrame], dim: str) -> pl.Series:
+    """The labels of *dim* as they arrived: its own, its aliased dimension's, or one per tuple of its members.
+
+    The label of a tuple is its member labels in the order of the members,
+    written ``(out, u1)``.
+    """
+    declared = program.dimensions[dim]
+    if declared.alias is not None:
+        return labels_of(program, tidy, declared.alias).rename(dim)
+    if not declared.over:
+        return tidy[dim][dim]
+    members = [pl.col(m).cast(pl.String) for m in declared.over]
+    return tidy[dim].select(pl.format(f'({", ".join("{}" for _ in members)})', *members).alias(dim)).to_series()
+
+
+def _table(
+    program: Program, name: str, tidy: Mapping[str, pl.DataFrame], dimensions: Mapping[str, Dimension]
+) -> pl.DataFrame:
+    """The table of dimension *name*, one row per label and one column per column of it, in the dimensions' types.
+
+    A mapping that gives a label no label holds a null in that row, which a
+    read of the column drops.
+
+    Raises:
+        DataError: A tuple or a mapping row given twice, a label its column's
+            dimension lacks, a mapping row for a tuple the dimension does not
+            list, or a label left out where ``missing: refused`` forbids it.
+    """
+    declared = program.dimensions[name]
+    labels = labels_of(program, tidy, name)
+    own = ((name, name),) if declared.alias is None else ((name, name), (declared.alias, declared.alias))
+    rows = _in_dimension_types(pl.DataFrame({column: labels for column, _ in own}), own, dimensions)
+    if declared.over:
+        members = tuple((m, m) for m in declared.over)
+        tuples = _checked_rows(f"dimension '{name}'", declared.over, members, tidy[name], dimensions)
+        rows = pl.concat([rows, tuples], how='horizontal')
+        if declared.missing == 'refused':
+            _refuse_a_missing_row('dimension', name, tuples, {m: dimensions[m] for m in declared.over})
+    key = list(subject_key(program, name))
+    for mapping in program.mappings_of(name):
+        source = f'{name}.{mapping}'
+        columns = mapping_columns(program, name, mapping)
+        mapped = _checked_rows(f"mapping '{source}'", tuple(key), columns, tidy[source], dimensions)
+        if declared.over and (stray := mapped.join(rows.select(key), on=key, how='anti')).height:
+            shown = coordinates_text(key, stray.select(key).head(5).cast(pl.String).rows())
+            raise DataError(
+                f"mapping '{source}' has {stray.height} row(s) for a tuple '{name}' does not list: {shown}. A "
+                f'mapping gives a label to the tuples of its subject, so list the tuple under {name!r} or drop the row.'
+            )
+        rows = rows.join(mapped, on=key, how='left', maintain_order='left')
+        if mapping not in program.tables[name].partial and (gaps := rows.filter(pl.col(mapping).is_null())).height:
+            first = gaps.select(key).cast(pl.String).row(0, named=True)
+            raise DataError(missing_row_message('mapping', source, coordinate_text(first), gaps.height))
+    return rows
+
+
+def _checked_rows(
+    owner: str,
+    key: tuple[str, ...],
+    columns: tuple[tuple[str, str], ...],
+    tidy: pl.DataFrame,
+    dimensions: Mapping[str, Dimension],
+) -> pl.DataFrame:
+    """*tidy* encoded, refused where it holds *key* twice or a value its column's dimension lacks.
 
     *tidy* holds the rows as they arrived, which is how a refusal shows them
-    and how a key is told from another, and *rows* the same rows encoded.
+    and how a key is told from another.
     """
-    key = list(relation.key)
+    rows = _in_dimension_types(tidy, columns, dimensions)
     if tidy.select(key).is_duplicated().any():
         twice = (
             tidy.group_by(key).len(name=InternalColumn.ROW_COUNT).filter(pl.col(InternalColumn.ROW_COUNT) > 1).sort(key)
         )
         shown = coordinates_text(key, twice.select(key).head(5).rows())
-        if relation.values:
-            raise DataError(
-                f"relation '{name}' maps {twice.height} key(s) more than once: {shown}. "
-                f'{key} is the declared key, so each key it maps takes exactly one row.'
-            )
-        raise DataError(
-            f"relation '{name}' relates {twice.height} tuple(s) more than once: {shown}. "
-            f'A relation holds each row at most once, so drop the repeats.'
-        )
-    for role, dim in relation.columns:
-        strays = tidy.filter(~rows.select(dimensions[dim].holds(pl.col(role))).to_series())
+        raise DataError(f'{owner} holds {twice.height} key(s) more than once: {shown}. Each takes one row at most.')
+    for column, dim in columns:
+        strays = tidy.filter(~rows.select(dimensions[dim].holds(pl.col(column))).to_series())
         if strays.height:
-            _raise_unknown_relation_labels(name, role, dim, strays[role], dimensions[dim])
-    if relation.missing == 'refused':
-        wanted = relation.key or relation.roles
-        columns = {column: dimensions[relation.dim(column)] for column in wanted}
-        _refuse_a_missing_row('relation', name, rows.select(*wanted).unique(), columns)
+            _raise_unknown_table_labels(owner, column, dim, strays[column], dimensions[dim])
+    return rows
 
 
-def _raise_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
-    """The refusal of a relation column holding values that are no label of its dimension.
+def _raise_unknown_table_labels(owner: str, column: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
+    """The refusal of a column of a dimension's tuples or a mapping holding values that are no label of its dimension.
 
     Offenders keep their own type — a python native off polars, never a numpy
     scalar — because the message reprs them.
@@ -185,10 +233,10 @@ def _raise_unknown_relation_labels(name: str, role: str, dim: str, strays: pl.Se
     shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
     spelled = [str(x) for x in dimension.labels.to_list()]
     raise DataError(
-        f"relation '{name}' has value(s) in '{role}' that are not '{dim}' labels: {shown}. '{dim}' takes "
+        f"{owner} has value(s) in '{column}' that are not '{dim}' labels: {shown}. '{dim}' takes "
         f'its labels from the data here, and they are {spelled[:8]}{" …" if len(spelled) > 8 else ""}. A '
-        f'relation relates the labels that exist — a value matching none of them would place its terms '
-        f'nowhere, so it is a typo on one side or a label missing from the other.'
+        f'value matching none of them would place its terms nowhere, so it is a typo on one side or a '
+        f'label missing from the other.'
     )
 
 

@@ -32,6 +32,7 @@ from specsolve._archive_layout import ANSWER_DIR, carried_sources, check_the_tar
 from specsolve._collect import collected
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
+from specsolve._sources import table_sources
 from specsolve._start import slice_starts
 from specsolve._sweep.axes import Axis, EachWindow, as_built, axis_from, carry_plan, sources_with_column
 from specsolve._sweep.sweep import SliceFiles, Sweep, one_key_type, refuse_another_sweep, sweep_manifest
@@ -73,7 +74,7 @@ def solve_over(
         spec: As [`check`][specsolve._api.check] takes it. Parsed once, whichever
             executor runs the slices.
         sources: As [`build`][specsolve._api.build] takes them, every shape
-            included; the axis filters the parameters and relations that carry
+            included; the axis filters the parameters and mappings that carry
             it and passes the rest through.
         over: The axis: [`EachLabel`][] or [`EachWindow`][], or the plain
             data its ``to_dict`` writes. An axis's ``carry=`` chains its
@@ -358,7 +359,7 @@ def _uncut(program: Program, axis: Axis, name: str, table: pl.LazyFrame) -> pl.L
     declared = (
         [*program.parameters[name].dims, PublicColumn.VALUE]
         if name in program.parameters
-        else program.relations[name].roles
+        else [column for column, _ in table_sources(program)[name]]
     )
     return table.select(axis.dim, *declared)
 

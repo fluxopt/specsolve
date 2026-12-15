@@ -77,8 +77,9 @@ type Label = int | float | str | datetime
 #: plain-Python shapes a hand-written model reaches for, a ``{label: value}``
 #: map, a sequence in the dimension's own label order, and one number for
 #: every coordinate. A dimension's labels: a table carrying a column named
-#: after it, or a bare sequence of its labels. A relation: the table of the
-#: rows it holds, one column per column it declares.
+#: after it, or a bare sequence of its labels. A dimension with members: a
+#: table of its tuples, one column per member. A mapping, under
+#: ``subject.mapping``: the key of its subject and a column named after it.
 type Source = (
     str
     | Path
@@ -206,7 +207,7 @@ def _case_collision(program: Program) -> str | None:
     """Two entries of one namespace whose names differ only by case, as the sentence refusing them."""
     flat = (
         *(('dimension', name) for name in program.dimensions),
-        *(('relation', name) for name in program.relations),
+        *(('mapping', f'{subject}.{name}') for subject in program.tables for name in program.mappings_of(subject)),
         *(('parameter', name) for name in program.parameters),
         *(('variable', name) for name in program.variables),
         *(('named expression', name) for name in program.expressions),
@@ -231,11 +232,10 @@ def _refuse_reserved_names(program: Program) -> None:
     """Refuse an entry whose name starts with ``specsolve_``, and a dimension called ``value``, in any letter case."""
     named = (
         *((f"dimension '{name}'", name) for name in program.dimensions),
-        *((f"relation '{name}'", name) for name in program.relations),
         *(
-            (f"column '{role}' of relation '{relation}'", role)
-            for relation, declared in program.relations.items()
-            for role, _ in declared.columns
+            (f"mapping '{name}' of '{subject}'", name)
+            for subject in program.tables
+            for name in program.mappings_of(subject)
         ),
         *((f"parameter '{name}'", name) for name in program.parameters),
         *((f"variable '{name}'", name) for name in program.variables),

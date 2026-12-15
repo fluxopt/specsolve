@@ -168,7 +168,8 @@ class AttachedSources:
     a ``Float64`` whatever column it arrived in, and a parameter that declares
     a value for a missing row filled with it; ``dimensions`` hold each
     dimension's labels and what turns one into its position;
-    ``relations`` hold no row for a key that maps nowhere. Every column over a
+    ``tables`` hold each dimension's table, one row per label and one column
+    per column, a null where a mapping gives the label none. Every column over a
     dimension is in that dimension's [`dtype`][specsolve._attached.Dimension.dtype].
     ``given`` holds the
     coordinates the data gave for each filled parameter, which a bare name in
@@ -184,7 +185,7 @@ class AttachedSources:
 
     parameters: Mapping[str, pl.LazyFrame]
     dimensions: Mapping[str, Dimension]
-    relations: Mapping[str, pl.LazyFrame]
+    tables: Mapping[str, pl.LazyFrame]
     parameter_rows: Mapping[str, int]
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)

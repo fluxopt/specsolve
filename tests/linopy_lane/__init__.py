@@ -100,11 +100,11 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> linopy.Model:
         refuse_relations_the_lane_does_not_build(program)
 
         tidy, _ = attach_sources(program, sources)
-        master_coords, relations = dimension_coords(program, tidy)
+        master_coords, tables = dimension_coords(program, tidy)
         dataset = load_parameters(program, tidy, master_coords)
 
         built = linopy.Model()
-        build_model(built, program, dataset, master_coords, relations, given_rows(program, tidy, master_coords))
+        build_model(built, program, dataset, master_coords, tables, given_rows(program, tidy, master_coords))
 
     return built
 
@@ -147,10 +147,10 @@ def evaluate(
         program = as_program(written)
         refuse_relations_the_lane_does_not_build(program)
         tidy, _ = attach_sources(program, sources)
-        master_coords, relations = dimension_coords(program, tidy)
+        master_coords, tables = dimension_coords(program, tidy)
         dataset = load_parameters(program, tidy, master_coords)
         given = given_rows(program, tidy, master_coords)
-        context = EvaluationContext(dataset, master_coords, built, relations, program, solved=True, given=given)
+        context = EvaluationContext(dataset, master_coords, built, tables, program, solved=True, given=given)
         named = expression if isinstance(expression, str) and expression in program.expressions else 'the expression'
         check_read_divisors_cover(f"named expression '{named}'", node, context, functools.partial(_eval, node))
         value = _eval(node, context)

@@ -1,4 +1,4 @@
-"""A relation's table as a walk reads it — the one place a role becomes a column.
+"""A dimension's table as a walk reads it — the one place a role becomes a column.
 
 A `JoinColumns` names roles; an operand carries its coordinates under dimension
 names. Nothing here reads data or holds state.
@@ -26,13 +26,23 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-def mapping(relations: Mapping[str, pl.LazyFrame], columns: program.JoinColumns) -> pl.LazyFrame:
-    """The table a join matches against — the relation, read as *columns* names it.
+def read(tables: Mapping[str, pl.LazyFrame], name: str, roles: Sequence[str]) -> pl.LazyFrame:
+    """Table *name* at *roles*: a row where each holds a label, so a mapping that gives none drops its row.
+
+    A read of the flat view of a dimension with members has one row per tuple,
+    as the table has one per label.
+    """
+    return tables[name].select(*roles).drop_nulls()
+
+
+def mapping(tables: Mapping[str, pl.LazyFrame], columns: program.JoinColumns) -> pl.LazyFrame:
+    """The table a join matches against, read as *columns* names it.
 
     The columns joined on arrive under their dimensions, the columns it adds
-    under [`InternalColumn.ADDED`][]. A key the relation has no row for has no row.
+    under [`InternalColumn.ADDED`][]. A key the table has no row for, or no
+    label in a column read, has no row.
     """
-    table = relations[columns.name]
+    table = read(tables, columns.name, [*columns.joined, *(r for r in columns.added if r not in columns.joined)])
     return table.select(
         *(pl.col(role).alias(columns.dim(role)) for role in columns.joined),
         *(pl.col(role).alias(InternalColumn.ADDED.of(columns.dim(role))) for role in columns.added),
@@ -109,7 +119,8 @@ class Grouping:
         dimension = partition.along_dim
         joined = partition.joined_dims
         groups = tuple(InternalColumn.GROUP.of(role) for role in partition.grouped)
-        rows = attached.relations[partition.name].select(
+        roles = [partition.along, *partition.joined, *partition.grouped]
+        rows = read(attached.tables, partition.name, list(dict.fromkeys(roles))).select(
             pl.col(partition.along).alias(InternalColumn.LABEL),
             *(pl.col(role).alias(dim) for role, dim in zip(partition.joined, joined, strict=True)),
             *(pl.col(role).alias(column) for role, column in zip(partition.grouped, groups, strict=True)),

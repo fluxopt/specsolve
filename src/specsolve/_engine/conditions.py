@@ -15,7 +15,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected
-from specsolve._engine.relations import Grouping, mapping, walk_join
+from specsolve._engine.tables import Grouping, mapping, walk_join
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.shifts import translate_rows
 from specsolve._messages import position_out_of_range_message, short_groups_message
@@ -204,19 +204,22 @@ class _ConditionWalk:
             ),
         )
 
-    def _join_relation(self, relation: str, dims: tuple[str, ...], column: str | None) -> str:
-        """*relation* read at *dims* — one value column, or with ``None`` whether a row is there at all."""
+    def _join_table(self, table: str, dims: tuple[str, ...], column: str | None) -> str:
+        """*table* read at *dims*, the key of the view a read there uses: one column, or with ``None`` whether a row is there.
+
+        A column is null where its mapping gives the row no label.
+        """
         for dim in dims:
-            self._refuse_outside_table(f"relation '{relation}' reading dimension '{dim}'", dim)
-        shape = self.scope.program.relations[relation]
-        roles = shape.key or shape.roles
-        assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
+            self._refuse_outside_table(f"table '{table}' reading dimension '{dim}'", dim)
+        shape = self.scope.program.table(table, dims)
+        roles = shape.key
+        assert tuple(shape.dim(role) for role in roles) == dims, f"table '{table}' is read at its key"
         value = pl.col(column) if column is not None else pl.lit(value=True)
         return self.carrier.once(
-            InternalColumn.WHERE_RELATION,
-            (relation, column),
+            InternalColumn.WHERE_TABLE,
+            (table, dims, column),
             lambda f, alias: f.join(
-                self.scope.attached.relations[relation].select(
+                self.scope.attached.tables[table].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), value.alias(alias)
                 ),
                 on=list(dims),
@@ -269,17 +272,17 @@ class _ConditionWalk:
                 return falsy_if_null(_COLUMN_COMPARISONS[p.op](pl.col(self._join_group_offset(p)), pl.lit(0)))
             at = _resolved_position(p, self.scope.attached.dimensions[p.name].size)
             return _COLUMN_COMPARISONS[p.op](pl.col(self._join_position(p.name)), pl.lit(at))
-        if isinstance(p, program.RelationComparison):
-            column = pl.col(self._join_relation(p.name, p.dims, p.column))
+        if isinstance(p, program.TableComparison):
+            column = pl.col(self._join_table(p.name, p.dims, p.column))
             if isinstance(p.value, str):
                 column = column.cast(pl.String)
             return _compare(column, p.op, p.value)
-        if isinstance(p, program.RelationPairComparison):
-            left = pl.col(self._join_relation(p.name, p.dims, p.column))
-            right = pl.col(self._join_relation(p.other, p.dims, p.other_column))
+        if isinstance(p, program.TablePairComparison):
+            left = pl.col(self._join_table(p.name, p.dims, p.column))
+            right = pl.col(self._join_table(p.other, p.dims, p.other_column))
             return _COLUMN_COMPARISONS[p.op](left, right)
-        if isinstance(p, program.RelationDefined):
-            return pl.col(self._join_relation(p.name, p.dims, None)).is_not_null()
+        if isinstance(p, program.TableDefined):
+            return pl.col(self._join_table(p.name, p.dims, p.column)).is_not_null()
         if isinstance(p, program.ParameterDefined):
             dtype = self.scope.program.parameters[p.name].dtype
             defined = _defined(pl.col(self._join_parameter(p.name)), dtype)
@@ -365,13 +368,13 @@ def _translated(scope: Scope, p: program.TranslatedCondition, dims: tuple[str, .
 
 
 def _joined(scope: Scope, p: program.JoinedCondition, alias: str) -> pl.LazyFrame:
-    """Where the operand holds at the coarse coordinate the relation maps each fine one to, true-only.
+    """Where the operand holds at the coarse coordinate the table maps each fine one to, true-only.
 
-    A fine coordinate the relation has no row for is a missing row, which reads as false.
+    A fine coordinate the table has no row for is a missing row, which reads as false.
     """
     dims = scope.in_dimension_order(p.operand.dims)
     admitted = narrowed(scope, dims, p.operand).select(*dims).with_columns(pl.lit(value=True).alias(alias))
-    traded, _ = walk_join(admitted, mapping(scope.attached.relations, p.columns), p.columns, dims, [alias])
+    traded, _ = walk_join(admitted, mapping(scope.attached.tables, p.columns), p.columns, dims, [alias])
     return traded
 
 

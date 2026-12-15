@@ -1,11 +1,11 @@
 """The crossing into pandas and xarray: the tables ``tidy_sources`` returns as this lane's arrays.
 
-The language's relation is a table over any number of dimensions, keyed by
-any number of its columns. What this lane builds of it is the **single-valued
-map**: one value column read at the key, so the map is one dense array over
-the key's dimensions and a walk is an ``assign_coords`` and a ``groupby``, or
-a vectorised ``sel``. A relation may carry several value columns and each is
-its own array, since a call names the column it walks.
+A dimension's table is keyed by the dimension, or in its flat view by its
+members. What this lane builds of it is the **single-valued map**: one
+column read at the key, so the map is one dense array over the key's
+dimensions and a walk is an ``assign_coords`` and a ``groupby``, or a
+vectorised ``sel``. Each column is its own array, since a call names the
+column it walks.
 :func:`refuse_relations_the_lane_does_not_build` turns the rest away before
 the lane reads any data, naming the relational lane, which builds every shape the language
 admits.
@@ -22,6 +22,7 @@ import polars as pl
 import xarray as xr
 from mathspec import program as _program
 
+from specsolve._encoding import labels_of
 from specsolve._inputs import to_pandas
 from specsolve._messages import coordinate_text, missing_row_message
 from specsolve.errors import DataError, SpecsolveError
@@ -48,7 +49,7 @@ def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
         if node.partition.joined:
             raise OracleCannotBuildError(
                 _relation_shape_message(
-                    f"a partition by '{node.partition.name}' groups by a map keyed by {list(node.partition.relation.key)}, "
+                    f"a partition by '{node.partition.name}' groups by a map keyed by {list(node.partition.table.key)}, "
                     f'and this lane groups a shift, sum_back or position by a map keyed by the dimension it '
                     f'walks alone'
                 )
@@ -74,7 +75,7 @@ def _relation_shape_message(what: str) -> str:
 def _partitioning(
     program: program.Program,
 ) -> Iterator[program.Translate | program.WindowSum | program.DimensionPosition]:
-    """Every node that groups by a relation: an operator in an expression, and a ``position(by=)`` in a condition."""
+    """Every node that groups by a table: an operator in an expression, and a ``position(by=)`` in a condition."""
     bodies = (*program.roots, *(e.expression for e in program.expressions.values()))
     for node in _program.walk(*bodies):
         if isinstance(node, (_program.Translate, _program.WindowSum)) and node.partition is not None:
@@ -98,26 +99,65 @@ def _positions(mask: program.Mask | None) -> Iterator[program.DimensionPosition]
 def dimension_coords(
     program: program.Program,
     tidy: Mapping[str, pl.DataFrame],
-) -> tuple[dict[str, pd.Index], dict[tuple[str, str], xr.DataArray]]:
-    """Every dimension's labels, and each relation's value columns as arrays over the dimensions it is keyed by.
+) -> tuple[dict[str, pd.Index], dict[str, pd.DataFrame]]:
+    """Every dimension's labels, and each dimension's table, one row per label and one column per column.
 
     *tidy* is :func:`~specsolve._sources.tidy_sources`' output, so every index and
-    map has been read and checked; what happens here is the conversion.
-
-    Returns:
-        The master coordinates by dimension, and one array per value column,
-        by the relation's name and the column's.
+    map has been read and checked; what happens here is the conversion. A
+    mapping that gives a label none holds a null there.
 
     Raises:
-        DataError: A relation that refuses a missing row has none at some
-            combination of its key's labels.
+        DataError: A mapping, or the tuples of a dimension, that refuses a
+            missing row and has none at some label.
     """
-    master = {d: pd.Index(to_pandas(tidy[d].select(d))[d], name=d) for d in program.dimensions}
-    for name, relation in program.relations.items():
-        if relation.missing == 'refused':
-            key = relation.key or relation.roles
-            _refuse_a_missing_row('relation', name, tidy[name].select(*key).unique(), key, relation.dim, tidy)
-    return master, _relation_arrays(program, tidy, master)
+    master = {d: pd.Index(to_pandas(labels_of(program, tidy, d).to_frame())[d], name=d) for d in program.dimensions}
+    tables: dict[str, pd.DataFrame] = {}
+    for name in program.tables:
+        declared = program.dimensions[name]
+        rows = pd.DataFrame({name: master[name].to_numpy()})
+        if declared.alias is not None:
+            rows[declared.alias] = master[name].to_numpy()
+        if declared.over:
+            if declared.missing == 'refused':
+                _refuse_a_missing_row('dimension', name, tidy[name], declared.over, lambda d: d, tidy)
+            rows = pd.concat([rows, to_pandas(tidy[name].select(*declared.over))], axis=1)
+        key = list(declared.over or (name,))
+        for mapping in program.mappings_of(name):
+            mapped = to_pandas(tidy[f'{name}.{mapping}'])
+            rows = rows.merge(mapped, on=key, how='left')
+            if mapping not in program.tables[name].partial and (gaps := rows[rows[mapping].isna()]).shape[0]:
+                first = coordinate_text({k: gaps[k].iloc[0] for k in key})
+                raise DataError(missing_row_message('mapping', f'{name}.{mapping}', first, gaps.shape[0]))
+        tables[name] = rows
+    return master, tables
+
+
+def table_array(
+    tables: Mapping[str, pd.DataFrame], master: Mapping[str, pd.Index], name: str, key: Sequence[str], column: str
+) -> xr.DataArray:
+    """Column *column* of table *name* as an array over the dimensions *key* names, padded to their product.
+
+    **The padding happens here**: an array is dense by construction, and
+    linopy's ``groupby`` wants one aligned to the dimensions' coordinates — so
+    a key the table leaves out, or a label a mapping gives none, becomes a
+    null, which every reader on this lane treats as "in no group". With
+    *column* ``''`` the array is one where the table has a row and zero
+    elsewhere.
+    """
+    table = tables[name]
+    dims = list(key)
+    keyed = (
+        pd.Index(table[dims[0]].to_numpy(), name=dims[0])
+        if len(dims) == 1
+        else pd.MultiIndex.from_arrays([table[d].to_numpy() for d in dims], names=dims)
+    )
+    index = pd.MultiIndex.from_product([master[d] for d in dims], names=dims) if len(dims) > 1 else master[dims[0]]
+    shape = tuple(len(master[d]) for d in dims)
+    coords = {d: master[d] for d in dims}
+    if column == '':
+        return xr.DataArray(index.isin(keyed).astype(float).reshape(shape), dims=dims, coords=coords, name=name)
+    padded = pd.Series(table[column].to_numpy(), index=keyed).reindex(index)
+    return xr.DataArray(padded.to_numpy().reshape(shape), dims=dims, coords=coords, name=name)
 
 
 def _refuse_a_missing_row(
@@ -144,51 +184,6 @@ def _refuse_a_missing_row(
     gaps = product.join(held, on=list(columns), how='anti')
     if gaps.height:
         raise DataError(missing_row_message(kind, name, coordinate_text(gaps.row(0, named=True)), gaps.height))
-
-
-def _relation_arrays(
-    program: program.Program,
-    tidy: Mapping[str, pl.DataFrame],
-    master: Mapping[str, pd.Index],
-) -> dict[tuple[str, str], xr.DataArray]:
-    """Each value column as an array over the dimensions its relation's key names.
-
-    A map arrives as the table it declares, holding rows only where it is
-    defined. **The padding happens here**: an array is dense by construction,
-    and linopy's ``groupby`` wants one aligned to the dimensions' coordinates
-    — so a key the relation leaves out becomes a null, which every reader on
-    this lane treats as "in no group". A key of several columns pads to their
-    product the same way.
-    """
-    out: dict[tuple[str, str], xr.DataArray] = {}
-    for name, relation in program.relations.items():
-        dims = [relation.dim(role) for role in relation.key]
-        table = to_pandas(tidy[name])
-        keys = [table[role].to_numpy() for role in relation.key]
-        keyed = pd.Index(keys[0], name=dims[0]) if len(dims) == 1 else pd.MultiIndex.from_arrays(keys, names=dims)
-        index = pd.MultiIndex.from_product([master[d] for d in dims], names=dims) if len(dims) > 1 else master[dims[0]]
-        shape = tuple(len(master[d]) for d in dims)
-        coords = {d: master[d] for d in dims}
-        for value in relation.values:
-            padded = pd.Series(table[value].to_numpy(), index=keyed).reindex(index)
-            out[name, value] = xr.DataArray(padded.to_numpy().reshape(shape), dims=dims, coords=coords, name=name)
-        if not relation.values:
-            out[name, ''] = _membership(relation, table, master)
-    return out
-
-
-def _membership(relation: Any, table: pd.DataFrame, master: Mapping[str, pd.Index]) -> xr.DataArray:
-    """A bare relation as one where its rows are and zero elsewhere, over its key's *roles*.
-
-    The roles name the axes because two of them may range over one dimension —
-    an event's ``start`` and the snapshot it ``covered`` are both snapshots.
-    """
-    roles = list(relation.key)
-    index = pd.MultiIndex.from_product([master[relation.dim(role)] for role in roles], names=roles)
-    held = pd.MultiIndex.from_arrays([table[role].to_numpy() for role in roles], names=roles)
-    shape = tuple(len(master[relation.dim(role)]) for role in roles)
-    coords = {role: master[relation.dim(role)].rename(role) for role in roles}
-    return xr.DataArray(index.isin(held).astype(float).reshape(shape), dims=roles, coords=coords)
 
 
 def load_parameters(
