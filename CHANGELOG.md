@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(engine): a lookup with missing= reads that number where it finds no row, as at(limit, by=unit[kind], missing=0) ([#2400](https://github.com/fluxopt/specsolve/pull/2400))
 - feat(engine): a variable's bound may read a parameter through a mapping, as at(capacity, by=unit[technology]) ([#2399](https://github.com/fluxopt/specsolve/pull/2399))
 - feat(engine)!: a model declares mappings, dimensions with members and aliases as mathspec now does, and its data arrives as one table per mapping, at inputs layout 5 and answer layout 8 ([#2396](https://github.com/fluxopt/specsolve/pull/2396))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
