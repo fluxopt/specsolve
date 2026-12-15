@@ -178,7 +178,11 @@ class QueryBuilder:
             return self.scope.parameter_join(f, name, v.dims, alias, subject, maintain_order='left')
 
         def bound(e: program.Expression | None, open_side: float) -> pl.Expr:
-            """A bound is a number, a parameter name, or ``None`` where that side is open; the program admits nothing else."""
+            """A bound is a number, a parameter name, a lookup of one, or ``None`` where that side is open; the program admits nothing else."""
+            if isinstance(e, program.Join):
+                key = (e.columns.name, e.columns.joined, e.columns.grouped, e.columns.spreads, e.operand)
+                alias = carrier.once(InternalColumn.BOUND_PARAMETER, key, lambda f, a: self._looked_up(f, a, e))
+                return pl.col(alias).cast(pl.Float64).fill_null(open_side)
             if e is None:
                 return pl.lit(open_side, dtype=pl.Float64)
             if isinstance(e, program.Constant):
@@ -195,6 +199,25 @@ class QueryBuilder:
 
         lower, upper = bound(v.lower, -math.inf), bound(v.upper, math.inf)
         return carrier.table.with_columns(lower.alias(InternalColumn.LB), upper.alias(InternalColumn.UB))
+
+    def _looked_up(self, table: pl.LazyFrame, alias: str, at: program.Join) -> pl.LazyFrame:
+        """*table* with the bound ``at(parameter, by=…)`` reads under *alias*, null where the lookup reaches no row.
+
+        A missing row of the parameter that a number stands in for is filled
+        before the lookup: left sparse, the lookup would reach nothing there
+        and read the side as open.
+        """
+        assert isinstance(at.operand, program.ParameterReference), 'a bound looks up a parameter and nothing else'
+        name = at.operand.name
+        dims = self.scope.program.parameters[name].dims
+        values = self.scope.attached.parameters[name].select(*dims, pl.col(PublicColumn.VALUE).alias(alias))
+        fill = missing_value(self.scope.program, name)
+        if fill is not None and not self.scope.attached.is_dense(name):
+            values = join_on(self.scope.product(dims).select(*dims), values, dims, 'left').with_columns(
+                pl.col(alias).fill_null(float(fill))
+            )
+        read, over = walk_join(values, mapping(self.scope.attached.tables, at.columns), at.columns, dims, (alias,))
+        return join_on(table, read, over, 'left', maintain_order='left')
 
     # ------------------------------------------------------------------
     # expressions → terms

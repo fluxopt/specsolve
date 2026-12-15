@@ -28,7 +28,7 @@ Each row lives in `tests/linopy_lane/builder.py`.
 
 | Entry | linopy |
 |---|---|
-| `variables:` | `Model.add_variables(lower, upper, coords, name, mask, binary, integer)` |
+| `variables:` | `Model.add_variables(lower, upper, coords, name, mask, binary, integer)`; a bound `at(p, by=r[c])` is read as in an expression, and open where it reads nothing |
 | `sos:` | `Model.add_sos_constraints(variable, sos_type, sos_dim)`, the block handed over rather than a formulation rebuilt |
 | `constraints:` | `Model.add_constraints(lhs, sign, rhs, name, mask)`, one rule per entry |
 | `objective:` | `Model.add_objective(expr, sense)`, each additive term summed over the dimensions it carries |

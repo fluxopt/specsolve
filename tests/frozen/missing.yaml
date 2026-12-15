@@ -101,18 +101,6 @@ cases:
     sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a, b], kind: [main, spare]}, cap: {f: [a], value: [4.0]}}
     call: check
     expect: {raises: LanguageError, says: [parameter 'cap' reads a missing row by a mapping, 'plain missing:']}
-  - id: a-bound-read-through-a-mapping-is-refused-until-it-is-built
-    why: A bound that reads a parameter through a mapping is language the engine does not build yet, so it is refused by name.
-    spec: *capped
-    patch:
-      dimensions.kind: {dtype: str}
-      mappings.f.kind: {dim: kind}
-      parameters: {limit: {dims: [kind]}}
-      variables.x.bounds: {lower: 0, upper: 'at(limit, by=f[kind])'}
-      constraints: {}
-    sources: {f: [a, b], kind: [main], f.kind: {f: [a, b], kind: [main, main]}, limit: {kind: [main], value: [4.0]}}
-    call: check
-    expect: {raises: LanguageError, says: [variable 'x' reads its upper bound through a table, write it as a constraint]}
   - id: a-lookup-that-fills-where-it-reads-nothing-is-refused-until-it-is-built
     why: A lookup that fills where it reads nothing is language the engine does not build yet, so it is refused by name.
     spec: *capped

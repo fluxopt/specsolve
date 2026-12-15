@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import polars as pl
 from mathspec import to_spec
-from mathspec.program import Constant, MissingBy, ParameterReference, Program
+from mathspec.program import MissingBy, Program
 
 from specsolve import _parquet as parquet
 from specsolve._names import PublicColumn, refuse_reserved, refuse_value
@@ -272,13 +272,6 @@ def _refuse_what_the_engine_lacks(program: Program) -> None:
             f'a lookup through {named} fills where it reads nothing (at(x, by=..., missing=...)), which specsolve does '
             f'not build yet. Declare missing: on the parameter it reads, or write the filled rows into its data.'
         )
-    for name, variable in program.variables.items():
-        for side, bound in (('lower', variable.lower), ('upper', variable.upper)):
-            if bound is not None and not isinstance(bound, (Constant, ParameterReference)):
-                raise LanguageError(
-                    f"variable '{name}' reads its {side} bound through a table, which specsolve does not build yet. "
-                    f"Give the bound as a parameter over the variable's dimensions, or write it as a constraint."
-                )
 
 
 def as_program(spec: SpecLike) -> Program:
@@ -290,8 +283,7 @@ def as_program(spec: SpecLike) -> Program:
         LanguageError: A construct outside the language, a
             ``piecewise:`` block still to be written out, a fragment that
             reads a name under ``given:``, a ``missing:`` read by a mapping,
-            a bound read through a table, or a lookup that fills where it
-            reads nothing.
+            or a lookup that fills where it reads nothing.
         SpecsolveError: Two entries of one namespace whose names differ only
             by case, a name that starts with ``specsolve_``, or a dimension
             called ``value``, in any letter case.
