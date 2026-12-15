@@ -156,7 +156,7 @@ constraints:
     description: the angle differences around each cycle sum to zero, the row scaled up as the reactances are tiny
     expression: 100000 * sum(p * cycle_reactance, over=name) == 0
   capacity_lower: {dims: [name], where: extendable, expression: chosen_capacity >= capacity_min}
-  capacity_upper: {dims: [name], where: capacity_max < inf, expression: chosen_capacity <= capacity_max}
+  capacity_upper: {dims: [name], where: capacity_max, expression: chosen_capacity <= capacity_max}
   p_lower: {dims: [name, snapshot], where: power_limited, expression: p >= p_lower_pu * nominal_capacity}
   p_upper: {dims: [name, snapshot], where: power_limited, expression: p <= p_max_pu * nominal_capacity}
   p_store_lower: {dims: [name, snapshot], where: storage, expression: p_store >= 0}

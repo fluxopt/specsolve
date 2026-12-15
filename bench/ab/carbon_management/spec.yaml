@@ -196,11 +196,13 @@ parameters:
     dims: [Generator, scenario, snapshot]
     description: one while the down time the unit brought into the horizon still runs
   Generator_e_sum_max:
+    missing: absent
     dims: [Generator, scenario]
-    description: most energy over the horizon; infinity means no row
+    description: most energy over the horizon; one without a cap has no row
   Generator_e_sum_min:
+    missing: absent
     dims: [Generator, scenario]
-    description: least energy over the horizon; minus infinity means no row
+    description: least energy over the horizon; one without a floor has no row
   Generator_efficiency_curve_p:
     dims: [Generator, breakpoint]
     missing: absent
@@ -487,6 +489,7 @@ parameters:
     dtype: bool
     description: whether the nominal capacity is a decision
   Line_s_nom_max:
+    missing: absent
     dims: [Line]
     description: most nominal capacity of an extendable asset, the smallest over the scenarios, as every scenario shares the build
   Line_s_nom_min:
@@ -529,8 +532,9 @@ parameters:
       the branch's length where its carrier is in the row's set.
       No row outside it, or where the branch is not active in the row's period
   Line_x_pu_eff:
+    missing: absent
     dims: [Line, scenario]
-    description: effective series reactance, per unit
+    description: effective series reactance, per unit; a line of infinite reactance has no row
   Link_active:
     dims: [Link, snapshot]
     dtype: bool
@@ -567,11 +571,13 @@ parameters:
     dims: [Link, scenario, snapshot]
     description: one while the down time the unit brought into the horizon still runs
   Link_e_sum_max:
+    missing: absent
     dims: [Link, scenario]
-    description: most energy over the horizon; infinity means no row
+    description: most energy over the horizon; one without a cap has no row
   Link_e_sum_min:
+    missing: absent
     dims: [Link, scenario]
-    description: least energy over the horizon; minus infinity means no row
+    description: least energy over the horizon; one without a floor has no row
   Link_efficiency:
     dims: [Link, port, scenario, snapshot]
     missing: absent
@@ -802,11 +808,13 @@ parameters:
     dims: [Process, scenario, snapshot]
     description: one while the down time the unit brought into the horizon still runs
   Process_e_sum_max:
+    missing: absent
     dims: [Process, scenario]
-    description: most energy over the horizon; infinity means no row
+    description: most energy over the horizon; one without a cap has no row
   Process_e_sum_min:
+    missing: absent
     dims: [Process, scenario]
-    description: least energy over the horizon; minus infinity means no row
+    description: least energy over the horizon; one without a floor has no row
   Process_first_active:
     dims: [Process, period]
     description: one in the first period the asset is active in, zero elsewhere
@@ -888,6 +896,7 @@ parameters:
     dtype: bool
     description: whether the nominal capacity is a decision
   Process_p_nom_max:
+    missing: absent
     dims: [Process]
     description: most nominal capacity of an extendable asset, the smallest over the scenarios, as every scenario shares the build
   Process_p_nom_min:
@@ -1234,11 +1243,13 @@ parameters:
       a given energy schedule.
       No value means no row
   Store_e_sum_max:
+    missing: absent
     dims: [Store, scenario]
-    description: most energy over the horizon; infinity means no row
+    description: most energy over the horizon; one without a cap has no row
   Store_e_sum_min:
+    missing: absent
     dims: [Store, scenario]
-    description: least energy over the horizon; minus infinity means no row
+    description: least energy over the horizon; one without a floor has no row
   Store_efficiency_dispatch:
     dims: [Store, scenario, snapshot]
     description: share of the stored energy taken out that reaches the bus
@@ -1333,7 +1344,7 @@ parameters:
     dims: [Store, scenario]
     dtype: bool
     description: >-
-      whether the store charges through `p_store`, apart from its net power `p`: true where an efficiency is not one, a cost applies to one direction only, or `cycles_max` is finite.
+      whether the store charges through `p_store`, apart from its net power `p`: true where an efficiency is not one, a cost applies to one direction only, or `cycles_max` is given.
       Otherwise `p_store` is zero
   Store_tech_capacity_weight:
     dims: [Store, global_constraint]
@@ -1431,6 +1442,7 @@ parameters:
     dtype: bool
     description: whether the nominal capacity is a decision
   Transformer_s_nom_max:
+    missing: absent
     dims: [Transformer]
     description: most nominal capacity of an extendable asset, the smallest over the scenarios, as every scenario shares the build
   Transformer_s_nom_min:
@@ -2097,16 +2109,6 @@ expressions:
     cases:
       extendable: {when: Generator_p_nom_extendable, expression: Generator_p_nom_ext}
     otherwise: Generator_p_nom
-  Generator_p_nom_rated:
-    dims: [Generator, scenario]
-    description: >-
-      the given nominal capacity, and zero where it is infinite.
-      Then a limit is a row only where the per-unit value is zero
-    cases:
-      unrated:
-        when: Generator_p_nom == inf
-        expression: '0'
-    otherwise: Generator_p_nom
   Generator_previous_p:
     dims: [Generator, scenario, snapshot]
     description: >-
@@ -2225,16 +2227,6 @@ expressions:
     cases:
       standing: {when: Line_active, expression: Line_s}
     otherwise: '0'
-  Line_s_nom_rated:
-    dims: [Line, scenario]
-    description: >-
-      the given nominal capacity, and zero where it is infinite.
-      Then a limit is a row only where the per-unit value is zero
-    cases:
-      unrated:
-        when: Line_s_nom == inf
-        expression: '0'
-    otherwise: Line_s_nom
   Line_tech_capacity_expansion: sum(Line_s_nom_ext * Line_tech_capacity_weight, over=Line)
   Line_transmission_expansion_cost: sum(Line_s_nom_ext * Line_expansion_cost_weight, over=Line)
   Line_transmission_volume_expansion: sum(Line_s_nom_ext * Line_volume_weight, over=Line)
@@ -2286,16 +2278,6 @@ expressions:
     description: the chosen build where it is extendable, the given one otherwise
     cases:
       extendable: {when: Link_p_nom_extendable, expression: Link_p_nom_ext}
-    otherwise: Link_p_nom
-  Link_p_nom_rated:
-    dims: [Link, scenario]
-    description: >-
-      the given nominal capacity, and zero where it is infinite.
-      Then a limit is a row only where the per-unit value is zero
-    cases:
-      unrated:
-        when: Link_p_nom == inf
-        expression: '0'
     otherwise: Link_p_nom
   Link_port_arrival:
     dims: [Link, port, scenario, snapshot]
@@ -2472,16 +2454,6 @@ expressions:
     cases:
       extendable: {when: Process_p_nom_extendable, expression: Process_p_nom_ext}
     otherwise: Process_p_nom
-  Process_p_nom_rated:
-    dims: [Process, scenario]
-    description: >-
-      the given nominal capacity, and zero where it is infinite.
-      Then a limit is a row only where the per-unit value is zero
-    cases:
-      unrated:
-        when: Process_p_nom == inf
-        expression: '0'
-    otherwise: Process_p_nom
   Process_port_arrival:
     dims: [Process, port, scenario, snapshot]
     description: what a port delivers at a snapshot, by its curve where it has one
@@ -2642,16 +2614,6 @@ expressions:
     otherwise: '0'
   StorageUnit_operational_limit: sum(StorageUnit_withdrawal * StorageUnit_operational_limit_weight, over=StorageUnit)
   StorageUnit_opex: StorageUnit_operating_cost(StorageUnit_running_cost) + StorageUnit_operating_cost((StorageUnit_p_dispatch * StorageUnit_p_dispatch) * StorageUnit_marginal_cost_quadratic)
-  StorageUnit_p_nom_rated:
-    dims: [StorageUnit, scenario]
-    description: >-
-      the given nominal capacity, and zero where it is infinite.
-      Then a limit is a row only where the per-unit value is zero
-    cases:
-      unrated:
-        when: StorageUnit_p_nom == inf
-        expression: '0'
-    otherwise: StorageUnit_p_nom
   StorageUnit_primary_energy: sum(StorageUnit_withdrawal * StorageUnit_primary_energy_weight, over=StorageUnit)
   StorageUnit_running_cost:
     dims: [StorageUnit, scenario, snapshot]
@@ -2712,16 +2674,6 @@ expressions:
     cases:
       extendable: {when: Store_e_nom_extendable, expression: Store_e_nom_ext}
     otherwise: Store_e_nom
-  Store_e_nom_rated:
-    dims: [Store, scenario]
-    description: >-
-      the given nominal capacity, and zero where it is infinite.
-      Then a limit is a row only where the per-unit value is zero
-    cases:
-      unrated:
-        when: Store_e_nom == inf
-        expression: '0'
-    otherwise: Store_e_nom
   Store_injection: sum(Store_sign * Store_p, over=Store, by=Store[bus])
   Store_level_before:
     dims: [Store, scenario, snapshot]
@@ -2781,16 +2733,6 @@ expressions:
     cases:
       standing: {when: Transformer_active, expression: Transformer_s}
     otherwise: '0'
-  Transformer_s_nom_rated:
-    dims: [Transformer, scenario]
-    description: >-
-      the given nominal capacity, and zero where it is infinite.
-      Then a limit is a row only where the per-unit value is zero
-    cases:
-      unrated:
-        when: Transformer_s_nom == inf
-        expression: '0'
-    otherwise: Transformer_s_nom
   energy_limit_weight:
     dims: [snapshot]
     expression: snapshot_weightings_generators * at(period_weight_years, by=snapshot[period])
@@ -2934,7 +2876,7 @@ constraints:
     dims: [Generator]
     where: Generator_p_nom_extendable AND Generator_active_asset AND Generator_p_nom_max
     expression: Generator_p_nom_ext <= Generator_p_nom_max
-    description: the chosen build is at most the cap; an infinite cap means no row
+    description: the chosen build is at most the cap; an asset without a cap has no row
   Generator_ext_p_upper:
     dims: [Generator, scenario, snapshot]
     where: Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -2942,13 +2884,13 @@ constraints:
     description: an extendable unit that is not committable runs at most at its maximum of the chosen build
   Generator_fix_p_lower:
     dims: [Generator, scenario, snapshot]
-    where: not Generator_p_nom_extendable AND not Generator_committable AND Generator_active AND (Generator_p_nom < inf OR Generator_p_min_pu == 0)
-    expression: Generator_p >= Generator_p_min_pu * Generator_p_nom_rated * (1 - Generator_maintenance_pu * Generator_maintenance)
+    where: not Generator_p_nom_extendable AND not Generator_committable AND Generator_active
+    expression: Generator_p >= Generator_p_min_pu * Generator_p_nom * (1 - Generator_maintenance_pu * Generator_maintenance)
     description: a fixed unit that is not committable runs at least at its minimum
   Generator_fix_p_upper:
     dims: [Generator, scenario, snapshot]
-    where: not Generator_p_nom_extendable AND not Generator_committable AND Generator_active AND (Generator_p_nom < inf OR Generator_p_max_pu == 0)
-    expression: Generator_p <= Generator_p_max_pu * Generator_p_nom_rated * (1 - Generator_maintenance_pu * Generator_maintenance)
+    where: not Generator_p_nom_extendable AND not Generator_committable AND Generator_active
+    expression: Generator_p <= Generator_p_max_pu * Generator_p_nom * (1 - Generator_maintenance_pu * Generator_maintenance)
     description: a fixed unit that is not committable runs at most at its maximum
   Generator_maint_event_count:
     dims: [Generator, scenario]
@@ -3198,7 +3140,7 @@ constraints:
     dims: [Line]
     where: Line_s_nom_extendable AND Line_active_asset AND Line_s_nom_max
     expression: Line_s_nom_ext <= Line_s_nom_max
-    description: the chosen build is at most the cap; an infinite cap means no row
+    description: the chosen build is at most the cap; an asset without a cap has no row
   Line_ext_s_upper:
     dims: [Line, scenario, snapshot]
     where: Line_s_nom_extendable AND Line_active
@@ -3211,8 +3153,8 @@ constraints:
     description: after any one outage, an extendable branch carries at most its rating of the chosen build
   Line_fix_s_lower:
     dims: [Line, scenario, snapshot]
-    where: not Line_s_nom_extendable AND Line_active AND (Line_s_nom < inf OR Line_s_max_pu == 0)
-    expression: Line_s - Line_loss >= -Line_s_max_pu * Line_s_nom_rated
+    where: not Line_s_nom_extendable AND Line_active
+    expression: Line_s - Line_loss >= -Line_s_max_pu * Line_s_nom
     description: a fixed branch carries at least the negative of its rating, loss included
   Line_fix_s_lower_security:
     dims: [Line, outage, scenario, snapshot]
@@ -3221,8 +3163,8 @@ constraints:
     description: after any one outage, a fixed branch carries at least the negative of its rating; its flow includes its share of the outaged flow
   Line_fix_s_upper:
     dims: [Line, scenario, snapshot]
-    where: not Line_s_nom_extendable AND Line_active AND (Line_s_nom < inf OR Line_s_max_pu == 0)
-    expression: Line_s + Line_loss <= Line_s_max_pu * Line_s_nom_rated
+    where: not Line_s_nom_extendable AND Line_active
+    expression: Line_s + Line_loss <= Line_s_max_pu * Line_s_nom
     description: a fixed branch carries at most its rating, loss included
   Line_fix_s_upper_security:
     dims: [Line, outage, scenario, snapshot]
@@ -3353,7 +3295,7 @@ constraints:
     dims: [Link]
     where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
     expression: Link_p_nom_ext <= Link_p_nom_max
-    description: the chosen build is at most the cap; an infinite cap means no row
+    description: the chosen build is at most the cap; an asset without a cap has no row
   Link_ext_p_upper:
     dims: [Link, scenario, snapshot]
     where: Link_p_nom_extendable AND not Link_committable AND Link_active
@@ -3361,13 +3303,13 @@ constraints:
     description: an extendable unit that is not committable runs at most at its maximum of the chosen build
   Link_fix_p_lower:
     dims: [Link, scenario, snapshot]
-    where: not Link_p_nom_extendable AND not Link_committable AND Link_active AND (Link_p_nom < inf OR Link_p_min_pu == 0)
-    expression: Link_p >= Link_p_min_pu * Link_p_nom_rated * (1 - Link_maintenance_pu * Link_maintenance)
+    where: not Link_p_nom_extendable AND not Link_committable AND Link_active
+    expression: Link_p >= Link_p_min_pu * Link_p_nom * (1 - Link_maintenance_pu * Link_maintenance)
     description: a fixed unit that is not committable runs at least at its minimum
   Link_fix_p_upper:
     dims: [Link, scenario, snapshot]
-    where: not Link_p_nom_extendable AND not Link_committable AND Link_active AND (Link_p_nom < inf OR Link_p_max_pu == 0)
-    expression: Link_p <= Link_p_max_pu * Link_p_nom_rated * (1 - Link_maintenance_pu * Link_maintenance)
+    where: not Link_p_nom_extendable AND not Link_committable AND Link_active
+    expression: Link_p <= Link_p_max_pu * Link_p_nom * (1 - Link_maintenance_pu * Link_maintenance)
     description: a fixed unit that is not committable runs at most at its maximum
   Link_maint_event_count:
     dims: [Link, scenario]
@@ -3597,7 +3539,7 @@ constraints:
     dims: [Process]
     where: Process_p_nom_extendable AND Process_active_asset AND Process_p_nom_max
     expression: Process_p_nom_ext <= Process_p_nom_max
-    description: the chosen build is at most the cap; an infinite cap means no row
+    description: the chosen build is at most the cap; an asset without a cap has no row
   Process_ext_p_upper:
     dims: [Process, scenario, snapshot]
     where: Process_p_nom_extendable AND not Process_committable AND Process_active
@@ -3605,13 +3547,13 @@ constraints:
     description: an extendable unit that is not committable runs at most at its maximum of the chosen build
   Process_fix_p_lower:
     dims: [Process, scenario, snapshot]
-    where: not Process_p_nom_extendable AND not Process_committable AND Process_active AND (Process_p_nom < inf OR Process_p_min_pu == 0)
-    expression: Process_p >= Process_p_min_pu * Process_p_nom_rated * (1 - Process_maintenance_pu * Process_maintenance)
+    where: not Process_p_nom_extendable AND not Process_committable AND Process_active
+    expression: Process_p >= Process_p_min_pu * Process_p_nom * (1 - Process_maintenance_pu * Process_maintenance)
     description: a fixed unit that is not committable runs at least at its minimum
   Process_fix_p_upper:
     dims: [Process, scenario, snapshot]
-    where: not Process_p_nom_extendable AND not Process_committable AND Process_active AND (Process_p_nom < inf OR Process_p_max_pu == 0)
-    expression: Process_p <= Process_p_max_pu * Process_p_nom_rated * (1 - Process_maintenance_pu * Process_maintenance)
+    where: not Process_p_nom_extendable AND not Process_committable AND Process_active
+    expression: Process_p <= Process_p_max_pu * Process_p_nom * (1 - Process_maintenance_pu * Process_maintenance)
     description: a fixed unit that is not committable runs at most at its maximum
   Process_maint_event_count:
     dims: [Process, scenario]
@@ -3781,7 +3723,7 @@ constraints:
     dims: [StorageUnit]
     where: StorageUnit_p_nom_extendable AND StorageUnit_active_asset AND StorageUnit_p_nom_max
     expression: StorageUnit_p_nom_ext <= StorageUnit_p_nom_max
-    description: the chosen build is at most the cap; an infinite cap means no row
+    description: the chosen build is at most the cap; an asset without a cap has no row
   StorageUnit_ext_p_store_lower:
     dims: [StorageUnit, scenario, snapshot]
     where: StorageUnit_p_nom_extendable AND StorageUnit_active
@@ -3809,8 +3751,8 @@ constraints:
     description: dispatch is not negative
   StorageUnit_fix_p_dispatch_upper:
     dims: [StorageUnit, scenario, snapshot]
-    where: StorageUnit_fix AND (StorageUnit_p_nom < inf OR StorageUnit_p_max_pu == 0)
-    expression: StorageUnit_p_dispatch <= StorageUnit_p_max_pu * StorageUnit_p_nom_rated
+    where: StorageUnit_fix
+    expression: StorageUnit_p_dispatch <= StorageUnit_p_max_pu * StorageUnit_p_nom
     description: dispatch is at most `p_max_pu` times the nominal power
   StorageUnit_fix_p_store_lower:
     dims: [StorageUnit, scenario, snapshot]
@@ -3819,8 +3761,8 @@ constraints:
     description: a fixed asset stores no negative power
   StorageUnit_fix_p_store_upper:
     dims: [StorageUnit, scenario, snapshot]
-    where: StorageUnit_fix AND (StorageUnit_p_nom < inf OR StorageUnit_p_min_pu == 0)
-    expression: StorageUnit_p_store <= -StorageUnit_p_min_pu * StorageUnit_p_nom_rated
+    where: StorageUnit_fix
+    expression: StorageUnit_p_store <= -StorageUnit_p_min_pu * StorageUnit_p_nom
     description: storing is at most `-p_min_pu` times the nominal power
   StorageUnit_fix_state_of_charge_lower:
     dims: [StorageUnit, scenario, snapshot]
@@ -3829,8 +3771,8 @@ constraints:
     description: the state of charge is not negative
   StorageUnit_fix_state_of_charge_upper:
     dims: [StorageUnit, scenario, snapshot]
-    where: StorageUnit_fix AND (StorageUnit_p_nom < inf OR StorageUnit_max_hours == 0)
-    expression: StorageUnit_state_of_charge <= StorageUnit_max_hours * StorageUnit_p_nom_rated
+    where: StorageUnit_fix
+    expression: StorageUnit_state_of_charge <= StorageUnit_max_hours * StorageUnit_p_nom
     description: the state of charge is at most `max_hours` times the nominal power
   StorageUnit_p_dispatch_set:
     dims: [StorageUnit, scenario, snapshot]
@@ -3913,7 +3855,7 @@ constraints:
     dims: [Store]
     where: Store_e_nom_extendable AND Store_active_asset AND Store_e_nom_max
     expression: Store_e_nom_ext <= Store_e_nom_max
-    description: the chosen build is at most the cap; an infinite cap means no row
+    description: the chosen build is at most the cap; an asset without a cap has no row
   Store_ext_e_upper:
     dims: [Store, scenario, snapshot]
     where: Store_e_nom_extendable AND Store_active
@@ -3945,18 +3887,18 @@ constraints:
       No row without `max_hours`
   Store_fix_e_lower:
     dims: [Store, scenario, snapshot]
-    where: not Store_e_nom_extendable AND Store_active AND (Store_e_nom < inf OR Store_e_min_pu == 0)
-    expression: Store_e >= Store_e_min_pu * Store_e_nom_rated
+    where: not Store_e_nom_extendable AND Store_active
+    expression: Store_e >= Store_e_min_pu * Store_e_nom
     description: a fixed store holds at least its floor
   Store_fix_e_upper:
     dims: [Store, scenario, snapshot]
-    where: not Store_e_nom_extendable AND Store_active AND (Store_e_nom < inf OR Store_e_max_pu == 0)
-    expression: Store_e <= Store_e_max_pu * Store_e_nom_rated
+    where: not Store_e_nom_extendable AND Store_active
+    expression: Store_e <= Store_e_max_pu * Store_e_nom
     description: a fixed store holds at most its nominal capacity
   Store_fix_p_lower:
     dims: [Store, scenario, snapshot]
-    where: NOT Store_e_nom_extendable AND Store_active AND (Store_split_dispatch OR Store_max_hours) AND (Store_e_nom < inf OR Store_split_dispatch OR Store_p_min_pu == 0)
-    expression: Store_p + Store_p_store >= Store_discharge_floor_pu * Store_e_nom_rated
+    where: NOT Store_e_nom_extendable AND Store_active AND (Store_split_dispatch OR Store_max_hours)
+    expression: Store_p + Store_p_store >= Store_discharge_floor_pu * Store_e_nom
     description: >-
       a fixed store discharges at least its floor.
       No row for a store that does not split its dispatch and has no `max_hours`
@@ -3967,13 +3909,13 @@ constraints:
     description: a fixed asset stores no negative power
   Store_fix_p_store_upper:
     dims: [Store, scenario, snapshot]
-    where: NOT Store_e_nom_extendable AND Store_active AND (NOT Store_split_dispatch OR Store_max_hours) AND (Store_e_nom < inf OR NOT Store_split_dispatch OR Store_p_min_pu == 0)
-    expression: Store_p_store <= Store_charge_cap_pu * Store_e_nom_rated
+    where: NOT Store_e_nom_extendable AND Store_active AND (NOT Store_split_dispatch OR Store_max_hours)
+    expression: Store_p_store <= Store_charge_cap_pu * Store_e_nom
     description: a fixed store charges through `p_store` at most its power rating where it splits its dispatch, not at all otherwise
   Store_fix_p_upper:
     dims: [Store, scenario, snapshot]
-    where: NOT Store_e_nom_extendable AND Store_active AND Store_max_hours AND (Store_e_nom < inf OR Store_p_max_pu == 0)
-    expression: Store_p + Store_p_store <= Store_p_max_pu / Store_max_hours * Store_e_nom_rated
+    where: NOT Store_e_nom_extendable AND Store_active AND Store_max_hours
+    expression: Store_p + Store_p_store <= Store_p_max_pu / Store_max_hours * Store_e_nom
     description: >-
       a fixed store discharges at most its power rating.
       No row without `max_hours`
@@ -4001,7 +3943,7 @@ constraints:
     dims: [Transformer]
     where: Transformer_s_nom_extendable AND Transformer_active_asset AND Transformer_s_nom_max
     expression: Transformer_s_nom_ext <= Transformer_s_nom_max
-    description: the chosen build is at most the cap; an infinite cap means no row
+    description: the chosen build is at most the cap; an asset without a cap has no row
   Transformer_ext_s_upper:
     dims: [Transformer, scenario, snapshot]
     where: Transformer_s_nom_extendable AND Transformer_active
@@ -4014,8 +3956,8 @@ constraints:
     description: after any one outage, an extendable branch carries at most its rating of the chosen build
   Transformer_fix_s_lower:
     dims: [Transformer, scenario, snapshot]
-    where: not Transformer_s_nom_extendable AND Transformer_active AND (Transformer_s_nom < inf OR Transformer_s_max_pu == 0)
-    expression: Transformer_s - Transformer_loss >= -Transformer_s_max_pu * Transformer_s_nom_rated
+    where: not Transformer_s_nom_extendable AND Transformer_active
+    expression: Transformer_s - Transformer_loss >= -Transformer_s_max_pu * Transformer_s_nom
     description: a fixed branch carries at least the negative of its rating, loss included
   Transformer_fix_s_lower_security:
     dims: [Transformer, outage, scenario, snapshot]
@@ -4024,8 +3966,8 @@ constraints:
     description: after any one outage, a fixed branch carries at least the negative of its rating; its flow includes its share of the outaged flow
   Transformer_fix_s_upper:
     dims: [Transformer, scenario, snapshot]
-    where: not Transformer_s_nom_extendable AND Transformer_active AND (Transformer_s_nom < inf OR Transformer_s_max_pu == 0)
-    expression: Transformer_s + Transformer_loss <= Transformer_s_max_pu * Transformer_s_nom_rated
+    where: not Transformer_s_nom_extendable AND Transformer_active
+    expression: Transformer_s + Transformer_loss <= Transformer_s_max_pu * Transformer_s_nom
     description: a fixed branch carries at most its rating, loss included
   Transformer_fix_s_upper_security:
     dims: [Transformer, outage, scenario, snapshot]
@@ -4342,13 +4284,13 @@ assumptions:
     where: Generator_capital_cost_curve
     description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
   Generator_efficiency_curve_on_a_fixed_build:
-    holds: NOT Generator_p_nom_extendable AND Generator_p_nom != 0 AND Generator_p_nom < inf
+    holds: NOT Generator_p_nom_extendable AND Generator_p_nom != 0
     where: count(Generator_efficiency_curve_p, over=breakpoint) > 0
-    description: an `efficiency` curve needs a fixed, non-zero, finite `p_nom`
+    description: an `efficiency` curve needs a fixed, non-zero `p_nom`
   Generator_maintenance_build_cap_is_finite:
-    holds: Generator_p_nom_max < inf
+    holds: Generator_p_nom_max
     where: Generator_maintainable AND Generator_p_nom_extendable
-    description: a maintainable extendable unit has a finite largest nominal capacity
+    description: a maintainable extendable unit has a largest nominal capacity
   Generator_maintenance_duration_fits_the_horizon:
     holds: Generator_maintenance_duration <= sum(snapshot_weightings_generators, over=snapshot)
     where: Generator_maintainable
@@ -4366,9 +4308,9 @@ assumptions:
     where: Generator_maintainable
     description: a maintainable unit has at least one event
   Generator_marginal_cost_curve_on_a_fixed_build:
-    holds: NOT Generator_p_nom_extendable AND Generator_p_nom > 0 AND Generator_p_nom < inf
+    holds: NOT Generator_p_nom_extendable AND Generator_p_nom > 0
     where: Generator_marginal_cost_curve
-    description: a `marginal_cost` curve needs a fixed, positive, finite nominal capacity
+    description: a `marginal_cost` curve needs a fixed, positive nominal capacity
   Generator_marginal_cost_quadratic_without_risk_preference:
     holds: Generator_marginal_cost_quadratic == 0
     where: CVaR_omega
@@ -4394,13 +4336,13 @@ assumptions:
     where: Link_capital_cost_curve
     description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
   Link_efficiency_curve_on_a_fixed_build:
-    holds: at(at(NOT Link_p_nom_extendable AND Link_p_nom != 0 AND Link_p_nom < inf, by=Link_port[owner]), by=Link_port[Link, port])
+    holds: at(at(NOT Link_p_nom_extendable AND Link_p_nom != 0, by=Link_port[owner]), by=Link_port[Link, port])
     where: Link_efficiency_curve
-    description: a port's curve needs a fixed, non-zero, finite nominal capacity
+    description: a port's curve needs a fixed, non-zero nominal capacity
   Link_maintenance_build_cap_is_finite:
-    holds: Link_p_nom_max < inf
+    holds: Link_p_nom_max
     where: Link_maintainable AND Link_p_nom_extendable
-    description: a maintainable extendable unit has a finite largest nominal capacity
+    description: a maintainable extendable unit has a largest nominal capacity
   Link_maintenance_duration_fits_the_horizon:
     holds: Link_maintenance_duration <= sum(snapshot_weightings_generators, over=snapshot)
     where: Link_maintainable
@@ -4418,9 +4360,9 @@ assumptions:
     where: Link_maintainable
     description: a maintainable unit has at least one event
   Link_marginal_cost_curve_on_a_fixed_build:
-    holds: NOT Link_p_nom_extendable AND Link_p_nom > 0 AND Link_p_nom < inf
+    holds: NOT Link_p_nom_extendable AND Link_p_nom > 0
     where: Link_marginal_cost_curve
-    description: a `marginal_cost` curve needs a fixed, positive, finite nominal capacity
+    description: a `marginal_cost` curve needs a fixed, positive nominal capacity
   Link_marginal_cost_quadratic_without_risk_preference:
     holds: Link_marginal_cost_quadratic == 0
     where: CVaR_omega
@@ -4434,9 +4376,9 @@ assumptions:
     where: Process_capital_cost_curve
     description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
   Process_maintenance_build_cap_is_finite:
-    holds: Process_p_nom_max < inf
+    holds: Process_p_nom_max
     where: Process_maintainable AND Process_p_nom_extendable
-    description: a maintainable extendable unit has a finite largest nominal capacity
+    description: a maintainable extendable unit has a largest nominal capacity
   Process_maintenance_duration_fits_the_horizon:
     holds: Process_maintenance_duration <= sum(snapshot_weightings_generators, over=snapshot)
     where: Process_maintainable
@@ -4454,25 +4396,25 @@ assumptions:
     where: Process_maintainable
     description: a maintainable unit has at least one event
   Process_marginal_cost_curve_on_a_fixed_build:
-    holds: NOT Process_p_nom_extendable AND Process_p_nom > 0 AND Process_p_nom < inf
+    holds: NOT Process_p_nom_extendable AND Process_p_nom > 0
     where: Process_marginal_cost_curve
-    description: a `marginal_cost` curve needs a fixed, positive, finite nominal capacity
+    description: a `marginal_cost` curve needs a fixed, positive nominal capacity
   Process_marginal_cost_quadratic_without_risk_preference:
     holds: Process_marginal_cost_quadratic == 0
     where: CVaR_omega
     description: '`marginal_cost_quadratic` is zero where a risk preference is set'
   Process_rate_curve_on_a_fixed_build:
-    holds: at(at(NOT Process_p_nom_extendable AND Process_p_nom != 0 AND Process_p_nom < inf, by=Process_port[owner]), by=Process_port[Process, port])
+    holds: at(at(NOT Process_p_nom_extendable AND Process_p_nom != 0, by=Process_port[owner]), by=Process_port[Process, port])
     where: Process_rate_curve
-    description: a port's curve needs a fixed, non-zero, finite nominal capacity
+    description: a port's curve needs a fixed, non-zero nominal capacity
   StorageUnit_capital_cost_curve_without_overnight_cost:
     holds: NOT StorageUnit_overnight_cost
     where: StorageUnit_capital_cost_curve
     description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
   StorageUnit_marginal_cost_curve_on_a_fixed_build:
-    holds: NOT StorageUnit_p_nom_extendable AND StorageUnit_p_nom > 0 AND StorageUnit_p_nom < inf
+    holds: NOT StorageUnit_p_nom_extendable AND StorageUnit_p_nom > 0
     where: StorageUnit_marginal_cost_curve
-    description: a `marginal_cost` curve needs a fixed, positive, finite nominal capacity
+    description: a `marginal_cost` curve needs a fixed, positive nominal capacity
   StorageUnit_marginal_cost_quadratic_without_risk_preference:
     holds: StorageUnit_marginal_cost_quadratic == 0
     where: CVaR_omega
@@ -4501,9 +4443,9 @@ assumptions:
     where: Store_capital_cost_curve
     description: an asset with a `capital_cost` curve has no `overnight_cost`, as the curve is already periodized
   Store_marginal_cost_curve_on_a_fixed_build:
-    holds: NOT Store_e_nom_extendable AND Store_e_nom > 0 AND Store_e_nom < inf
+    holds: NOT Store_e_nom_extendable AND Store_e_nom > 0
     where: Store_marginal_cost_curve
-    description: a `marginal_cost` curve needs a fixed, positive, finite nominal capacity
+    description: a `marginal_cost` curve needs a fixed, positive nominal capacity
   Store_marginal_cost_quadratic_without_risk_preference:
     holds: Store_marginal_cost_quadratic == 0
     where: CVaR_omega

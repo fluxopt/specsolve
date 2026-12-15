@@ -20,10 +20,13 @@ code, which is MIT.
 
 ## Changes from the source
 
-- Each source is a table: an array as one row per cell, its NaN cells dropped.
+- Each source is a table: an array as one row per cell, its NaN and infinite
+  cells dropped.
 - A label column is cast to its dimension's `dtype`: a datetime under a `str`
   dimension is written `YYYY-MM-DD HH:MM:SS`, an `int` dimension is `Int64`.
-- The four `*_nom_max` parameters read a dropped row as `missing: absent`.
+- Every build cap `*_nom_max`, every energy sum `*_e_sum_min` and
+  `*_e_sum_max`, and `Line_x_pu_eff` read a dropped row as `missing: absent`,
+  as `ABSENT` in `capture.py` lists.
 - Every table is written as zstd-compressed parquet.
 - PyPSA hands its tables over as relations, which mathspec has replaced with
   mappings and dimensions with members. Each one-to-one relation is a mapping
@@ -34,3 +37,8 @@ code, which is MIT.
   maintenance cover is a dimension over `[Generator, scenario, snapshot, start]`,
   `start` an alias of `snapshot`; `Process` likewise. `capture.py` still writes
   PyPSA's own relations, so this is a hand edit on top of its output.
+- PyPSA's spec compares a nominal capacity and a cap with `inf`, which the
+  language does not have. A test that a cap is finite is the cap's bare name,
+  a test that a nominal capacity is finite is gone, and each `*_nom_rated`,
+  the nominal capacity but zero where it is infinite, is the nominal capacity
+  itself. This is a hand edit on top of `capture.py`'s output too.
