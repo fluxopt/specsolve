@@ -19,7 +19,7 @@ from mathspec import program
 from mathspec.program import walk
 
 from specsolve._collect import collected_all, in_memory
-from specsolve._engine.conditions import counted_over_nothing, passes_without_a_row, passing
+from specsolve._engine.conditions import counted_over_nothing, counts_nothing, passes_without_a_row, passing
 from specsolve._engine.scope import Scope
 
 if TYPE_CHECKING:
@@ -52,7 +52,7 @@ def settle(compiled: program.Program, attached: AttachedSources) -> dict[program
     out: dict[program.Condition, bool] = {}
     queried: list[program.ParameterDefined | program.ParameterComparison] = []
     for atom in atoms:
-        if isinstance(atom, program.CountComparison) and not scope.attached.dimensions[atom.over].size:
+        if isinstance(atom, program.CountComparison) and counts_nothing(scope, atom):
             out[atom] = counted_over_nothing(atom)
         elif isinstance(atom, program.ParameterDefined | program.ParameterComparison):
             if scope.attached.parameter_rows[atom.name]:

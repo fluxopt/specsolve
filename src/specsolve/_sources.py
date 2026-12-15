@@ -49,7 +49,7 @@ def mapping_sources(program: Program) -> tuple[tuple[str, str, str], ...]:
     """Each mapping of *program* as ``(subject, source, mapping)``, its source named ``subject.mapping``."""
     return tuple(
         (subject, f'{subject}.{mapping}', mapping)
-        for subject in program.tables
+        for subject in program.dimension_tables
         for mapping in program.mappings_of(subject)
     )
 
@@ -61,7 +61,7 @@ def subject_key(program: Program, subject: str) -> tuple[str, ...]:
 
 def mapping_columns(program: Program, subject: str, mapping: str) -> tuple[tuple[str, str], ...]:
     """The columns of the source of *subject*'s *mapping*, ``(column, dimension)``: the subject's key, then the mapping."""
-    return (*((c, c) for c in subject_key(program, subject)), (mapping, program.tables[subject].dim(mapping)))
+    return (*((c, c) for c in subject_key(program, subject)), (mapping, program.dimension_tables[subject].dim(mapping)))
 
 
 def table_sources(program: Program) -> dict[str, tuple[tuple[str, str], ...]]:
@@ -712,7 +712,7 @@ def checked_parameter(
 
     Raises:
         DataError: The table lacks a declared dimension or ``value``, carries
-            a null or NaN value, types a column differently from the entry or
+            a null, NaN or infinite value, types a column differently from the entry or
             from its dimension's labels, or holds more than one row over no
             dimension.
     """
@@ -731,6 +731,7 @@ def checked_parameter(
     checked = _typed_as_labels(owner, checked, ((d, d) for d in p.dims), labels_by_dimension)
     _refuse_rows_over_no_dimension(name, p, checked, kind)
     _refuse_absent_values(name, p, checked, kind)
+    _refuse_infinite_values(name, p, checked, kind)
     _refuse_another_value_dtype(name, p, checked, kind)
     return checked
 
@@ -762,6 +763,21 @@ def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: st
         f'says the coordinate exists and denies it in the same breath.\n'
         f'  Drop them     polars .drop_nulls({PublicColumn.VALUE!r}).drop_nans({PublicColumn.VALUE!r}), pandas .dropna(subset=[{PublicColumn.VALUE!r}])\n'
         f'  Supply them   if a number was what was meant'
+    )
+
+
+def _refuse_infinite_values(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
+    """Every value is finite: the language has no infinite value, and a row that would be one is a missing row."""
+    values = table.get_column(PublicColumn.VALUE)
+    if not values.dtype.is_float() or not (count := int(values.is_infinite().sum())):
+        return
+    shown = coordinates_text(
+        p.dims, table.filter(pl.col(PublicColumn.VALUE).is_infinite()).select(p.dims).head(3).rows()
+    )
+    at = f' at {shown}' if p.dims else ''
+    raise DataError(
+        f"{kind} '{name}' carries {count} infinite value(s){at}, and a model has no infinite value. Drop those rows "
+        f"and declare missing: absent on '{name}': a missing row then leaves a bound side open and drops a constraint row."
     )
 
 

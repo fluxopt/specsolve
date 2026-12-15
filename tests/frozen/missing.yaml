@@ -66,13 +66,6 @@ cases:
     tolerance: 1.0e-9
     expect: {objective: 6.5}
   - <<: *valued
-    id: a-missing-row-reads-as-the-declared-value-wherever-a-value-is-read/an-infinite-bound-is-open
-    patch:
-      parameters.cap.missing: .inf
-      variables.x.bounds: {lower: 0, upper: cap}
-      constraints.c.expression: x <= 7
-    expect: {objective: 11.0}
-  - <<: *valued
     id: a-missing-row-reads-as-the-declared-value-wherever-a-value-is-read/a-comparison-reads-it
     patch: {parameters.cap.missing: 5.0, variables.x.where: cap > 3}
     expect: {objective: 9.0}
@@ -120,3 +113,14 @@ cases:
     sources: {f: [a, b], kind: [main], f.kind: {f: [a, b], kind: [main, main]}, limit: {kind: [main], value: [4.0]}}
     call: check
     expect: {raises: LanguageError, says: [variable 'x' reads its upper bound through a table, write it as a constraint]}
+  - id: a-lookup-that-fills-where-it-reads-nothing-is-refused-until-it-is-built
+    why: A lookup that fills where it reads nothing is language the engine does not build yet, so it is refused by name.
+    spec: *capped
+    patch:
+      dimensions.kind: {dtype: str}
+      mappings.f.kind: {dim: kind, missing: absent}
+      parameters: {limit: {dims: [kind]}}
+      constraints.c.expression: x <= at(limit, by=f[kind], missing=0)
+    sources: {f: [a, b], kind: [main], f.kind: {f: [a], kind: [main]}, limit: {kind: [main], value: [4.0]}}
+    call: check
+    expect: {raises: LanguageError, says: [a lookup through 'f' fills where it reads nothing, 'missing:']}

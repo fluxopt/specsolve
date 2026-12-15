@@ -114,8 +114,13 @@ def passes_without_a_row(scope: Scope, atom: program.ParameterDefined | program.
 
 
 def counted_over_nothing(atom: program.CountComparison) -> bool:
-    """Whether *atom* holds where the dimension it counts along has no label: its count is zero."""
+    """Whether *atom* holds where a dimension it counts along has no label: its count is zero."""
     return pl.select(_COLUMN_COMPARISONS[atom.op](pl.lit(0), pl.lit(atom.value))).item()
+
+
+def counts_nothing(scope: Scope, atom: program.CountComparison) -> bool:
+    """Whether a dimension *atom* counts along has no label, so it counts no combination."""
+    return any(not scope.attached.dimensions[d].size for d in atom.over)
 
 
 def query_condition(
@@ -211,7 +216,7 @@ class _ConditionWalk:
         """
         for dim in dims:
             self._refuse_outside_table(f"table '{table}' reading dimension '{dim}'", dim)
-        shape = self.scope.program.table(table, dims)
+        shape = self.scope.program.dimension_table(table, dims)
         roles = shape.key
         assert tuple(shape.dim(role) for role in roles) == dims, f"table '{table}' is read at its key"
         value = pl.col(column) if column is not None else pl.lit(value=True)
@@ -251,7 +256,7 @@ class _ConditionWalk:
             )
             return _COLUMN_COMPARISONS[p.op](pl.col(columns[0]), pl.col(columns[1]))
         if isinstance(p, program.CountComparison):
-            if not self.scope.attached.dimensions[p.over].size:
+            if counts_nothing(self.scope, p):
                 return _COLUMN_COMPARISONS[p.op](pl.lit(0), pl.lit(p.value))
             keys = self.scope.in_dimension_order(p.dims)
             alias = self._join_reduction('count', lambda a: _counted(self.scope, p, a), keys)
@@ -272,16 +277,16 @@ class _ConditionWalk:
                 return falsy_if_null(_COLUMN_COMPARISONS[p.op](pl.col(self._join_group_offset(p)), pl.lit(0)))
             at = _resolved_position(p, self.scope.attached.dimensions[p.name].size)
             return _COLUMN_COMPARISONS[p.op](pl.col(self._join_position(p.name)), pl.lit(at))
-        if isinstance(p, program.TableComparison):
+        if isinstance(p, program.DimensionTableComparison):
             column = pl.col(self._join_table(p.name, p.dims, p.column))
             if isinstance(p.value, str):
                 column = column.cast(pl.String)
             return _compare(column, p.op, p.value)
-        if isinstance(p, program.TablePairComparison):
+        if isinstance(p, program.DimensionTablePairComparison):
             left = pl.col(self._join_table(p.name, p.dims, p.column))
             right = pl.col(self._join_table(p.other, p.dims, p.other_column))
             return _COLUMN_COMPARISONS[p.op](left, right)
-        if isinstance(p, program.TableDefined):
+        if isinstance(p, program.DimensionTableDefined):
             return pl.col(self._join_table(p.name, p.dims, p.column)).is_not_null()
         if isinstance(p, program.ParameterDefined):
             dtype = self.scope.program.parameters[p.name].dtype
@@ -345,12 +350,12 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
 
 
 def _counted(scope: Scope, p: program.CountComparison, alias: str) -> pl.LazyFrame:
-    """How many coordinates along ``over`` the condition admits, per coordinate of the rest.
+    """How many combinations of labels along ``over`` the condition admits, per coordinate of the rest.
 
     A coordinate no row survives at is missing, which the walk reads as zero.
     """
     dims = scope.in_dimension_order(p.condition.dims)
-    keys = [d for d in dims if d != p.over]
+    keys = [d for d in dims if d not in p.over]
     surviving = narrowed(scope, dims, p.condition)
     if not keys:
         return surviving.select(pl.len().alias(alias))

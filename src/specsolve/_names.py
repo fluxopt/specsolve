@@ -45,7 +45,7 @@ class InternalColumn(enum.StrEnum):
     """
 
     # ------------------------------------------------------------------
-    # a dimension's table
+    # a dimension table
     # ------------------------------------------------------------------
 
     LABEL = f'{RESERVED_PREFIX}label'

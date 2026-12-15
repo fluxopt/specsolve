@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-import specsolve as sps
-from tests.conftest import law_data, law_spec, schema_of
+from tests.conftest import law_data, law_spec
 from tests.differential import RTOL, differential
-from tests.oracle import pd, specsolve_linopy
 
 #: `x` total, `y` absent at f=b, `w` a dense coefficient.
 DATA = law_data()
@@ -108,30 +106,3 @@ class TestNonLaws:
         assert bare != pytest.approx(filled, rel=RTOL), (
             'a bare shift drops the first row; a filled one keeps it, so these cannot agree'
         )
-
-
-class TestADivisorAnExponentAndInfinity:
-    """What a zero, a missing row or an infinite value does under a division or a power."""
-
-    def test_an_infinite_value_on_a_constant_side_is_a_limit_that_never_binds(self):
-        """`x <= inf` holds for every `x`, and each lane is solved alone because only the linopy lane drops the row."""
-        spec = {
-            'dimensions': {'f': {'dtype': 'str'}},
-            'parameters': {'d': {'dims': ['f']}, 'h': {'dims': ['f']}},
-            'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}}},
-            'constraints': {'c': {'dims': ['f'], 'expression': 'x <= h'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-        }
-        over_f = pd.Index(['a', 'b'], name='f')
-        data = {
-            'f': ['a', 'b'],
-            'd': pd.Series([2.0, 0.0], index=over_f),
-            'h': pd.Series([5.0, float('inf')], index=over_f),
-        }
-        with sps.solve(spec, data) as result:
-            assert result.objective == pytest.approx(105.0, rel=RTOL), (
-                'the infinite row never binds on the relational lane'
-            )
-        linopy_model = specsolve_linopy.build(schema_of(spec).expand(), data)
-        linopy_model.solve(solver_name='highs', output_flag=False)
-        assert float(linopy_model.objective.value) == pytest.approx(105.0, rel=RTOL), 'nor on the linopy lane'

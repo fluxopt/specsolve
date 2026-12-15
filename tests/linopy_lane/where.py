@@ -132,8 +132,10 @@ def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
         return (_CONDITION_OPS[node.op](left, right) & defined).fillna(value=False).astype(bool)
 
     if isinstance(node, program.CountComparison):
-        admitted = _along(evaluate(node.condition.root), node.over, master_coords)
-        return _CONDITION_OPS[node.op](admitted.sum(node.over), node.value).astype(bool)
+        admitted = evaluate(node.condition.root)
+        for dimension in node.over:
+            admitted = _along(admitted, dimension, master_coords)
+        return _CONDITION_OPS[node.op](admitted.sum(list(node.over)), node.value).astype(bool)
 
     if isinstance(node, program.TranslatedCondition):
         operand = _along(evaluate(node.operand.root), node.along, master_coords)
@@ -155,18 +157,18 @@ def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
         arr = xr.DataArray(np.arange(len(labels)), coords={node.name: labels}, dims=[node.name])
         return _CONDITION_OPS[node.op](arr, at).astype(bool)
 
-    if isinstance(node, program.TableComparison):
-        arr = read_column(ctx, node.name, ctx.program.table(node.name, node.dims).key, node.column)
+    if isinstance(node, program.DimensionTableComparison):
+        arr = read_column(ctx, node.name, ctx.program.dimension_table(node.name, node.dims).key, node.column)
         return (_CONDITION_OPS[node.op](arr, node.value) & arr.notnull()).fillna(value=False).astype(bool)
 
-    if isinstance(node, program.TablePairComparison):
-        left = read_column(ctx, node.name, ctx.program.table(node.name, node.dims).key, node.column)
-        right = read_column(ctx, node.other, ctx.program.table(node.other, node.dims).key, node.other_column)
+    if isinstance(node, program.DimensionTablePairComparison):
+        left = read_column(ctx, node.name, ctx.program.dimension_table(node.name, node.dims).key, node.column)
+        right = read_column(ctx, node.other, ctx.program.dimension_table(node.other, node.dims).key, node.other_column)
         defined = left.notnull() & right.notnull()
         return (_CONDITION_OPS[node.op](left, right) & defined).fillna(value=False).astype(bool)
 
-    if isinstance(node, program.TableDefined):
-        key = ctx.program.table(node.name, node.dims).key
+    if isinstance(node, program.DimensionTableDefined):
+        key = ctx.program.dimension_table(node.name, node.dims).key
         if node.column is None:
             return read_column(ctx, node.name, key, '') > 0
         return read_column(ctx, node.name, key, node.column).notnull()

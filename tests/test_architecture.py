@@ -536,7 +536,7 @@ class TestThePublicApi:
 
 def _gen_bus_joins(program: Any) -> tuple[Any, Any]:
     """One mapping joined both ways: a sum by ``g[bus]``, and a lookup ``at(x, by=g[bus])``."""
-    g = program.Table((('g', 'g'), ('bus', 'bus')), ('g',))
+    g = program.DimensionTable((('g', 'g'), ('bus', 'bus')), ('g',))
     return (
         program.JoinColumns('g', g, joined=('g',), grouped=('bus',)),
         program.JoinColumns('g', g, joined=('bus',), grouped=('g',)),

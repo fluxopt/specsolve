@@ -87,7 +87,7 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
   another, such as the bus each generator sits on, read `generator[bus]`. Its
   rows arrive with the data under `generator.bus`.
 
-**Table**
+**Dimension table**
 : The columns a dimension carries beside its own: its members, the dimension
   its alias names, and its mappings. A condition, `at` or `sum(by=)` reads one.
 

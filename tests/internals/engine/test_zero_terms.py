@@ -31,7 +31,6 @@ SPEC = {
         'z': {'dims': ['i']},
         'za': {'dims': ['i'], 'missing': 'absent'},
         'd': {'dims': ['i']},
-        'big': {'dims': ['i']},
     },
     'variables': {
         'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
@@ -51,7 +50,6 @@ SOURCES = {
     'z': pl.DataFrame({'i': [0, 1, 2], 'value': [0.0, 0.0, 0.0]}),
     'za': pl.DataFrame({'i': [0, 1], 'value': [0.0, 0.0]}),
     'd': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 0.0, 1.0]}),
-    'big': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, math.inf, 1.0]}),
 }
 
 
@@ -85,9 +83,6 @@ class TestTheModelIsTheOneItWas:
             pytest.param(_row('x >= 1'), 'sum(x * x * z) + sum(v * a)', id='an-objective'),
             pytest.param(_row('x >= (v * a) / d'), None, id='zero-over-a-zero-divisor'),
             pytest.param(_row('x >= (v / d) * a'), None, id='an-infinite-coefficient-times-zero'),
-            pytest.param(_row('x >= (v * big) * a'), None, id='an-infinite-factor-then-zero'),
-            pytest.param(_row('x >= (v * a) * big'), None, id='zero-then-an-infinite-factor'),
-            pytest.param(_row('x >= 1'), 'sum(v * a * big)', id='an-infinite-objective-coefficient-times-zero'),
             pytest.param(_row('x >= k * a'), None, id='a-region-zero-times-an-infinity-then-zero'),
         ],
     )

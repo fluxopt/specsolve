@@ -67,7 +67,7 @@ def encoded(
     """
     dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
     tables: dict[str, pl.DataFrame] = {}
-    for name in program.tables:
+    for name in program.dimension_tables:
         tables[name] = _table(program, name, tidy, dimensions)
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
@@ -191,7 +191,10 @@ def _table(
                 f'mapping gives a label to the tuples of its subject, so list the tuple under {name!r} or drop the row.'
             )
         rows = rows.join(mapped, on=key, how='left', maintain_order='left')
-        if mapping not in program.tables[name].partial and (gaps := rows.filter(pl.col(mapping).is_null())).height:
+        if (
+            mapping not in program.dimension_tables[name].partial
+            and (gaps := rows.filter(pl.col(mapping).is_null())).height
+        ):
             first = gaps.select(key).cast(pl.String).row(0, named=True)
             raise DataError(missing_row_message('mapping', source, coordinate_text(first), gaps.height))
     return rows

@@ -232,7 +232,7 @@ cases:
     spec: *network
     patch: {constraints.ceiling: {dims: [bus], where: "line[kv] == 220", expression: 'sum(f, over=line, by=line[send]) <= 100'}}
     call: check
-    expect: {raises: SpecsolveError, says: "the table of 'line' reads dims ['line'] outside the declared dims"}
+    expect: {raises: SpecsolveError, says: "the dimension table of 'line' reads dims ['line'] outside the declared dims"}
   - id: two-mappings-of-different-dims-cannot-be-compared
     why: No row carries both mappings, so the comparison has nothing to test.
     spec: *network

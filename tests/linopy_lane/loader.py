@@ -112,7 +112,7 @@ def dimension_coords(
     """
     master = {d: pd.Index(to_pandas(labels_of(program, tidy, d).to_frame())[d], name=d) for d in program.dimensions}
     tables: dict[str, pd.DataFrame] = {}
-    for name in program.tables:
+    for name in program.dimension_tables:
         declared = program.dimensions[name]
         rows = labels_of(program, tidy, name).to_frame()
         if declared.alias is not None:
@@ -124,7 +124,10 @@ def dimension_coords(
         key = list(declared.over or (name,))
         for mapping in program.mappings_of(name):
             rows = rows.join(tidy[f'{name}.{mapping}'], on=key, how='left', maintain_order='left')
-            if mapping not in program.tables[name].partial and (gaps := rows.filter(pl.col(mapping).is_null())).height:
+            if (
+                mapping not in program.dimension_tables[name].partial
+                and (gaps := rows.filter(pl.col(mapping).is_null())).height
+            ):
                 first = coordinate_text(gaps.select(key).row(0, named=True))
                 raise DataError(missing_row_message('mapping', f'{name}.{mapping}', first, gaps.height))
         tables[name] = to_pandas(rows)

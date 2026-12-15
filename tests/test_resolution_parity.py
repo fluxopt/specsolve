@@ -22,9 +22,9 @@ from tests.oracle import pd, specsolve_linopy  # skips the module without the or
 #: ``balance`` does not (#469); dispatch declares no mapping.
 COVERED_ELSEWHERE = {
     'VariableDefined': 'tests/frozen/absence.yaml::a-bare-variable-name-in-a-where-asks-whether-it-exists',
-    'TableComparison': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
-    'TablePairComparison': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
-    'TableDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
+    'DimensionTableComparison': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
+    'DimensionTablePairComparison': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
+    'DimensionTableDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
     'JoinedCondition': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
     'ConditionReference': 'tests/internals/engine/test_engine.py::test_a_named_condition_builds_the_model_its_condition_builds',
 }

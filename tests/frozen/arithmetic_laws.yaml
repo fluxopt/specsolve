@@ -235,20 +235,13 @@ cases:
       objective.sense: minimize
       objective.expression: 'sum(x * d / d, over=f)'
     expect: {raises: DataError, says: "1 value(s) are not finite where the model divides by 'd'"}
-  - id: an-infinite-value-as-a-coefficient-is-refused
-    why: A cost of inf reached the solver as a coefficient and the solve reported optimal at 0.0; only the relational lane is asked.
+  - id: an-infinite-value-in-the-data-is-refused-at-load
+    why: The language has no infinite value, so a cost of inf is refused when the data is read and names its coordinate, on both lanes.
     spec: *divisor
     patch: {objective.expression: 'sum(x * d, over=f)'}
     sources: {f: [a, b], d: {f: [a, b], value: [2.0, .inf]}}
-    call: build
-    expect: {raises: DataError, says: 'objective: 1 value(s) are not finite: a divisor is zero there'}
-  - id: an-infinite-value-as-a-coefficient-of-a-product-is-refused
-    why: A product of two variables is checked as a single variable is, so an infinite coefficient of x·x is refused by the constraint's name.
-    spec: *divisor
-    patch: {constraints.c.expression: x * x * d <= 10}
-    sources: {f: [a, b], d: {f: [a, b], value: [2.0, .inf]}}
-    call: build
-    expect: {raises: DataError, says: value(s) are not finite, matches: "^constraint 'c'"}
+    call: both
+    expect: {raises: DataError, says: ["parameter 'd' carries 1 infinite value(s) at f=b", 'missing: absent']}
   - id: a-zero-divisor-under-a-product-in-the-objective-is-refused
     why: The objective's products of two variables are checked as its single variables are, and the refusal names the divisor.
     spec: *divisor

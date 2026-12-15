@@ -1,4 +1,4 @@
-"""A dimension's table as a walk reads it — the one place a role becomes a column.
+"""A dimension table as a walk reads it — the one place a role becomes a column.
 
 A `JoinColumns` names roles; an operand carries its coordinates under dimension
 names. Nothing here reads data or holds state.

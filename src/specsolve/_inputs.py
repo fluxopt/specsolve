@@ -207,7 +207,11 @@ def _case_collision(program: Program) -> str | None:
     """Two entries of one namespace whose names differ only by case, as the sentence refusing them."""
     flat = (
         *(('dimension', name) for name in program.dimensions),
-        *(('mapping', f'{subject}.{name}') for subject in program.tables for name in program.mappings_of(subject)),
+        *(
+            ('mapping', f'{subject}.{name}')
+            for subject in program.dimension_tables
+            for name in program.mappings_of(subject)
+        ),
         *(('parameter', name) for name in program.parameters),
         *(('variable', name) for name in program.variables),
         *(('named expression', name) for name in program.expressions),
@@ -234,7 +238,7 @@ def _refuse_reserved_names(program: Program) -> None:
         *((f"dimension '{name}'", name) for name in program.dimensions),
         *(
             (f"mapping '{name}' of '{subject}'", name)
-            for subject in program.tables
+            for subject in program.dimension_tables
             for name in program.mappings_of(subject)
         ),
         *((f"parameter '{name}'", name) for name in program.parameters),
@@ -251,7 +255,7 @@ def _refuse_reserved_names(program: Program) -> None:
 
 
 def _refuse_what_the_engine_lacks(program: Program) -> None:
-    """Refuse the two constructs the language admits and the engine does not build yet.
+    """Refuse the constructs the language admits and the engine does not build yet.
 
     Each would otherwise reach the build and fail there with an internal
     error rather than a sentence naming the entry.
@@ -262,6 +266,12 @@ def _refuse_what_the_engine_lacks(program: Program) -> None:
                 f"parameter '{name}' reads a missing row by a mapping (missing: {{by: ...}}), which specsolve does not "
                 f'build yet. Write the filled rows into its data and keep a plain missing:.'
             )
+    if filled := program.footprint.fills:
+        named = ', '.join(f"'{name}'" for name in sorted(filled))
+        raise LanguageError(
+            f'a lookup through {named} fills where it reads nothing (at(x, by=..., missing=...)), which specsolve does '
+            f'not build yet. Declare missing: on the parameter it reads, or write the filled rows into its data.'
+        )
     for name, variable in program.variables.items():
         for side, bound in (('lower', variable.lower), ('upper', variable.upper)):
             if bound is not None and not isinstance(bound, (Constant, ParameterReference)):
@@ -280,7 +290,8 @@ def as_program(spec: SpecLike) -> Program:
         LanguageError: A construct outside the language, a
             ``piecewise:`` block still to be written out, a fragment that
             reads a name under ``given:``, a ``missing:`` read by a mapping,
-            or a bound read through a table.
+            a bound read through a table, or a lookup that fills where it
+            reads nothing.
         SpecsolveError: Two entries of one namespace whose names differ only
             by case, a name that starts with ``specsolve_``, or a dimension
             called ``value``, in any letter case.

@@ -19,7 +19,7 @@ class TestDeclaringAMapping:
                 'mappings': {'generator': {'bus': {'dim': 'bus'}}},
             }
         )
-        table = schema.program.tables['generator']
+        table = schema.program.dimension_tables['generator']
         assert (table.key, table.values) == (('generator',), ('bus',)), (
             'the subject keys its table and the mapping is a column named after it, with no direction'
         )
@@ -74,4 +74,6 @@ class TestTheShapesTheRelationalLaneBuilds:
     ) -> None:
         """A table is walked any way its columns allow, and `check` refuses none of them."""
         program = sps.check(_walked(extra, mappings, expression))
-        assert set(program.tables) == tables, 'one table per dimension with mappings or members, under its name'
+        assert set(program.dimension_tables) == tables, (
+            'one table per dimension with mappings or members, under its name'
+        )

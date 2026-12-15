@@ -441,7 +441,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/scope.py` | the program, its attached data, the variables' index tables built so far and the coordinates each condition admits |
 | `_engine/queries.py` | program → lazy queries |
 | `_engine/positional.py` | data read by position instead of joined, where it has a row at every coordinate of its dimensions |
-| `_engine/tables.py` | a dimension's table as a walk reads it |
+| `_engine/tables.py` | a dimension table as a walk reads it |
 | `_engine/shifts.py` | `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant |
@@ -493,7 +493,7 @@ The names the code uses for its own parts. The names a caller meets are in
   and it is the one a build reads: `AttachedSources.program`.
 
 **Walk**
-: Read an operand through a dimension's table, which trades the dimensions the
+: Read an operand through a dimension table, which trades the dimensions the
   read joins on for the ones it adds (`tables.walk_join`). It is mathspec's
   word. `program.walk` is the other use: one pass over the nodes of an
   expression or a condition.

@@ -13,6 +13,7 @@ from mathspec.program import (
     Constant,
     Constraint,
     Dimension,
+    DimensionTable,
     Expression,
     Join,
     JoinColumns,
@@ -22,7 +23,6 @@ from mathspec.program import (
     ParameterReference,
     Program,
     Sum,
-    Table,
     Variable,
     VariableReference,
 )
@@ -64,8 +64,8 @@ def dispatch_linopy_objective(gens: pd.DataFrame, load: pd.DataFrame) -> float:
 
 #: The transport network's wiring, as the two tables a nodal balance reads: a generator's bus, and a line's two ends.
 WIRING = {
-    'generator': Table((('generator', 'generator'), ('bus', 'bus')), ('generator',)),
-    'line': Table((('line', 'line'), ('from', 'bus'), ('to', 'bus')), ('line',)),
+    'generator': DimensionTable((('generator', 'generator'), ('bus', 'bus')), ('generator',)),
+    'line': DimensionTable((('line', 'line'), ('from', 'bus'), ('to', 'bus')), ('line',)),
 }
 
 
@@ -122,7 +122,7 @@ def transport_program() -> Program:
             'generator': Dimension(),
             'line': Dimension(),
         },
-        tables=WIRING,
+        dimension_tables=WIRING,
     )
 
 

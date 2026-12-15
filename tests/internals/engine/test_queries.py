@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 #: The table of `generator`, with its one mapping `bus`, keyed by the generator.
-GEN_BUS = program.Table((('generator', 'generator'), ('bus', 'bus')), ('generator',))
+GEN_BUS = program.DimensionTable((('generator', 'generator'), ('bus', 'bus')), ('generator',))
 
 PROGRAM = program.Program(
     parameters={
@@ -39,7 +39,7 @@ PROGRAM = program.Program(
         'generator': program.Dimension(),
         'bus': program.Dimension(),
     },
-    tables={'generator': GEN_BUS},
+    dimension_tables={'generator': GEN_BUS},
 )
 
 P = program.VariableReference('p', dims=('generator', 'snapshot'))
