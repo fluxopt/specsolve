@@ -266,12 +266,6 @@ def _refuse_what_the_engine_lacks(program: Program) -> None:
                 f"parameter '{name}' reads a missing row by a mapping (missing: {{by: ...}}), which specsolve does not "
                 f'build yet. Write the filled rows into its data and keep a plain missing:.'
             )
-    if filled := program.footprint.fills:
-        named = ', '.join(f"'{name}'" for name in sorted(filled))
-        raise LanguageError(
-            f'a lookup through {named} fills where it reads nothing (at(x, by=..., missing=...)), which specsolve does '
-            f'not build yet. Declare missing: on the parameter it reads, or write the filled rows into its data.'
-        )
 
 
 def as_program(spec: SpecLike) -> Program:
@@ -282,8 +276,7 @@ def as_program(spec: SpecLike) -> Program:
     Raises:
         LanguageError: A construct outside the language, a
             ``piecewise:`` block still to be written out, a fragment that
-            reads a name under ``given:``, a ``missing:`` read by a mapping,
-            or a lookup that fills where it reads nothing.
+            reads a name under ``given:``, or a ``missing:`` read by a mapping.
         SpecsolveError: Two entries of one namespace whose names differ only
             by case, a name that starts with ``specsolve_``, or a dimension
             called ``value``, in any letter case.

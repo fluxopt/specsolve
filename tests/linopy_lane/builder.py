@@ -477,7 +477,8 @@ def _eval(node: program.Expression, ctx: EvaluationContext) -> Any:
     if isinstance(node, program.Join):
         columns = node.columns
         read = _walked_arrays(columns, columns.dropped, ctx)
-        return operator_at(_eval(node.operand, ctx), read, into=columns.dropped_dims)
+        looked = operator_at(_eval(node.operand, ctx), read, into=columns.dropped_dims)
+        return looked if node.fill is None else absence.filled(looked, node.fill)
 
     if isinstance(node, program.Translate):
         return operator_shift(

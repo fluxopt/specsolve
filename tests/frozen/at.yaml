@@ -209,3 +209,82 @@ cases:
     over: {each: label, dim: scenario}
     tolerance: 1.0e-9
     expect: {keys: [high, low], objectives: [10.0, 3.0]}
+  - &filled_variable
+    id: a-lookup-with-a-missing-value-keeps-the-row-where-it-reads-nothing/over-a-variable
+    why: f3 maps to no component, so at(level, missing=0) is 0 there and caps take[f3] at 0 rather than dropping its row.
+    spec: *dangling
+    patch: {constraints.link.expression: 'take <= at(level, by=flow[component], missing=0)'}
+    sources: *f3_maps_nowhere
+    call: both
+    tolerance: 1.0e-9
+    expect: {rows: 3, objective: 0.0}
+  - <<: *filled_variable
+    id: a-lookup-with-a-missing-value-keeps-the-row-where-it-reads-nothing/without-it-the-row-is-absent
+    why: Without missing=, f3's lookup is absent and its row with it, so take[f3] runs to its bound of 10.
+    patch: {}
+    expect: {rows: 2, objective: 10.0}
+  - &filled_constant
+    id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/a-key-the-mapping-gives-no-label
+    why: b has no kind, so at(limit, missing=2) reads 2 there and caps x[b] at 2 instead of leaving it to its bound of 10.
+    spec: &kinds_capped
+      dimensions: {f: {dtype: str}, kind: {dtype: str}}
+      mappings: {f: {kind: {dim: kind, missing: absent}}}
+      parameters: {limit: {dims: [kind]}}
+      variables: {x: {dims: [f], bounds: {lower: 0, upper: 10}}}
+      constraints: {c: {dims: [f], expression: 'x <= at(limit, by=f[kind], missing=2)'}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources: &b_has_no_kind {f: [a, b, c], kind: [main], f.kind: {f: [a, c], kind: [main, main]}, limit: {kind: [main], value: [4.0]}}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 10.0, primal: {x: [4.0, 2.0, 4.0]}}
+  - <<: *filled_constant
+    id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/an-absent-parameter
+    why: Spare has no limit under missing absent, so b's lookup reads 2 rather than dropping its row.
+    patch: {mappings.f.kind.missing: refused, parameters.limit.missing: absent}
+    sources: {f: [a, b, c], kind: [main, spare], f.kind: {f: [a, b, c], kind: [main, spare, main]}, limit: {kind: [main], value: [4.0]}}
+  - <<: *filled_constant
+    id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/a-sum-one-part-of-which-is-absent
+    why: Spare's bonus is absent, so the whole sum is and b reads 2 rather than its limit, while a and c read 4 + 1.
+    patch:
+      mappings.f.kind.missing: refused
+      parameters.bonus: {dims: [kind], missing: absent}
+      constraints.c.expression: 'x <= at(limit + bonus, by=f[kind], missing=2)'
+    sources:
+      f: [a, b, c]
+      kind: [main, spare]
+      f.kind: {f: [a, b, c], kind: [main, spare, main]}
+      limit: {kind: [main, spare], value: [4.0, 6.0]}
+      bonus: {kind: [main], value: [1.0]}
+    expect: {objective: 12.0, primal: {x: [5.0, 2.0, 5.0]}}
+  - <<: *filled_constant
+    id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/a-divisor
+    why: The 2 is written at b rather than left sparse, so 8 divided by it caps x[b] at 4 and is not refused as a missing divisor.
+    patch: {constraints.c.expression: 'x <= 8 / at(limit, by=f[kind], missing=2)'}
+    expect: {objective: 8.0, primal: {x: [2.0, 4.0, 2.0]}}
+  - <<: *filled_constant
+    id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/a-zero-under-a-power
+    why: A fill of 0 is written too, so 3 to its power is 1 at b rather than 0, and a and c run to their bound of 10 under 81.
+    patch: {constraints.c.expression: 'x <= 3 ** at(limit, by=f[kind], missing=0)'}
+    expect: {objective: 21.0, primal: {x: [10.0, 1.0, 10.0]}}
+  - <<: *filled_constant
+    id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/a-bound
+    why: b has no kind, so its upper bound reads 2 rather than being left open.
+    patch: {variables.x.bounds: {lower: 0, upper: 'at(limit, by=f[kind], missing=2)'}, constraints.c.expression: x <= 7}
+  - <<: *filled_constant
+    id: a-lookup-with-a-missing-value-reads-that-value-where-it-reads-nothing/a-read
+    why: A read of the lookup has a value at every key, the fill where the mapping gives none.
+    patch: {variables: {}, constraints: {}, objective: null}
+    call: {evaluate: 'at(limit, by=f[kind], missing=2)'}
+    tolerance: 0
+    expect: {value: {a: 4.0, b: 2.0, c: 4.0}}
+  - id: a-spread-with-a-missing-value-has-a-row-at-every-pair-of-members
+    why: connection lists no pair of u3, so with missing=0 its row reads 0 <= 1 and stays, one row per unit and port.
+    spec:
+      dimensions: {unit: {dtype: str}, port: {dtype: str}, connection: {over: [unit, port]}}
+      variables: {sent: {dims: [connection], bounds: {lower: 0}}}
+      constraints: {send_limit: {dims: [unit, port], expression: 'at(sent, by=connection[port, unit], missing=0) <= 1'}}
+      objective: {sense: maximize, expression: sum(sent)}
+    sources: {unit: [u1, u2, u3], port: [p1], connection: {unit: [u1, u2], port: [p1, p1]}}
+    call: solve
+    tolerance: 1.0e-9
+    expect: {rows: 3, objective: 2.0}

@@ -180,9 +180,9 @@ class QueryBuilder:
         def bound(e: program.Expression | None, open_side: float) -> pl.Expr:
             """A bound is a number, a parameter name, a lookup of one, or ``None`` where that side is open; the program admits nothing else."""
             if isinstance(e, program.Join):
-                key = (e.columns.name, e.columns.joined, e.columns.grouped, e.columns.spreads, e.operand)
+                key = (e.columns.name, e.columns.joined, e.columns.grouped, e.columns.spreads, e.operand, e.fill)
                 alias = carrier.once(InternalColumn.BOUND_PARAMETER, key, lambda f, a: self._looked_up(f, a, e))
-                return pl.col(alias).cast(pl.Float64).fill_null(open_side)
+                return pl.col(alias).cast(pl.Float64).fill_null(open_side if e.fill is None else e.fill)
             if e is None:
                 return pl.lit(open_side, dtype=pl.Float64)
             if isinstance(e, program.Constant):
@@ -644,7 +644,8 @@ class _ExpressionWalk:
         if isinstance(e, program.Join):
             assert not e.columns.axes, f'in {context}: a join that opens axes stands under the sum over them'
             at = e.columns
-            return self._shaped(e, lambda p: builder._at_term(p, at, context), at.joined_dims, at.dropped_dims)
+            looked = self._shaped(e, lambda p: builder._at_term(p, at, context), at.joined_dims, at.dropped_dims)
+            return looked if e.fill is None else self._filled(looked, e.dims, e.fill)
         if isinstance(e, program.Translate):
             operand = self.terms(e.operand)
             over_a_variable = bool(operand.linear or operand.quadratic)
@@ -667,6 +668,34 @@ class _ExpressionWalk:
         if isinstance(e, program.ExpressionReference):
             return self.builder._shared_terms(e.name, lambda: self.terms(e.body))
         assert_never(e)
+
+    def _filled(self, terms: ExpressionTerms, dims: tuple[str, ...], fill: float) -> ExpressionTerms:
+        """``at(x, by=…, missing=fill)``: *terms* present at every coordinate of *dims*, *fill* where the bare lookup is absent.
+
+        Each term is cut to where the whole lookup is present and drops its
+        presences. The constant terms become one, written at every
+        coordinate, *fill* included and ``0`` too: a divisor or a power reads
+        the lookup as one value, and a coordinate with no row would read as a
+        missing divisor, or as 0 rather than 1 under a power. That term owes
+        the coverage check nothing, since every coordinate has its value.
+        Over a variable alone a fill writes nothing: the coordinate
+        contributes no term, and the program admits no nonzero fill over a
+        variable.
+        """
+        presences = presences_of(terms.every)
+        if not presences:
+            return terms
+        kept = map_terms(propagate_absence(terms, self.scope, ()), lambda p: replace(p, presences=()))
+        if not kept.constant:
+            assert fill == 0, 'the program admits no nonzero fill over a variable'
+            return kept
+        everywhere = self.scope.product(dims).select(*dims)
+        present = where_present(everywhere, presences)
+        absent = everywhere.join(present, on=list(dims), how='anti').with_columns(
+            pl.lit(float(fill), dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        )
+        written = pl.concat([self.builder.summed_onto(kept.constant, present, absent='zero'), absent])
+        return ExpressionTerms((*kept.linear, *kept.quadratic, Term(dims, written, 'constant')))
 
     def _product(self, a: ExpressionTerms, b: ExpressionTerms) -> ExpressionTerms:
         """``a * b``, every pairing of both operands' terms formed once, both mixed products included.
