@@ -340,14 +340,14 @@ class TestWhatAnUpdateTakesAndLeaves:
 
     def test_an_update_that_drops_a_label_refuses_the_unchanged_parameter_still_over_it(self, update_model):
         """`load` is not in the update, but its row at snapshot 3 names a label the dimension no longer has."""
-        with pytest.raises(sps.errors.DataError, match="parameter 'load' has label"):
+        with pytest.raises(sps.errors.DataError, match="parameter 'load' has value"):
             update_model.update({'snapshot': [0, 1, 2]})
 
     @pytest.mark.parametrize(
         ('labels', 'refusal'),
         [
             pytest.param(['gas', 'wind', 'solar'], None, id='reordered'),
-            pytest.param(['wind', 'gas'], "parameter 'cost' has label", id='short-of-a-label'),
+            pytest.param(['wind', 'gas'], "parameter 'cost' has value", id='short-of-a-label'),
         ],
     )
     def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(
