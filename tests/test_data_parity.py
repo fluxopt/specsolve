@@ -17,8 +17,8 @@ from specsolve.errors import DataError
 from tests.differential import both_lanes_refuse, differential
 from tests.models import (
     DATA_PARITY_MAP,
+    DATA_PARITY_MAPPING_SPEC,
     DATA_PARITY_P_MAX,
-    DATA_PARITY_RELATION_SPEC,
     data_parity_tidy,
     data_parity_written,
 )
@@ -253,7 +253,7 @@ _SPELLINGS = {
 }
 
 
-class TestARelation:
+class TestAMapping:
     @pytest.mark.parametrize('column', list(_SPELLINGS), ids=[f'column-{i}' for i in _SPELLINGS.values()])
     @pytest.mark.parametrize('labels', list(_SPELLINGS), ids=[f'labels-{i}' for i in _SPELLINGS.values()])
     def test_a_mapping_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
@@ -273,7 +273,7 @@ class TestARelation:
 class TestTheShapeOfASource:
     def test_a_multi_indexed_series_is_refused_on_both_lanes(self, tmp_path):
         """A MultiIndex restates the declared dimensions and can contradict them, so it is refused."""
-        path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
+        path = data_parity_written(tmp_path, DATA_PARITY_MAPPING_SPEC)
         deep = pd.MultiIndex.from_tuples([('w', 0), ('s', 0)], names=['g', 'k'])
         sources = {'p_max': pd.Series([5.0, 5.0], index=deep), **_LABELS, **DATA_PARITY_MAP}
 
@@ -333,7 +333,7 @@ _DATES = _EVEN.cast(pl.Date)
 class TestTheLabelsOfADimension:
     def test_a_dimension_s_labels_are_a_table_on_both_lanes(self, tmp_path):
         """A polars table of labels under the dimension's own key reaches both lanes."""
-        path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
+        path = data_parity_written(tmp_path, DATA_PARITY_MAPPING_SPEC)
         sources = {**DATA_PARITY_P_MAX, **_LABELS, **DATA_PARITY_MAP}
 
         with sps.solve(path, sources) as relational:
