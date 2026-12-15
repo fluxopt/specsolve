@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, assert_never
+from typing import TYPE_CHECKING, Literal
 
 import polars as pl
 from mathspec import program
@@ -284,7 +284,14 @@ def fan_in(expression: program.Expression) -> Literal['one-to-one', 'many-to-one
         ),
     ):
         return 'one-to-one'
-    assert_never(expression)
+    msg = f'{expression!r} is a condition, which the loader keeps out of arithmetic'
+    raise AssertionError(msg)
+
+
+def number_of(constant: program.Constant) -> float:
+    """The number *constant* holds in arithmetic, where the loader admits no label, date or truth."""
+    assert isinstance(constant.value, float | int), 'the loader keeps a label, a date and a truth out of arithmetic'
+    return float(constant.value)
 
 
 def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]) -> ExpressionTerms:

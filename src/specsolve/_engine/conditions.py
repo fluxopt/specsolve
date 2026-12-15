@@ -10,7 +10,7 @@ from __future__ import annotations
 import itertools
 import operator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, assert_never
+from typing import TYPE_CHECKING, cast
 
 import polars as pl
 from mathspec import program
@@ -53,7 +53,7 @@ def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) ->
     return joined.filter(condition.fill_null(value=False))
 
 
-def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Condition, bool]:
+def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Expression, bool]:
     """Each atom of *conditions* the data settles: ``True`` where it holds everywhere, ``False`` where nowhere.
 
     Each atom is read once over its parameter's own table, all in one batch
@@ -63,16 +63,18 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
     every such coordinate at once.
     """
     attached = scope.attached
-    out: dict[program.Condition, bool] = {}
-    queried: dict[program.ParameterDefined | program.ParameterComparison, pl.LazyFrame] = {}
+    out: dict[program.Expression, bool] = {}
+    queried: dict[program.Expression, pl.LazyFrame] = {}
     for atom in {atom for condition in conditions for atom in condition.atoms}:
-        if isinstance(atom, program.CountComparison) and counts_nothing(scope, atom):
-            out[atom] = _COMPARED[atom.op](0, atom.value)
-        elif isinstance(atom, program.ParameterDefined | program.ParameterComparison):
-            if attached.parameter_rows[atom.name]:
-                queried[atom] = _passing(scope, atom)
-            else:
-                out[atom] = not _false_without_a_row(program.Mask(atom), atom.name, scope)
+        match atom:
+            case program.Comparison(left=program.Count() as count, op=op, right=program.Constant(value=value)):
+                if counts_nothing(scope, count):
+                    out[atom] = _COMPARED[op](0, value)
+            case _ if (read := _parameter_read(atom)) is not None:
+                if attached.parameter_rows[read.name]:
+                    queried[atom] = _passing(scope, atom, read)
+                else:
+                    out[atom] = not _false_without_a_row(program.Mask(atom), read.name, scope)
     with in_memory():
         counts = collected_all(queried.values())
     for atom, passed in zip(queried, counts, strict=True):
@@ -81,28 +83,46 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
     return out
 
 
-def _passing(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison) -> pl.LazyFrame:
+def _parameter_read(atom: program.Expression) -> program.ParameterReference | None:
+    """The parameter *atom* tests by name: alone, as a bool; defined; or against a literal. ``None`` for any other atom.
+
+    These are the atoms one read of the parameter's own table settles, and the
+    names a join may drop a coordinate for.
+    """
+    match atom:
+        case program.ParameterReference() as read:
+            return read
+        case program.Defined(operand=program.ParameterReference() as read):
+            return read
+        case program.Comparison(left=program.ParameterReference() as read, right=program.Constant()):
+            return read
+    return None
+
+
+def _passing(scope: Scope, atom: program.Expression, read: program.ParameterReference) -> pl.LazyFrame:
     """How many rows of *atom*'s parameter it holds at, read over the parameter's own table as one value."""
-    own = scope.attached.parameters[atom.name]
-    joined, holds = query_condition(scope, own, program.Mask(atom), tuple(atom.dims), atom.name)
+    own = scope.attached.parameters[read.name]
+    joined, holds = query_condition(scope, own, program.Mask(atom), read.dims, read.name)
     return joined.filter(holds.fill_null(value=False)).select(pl.len())
 
 
-def counts_nothing(scope: Scope, atom: program.CountComparison) -> bool:
-    """Whether a dimension *atom* counts along has no label, so it counts no combination."""
-    return any(not scope.attached.dimensions[d].size for d in atom.over)
+def counts_nothing(scope: Scope, count: program.Count) -> bool:
+    """Whether a dimension *count* counts along has no label, so it counts no combination."""
+    return any(not scope.attached.dimensions[d].size for d in count.over)
 
 
-def _settled(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison, passed: int) -> bool | None:
+def _settled(scope: Scope, atom: program.Expression, passed: int) -> bool | None:
     """Whether *atom* holds everywhere or nowhere, from the *passed* rows; ``None`` where the data leaves it open.
 
     A coordinate without a row reads the missing value, which passes or fails
     at every such coordinate at once.
     """
-    everywhere = scope.attached.product_size(atom.dims)
+    read = _parameter_read(atom)
+    assert read is not None, 'only a test of a parameter by name is settled from its own table'
+    everywhere = scope.attached.product_size(read.dims)
     count = passed
-    if not _false_without_a_row(program.Mask(atom), atom.name, scope):
-        count += everywhere - scope.attached.parameter_rows[atom.name]
+    if not _false_without_a_row(program.Mask(atom), read.name, scope):
+        count += everywhere - scope.attached.parameter_rows[read.name]
     if not count:
         return False
     return True if count == everywhere else None
@@ -117,8 +137,7 @@ def query_condition(
     spine whose absence alone makes the mask false is inner- or semi-joined.
     No join maintains order: its reader verifies it ([`in_position_order`][]).
     """
-    atoms = (program.ParameterComparison, program.ParameterDefined, program.VariableDefined)
-    names = {a.name for a in mask.conjuncts if isinstance(a, atoms)}
+    names = {name for a in mask.conjuncts if (name := _name_tested(a)) is not None}
     certain = frozenset(name for name in names if _false_without_a_row(mask, name, scope))
     query = _ConditionQuery(scope, table, dims, certain)
     if carried is not None:
@@ -202,49 +221,67 @@ class _ConditionQuery:
         """A true-only reduction joined on by *on*: a coordinate it has no row for reads as false."""
         return pl.col(self._join_reduction(label, build, on)).fill_null(value=False)
 
-    def condition(self, p: program.Condition) -> pl.Expr:
+    def condition(self, p: program.Expression) -> pl.Expr:
         """*p* as a boolean column of the query's table, its leaves joined on as they are reached."""
         scope = self.scope
-        if isinstance(p, program.ParameterComparison):
-            return _COMPARED[p.op](self._parameter_value(p.name), pl.lit(p.value))
-        if isinstance(p, program.ExpressionComparison):
-            return self._compare_expressions(p)
-        if isinstance(p, program.CountComparison):
-            return self._compare_count(p)
-        if isinstance(p, program.TranslatedCondition):
-            on = scope.in_dimension_order(p.dims)
-            return self._joined_as_false_where_absent(f'shift {p.along}', lambda a: _translated(scope, p, on, a), on)
-        if isinstance(p, program.JoinedCondition):
-            on = scope.in_dimension_order(p.dims)
-            return self._joined_as_false_where_absent(f'at {p.columns.name}', lambda a: _joined(scope, p, a), on)
-        if isinstance(p, program.DimensionComparison):
-            assert p.name in self.dims, f"dimension '{p.name}' is read outside the dimensions {list(self.dims)}"
-            return _COMPARED[p.op](_as_compared(pl.col(p.name), p.value), pl.lit(p.value))
-        if isinstance(p, program.DimensionPosition):
-            return self._compare_position(p)
-        if isinstance(p, program.DimensionTableComparison):
-            column = pl.col(self._join_table(p.name, p.dims, p.column))
-            return _COMPARED[p.op](_as_compared(column, p.value), pl.lit(p.value))
-        if isinstance(p, program.DimensionTablePairComparison):
-            left = pl.col(self._join_table(p.name, p.dims, p.column))
-            return _COMPARED[p.op](left, pl.col(self._join_table(p.other, p.dims, p.other_column)))
-        if isinstance(p, program.DimensionTableDefined):
-            return pl.col(self._join_table(p.name, p.dims, p.column)).is_not_null()
-        if isinstance(p, program.ParameterDefined):
-            return self._parameter_defined(p)
-        if isinstance(p, program.VariableDefined):
-            return self._variable_defined(p)
-        if isinstance(p, program.BooleanLiteral):
-            return pl.lit(value=p.value)
-        if isinstance(p, program.ConditionReference):
-            return self.condition(p.body)
-        if isinstance(p, program.And):
-            return self.condition(p.left) & self.condition(p.right)
-        if isinstance(p, program.Or):
-            return self.condition(p.left) | self.condition(p.right)
-        if isinstance(p, program.Not):
-            return ~self.condition(p.operand).fill_null(value=False)
-        assert_never(p)
+        match p:
+            case program.Comparison(left=program.ParameterReference(name=name), op=op, right=program.Constant(value=v)):
+                return _COMPARED[op](self._parameter_value(name), pl.lit(v))
+            case program.Comparison(left=program.Count() as count, op=op, right=program.Constant(value=v)):
+                return self._compare_count(count, op, v)
+            case program.Comparison(left=program.Position() as position, op=op, right=program.Constant(value=v)):
+                return self._compare_position(position, op, int(cast('float', v)))
+            case program.Comparison(
+                left=program.Label(column=None, dimension=name), op=op, right=program.Constant(value=v)
+            ):
+                assert name in self.dims, f"dimension '{name}' is read outside the dimensions {list(self.dims)}"
+                return _COMPARED[op](_as_compared(pl.col(name), v), pl.lit(v))
+            case program.Comparison(
+                left=program.Label(column=program.Column() as column) as label, op=op, right=program.Constant(value=v)
+            ):
+                read = pl.col(self._join_table(column.table, label.dims, column.name))
+                return _COMPARED[op](_as_compared(read, v), pl.lit(v))
+            case program.Comparison(
+                left=program.Label(column=program.Column() as column) as label,
+                op=op,
+                right=program.Label(column=program.Column() as other_column) as other,
+            ):
+                left = pl.col(self._join_table(column.table, label.dims, column.name))
+                return _COMPARED[op](left, pl.col(self._join_table(other_column.table, other.dims, other_column.name)))
+            case program.Comparison():
+                return self._compare_expressions(p)
+            case program.Translate(operand=operand, along=along, offset=int() as offset, dims=dims):
+                on = scope.in_dimension_order(dims)
+                return self._joined_as_false_where_absent(
+                    f'shift {along}', lambda a: _translated(scope, program.Mask(operand), along, offset, on, a), on
+                )
+            case program.Join(operand=operand, columns=columns, dims=dims):
+                on = scope.in_dimension_order(dims)
+                return self._joined_as_false_where_absent(
+                    f'at {columns.name}', lambda a: _joined(scope, program.Mask(operand), columns, a), on
+                )
+            case program.Defined(operand=program.Label(column=program.Column() as column) as label):
+                read = self._join_table(column.table, label.dims, None if label.tests_tuples else column.name)
+                return pl.col(read).is_not_null()
+            case (
+                program.ParameterReference(name=name, dims=dims)
+                | program.Defined(operand=program.ParameterReference(name=name, dims=dims))
+            ):
+                return self._parameter_defined(name, dims)
+            case program.Defined(operand=program.VariableReference(name=name)):
+                return self._variable_defined(name)
+            case program.Constant(value=bool() as value):
+                return pl.lit(value=value)
+            case program.ExpressionReference(body=body):
+                return self.condition(body)
+            case program.And(left=left, right=right):
+                return self.condition(left) & self.condition(right)
+            case program.Or(left=left, right=right):
+                return self.condition(left) | self.condition(right)
+            case program.Not(operand=operand):
+                return ~self.condition(operand).fill_null(value=False)
+        msg = f'{p!r} is no condition a where can hold'
+        raise AssertionError(msg)
 
     def _parameter_value(self, name: str) -> pl.Expr:
         """The parameter's value joined on, its missing value filled in where it declares one."""
@@ -252,7 +289,7 @@ class _ConditionQuery:
         fill = missing_value(self.scope.program, name)
         return column if fill is None else column.fill_null(fill)
 
-    def _compare_expressions(self, p: program.ExpressionComparison) -> pl.Expr:
+    def _compare_expressions(self, p: program.Comparison) -> pl.Expr:
         """Two expressions compared, each side added up per coordinate and joined on as a reduction ([`_values`][])."""
         columns = [
             self._join_reduction('value', lambda a, v=values: v.rename({InternalColumn.CONSTANT_TERM: a}), on)
@@ -260,45 +297,45 @@ class _ConditionQuery:
         ]
         return _COMPARED[p.op](*map(pl.col, columns))
 
-    def _compare_count(self, p: program.CountComparison) -> pl.Expr:
+    def _compare_count(self, count: program.Count, op: program.ComparisonOperator, value: object) -> pl.Expr:
         """A count compared; a coordinate no row survives at counts zero, and so does a dimension with no label."""
-        if counts_nothing(self.scope, p):
-            return _COMPARED[p.op](pl.lit(0), pl.lit(p.value))
-        on = self.scope.in_dimension_order(p.dims)
-        alias = self._join_reduction('count', lambda a: _counted(self.scope, p, a), on)
-        return _COMPARED[p.op](pl.col(alias).fill_null(0), pl.lit(p.value))
+        if counts_nothing(self.scope, count):
+            return _COMPARED[op](pl.lit(0), pl.lit(value))
+        on = self.scope.in_dimension_order(count.dims)
+        alias = self._join_reduction('count', lambda a: _counted(self.scope, count, a), on)
+        return _COMPARED[op](pl.col(alias).fill_null(0), pl.lit(value))
 
-    def _parameter_defined(self, p: program.ParameterDefined) -> pl.Expr:
+    def _parameter_defined(self, name: str, dims: tuple[str, ...]) -> pl.Expr:
         """A bare parameter name: defined by its dtype ([`_defined`][]), and given, where the sources say which rows were."""
-        dtype = self.scope.program.parameters[p.name].dtype
-        defined = _defined(pl.col(self._join_parameter(p.name)), dtype)
-        if dtype == 'bool' or p.name not in self.scope.attached.given:
+        dtype = self.scope.program.parameters[name].dtype
+        defined = _defined(pl.col(self._join_parameter(name)), dtype)
+        if dtype == 'bool' or name not in self.scope.attached.given:
             return defined
-        given = self.scope.attached.given[p.name]
+        given = self.scope.attached.given[name]
         flag = self.once(
             InternalColumn.WHERE_GIVEN,
-            p.name,
-            lambda f, alias: join_on(f, given.with_columns(pl.lit(value=True).alias(alias)), p.dims, 'left'),
+            name,
+            lambda f, alias: join_on(f, given.with_columns(pl.lit(value=True).alias(alias)), dims, 'left'),
         )
         return pl.col(flag).fill_null(value=False) & defined
 
-    def _variable_defined(self, p: program.VariableDefined) -> pl.Expr:
+    def _variable_defined(self, name: str) -> pl.Expr:
         """Whether the variable is built at the coordinate; semi-joined where the condition is false without it."""
-        on = list(self.scope.program.variables[p.name].dims)
-        coordinates = self.scope.variables[p.name].table.select(*on)
-        if p.name in self.certain:
-            self.once(InternalColumn.WHERE_DEFINED, p.name, lambda f, _: f.join(coordinates, on=on, how='semi'))
+        on = list(self.scope.program.variables[name].dims)
+        coordinates = self.scope.variables[name].table.select(*on)
+        if name in self.certain:
+            self.once(InternalColumn.WHERE_DEFINED, name, lambda f, _: f.join(coordinates, on=on, how='semi'))
             return pl.lit(value=True)
         flag = self.once(
             InternalColumn.WHERE_DEFINED,
-            p.name,
+            name,
             lambda f, alias: f.join(
                 coordinates.unique().with_columns(pl.lit(value=True).alias(alias)), on=on, how='left'
             ),
         )
         return pl.col(flag).fill_null(value=False)
 
-    def _compare_position(self, p: program.DimensionPosition) -> pl.Expr:
+    def _compare_position(self, p: program.Position, op: program.ComparisonOperator, position: int) -> pl.Expr:
         """``position(d)`` compared, counted from 0 inside each group of its partition, the dimension one group without one.
 
         A position counted from the end resolves against the size of its
@@ -308,23 +345,22 @@ class _ConditionQuery:
             DataError: A position outside the dimension, or outside some group.
         """
         attached = self.scope.attached
-        grouping = Grouping.of(attached, p.name if p.partition is None else p.partition.along_dim, p.partition)
-        assert set(grouping.keys) <= set(self.dims), f'position({p.name}) is read outside {list(self.dims)}'
-        _refuse_an_unoccupied_position(attached, p, grouping)
-        target = pl.lit(p.position) if p.position >= 0 else pl.col(InternalColumn.GROUP_SIZE) + p.position
+        name = p.dimension
+        grouping = Grouping.of(attached, name if p.partition is None else p.partition.along_dim, p.partition)
+        assert set(grouping.keys) <= set(self.dims), f'position({name}) is read outside {list(self.dims)}'
+        _refuse_an_unoccupied_position(attached, p, op, position, grouping)
+        target = pl.lit(position) if position >= 0 else pl.col(InternalColumn.GROUP_SIZE) + position
         offset = pl.col(InternalColumn.GROUP_RANK) - target
         alias = self.once(
             InternalColumn.WHERE_GROUP_OFFSET,
-            (p.name, p.partition, p.position),
+            (name, p.partition, position),
             lambda f, alias: f.join(
-                grouping.table.select(
-                    pl.col(InternalColumn.LABEL).alias(p.name), *grouping.joined, offset.alias(alias)
-                ),
+                grouping.table.select(pl.col(InternalColumn.LABEL).alias(name), *grouping.joined, offset.alias(alias)),
                 on=list(grouping.keys),
                 how='left',
             ),
         )
-        return _COMPARED[p.op](pl.col(alias), pl.lit(0)).fill_null(value=False)
+        return _COMPARED[op](pl.col(alias), pl.lit(0)).fill_null(value=False)
 
 
 def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple[str, ...]]:
@@ -345,27 +381,29 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
     ), on
 
 
-def _counted(scope: Scope, p: program.CountComparison, alias: str) -> pl.LazyFrame:
+def _counted(scope: Scope, count: program.Count, alias: str) -> pl.LazyFrame:
     """How many combinations of labels along ``over`` the condition admits, per coordinate of the rest."""
-    dims = scope.in_dimension_order(p.condition.dims)
-    keys = [d for d in dims if d not in p.over]
-    surviving = narrowed(scope, dims, p.condition)
+    dims = scope.in_dimension_order(count.operand.dims)
+    keys = [d for d in dims if d not in count.over]
+    surviving = narrowed(scope, dims, program.Mask(count.operand))
     return surviving.group_by(keys).agg(pl.len().alias(alias)) if keys else surviving.select(pl.len().alias(alias))
 
 
-def _translated(scope: Scope, p: program.TranslatedCondition, on: tuple[str, ...], alias: str) -> pl.LazyFrame:
-    """Where the operand holds *offset* coordinates back along ``along``, true-only: the vacated end has no row."""
-    assert p.along in on, f"a shift along '{p.along}' is read at a table carrying it"
-    grouping, passed = Grouping.of(scope.attached, p.along, None), narrowed(scope, on, p.operand).select(*on)
-    moved = pl.col(InternalColumn.GROUP_RANK) + p.offset
+def _translated(
+    scope: Scope, operand: program.Mask, along: str, offset: int, on: tuple[str, ...], alias: str
+) -> pl.LazyFrame:
+    """Where *operand* holds *offset* coordinates back along *along*, true-only: the vacated end has no row."""
+    assert along in on, f"a shift along '{along}' is read at a table carrying it"
+    grouping, passed = Grouping.of(scope.attached, along, None), narrowed(scope, on, operand).select(*on)
+    moved = pl.col(InternalColumn.GROUP_RANK) + offset
     return grouping.remap(passed.with_columns(pl.lit(value=True).alias(alias)), [alias], on, moved=moved)
 
 
-def _joined(scope: Scope, p: program.JoinedCondition, alias: str) -> pl.LazyFrame:
-    """Where the operand holds at the coordinate the table maps each one to, true-only: an unmapped one has no row."""
-    dims = scope.in_dimension_order(p.operand.dims)
-    table, passed = mapping(scope.attached.tables, p.columns), narrowed(scope, dims, p.operand).select(*dims)
-    return table_join(passed.with_columns(pl.lit(value=True).alias(alias)), table, p.columns, dims, [alias])[0]
+def _joined(scope: Scope, operand: program.Mask, columns: program.JoinColumns, alias: str) -> pl.LazyFrame:
+    """Where *operand* holds at the coordinate the table maps each one to, true-only: an unmapped one has no row."""
+    dims = scope.in_dimension_order(operand.dims)
+    table, passed = mapping(scope.attached.tables, columns), narrowed(scope, dims, operand).select(*dims)
+    return table_join(passed.with_columns(pl.lit(value=True).alias(alias)), table, columns, dims, [alias])[0]
 
 
 def _defined(column: pl.Expr, dtype: program.ParameterDtype) -> pl.Expr:
@@ -380,22 +418,34 @@ def _as_compared(column: pl.Expr, value: object) -> pl.Expr:
     return column.cast(pl.String) if isinstance(value, str) else column
 
 
-def _refuse_an_unoccupied_position(attached: AttachedSources, p: program.DimensionPosition, grouping: Grouping) -> None:
-    """Refuse a position no coordinate occupies, in the dimension or in some group of its partition.
+def _refuse_an_unoccupied_position(
+    attached: AttachedSources, p: program.Position, op: program.ComparisonOperator, position: int, grouping: Grouping
+) -> None:
+    """Refuse a *position* no coordinate occupies, in the dimension or in some group of its partition.
 
     A boundary clause that seeds no row leaves the recurrence unanchored.
     """
-    needed = p.position + 1 if p.position >= 0 else -p.position
+    needed = position + 1 if position >= 0 else -position
     if p.partition is None:
-        size = attached.dimensions[p.name].size
+        size = attached.dimensions[p.dimension].size
         if size < needed:
-            at = p.position + size if p.position < 0 else p.position
-            raise DataError(position_out_of_range_message(p.name, p.op, p.position, at, size))
+            at = position + size if position < 0 else position
+            raise DataError(position_out_of_range_message(p.dimension, op, position, at, size))
         return
     sizes = grouping.table.select(*grouping.key, InternalColumn.GROUP_SIZE).unique().pipe(collected)
     named = (row[0] if len(grouping.key) == 1 else row[:-1] for row in sizes.iter_rows() if row[-1] < needed)
     if short := sorted(str(group) for group in named):
-        raise DataError(short_groups_message(p.name, p.partition.name, p.op, p.position, short))
+        raise DataError(short_groups_message(p.dimension, p.partition.name, op, position, short))
+
+
+def _name_tested(atom: program.Expression) -> str | None:
+    """The parameter or variable *atom* tests by name, whose absence alone can make it false."""
+    if (read := _parameter_read(atom)) is not None:
+        return read.name
+    match atom:
+        case program.Defined(operand=program.VariableReference(name=name)):
+            return name
+    return None
 
 
 def _false_without_a_row(mask: program.Mask, name: str, scope: Scope) -> bool:
@@ -406,12 +456,17 @@ def _false_without_a_row(mask: program.Mask, name: str, scope: Scope) -> bool:
     fill = missing_value(scope.program, name)
     if fill is None:
         return True
-    return any(
-        isinstance(atom, program.ParameterDefined)
-        or (isinstance(atom, program.ParameterComparison) and not _COMPARED[atom.op](fill, atom.value))
-        for atom in mask.conjuncts
-        if getattr(atom, 'name', None) == name
-    )
+    return any(_false_at(atom, fill) for atom in mask.conjuncts if _name_tested(atom) == name)
+
+
+def _false_at(atom: program.Expression, fill: float) -> bool:
+    """Whether *atom*, a test of one name, is false where that name reads its missing value *fill*."""
+    match atom:
+        case program.Comparison(op=op, right=program.Constant(value=value)):
+            return not _COMPARED[op](fill, cast('float', value))
+        case program.ParameterReference() | program.Defined(operand=program.ParameterReference()):
+            return True
+    return False
 
 
 #: Each operator, on two expressions or on two scalars: Python and polars

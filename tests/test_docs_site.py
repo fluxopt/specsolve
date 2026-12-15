@@ -135,6 +135,7 @@ class TestTheTablesThePagesPrint:
         from mathspec import program
 
         from specsolve._engine.terms import fan_in
+        from tests.conftest import condition_nodes
 
         page = (DOCS / 'development' / 'architecture.md').read_text()
         section = page.split('## The program, node for node')[1].split('## The relational lane')[0]
@@ -160,12 +161,12 @@ class TestTheTablesThePagesPrint:
                 program.Join(on_bus, _gen_bus_lookup(program), dims=x.dims),
                 program.Translate(x, 't', 1, wrap=False, dims=x.dims),
                 program.WindowSum(x, 't', 3, wrap=False, dims=x.dims),
-                program.Cases((program.Region(program.Mask(program.BooleanLiteral(True)), x),), dims=x.dims),
+                program.Cases((program.Region(program.Mask(program.Constant(True, dims=())), x),), dims=x.dims),
                 program.ExpressionReference('e', x, dims=x.dims),
             )
         }
-        assert set(nodes) == {c.__name__ for c in get_args(program.Expression)}, (
-            'the instances below stand for every expression node, so a node added to the language is one here too'
+        assert set(nodes) == {c.__name__ for c in get_args(program.Expression)} - condition_nodes(), (
+            'the instances below stand for every arithmetic node, so a node added to the language is one here too'
         )
         assert set(rows) == set(nodes), (
             f"the table shows {sorted(rows)} against the program's {sorted(nodes)} — "

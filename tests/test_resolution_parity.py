@@ -12,7 +12,7 @@ import pytest
 import yaml as pyyaml
 
 import specsolve as sps
-from tests.conftest import DISPATCH_SPEC, dispatch_spec_path, override
+from tests.conftest import DISPATCH_SPEC, condition_nodes, dispatch_spec_path, override
 from tests.differential import differential
 from tests.models import RESOLUTION_PARITY_ACCEPTED
 from tests.oracle import pd, specsolve_linopy  # skips the module without the oracle
@@ -21,12 +21,16 @@ from tests.oracle import pd, specsolve_linopy  # skips the module without the or
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
 #: ``balance`` does not (#469); dispatch declares no mapping.
 COVERED_ELSEWHERE = {
-    'VariableDefined': 'tests/frozen/absence.yaml::a-bare-variable-name-in-a-where-asks-whether-it-exists',
-    'DimensionTableComparison': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
-    'DimensionTablePairComparison': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
-    'DimensionTableDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
-    'JoinedCondition': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
-    'ConditionReference': 'tests/internals/engine/test_engine.py::test_a_named_condition_builds_the_model_its_condition_builds',
+    'Defined(VariableReference)': 'tests/frozen/absence.yaml::a-bare-variable-name-in-a-where-asks-whether-it-exists',
+    'Label of a column': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
+    'Defined(Label)': 'tests/frozen/label_coords.yaml::a-where-reads-a-mapping',
+    'ParameterReference of a bool': (
+        'tests/frozen/data_parity.yaml::a-flag-narrows-by-its-declared-dtype-rather-than-by-its-storage'
+    ),
+    'Join of a condition': 'tests/frozen/label_coords.yaml::a-mapping-where-agrees-with-the-oracle',
+    'ExpressionReference of a condition': (
+        'tests/internals/engine/test_engine.py::test_a_named_condition_builds_the_model_its_condition_builds'
+    ),
 }
 
 
@@ -89,19 +93,40 @@ class TestBothLanesResolveAConditionAlike:
             sps.check(path)
 
     def test_every_resolved_condition_is_parity_tested(self):
-        """Every resolved condition is in ACCEPTED or COVERED_ELSEWHERE, so a new node cannot arrive untested."""
+        """Every kind of condition node is in ACCEPTED or COVERED_ELSEWHERE, so a new one cannot arrive untested.
+
+        A kind is a node only a condition holds, a `Defined` by what it reads, and a label, a lookup, a
+        shift or a name by whether it is a coordinate's or a condition's.
+        """
         import dataclasses
-        from typing import get_args
+        from typing import get_args, get_type_hints
 
         from mathspec import program, to_spec
 
-        expected = set(get_args(program.Condition))
-        covered: set[type] = set()
+        read = get_args(get_type_hints(program.Defined)['operand'])
+        expected = condition_nodes() - {'Defined'} | {f'Defined({node.__name__})' for node in read}
+        expected |= {'Label of a column', 'ParameterReference of a bool'}
+        expected |= {f'{name} of a condition' for name in ('ExpressionReference', 'Join', 'Translate')}
+        covered: set[str] = set(COVERED_ELSEWHERE)
+
+        def kind(node) -> str:
+            match node:
+                case program.Defined(operand=operand):
+                    return f'Defined({type(operand).__name__})'
+                case program.Label(column=None):
+                    return 'Label'
+                case program.Label():
+                    return 'Label of a column'
+                case program.ParameterReference(dtype='bool'):
+                    return 'ParameterReference of a bool'
+                case program.ExpressionReference() | program.Join() | program.Translate() if node.dtype == 'bool':
+                    return f'{type(node).__name__} of a condition'
+            return type(node).__name__
 
         def walk(node):
             if node is None:
                 return
-            covered.add(type(node))
+            covered.add(kind(node))
             for field in dataclasses.fields(node):
                 child = getattr(node, field.name)
                 if dataclasses.is_dataclass(child):
@@ -110,11 +135,10 @@ class TestBothLanesResolveAConditionAlike:
         for where in RESOLUTION_PARITY_ACCEPTED:
             mask = to_spec(override(DISPATCH_SPEC, **{'variables.p.where': where})).program.variables['p'].where
             walk(None if mask is None else mask.root)
-        covered |= {t for t in expected if t.__name__ in COVERED_ELSEWHERE}
 
         missing = expected - covered
         assert not missing, (
-            f'resolved conditions with no both-lanes test: {sorted(t.__name__ for t in missing)}. '
+            f'condition nodes with no both-lanes test: {sorted(missing)}. '
             f'Add it to ACCEPTED, or to COVERED_ELSEWHERE naming the test that does cover it.'
         )
 

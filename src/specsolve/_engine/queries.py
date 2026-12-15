@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal, assert_never
+from typing import TYPE_CHECKING, Literal
 
 import polars as pl
 from mathspec import program
@@ -37,6 +37,7 @@ from specsolve._engine.terms import (
     constant_scalar,
     fan_in,
     map_terms,
+    number_of,
     presences_of,
     propagate_absence,
     refuse_a_term_without_the_dims,
@@ -180,7 +181,7 @@ class QueryBuilder:
             if e is None:
                 return pl.lit(open_side, dtype=pl.Float64)
             if isinstance(e, program.Constant):
-                return pl.lit(float(e.value), dtype=pl.Float64)
+                return pl.lit(number_of(e), dtype=pl.Float64)
             if isinstance(e, program.ParameterReference):
                 read = pl.col(columns[e.name]).cast(pl.Float64)
                 if self.scope.absent(e.name):
@@ -399,7 +400,7 @@ class _ExpressionQuery:
         """*e*'s terms, one operator at a time, in the position [`expression`][specsolve._engine.queries.QueryBuilder.expression] set."""
         if isinstance(e, program.Constant):
             table = pl.LazyFrame(
-                {InternalColumn.CONSTANT_TERM: [float(e.value)]}, schema={InternalColumn.CONSTANT_TERM: pl.Float64}
+                {InternalColumn.CONSTANT_TERM: [number_of(e)]}, schema={InternalColumn.CONSTANT_TERM: pl.Float64}
             )
             return ExpressionTerms((Term((), table, 'constant'),))
         if isinstance(e, program.ParameterReference):
@@ -430,7 +431,8 @@ class _ExpressionQuery:
             return self._cases(e)
         if isinstance(e, program.ExpressionReference):
             return self._shared_terms(e)
-        assert_never(e)
+        msg = f'{e!r} is a condition, which the loader keeps out of arithmetic'
+        raise AssertionError(msg)
 
     def _dual_term(self, constraint: str) -> Term:
         """``dual(constraint)`` at the solve's row duals: one value per row the constraint built, present exactly there.
@@ -507,7 +509,7 @@ class _ExpressionQuery:
         """
         out = ExpressionTerms()
         for region in e.regions:
-            if not (isinstance(region.value, program.Constant) and float(region.value.value) == 0):
+            if not (isinstance(region.value, program.Constant) and number_of(region.value) == 0):
                 out += self._region(region)
         return out
 

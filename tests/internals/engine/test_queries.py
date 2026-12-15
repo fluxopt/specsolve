@@ -53,7 +53,9 @@ PU = program.ParameterReference('pu', dims=('snapshot', 'generator'))
 R = program.VariableReference('r', dims=('generator',))
 
 #: A condition over `snapshot`, for a region its variable's condition does not read.
-LOADED = program.Mask(program.ParameterComparison('load', '>', 0.0, ('snapshot',)))
+LOADED = program.Mask(
+    program.Comparison(program.ParameterReference('load', dims=('snapshot',)), '>', program.Constant(0.0, dims=()))
+)
 
 #: The join every grouping case here reads: out of `generator`, into `bus`.
 GEN_BUS_JOIN = program.JoinColumns('generator', GEN_BUS, joined=('generator',), grouped=('bus',))
@@ -229,7 +231,11 @@ class TestExpressions:
 def narrowed_builder() -> QueryBuilder:
     """A query builder over two variables with a condition, since a presence only narrows across terms."""
     over = ('snapshot', 'generator')
-    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+    where = program.Mask(
+        program.Comparison(
+            program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
+        )
+    )
     masked = program.Program(
         parameters=PROGRAM.parameters,
         variables={
@@ -250,7 +256,11 @@ def narrowed_builder() -> QueryBuilder:
 
 def _wholly_conditioned() -> QueryBuilder:
     """A query builder whose `r` has a condition over every dimension it has."""
-    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+    where = program.Mask(
+        program.Comparison(
+            program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
+        )
+    )
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
     nowhere = pl.LazyFrame(schema={'generator': pl.String})
     held = Placement(
@@ -265,7 +275,11 @@ def _wholly_conditioned() -> QueryBuilder:
 
 def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
     """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
-    where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+    where = program.Mask(
+        program.Comparison(
+            program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
+        )
+    )
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
     held = Placement(
         ('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], InternalColumn.COL: [0, 1, 2]}), 0, 3, None
@@ -295,7 +309,11 @@ _EVERY_SNAPSHOT = pl.DataFrame(
 
 
 #: A condition over `generator`, for the cases that need one and read none of its rows.
-AVAILABLE = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+AVAILABLE = program.Mask(
+    program.Comparison(
+        program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
+    )
+)
 
 #: A named expression, `cost * p`, for the cases that read it from one entry or two.
 COST_P = program.ExpressionReference('cost_p', program.Multiply(P, COST, dims=P.dims), dims=P.dims)
@@ -575,7 +593,11 @@ class TestShapeOperators:
     def test_a_region_condition_is_read_once_per_build(self) -> None:
         """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
         builder = _reading_cost_p(1)
-        when = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
+        when = program.Mask(
+            program.Comparison(
+                program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
+            )
+        )
         first = admitted(builder.scope, ('generator',), when)
         assert admitted(builder.scope, ('generator',), when) is first, (
             'a second region testing the same condition reuses the first read'
@@ -622,14 +644,24 @@ class TestShapeOperators:
 class TestConditions:
     def test_a_dimension_comparison_filters_a_column_already_in_the_table(self):
         """Pointwise, and free: no table is read to decide it."""
-        table = narrowed(builder().scope, ('snapshot',), program.Mask(program.DimensionComparison('snapshot', '>', 0)))
+        table = narrowed(
+            builder().scope,
+            ('snapshot',),
+            program.Mask(
+                program.Comparison(
+                    program.Label('snapshot', dims=('snapshot',), dtype='int'), '>', program.Constant(0, dims=())
+                )
+            ),
+        )
         text = query(table)
         assert 'FILTER' in text
         assert 'JOIN' not in text
 
     def test_a_parameter_condition_needs_a_join(self):
         table = narrowed(
-            builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
+            builder().scope,
+            ('generator',),
+            program.Mask(program.Defined(program.ParameterReference('available', dims=('generator',)))),
         )
         text = query(table)
         assert 'JOIN' in text
@@ -639,7 +671,9 @@ class TestConditions:
         """The rows a left join would keep here are rows the filter then drops."""
         text = query(
             narrowed(
-                builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
+                builder().scope,
+                ('generator',),
+                program.Mask(program.Defined(program.ParameterReference('available', dims=('generator',)))),
             )
         )
         assert 'INNER JOIN' in text
@@ -649,8 +683,10 @@ class TestConditions:
         """Under an ``Or`` a missing value can make the condition true, so no row is dropped early."""
         where = program.Mask(
             program.Or(
-                program.ParameterDefined('available', ('generator',)),
-                program.DimensionComparison('generator', '==', 'g'),
+                program.Defined(program.ParameterReference('available', dims=('generator',))),
+                program.Comparison(
+                    program.Label('generator', dims=('generator',)), '==', program.Constant('g', dims=())
+                ),
             )
         )
         text = query(narrowed(builder().scope, ('generator',), where))
@@ -661,21 +697,23 @@ class TestConditions:
         """Three readings, and the declared dtype picks — not the column that turned up."""
         numeric = query(
             narrowed(
-                builder().scope, ('generator',), program.Mask(program.ParameterDefined('available', ('generator',)))
+                builder().scope,
+                ('generator',),
+                program.Mask(program.Defined(program.ParameterReference('available', dims=('generator',)))),
             )
         )
         boolean = query(
             narrowed(
                 builder({'available': 'bool'}).scope,
                 ('generator',),
-                program.Mask(program.ParameterDefined('available', ('generator',))),
+                program.Mask(program.Defined(program.ParameterReference('available', dims=('generator',)))),
             )
         )
         text = query(
             narrowed(
                 builder({'available': 'str'}).scope,
                 ('generator',),
-                program.Mask(program.ParameterDefined('available', ('generator',))),
+                program.Mask(program.Defined(program.ParameterReference('available', dims=('generator',)))),
             )
         )
 
@@ -702,7 +740,7 @@ class TestTablesAndBounds:
         table = narrowed(
             builder().scope,
             ('snapshot', 'generator'),
-            program.Mask(program.ParameterDefined('available', ('generator',))),
+            program.Mask(program.Defined(program.ParameterReference('available', dims=('generator',)))),
         )
         assert 'SEMI JOIN' in query(table)
 
@@ -710,8 +748,8 @@ class TestTablesAndBounds:
         """A full-width truth set is as wide as the product itself, so a filter replaces the semi-join."""
         where = program.Mask(
             program.And(
-                program.ParameterDefined('load', ('snapshot',)),
-                program.ParameterDefined('available', ('generator',)),
+                program.Defined(program.ParameterReference('load', dims=('snapshot',))),
+                program.Defined(program.ParameterReference('available', dims=('generator',))),
             )
         )
         assert 'SEMI JOIN' not in query(narrowed(builder().scope, ('snapshot', 'generator'), where))

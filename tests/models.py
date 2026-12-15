@@ -27,6 +27,7 @@ import pytest
 import yaml as pyyaml
 from mathspec.program import (
     Axis,
+    Comparison,
     Constant,
     Constraint,
     Dimension,
@@ -34,7 +35,6 @@ from mathspec.program import (
     Multiply,
     Objective,
     Parameter,
-    ParameterComparison,
     ParameterReference,
     Program,
     Sum,
@@ -1278,7 +1278,7 @@ def relational_dispatch_program() -> Program:
         variables={
             'p': Variable(
                 ('snapshot', 'generator'),
-                where=Mask(ParameterComparison('p_max', '>', 0, ('generator',))),
+                where=Mask(Comparison(ParameterReference('p_max', dims=('generator',)), '>', Constant(0, dims=()))),
                 lower=Constant(0.0, dims=()),
                 upper=ParameterReference('p_max', dims=('generator',)),
             )

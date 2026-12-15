@@ -160,7 +160,7 @@ class AttachedSources:
     parameter_rows: Mapping[str, int]
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
-    settled: Mapping[program.Condition, bool] = field(default_factory=dict)
+    settled: Mapping[program.Expression, bool] = field(default_factory=dict)
 
     def positions(self, dims: tuple[str, ...]) -> Positions:
         """The product of *dims*, each coordinate at its row-major position."""

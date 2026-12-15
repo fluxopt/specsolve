@@ -9,9 +9,10 @@ import numpy as np
 import polars as pl
 import pytest
 from mathspec.program import (
+    Comparison,
+    Constant,
     Mask,
-    ParameterComparison,
-    ParameterDefined,
+    ParameterReference,
 )
 from mathspec.spec import Spec
 
@@ -185,7 +186,7 @@ class TestTheIndexSpace:
     def test_a_condition_several_entries_share_is_read_once(self, monkeypatch):
         """A variable, a constraint and a region under one condition each read it off the data, three reads for one answer."""
         read = _conditions_read(monkeypatch)
-        on = Mask(ParameterDefined('on', ('g',)))
+        on = Mask(ParameterReference('on', dims=('g',), dtype='bool'))
         with sps.build(SHARED_CONDITION_SPEC, SHARED_CONDITION_SOURCES) as model:
             metrics = model.metrics()
             assert (metrics.columns, metrics.rows) == (10, 10), '`on` holds at two of three `g`, each over two `t`'
@@ -395,7 +396,10 @@ class TestTheIndexSpace:
         gens = gens.assign(p_max=gens['p_max'].where(gens['p_max'] > 0, 1.0))  # the condition leaves nothing absent
 
         indexed = []
-        for where in (None, Mask(ParameterComparison('p_max', '>', 0, ('generator',)))):
+        for where in (
+            None,
+            Mask(Comparison(ParameterReference('p_max', dims=('generator',)), '>', Constant(0, dims=()))),
+        ):
             base = relational_dispatch_program()
             program = replace(base, variables={'p': replace(base.variables['p'], where=where)})
             built = build_program(program, relational_dispatch_sources(gens, load))

@@ -178,25 +178,25 @@ def _conditions(compiled: program.Program) -> list[program.Mask]:
 
 def _holds(mask: program.Mask, *, value: bool) -> bool:
     """Whether *mask* is the literal *value*; constructing a mask simplifies the literals in it."""
-    return isinstance(mask.root, program.BooleanLiteral) and mask.root.value == value
+    return isinstance(mask.root, program.Constant) and mask.root.value is value
 
 
-def _substituted(node: program.Condition, settled: Mapping[program.Condition, bool]) -> program.Condition:
+def _substituted(node: program.Expression, settled: Mapping[program.Expression, bool]) -> program.Expression:
     """*node* rebuilt with each settled atom as a literal, a named condition read as its body."""
     if node in settled:
-        return program.BooleanLiteral(settled[node])
+        return program.Constant(settled[node], dims=())
     if isinstance(node, program.And):
         return program.And(_substituted(node.left, settled), _substituted(node.right, settled))
     if isinstance(node, program.Or):
         return program.Or(_substituted(node.left, settled), _substituted(node.right, settled))
     if isinstance(node, program.Not):
         return program.Not(_substituted(node.operand, settled))
-    if isinstance(node, program.ConditionReference):
+    if isinstance(node, program.ExpressionReference):
         return _substituted(node.body, settled)
     return node
 
 
-def _regions_specialized(e: program.Expression, settled: Mapping[program.Condition, bool]) -> program.Expression:
+def _regions_specialized(e: program.Expression, settled: Mapping[program.Expression, bool]) -> program.Expression:
     """*e* with each ``cases:`` region specialized, a named expression where it is read."""
     if isinstance(e, program.Cases):
         regions = tuple(

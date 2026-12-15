@@ -21,12 +21,13 @@ import re
 import sys
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import numpy as np
 import polars as pl
 import pytest
 import yaml as pyyaml
+from mathspec import program
 
 import specsolve as sps
 from specsolve._names import InternalColumn
@@ -53,6 +54,15 @@ EXAMPLES_DIR = Path(__file__).parent.parent / 'examples'
 #: The referenced models, with their data and the optimum each should reach.
 PORTS_DIR = EXAMPLES_DIR / 'ports'
 PORT_REFERENCES: dict[str, dict[str, Any]] = constructs.REFERENCES
+
+
+def condition_nodes() -> frozenset[str]:
+    """The program nodes a condition holds and arithmetic does not: the booleans, and the label, position and count they compare."""
+    return frozenset(
+        node.__name__
+        for node in get_args(program.Expression)
+        if getattr(node, 'dtype', None) == 'bool' or node in (program.Position, program.Count, program.Label)
+    )
 
 
 def mapping_table(subject: str, mapping: str, labels: Sequence[Any], values: Sequence[Any]) -> pl.DataFrame:

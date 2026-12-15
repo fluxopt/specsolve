@@ -341,8 +341,9 @@ the dependency claims.*
 **The program is the vocabulary both lanes speak.** The table gives what the file
 writes and what the relational query does with it. The linopy lane's call is in
 [what a construct becomes in the linopy lane](verification.md#what-a-construct-becomes-in-the-linopy-lane).
-`tests/test_docs_site.py` holds the table to `mathspec.program.Expression`'s
-subclasses.
+`tests/test_docs_site.py` holds the table to the arithmetic nodes of
+`mathspec.program.Expression`; the nodes only a condition holds are
+`conditions.py`'s.
 
 **Fan-in** says how an output row's coordinates relate to the input's
 (`terms.fan_in`). Anything but one-to-one mixes several coordinates into one row, so

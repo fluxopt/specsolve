@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args, get_origin
 
 import pytest
 
-from tests.conftest import sources_annotations
+from tests.conftest import condition_nodes, sources_annotations
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -803,16 +803,18 @@ class TestEveryPlanNode:
         from mathspec import program
 
         engine_dir = PKG / '_engine'
+        every = {node.__name__ for node in get_args(program.Expression)}
+        conditions = condition_nodes()
         walkers = [
-            ('program', program.Expression, engine_dir / 'queries.py'),
-            ('program', program.Expression, ORACLE / 'builder.py'),
-            ('program', program.Condition, engine_dir / 'conditions.py'),
-            ('program', program.Condition, ORACLE / 'where.py'),
+            (every - conditions, engine_dir / 'queries.py'),
+            (every - conditions, ORACLE / 'builder.py'),
+            (conditions, engine_dir / 'conditions.py'),
+            (conditions, ORACLE / 'where.py'),
         ]
-        for qualifier, union, module in walkers:
+        for nodes, module in walkers:
             source = module.read_text()
-            unhandled = [c.__name__ for c in get_args(union) if f'{qualifier}.{c.__name__}' not in source]
-            assert not unhandled, f'{qualifier} nodes unknown to {module.name}: {unhandled}'
+            unhandled = sorted(name for name in nodes if f'program.{name}' not in source)
+            assert not unhandled, f'program nodes unknown to {module.name}: {unhandled}'
 
     def test_every_shape_operator_declares_its_fan_in(self):
         """The absence pass asks :func:`fan_in`, so it has to answer for each shape operator (#1142)."""
@@ -848,14 +850,18 @@ class TestEveryPlanNode:
 
         from mathspec import program
 
-        declared = {node.__name__ for union in (program.Expression, program.Condition) for node in get_args(union)}
+        declared = {node.__name__ for node in get_args(program.Expression)}
         assert declared, 'no program node classes found — the census has nothing to run over'
 
         def dispatched_on(*paths: Path) -> set[str]:
-            """Every ``program.X`` named in an isinstance test, however the tuple is written."""
+            """Every ``program.X`` named in an isinstance test, however the tuple is written, or in a case pattern."""
             found: set[str] = set()
             for path in paths:
                 for node in ast.walk(ast.parse(path.read_text())):
+                    if isinstance(node, ast.MatchClass) and isinstance(node.cls, ast.Attribute):
+                        if getattr(node.cls.value, 'id', None) == 'program':
+                            found.add(node.cls.attr)
+                        continue
                     if not (
                         isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'isinstance'
                     ):

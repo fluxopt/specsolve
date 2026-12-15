@@ -74,7 +74,7 @@ def _table_shape_message(what: str) -> str:
 
 def _partitioning(
     program: program.Program,
-) -> Iterator[program.Translate | program.WindowSum | program.DimensionPosition]:
+) -> Iterator[program.Translate | program.WindowSum | program.Position]:
     """Every node that groups by a table: an operator in an expression, and a ``position(by=)`` in a condition."""
     bodies = (*program.roots, *(e.expression for e in program.expressions.values()))
     for node in _program.walk(*bodies):
@@ -87,13 +87,14 @@ def _partitioning(
         yield from _positions(declaration.where)
 
 
-def _positions(mask: program.Mask | None) -> Iterator[program.DimensionPosition]:
+def _positions(mask: program.Mask | None) -> Iterator[program.Position]:
     """The grouped positions one condition tests, or nothing."""
     if mask is None:
         return
     for atom in mask.atoms:
-        if isinstance(atom, _program.DimensionPosition) and atom.partition is not None:
-            yield atom
+        match atom:
+            case _program.Comparison(left=_program.Position(partition=_program.Partition()) as position):
+                yield position
 
 
 def dimension_coords(
