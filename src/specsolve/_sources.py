@@ -720,7 +720,7 @@ def _keys(name: str, keys: Sequence[object], listed: pl.Series | None, kind: str
     """The keys of a ``{label: value}`` map, a tuple turned into the struct of a dimension with members.
 
     A tuple names the members in the order of the struct's fields, the order
-    [`to_pandas`][specsolve._inputs.to_pandas] gives them back in.
+    [`tidy_to_pandas`][specsolve._answer.result.tidy_to_pandas] gives them back in.
 
     Raises:
         DataError: A key of a dimension with members that is no tuple of one label per member.
