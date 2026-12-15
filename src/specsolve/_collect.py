@@ -24,22 +24,10 @@ import polars as pl
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-__all__ = ['collect_engine', 'collected', 'collected_all', 'collected_groups', 'in_memory']
-
-
-def _as_written() -> pl.QueryOptFlags:
-    """The optimisations with join reordering off, on a polars that has it to turn off.
-
-    The browser's polars is 1.33, the last that builds for WebAssembly, and its
-    flags have no ``join_order``.
-    """
-    try:
-        return pl.QueryOptFlags(join_order=False)
-    except TypeError:  # a polars 1.x, which takes no `join_order` and never reorders
-        return pl.QueryOptFlags()
-
-
-_AS_WRITTEN = _as_written()
+try:
+    _AS_WRITTEN = pl.QueryOptFlags(join_order=False)
+except TypeError:  # a polars 1.x, the browser's 1.33 among them, takes no `join_order` and never reorders
+    _AS_WRITTEN = pl.QueryOptFlags()
 
 _in_memory: ContextVar[bool] = ContextVar('in_memory', default=False)
 

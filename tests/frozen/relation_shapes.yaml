@@ -1,7 +1,7 @@
 # table shapes: a dimension with members on both lanes, two mappings into one dimension, and the two refusals.
 cases:
   - id: a-walk-onto-a-dimension-the-operand-carries-is-refused-and-names-the-rewrite
-    why: A walk brings the dimension it lands on, so an operand that already carries it is refused.
+    why: A join brings the dimension it lands on, so an operand that already carries it is refused.
     spec:
       dimensions: {generator: {dtype: str}, bus: {dtype: str}}
       mappings: {generator: {bus: {dim: bus}}}

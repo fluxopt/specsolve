@@ -3,9 +3,9 @@
 A dimension's table is keyed by the dimension, or in its flat view by its
 members. What this lane builds of it is the **single-valued map**: one
 column read at the key, so the map is one dense array over the key's
-dimensions and a walk is an ``assign_coords`` and a ``groupby``, or a
+dimensions and a join is an ``assign_coords`` and a ``groupby``, or a
 vectorised ``sel``. Each column is its own array, since a call names the
-column it walks.
+column it joins to.
 :func:`refuse_tables_the_lane_does_not_build` turns the rest away before
 the lane reads any data, naming the relational lane, which builds every shape the language
 admits.
@@ -22,8 +22,8 @@ import polars as pl
 import xarray as xr
 from mathspec import program as _program
 
+from specsolve._answer.result import tidy_to_pandas
 from specsolve._encoding import labels_of
-from specsolve._inputs import to_pandas
 from specsolve._messages import coordinate_text, missing_row_message
 from specsolve.errors import DataError, SpecsolveError
 
@@ -42,7 +42,7 @@ def refuse_tables_the_lane_does_not_build(program: program.Program) -> None:
 
     Raises:
         OracleCannotBuildError: A partition grouped by a map keyed on more than the
-            dimension it walks or by more than one column.
+            dimension it joins on or by more than one column.
     """
     for node in _partitioning(program):
         assert node.partition is not None, '_partitioning yields only the nodes that carry one'
@@ -51,7 +51,7 @@ def refuse_tables_the_lane_does_not_build(program: program.Program) -> None:
                 _table_shape_message(
                     f"a partition by '{node.partition.name}' groups by a map keyed by {list(node.partition.table.key)}, "
                     f'and this lane groups a shift, sum_back or position by a map keyed by the dimension it '
-                    f'walks alone'
+                    f'joins on alone'
                 )
             )
         if len(node.partition.grouped) != 1:
@@ -110,7 +110,9 @@ def dimension_coords(
         DataError: A mapping, or the tuples of a dimension, that refuses a
             missing row and has none at some label.
     """
-    master = {d: pd.Index(to_pandas(labels_of(program, tidy, d).to_frame())[d], name=d) for d in program.dimensions}
+    master = {
+        d: pd.Index(tidy_to_pandas(labels_of(program, tidy, d).to_frame())[d], name=d) for d in program.dimensions
+    }
     tables: dict[str, pd.DataFrame] = {}
     for name in program.dimension_tables:
         declared = program.dimensions[name]
@@ -130,7 +132,7 @@ def dimension_coords(
             ):
                 first = coordinate_text(gaps.select(key).row(0, named=True))
                 raise DataError(missing_row_message('mapping', f'{name}.{mapping}', first, gaps.height))
-        tables[name] = to_pandas(rows)
+        tables[name] = tidy_to_pandas(rows)
     return master, tables
 
 
