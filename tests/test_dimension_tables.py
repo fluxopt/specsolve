@@ -448,3 +448,18 @@ class TestALabelOfADimensionWithMembers:
         assert tables['cap'].schema['unit'] == pl.Struct({'period': pl.Int64, 'plant': pl.String}), (
             'the struct holds one field per member, in the type of its labels'
         )
+
+    def test_a_parameter_with_no_rows_over_a_dimension_with_members_takes_the_struct_type(self):
+        empty = pl.DataFrame({'unit': pl.Series([], dtype=pl.String), 'value': pl.Series([], dtype=pl.Float64)})
+        spec = {**UNITS_SPEC, 'parameters': {'cap': {'dims': ['unit'], 'missing': 0}}}
+        with sps.solve(spec, {**UNITS, 'cap': empty}) as result:
+            assert result.objective == 0.0, 'no row caps every unit at its missing value'
+
+    def test_a_start_over_a_dimension_with_members_is_read(self):
+        """A start reads each dimension's labels as they arrived, rather than a column its tuples do not have."""
+        with sps.build(UNITS_SPEC, {**UNITS, 'cap': 3.0}) as model:
+            first = model.solve()
+            again = model.solve(start={'primal': {'x': first.primal('x')}})
+            assert again.objective == pytest.approx(first.objective, rel=RTOL), (
+                'a start changes how the solve begins, not where it ends'
+            )

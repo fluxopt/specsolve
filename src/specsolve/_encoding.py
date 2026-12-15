@@ -103,7 +103,7 @@ def read_values(
     name: str,
     dims: Sequence[str],
     obj: Source,
-    tidy: Mapping[str, pl.DataFrame],
+    labels: Mapping[str, pl.Series],
     dimensions: Mapping[str, Dimension],
     dtype: str,
 ) -> pl.DataFrame:
@@ -117,7 +117,7 @@ def read_values(
         name: The entry they are for.
         dims: The dimensions they are over.
         obj: The caller's object, in any shape a parameter's source takes.
-        tidy: The tidy tables, for each dimension's labels as they arrived.
+        labels: Each dimension's labels as they arrived, as [`labels_of`][] gives them.
         dimensions: The same dimensions as a build holds them.
         dtype: The declared dtype of the values.
 
@@ -125,8 +125,8 @@ def read_values(
         DataError: A table a parameter over the same dimensions would be refused for.
     """
     declared = Parameter(dims=tuple(dims), dtype=dtype)  # pyrefly: ignore[bad-argument-type] — the two dtypes a start reads
-    shaped = parameter_table(name, declared, obj, {d: dimensions[d].labels for d in dims}, kind)
-    table = checked_parameter(name, declared, shaped, {d: tidy[d][d] for d in dims if d in tidy}, kind)
+    shaped = parameter_table(name, declared, obj, labels, kind)
+    table = checked_parameter(name, declared, shaped, labels, kind)
     _refuse_unknown_or_repeated_coordinates(
         name, kind, declared.dims, table, _in_dimension_types(table, [(d, d) for d in dims], dimensions), dimensions
     )
