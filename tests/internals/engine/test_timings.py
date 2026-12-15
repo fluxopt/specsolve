@@ -171,7 +171,7 @@ class TestTheLapsOfABuildAndItsRuns:
         real = getattr(owner, slowed)
 
         def slow(*args, **kwargs):
-            if slowed != '_stack' or args[1] is assembly._COLS:
+            if slowed != '_stack' or args[1] == 'cols':
                 added[0] += 10.0
             return real(*args, **kwargs)
 

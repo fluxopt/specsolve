@@ -277,6 +277,35 @@ cases:
     call: solve
     over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc}}
     expect: {raises: SpecsolveError, says: carry writes 'soc_initial' from the second slice on}
+  - id: every-carry-is-checked-against-the-spec-before-any-against-its-seed
+    why: A carry that names no variable is refused ahead of an earlier carry with no seed (#2369).
+    spec: *window
+    sources: *unseeded
+    call: solve
+    over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc, p_max: nope}}
+    expect: {raises: SpecsolveError, says: carry reads variable 'nope', unsaid: from the second slice on}
+  - &key_first
+    id: a-taken-key-name-is-refused-before-the-sources-are-sliced/a-label-no-source-carries
+    why: The key name is refused before the axis reads a source, so a source it would refuse does not hide it (#2369).
+    spec: *dispatch
+    sources: *scenarios
+    call: solve
+    over: {each: label, dim: draw, key_name: snapshot}
+    expect: {raises: SpecsolveError, says: key_name='snapshot' is a dimension the spec declares, unsaid: no source carries}
+  - <<: *key_first
+    id: a-taken-key-name-is-refused-before-the-sources-are-sliced/a-horizon-list-that-stops-short
+    spec: *window
+    sources: *span12
+    over: {each: window, dim: snapshot, horizon: [3, 4], lookahead: 0, key_name: value}
+    expect: {raises: SpecsolveError, matches: key_name='value' .* column, unsaid: horizon keeps}
+  - id: a-window-cuts-its-tables-before-it-refuses-a-horizon-list-that-stops-short
+    why: A parameter the windows cannot cut is refused ahead of a horizon list that stops short (#2369).
+    spec: *window
+    patch: {parameters.price: {dims: [snapshot, generator]}}
+    sources: {<<: *span12, price: [1.0, 2.0]}
+    call: solve
+    over: {each: window, dim: snapshot, horizon: [3, 4], lookahead: 0}
+    expect: {raises: DataError, says: "parameter 'price': a sequence runs along one dimension", unsaid: horizon keeps}
   - id: a-slice-that-leaves-nothing-to-carry-stops-the-sweep-by-name
     why: An infeasible window under a carry leaves the next nothing to start from, and the refusal names both slices.
     spec: *window
