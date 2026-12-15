@@ -1,6 +1,6 @@
 """The table shape the linopy lane refuses, naming the lane that builds it.
 
-What both lanes build of a map keyed by several columns is in ``frozen/conditioned_relations.yaml``.
+What both lanes build of a map keyed by several columns is in ``frozen/member_mappings.yaml``.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ class TestWhatTheLinopyLaneRefuses:
                 'shift(p, along=period, offset=1, edge=0, within=gen_period[bus]) >= load',
                 ['generator', 'period'],
                 r"a partition by 'gen_period' groups by a map keyed by \['generator', 'period'\]",
-                id='a-partition-by-a-conditioned-map',
+                id='a-partition-by-a-map-keyed-by-two-columns',
             ),
         ],
     )

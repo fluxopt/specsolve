@@ -195,7 +195,7 @@ cases:
       generator: [g1, g2]
       bus: [a, b]
       connection: {generator: [g1, g1, g2], bus: [a, b, b]}
-      rating: {connection: ['(a, g1)', '(b, g1)', '(b, g2)'], value: [1.0, 2.0, 3.0]}
+      rating: {connection: [{bus: a, generator: g1}, {bus: b, generator: g1}, {bus: b, generator: g2}], value: [1.0, 2.0, 3.0]}
     call: solve
     tolerance: 1.0e-9
     expect: {objective: 13.0, primal: {p: {'a,g1': 1.0, 'a,g2': 7.0, 'b,g1': 2.0, 'b,g2': 3.0}}}

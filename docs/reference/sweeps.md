@@ -58,7 +58,8 @@ sps.solve_over('window.yaml', sources, axis.to_dict())
 ```
 
 **Sources cross a slice in every shape `build` takes.** A parameter, mapping or
-dimension with members whose table carries the axis is filtered. Every other source passes through. The
+dimension with members whose table carries the axis is filtered, and so is a parameter over a
+dimension with members of which the axis is one, on that member's field. Every other source passes through. The
 labels table of another dimension that carries the axis is refused. A table carrying
 the axis that is short of a label another table has warns, naming both.
 

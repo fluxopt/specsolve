@@ -22,7 +22,7 @@ from specsolve._collect import collected
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import BASIS_STATUSES
-from specsolve._sources import checked_parameter, mapping_columns, parameter_table, subject_key
+from specsolve._sources import checked_parameter, labels_of, mapping_columns, parameter_table, subject_key
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -97,6 +97,7 @@ def read_start(
     The tables come back in the caller's types, not the dimensions'.
     """
     read: dict[str, dict[str, pl.LazyFrame]] = {}
+    labels = {d: labels_of(program, tidy, d) for d in program.dimensions}
     for reader, tables in start.items():
         per = ENTRIES[reader]
         declared = program.constraints if per == 'constraint' else program.variables
@@ -104,8 +105,8 @@ def read_start(
         read[reader] = {}
         for name, obj in tables.items():
             values = Parameter(dims=declared[name].dims, dtype='float' if reader == 'primal' else 'str')
-            shaped = parameter_table(name, values, obj, tidy, kind)
-            table = checked_parameter(name, values, shaped, {d: tidy[d][d] for d in values.dims if d in tidy}, kind)
+            shaped = parameter_table(name, values, obj, labels, kind)
+            table = checked_parameter(name, values, shaped, labels, kind)
             encoded = _in_dimension_types(table, [(d, d) for d in values.dims], dimensions)
             _refuse_unknown_or_repeated_coordinates(name, kind, values.dims, table, encoded, dimensions)
             if reader != 'primal':
@@ -129,24 +130,22 @@ def refuse_unknown_statuses(kind: str, name: str, table: pl.DataFrame | pl.LazyF
 def _in_dimension_types(
     table: pl.DataFrame, columns: Sequence[tuple[str, str]], dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
-    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its."""
+    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its.
+
+    A tuple becomes its position by a join on its struct, which hashes each
+    struct once where a ``replace_strict`` costs several times that.
+    """
+    for column, dim in columns:
+        if (tuples := dimensions[dim].tuples) is not None:
+            positions = pl.DataFrame({column: tuples, InternalColumn.POSITION: dimensions[dim].labels})
+            table = table.with_columns(
+                table.select(column)
+                .join(positions, on=column, how='left', maintain_order='left')
+                .get_column(InternalColumn.POSITION)
+                .alias(column)
+            )
     casts = [cast for column, dim in columns if (cast := dimensions[dim].encoded(column)) is not None]
     return table.with_columns(casts) if casts else table
-
-
-def labels_of(program: Program, tidy: Mapping[str, pl.DataFrame], dim: str) -> pl.Series:
-    """The labels of *dim* as they arrived: its own, its aliased dimension's, or one per tuple of its members.
-
-    The label of a tuple is its member labels in the order of the members,
-    written ``(out, u1)``.
-    """
-    declared = program.dimensions[dim]
-    if declared.alias is not None:
-        return labels_of(program, tidy, declared.alias).rename(dim)
-    if not declared.over:
-        return tidy[dim][dim]
-    members = [pl.col(m).cast(pl.String) for m in declared.over]
-    return tidy[dim].select(pl.format(f'({", ".join("{}" for _ in members)})', *members).alias(dim)).to_series()
 
 
 def _table(
@@ -158,9 +157,9 @@ def _table(
     read of the column drops.
 
     Raises:
-        DataError: A tuple or a mapping row given twice, a label its column's
-            dimension lacks, a mapping row for a tuple the dimension does not
-            list, or a label left out where ``missing: refused`` forbids it.
+        DataError: A label its column's dimension lacks, a mapping row for a
+            tuple the dimension does not list, or a label left out where
+            ``missing: refused`` forbids it.
     """
     declared = program.dimensions[name]
     labels = labels_of(program, tidy, name)
@@ -168,7 +167,7 @@ def _table(
     rows = _in_dimension_types(pl.DataFrame({column: labels for column, _ in own}), own, dimensions)
     if declared.over:
         members = tuple((m, m) for m in declared.over)
-        tuples = _checked_rows(f"dimension '{name}'", declared.over, members, tidy[name], dimensions)
+        tuples = _checked_rows(f"dimension '{name}'", members, tidy[name], dimensions)
         rows = pl.concat([rows, tuples], how='horizontal')
         if declared.missing == 'refused':
             _refuse_a_missing_row('dimension', name, tuples, {m: dimensions[m] for m in declared.over})
@@ -176,7 +175,7 @@ def _table(
     for mapping in program.mappings_of(name):
         source = f'{name}.{mapping}'
         columns = mapping_columns(program, name, mapping)
-        mapped = _checked_rows(f"mapping '{source}'", tuple(key), columns, tidy[source], dimensions)
+        mapped = _checked_rows(f"mapping '{source}'", columns, tidy[source], dimensions)
         if declared.over and (stray := mapped.join(rows.select(key), on=key, how='anti')).height:
             shown = coordinates_text(key, stray.select(key).head(5).cast(pl.String).rows())
             raise DataError(
@@ -194,46 +193,42 @@ def _table(
 
 
 def _checked_rows(
-    owner: str,
-    key: tuple[str, ...],
-    columns: tuple[tuple[str, str], ...],
-    tidy: pl.DataFrame,
-    dimensions: Mapping[str, Dimension],
+    owner: str, columns: tuple[tuple[str, str], ...], tidy: pl.DataFrame, dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
-    """*tidy* encoded, refused where it holds *key* twice or a value its column's dimension lacks.
-
-    *tidy* holds the rows as they arrived, as a refusal shows them, and how a
-    key is told from another.
-    """
+    """*tidy* encoded, refused where a column holds a value its dimension lacks."""
     rows = _in_dimension_types(tidy, columns, dimensions)
-    if tidy.select(key).is_duplicated().any():
-        twice = (
-            tidy.group_by(key).len(name=InternalColumn.ROW_COUNT).filter(pl.col(InternalColumn.ROW_COUNT) > 1).sort(key)
-        )
-        shown = coordinates_text(key, twice.select(key).head(5).rows())
-        raise DataError(f'{owner} holds {twice.height} key(s) more than once: {shown}. Each takes one row at most.')
-    for column, dim in columns:
-        strays = tidy.filter(~rows.select(dimensions[dim].holds(pl.col(column))).to_series())
-        if strays.height:
-            _refuse_unknown_table_labels(owner, column, dim, strays[column], dimensions[dim])
+    _refuse_unknown_labels(owner, columns, tidy, rows, dimensions)
     return rows
 
 
-def _refuse_unknown_table_labels(owner: str, column: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
-    """Refuse a column of a dimension's tuples or a mapping holding values that are no label of its dimension.
+def _refuse_unknown_labels(
+    owner: str,
+    columns: Sequence[tuple[str, str]],
+    tidy: pl.DataFrame,
+    rows: pl.DataFrame,
+    dimensions: Mapping[str, Dimension],
+) -> None:
+    """Refuse a value in one of *columns*, ``(column, dimension)``, that is no label of its dimension.
 
-    Offenders are python natives, never numpy scalars, because the message
+    *tidy* holds the rows as they arrived, which is how the refusal shows
+    them, and *rows* the same rows encoded. Offenders keep their own type — a
+    python native off polars, never a numpy scalar — because the message
     reprs them.
     """
-    unknown = list(dict.fromkeys(strays.to_list()))
-    shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
-    spelled = [str(x) for x in dimension.labels.to_list()]
-    raise DataError(
-        f"{owner} has value(s) in '{column}' that are not '{dim}' labels: {shown}. '{dim}' takes "
-        f'its labels from the data here, and they are {spelled[:8]}{" …" if len(spelled) > 8 else ""}. A '
-        f'value matching none of them would place its terms nowhere, so it is a typo on one side or a '
-        f'label missing from the other.'
-    )
+    for column, dim in columns:
+        known = rows.select(dimensions[dim].holds(pl.col(column))).to_series()
+        if known.all():
+            continue
+        unknown = tidy.filter(~known)[column].unique(maintain_order=True).to_list()
+        shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
+        tuples, labels = dimensions[dim].tuples, dimensions[dim].labels
+        spelled = [str(x) for x in (labels if tuples is None else tuples).to_list()]
+        raise DataError(
+            f"{owner} has value(s) in '{column}' that are not '{dim}' labels: {shown}. '{dim}' has "
+            f'{spelled[:8]}{" …" if len(spelled) > 8 else ""}. A value no label matches is a typo: its row joins nothing, '
+            f'so the coordinate it was meant for silently reads as absent. Fix the value, or add it to the labels of '
+            f"'{dim}'."
+        )
 
 
 def _refuse_unknown_or_repeated_coordinates(
@@ -251,10 +246,7 @@ def _refuse_unknown_or_repeated_coordinates(
     """
     if not dims or not table.height:
         return
-    for d in dims:
-        known = table.select(dimensions[d].holds(pl.col(d))).to_series()
-        if not known.all():
-            _refuse_unknown_labels(name, kind, d, tidy.filter(~known)[d], dimensions[d])
+    _refuse_unknown_labels(f"{kind} '{name}'", [(d, d) for d in dims], tidy, table, dimensions)
     positions = _coordinate_positions(dims, table, dimensions)
     repeated = table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
     if not repeated:
@@ -273,20 +265,6 @@ def _refuse_unknown_or_repeated_coordinates(
         f"{kind} '{name}' has more than one row for a coordinate: {shown}. "
         f'It holds one value per coordinate, so which value applies is undefined — '
         f'aggregate the source to one row per {list(dims)} before attaching it.'
-    )
-
-
-def _refuse_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, dimension: Dimension) -> None:
-    """Refuse a table of values holding labels its dimension *dim* does not have."""
-    unknown = strays.unique().to_list()
-    more = f' (and {len(unknown) - 5} more)' if len(unknown) > 5 else ''
-    raise DataError(
-        f"{kind} '{name}' has label(s) in dimension '{dim}' that are not labels "
-        f'of it: {", ".join(repr(s) for s in unknown[:5])}{more}.\n'
-        f'  {dim} has: {sorted(str(k) for k in dimension.labels.to_list())[:10]}\n'
-        f'A missing row means no value there, but a label the dimension does not have is a '
-        f'typo: its row joins nothing, so the coordinate it was meant for silently reads '
-        f'as absent. Fix the label, or add it to the labels of {dim}.'
     )
 
 

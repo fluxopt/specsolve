@@ -8,6 +8,8 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - feat(engine): a parameter read through a mapping may bound a variable and takes a value where the mapping finds no row, as at(capacity, by=unit[technology]), at(limit, by=unit[kind], missing=0) and missing: {by: unit[kind], fill: {spare: 0}} ([#2399](https://github.com/fluxopt/specsolve/pull/2399))
+- perf(engine): a model with entries over a dimension with members builds faster ([#2405](https://github.com/fluxopt/specsolve/pull/2405))
+- feat(data)!: a label of a dimension with members is a struct of its members, so a parameter over one takes a struct column or a dict keyed by tuples, at inputs layout 6 and answer layout 9 ([#2403](https://github.com/fluxopt/specsolve/pull/2403))
 - feat(engine)!: a model declares mappings, dimensions with members and aliases as mathspec now does, and its data arrives as one table per mapping, at inputs layout 5 and answer layout 8 ([#2396](https://github.com/fluxopt/specsolve/pull/2396))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))

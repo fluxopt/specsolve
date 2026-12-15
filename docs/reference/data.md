@@ -60,6 +60,21 @@ with the columns `generator` and `bus`. A value matching no label is refused, a
 tuple is listed once, and a mapping holds one row per label of its subject. An
 alias takes the labels of the dimension it aliases and no source.
 
+**A label of a dimension with members is a struct of its members**, one field
+per member, in the order the members sort in. A parameter over the dimension
+holds that struct in the dimension's column, its fields matched by name and
+each read as a column over its member is. A `dict` is keyed by a tuple of the
+members in that order, and a sequence runs along the tuples in the order the
+dimension lists them.
+
+```python
+units = pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})
+cap = units.select(pl.struct('period', 'plant').alias('unit'), value=pl.Series([1.0, 2.0, 4.0]))
+same_cap = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
+```
+
+A result holds the same struct, and its pandas table one tuple per label.
+
 ## The type of a label
 
 **A `str` label is a `String` wherever you read it.** A dimension's labels
@@ -126,6 +141,8 @@ A reported quotient by zero is absent
 | a table missing a declared dimension column, or `value` | names the columns needed |
 | a dimension's labels, or a column over it, of another type than its `dtype` | names both types, and the `dtype` to declare or the column to convert |
 | a label the dimension does not have | names the parameter and the strays |
+| a column over a dimension with members that is not a struct of exactly its members | names the members, and the `pl.struct` that packs them |
+| a `dict` key over a dimension with members that is not a tuple of one label per member | names the members, in the order the tuple takes them |
 | two rows for one coordinate | |
 | a mapping with two rows for one label of its subject | names the labels |
 | a dimension with members holding one tuple twice | names the tuples |
@@ -156,7 +173,7 @@ attaches**, after every check above:
 | Declared | Columns |
 |---|---|
 | a dimension | `<dim>`: each label once, in position order, so a label's row is its position |
-| a parameter | its dimensions, then `value` |
+| a parameter | its dimensions, then `value`; a column over a dimension with members holds a struct of the members |
 | a dimension with members | one column per member, each tuple once |
 | a mapping, as `subject.mapping` | the subject's columns, then one named after the mapping |
 

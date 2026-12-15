@@ -911,7 +911,7 @@ def data_parity_written(tmp_path: Path, spec: dict) -> Path:
 
 
 #: A dimension with a mapping.
-DATA_PARITY_RELATION_SPEC = {
+DATA_PARITY_MAPPING_SPEC = {
     'dimensions': {'g': {}, 'b': {'dtype': 'str'}},
     'mappings': {'g': {'b': {'dim': 'b'}}},
     'parameters': {'p_max': {'dims': ['g']}},

@@ -229,7 +229,7 @@ class TestLoadParameters:
                 {'g': {'dtype': 'str'}},
                 {'p': {'dims': ['g']}},
                 {'g': ['a', 'b'], 'p': pd.Series([1.0], index=pd.Index(['z'], name='g'))},
-                'that are not labels',
+                "that are not 'g' labels",
                 id='unknown-coordinate',
             ),
         ],

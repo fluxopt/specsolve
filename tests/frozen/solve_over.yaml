@@ -454,7 +454,7 @@ cases:
       load: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 99], value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 1.0]}
     call: solve
     over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
-    expect: {raises: DataError, says: label(s) in dimension 'snapshot' that are not labels}
+    expect: {raises: DataError, says: value(s) in 'snapshot' that are not 'snapshot' labels}
   - id: a-window-needs-the-labels-a-single-solve-needs
     why: The labels a window cuts are the dimension's own, so a sweep with no labels for it is refused.
     spec: *window

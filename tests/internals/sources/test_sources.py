@@ -19,8 +19,8 @@ from tests.conftest import (
 )
 from tests.models import (
     DATA_PARITY_MAP,
+    DATA_PARITY_MAPPING_SPEC,
     DATA_PARITY_P_MAX,
-    DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_GENERATORS,
     DENSE_SOURCES_SPEC,
     data_parity_tidy,
@@ -95,7 +95,7 @@ class TestTheLabelsOfADimension:
     def test_a_dimension_s_labels_may_be_a_parquet_path_without_pyarrow(self, tmp_path, monkeypatch):
         """The linopy lane brings pandas and xarray, and nothing says it brings pyarrow."""
 
-        path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
+        path = data_parity_written(tmp_path, DATA_PARITY_MAPPING_SPEC)
         labels = tmp_path / 'g.parquet'
         data_parity_tidy(g=['w', 's']).write_parquet(labels)
         sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': str(labels)}
@@ -111,7 +111,7 @@ class TestTheLabelsOfADimension:
 
 
 class TestADenseParameterTable:
-    def test_a_dimension_is_read_once_however_many_parameters_and_relations_are_over_it(self, monkeypatch):
+    def test_a_dimension_is_read_once_however_many_parameters_and_mappings_are_over_it(self, monkeypatch):
         """PyPSA's spec declares hundreds of parameters over a dozen dimensions, whose labels each check read again."""
         from specsolve import _sources as reading
 
