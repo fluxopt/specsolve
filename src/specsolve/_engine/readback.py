@@ -124,7 +124,7 @@ def _members(
             .sort(index)
             .select(*placement.dims, *carried, PublicColumn.VALUE)
         )
-        out[name] = _as_strings(table, attached, placement.dims).pipe(collected)
+        out[name] = _as_labels(table, attached, placement.dims).pipe(collected)
     return out
 
 
@@ -281,8 +281,15 @@ def _refuse_a_shared_name(frame: pl.DataFrame, name: str, dims: tuple[str, ...],
 
 
 def by_coordinate(attached: AttachedSources, placement: indices.Placement, values: pl.Series) -> pl.LazyFrame:
-    """*values* [by coordinate][specsolve._engine.indices.Placement.by_coordinate] of *placement*, its dimension columns as ``String`` ([`_as_strings`][])."""
-    return _as_strings(placement.by_coordinate(values), attached, placement.dims)
+    """*values* [by coordinate][specsolve._engine.indices.Placement.by_coordinate] of *placement*, its dimension columns as the caller wrote them ([`_as_labels`][]).
+
+    An entry built at every tuple of one dimension with members holds them in
+    position order, so its labels are that dimension's own tuples, read without a gather.
+    """
+    dims = placement.dims
+    if placement.dense and len(dims) == 1 and (tuples := attached.dimensions[dims[0]].tuples) is not None:
+        return pl.LazyFrame([tuples, placement.share(values)])
+    return _as_labels(placement.by_coordinate(values), attached, placement.dims)
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:
@@ -331,13 +338,14 @@ def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
     return pl.Series(PublicColumn.VALUE, slack, dtype=pl.Float64)
 
 
-def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSources, dims: Sequence[str]) -> F:
-    """*table* with those of *dims* that attaching encoded as ``Enum`` cast back to ``String``.
+def _as_labels[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSources, dims: Sequence[str]) -> F:
+    """*table* with those of *dims* that attaching encoded back in the labels a caller wrote.
 
-    A caller joins a dimension column against its own data, and polars refuses
-    ``Enum`` against ``String``.
+    A caller joins a dimension column against its own data: polars refuses
+    ``Enum`` against ``String``, and a tuple's position is no label of the
+    caller's at all ([`Dimension.decoded`][specsolve._attached.Dimension.decoded]).
     """
-    return table.with_columns(pl.col(d).cast(pl.String) for d in dims if attached.dimensions[d].dtype == pl.Enum)
+    return table.with_columns(decoded for d in dims if (decoded := attached.dimensions[d].decoded(d)) is not None)
 
 
 def reordered(
@@ -375,7 +383,7 @@ def _aligned(
     dims = placement.dims
     if not dims:
         return stored[PublicColumn.VALUE].rename(InternalColumn.SOLUTION)
-    order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(
+    order = _as_labels(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(
         InternalColumn.INDEX_ORDER
     )
     joined = order.join(stored, on=list(dims), how='left').sort(InternalColumn.INDEX_ORDER)
@@ -444,7 +452,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
         InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT_TERM).alias(PublicColumn.VALUE)
     ).pipe(collected)
     ordered = indices.in_position_order(out, InternalColumn.EXPRESSION_ROW).drop(InternalColumn.EXPRESSION_ROW)
-    return _as_strings(ordered, builder.scope.attached, dims)
+    return _as_labels(ordered, builder.scope.attached, dims)
 
 
 def _gaps(carrier: pl.LazyFrame, terms: Sequence[Term]) -> pl.LazyFrame:

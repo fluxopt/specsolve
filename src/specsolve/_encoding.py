@@ -136,7 +136,20 @@ def read_values(
 def _in_dimension_types(
     table: pl.DataFrame, columns: Sequence[tuple[str, str]], dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
-    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its."""
+    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its.
+
+    A tuple becomes its position by a join on its struct, which hashes each
+    struct once where a ``replace_strict`` costs several times that.
+    """
+    for column, dim in columns:
+        if (tuples := dimensions[dim].tuples) is not None:
+            positions = pl.DataFrame({column: tuples, InternalColumn.POSITION: dimensions[dim].labels})
+            table = table.with_columns(
+                table.select(column)
+                .join(positions, on=column, how='left', maintain_order='left')
+                .get_column(InternalColumn.POSITION)
+                .alias(column)
+            )
     casts = [cast for column, dim in columns if (cast := dimensions[dim].encoded(column)) is not None]
     return table.with_columns(casts) if casts else table
 
@@ -214,7 +227,8 @@ def _refuse_unknown_labels(
             continue
         unknown = tidy.filter(~known)[column].unique(maintain_order=True).to_list()
         shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
-        spelled = [str(x) for x in dimensions[dim].labels.to_list()]
+        tuples, labels = dimensions[dim].tuples, dimensions[dim].labels
+        spelled = [str(x) for x in (labels if tuples is None else tuples).to_list()]
         raise DataError(
             f"{owner} has value(s) in '{column}' that are not '{dim}' labels: {shown}. '{dim}' has "
             f'{spelled[:8]}{" …" if len(spelled) > 8 else ""}. A value no label matches is a typo: its row joins nothing, '

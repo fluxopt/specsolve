@@ -523,9 +523,12 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Attached sources**
 : The tidy tables as every query reads them: a `Dimension` per dimension, a
-  column of string labels as an `Enum` in the labels' order. That `Enum`
-  stays inside the build: `readback` returns the column as a `String`
-  ([the type of a label](../reference/data.md#the-type-of-a-label)). They
+  column of string labels as an `Enum` in the labels' order, and a column over
+  a dimension with members as each tuple's position. Both stay inside the
+  build: `readback` returns the `Enum` as a `String` and a position as its
+  tuple's struct
+  ([the type of a label](../reference/data.md#the-type-of-a-label)). The
+  engine reads a member from the dimension's table, never off a label. They
   also hold
   each settled atom of a `where` or a `cases:` region, read once for the
   assumptions and the build both (`_attached.py`).
