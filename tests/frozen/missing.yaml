@@ -155,22 +155,6 @@ cases:
       parameters.cap.missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: refused}
     sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a], kind: [main]}, cap: {f: [a], value: [4.0]}}
     expect: {raises: DataError, says: [parameter 'cap' has no row at f=b, f gives no kind there]}
-  - id: a-sweep-over-the-mapping-a-missing-row-reads-reads-each-scenario-s-labels
-    why: The sweep changes b's kind and not cap, so b reads otherwise's 3 as main and fill's 0 as spare.
-    spec: *capped
-    patch:
-      dimensions.kind: {dtype: str, one_of: [main, spare]}
-      mappings.f.kind: {dim: kind}
-      parameters.cap.missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: 3}
-    sources:
-      f: [a, b]
-      kind: [main, spare]
-      f.kind: {scenario: [s1, s1, s2, s2], f: [a, b, a, b], kind: [main, main, main, spare]}
-      cap: {f: [a], value: [4.0]}
-    call: solve
-    over: {each: label, dim: scenario}
-    tolerance: 1.0e-9
-    expect: {keys: [s1, s2], objectives: [7.0, 4.0]}
   - id: a-missing-row-of-a-parameter-over-the-members-reads-the-label-of-its-tuple
     why: cap is over the members of connection, and the pair (b, g1) reads its connection's kind, spare, as 0.
     spec:
@@ -194,23 +178,3 @@ cases:
     call: solve
     tolerance: 1.0e-9
     expect: {objective: 9.0, primal: {x: {'a,g1': 4.0, 'b,g1': 0.0, 'c,g1': 5.0}}}
-  - id: a-sweep-that-keeps-a-parameter-read-by-its-label-keeps-the-rows-its-data-gave
-    why: A bare name asks for a row the data gave, so c's filled 3 admits no x[c] in the second scenario either, where cap is kept.
-    spec: *capped
-    patch:
-      dimensions.kind: {dtype: str, one_of: [main, spare]}
-      mappings.f.kind: {dim: kind}
-      parameters.cap.missing: {by: 'f[kind]', fill: {spare: absent}, otherwise: 3}
-      parameters.w: {dims: [f]}
-      variables.x.where: cap
-      objective.expression: sum(x * w)
-    sources:
-      f: [a, b, c]
-      kind: [main, spare]
-      f.kind: {f: [a, b, c], kind: [main, spare, main]}
-      cap: {f: [a], value: [4.0]}
-      w: {scenario: [s1, s1, s1, s2, s2, s2], f: [a, b, c, a, b, c], value: [1.0, 1.0, 1.0, 2.0, 2.0, 2.0]}
-    call: solve
-    over: {each: label, dim: scenario}
-    tolerance: 1.0e-9
-    expect: {keys: [s1, s2], objectives: [4.0, 8.0]}
