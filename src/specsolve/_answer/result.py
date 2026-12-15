@@ -685,14 +685,16 @@ class Result:
         """
         self._unclosed('the solution')
         write_format(out, frozenset(OUTPUT_KINDS[kind].output for kind in self._answer.tables if kind in OUTPUT_KINDS))
-        whole = self._whole() if self.has_primal else replace(self._answer, tables={}, reasons={})
+        whole = self._whole()
         write_answer(out, replace(whole, metrics=None), write)
         write_reasons(out, whole.reasons, write)
         return out
 
     def _whole(self) -> Answer:
-        """This answer with every declared expression evaluated now, or the reason this data cannot evaluate it."""
+        """This answer with every declared expression evaluated now, or the reason this data cannot evaluate it; its record alone where the solve left no values."""
         readers = self._unclosed('the solution')
+        if not self.has_primal:
+            return replace(self._answer, tables={}, reasons={})
         expressions: dict[str, pl.LazyFrame] = {}
         absent = dict(readers.absent)
         for name, reader in readers.declared.items():

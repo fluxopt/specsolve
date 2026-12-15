@@ -8,6 +8,8 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from specsolve._answer import SolveStatus
 from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
@@ -28,8 +30,6 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    import numpy as np
-
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -99,7 +99,6 @@ class Gurobi(Solver):
         as bytes, which it would otherwise convert one character at a time.
         """
         import gurobipy
-        import numpy as np
         import scipy.sparse
 
         grb = gurobipy.GRB
@@ -182,7 +181,6 @@ class Gurobi(Solver):
     def _start(self, given: Any) -> None:
         """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
         import gurobipy
-        import numpy as np
 
         m = self.handle
         if given is None:
@@ -236,7 +234,6 @@ class Gurobi(Solver):
         it indexes.
         """
         import gurobipy
-        import numpy as np
 
         m, refused = self.handle, (AttributeError, gurobipy.GurobiError)
         linear = np.subtract(m.getAttr('RHS'), m.getAttr('Slack'))
@@ -272,7 +269,6 @@ class Gurobi(Solver):
     def _dual_ray(self) -> Any:
         """``FarkasDual``, negated; Gurobi computes it only under ``InfUnbdInfo``, and never with a quadratic row."""
         import gurobipy
-        import numpy as np
 
         if self.handle.NumQConstrs:
             return None
@@ -284,7 +280,6 @@ class Gurobi(Solver):
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal, which a search a limit stops is not."""
         import gurobipy
-        import numpy as np
 
         m = self.handle
         m.computeIIS()
@@ -306,7 +301,6 @@ def _completed(m: Any, tables: SinkTables, senses: Any, constant: Any, grb: Any)
     A quadratic constraint goes over only the columns it holds: a matrix as
     wide as the model would cost each row time in the column count.
     """
-    import numpy as np
     import scipy.sparse
 
     columns = m.getVars()

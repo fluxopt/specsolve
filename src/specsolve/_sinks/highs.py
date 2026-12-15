@@ -8,6 +8,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import polars as pl
 
 from specsolve._answer import SolveStatus
@@ -32,8 +33,6 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-
-    import numpy as np
 
     from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
 
@@ -106,7 +105,6 @@ class Highs(Solver):
         HiGHS reads an empty one as whatever the memory contained (1.15.1).
         """
         import highspy
-        import numpy as np
 
         _refuse_quadratic_rows(tables)
         inf = highspy.kHighsInf
@@ -157,7 +155,6 @@ class Highs(Solver):
         load does, silently, so the same warning goes first.
         """
         import highspy
-        import numpy as np
 
         h = self.handle
         if len(values):
@@ -184,7 +181,6 @@ class Highs(Solver):
         highspy takes a basis only as a list of ``HighsBasisStatus`` members.
         """
         import highspy
-        import numpy as np
 
         h = self.handle
         if given is None:
@@ -259,7 +255,6 @@ class Highs(Solver):
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
         import highspy
-        import numpy as np
 
         _, found = self.handle.getIis()
         if not found.valid_ or found.status_ != 3:  # kIisModelStatusIrreducible: highspy does not bind the enum
@@ -312,7 +307,6 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     twice.
     """
     import highspy
-    import numpy as np
 
     if not tables.quad.height:
         return
@@ -366,8 +360,6 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
 
 def _row_bounds(rows: RowVectors, inf: float) -> tuple[Any, Any]:
     """HiGHS's ``(lower, upper)`` for a sense code and constant."""
-    import numpy as np
-
     return (
         np.where(rows.sense == SENSE_CODES['<='], -inf, rows.constant),
         np.where(rows.sense == SENSE_CODES['>='], inf, rows.constant),

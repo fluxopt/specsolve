@@ -10,6 +10,8 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from specsolve._answer import SolveStatus
 from specsolve._names import InternalColumn
 from specsolve._sinks.capabilities import Capabilities
@@ -29,8 +31,6 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    import numpy as np
-
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -81,7 +81,6 @@ class Xpress(Solver):
 
         ``outputlog`` leads the controls so a caller's options can put the log back.
         """
-        import numpy as np
         import xpress
 
         p = xpress.problem()
@@ -125,7 +124,6 @@ class Xpress(Solver):
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
         """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
-        import numpy as np
         import xpress
 
         p = self.handle
@@ -148,8 +146,6 @@ class Xpress(Solver):
         ``loadBasis`` takes rows first, a row's status its slack's: a binding
         ``<=`` row holds its slack at ``0`` and a binding ``>=`` row at ``2``.
         """
-        import numpy as np
-
         p = self.handle
         if given is None:
             p.controls.keepbasis = 0
@@ -190,7 +186,6 @@ class Xpress(Solver):
         ``None``. ``getBasis`` returns rows first, each status ``0`` at lower,
         ``1`` basic, ``2`` at upper, ``3`` superbasic.
         """
-        import numpy as np
         import xpress
 
         p = self.handle
@@ -221,8 +216,6 @@ class Xpress(Solver):
 
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
-        import numpy as np
-
         if self.handle.firstIIS(1) != 0:
             return None
         rows, columns, senses, sides, *_ = self.handle.getIISData(1)
