@@ -175,12 +175,12 @@ def _filled_by(
     label = pl.col(InternalColumn.LABEL)
     parts = [table]
     for at in gaps.partition_by(InternalColumn.LABEL, maintain_order=True):
-        held = at.get_column(InternalColumn.LABEL)[0]
-        reading = m.fill.get(held, m.otherwise)
+        label_of = at.get_column(InternalColumn.LABEL)[0]
+        reading = m.fill.get(label_of, m.otherwise)
         if reading == 'refused':
-            refused = gaps.filter(label.is_null() if held is None else label == held)
+            refused = gaps.filter(label.is_null() if label_of is None else label == label_of)
             first = coordinate_text(refused.select(*p.dims).row(0, named=True))
-            raise DataError(refused_by_message(name, m.by, m.column, first, held, refused.height))
+            raise DataError(refused_by_message(name, m.by, m.column, first, label_of, refused.height))
         if reading != 'absent':
             value = pl.lit(reading, dtype=table.schema[PublicColumn.VALUE]).alias(PublicColumn.VALUE)
             parts.append(at.select(*p.dims, value))
