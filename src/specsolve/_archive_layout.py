@@ -36,7 +36,7 @@ from specsolve._answer.outputs import OUTPUT_KINDS
 from specsolve._collect import collected
 from specsolve._inputs import as_program
 from specsolve._names import RESERVED_PREFIX, InternalColumn, PublicColumn
-from specsolve._sources import table_sources
+from specsolve._sources import mapping_columns, mapping_sources, subject_key
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -370,13 +370,12 @@ def _declared_files(
     program: Program,
 ) -> Iterator[tuple[str, str, str | None, str | None, Sequence[tuple[str, str]]]]:
     """``(name, kind, description, dtype, (column, dim) pairs)`` per name, in the order the spec declares them."""
-    rows = table_sources(program)
     for name, dimension in program.dimensions.items():
         if dimension.alias is None:
-            yield name, 'dimension', dimension.description, dimension.dtype, rows.get(name, [(name, name)])
-    for name, columns in rows.items():
-        if name not in program.dimensions:
-            yield name, 'mapping', None, None, columns
+            columns = [(c, c) for c in subject_key(program, name)]
+            yield name, 'dimension', dimension.description, dimension.dtype, columns
+    for subject, source, mapping in mapping_sources(program):
+        yield source, 'mapping', None, None, mapping_columns(program, subject, mapping)
     for name, parameter in program.parameters.items():
         yield name, 'parameter', parameter.description, parameter.dtype, [(d, d) for d in parameter.dims]
     answered = {'variable': program.variables, 'constraint': program.constraints, 'expression': program.expressions}

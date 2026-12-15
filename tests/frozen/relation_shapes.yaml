@@ -60,7 +60,7 @@ cases:
       limit: {bus: [a, b, c], value: [5.0, 5.0, 5.0]}
       w: {generator: [g1, g2], value: [1.0, 2.0]}
     call: solve
-    expect: {raises: DataError, says: "dimension 'connection' holds 1 tuple(s) more than once: bus=a, generator=g1"}
+    expect: {raises: DataError, says: "dimension 'connection' holds 1 key(s) more than once: bus=a, generator=g1"}
   - id: a-where-compares-two-mappings-of-one-subject-row-by-row
     why: line[bus0] != line[bus1] excludes the self-loop l3 and nothing else.
     spec:

@@ -62,8 +62,8 @@ def encoded(
 
     Raises:
         DataError: A mapping, a dimension's tuples or a parameter holding a
-            label its dimension lacks or one coordinate twice, or lacking a
-            row where it declares ``missing: refused``.
+            label its dimension lacks or lacking a row where it declares
+            ``missing: refused``, or a parameter holding one coordinate twice.
     """
     dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
     tables: dict[str, pl.DataFrame] = {}
@@ -165,9 +165,9 @@ def _table(
     read of the column drops.
 
     Raises:
-        DataError: A tuple or a mapping row given twice, a label its column's
-            dimension lacks, a mapping row for a tuple the dimension does not
-            list, or a label left out where ``missing: refused`` forbids it.
+        DataError: A label its column's dimension lacks, a mapping row for a
+            tuple the dimension does not list, or a label left out where
+            ``missing: refused`` forbids it.
     """
     declared = program.dimensions[name]
     labels = labels_of(program, tidy, name)
@@ -175,7 +175,7 @@ def _table(
     rows = _in_dimension_types(pl.DataFrame({column: labels for column, _ in own}), own, dimensions)
     if declared.over:
         members = tuple((m, m) for m in declared.over)
-        tuples = _checked_rows(f"dimension '{name}'", declared.over, members, tidy[name], dimensions)
+        tuples = _checked_rows(f"dimension '{name}'", members, tidy[name], dimensions)
         rows = pl.concat([rows, tuples], how='horizontal')
         if declared.missing == 'refused':
             _refuse_a_missing_row('dimension', name, tuples, {m: dimensions[m] for m in declared.over})
@@ -183,7 +183,7 @@ def _table(
     for mapping in program.mappings_of(name):
         source = f'{name}.{mapping}'
         columns = mapping_columns(program, name, mapping)
-        mapped = _checked_rows(f"mapping '{source}'", tuple(key), columns, tidy[source], dimensions)
+        mapped = _checked_rows(f"mapping '{source}'", columns, tidy[source], dimensions)
         if declared.over and (stray := mapped.join(rows.select(key), on=key, how='anti')).height:
             shown = coordinates_text(key, stray.select(key).head(5).cast(pl.String).rows())
             raise DataError(
@@ -201,24 +201,13 @@ def _table(
 
 
 def _checked_rows(
-    owner: str,
-    key: tuple[str, ...],
-    columns: tuple[tuple[str, str], ...],
-    tidy: pl.DataFrame,
-    dimensions: Mapping[str, Dimension],
+    owner: str, columns: tuple[tuple[str, str], ...], tidy: pl.DataFrame, dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
-    """*tidy* encoded, refused where it holds *key* twice or a value its column's dimension lacks.
+    """*tidy* encoded, refused where a column holds a value its dimension lacks.
 
-    *tidy* holds the rows as they arrived, which is how a refusal shows them
-    and how a key is told from another.
+    *tidy* holds the rows as they arrived, which is how a refusal shows them.
     """
     rows = _in_dimension_types(tidy, columns, dimensions)
-    if tidy.select(key).is_duplicated().any():
-        twice = (
-            tidy.group_by(key).len(name=InternalColumn.ROW_COUNT).filter(pl.col(InternalColumn.ROW_COUNT) > 1).sort(key)
-        )
-        shown = coordinates_text(key, twice.select(key).head(5).rows())
-        raise DataError(f'{owner} holds {twice.height} key(s) more than once: {shown}. Each takes one row at most.')
     for column, dim in columns:
         strays = tidy.filter(~rows.select(dimensions[dim].holds(pl.col(column))).to_series())
         if strays.height:

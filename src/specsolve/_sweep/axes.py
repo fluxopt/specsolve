@@ -527,7 +527,7 @@ def _tables_over(
         columns = tuple(column for column, over in declared if over == dim)
         roles = tuple(column for column, _ in declared)
         if columns and name in sources and (table := as_table(sources[name], roles)) is not None:
-            found[name] = (table, columns, 'mapping' if '.' in name else 'dimension')
+            found[name] = (table, columns, 'dimension' if name in program.dimensions else 'mapping')
     out = {}
     for name, (table, columns, kind) in found.items():
         schema = table.collect_schema()

@@ -51,7 +51,7 @@ cases:
     spec: *zonal
     sources: {<<: *zones, zone_of: &zone_of_3 {generator: [g1, g1, g2, g2, g1], period: [1, 2, 1, 2, 1], zone: ['n', s, s, s, 'n']}, zone_of.zone: *zone_of_3}
     call: solve
-    expect: {raises: DataError, says: "dimension 'zone_of' holds 1 tuple(s) more than once: generator=g1, period=1"}
+    expect: {raises: DataError, says: "dimension 'zone_of' holds 1 key(s) more than once: generator=g1, period=1"}
   - <<: *refused
     id: a-conditioned-map-short-of-a-key-column-is-refused
     why: Every member arrives as a column, and the message names the ones it wants.

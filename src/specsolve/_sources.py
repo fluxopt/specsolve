@@ -131,8 +131,9 @@ def tidy_sources(
             accepts or short of the columns its entry needs; a dimension's
             labels of another type than its ``dtype``, or holding one twice; a
             parameter with a null or NaN value, or a column of another type
-            than it declares; a mapping or a tuple with a null; a column over a
-            dimension holding another kind of label than its labels; or a
+            than it declares; a mapping or a tuple with a null, or a key
+            twice; a column over a dimension holding another kind of label
+            than its labels; or a
             datetime label finer than a microsecond, or in another time zone
             than its dimension's labels.
     """
@@ -154,12 +155,14 @@ def tidy_sources(
     for dname, declared in program.dimensions.items():
         if dname in data and declared.over:
             columns = tuple((m, m) for m in declared.over)
-            sources[dname] = _read_rows(data[dname], f"dimension '{dname}'", columns, labels_by_dimension)
-            _refuse_repeated_tuples(dname, declared.over, sources[dname])
+            sources[dname] = _read_rows(
+                data[dname], f"dimension '{dname}'", columns, declared.over, labels_by_dimension
+            )
             lap('tidy', 'shape', dname)
     for subject, source, mapping in mapping_sources(program):
         columns = mapping_columns(program, subject, mapping)
-        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, labels_by_dimension)
+        key = subject_key(program, subject)
+        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
         lap('tidy', 'shape', source)
 
     shaped: dict[str, pl.LazyFrame] = {}
@@ -288,18 +291,6 @@ def _refuse_null_labels(dim: str, labels: pl.Series) -> None:
     raise DataError(
         f"the labels of dimension '{dim}' hold a null ({nulls} row(s)). A coordinate is a label, and a "
         'null names none. Drop it: polars .drop_nulls(), pandas .dropna().'
-    )
-
-
-def _refuse_repeated_tuples(dim: str, over: tuple[str, ...], rows: pl.DataFrame) -> None:
-    """Refuse tuples given twice: a tuple is one label of *dim*, and a label is listed once."""
-    twice = rows.filter(rows.is_duplicated()).unique(maintain_order=True)
-    if not twice.height:
-        return
-    shown = coordinates_text(over, twice.head(5).rows())
-    raise DataError(
-        f"dimension '{dim}' holds {twice.height} tuple(s) more than once: {shown}. Each tuple of {list(over)} is one "
-        f'label, listed once: table.unique(maintain_order=True) keeps the first.'
     )
 
 
@@ -527,16 +518,21 @@ def _column_names(source: Source, dim: str) -> frozenset[str]:
 
 
 def _read_rows(
-    source: Source, owner: str, columns: tuple[tuple[str, str], ...], labels_by_dimension: Mapping[str, pl.Series]
+    source: Source,
+    owner: str,
+    columns: tuple[tuple[str, str], ...],
+    key: tuple[str, ...],
+    labels_by_dimension: Mapping[str, pl.Series],
 ) -> pl.DataFrame:
     """The tuples of a dimension with members, or a mapping, as the table both lanes read: one column per label column.
 
-    *columns* are ``(column, dimension)``. A column is read in its
-    dimension's label type, from *labels_by_dimension*.
+    *columns* are ``(column, dimension)``, and *key* the columns a row is
+    identified by. A column is read in its dimension's label type, from
+    *labels_by_dimension*.
 
     Raises:
-        DataError: A source no reader accepts, a table short of a column, or
-            one carrying a null.
+        DataError: A source no reader accepts, a table short of a column, one
+            carrying a null, or one holding a key twice.
     """
     names = [c for c, _ in columns]
     table = as_table(source, tuple(names))
@@ -560,6 +556,10 @@ def _read_rows(
             f'{owner} carries {nulls.height} row(s) with a null in {where}: {shown}. A gap is a row left out, '
             f'not a row holding a null: drop the row.'
         )
+    if (repeated := rows.select(key).is_duplicated()).any():
+        twice = rows.filter(repeated).select(key).unique(maintain_order=True)
+        shown = coordinates_text(key, twice.head(5).rows())
+        raise DataError(f'{owner} holds {twice.height} key(s) more than once: {shown}. Each takes one row at most.')
     return rows
 
 
