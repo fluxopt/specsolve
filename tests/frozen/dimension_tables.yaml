@@ -82,3 +82,16 @@ cases:
       cost: {bus: [a, b, c], value: [1.0, 2.0, 3.0]}
     call: solve
     expect: {primal: {f: {l1: 5.0, l2: 5.0}}}
+  - id: two-tuples-whose-members-print-alike-are-two-labels
+    why: ('x, y', 'z') and ('x', 'y, z') are two tuples of connection, so x has a column at each.
+    xfail: a tuple's label is its members joined by ', ' into one string, so the two tuples collide in one label
+    spec:
+      dimensions: {generator: {dtype: str}, bus: {dtype: str}, connection: {over: [generator, bus]}}
+      parameters: {}
+      variables: {x: {dims: [connection], bounds: {lower: 0, upper: 1}}}
+      constraints: {}
+      objective: {sense: maximize, expression: sum(x)}
+    sources: {generator: [z, 'y, z'], bus: ['x, y', x], connection: {generator: [z, 'y, z'], bus: ['x, y', x]}}
+    call: solve
+    tolerance: 1.0e-9
+    expect: {objective: 2.0}
