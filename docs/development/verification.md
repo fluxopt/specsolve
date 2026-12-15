@@ -40,7 +40,7 @@ Each row lives in `tests/linopy_lane/builder.py`.
 | `p` — a parameter | its `xr.DataArray`, `.fillna(0.0)` where it stands as a coefficient |
 | `+` `-` `*` `/` | the Python operators linopy overloads |
 | `sum(x, over=t)` | `.sum('t')` |
-| `sum(x, over=c, by=r[d])` | the column walked to attached as a coordinate, then `.groupby()`, reindexed onto its dimension's declared labels; a walk to two columns groups onto both at once, and a key of several columns groups by the value and the rest of the key |
+| `sum(x, over=c, by=r[d])` | the column joined to attached as a coordinate, then `.groupby()`, reindexed onto its dimension's declared labels; a join to two columns groups onto both at once, and a key of several columns groups by the value and the rest of the key |
 | `at(p, by=r[c])` | `.sel({into: mapping})`, xarray's vectorised selection; a read of two columns reads a tuple of labels at once; `missing=v` is `.fillna(v)` on what the selection leaves absent |
 | `shift(x, along=t, offset=n)` | `.shift({t: n})`; `.roll({t: n})` under `edge: wrap`; a `.sel()` gather where the offset differs per entity or `by=` groups it |
 | `sum_back(x, along=t, window=w)` | a sum of `w` scalar gathers, each unreachable position contributing zero; under `by=` each gather reads inside the group, so the window stops at its edge |
@@ -65,7 +65,7 @@ Three files pass `check` and build on one side only.
   [#894](https://github.com/fluxopt/specsolve/issues/894)).
 - **A `shift`, `sum_back` or `position` grouped through a dimension with
   members** builds only in specsolve, because the linopy lane groups one only
-  by a mapping of the dimension it walks.
+  by a mapping of the dimension it steps along.
 - **An operator along a dimension a constant term does not carry**, such as
   `sum(x * k + d, over=t)` with a scalar `d`, builds only in the linopy lane. The
   refusal says to declare the parameter over the dimension

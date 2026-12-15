@@ -16,11 +16,11 @@ from mathspec import program
 import specsolve as sps
 from specsolve import _sinks as sinks
 from specsolve._names import InternalColumn
-from specsolve._sinks import SOLVERS, lp_file, mps_file
-from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
+from specsolve._sinks import SOLVERS, writers
+from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Capability, Refusal
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.lp_file import _signed
-from specsolve._sinks.text import number
+from specsolve._sinks.tables import ranges
+from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.conftest import (
     scaled_dispatch,
@@ -179,7 +179,7 @@ class TestWhereThereIsNoneToRead:
         with sps.build(INFEASIBLE_SUBSYSTEM_SHORT, INFEASIBLE_SUBSYSTEM_SOURCES) as model:
             model.solve(solver_name='gurobi')
             held = model._solver
-            held._m = _StoppedShort(held._m, minimal)
+            held.handle = _StoppedShort(held.handle, minimal)
             with pytest.raises(SpecsolveError, match='found no subsystem'):
                 model.infeasible_subsystem()
 
@@ -211,8 +211,8 @@ def _rendered(render, values: list[float]) -> list[str]:
 
 
 def _signed_text(value: pl.Expr) -> pl.Expr:
-    """The sign and magnitude ``_signed`` hands to ``concat_str``, as one string."""
-    return pl.concat_str(*_signed(value))
+    """The sign and magnitude ``_term`` writes before a column's name, as one string."""
+    return _term(value, pl.lit(0), NUMBERED).str.strip_suffix(' x0')
 
 
 class TestEveryNumberIsWrittenExactly:
@@ -224,7 +224,7 @@ class TestEveryNumberIsWrittenExactly:
 
     @pytest.mark.parametrize('value', AWKWARD, ids=repr)
     def test_signed_coefficient_round_trips(self, value: float) -> None:
-        """``_signed``, how objective and matrix coefficients are written; ``-0.0`` round-trips on magnitude alone."""
+        """``_term``, how objective and matrix coefficients are written; ``-0.0`` round-trips on magnitude alone."""
         (text,) = _rendered(_signed_text, [value])
         assert text[0] in '+-', f'coefficient {text!r} carries no explicit sign'
         assert text[:2] != '+-', f'coefficient {text!r} carries two signs'
@@ -251,7 +251,7 @@ class TestTheSectionsAndTheBytes:
 
         with sps.build(schema, data) as model:
             model.write(tmp_path / 'one.lp')
-            monkeypatch.setattr(lp_file, 'EMIT_BUDGET', 3)
+            monkeypatch.setattr(writers, 'ranges', lambda total, budget, width: ranges(total, 3, width))
             model.write(tmp_path / 'many.lp')
 
         assert (tmp_path / 'one.lp').read_bytes() == (tmp_path / 'many.lp').read_bytes()
@@ -278,7 +278,7 @@ class TestAUnitCommitmentOnBothLanes:
         assert loaded.objective == pytest.approx(commitment_run.oracle, rel=1e-9)
 
         held = commitment_run.relational._built.variables['u']
-        u = held.share(loaded.primal).to_numpy()
+        u = loaded.primal.slice(held.start, held.height).to_numpy()
         assert set(np.round(u)) <= {0.0, 1.0}, 'integrality landed on the wrong columns'
 
     def test_cols_vtype_is_an_enum_over_every_declared_domain(self, commitment_run):
@@ -303,7 +303,7 @@ class TestTheFormatsOwnSpelling:
         reference = tmp_path / 'reference.mps'
         sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, reference)
 
-        monkeypatch.setattr(mps_file, 'EMIT_BUDGET', budget)
+        monkeypatch.setattr(writers, 'ranges', lambda total, _, width: ranges(total, budget, width))
         chunked = tmp_path / 'chunked.mps'
         sps.write(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, chunked)
 
@@ -373,36 +373,62 @@ HIGHS_SHAPED = Capabilities(
 
 
 class TestWhatADescriptorAnswers:
+    def test_every_capability_reads_in_a_sentence(self):
+        """The vocabulary and how a refusal spells it are one table, so a capability added without its words fails here."""
+        assert tuple(CAPABILITIES) == get_args(Capability), 'CAPABILITIES lists every Capability, in its order'
+
     def test_a_capability_left_out_is_absent(self):
         """A descriptor lists only what a sink *can* do."""
         assert 'sos' not in EMPTY.supports
         assert 'quadratic_constraint' not in HIGHS_SHAPED.supports
 
-    def test_missing_names_only_what_is_required_and_absent(self):
-        assert HIGHS_SHAPED.missing(['sos', 'quadratic_objective']) == ['sos']
-        assert HIGHS_SHAPED.missing(['quadratic_constraint']) == ['quadratic_constraint']
+    def test_missing_names_only_what_is_required_and_absent(self, monkeypatch):
+        assert _refused_by(HIGHS_SHAPED, {'sos', 'quadratic_objective'}, monkeypatch) == Refusal(
+            ['sos'], together=False
+        ), 'the supported half of the requirement is not named'
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_constraint'}, monkeypatch) == Refusal(
+            ['quadratic_constraint'], together=False
+        ), 'an absent capability is named on its own'
 
-    def test_missing_reads_in_vocabulary_order_not_the_callers(self):
+    def test_missing_reads_in_vocabulary_order_not_the_callers(self, monkeypatch):
         """A refusal naming two capabilities reads the same whichever order the requirements were collected in."""
         ordered = ['nonconvex_quadratic_objective', 'quadratic_constraint']
-        assert EMPTY.missing(ordered) == ordered
-        assert EMPTY.missing(ordered[::-1]) == ordered, 'the caller collected them the other way round'
-
-    def test_an_exclusion_fires_only_on_the_whole_combination(self):
-        """The case a flat feature set cannot express: both halves supported, the pair refused."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective']) is None
-        assert HIGHS_SHAPED.excluded(['integrality']) is None
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality']) == frozenset(
-            {'quadratic_objective', 'integrality'}
+        assert _refused_by(EMPTY, ordered, monkeypatch) == Refusal(ordered, together=False), (
+            'both are named, in vocabulary order'
+        )
+        assert _refused_by(EMPTY, ordered[::-1], monkeypatch) == Refusal(ordered, together=False), (
+            'the caller collected them the other way round'
         )
 
-    def test_an_exclusion_fires_inside_a_larger_requirement(self):
-        """A model needing a third thing as well is still the refused pair."""
-        assert HIGHS_SHAPED.excluded(['quadratic_objective', 'integrality', 'sos']) is not None
+    def test_an_exclusion_fires_only_on_the_whole_combination(self, monkeypatch):
+        """The case a flat feature set cannot express: both halves supported, the pair refused."""
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_objective'}, monkeypatch) is None
+        assert _refused_by(HIGHS_SHAPED, {'integrality'}, monkeypatch) is None
+        assert _refused_by(HIGHS_SHAPED, {'quadratic_objective', 'integrality'}, monkeypatch) == Refusal(
+            ['integrality', 'quadratic_objective'], together=True
+        ), 'the pair is refused together, not either half'
 
-    def test_nothing_is_excluded_where_no_exclusion_is_declared(self):
-        assert HIGHS_SHAPED.excluded([]) is None
-        assert Capabilities(supports=frozenset({'integrality'})).excluded(ALL_CAPABILITIES) is None
+    def test_an_exclusion_fires_inside_a_larger_requirement(self, monkeypatch):
+        """A model needing a third thing as well is still the refused pair, once the third is taken."""
+        everything = Capabilities(supports=frozenset(CAPABILITIES), excludes=HIGHS_SHAPED.excludes)
+        assert _refused_by(everything, {'quadratic_objective', 'integrality', 'sos'}, monkeypatch) == Refusal(
+            ['integrality', 'quadratic_objective'], together=True
+        ), 'the third requirement does not hide the refused pair'
+
+    def test_nothing_is_excluded_where_no_exclusion_is_declared(self, monkeypatch):
+        assert _refused_by(HIGHS_SHAPED, set(), monkeypatch) is None
+        assert _refused_by(Capabilities(supports=frozenset(CAPABILITIES)), set(CAPABILITIES), monkeypatch) is None
+
+
+def _refused_by(capabilities, needed, monkeypatch):
+    """What a sink declaring *capabilities* refuses of *needed*, through a stub registered as one."""
+
+    class Stub:
+        pass
+
+    Stub.capabilities = capabilities
+    monkeypatch.setitem(SOLVERS, 'stub', Stub)
+    return sinks._refused('stub', frozenset(needed))
 
 
 # --- sink refusal ---
@@ -469,8 +495,9 @@ class TestHowARefusalNamesTheSinks:
             sps.solve(*LP.inputs, solver_name=name)
 
     def test_a_suffix_is_a_sink_however_the_path_spelled_it(self):
-        """``write`` takes ``.LP`` as ``.lp``, and so does the table."""
-        assert sinks.sink_capabilities('.LP') is sinks.sink_capabilities('.lp')
+        """``write`` takes ``.MPS`` as ``.mps``, and so does the refusal."""
+        tables = _sink_refusal_tables(SINK_REFUSAL_WITH_A_SET)
+        assert sinks.refusal(tables, '.MPS') is None, 'the MPS writer takes a set, however the suffix is spelled'
 
 
 # --- solver release ---
