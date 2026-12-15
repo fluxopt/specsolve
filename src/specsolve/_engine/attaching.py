@@ -22,8 +22,9 @@ from specsolve._engine.assumptions import check_assumptions
 from specsolve._engine.coverage import divisors_of
 from specsolve._engine.scope import reads_as_zero
 from specsolve._engine.specialize import settle, specialized
-from specsolve._messages import negative_window_message
-from specsolve._names import PublicColumn
+from specsolve._engine.tables import read
+from specsolve._messages import coordinate_text, negative_window_message, refused_by_message
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -38,7 +39,8 @@ if TYPE_CHECKING:
 def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) -> AttachedSources:
     """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions checked.
 
-    A parameter that declares a value for a missing row has it written in
+    A parameter that reads a missing row by a mapping has each such row
+    written in at the value its label reads ([`_filled_by`][]). A parameter that declares a value for a missing row has it written in
     where a divisor or a power reads it; one [`encoded`][specsolve._encoding.encoded]
     kept from an earlier attach is whole already, and keeps the coordinates
     the data gave it. Every atom of a ``where`` is then read once
@@ -54,11 +56,18 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
             ``specialize`` and ``assumptions``.
 
     Raises:
-        DataError: An ``assumptions:`` entry the data does not hold.
+        DataError: An ``assumptions:`` entry the data does not hold, or a
+            missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters = dict(data.parameters)
     rows = dict(data.parameter_rows)
     given = dict(data.given)
+    for name, p in program.parameters.items():
+        if isinstance(p.missing, MissingBy) and name not in given and rows[name] < data.product_size(p.dims):
+            table = parameters[name].pipe(collected)
+            given[name] = table.select(*p.dims).lazy()
+            whole = _filled_by(name, table, p, p.missing, data)
+            parameters[name], rows[name] = whole.lazy(), whole.height
     filled = filled_parameters(program)
     for name, p in program.parameters.items():
         if (
@@ -133,3 +142,46 @@ def _filled(
         pl.col(PublicColumn.VALUE).fill_null(value)
     )
     return filled.select(*dims, pl.col(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])).pipe(collected)
+
+
+def _filled_by(
+    name: str, table: pl.DataFrame, p: program.Parameter, m: MissingBy, data: AttachedSources
+) -> pl.DataFrame:
+    """*table* with each coordinate it has no row at read by the label mapping [`column`][MissingBy.column] gives it.
+
+    A label that reads a number, ``true`` or ``false`` gets a row of that
+    value. One that reads ``absent`` gets none, so the parameter is absent
+    there as under ``missing: absent``
+    ([`Scope.absent`][specsolve._engine.scope.Scope.absent]). A coordinate
+    the dimension table gives no label reads [`otherwise`][MissingBy.otherwise].
+    The rows it writes follow the data's, a label at a time, in the order the
+    product of the parameter's dimensions first reaches each.
+
+    Raises:
+        DataError: A coordinate that reads ``refused``, naming it and its label.
+    """
+    view = data.program.dimension_tables[m.by].view(p.dims)
+    keys = [view.dim(role) for role in view.key]
+    labels = read(data.tables, m.by, [*view.key, m.column]).select(
+        *(pl.col(role).alias(dim) for role, dim in zip(view.key, keys, strict=True)),
+        pl.col(m.column).cast(pl.String).alias(InternalColumn.LABEL),
+    )
+    gaps = (
+        label_product({d: data.dimensions[d] for d in p.dims})
+        .join(table.lazy().select(*p.dims), on=list(p.dims), how='anti', maintain_order='left')
+        .join(labels, on=keys, how='left', maintain_order='left')
+        .pipe(collected)
+    )
+    label = pl.col(InternalColumn.LABEL)
+    parts = [table]
+    for at in gaps.partition_by(InternalColumn.LABEL, maintain_order=True):
+        held = at.get_column(InternalColumn.LABEL)[0]
+        reading = m.fill.get(held, m.otherwise)
+        if reading == 'refused':
+            refused = gaps.filter(label.is_null() if held is None else label == held)
+            first = coordinate_text(refused.select(*p.dims).row(0, named=True))
+            raise DataError(refused_by_message(name, m.by, m.column, first, held, refused.height))
+        if reading != 'absent':
+            value = pl.lit(reading, dtype=table.schema[PublicColumn.VALUE]).alias(PublicColumn.VALUE)
+            parts.append(at.select(*p.dims, value))
+    return pl.concat(parts)

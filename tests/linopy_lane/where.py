@@ -70,8 +70,9 @@ class EvaluationContext:
     given: Mapping[str, xr.DataArray] = field(default_factory=dict)
 
     def absent(self, parameter: str) -> bool:
-        """Whether *parameter* declares ``missing: absent``, so a missing row stays NaN in every position."""
-        return self.program.parameters[parameter].missing == 'absent'
+        """Whether a missing row of *parameter* may read ``absent``, so it stays NaN in every position."""
+        missing = self.program.parameters[parameter].missing
+        return missing == 'absent' or (isinstance(missing, program.MissingBy) and 'absent' in missing.readings)
 
 
 def evaluate_where(mask: program.Mask | None, ctx: EvaluationContext) -> xr.DataArray:

@@ -91,13 +91,126 @@ cases:
     sources: {f: [a, b], cap: {f: [a], value: [1.0]}}
     call: solve
     expect: {rows: 2, termination: infeasible}
-  - id: a-missing-row-read-by-a-mapping-is-refused-until-it-is-built
-    why: A missing row read by the label a mapping gives its coordinate is language the engine does not build yet, so it is refused by name.
+  - &by_kind
+    id: a-missing-row-reads-the-value-its-label-is-given/one-label-filled
+    why: b's kind is spare, and fill reads spare as 0, so cap[b] is 0 and holds x[b] there.
     spec: *capped
     patch:
       dimensions.kind: {dtype: str, one_of: [main, spare]}
       mappings.f.kind: {dim: kind}
       parameters.cap.missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: refused}
-    sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a, b], kind: [main, spare]}, cap: {f: [a], value: [4.0]}}
-    call: check
-    expect: {raises: LanguageError, says: [parameter 'cap' reads a missing row by a mapping, 'plain missing:']}
+    sources: &a_main_b_spare {f: [a, b], kind: [main, spare], f.kind: {f: [a, b], kind: [main, spare]}, cap: {f: [a], value: [4.0]}}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 4.0, primal: {x: [4.0, 0.0]}}
+  - <<: *by_kind
+    id: a-missing-row-reads-the-value-its-label-is-given/a-value-per-label-and-one-for-the-rest
+    why: b is spare and reads 1, c is main, which fill does not name, and reads otherwise's 3.
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind}
+      parameters.cap.missing: {by: 'f[kind]', fill: {spare: 1}, otherwise: 3}
+    sources: {f: [a, b, c], kind: [main, spare], f.kind: {f: [a, b, c], kind: [main, spare, main]}, cap: {f: [a], value: [4.0]}}
+    expect: {objective: 8.0, primal: {x: [4.0, 1.0, 3.0]}}
+  - <<: *by_kind
+    id: a-missing-row-reads-the-value-its-label-is-given/a-label-that-reads-absent
+    why: Spare reads absent, so cap[b] is absent, the row of c at b drops, and x[b] runs to its bound of 10.
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind}
+      parameters.cap.missing: {by: 'f[kind]', fill: {spare: absent}, otherwise: refused}
+    expect: {objective: 14.0, primal: {x: [4.0, 10.0]}}
+  - <<: *by_kind
+    id: a-missing-row-reads-the-value-its-label-is-given/a-key-with-no-label-reads-otherwise
+    why: The mapping gives b no kind, so its missing row reads otherwise's 2.
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind, missing: absent}
+      parameters.cap.missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: 2}
+    sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a], kind: [main]}, cap: {f: [a], value: [4.0]}}
+    expect: {objective: 6.0, primal: {x: [4.0, 2.0]}}
+  - <<: *by_kind
+    id: a-missing-row-reads-the-value-its-label-is-given/a-flag
+    why: b's kind is spare, which reads false, so the condition on b is false and x[b] is not built.
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind}
+      parameters: {open: {dims: [f], dtype: bool, missing: {by: 'f[kind]', fill: {spare: false}, otherwise: true}}}
+      variables.x.where: open
+      constraints.c.expression: x <= 7
+    sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a, b], kind: [main, spare]}, open: {f: [a], value: [true]}}
+    expect: {objective: 7.0, columns: 1}
+  - &by_kind_refused
+    <<: *by_kind
+    id: a-missing-row-whose-label-reads-refused-is-refused-with-its-label/a-label-fill-does-not-name
+    why: b's kind is main, which fill does not name, so it reads otherwise's refused and the coordinate and its label are named.
+    sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a, b], kind: [main, main]}, cap: {f: [a], value: [4.0]}}
+    expect: {raises: DataError, says: [parameter 'cap' has no row at f=b, its kind is 'main', Give fill]}
+  - <<: *by_kind_refused
+    id: a-missing-row-whose-label-reads-refused-is-refused-with-its-label/a-key-with-no-label
+    why: The mapping gives b no kind, so it reads otherwise's refused, and the refusal says the key has no label.
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind, missing: absent}
+      parameters.cap.missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: refused}
+    sources: {f: [a, b], kind: [main, spare], f.kind: {f: [a], kind: [main]}, cap: {f: [a], value: [4.0]}}
+    expect: {raises: DataError, says: [parameter 'cap' has no row at f=b, f gives no kind there]}
+  - id: a-sweep-over-the-mapping-a-missing-row-reads-reads-each-scenario-s-labels
+    why: The sweep changes b's kind and not cap, so b reads otherwise's 3 as main and fill's 0 as spare.
+    spec: *capped
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind}
+      parameters.cap.missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: 3}
+    sources:
+      f: [a, b]
+      kind: [main, spare]
+      f.kind: {scenario: [s1, s1, s2, s2], f: [a, b, a, b], kind: [main, main, main, spare]}
+      cap: {f: [a], value: [4.0]}
+    call: solve
+    over: {each: label, dim: scenario}
+    tolerance: 1.0e-9
+    expect: {keys: [s1, s2], objectives: [7.0, 4.0]}
+  - id: a-missing-row-of-a-parameter-over-the-members-reads-the-label-of-its-tuple
+    why: cap is over the members of connection, and the pair (b, g1) reads its connection's kind, spare, as 0.
+    spec:
+      dimensions:
+        generator: {dtype: str}
+        bus: {dtype: str}
+        kind: {dtype: str, one_of: [main, spare]}
+        connection: {over: [bus, generator]}
+      mappings: {connection: {kind: {dim: kind}}}
+      parameters: {cap: {dims: [bus, generator], missing: {by: 'connection[kind]', fill: {spare: 0}, otherwise: 5}}}
+      variables: {x: {dims: [bus, generator], bounds: {lower: 0, upper: 10}}}
+      constraints: {c: {dims: [bus, generator], expression: x <= cap}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources:
+      generator: [g1]
+      bus: [a, b, c]
+      kind: [main, spare]
+      connection: {bus: [a, b], generator: [g1, g1]}
+      connection.kind: {bus: [a, b], generator: [g1, g1], kind: [main, spare]}
+      cap: {bus: [a], generator: [g1], value: [4.0]}
+    call: solve
+    tolerance: 1.0e-9
+    expect: {objective: 9.0, primal: {x: {'a,g1': 4.0, 'b,g1': 0.0, 'c,g1': 5.0}}}
+  - id: a-sweep-that-keeps-a-parameter-read-by-its-label-keeps-the-rows-its-data-gave
+    why: A bare name asks for a row the data gave, so c's filled 3 admits no x[c] in the second scenario either, where cap is kept.
+    spec: *capped
+    patch:
+      dimensions.kind: {dtype: str, one_of: [main, spare]}
+      mappings.f.kind: {dim: kind}
+      parameters.cap.missing: {by: 'f[kind]', fill: {spare: absent}, otherwise: 3}
+      parameters.w: {dims: [f]}
+      variables.x.where: cap
+      objective.expression: sum(x * w)
+    sources:
+      f: [a, b, c]
+      kind: [main, spare]
+      f.kind: {f: [a, b, c], kind: [main, spare, main]}
+      cap: {f: [a], value: [4.0]}
+      w: {scenario: [s1, s1, s1, s2, s2, s2], f: [a, b, c, a, b, c], value: [1.0, 1.0, 1.0, 2.0, 2.0, 2.0]}
+    call: solve
+    over: {each: label, dim: scenario}
+    tolerance: 1.0e-9
+    expect: {keys: [s1, s2], objectives: [4.0, 8.0]}

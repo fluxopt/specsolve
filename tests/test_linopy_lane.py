@@ -178,7 +178,7 @@ class TestLoadParameters:
         dtype = 'int' if isinstance(values[0], int) else 'str'
         s = _schema(dims={'x': {'dtype': dtype}}, params={'a': {'dims': ['x']}})
         tidy = tidy_sources(_program(s), {'x': values, 'a': data})
-        ds = loader.load_parameters(_program(s), tidy, loader.dimension_coords(_program(s), tidy)[0])
+        ds = loader.load_parameters(_program(s), tidy, *loader.dimension_coords(_program(s), tidy))
         assert float(ds['a'].sel(**select)) == expected
 
     @pytest.mark.parametrize(
@@ -193,7 +193,7 @@ class TestLoadParameters:
     def test_a_dims_less_parameter_keeps_the_dtype_it_declares(self, dtype, value, kind):
         s = _schema(params={'a': {'dims': [], 'dtype': dtype}})
         tidy = tidy_sources(_program(s), {'a': pd.DataFrame({'value': [value]})})
-        ds = loader.load_parameters(_program(s), tidy, loader.dimension_coords(_program(s), tidy)[0])
+        ds = loader.load_parameters(_program(s), tidy, *loader.dimension_coords(_program(s), tidy))
         assert ds['a'].dtype.kind == kind, f'declared {dtype}, loaded as {ds["a"].dtype}'
         assert ds['a'].item() == value
 
@@ -238,7 +238,7 @@ class TestLoadParameters:
         s = _schema(dims=dims, params=params)
         with pytest.raises(ValueError, match=match):
             tidy, _ = attach_sources(_program(s), data)
-            loader.load_parameters(_program(s), tidy, loader.dimension_coords(_program(s), tidy)[0])
+            loader.load_parameters(_program(s), tidy, *loader.dimension_coords(_program(s), tidy))
 
 
 @pytest.fixture
