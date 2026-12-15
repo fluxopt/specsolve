@@ -12,16 +12,29 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._answer.layout import ANSWER_LAYOUT, METRICS_FILE
-from specsolve._answer.records import NO_PROVENANCE, settings_of
-from specsolve._api import _provenance
-from specsolve._archive_layout import ANSWER_DIR
+from specsolve._answer import Answer
+from specsolve._answer.layout import ANSWER_LAYOUT
+from specsolve._answer.records import Provenance, Record, settings_of
+from specsolve._answer.result import Result
 from specsolve._names import InternalColumn
-from specsolve.types import Metrics
+from specsolve.types import Metrics, Model
 from tests.conftest import load_by_scenario
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.fixture
+def model(dispatch_yaml: Path, dispatch_table_inputs) -> Model:
+    return sps.build(dispatch_yaml, dispatch_table_inputs)
+
+
+def _provenance(
+    model: Model, solver_name: str, solver_options: dict[str, object] | None, also_record: tuple[str, ...] = ()
+) -> Provenance:
+    """What a solve on *solver_name* with *solver_options* records, without the solve."""
+    answer = Result(Answer(Record.of('optimal', 0.0, has_primal=True, solved_at=None)))
+    return model._with_record_fields(answer, solver_name, solver_options, also_record).provenance
 
 
 class TestWhatAnArchiveRecordsOfEachSolve:
@@ -57,7 +70,7 @@ class TestWhatAnArchiveRecordsOfEachSolve:
             'the sizes, the counters, one clock per phase in the order the phases run, the run that took them, '
             'then the sweep slice, null here'
         )
-        written = pl.read_parquet(tmp_path / 'case' / ANSWER_DIR / METRICS_FILE)
+        written = pl.read_parquet(tmp_path / 'case' / 'answer' / 'metrics.parquet')
         assert written.columns == list(Metrics._fields), "and the file carries the type's columns, in its order"
         assert written.height == 1, 'one solve writes one row'
         assert (taken.solves, taken.solver_instances) == (1, 1), (
@@ -70,7 +83,7 @@ class TestWhatAnArchiveRecordsOfEachSolve:
     ) -> None:
         """A member short of a column is refused by name; the layout stamp does not catch it."""
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case')
-        metrics = tmp_path / 'case' / ANSWER_DIR / METRICS_FILE
+        metrics = tmp_path / 'case' / 'answer' / 'metrics.parquet'
         pl.read_parquet(metrics).drop('write_seconds').write_parquet(metrics)
 
         with pytest.raises(
@@ -134,7 +147,7 @@ class TestTheProvenanceARecordCarries:
     ) -> None:
         """The version is what a later reader names when it refuses a layout it no longer reads."""
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'solution')
-        out = tmp_path / 'solution' / ANSWER_DIR
+        out = tmp_path / 'solution' / 'answer'
 
         assert json.loads((out / 'format.json').read_text()) == {
             'layout': ANSWER_LAYOUT,
@@ -145,9 +158,9 @@ class TestTheProvenanceARecordCarries:
             'none by default'
         )
 
-    def test_a_solve_with_no_options_records_an_empty_object(self) -> None:
+    def test_a_solve_with_no_options_records_an_empty_object(self, model: Model) -> None:
         """No options is a fact about the solve, so it is written, not left null."""
-        assert _provenance('highs', None).solver_options == '{}', 'null is kept for a record no solve wrote'
+        assert _provenance(model, 'highs', None).solver_options == '{}', 'null is kept for a record no solve wrote'
 
     @pytest.mark.parametrize(
         ('value', 'decoded'),
@@ -159,9 +172,11 @@ class TestTheProvenanceARecordCarries:
             pytest.param(np.float64(0.5), 0.5, id='numpy-float'),
         ],
     )
-    def test_the_recorded_options_are_json_every_reader_decodes(self, value: object, decoded: object) -> None:
+    def test_the_recorded_options_are_json_every_reader_decodes(
+        self, model: Model, value: object, decoded: object
+    ) -> None:
         """``math.inf``, HiGHS's default, was written as ``Infinity``, not JSON, and a ``numpy.int64`` as ``"4"``."""
-        written = _provenance('highs', {'time_limit': value}).solver_options
+        written = _provenance(model, 'highs', {'time_limit': value}).solver_options
         assert pl.Series([written]).str.json_decode().to_list() == [{'time_limit': decoded}], (
             'a non-finite number is its name as a string, and a numpy scalar is the number it holds'
         )
@@ -180,19 +195,19 @@ class TestTheProvenanceARecordCarries:
             pytest.param('SomeParameterAFutureGurobiAdds', id='unknown-to-specsolve'),
         ],
     )
-    def test_an_option_off_the_solvers_list_is_recorded_by_name_alone(self, option: str) -> None:
+    def test_an_option_off_the_solvers_list_is_recorded_by_name_alone(self, model: Model, option: str) -> None:
         """Gurobi takes licence credentials as options, so only a listed option keeps its value, in any letter case."""
         pytest.importorskip('gurobipy')
-        written = json.loads(_provenance('gurobi', {option: 'hunter2', 'TimeLimit': 60}).solver_options or '')
+        written = json.loads(_provenance(model, 'gurobi', {option: 'hunter2', 'TimeLimit': 60}).solver_options or '')
         assert written == {option: '<not recorded>', 'TimeLimit': 60}, (
             'the value is gone, the key and the listed option stay'
         )
 
 
 class TestSolvingAgainWithTheRecordedSettings:
-    def test_the_settings_are_the_record_with_nothing_converted(self) -> None:
+    def test_the_settings_are_the_record_with_nothing_converted(self, model: Model) -> None:
         """The record writes `time_limit=inf` and a file name `inf` alike, so reading one back as a number guesses."""
-        written = _provenance('highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=['log_file'])
+        written = _provenance(model, 'highs', {'log_file': 'inf', 'time_limit': math.inf}, also_record=('log_file',))
 
         assert settings_of(written, 'this answer')['solver_options'] == {'log_file': 'inf', 'time_limit': 'inf'}, (
             'every value as the record holds it'
@@ -200,4 +215,4 @@ class TestSolvingAgainWithTheRecordedSettings:
 
     def test_an_answer_no_solve_wrote_has_no_settings_to_solve_with(self) -> None:
         with pytest.raises(sps.errors.SpecsolveError, match='records no solver'):
-            settings_of(NO_PROVENANCE, 'this answer')
+            settings_of(Provenance(), 'this answer')

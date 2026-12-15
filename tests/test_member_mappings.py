@@ -12,7 +12,7 @@ from tests.oracle import loader, specsolve_linopy
 
 
 def _shaped(dimensions: dict, mappings: dict, expression: str, dims: list[str]) -> dict:
-    """A model whose one constraint walks *mappings*, with *dimensions* declared beside the three it reads."""
+    """A model whose one constraint joins through *mappings*, with *dimensions* declared beside the three it reads."""
     return {
         'dimensions': {
             'generator': {'dtype': 'str'},

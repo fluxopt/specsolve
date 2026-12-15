@@ -208,14 +208,17 @@ class TestMakingACarriedBasisOneASolverTakes:
         self, status: int, lb: float, ub: float, expected: str
     ) -> None:
         columns = seated(_tables([lb], [ub], []), np.asarray([status]), np.asarray([], dtype=np.int8)).columns
-        assert BASIS_STATUSES[columns[0]] == expected
+        assert BASIS_STATUSES.categories.to_list()[columns[0]] == expected
 
     def test_a_nonbasic_row_is_at_the_bound_its_sense_gives(self) -> None:
         nonbasic = np.asarray([AT_LOWER, AT_LOWER, AT_UPPER, BASIC])
         rows = seated(_tables([], [], ['<=', '>=', '==', '<=']), np.asarray([], dtype=np.int8), nonbasic).rows
-        assert [BASIS_STATUSES[code] for code in rows] == ['at_upper', 'at_lower', 'fixed', 'basic'], (
-            'a <= row binds at its upper side, a >= row at its lower, an == row at both, and a basic row stays'
-        )
+        assert [BASIS_STATUSES.categories.to_list()[code] for code in rows] == [
+            'at_upper',
+            'at_lower',
+            'fixed',
+            'basic',
+        ], 'a <= row binds at its upper side, a >= row at its lower, an == row at both, and a basic row stays'
 
     @pytest.mark.parametrize(
         ('columns', 'rows', 'expected'),
@@ -231,7 +234,7 @@ class TestMakingACarriedBasisOneASolverTakes:
         self, columns: list[int], rows: list[int], expected: tuple
     ) -> None:
         counted = _counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
-        assert ([*counted[0]], [*counted[1]]) == expected, (
+        assert ([*counted.columns], [*counted.rows]) == expected, (
             'a surplus leaves from the columns, a shortfall enters as rows'
         )
 
@@ -250,15 +253,9 @@ class TestTheStartOfASweep:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        from specsolve._sinks.highs import Highs
-
         earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
         tables = {name: earlier.primal(name) for name in WINDOW['variables']}
-        given: list[np.ndarray] = []
-        original = Highs.start_from_values
-        monkeypatch.setattr(
-            Highs, 'start_from_values', lambda self, values: (given.append(values), original(self, values))[1]
-        )
+        given = _warmed(monkeypatch)
         again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start={'primal': tables})
         assert len(given) == len(earlier.keys), 'every window is started'
         assert all(not np.isnan(values).any() for values in given), 'each window takes a value for every hour it covers'
@@ -267,13 +264,19 @@ class TestTheStartOfASweep:
         )
 
 
-def _warmed(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """Every basis HiGHS is warmed from, in order."""
+def _warmed(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every basis or set of values HiGHS is started from, in order."""
     from specsolve._sinks.highs import Highs
 
-    warmed: list[object] = []
-    original = Highs.start_from_basis
-    monkeypatch.setattr(Highs, 'start_from_basis', lambda self, basis: (warmed.append(basis), original(self, basis))[1])
+    warmed: list[Any] = []
+    original = Highs.start
+
+    def start(self: Highs, given: object) -> None:
+        if given is not None:
+            warmed.append(given)
+        original(self, given)
+
+    monkeypatch.setattr(Highs, 'start', start)
     return warmed
 
 
@@ -282,8 +285,14 @@ def _forgotten(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     from specsolve._sinks.highs import Highs
 
     forgotten: list[object] = []
-    original = Highs.forget
-    monkeypatch.setattr(Highs, 'forget', lambda self: (forgotten.append(self), original(self))[1])
+    original = Highs.start
+
+    def start(self: Highs, given: object) -> None:
+        if given is None:
+            forgotten.append(self)
+        original(self, given)
+
+    monkeypatch.setattr(Highs, 'start', start)
     return forgotten
 
 

@@ -26,7 +26,7 @@ class TestDeclaringAMapping:
 
 
 def _walked(extra: dict, mappings: dict, expression: str) -> dict:
-    """A model whose one constraint walks *mappings*, with both ends named and *extra* dimensions declared."""
+    """A model whose one constraint joins through *mappings*, with both ends named and *extra* dimensions declared."""
     return {
         'dimensions': {
             'generator': {'dtype': 'str'},
@@ -72,7 +72,7 @@ class TestTheShapesTheRelationalLaneBuilds:
     def test_every_table_shape_the_language_admits_passes_check(
         self, extra: dict, mappings: dict, expression: str, tables: set[str]
     ) -> None:
-        """A table is walked any way its columns allow, and `check` refuses none of them."""
+        """A table is joined any way its columns allow, and `check` refuses none of them."""
         program = sps.check(_walked(extra, mappings, expression))
         assert set(program.dimension_tables) == tables, (
             'one table per dimension with mappings or members, under its name'
