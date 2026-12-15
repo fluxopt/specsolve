@@ -76,7 +76,9 @@ type Label = int | float | str | datetime
 #: path, a table — polars, pandas, or any [`ArrowTable`][] — or one of the
 #: plain-Python shapes a hand-written model reaches for, a ``{label: value}``
 #: map, a sequence in the dimension's own label order, and one number for
-#: every coordinate. A dimension's labels: a table carrying a column named
+#: every coordinate; over a dimension with members, a table's column holds a
+#: struct of the members and a map's key is a tuple of them, in the order
+#: they sort in. A dimension's labels: a table carrying a column named
 #: after it, or a bare sequence of its labels. A dimension with members: a
 #: table of its tuples, one column per member. A mapping, under
 #: ``subject.mapping``: the key of its subject and a column named after it.
@@ -92,16 +94,6 @@ type Source = (
     | Collection[Label]
     | float
 )
-
-
-def to_pandas(table: pl.DataFrame) -> pd.DataFrame:
-    """A polars table as pandas, column by column, without pyarrow."""
-    import pandas as pd
-
-    encoded = [name for name, kind in table.schema.items() if kind in (pl.Categorical, pl.Enum)]
-    if encoded:
-        table = table.with_columns(pl.col(name).cast(pl.String) for name in encoded)
-    return pd.DataFrame({name: table[name].to_numpy() for name in table.columns})
 
 
 def as_table(obj: Source, dims: Sequence[str] = ()) -> pl.LazyFrame | None:

@@ -21,7 +21,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sources import checked_parameter, mapping_columns, parameter_table, subject_key
+from specsolve._sources import checked_parameter, labels_of, mapping_columns, parameter_table, subject_key
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -125,7 +125,7 @@ def read_values(
         DataError: A table a parameter over the same dimensions would be refused for.
     """
     declared = Parameter(dims=tuple(dims), dtype=dtype)  # pyrefly: ignore[bad-argument-type] — the two dtypes a start reads
-    shaped = parameter_table(name, declared, obj, tidy, kind)
+    shaped = parameter_table(name, declared, obj, {d: dimensions[d].labels for d in dims}, kind)
     table = checked_parameter(name, declared, shaped, {d: tidy[d][d] for d in dims if d in tidy}, kind)
     _refuse_unknown_or_repeated_coordinates(
         name, kind, declared.dims, table, _in_dimension_types(table, [(d, d) for d in dims], dimensions), dimensions
@@ -139,21 +139,6 @@ def _in_dimension_types(
     """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its."""
     casts = [cast for column, dim in columns if (cast := dimensions[dim].encoded(column)) is not None]
     return table.with_columns(casts) if casts else table
-
-
-def labels_of(program: Program, tidy: Mapping[str, pl.DataFrame], dim: str) -> pl.Series:
-    """The labels of *dim* as they arrived: its own, its aliased dimension's, or one per tuple of its members.
-
-    The label of a tuple is its member labels in the order of the members,
-    written ``(out, u1)``.
-    """
-    declared = program.dimensions[dim]
-    if declared.alias is not None:
-        return labels_of(program, tidy, declared.alias).rename(dim)
-    if not declared.over:
-        return tidy[dim][dim]
-    members = [pl.col(m).cast(pl.String) for m in declared.over]
-    return tidy[dim].select(pl.format(f'({", ".join("{}" for _ in members)})', *members).alias(dim)).to_series()
 
 
 def _table(
@@ -227,7 +212,7 @@ def _refuse_unknown_labels(
         known = rows.select(dimensions[dim].holds(pl.col(column))).to_series()
         if known.all():
             continue
-        unknown = list(dict.fromkeys(tidy.filter(~known)[column].to_list()))
+        unknown = tidy.filter(~known)[column].unique(maintain_order=True).to_list()
         shown = ', '.join(repr(v) for v in unknown[:5]) + (' …' if len(unknown) > 5 else '')
         spelled = [str(x) for x in dimensions[dim].labels.to_list()]
         raise DataError(

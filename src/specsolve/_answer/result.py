@@ -12,6 +12,8 @@ import importlib.util
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
+import polars as pl
+
 from specsolve._answer import Answer, named_reasons, whole_kind_reason
 from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons
 from specsolve._answer.outputs import (
@@ -35,7 +37,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import pandas as pd
-    import polars as pl
     import xarray as xr
     from mathspec.spec import Spec
 
@@ -55,7 +56,10 @@ _NEEDS_THE_EXTRA = (
 
 
 def tidy_to_pandas(table: pl.DataFrame) -> pd.DataFrame:
-    """A tidy polars table as pandas, column by column.
+    """A tidy polars table as pandas, column by column, without pyarrow.
+
+    A label of a ``str`` dimension is a Python string, and a label of a
+    dimension with members one tuple of its members, its fields in order.
 
     Raises:
         ModuleNotFoundError: On an install without pandas, naming the extra.
@@ -65,7 +69,17 @@ def tidy_to_pandas(table: pl.DataFrame) -> pd.DataFrame:
     except ModuleNotFoundError as exc:
         raise ModuleNotFoundError(_NEEDS_THE_EXTRA.format(module='pandas')) from exc
 
-    return pd.DataFrame({column: table[column].to_numpy() for column in table.columns})
+    encoded = [name for name, kind in table.schema.items() if kind in (pl.Categorical, pl.Enum)]
+    if encoded:
+        table = table.with_columns(pl.col(name).cast(pl.String) for name in encoded)
+    return pd.DataFrame(
+        {
+            name: pd.Series(list(table[name].struct.unnest().iter_rows()), dtype=object)
+            if isinstance(kind, pl.Struct)
+            else table[name].to_numpy()
+            for name, kind in table.schema.items()
+        }
+    )
 
 
 def tidy_to_dataarray(table: pd.DataFrame, name: str) -> xr.DataArray:

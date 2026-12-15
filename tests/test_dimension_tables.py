@@ -11,6 +11,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve.errors import DataError
 from tests.conftest import primal_by_coordinate, solve_written_file
 
 if TYPE_CHECKING:
@@ -406,3 +407,44 @@ class TestTwoColumnsOverOneDimension:
         assert objective == pytest.approx(5.0, rel=RTOL), 'the load at c served from a at cost 1'
         assert primals['gen'] == pytest.approx({'a': 5.0, 'b': 0.0, 'c': 0.0}), 'the cheapest bus generates it all'
         assert primals['f'] == pytest.approx({'l1': 5.0, 'l2': 5.0}), 'along the chain, and the self-loop has no column'
+
+
+UNITS_SPEC = {
+    'dimensions': {'period': {'dtype': 'int'}, 'plant': {}, 'unit': {'over': ['plant', 'period']}},
+    'parameters': {'cap': {'dims': ['unit']}},
+    'variables': {'x': {'dims': ['unit'], 'bounds': {'lower': 0, 'upper': 10}}},
+    'constraints': {'capped': {'dims': ['unit'], 'expression': 'x <= cap'}},
+    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+}
+UNITS = {'period': [1, 2], 'plant': ['a', 'b'], 'unit': pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})}
+
+
+class TestALabelOfADimensionWithMembers:
+    """A label of a dimension with members is a struct of its members, its fields in the order they sort in."""
+
+    def test_a_dict_is_keyed_by_a_tuple_of_the_members_in_field_order(self):
+        cap = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
+        with sps.solve(UNITS_SPEC, {**UNITS, 'cap': cap}) as result:
+            assert result.objective == pytest.approx(7.0, rel=RTOL), 'each tuple key caps its own unit'
+
+    @pytest.mark.parametrize(
+        'key',
+        [pytest.param(('a', 1, 'x'), id='a-tuple-of-three'), pytest.param('a', id='a-bare-label')],
+    )
+    def test_a_dict_key_that_is_no_tuple_of_the_members_is_refused(self, key):
+        with pytest.raises(DataError, match=r'Key it by a tuple of them, in that order'):
+            sps.build(UNITS_SPEC, {**UNITS, 'cap': {key: 1.0}})
+
+    def test_a_result_gives_a_tuple_per_label_in_pandas(self):
+        pytest.importorskip('pandas')
+        with sps.solve(UNITS_SPEC, {**UNITS, 'cap': 3.0}) as result:
+            frame = result.to_pandas('x')
+        assert list(frame['unit']) == [(1, 'a'), (1, 'b'), (2, 'a')], (
+            'each label is one tuple of its members, period before plant, in label order'
+        )
+
+    def test_tidy_gives_a_struct_per_label(self):
+        tables = sps.tidy(UNITS_SPEC, {**UNITS, 'cap': 3.0})
+        assert tables['cap'].schema['unit'] == pl.Struct({'period': pl.Int64, 'plant': pl.String}), (
+            'the struct holds one field per member, in the type of its labels'
+        )

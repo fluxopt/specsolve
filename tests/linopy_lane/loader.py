@@ -22,13 +22,13 @@ import polars as pl
 import xarray as xr
 from mathspec import program as _program
 
-from specsolve._encoding import labels_of
-from specsolve._inputs import to_pandas
+from specsolve._answer.result import tidy_to_pandas
 from specsolve._messages import coordinate_text, missing_row_message
+from specsolve._sources import labels_of
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from mathspec import program
 
@@ -110,7 +110,9 @@ def dimension_coords(
         DataError: A mapping, or the tuples of a dimension, that refuses a
             missing row and has none at some label.
     """
-    master = {d: pd.Index(to_pandas(labels_of(program, tidy, d).to_frame())[d], name=d) for d in program.dimensions}
+    master = {
+        d: pd.Index(tidy_to_pandas(labels_of(program, tidy, d).to_frame())[d], name=d) for d in program.dimensions
+    }
     tables: dict[str, pd.DataFrame] = {}
     for name in program.dimension_tables:
         declared = program.dimensions[name]
@@ -119,7 +121,7 @@ def dimension_coords(
             rows = rows.with_columns(pl.col(name).alias(declared.alias))
         if declared.over:
             if declared.missing == 'refused':
-                _refuse_a_missing_row('dimension', name, tidy[name], declared.over, lambda d: d, tidy)
+                _refuse_a_missing_row('dimension', name, tidy[name], declared.over, program, tidy)
             rows = pl.concat([rows, tidy[name].select(*declared.over)], how='horizontal')
         key = list(declared.over or (name,))
         for mapping in program.mappings_of(name):
@@ -130,7 +132,7 @@ def dimension_coords(
             ):
                 first = coordinate_text(gaps.select(key).row(0, named=True))
                 raise DataError(missing_row_message('mapping', f'{name}.{mapping}', first, gaps.height))
-        tables[name] = to_pandas(rows)
+        tables[name] = tidy_to_pandas(rows)
     return master, tables
 
 
@@ -167,7 +169,7 @@ def _refuse_a_missing_row(
     name: str,
     rows: pl.DataFrame,
     columns: tuple[str, ...],
-    dim: Callable[[str], str],
+    program: program.Program,
     tidy: Mapping[str, pl.DataFrame],
 ) -> None:
     """Refuse *rows* that hold no row at some combination of *columns*' labels, naming the first.
@@ -177,7 +179,7 @@ def _refuse_a_missing_row(
     """
     if not columns:
         return
-    labels = [tidy[dim(column)].select(pl.col(dim(column)).alias(column)) for column in columns]
+    labels = [labels_of(program, tidy, column).to_frame() for column in columns]
     product = labels[0]
     for table in labels[1:]:
         product = product.join(table, how='cross')
@@ -218,7 +220,7 @@ def load_parameters(
         arr = _from_tidy(table, pdef.dims)
         if pdef.dims:
             if pdef.missing == 'refused':
-                _refuse_a_missing_row('parameter', pname, tidy[pname], pdef.dims, lambda d: d, tidy)
+                _refuse_a_missing_row('parameter', pname, tidy[pname], pdef.dims, program, tidy)
             arr = _onto(arr, {d: master_coords[d] for d in pdef.dims}, pdef)
         arrays[pname] = arr
     return xr.Dataset(arrays)
@@ -274,7 +276,7 @@ def _from_tidy(table: pl.DataFrame, dims: Sequence[str]) -> xr.DataArray:
     """
     if not dims:
         return xr.DataArray(table['value'].to_numpy()[0])
-    columns = [table[d].to_numpy() for d in dims]
+    columns = [tidy_to_pandas(table.select(d))[d] for d in dims]
     index = (
         pd.Index(columns[0], name=dims[0]) if len(dims) == 1 else pd.MultiIndex.from_arrays(columns, names=list(dims))
     )

@@ -22,7 +22,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
 from specsolve._inputs import as_table
-from specsolve._names import PublicColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sources import (
     declared_dtype_of,
     dimension_labels,
@@ -505,8 +505,10 @@ def _tables_over(
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], pl.DataFrame]]:
     """Each source a window cuts, by name: its table, its columns that hold labels of *dim*, and its strangers.
 
-    A parameter over *dim* is cut on its *dim* column, and a dimension's tuples
-    or a mapping on every column over *dim*. One number is every window's number and is
+    A parameter over *dim* is cut on its *dim* column; one over a dimension
+    with *dim* among its members on that member's field, copied out beside the
+    struct as a column the parameter's check does not select; and a dimension's
+    tuples or a mapping on every column over *dim*. One number is every window's number and is
     not cut. A mapping or a sequence is spread over all of *dim*'s labels first, as
     ``tidy_sources`` reads it, so a window cuts the same table a single solve attaches.
     The strangers are the rows holding a null or a label *dim* does not have. They
@@ -518,11 +520,19 @@ def _tables_over(
         DataError: A label finer than a microsecond, which the cast that
             matches it to the labels would round onto another label.
     """
-    listed = {dim: pl.DataFrame({dim: labels})}
+    listed = {dim: pl.Series(dim, labels)}
     found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
     for name, parameter in program.parameters.items():
-        if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float)):
-            found[name] = (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
+        if name not in sources or isinstance(sources[name], (bool, int, float)):
+            continue
+        fields = {
+            InternalColumn.LABEL.of(d): pl.col(d).struct.field(dim)
+            for d in parameter.dims
+            if dim in program.dimensions[d].over
+        }
+        if dim in parameter.dims or fields:
+            table = parameter_table(name, parameter, sources[name], listed).with_columns(**fields)
+            found[name] = (table, (dim,) if dim in parameter.dims else tuple(fields), 'parameter')
     for name, declared in table_sources(program).items():
         columns = tuple(column for column, over in declared if over == dim)
         roles = tuple(column for column, _ in declared)

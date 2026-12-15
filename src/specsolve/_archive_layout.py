@@ -59,7 +59,7 @@ ANSWER_DIR = 'answer'
 #: change to what an archive writes, ``catalog.parquet`` included, raises
 #: [`ANSWER_LAYOUT`][specsolve._answer.layout.ANSWER_LAYOUT] instead.
 #: Stamped in the archive's own ``format.json``.
-INPUTS_LAYOUT = 5
+INPUTS_LAYOUT = 6
 
 
 def check_the_target(out: Path, *, resumable: bool = False) -> None:

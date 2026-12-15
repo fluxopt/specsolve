@@ -83,8 +83,7 @@ cases:
     call: solve
     expect: {primal: {f: {l1: 5.0, l2: 5.0}}}
   - id: two-tuples-whose-members-print-alike-are-two-labels
-    why: ('x, y', 'z') and ('x', 'y, z') are two tuples of connection, so x has a column at each.
-    xfail: a tuple's label is its members joined by ', ' into one string, so the two tuples collide in one label
+    why: A tuple's label is a struct of its members, so ('x, y', 'z') and ('x', 'y, z') are two labels.
     spec:
       dimensions: {generator: {dtype: str}, bus: {dtype: str}, connection: {over: [generator, bus]}}
       parameters: {}
@@ -95,3 +94,111 @@ cases:
     call: solve
     tolerance: 1.0e-9
     expect: {objective: 2.0}
+  - &capped_units
+    id: a-parameter-over-a-dimension-with-members-is-a-struct-column/both-lanes
+    why: A label of a dimension with members is a struct of its members, and a parameter over it holds one struct per row.
+    spec:
+      dimensions: {period: {dtype: int, ordered: true}, plant: {dtype: str}, unit: {over: [plant, period]}}
+      parameters: {cap: {dims: [unit]}}
+      variables: {x: {dims: [unit], bounds: {lower: 0, upper: 10}}}
+      constraints: {capped: {dims: [unit], expression: x <= cap}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources:
+      period: [1, 2]
+      plant: [a, b]
+      unit: {period: [1, 1, 2], plant: [a, b, a]}
+      cap: {unit: [{period: 1, plant: a}, {period: 1, plant: b}, {period: 2, plant: a}], value: [1.0, 2.0, 4.0]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 7.0}
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-a-struct-column/fields-in-another-order
+    why: A struct's fields are matched by name, so they may arrive in any order.
+    sources:
+      period: [1, 2]
+      plant: [a, b]
+      unit: {period: [1, 1, 2], plant: [a, b, a]}
+      cap: {unit: [{plant: a, period: 1}, {plant: b, period: 1}, {plant: a, period: 2}], value: [1.0, 2.0, 4.0]}
+    call: solve
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-a-struct-column/one-number
+    why: One number spreads over every tuple the dimension lists.
+    sources: {period: [1, 2], plant: [a, b], unit: {period: [1, 1, 2], plant: [a, b, a]}, cap: 3.0}
+    call: solve
+    expect: {objective: 9.0}
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-a-struct-column/a-sequence
+    why: A sequence runs along the tuples in the order the dimension lists them.
+    sources: {period: [1, 2], plant: [a, b], unit: {period: [1, 1, 2], plant: [a, b, a]}, cap: [1.0, 2.0, 4.0]}
+    call: solve
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-refused-as-member-columns
+    why: The member columns are not the dimension's column, and the refusal names the struct that packs them.
+    sources:
+      period: [1, 2]
+      plant: [a, b]
+      unit: {period: [1, 1, 2], plant: [a, b, a]}
+      cap: {period: [1, 1, 2], plant: [a, b, a], value: [1.0, 2.0, 4.0]}
+    call: build
+    expect: {raises: DataError, says: ["missing columns ['unit']", "pl.struct('period', 'plant').alias('unit')"]}
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-refused-as-a-struct-of-other-fields
+    why: A struct short of a member is no label of the dimension.
+    sources:
+      period: [1, 2]
+      plant: [a, b]
+      unit: {period: [1, 1, 2], plant: [a, b, a]}
+      cap: {unit: [{plant: a}, {plant: b}, {plant: a}], value: [1.0, 2.0, 4.0]}
+    call: build
+    expect: {raises: DataError, says: "a label of 'unit' is a struct of its members ['period', 'plant']"}
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-refused-with-a-field-of-another-type
+    why: Each field must be of its member's type, as a column over that member must.
+    sources:
+      period: [1, 2]
+      plant: [a, b]
+      unit: {period: [1, 1, 2], plant: [a, b, a]}
+      cap: {unit: [{period: '1', plant: a}, {period: '1', plant: b}, {period: '2', plant: a}], value: [1.0, 2.0, 4.0]}
+    call: build
+    expect: {raises: DataError, says: "parameter 'cap', in 'unit',"}
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-refused-at-a-tuple-the-dimension-does-not-list
+    why: A tuple of known members that the dimension does not list is a label it does not have.
+    sources:
+      period: [1, 2]
+      plant: [a, b]
+      unit: {period: [1, 1, 2], plant: [a, b, a]}
+      cap: {unit: [{period: 1, plant: a}, {period: 2, plant: b}], value: [1.0, 2.0]}
+    call: build
+    expect: {raises: DataError, says: "that are not 'unit' labels"}
+  - <<: *capped_units
+    id: a-parameter-over-a-dimension-with-members-is-cut-by-a-window-on-a-member
+    why: A window over period cuts a parameter over unit on its period field, so each window reads its own caps.
+    sources:
+      period: [1, 2]
+      plant: [a, b]
+      unit: {period: [1, 1, 2], plant: [a, b, a]}
+      cap: {unit: [{period: 1, plant: a}, {period: 1, plant: b}, {period: 2, plant: a}], value: [1.0, 2.0, 4.0]}
+    call: solve
+    over: {each: window, dim: period, horizon: 1, lookahead: 0}
+    expect: {objectives: [3.0, 4.0]}
+  - <<: *capped_units
+    id: a-datetime-member-of-a-struct-is-read-in-microseconds
+    why: A field over a datetime member is read as a column over it is, so a millisecond timestamp matches its label.
+    spec:
+      dimensions: {period: {dtype: datetime, ordered: true}, plant: {dtype: str}, unit: {over: [plant, period]}}
+      parameters: {cap: {dims: [unit]}}
+      variables: {x: {dims: [unit], bounds: {lower: 0, upper: 10}}}
+      constraints: {capped: {dims: [unit], expression: x <= cap}}
+      objective: {sense: maximize, expression: sum(x)}
+    sources:
+      period: [2030-01-01T00:00:00, 2030-01-02T00:00:00]
+      plant: [a, b]
+      unit: {period: [2030-01-01T00:00:00, 2030-01-01T00:00:00, 2030-01-02T00:00:00], plant: [a, b, a]}
+      cap:
+        unit:
+          - {period: 2030-01-01T00:00:00, plant: a}
+          - {period: 2030-01-01T00:00:00, plant: b}
+          - {period: 2030-01-02T00:00:00, plant: a}
+        value: [1.0, 2.0, 4.0]
+    call: solve
