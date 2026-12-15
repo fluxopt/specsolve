@@ -272,7 +272,7 @@ def read_setup(prepared: tuple[Path, dict[str, str]], into: str) -> tuple[tuple[
     import specsolve as sps
     from specsolve._sinks.solver import SolveAnswer
 
-    status = _named('SolveStatus', 'specsolve._answer.status', 'specsolve._status')
+    status = _named('SolveStatus', 'specsolve._answer', 'specsolve._answer.status', 'specsolve._status')
     spec, sources = prepared
     model = sps.build(spec, sources)
     tables = _tables(model)
@@ -317,7 +317,7 @@ def _named(name: str, *modules: str) -> Any:
     for module in modules[:-1]:
         try:
             return getattr(importlib.import_module(module), name)
-        except ModuleNotFoundError:
+        except (ModuleNotFoundError, AttributeError):
             continue
     return getattr(importlib.import_module(modules[-1]), name)
 

@@ -104,10 +104,10 @@ NARROWED_SUM_SOURCES = {
 
 
 class TestSeveralValueColumns:
-    """One walk onto a product of dimensions."""
+    """One join onto a product of dimensions."""
 
     def test_a_sum_through_one_relation_lands_on_a_product_of_dimensions(self, tmp_path):
-        """One walk lands on both value columns: (a, wind) caps `g1`, (a, sun) `g2`, and (b, wind) `g3` and `g4`."""
+        """One join lands on both value columns: (a, wind) caps `g1`, (a, sun) `g2`, and (b, wind) `g3` and `g4`."""
         spec = _two_value_spec('sum(p, over=generator, by=gen_bt[bus, technology]) <= limit', demand=20)
         objective, primals = _solved(spec, _two_value_sources(20), tmp_path)
         assert objective == pytest.approx(35.0, rel=RTOL), (
@@ -139,7 +139,7 @@ class TestSeveralValueColumns:
         )
 
     def test_the_factor_over_the_landed_dimension_multiplies_outside(self, tmp_path):
-        """The rewrite the refusal of a walk onto a carried dimension names, and the answer it reaches."""
+        """The rewrite the refusal of a join onto a carried dimension names, and the answer it reaches."""
         spec = _narrowed_sum_spec('load * sum(p, over=generator, by=gen_bus[bus]) <= cap')
         objective, primals = _solved(spec, NARROWED_SUM_SOURCES, tmp_path)
         assert primals['p'] == pytest.approx({'g1': 4.0, 'g2': 2.0}), "each generator weighed by its own bus's load"
@@ -242,7 +242,7 @@ def _conditioned_partition_sources() -> dict[str, Any]:
 
 
 class TestAPartitionByAConditionedMap:
-    """A map keyed on more than the dimension it walks."""
+    """A map keyed on more than the dimension it joins on."""
 
     def test_a_shift_grouped_by_a_conditioned_map_stays_inside_each_generators_own_season(self, tmp_path):
         """The neighbour is the period before in this generator's season, so each season ramps from its own edge."""

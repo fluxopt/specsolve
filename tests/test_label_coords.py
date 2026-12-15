@@ -26,7 +26,7 @@ class TestDeclaringARelation:
 
 
 def _walked(relations: dict, expression: str) -> dict:
-    """A model whose one constraint walks *relations*, with both ends named."""
+    """A model whose one constraint joins through *relations*, with both ends named."""
     return {
         'dimensions': {
             'generator': {'dtype': 'str'},
@@ -63,6 +63,6 @@ class TestTheShapesTheRelationalLaneBuilds:
         ],
     )
     def test_every_relation_shape_the_language_admits_passes_check(self, relations: dict, expression: str) -> None:
-        """The language's relation is any table walked any way, and `check` refuses none of them."""
+        """The language's relation is any table joined any way, and `check` refuses none of them."""
         program = sps.check(_walked(relations, expression))
         assert set(program.relations) == set(relations), 'every relation the model declares, under its own name'

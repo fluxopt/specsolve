@@ -11,7 +11,7 @@ import pytest
 import specsolve as sps
 from specsolve import _collect as collect
 from specsolve._names import InternalColumn
-from specsolve._sources import attachable, tidy_sources
+from specsolve._sources import tidy_sources
 from tests.conftest import (
     expanded,
     override,
@@ -61,7 +61,7 @@ class TestCheckAndTheErrorTree:
 
         sources = dispatch_table_inputs
         monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
-        monkeypatch.setattr(api, 'build_model', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
+        monkeypatch.setattr(api, 'Assembly', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
 
         with pytest.raises(ModuleNotFoundError, match=r'not installed here.*\[gurobi\] extra'):
             sps.solve(dispatch_yaml, sources, solver_name='gurobi')
@@ -206,7 +206,8 @@ class TestACurveShorterThanItsBreakpointDimension:
         """A `where:` naming a values parameter declares no second name to attach, and the curve still solves."""
         program = expanded(_nominated_condition_spec(), 'piecewise').program
 
-        assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
+        declared = {*program.parameters, *program.dimensions, *program.relations}
+        assert sorted(declared) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
             "the file's own parameters and dimensions, and nothing a block invented"
         )
         assert sorted(tidy_sources(program, _ONE_DIM_CURVE)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (

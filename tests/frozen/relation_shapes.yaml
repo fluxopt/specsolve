@@ -1,7 +1,7 @@
 # relation shapes: a bare relation on both lanes, two columns over one dimension, and the two refusals.
 cases:
   - id: a-walk-onto-a-dimension-the-operand-carries-is-refused-and-names-the-rewrite
-    why: A walk brings the dimension it lands on, so an operand that already carries it is refused.
+    why: A join brings the dimension it lands on, so an operand that already carries it is refused.
     spec:
       dimensions: {generator: {dtype: str}, bus: {dtype: str}}
       relations: {gen_bus: {key: generator, values: bus}}

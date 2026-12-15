@@ -93,7 +93,7 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> linopy.Model:
         OracleCannotBuildError: A relation shape this lane does not build — a
             sum through a relation's value columns that is no map, or a
             partition grouped by a map keyed on more than the dimension it
-            walks or by more than one column.
+            joins on or by more than one column.
     """
     with note(f'while loading {_named(spec)}'):
         program = as_program(spec)

@@ -24,7 +24,7 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent
 
 #: The registries a test reads off a private module to run on every solver, writer or output.
-REGISTRIES = frozenset({'SOLVERS', 'WRITERS', 'OUTPUTS', 'ALL_CAPABILITIES'})
+REGISTRIES = frozenset({'SOLVERS', 'WRITERS', 'OUTPUTS', 'CAPABILITIES'})
 #: Modules that hold the repository to account, not a behaviour: the package's structure, the docs, the
 #: reference lane and the mutation tool. Reading what they check is their subject.
 OF_THE_REPOSITORY = frozenset({'test_architecture.py', 'test_docs_site.py', 'test_linopy_lane.py', 'test_mutate.py'})

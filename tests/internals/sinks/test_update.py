@@ -16,7 +16,6 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from specsolve._sources import attachable
 from tests.conftest import (
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
@@ -71,7 +70,8 @@ NONUNIQUE_PRICES: dict[str, set[str]] = {'multi_period': {'within_cap'}}
 
 def _declared(given: dict[str, Any], program: Any) -> dict[str, Any]:
     """*given* less the names the model never declares, which `update` refuses and `build` ignores."""
-    return {name: value for name, value in given.items() if name in attachable(program)}
+    declared = {*program.parameters, *program.dimensions, *program.relations}
+    return {name: value for name, value in given.items() if name in declared}
 
 
 def _scaled(given: dict[str, Any], by: float) -> dict[str, Any]:
@@ -177,9 +177,9 @@ def _same_diagnostics(model: Any, reference: Any, where: str) -> None:
 @pytest.fixture
 def spliced(monkeypatch) -> list[bool]:
     """One entry per update that read new numbers onto the standing build rather than building again."""
-    real = _api.spliced_model
+    real = assembly.Assembly.splice
     took: list[bool] = []
-    monkeypatch.setattr(_api, 'spliced_model', lambda *args: took.append(True) or real(*args))
+    monkeypatch.setattr(assembly.Assembly, 'splice', lambda *args: took.append(True) or real(*args))
     return took
 
 
@@ -595,10 +595,10 @@ class TestAPushThatRaises:
     def test_a_push_that_stops_part_way_drops_the_solver(self, monkeypatch, solver_name):
         """A push that raised after one coefficient left the loaded solver with a stale copy, so the change undone pushed nothing."""
         member = SOLVERS[solver_name]
-        change = member._change_coefficients
+        push = member._push
 
-        def stop_after_one(self, rows, cols, values):
-            change(self, rows[:1], cols[:1], values[:1])
+        def stop_after_one(self, tables, rows, cols, values):
+            push(self, tables, rows[:1], cols[:1], values[:1])
             raise KeyboardInterrupt
 
         with (
@@ -608,7 +608,7 @@ class TestAPushThatRaises:
             model.solve(solver_name=solver_name)
             doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
             with monkeypatch.context() as patched:
-                patched.setattr(member, '_change_coefficients', stop_after_one)
+                patched.setattr(member, '_push', stop_after_one)
                 with pytest.raises(KeyboardInterrupt):
                     model.update({'eff': doubled}).solve(solver_name=solver_name)
             got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name=solver_name).objective
@@ -621,7 +621,7 @@ class TestAPushThatRaises:
         member = SOLVERS[solver_name]
         close, closed = member.close, []
 
-        def interrupted(self, rows, cols, values):
+        def interrupted(self, tables, rows, cols, values):
             raise KeyboardInterrupt
 
         def counted(self):
@@ -632,7 +632,7 @@ class TestAPushThatRaises:
             model.solve(solver_name=solver_name)
             doubled = UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [2.0, 2.0]))
             with monkeypatch.context() as patched:
-                patched.setattr(member, '_change_coefficients', interrupted)
+                patched.setattr(member, '_push', interrupted)
                 patched.setattr(member, 'close', counted)
                 with pytest.raises(KeyboardInterrupt):
                     model.update({'eff': doubled}).solve(solver_name=solver_name)
@@ -695,13 +695,13 @@ class TestWhatAnUpdateReadsAgain:
         """An update stopped after its `load` joined the sources leaves no build to keep from, so the next reads that `load`."""
         load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})
         cost = pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 60.0]})
-        choose = _api._unchanged
+        tidy = _api.tidy_sources
 
         def interrupted(*args):
-            monkeypatch.setattr(_api, '_unchanged', choose)
+            monkeypatch.setattr(_api, 'tidy_sources', tidy)
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(_api, '_unchanged', interrupted)
+        monkeypatch.setattr(_api, 'tidy_sources', interrupted)
         with pytest.raises(KeyboardInterrupt):
             update_model.update({'load': load})
         update_model.update({'cost': cost})

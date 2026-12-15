@@ -24,7 +24,7 @@ soc == shift(soc, along=snapshot, offset=1, edge='wrap', within=season_of[season
 
 $$\mathit{soc}_{t} = \mathit{soc}_{t \ominus_{\mathrm{season\_of}(t)} 1} + \mathit{inflow}_{t} - \mathit{release}_{t}$$
 
-The translation walks inside the group the relation makes, so a season's first
+The translation steps inside the group the relation makes, so a season's first
 snapshot reads that season's last, whatever the season's length. Winter has
 four snapshots and summer three here, and nothing in the file says so.
 

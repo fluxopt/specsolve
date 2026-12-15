@@ -636,7 +636,7 @@ def _built(port: dict[str, Any], given: Mapping[str, Any]) -> tuple[bytes, ...]:
         return (
             tables.structure,
             f'{tables.objective_constant}'.encode(),
-            tables._dense_cost().tobytes(),
+            tables.dense_columns(float('inf')).cost.tobytes(),
             *(column.to_numpy().tobytes() for column in numbers),
         )
 

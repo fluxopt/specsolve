@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 import specsolve as sps
-from specsolve._sinks.xpress import Xpress, _status_of
+from specsolve._sinks.xpress import Xpress
 from tests.models import BUSY_DISPATCH, LP, SOS_DATA, VERTEX, sos_best, sos_spec
 
 xpress = pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
@@ -18,6 +18,12 @@ def _tables(spec: Any, sources: Any) -> Any:
     """The tables a sink is handed, which outlive the build they came from."""
     with sps.build(spec, sources) as model:
         return model._built.tables
+
+
+def _solved(**attributes: int) -> Any:
+    """What `Xpress._solve` reads off a problem whose solve left *attributes*."""
+    problem = SimpleNamespace(optimize=lambda: None, attributes=SimpleNamespace(**attributes))
+    return Xpress._solve(SimpleNamespace(handle=problem), None)  # type: ignore[arg-type]
 
 
 class TestWhatXpressTakesAndAnswers:
@@ -30,31 +36,33 @@ class TestWhatXpressTakesAndAnswers:
 
     def test_a_solve_that_errored_is_not_reported_as_unknown(self) -> None:
         """A failure and a model nobody solved differ on the second status axis; no solve fails reliably, so a probe."""
-        failed = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=2, solstatus=0)))
+        failed = _solved(solvestatus=2, solstatus=0)
         assert failed.termination_condition == 'internal_solver_error'
         assert failed.status == 'error'
         assert not failed.has_primal
 
-        unsolved = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=0, solstatus=0)))
+        unsolved = _solved(solvestatus=0, solstatus=0)
         assert unsolved.termination_condition == 'unknown', 'nothing solved yet is not a solver failure'
 
 
 class TestStartingOptionsAndLoading:
     def test_forgetting_makes_the_next_solve_start_cold(self) -> None:
-        """A re-solve that kept the basis does no simplex work, and one after ``forget()`` does the first one's."""
+        """A re-solve that kept the basis does no simplex work, and one after ``start(None)`` does the first one's."""
         tables = _tables(*BUSY_DISPATCH.inputs)
         session = Xpress(tables)
         try:
             session.run(tables)
-            cold = int(session._p.attributes.simplexiter)
+            cold = int(session.handle.attributes.simplexiter)
             assert cold > 0, 'the model must make the simplex work, or this is unobservable'
 
             session.run(tables)
-            assert int(session._p.attributes.simplexiter) == 0, 'a re-solve that kept the basis has nothing to do'
+            assert int(session.handle.attributes.simplexiter) == 0, 'a re-solve that kept the basis has nothing to do'
 
-            session.forget()
+            session.start(None)
             session.run(tables)
-            assert int(session._p.attributes.simplexiter) == cold, 'forget() must send the next solve back to scratch'
+            assert int(session.handle.attributes.simplexiter) == cold, (
+                'start(None) must send the next solve back to scratch'
+            )
         finally:
             session.close()
 
@@ -64,15 +72,15 @@ class TestStartingOptionsAndLoading:
         first = Xpress(tables)
         try:
             basis = first.run(tables, basis=True).basis
-            native_rows, native_columns = first._p.getBasis()
+            native_rows, native_columns = first.handle.getBasis()
         finally:
             first.close()
         assert basis is not None
 
         fresh = Xpress(tables)
         try:
-            fresh.start_from_basis(basis)
-            loaded_rows, loaded_columns = fresh._p.getBasis()
+            fresh.start(basis)
+            loaded_rows, loaded_columns = fresh.handle.getBasis()
         finally:
             fresh.close()
         assert list(loaded_rows) == list(native_rows), 'the rows go back in the statuses they were read in'

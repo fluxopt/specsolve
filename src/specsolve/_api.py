@@ -1,18 +1,11 @@
-"""The runner: attach data to a YAML spec and execute it.
-
-Five verbs take a spec: ``check``, ``build`` (YAML + sources → a [`Model`][]),
-``solve``, ``write``, and ``evaluate`` for a spec with no variables.
+"""The verbs that take a spec, the [`Model`][] that holds a build and its solver, and the [`Start`][] a solve begins from.
 
 Example::
 
     import specsolve as sps
 
-    result = sps.solve(
-        'spec.yaml',
-        {'p_max': 'p_max.parquet', 'load': 'load.parquet', 'snapshot': range(8760)},
-    )
-    result.objective
-    result.primal('p')  # tidy polars.DataFrame (coordinates..., value)
+    result = sps.solve('spec.yaml', {'p_max': 'p_max.parquet', 'snapshot': range(8760)})
+    result.primal('p')
 """
 
 from __future__ import annotations
@@ -20,11 +13,12 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 import numpy as np
 import polars as pl
@@ -32,37 +26,36 @@ from mathspec import advice
 
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
-from specsolve._answer.outputs import checked_outputs
+from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._answer.result import Result
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
-from specsolve._encoding import encoded
+from specsolve._collect import collected
+from specsolve._encoding import encoded, read_start, refuse_unknown_statuses
 from specsolve._engine import readback
-from specsolve._engine.assembly import Measured, numbers_only, spliced_model
-from specsolve._engine.assembly import build as build_model
+from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
-from specsolve._inputs import Label, Source, SpecLike, as_program, as_spec, expression_node
-from specsolve._sinks.solver import Basis
-from specsolve._sinks.text import NUMBERED
+from specsolve._inputs import as_program, as_spec, as_table, expression_node
+from specsolve._messages import unknown_name_message
+from specsolve._names import PublicColumn
+from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import refuse_unknown_sources, tidy_sources
-from specsolve._start import read_start, refuse_unknown_start_word
+from specsolve._sweep.sweep import Sweep
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
-    from mathspec.program import Expression, Program
+    from mathspec.program import Program
 
-    from specsolve._answer.outputs import Output
+    from specsolve._answer import Output, SolveStatus
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem
-    from specsolve._answer.status import SolveStatus
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._start import Start
-
-__all__ = ['build', 'check', 'evaluate', 'solve', 'tidy', 'write']
+    from specsolve._inputs import Label, Source, SpecLike
+    from specsolve._sweep.axes import Axis, Slice
 
 
 def check(spec: SpecLike) -> Program:
@@ -137,47 +130,19 @@ def attach_sources(
     last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
     changed: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
-    """*sources* read, shaped to what *program* declares and attached to it: the one way a caller's data reaches a build.
+    """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    Args:
-        program: The compiled spec.
-        sources: The caller's sources, as [`build`][] takes them.
-        lap: Ends a lap at each step of the ``tidy`` and ``attach`` phases, as
-            [`timings`][specsolve._api.Model.timings] names them.
-        last: What an earlier call returned, before the sources named
-            *changed* were replaced. A parameter that replacement leaves alone
-            ([`_unchanged`][]) is taken from it as it is: neither read nor
-            checked again, and with no lap. Dimensions, relations and the
-            assumptions are read and checked every time, and a dimension
-            whose labels were read otherwise than in *last* counts as
-            changed.
-        changed: The names whose sources were replaced since *last*.
-
-    Returns:
-        The tables as they were read, which [`tidy`][] returns and an archive
-        holds, and the same data as a build reads it.
-
-    Raises:
-        DataError: As [`build`][] refuses the sources.
+    A parameter that the sources named *changed* leave alone, with its
+    dimensions' labels, is taken from *last* unread and unchecked. Dimensions,
+    relations and assumptions are read every time, and a dimension whose labels
+    differ from *last*'s, as a file rewritten in place, counts as changed.
     """
     read, previous = last if last is not None else (None, None)
-    kept = () if last is None else _unchanged(program, changed)
+    kept = frozenset() if read is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
     if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
         return attach_sources(program, sources, lap, last, {*changed, *relabelled})
     return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
-
-
-def _relabelled(
-    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
-) -> set[str]:
-    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
-
-    A dimension is read again on every update, so a file rewritten in place
-    at its path brings new labels though its name is not in *changed*, and a
-    parameter kept over it would hold the old labels' type.
-    """
-    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -186,28 +151,18 @@ def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
     A parameter's checks read its own source and the labels of each of its
     dimensions, so it is unchanged only where none of them is in *changed*.
     """
-    return frozenset(
-        name for name, p in program.parameters.items() if name not in changed and not set(p.dims) & set(changed)
-    )
+    return frozenset(name for name, p in program.parameters.items() if not {name, *p.dims} & set(changed))
 
 
-def _refuse_a_decision(program: Program) -> None:
-    """Refuse variables, constraints or an objective: [`evaluate`][] is arithmetic, not a solve."""
-    declared = []
-    if program.variables:
-        declared.append(f'variables ({", ".join(sorted(program.variables))})')
-    if program.constraints:
-        declared.append(f'constraints ({", ".join(sorted(program.constraints))})')
-    if program.objective is not None:
-        declared.append('an objective')
-    if not declared:
-        return
-    raise SpecsolveError(
-        f'evaluate takes a spec with no variables — dimensions, parameters, relations and expressions, '
-        f'evaluated as arithmetic. This one declares {", ".join(declared)}, which makes it a problem to solve: a '
-        f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
-        f'drop the decision to evaluate the arithmetic that remains.'
-    )
+def _relabelled(
+    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
+) -> set[str]:
+    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
+
+    A dimension is read again on every update, so a file rewritten in place
+    at its path brings new labels though its name is not in *changed*.
+    """
+    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:
@@ -241,9 +196,20 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
     """
     spec = as_spec(spec)
     program = as_program(spec)
-    _refuse_a_decision(program)
+    declared = [
+        *([f'variables ({", ".join(sorted(program.variables))})'] if program.variables else []),
+        *([f'constraints ({", ".join(sorted(program.constraints))})'] if program.constraints else []),
+        *(['an objective'] if program.objective is not None else []),
+    ]
+    if declared:
+        raise SpecsolveError(
+            f'evaluate takes a spec with no variables — dimensions, parameters, relations and expressions, '
+            f'evaluated as arithmetic. This one declares {", ".join(declared)}, which makes it a problem to solve: a '
+            f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
+            f'drop the decision to evaluate the arithmetic that remains.'
+        )
     _, attached = attach_sources(program, sources)
-    return readback.expressions_of(program, attached, lambda written: expression_node(spec, written)).value(expression)
+    return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
 class Model:
@@ -259,33 +225,21 @@ class Model:
     """
 
     def __init__(self, spec: SpecLike, sources: Mapping[str, Source]) -> None:
-        #: Every lap of this model's life, and the solves each of its runs took.
         self._clock = Clock()
         self._spec = as_spec(spec)
         self._program = as_program(self._spec)
         self._clock.lap('load')
         self._sources = dict(sources)
-        #: What the last build read, as [`tidy_sources`][] gave it.
         self._tidied: dict[str, pl.DataFrame] = {}
-        #: The build, or ``None`` where there is not one — closed, released by
-        #: an update that raised, or never run.
+        #: ``None`` once closed, or released by an update that raised.
         self._built: BuiltModel | None = None
-        #: What the last build measured about itself. Outlives ``_built``.
+        #: Outlives ``_built``.
         self._measured = Measured()
-        #: The solver holding this model, kept between solves and across rebuilds.
+        #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
-        #: What the last solve concluded, or ``None`` once a load, a build or
-        #: [`close`][] has changed what the solver holds.
+        #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
         self._build()
-
-    def _expression_node(self, written: str | Mapping[str, object]) -> Expression:
-        """One unnamed expression as a program node, for a result reading a quantity the file never named.
-
-        Lives here because nothing under ``_engine/`` may see the model as
-        written (docs/development/architecture.md, hard rule 2).
-        """
-        return expression_node(self._spec, written)
 
     def _standing(self, doing: str) -> BuiltModel:
         """The built model, or why there is not one *doing* what the caller asked."""
@@ -300,21 +254,12 @@ class Model:
     def _build(self, changed: Collection[str] = ()) -> None:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
-        What the build read is kept for an archive: a one-shot iterator is
-        spent by then, and a path may have been rewritten. The kept table
-        also stands in for a spent iterator among the sources, so the next
-        update reads what this build read. A parameter that the sources named
-        *changed* leave alone is taken as the standing build read it
-        ([`attach_sources`][]); with no standing build, as after a failure,
-        every source is read again. A change of numbers alone
-        ([`numbers_only`][specsolve._engine.assembly.numbers_only]) reads
-        again only the bounds, constants, linear coefficients and
-        objective it feeds
-        ([`spliced_model`][specsolve._engine.assembly.spliced_model]);
-        anything else builds in full. The loaded solver
-        reads its [`structure`][specsolve._sinks.solver.Solver.structure]
-        before the previous build is released, since that read lets go of its
-        tables.
+        What the build read is kept for an archive, and stands in for a spent
+        iterator among the sources, since a path may be rewritten and an
+        iterator is spent by then. A change of numbers alone is spliced into the
+        standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
+        The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
+        before the previous build is released, since that read lets go of its tables.
         """
         lap = self._clock.lap
         standing, measured = self._built, self._measured
@@ -330,10 +275,10 @@ class Model:
             self._built = None
             self._solved = None
             if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
-                self._built = spliced_model(standing, attached, changed, measured, lap)
+                self._built = Assembly(attached, measured, lap).splice(standing, changed)
                 return
             self._measured = Measured()
-            self._built = build_model(attached, self._measured, lap)
+            self._built = Assembly(attached, self._measured, lap).run()
         except BaseException:
             self.close()
             raise
@@ -476,31 +421,61 @@ class Model:
         start: Result | Start | Literal['previous'] | None = 'previous',
         archive: str | Path | None = None,
     ) -> Result:
-        """[`solve`][] with its options already checked, which a sweep's slice and [`sps.solve`][solve] call directly.
+        """[`solve`][] with its options already checked; starts no clock, so its laps run on from the build or update.
 
-        Starts no clock: its laps run on from the last one, so a slice's
-        handoff begins where its build or update ended, and [`solve`][]'s
-        own checks are in the handoff they precede.
+        An archive's metrics row is written last, so its ``archive_seconds``
+        covers every other member; writing and landing it are in [`timings`][],
+        not in the row.
         """
         out = None if archive is None else Path(archive)
         if out is not None:
             parquet.require('archive=')
             check_the_target(out)
-        refuse_unknown_start_word(start)
-        read = start if start is None or isinstance(start, (str, Result)) else self._read_start(start)
+        if isinstance(start, Mapping):
+            read = self._read_start(start)
+        else:
+            refuse_unknown_start(start, self._program)
+            read = start
         solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
         vectors = solver.run(model.tables, basis='basis' in options.outputs)
         self._clock.lap('solve')
         self._solved = vectors.status
-        solved = readback.result(model, vectors, options.solver_name, self._expression_node, options.outputs)
+        solved = readback.result(
+            model, vectors, options.solver_name, partial(expression_node, self._spec), options.outputs
+        )
         answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
-        answered = answered._taking(self._share())
+        answered = replace(answered, _answer=replace(answered._answer, metrics=self._metrics(self._clock.run)))
         if out is not None:
             answered = self._archive(out, answered)
         self._clock.next_run()
+        return answered
+
+    def _read_start(self, start: Start) -> dict[str, dict[str, pl.LazyFrame]]:
+        """*start*'s tables read against this build, as a solver takes them; a closed model is refused before its names."""
+        dimensions = self._standing('to start').attached.dimensions
+        refuse_unknown_start(start, self._program)
+        return read_start(cast('Mapping[str, Mapping[str, Source]]', start), self._program, self._tidied, dimensions)
+
+    def _archive(self, out: Path, answered: Result) -> Result:
+        """Write this model, what is attached to it now, and *answered* to *out*; *answered* with the row it recorded.
+
+        The metrics row is the last member written, so its ``archive_seconds``
+        covers every other one.
+        """
+
+        def metrics() -> pl.DataFrame:
+            nonlocal answered
+            self._clock.lap('archive')
+            recorded = self._metrics(self._clock.run)
+            answered = replace(answered, _answer=replace(answered._answer, metrics=recorded))
+            return pl.DataFrame([recorded._asdict()], schema_overrides=METRICS_SCHEMA)
+
+        write_archive(out, self._spec, self._tidied, answer=answered._save, metrics=metrics)
+        answered = replace(answered, _sources=carried_sources(out, self._tidied))
+        self._clock.lap('archive')
         return answered
 
     def _handoff(
@@ -510,21 +485,11 @@ class Model:
         *,
         start: Result | Mapping[str, Mapping[str, pl.LazyFrame]] | Literal['previous'] | None = 'previous',
     ) -> tuple[sinks.Solver, bool]:
-        """The handoff phase whole: [`solve`][] up to the run, lapped as ``handoff``.
+        """[`solve`][] up to the run, lapped as ``handoff``: the solver, and whether it was loaded again.
 
-        *start* is matched, the sink checked, the solver loaded or the new
-        numbers pushed onto the one loaded, as [`loaded`][specsolve._sinks.loaded]
-        decides, and the start given. A solver kept forgets its last run unless
-        *start* is ``'previous'``. A load or push that raises leaves no solver
-        loaded, so the next handoff loads one. Counts no solve, so a benchmark that times
-        this alone leaves the counters true.
-
-        Returns:
-            The solver, and whether it was loaded again.
-
-        Raises:
-            SpecsolveError: A *start* this model or this solver cannot start
-                from, or a sink that cannot take the built model.
+        A load or push that raises leaves no solver loaded, so the next handoff
+        loads one. Counts no solve, so a benchmark that times this alone leaves
+        the counters true.
         """
         lap = self._clock.lap
         model = self._standing('to hand over')
@@ -538,20 +503,14 @@ class Model:
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
-            self._solver.forget()
-        if isinstance(matched, Basis):
-            self._solver.start_from_basis(matched)
-        elif matched is not None:
-            self._solver.start_from_values(matched)
+            self._solver.start(None)
+        if matched is not None:
+            self._solver.start(matched)
         lap('handoff', 'start')
         return self._solver, reloaded
 
-    def _share(self) -> Metrics:
-        """What the model took since its last answer was handed back: the answer about to be handed back's row."""
-        return self._metrics(run=self._clock.run)
-
     def _metrics(self, run: int | None = None) -> Metrics:
-        """The last build's sizes with the clock's counters and clocks, over the whole life or over *run*."""
+        """The last build's sizes with the clocks over the whole life or over *run*."""
         measured = self._measured
         return self._clock.metrics(measured.columns, measured.rows, measured.nonzeros, run)
 
@@ -562,47 +521,35 @@ class Model:
         solver_options: Mapping[str, object] | None,
         also_record: Sequence[str],
     ) -> Result:
-        """*answer* as [`solve`][] hands it back: the vectors by coordinate, with what only this model knows of the solve.
+        """*answer* with what only this model knows of the solve: when it ended, its provenance and the spec.
 
-        That is the record fields for when the solve ended and its provenance,
-        and the spec an archive writes beside them; the read-back fills the
-        status and the objective. Every step between the read-back and the
-        caller lives here, so the read benchmark, which builds an answer
-        without a solver, pays what a solve pays.
+        Every step between the read-back and the caller lives here, so the read
+        benchmark, which builds an answer without a solver, pays what a solve
+        pays. Only an option on the solver's ``recorded_options`` keeps its
+        value: an archive goes to storage other people read, and a list of what
+        to hide would leak whatever it missed. The options are one JSON object,
+        since several BI tools cannot read a column of structs, in strict JSON:
+        a numpy scalar as its Python number, and a non-finite float as the
+        string ``"inf"``, ``"-inf"`` or ``"nan"``, as ``time_limit=inf`` is
+        HiGHS's own default.
         """
-        provenance = _provenance(solver_name, solver_options, also_record)
+        served = sinks.solver(solver_name)
+        recorded = served.recorded_options | {name.casefold() for name in also_record}
+        options: dict[str, object] = {}
+        for name, value in (solver_options or {}).items():
+            kept = value.item() if isinstance(value, np.generic) else value
+            if isinstance(kept, float) and not math.isfinite(kept):
+                kept = str(kept)
+            options[name] = kept if name.casefold() in recorded else NOT_RECORDED
+        provenance = Provenance(
+            solver_name,
+            installed_version(served.requires[0]),
+            json.dumps(options, sort_keys=True, default=str, allow_nan=False),
+            installed_version('specsolve'),
+            installed_version('mathspec'),
+        )
         record = answer._answer.record._replace(solved_at=datetime.now(UTC), **provenance._asdict())
         return replace(answer, _spec=self._spec, _answer=replace(answer._answer, record=record))
-
-    def _read_start(self, start: Start) -> dict[str, dict[str, pl.LazyFrame]]:
-        """*start*'s tables read against this build, as [`read_start`][] reads them.
-
-        Raises:
-            SpecsolveError: As [`read_start`][] raises.
-        """
-        return read_start(start, self._program, self._tidied, self._standing('to start').attached.dimensions)
-
-    def _archive(self, out: Path, answered: Result) -> Result:
-        """Write this model, what is attached to it now, and *answered* to *out*; *answered* with the row it recorded.
-
-        The metrics row is the last member written, so its ``archive_seconds``
-        covers every other one; writing and landing it, and handing *answered*
-        the sources the archive carries, are in its run of [`timings`][] and in
-        [`metrics`][], not in the row.
-        """
-        recorded = self._share()
-
-        def metrics() -> pl.DataFrame:
-            nonlocal recorded
-            self._clock.lap('archive')
-            recorded = self._share()
-            return pl.DataFrame([recorded._asdict()], schema_overrides=METRICS_SCHEMA)
-
-        tables = self._tidied
-        write_archive(out, self._spec, tables, answer=answered._save, metrics=metrics)
-        landed = replace(answered._taking(recorded), _sources=carried_sources(out, tables))
-        self._clock.lap('archive')
-        return landed
 
     def write(self, path: str | Path, *, names: bool = False) -> Path:
         """Write the built model to *path*, in the format its suffix names.
@@ -750,19 +697,9 @@ class Model:
         duals: Mapping[str, pl.DataFrame] | None,
         no_duals: str | None,
     ) -> Callable[[str | Mapping[str, object]], pl.DataFrame]:
-        """An ad-hoc expression reader over a *saved* solution, put back against this build.
-
-        What an archive and a sweep hand [`evaluate`][specsolve._answer.result.Result.evaluate]
-        for a quantity the file never named: the saved tables are laid back in
-        this build's index order, and the reader is the one a live solve gives.
-        A build, never a solve.
-
-        Args:
-            primals: The saved ``(dims…, value)`` table per variable.
-            duals: The same per constraint, or ``None`` where the solve left none.
-            no_duals: Why there are no duals, raised at a dual read.
-        """
-        return readback.evaluator(self._standing('to hand over'), primals, duals, no_duals, self._expression_node)
+        """The reader of an expression the file never named, over a saved solution laid back on this build."""
+        built = self._standing('to hand over')
+        return readback.evaluator(built, primals, duals, no_duals, partial(expression_node, self._spec))
 
     def metrics(self) -> Metrics:
         """This model's size, counters and clocks over its whole life, taken now.
@@ -840,6 +777,20 @@ class Model:
     def __exit__(self, *exc: object) -> Literal[False]:
         self.close()
         return False
+
+
+def _no_infeasible_subsystem_message(solver_name: str, discrete: Sequence[str]) -> str:
+    """Why an infeasible solve's solver found no subsystem."""
+    if discrete and solver_name == 'highs':
+        return (
+            f'HiGHS found no subsystem, and this model declares integer variables '
+            f'({", ".join(discrete)}), so integrality may be what conflicts, which HiGHS can search '
+            f'without. Solve with gurobi or xpress, which search with it.'
+        )
+    return (
+        f'the model is infeasible, and the {solver_name} sink found no subsystem that explains it. The '
+        f"search runs under the solve's own solver_options, so a time limit there can stop it short."
+    )
 
 
 def build(spec: SpecLike, sources: Mapping[str, Source]) -> Model:
@@ -942,23 +893,16 @@ def write(
 
 @dataclass(frozen=True)
 class SolveOptions:
-    """How one call solves: a solver this environment runs, its options, and what the answer carries.
+    """How one call solves, checked by [`of`][specsolve._api.SolveOptions.of] before anything is read or built.
 
-    A verb makes it with [`of`][specsolve._api.SolveOptions.of] before it reads
-    or builds anything, so a bad option is refused before any work is spent,
-    and a sweep's first slice is not the first to find out. The solver is
-    checked on construction and the fields' types hold the rest, so whatever
-    holds one solves with it; a sweep hands the same one to every slice,
-    pickled where the slice runs in another process.
+    So a sweep's first slice is not the first to find out, and a sweep hands
+    the same one to every slice, pickled where a slice runs in another process.
     """
 
     solver_name: str
     solver_options: dict[str, object] | None
     also_record: tuple[str, ...]
     outputs: frozenset[Output]
-
-    def __post_init__(self) -> None:
-        sinks.solver(self.solver_name)
 
     @classmethod
     def of(
@@ -968,91 +912,177 @@ class SolveOptions:
         also_record: Sequence[str] | None,
         outputs: Iterable[str],
     ) -> SolveOptions:
-        """The options a verb was called with, in the types a solve reads.
-
-        Raises:
-            SpecsolveError: A solver name nothing serves, a bare string as
-                *also_record* or *outputs*, or a name in *outputs* that is not
-                an output.
-            ModuleNotFoundError: A solver whose package this environment does
-                not have.
-        """
+        """The options a verb was called with, in the types a solve reads; refuses what no solve can run with."""
         if isinstance(also_record, str):
             raise SpecsolveError(
                 f'also_record={also_record!r} is one string, which would name each of its letters. '
                 f'Pass a list: also_record=[{also_record!r}].'
             )
         _refuse_a_value_not_recorded(solver_options)
-        return cls(solver_name, dict(solver_options or {}) or None, tuple(also_record or ()), checked_outputs(outputs))
+        asked = _checked_outputs(outputs)
+        sinks.solver(solver_name)
+        return cls(solver_name, dict(solver_options or {}) or None, tuple(also_record or ()), asked)
 
 
 def _refuse_a_value_not_recorded(solver_options: Mapping[str, object] | None) -> None:
-    """Refuse an option whose value is the marker a record writes for a value it did not keep.
+    """Refuse an option whose value is the marker an archive writes for a value it did not keep.
 
-    The marker reaches a call through [`solver_settings`][specsolve._answer.result.Result.solver_settings];
-    passed on, the solver would run on a string nobody chose, or fail in its
-    own words on an option this call can name.
+    The marker reaches a call through a result's solver settings; passed on,
+    the solver would run on a string nobody chose.
     """
-    unrecorded = sorted(
+    unrecorded = [
         name for name, value in (solver_options or {}).items() if isinstance(value, str) and value == NOT_RECORDED
-    )
+    ]
     if unrecorded:
-        named = ', '.join(repr(name) for name in unrecorded)
         raise SpecsolveError(
-            f"solver_options gives {named} the value '{NOT_RECORDED}', which an archive writes for a value it did not "
-            f'keep. Pass the value itself, or drop the option. To keep a value in later archives, name the option in '
-            f'also_record.'
+            f"solver_options gives {', '.join(map(repr, sorted(unrecorded)))} the value '{NOT_RECORDED}', which an "
+            f'archive writes for a value it did not keep. Pass the value itself, or drop the option. To keep a '
+            f'value in later archives, name the option in also_record.'
         )
 
 
-def _json_value(value: object) -> object:
-    """*value* as strict JSON holds it, which is all a BI tool or polars' ``str.json_decode`` reads.
-
-    A numpy scalar becomes the Python number it holds. A non-finite float
-    becomes the string ``"inf"``, ``"-inf"`` or ``"nan"``, because JSON has no
-    such number and ``time_limit=inf`` is HiGHS's own default.
-    """
-    if isinstance(value, np.generic):
-        value = value.item()
-    if isinstance(value, float) and not math.isfinite(value):
-        return str(value)
-    return value
-
-
-def _provenance(
-    solver_name: str, solver_options: Mapping[str, object] | None, also_record: Sequence[str] = ()
-) -> Provenance:
-    """What a solve on *solver_name* with *solver_options* records about itself.
-
-    The options are written as one JSON object, because a column of structs is
-    one that several BI tools cannot read. Only an option on the solver's
-    ``recorded_options`` keeps its value: an archive goes to storage other
-    people read, and a list of what to hide would leak whatever it missed.
-    """
-    served = sinks.solver(solver_name)
-    recorded = served.recorded_options | {name.casefold() for name in also_record}
-    options = {
-        name: _json_value(value) if name.casefold() in recorded else NOT_RECORDED
-        for name, value in (solver_options or {}).items()
-    }
-    return Provenance(
-        solver_name,
-        installed_version(served.requires[0]),
-        json.dumps(options, sort_keys=True, default=str, allow_nan=False),
-        installed_version('specsolve'),
-        installed_version('mathspec'),
-    )
-
-
-def _no_infeasible_subsystem_message(solver_name: str, discrete: Sequence[str]) -> str:
-    """Why an infeasible solve's solver found no subsystem."""
-    if discrete and solver_name == 'highs':
-        return (
-            f'HiGHS found no subsystem, and this model declares integer variables '
-            f'({", ".join(discrete)}), so integrality may be what conflicts, which HiGHS can search '
-            f'without. Solve with gurobi or xpress, which search with it.'
+def _checked_outputs(outputs: Iterable[str]) -> frozenset[Output]:
+    """*outputs* as the outputs an answer carries on request; refuses a bare string and a name that is no output."""
+    if isinstance(outputs, str):
+        raise SpecsolveError(
+            f'outputs={outputs!r} is one string, which would name each of its letters. '
+            f'Pass a set: outputs={{{outputs!r}}}.'
         )
-    return (
-        f'the model is infeasible, and the {solver_name} sink found no subsystem that explains it. The '
-        f"search runs under the solve's own solver_options, so a time limit there can stop it short."
-    )
+    asked = frozenset(outputs)
+    if unknown := sorted(asked - set(OUTPUTS)):
+        raise SpecsolveError(
+            f'outputs names {", ".join(map(repr, unknown))}, and an answer carries only '
+            f'{", ".join(map(repr, OUTPUTS))} on request. The primal, the duals and the declared '
+            f'expressions are carried always and are not named here.'
+        )
+    return frozenset(OUTPUTS).intersection(asked)
+
+
+# ---------------------------------------------------------------------------
+# what a solve starts from
+# ---------------------------------------------------------------------------
+
+
+class Start(TypedDict, total=False):
+    """What a solve starts from, given as tables: under the name of each reader, a table per entry in that reader's shape.
+
+    Each table is ``(dims…, value)`` and is matched by coordinate, so it may
+    leave out entries and coordinates. ``primal`` gives values, and
+    ``variable_basis`` and ``constraint_basis`` give a basis status in
+    [`Result.variable_basis`][]'s words, as a string or as that ``Enum``. An
+    earlier [`Result`][] is the same, from the tables it carries. Given to
+    [`solve_over`][specsolve._sweep.solve_over.solve_over], a table that carries the
+    sliced dimension is cut per slice, as a source is.
+
+    Example::
+
+        start: Start = {
+            'primal': {'on': on},
+            'variable_basis': {'p': p_status},
+            'constraint_basis': {'balance': balance_status},
+        }
+    """
+
+    primal: Mapping[str, pl.DataFrame]
+    variable_basis: Mapping[str, pl.DataFrame]
+    constraint_basis: Mapping[str, pl.DataFrame]
+
+
+def refuse_unknown_start(start: object, program: Program) -> None:
+    """Refuse a *start* word but ``'previous'``, a key no reader takes, or an entry its reader lacks; asks the names alone."""
+    if isinstance(start, str) and start != 'previous':
+        raise SpecsolveError(f"start= takes 'previous' as a word, and not {start!r}.")
+    if not isinstance(start, Mapping):
+        return
+    readers = tuple(Start.__annotations__)
+    if unknown := sorted(set(start) - set(readers)):
+        raise SpecsolveError(
+            f'start= takes, under the name of the reader that returns it, a table per entry: '
+            f'{", ".join(map(repr, readers))}, and not {", ".join(map(repr, unknown))}.'
+        )
+    for reader, tables in cast('Mapping[str, Mapping[str, Source]]', start).items():
+        per = ENTRIES[reader]
+        declared = program.constraints if per == 'constraint' else program.variables
+        if missing := next((name for name in tables if name not in declared), None):
+            raise SpecsolveError(f'start= names under {reader!r} an {unknown_name_message(per, missing, declared)}')
+
+
+def slice_starts(
+    start: Sweep | Result | Start | Literal['previous'] | None,
+    axis: Axis,
+    slices: Sequence[Slice],
+    program: Program,
+) -> Sequence[Start | Literal['previous'] | None]:
+    """What each slice starts from: its cut of *start*, as it cut its sources, or the slice before it.
+
+    Every cut is taken and checked before a slice is built, so a bad start
+    stops the sweep before anything is solved, and a slice in another process
+    takes its start as data in memory. A table without the sliced column, or a
+    shape that is no table, reaches every slice whole.
+    """
+    if start is None or isinstance(start, str):
+        refuse_unknown_start(start, program)
+        return [start] * len(slices)
+    column = axis.dim
+    given = _start_tables(start, column)
+    refuse_unknown_start(given, program)
+    tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
+    _refuse_unknown_statuses_of(tables)
+    starts = [_slice_start(tables, column, current) for current in slices]
+    if empty := [current.key for current, cut in zip(slices, starts, strict=True) if cut is None]:
+        warnings.warn(
+            f'start= gives the slices {empty} no row, so they start from nothing: no table carries their '
+            f'{column!r}, and none reaches every slice. The answer is the same; only the time it takes changes.',
+            SpecsolveWarning,
+            stacklevel=3,
+        )
+    return starts
+
+
+type _StartTables = Mapping[str, Mapping[str, tuple[Source, pl.LazyFrame | None]]]
+
+
+def _start_tables(start: Sweep | Result | Start, column: str) -> Mapping[str, Mapping[str, Source]]:
+    """*start* as tables keyed as [`Start`][] is, an earlier sweep's keyed by *column*."""
+    if isinstance(start, Result):
+        return {
+            reader: {name: table.pipe(collected) for name, table in tables.items()}
+            for reader, tables in start._start().items()
+        }
+    if isinstance(start, Sweep):
+        return start._start(column)
+    return cast('Mapping[str, Mapping[str, Source]]', start)
+
+
+def _refuse_unknown_statuses_of(tables: _StartTables) -> None:
+    """Refuse a basis table of a start that holds a status outside the basis statuses, before a slice is cut.
+
+    Each slice checks its own cut when it is solved, which is after the
+    slices before it have solved and been archived.
+    """
+    for reader, named in tables.items():
+        for name, (_, table) in named.items():
+            if reader != 'primal' and table is not None and PublicColumn.VALUE in table.collect_schema().names():
+                refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
+
+
+def _slice_start(tables: _StartTables, column: str, current: Slice) -> Start | None:
+    """What *current* starts from, or ``None`` where its cut leaves no table a row."""
+    cut: dict[str, dict[str, Source]] = {}
+    for reader, named in tables.items():
+        for name, (obj, table) in named.items():
+            if (piece := _cut_one(obj, table, column, current)) is not None:
+                cut.setdefault(reader, {})[name] = piece
+    return cast('Start', cut) if cut else None
+
+
+def _cut_one(obj: Source, table: pl.LazyFrame | None, column: str, current: Slice) -> Source | None:
+    """*obj* as one slice takes it: a table cut, read into memory to cross a process, or ``None`` where the cut leaves no row.
+
+    A shape that is not a table, such as one number, carries no column to cut
+    on and reaches the slice whole.
+    """
+    if table is None:
+        return obj
+    piece = (current.cut(table) if column in table.collect_schema().names() else table).pipe(collected)
+    return piece if piece.height else None

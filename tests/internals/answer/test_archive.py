@@ -14,12 +14,12 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
-from specsolve._answer.layout import ANSWER_LAYOUT, METRICS_FILE
-from specsolve._answer.outputs import KINDS
-from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
+from specsolve._answer import ENTRIES
+from specsolve._answer.layout import ANSWER_LAYOUT
+from specsolve._archive_layout import INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
-from specsolve._sources import attachable, tidy_sources
+from specsolve._sources import tidy_sources
 from tests.conftest import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -60,7 +60,7 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
         archive = archive_written(expanded(port_spec(name)), sources, tmp_path / 'model.zip')
         spec, unpacked = archive_question(sps.read_archive(archive, tmp_path / 'out'))
 
-        assert set(unpacked) == set(attachable(program)), (
+        assert set(unpacked) == {*program.parameters, *program.dimensions, *program.relations}, (
             'the archive holds one member per attachable key — every declared parameter, dimension and relation, '
             'and nothing a piecewise block derives'
         )
@@ -157,7 +157,7 @@ def _solved(how: str, spec: Path, sources: dict, tmp_path: Path) -> sps.types.Re
 def _held_files(archive: Path) -> set[str]:
     """Every source, and every table of the answer, as its path inside *archive*: a file, or a sweep's directory."""
     held = [*(archive / 'sources').glob('*.parquet')]
-    held += [path for kind in KINDS for path in (archive / ANSWER_DIR / kind).glob('*')]
+    held += [path for kind in ENTRIES for path in (archive / 'answer' / kind).glob('*')]
     return {path.relative_to(archive).as_posix() for path in held}
 
 
@@ -201,13 +201,13 @@ class TestAnArchiveLandsWhole:
     ) -> None:
         """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
         staged: list[Path] = []
-        catalogs = archive_layout._write_catalogs
+        catalogs = archive_layout._write_catalog
 
         def watched(*args, **kwargs):
             staged.extend(p.relative_to(tmp_path) for p in tmp_path.rglob('*') if p.is_file())
             return catalogs(*args, **kwargs)
 
-        monkeypatch.setattr(archive_layout, '_write_catalogs', watched)
+        monkeypatch.setattr(archive_layout, '_write_catalog', watched)
         archive(dispatch_yaml, dispatch_table_inputs, tmp_path / 'study')
         (out,) = tmp_path.iterdir()
         assert out.stem == 'study', 'and nothing staged is left beside the archive'
@@ -363,7 +363,7 @@ class TestTheCatalog:
         catalog = pl.read_parquet(out / 'catalog.parquet')
         held = _held_files(out)
 
-        assert any(path.startswith(f'{ANSWER_DIR}/') for path in held) == answered, 'the case leaves the tables it says'
+        assert any(path.startswith('answer/') for path in held) == answered, 'the case leaves the tables it says'
         assert set(catalog['name']) == {path.split('/')[-1].removesuffix('.parquet') for path in held}, (
             'the catalog names what the archive holds a file for, and nothing it does not'
         )
@@ -403,7 +403,7 @@ class TestTheCatalog:
         held = {path.relative_to(out).as_posix() for path in out.rglob('*.parquet')}
 
         activity = 'activity/load/000000.parquet' if sweep else 'activity/load.parquet'
-        assert {f'{ANSWER_DIR}/reasons.parquet', f'{ANSWER_DIR}/{activity}'} <= held, (
+        assert {'answer/reasons.parquet', f'answer/{activity}'} <= held, (
             'the case writes the two files the catalog test does not reach'
         )
         assert not [path for path in held if InternalColumn.RUN not in pl.read_parquet_schema(out / path)], (
@@ -426,7 +426,7 @@ class TestSeveralArchivesReadAsOneTable:
         assert [row.write_seconds == 0.0 for row in rows] == [True, False], (
             'the first case never wrote a file and the second did, or the two schemas were never in question'
         )
-        files = pl.concat(pl.read_parquet(tmp_path / case / ANSWER_DIR / METRICS_FILE) for case in cases)
+        files = pl.concat(pl.read_parquet(tmp_path / case / 'answer' / 'metrics.parquet') for case in cases)
         assert files.height == 2, 'and the two files a warehouse globs are one table'
 
     @pytest.mark.parametrize('table', ['record', 'metrics'], ids=str)
@@ -440,9 +440,9 @@ class TestSeveralArchivesReadAsOneTable:
         sps.solve_over(dispatch_yaml, sweep_sources, sps.EachLabel('scenario'), archive=runs / 'scenarios')
         sps.solve_over(WINDOW, span_sources(12), CARRIED_AXIS, archive=runs / 'rolling')
 
-        solves = runs / '*' / ANSWER_DIR / f'{table}.parquet'
-        slices = runs / '*' / ANSWER_DIR / table / '*.parquet'
-        files = [*runs.glob(f'*/{ANSWER_DIR}/{table}.parquet'), *runs.glob(f'*/{ANSWER_DIR}/{table}/*.parquet')]
+        solves = runs / '*' / 'answer' / f'{table}.parquet'
+        slices = runs / '*' / 'answer' / table / '*.parquet'
+        files = [*runs.glob(f'*/answer/{table}.parquet'), *runs.glob(f'*/answer/{table}/*.parquet')]
         schemas = {file.relative_to(runs).as_posix(): pl.read_parquet_schema(file) for file in files}
         assert len({tuple(schema.items()) for schema in schemas.values()}) == 1, (
             f'one schema across a solve and two kinds of sweep: {schemas}'
@@ -481,7 +481,7 @@ class TestAnArchiveInAnotherLayout:
         """An answer in another layout names the specsolve that wrote it; one with no stamp is refused too."""
         archive = tmp_path / 'solution'
         sps.solve(dispatch_yaml, dispatch_table_inputs, archive=archive)
-        file = archive / ANSWER_DIR / 'format.json'
+        file = archive / 'answer' / 'format.json'
         if stamp is None:
             file.unlink()
         else:
@@ -497,7 +497,7 @@ class TestAnArchiveInAnotherLayout:
     ) -> None:
         """The answer and the inputs are stamped apart, so an answer in an old layout does not lock the inputs away."""
         tree = archive_written(dispatch_yaml, dispatch_table_inputs, tmp_path / 'case')
-        (tree / ANSWER_DIR / 'format.json').write_text(json.dumps(ARCHIVE_IN_ANOTHER_LAYOUT))
+        (tree / 'answer' / 'format.json').write_text(json.dumps(ARCHIVE_IN_ANOTHER_LAYOUT))
         out = archive_restamped(tree, json.loads((tree / 'format.json').read_text()), tmp_path / f'old{suffix}')
 
         with pytest.raises(sps.errors.LayoutError) as refused:
