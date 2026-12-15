@@ -462,7 +462,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
 
 **An emission rate is a property of the carrier, and `at()` is how a generator
 reads it.** `co2_per_mwh` is dimensioned over `carrier` alone: six generators,
-two rates. `at(co2_per_mwh, by=gen_carrier[carrier])` walks the map backwards to put
+two rates. `at(co2_per_mwh, by=gen_carrier[carrier])` reads the map backwards to put
 the right rate beside each generator's output. PyPSA does the same join
 through `n.carriers`.
 

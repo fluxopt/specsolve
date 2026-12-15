@@ -7,19 +7,38 @@ import math
 from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.metadata import version
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._answer import Answer
 from specsolve._answer.layout import ANSWER_LAYOUT
-from specsolve._answer.records import NO_PROVENANCE, settings_of
-from specsolve._api import _provenance
+from specsolve._answer.records import Provenance, Record, settings_of
+from specsolve._answer.result import Result
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from specsolve.types import Provenance
 from tests.conftest import load_by_scenario
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from specsolve.types import Model
+
+
+@pytest.fixture
+def model(dispatch_yaml: Path, dispatch_table_inputs) -> Model:
+    return sps.build(dispatch_yaml, dispatch_table_inputs)
+
+
+def _provenance(
+    model: Model, solver_name: str, solver_options: dict[str, object] | None, also_record: tuple[str, ...] = ()
+) -> Provenance:
+    """What a solve on *solver_name* with *solver_options* records, without the solve."""
+    answer = Result(Answer(Record.of('optimal', 0.0, has_primal=True, solved_at=None)))
+    return model._with_record_fields(answer, solver_name, solver_options, also_record).provenance
 
 
 class TestWhatAnArchiveRecordsOfEachSolve:
@@ -127,12 +146,12 @@ class TestTheProvenanceARecordCarries:
         ],
     )  # fmt: skip
     def test_the_recorded_options_are_json_every_reader_decodes_and_settings_hand_back_unconverted(
-        self, solver, options, also_record, written
+        self, model, solver, options, also_record, written
     ):
         """``math.inf`` was written ``Infinity``, a ``numpy.int64`` ``"4"``, and a Gurobi licence kept its value."""
         if solver == 'gurobi':
             pytest.importorskip('gurobipy')
-        recorded = _provenance(solver, options, also_record=also_record)
+        recorded = _provenance(model, solver, options, also_record=tuple(also_record))
         assert recorded.solver_options == written, 'one JSON object, non-finite by name, off-list gone'
         assert pl.Series([written]).str.json_decode().to_list() == [json.loads(written)], 'polars decodes it too'
         assert settings_of(recorded, 'this answer')['solver_options'] == json.loads(written), 'every value as recorded'
@@ -159,7 +178,7 @@ class TestSolvingAgainWithTheRecordedSettings:
             assert again.objective == archived.objective
             assert again.provenance.solver_options == archived.provenance.solver_options
         with pytest.raises(sps.errors.SpecsolveError, match='records no solver'):
-            settings_of(NO_PROVENANCE, 'this answer')
+            settings_of(Provenance(), 'this answer')
 
     @pytest.mark.parametrize(
         ('verb', 'options', 'also_record', 'refusal'),

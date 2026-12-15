@@ -46,7 +46,7 @@ FAMILY_SHARED = {'solvers': 'solver', 'writers': 'text'}
 DELIBERATE_LAZY_IMPORTS: dict[tuple[str, str], str] = {
     ('_engine/conditions.py', 'specsolve._engine.queries'): (
         'the same comparison on the relational lane, and the query builder reads this module for the condition '
-        'walk and the carrier both of its walks join on'
+        'traversal and the carrier both of its traversals join on'
     ),
 }
 
@@ -296,7 +296,7 @@ class TestTheSinksAndTheSharedFunctions:
 
     def test_each_sink_is_its_module_and_its_registry_key_and_declares_what_it_needs(self):
         from specsolve._sinks import SOLVERS, WRITERS, Solver
-        from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
+        from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
 
         families = _families()
         on_disk = {path.stem for path in SINKS.glob('*.py')} - {'__init__', 'tables', 'capabilities'}
@@ -310,7 +310,7 @@ class TestTheSinksAndTheSharedFunctions:
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}
         for sink, capabilities in described.items():
             assert isinstance(capabilities, Capabilities), f'{sink} declares no capabilities'
-            strangers = sorted(set(capabilities.supports) - set(ALL_CAPABILITIES))
+            strangers = sorted(set(capabilities.supports) - set(CAPABILITIES))
             assert not strangers, f'{sink} names capabilities the vocabulary has not got: {strangers}'
 
     def test_the_door_takes_the_dtype_vocabulary_the_language_declares(self):

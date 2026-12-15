@@ -131,7 +131,7 @@ def _compared(op: str, left: xr.DataArray, right: Any) -> xr.DataArray:
 
 
 def _value(side: program.Expression, ctx: EvaluationContext) -> xr.DataArray:
-    """One side of a comparison of expressions, by the builder's own walk, a missing parameter row absent."""
+    """One side of a comparison of expressions, by the builder's own recursion, a missing parameter row absent."""
     from tests.linopy_lane.builder import _eval  # in-function: the builder imports this module
 
     value = _eval(side, replace(ctx, absent_parameter=lambda arr: arr))

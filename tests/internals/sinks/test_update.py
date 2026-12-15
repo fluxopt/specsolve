@@ -262,9 +262,9 @@ class TestWhatAnUpdateTakesAndRefuses:
 @pytest.fixture
 def spliced(monkeypatch) -> list[bool]:
     """One entry per update that read new numbers onto the standing build rather than building again."""
-    real = _api.spliced_model
+    real = assembly.Assembly.splice
     took: list[bool] = []
-    monkeypatch.setattr(_api, 'spliced_model', lambda *args: took.append(True) or real(*args))
+    monkeypatch.setattr(assembly.Assembly, 'splice', lambda *args: took.append(True) or real(*args))
     return took
 
 
@@ -530,10 +530,10 @@ class TestWhenTheSolverIsLoadedAgain:
     def test_a_push_that_raises_part_way_closes_and_drops_the_solver(self, monkeypatch, solver_name):
         """A solver whose push raised holds a stale copy, so it is closed once and the change undone pushes nothing."""
         member = SOLVERS[solver_name]
-        change, close, closed = member._change_coefficients, member.close, []
+        push, close, closed = member._push, member.close, []
 
-        def stop_after_one(self, rows, cols, values):
-            change(self, rows[:1], cols[:1], values[:1])
+        def stop_after_one(self, tables, rows, cols, values):
+            push(self, tables, rows[:1], cols[:1], values[:1])
             raise KeyboardInterrupt
 
         def counted(self):
@@ -543,7 +543,7 @@ class TestWhenTheSolverIsLoadedAgain:
         with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model, sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as fresh:
             model.solve(solver_name=solver_name)
             with monkeypatch.context() as patched:
-                patched.setattr(member, '_change_coefficients', stop_after_one)
+                patched.setattr(member, '_push', stop_after_one)
                 patched.setattr(member, 'close', counted)
                 with pytest.raises(KeyboardInterrupt):
                     model.update(_roles(eff=[2.0, 2.0])).solve(solver_name=solver_name)

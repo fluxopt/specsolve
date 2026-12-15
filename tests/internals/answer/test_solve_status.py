@@ -11,9 +11,9 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._answer.records import _column_types
-from specsolve._answer.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
-from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
+from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
@@ -41,6 +41,14 @@ def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
     rhs = a.group_by('k', maintain_order=True).agg(pl.col('value').sum() // 2)
     c = pl.DataFrame({'i': list(range(n)), 'value': [float(random.randint(1, 50)) for _ in range(n)]})
     return spec, {'i': list(range(n)), 'k': list(range(m)), 'a': a, 'rhs': rhs, 'c': c}
+
+
+#: Where the gurobi sink's status map departs from linopy's, and why.
+_LINOPY_DIVERGENCES = {
+    10: 'SOLUTION_LIMIT stopped early after n incumbents; linopy calls it optimal',
+    16: 'WORK_LIMIT is a limit, not a solver failure; linopy calls it internal_solver_error',
+    17: 'MEM_LIMIT is the resource_interrupt linopy itself maps kMemoryLimit to on HiGHS',
+}
 
 
 class TestLinopyAsTheOracleForTheVocabulary:
@@ -127,7 +135,7 @@ class TestTheRecordOfASolve:
         class Unwritable(NamedTuple):
             when: bytes
 
-        with pytest.raises(sps.errors.SpecsolveError, match='_WRITTEN_AS'):
+        with pytest.raises(sps.errors.SpecsolveError, match='_column_types'):
             _column_types(Unwritable)
 
         for row_type in (Record, Metrics):

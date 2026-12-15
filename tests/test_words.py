@@ -48,17 +48,15 @@ INSTEAD = _instead()
 
 #: Files that keep a word in another sense: a dtype declaration, a constraint's sides, the MPS keyword ``rhs``.
 KEPT = {
+    'AGENTS.md': {'walked'},
     'docs/examples/pypsa_linearized_uc.md': {'declaration'},
     'docs/examples/pypsa_min_up_down.md': {'declaration'},
     'docs/examples/pypsa_spill.md': {'declaration'},
     'src/specsolve/_engine/assembly.py': {'lhs', 'rhs', 'owned'},
     'src/specsolve/_engine/queries.py': {'frame'},
     'src/specsolve/_engine/readback.py': {'frame'},
-    'src/specsolve/_sinks/lp_file.py': {'slots'},
-    'src/specsolve/_sinks/mps_file.py': {'rhs', 'owned', 'slots'},
-    'src/specsolve/_sinks/tables.py': {'owned'},
-    'src/specsolve/_sinks/text.py': {'slots'},
-    'src/specsolve/_sources.py': {'declaration'},
+    'src/specsolve/_sinks/gurobi.py': {'owned'},
+    'src/specsolve/_sinks/writers.py': {'rhs', 'owned'},
     'tests/frozen/missing.yaml': {'declarations'},
     'tests/fuzz/run.py': {'lhs', 'rhs'},
     'tests/internals/engine/test_queries.py': {'dim'},

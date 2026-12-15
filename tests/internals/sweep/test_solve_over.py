@@ -243,10 +243,9 @@ class TestTheCoordinatesAWindowCuts:
     def test_the_horizons_partition_the_axis_and_each_window_is_solved_whole(self, horizon, lengths):
         """Only the last horizon can overshoot and it is trimmed to what is left, so the tail window is kept whole."""
         probe = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
-        assert probe._horizon_lengths(12) == lengths, 'each horizon is trimmed to what the axis has left'
         slices, stitch = probe._slice(as_program(WINDOW), span_sources(12), 'snapshot_start')
         recorded = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
-        assert recorded == lengths, 'which is what each slice records as its horizon'
+        assert recorded == lengths, 'each horizon is trimmed to what the axis has left'
         for current in slices:
             assert current.horizon_end in current.sources['snapshot'], 'no horizon end is a label its window lacks'
 
@@ -328,6 +327,17 @@ def _typed_apart(in_load, in_cost):
 
 
 class TestWhatIsRefusedBeforeASliceIsCut:
+    def test_a_labels_table_carrying_the_axis_is_refused_before_another_source_is_read(self, tmp_path):
+        """A labels table that carries the axis is refused before a source the slices read, here a path to no file (#2369)."""
+        sources = {
+            **scenario_sources(),
+            'generator': pl.DataFrame({'generator': SWEEP_GENERATORS, 'scenario': ['low', 'mid']}),
+            'cost': str(tmp_path / 'missing.parquet'),
+        }
+        with pytest.raises(sps.errors.DataError) as refused:
+            sps.solve_over(SOLVE_OVER_DISPATCH, sources, sps.EachLabel('scenario'))
+        assert "the labels table of dimension 'generator'" in str(refused.value), 'not the path no file is at'
+
     def test_a_start_with_a_status_that_is_none_is_refused_before_a_slice_is_solved(self, tmp_path):
         """A status was read when its slice was solved, so a bad one in the second window left the first on disk."""
         sources = span_sources(8)

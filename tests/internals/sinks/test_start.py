@@ -71,16 +71,19 @@ def _tables(spec: dict[str, Any], given: dict[str, Any]) -> Any:
         return built._built.tables
 
 
-def _spied(monkeypatch: pytest.MonkeyPatch, method: str) -> list[Any]:
-    """What each call of HiGHS's *method* was handed, or the solver itself for a method that takes nothing."""
+def _spied(monkeypatch: pytest.MonkeyPatch, given: str) -> list[Any]:
+    """Each basis HiGHS is started from, or each solver it starts from nothing, as *given* is ``basis`` or ``nothing``."""
     calls: list[Any] = []
-    original = getattr(Highs, method)
+    original = Highs.start
 
-    def spy(self: Highs, *args: Any) -> Any:
-        calls.append(args[0] if args else self)
-        return original(self, *args)
+    def spy(self: Highs, carried: Any) -> Any:
+        if given == 'basis' and isinstance(carried, Basis):
+            calls.append(carried)
+        elif given == 'nothing' and carried is None:
+            calls.append(self)
+        return original(self, carried)
 
-    monkeypatch.setattr(Highs, method, spy)
+    monkeypatch.setattr(Highs, 'start', spy)
     return calls
 
 
@@ -221,6 +224,14 @@ def _no_gain(caught: list[warnings.WarningMessage]) -> list[warnings.WarningMess
 
 
 class TestAStartThatIsRefusedOrWarnedOf:
+    def test_a_closed_model_is_refused_before_the_names_of_its_start(self) -> None:
+        """A closed model refuses a start of tables before it reads the names the start gives (#2369)."""
+        model = sps.build(*DISPATCH)
+        model.close()
+        with pytest.raises(SpecsolveError) as refused:
+            model.solve(start={'bogus': {}})
+        assert 'no built model to start' in str(refused.value), 'the closed model is named, not the reader bogus'
+
     @pytest.mark.parametrize(
         ('start', 'match'),
         [
@@ -342,10 +353,6 @@ def _carried(solver_name: str, spec: dict[str, Any], given: dict[str, Any]) -> A
     return answer.basis if answer.basis is not None else answer.primal.to_numpy()
 
 
-def _start(session: Any, carried: Any) -> None:
-    session.start_from_basis(carried) if isinstance(carried, Basis) else session.start_from_values(carried)
-
-
 class _Refusing:
     """A HiGHS handle refusing ``setBasis``, since nothing reachable from the tables makes the real one refuse."""
 
@@ -385,15 +392,18 @@ class TestWhatASinkIsStartedFrom:
     def test_a_start_for_a_differently_shaped_model_is_refused(self, solver_name, spec, given, other):
         """A basis and an incumbent are positional, so a wrong span is a start about a different model."""
         carried = _carried(solver_name, spec, given)
-        with SOLVERS[solver_name](_tables(*other)) as session, pytest.raises(SpecsolveError, match='carries'):
-            _start(session, carried)
+        with (
+            SOLVERS[solver_name](_tables(*other)) as session,
+            pytest.raises(SpecsolveError, match='does not span the model'),
+        ):
+            session.start(carried)
 
     def test_a_hint_the_solver_refuses_is_loud_not_a_silent_cold_start(self):
         carried = _carried('highs', *BUSY_DISPATCH.inputs)
         with Highs(_tables(*BUSY_DISPATCH.inputs)) as session:
-            session._handle = _Refusing(session._handle)
+            session.handle = _Refusing(session.handle)
             with pytest.raises(SpecsolveError, match='refused'):
-                _start(session, carried)
+                session.start(carried)
 
     @pytest.mark.parametrize(
         ('status', 'lb', 'ub', 'sense', 'expected'),
@@ -419,7 +429,7 @@ class TestWhatASinkIsStartedFrom:
             code = seated(_sink_tables([lb], [ub], []), np.asarray([status]), none).columns[0]
         else:
             code = seated(_sink_tables([], [], [sense]), none, np.asarray([status])).rows[0]
-        assert BASIS_STATUSES[code] == expected
+        assert BASIS_STATUSES.categories.to_list()[code] == expected
 
     @pytest.mark.parametrize(
         ('columns', 'rows', 'expected'),
@@ -433,7 +443,7 @@ class TestWhatASinkIsStartedFrom:
     )
     def test_a_carried_basis_has_as_many_basic_statuses_as_rows(self, columns, rows, expected) -> None:
         counted = _counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
-        assert ([*counted[0]], [*counted[1]]) == expected, (
+        assert ([*counted.columns], [*counted.rows]) == expected, (
             'a surplus leaves from the columns, a shortfall enters as rows'
         )
 
@@ -468,7 +478,7 @@ class TestTheStartOfASweep:
 
     def test_each_window_starts_from_the_same_window_of_an_earlier_sweep(self, monkeypatch) -> None:
         earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, outputs=START_BASIS_ONLY)
-        started = _spied(monkeypatch, 'start_from_basis')
+        started = _spied(monkeypatch, 'basis')
         again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start=earlier)
         assert len(started) == len(earlier.keys), 'every window is started'
         assert again.records['objective'].to_list() == pytest.approx(earlier.records['objective'].to_list()), (
@@ -510,7 +520,7 @@ class TestStartPrevious:
 
     def test_each_slice_carries_on_from_the_one_before_it_unless_start_is_none(self, monkeypatch, tmp_path) -> None:
         given = (DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'))
-        forgotten = _spied(monkeypatch, 'forget')
+        forgotten = _spied(monkeypatch, 'nothing')
         cold = sps.solve_over(*given, start=None)
         assert len(forgotten) == len(cold.keys) - 1, 'under start=None every slice after the first forgets the work'
         forgotten.clear()
@@ -526,7 +536,7 @@ class TestStartPrevious:
             chained.variable_basis('p')
 
     def test_a_slice_after_one_that_left_no_values_still_solves(self, monkeypatch):
-        warmed = _spied(monkeypatch, 'start_from_basis')
+        warmed = _spied(monkeypatch, 'basis')
         sweep = sps.solve_over(KNAPSACK.spec, start_knapsack_draws(a=20.0, b=EMPTY_HANDED, c=20.0), START_BY_DRAW)
         assert sweep.records['has_primal'].to_list() == [True, False, True], 'every slice that can be solved is'
         assert not warmed, 'no slice is warmed from another'

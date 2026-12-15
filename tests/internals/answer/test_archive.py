@@ -14,8 +14,8 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
+from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
-from specsolve._answer.outputs import KINDS
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._names import InternalColumn
 from tests.conftest import (
@@ -104,6 +104,23 @@ class TestAnArchivedSolution:
             loaded.evaluate('price')
         assert str(loaded_no_dual.value) == str(no_dual.value), 'the dual refuses for the reason it refused live'
         assert str(loaded_no_price.value) == str(no_price.value), 'and the expression names the same reason'
+
+    def test_an_archived_expression_with_no_value_refuses_with_its_reason(self, tmp_path):
+        """A declared expression the solve could not value reads back as the same refusal, alone and in a dataset."""
+        pytest.importorskip('xarray')
+        with (
+            sps.solve(INTEGER, {'t': range(2), 'load': [1.5, 2.5]}, archive=tmp_path / 'case') as result,
+            pytest.raises(sps.errors.SpecsolveError) as no_price,
+        ):
+            result.evaluate('price')
+        loaded = sps.read_archive(tmp_path / 'case')
+
+        with pytest.raises(sps.errors.SpecsolveError) as read_back:
+            loaded.evaluate('price')
+        assert str(read_back.value) == str(no_price.value), 'the reason the solve gave, read off the archive'
+        with pytest.raises(sps.errors.SpecsolveError) as in_a_dataset:
+            loaded.to_dataset(kind='expression')
+        assert str(in_a_dataset.value) == str(no_price.value), 'a dataset of every expression asks for it too'
 
 
 class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
@@ -255,13 +272,13 @@ class TestAnArchiveLandsWhole:
     ) -> None:
         """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
         staged: list[Path] = []
-        catalogs = archive_layout._write_catalogs
+        catalogs = archive_layout._write_catalog
 
         def watched(*args, **kwargs):
             staged.extend(p.relative_to(tmp_path) for p in tmp_path.rglob('*') if p.is_file())
             return catalogs(*args, **kwargs)
 
-        monkeypatch.setattr(archive_layout, '_write_catalogs', watched)
+        monkeypatch.setattr(archive_layout, '_write_catalog', watched)
         archive(dispatch_yaml, dispatch_table_inputs, tmp_path / 'study')
         (out,) = tmp_path.iterdir()
         assert out.stem == 'study', 'and nothing staged is left beside the archive'
@@ -286,7 +303,7 @@ class TestAnArchiveLandsWhole:
 def _held_files(archive):
     """Every source, and every table of the answer, as its path inside *archive*: a file, or a sweep's directory."""
     held = [*(archive / 'sources').glob('*.parquet')]
-    held += [path for kind in KINDS for path in (archive / ANSWER_DIR / kind).glob('*')]
+    held += [path for kind in ENTRIES for path in (archive / ANSWER_DIR / kind).glob('*')]
     return {path.relative_to(archive).as_posix() for path in held}
 
 

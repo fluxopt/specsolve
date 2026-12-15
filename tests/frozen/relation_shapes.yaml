@@ -25,7 +25,7 @@ data:
 
 cases:
   - id: a-walk-onto-a-dimension-the-operand-carries-is-refused-and-names-the-rewrite
-    why: A walk brings the dimension it lands on, so an operand that already carries it is refused.
+    why: A join brings the dimension it lands on, so an operand that already carries it is refused.
     spec: *gen_bus
     call: check
     expect: {raises: DimensionError, says: "sum(by=gen_bus[bus]) groups by ['bus'], which the expression already carries"}

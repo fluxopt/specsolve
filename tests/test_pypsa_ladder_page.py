@@ -21,7 +21,7 @@ STEMS = ladder.stems()
 STAMPED = json.loads((ladder.LADDER / 'references.json').read_text())
 REASONS = yaml.safe_load((ladder.LADDER / 'deviations.yaml').read_text()) or {}
 
-#: A file whose named expressions read one another, so the projection has to walk them and
+#: A file whose named expressions read one another, so the projection has to follow them and
 #: could reach for a set while doing it. `eta` reads `zeta`, so one pass is not enough.
 _ORDERING_FIXTURE = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {}},

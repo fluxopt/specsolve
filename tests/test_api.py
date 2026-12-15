@@ -13,7 +13,7 @@ from mathspec import to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._answer.outputs import OUTPUTS
+from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
 from tests.conftest import (
     DISPATCH_GENERATORS,
@@ -201,7 +201,7 @@ class TestTheNamesAModelMayNotTake:
 
     @pytest.mark.parametrize('verb', ['build', 'solve', 'archive'], ids=str)
     def test_every_verb_refuses_a_case_pair_rather_than_only_the_front_one(self, verb: str, tmp_path: Path) -> None:
-        """A rule only `check` enforced is one `solve` walks past."""
+        """A rule only `check` enforced is one `solve` lets through."""
         sources = LP.sources
         call = {
             'build': lambda: sps.build(CASE_PAIR, sources),
