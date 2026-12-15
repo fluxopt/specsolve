@@ -108,6 +108,26 @@ def _cases() -> list[Case]:
             DataError,
         ),
         Case(
+            'an infinite coefficient',
+            {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, float('inf')])},
+            {**good_e, 'cost': pd.Series({'a': 1.0, 'b': float('inf')})},
+            # No coefficient is infinite: a missing row and `missing:` say what the row means.
+            DataError,
+        ),
+        Case(
+            'an infinite bound',
+            {**good_r, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, float('inf')])},
+            {**good_e, 'cap': pd.Series({'a': 5.0, 'b': float('inf')})},
+            # An open side is a missing row under `missing: absent`, the one spelling the file states.
+            DataError,
+        ),
+        Case(
+            'a value of minus infinity',
+            {**good_r, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, float('-inf')])},
+            {**good_e, 'cap': pd.Series({'a': 5.0, 'b': float('-inf')})},
+            DataError,
+        ),
+        Case(
             'labels holding a label twice',
             {**good_r, 'f': ['a', 'b', 'a']},
             {**good_e, 'f': ['a', 'b', 'a']},

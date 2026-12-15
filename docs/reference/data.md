@@ -88,16 +88,19 @@ must be in the time zone of its dimension's labels.
 
 ## What attaching refuses and accepts
 
-**A coordinate has a value, or it has no row.** A null or NaN value is
-refused.
+**A coordinate has a value, or it has no row.** A null, NaN or infinite
+value is refused. A coordinate with no limit has no row, and the parameter's
+[`missing:`](https://mathspec.readthedocs.io/en/latest/reference/language/parameters-variables-constraints/#missing)
+says what that means: `absent` leaves a bound open and builds no constraint
+row there, and `.inf` reads the row as infinite.
 
 **A number the model computes is finite:**
 
 | The model reads | The build |
 |---|---|
 | `x / d` or `h / d`, `d` zero | refuses it: there is no quotient |
-| `x * p`, `p` infinite | refuses it: there is no coefficient |
-| `h` in a constant, `h` infinite | keeps it: `x <= inf` never binds |
+| `x * p`, `p` infinite under `missing: .inf` | refuses it: there is no coefficient |
+| `h` in a constant, `h` infinite under `missing: .inf` | keeps it: `x <= inf` never binds |
 
 An infinite bound never binds either. A reported quotient by zero is absent
 ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)).

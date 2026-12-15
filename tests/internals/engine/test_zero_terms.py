@@ -31,7 +31,7 @@ SPEC = {
         'z': {'dims': ['i']},
         'za': {'dims': ['i'], 'missing': 'absent'},
         'd': {'dims': ['i']},
-        'big': {'dims': ['i']},
+        'big': {'dims': ['i'], 'missing': math.inf},
     },
     'variables': {
         'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
@@ -51,7 +51,7 @@ SOURCES = {
     'z': pl.DataFrame({'i': [0, 1, 2], 'value': [0.0, 0.0, 0.0]}),
     'za': pl.DataFrame({'i': [0, 1], 'value': [0.0, 0.0]}),
     'd': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 0.0, 1.0]}),
-    'big': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, math.inf, 1.0]}),
+    'big': pl.DataFrame({'i': [0, 2], 'value': [1.0, 1.0]}),
 }
 
 

@@ -96,7 +96,7 @@ def tidy_sources(
             dimension, relation or parameter with no data; a source no reader
             accepts or short of the columns its entry needs; a dimension's
             labels of another type than its ``dtype``, or holding one twice; a
-            parameter with a null or NaN value, or a column of another type
+            parameter with a null, NaN or infinite value, or a column of another type
             than it declares; a relation with a null; a column over a
             dimension holding another kind of label than its labels; or a
             datetime label finer than a microsecond, or in another time zone
@@ -691,7 +691,7 @@ def checked_parameter(
 
     Raises:
         DataError: The table lacks a declared dimension or ``value``, carries
-            a null or NaN value, types a column differently from the entry or
+            a null, NaN or infinite value, types a column differently from the entry or
             from its dimension's labels, or holds more than one row over no
             dimension.
     """
@@ -710,6 +710,7 @@ def checked_parameter(
     checked = _typed_as_labels(owner, checked, ((d, d) for d in p.dims), labels_by_dimension)
     _refuse_rows_over_no_dimension(name, p, checked, kind)
     _refuse_absent_values(name, p, checked, kind)
+    _refuse_infinite_values(name, p, checked, kind)
     _refuse_another_value_dtype(name, p, checked, kind)
     return checked
 
@@ -741,6 +742,23 @@ def _refuse_absent_values(name: str, p: Parameter, table: pl.DataFrame, kind: st
         f'says the coordinate exists and denies it in the same breath.\n'
         f'  Drop them     polars .drop_nulls({PublicColumn.VALUE!r}).drop_nans({PublicColumn.VALUE!r}), pandas .dropna(subset=[{PublicColumn.VALUE!r}])\n'
         f'  Supply them   if a number was what was meant'
+    )
+
+
+def _refuse_infinite_values(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
+    """Every value is finite: an infinite one is refused, because ``missing:`` states what a row left out means."""
+    values = table.get_column(PublicColumn.VALUE)
+    if not values.dtype.is_float() or not (count := int(values.is_infinite().sum())):
+        return
+    infinite = pl.col(PublicColumn.VALUE).is_infinite()
+    shown = coordinates_text(p.dims, table.filter(infinite).select(p.dims).head(3).rows()) if p.dims else ''
+    at = f': {shown}' if shown else ''
+    raise DataError(
+        f"{kind} '{name}' carries {count} infinite value(s){at}. A value is finite, and a coordinate with "
+        f'no limit has no row.\n'
+        f'  Drop them     polars .filter(pl.col({PublicColumn.VALUE!r}).is_finite()), pandas .loc[np.isfinite(s)]\n'
+        f"  Then declare  missing: absent on '{name}', which leaves a bound open and a constraint with no row "
+        f'there, or missing: .inf, which reads a missing row as infinite'
     )
 
 

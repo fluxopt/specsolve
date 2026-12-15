@@ -117,7 +117,7 @@ class TestADivisorAnExponentAndInfinity:
         """`x <= inf` holds for every `x`, and each lane is solved alone because only the linopy lane drops the row."""
         spec = {
             'dimensions': {'f': {'dtype': 'str'}},
-            'parameters': {'d': {'dims': ['f']}, 'h': {'dims': ['f']}},
+            'parameters': {'d': {'dims': ['f']}, 'h': {'dims': ['f'], 'missing': float('inf')}},
             'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}}},
             'constraints': {'c': {'dims': ['f'], 'expression': 'x <= h'}},
             'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
@@ -126,7 +126,7 @@ class TestADivisorAnExponentAndInfinity:
         data = {
             'f': ['a', 'b'],
             'd': pd.Series([2.0, 0.0], index=over_f),
-            'h': pd.Series([5.0, float('inf')], index=over_f),
+            'h': pd.Series([5.0], index=over_f[:1]),
         }
         with sps.solve(spec, data) as result:
             assert result.objective == pytest.approx(105.0, rel=RTOL), (
