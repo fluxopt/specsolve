@@ -30,9 +30,10 @@ patterns:
 
     <!-- fmt: off -->
     ```python exec="true" source="material-block" session="column-generation" workdir="examples"
-    import itertools
+    import bisect
     import math
     import random
+    from collections.abc import Mapping
     from typing import NamedTuple
 
     import polars as pl
@@ -51,7 +52,8 @@ patterns:
 
 ```python exec="true" source="material-block" result="text" session="column-generation" workdir="examples"
 case = instance(0)
-truth = full_master(case)
+with full_master(case) as whole:
+    truth = whole.objective
 print(case)
 print(f'{len(every_pattern(case))} patterns, LP optimum {truth:.4f}')
 ```
@@ -146,6 +148,20 @@ print(f'columns: the least reduced cost at the last duals is {reduced_costs(case
 ```
 <!-- fmt: on -->
 
+## How long it takes
+
+The table compares the whole model with column generation on seed 0, at a
+ladder of item counts. The whole model enumerates every pattern and solves
+its LP. Column generation runs the loop to the LP optimum, then solves the
+integer plan over the patterns it found. `build` includes the master's
+rebuild at every step:
+
+--8<-- "examples/column_generation/timings.md"
+
+Up to 10 items the whole model is faster: 0.016 s against 0.672 s at 10
+items. Building the master again at every step is the larger part of the
+loop, 0.359 of its 0.672 s.
+
 ## What the loop leaves to you
 
 **Each step rebuilds the master.** A new pattern renumbers the master's columns,
@@ -169,7 +185,8 @@ integer optimum may need a pattern the LP never priced:
 --8<-- "examples/column_generation/run.py:integer"
 
 
-print(f'{in_whole_rolls(case, run.patterns):.0f} rolls, against at least {math.ceil(final - 1e-6)} by the LP')
+with in_whole_rolls(case, run.patterns) as plan:
+    print(f'{plan.objective:.0f} rolls, against at least {math.ceil(final - 1e-6)} by the LP')
 ```
 <!-- fmt: on -->
 

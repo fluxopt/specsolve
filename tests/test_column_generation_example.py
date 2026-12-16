@@ -50,7 +50,8 @@ example = _loaded()
 def decomposed(seed: int, solver_name: str) -> tuple[Any, Any, float]:
     """The instance of *seed*, the loop's run over it and the full master's LP, each solved by *solver_name*."""
     case = example.instance(seed)
-    return case, example.generate(case, solver_name), example.full_master(case, solver_name)
+    with example.full_master(case, solver_name) as whole:
+        return case, example.generate(case, solver_name), whole.objective
 
 
 def oracle(seed: int, solver_name: str) -> tuple[Any, Any, float]:

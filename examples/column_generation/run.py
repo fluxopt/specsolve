@@ -23,9 +23,16 @@ specsolve ships no decomposition driver (https://github.com/fluxopt/specsolve/is
 
 from __future__ import annotations
 
-import itertools
+import argparse
+import bisect
 import math
+import os
 import random
+import statistics
+import subprocess
+import sys
+import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -49,14 +56,20 @@ class Instance(NamedTuple):
     demand: dict[str, int]
 
 
-def instance(seed: int) -> Instance:
-    """Five items between 12 and 49 wide, each ordered 20 to 400 times, to be cut from rolls 100 wide."""
+def instance(seed: int, size: int = 5) -> Instance:
+    """*size* items, each ordered 20 to 400 times, cut from rolls ``20 * size`` wide.
+
+    Each item is between 12% and half a roll wide, so a roll holds at most
+    eight pieces and the number of patterns grows with *size* alone.
+    """
     rng = random.Random(seed)
-    widths = sorted(rng.sample(range(12, 50), 5), reverse=True)
-    return Instance(100, {str(w): w for w in widths}, {str(w): rng.randint(20, 400) for w in widths})
+    roll_width = 20 * size
+    widths = sorted(rng.sample(range(roll_width * 12 // 100, roll_width // 2), size), reverse=True)
+    return Instance(roll_width, {str(w): w for w in widths}, {str(w): rng.randint(20, 400) for w in widths})
 
 
 Pattern = dict[str, int]
+Options = Mapping[str, object] | None
 
 
 def label(pattern: Pattern) -> str:
@@ -76,13 +89,26 @@ def columns(patterns: list[Pattern]) -> dict[str, object]:
 
 
 def every_pattern(case: Instance) -> list[Pattern]:
-    """Every pattern that fits on a roll, the empty one left out, each holding only the items it cuts."""
-    most = [range(case.roll_width // w + 1) for w in case.width.values()]
-    return [
-        {item: n for item, n in zip(case.width, counts, strict=True) if n}
-        for counts in itertools.product(*most)
-        if any(counts) and sum(n * w for n, w in zip(counts, case.width.values(), strict=True)) <= case.roll_width
-    ]
+    """Every pattern that fits on a roll, the empty one left out, each holding only the items it cuts.
+
+    A pattern grows by narrower items only, so each is reached once, and an
+    item wider than the room left is skipped by bisection rather than tried.
+    """
+    items = list(case.width.items())
+    narrowest_first = [w for _, w in reversed(items)]
+    found: list[Pattern] = []
+
+    def grow(start: int, room: int, pattern: Pattern) -> None:
+        fits = len(items) - bisect.bisect_right(narrowest_first, room)
+        for i in range(max(start, fits), len(items)):
+            item, w = items[i]
+            for n in range(1, room // w + 1):
+                grown = {**pattern, item: n}
+                found.append(grown)
+                grow(i + 1, room - n * w, grown)
+
+    grow(0, case.roll_width, {})
+    return found
 
 
 def starting_patterns(case: Instance) -> list[Pattern]:
@@ -111,19 +137,21 @@ def pricing_sources(case: Instance, price: pl.DataFrame) -> dict[str, object]:
 
 
 # --8<-- [start:whole]
-def full_master(case: Instance, solver_name: str = 'highs') -> float:
+def full_master(case: Instance, solver_name: str = 'highs', options: Options = None) -> sps.types.Result:
     """The oracle: ``master.yaml``'s LP over every pattern that fits on a roll."""
-    with sps.solve(MASTER, master_sources(case) | columns(every_pattern(case)), solver_name=solver_name) as whole:
-        return whole.objective
+    sources = master_sources(case) | columns(every_pattern(case))
+    return sps.solve(MASTER, sources, solver_name=solver_name, solver_options=options)
 
 
 # --8<-- [end:whole]
 
 
 # --8<-- [start:price]
-def price(pricing: sps.types.Model, duals: pl.DataFrame, solver_name: str = 'highs') -> tuple[Pattern, float]:
+def price(
+    pricing: sps.types.Model, duals: pl.DataFrame, solver_name: str = 'highs', options: Options = None
+) -> tuple[Pattern, float]:
     """The most valuable pattern at *duals*, and its reduced cost: one roll, less what its pieces are worth."""
-    priced = pricing.update({'price': duals}).solve(solver_name=solver_name)
+    priced = pricing.update({'price': duals}).solve(solver_name=solver_name, solver_options=options)
     pattern = {item: round(n) for item, n in priced.primal('pieces').iter_rows() if round(n)}
     return pattern, 1.0 - priced.objective
 
@@ -157,7 +185,7 @@ class Generation(NamedTuple):
     pricing: sps.types.Metrics
 
 
-def generate(case: Instance, solver_name: str = 'highs', limit: int = 100) -> Generation:
+def generate(case: Instance, solver_name: str = 'highs', options: Options = None, limit: int = 10_000) -> Generation:
     """Solve the restricted master, price its duals, add the pattern, until no pattern has a negative reduced cost.
 
     A roll is worth at most ``1 - reduced_cost`` at the duals, so the restricted
@@ -171,8 +199,8 @@ def generate(case: Instance, solver_name: str = 'highs', limit: int = 100) -> Ge
         sps.build(PRICING, pricing_sources(case, zero)) as pricing,
     ):
         for _ in range(limit):
-            restricted = master.solve(solver_name=solver_name)
-            pattern, reduced_cost = price(pricing, restricted.dual('cover'), solver_name)
+            restricted = master.solve(solver_name=solver_name, solver_options=options)
+            pattern, reduced_cost = price(pricing, restricted.dual('cover'), solver_name, options)
             bound = restricted.objective / (1.0 - reduced_cost)
             steps.append(Step(restricted.objective, bound, pattern, reduced_cost))
             if reduced_cost >= -1e-9:
@@ -214,22 +242,135 @@ def reduced_costs(case: Instance, duals: pl.DataFrame) -> pl.DataFrame:
 
 
 # --8<-- [start:integer]
-def in_whole_rolls(case: Instance, patterns: list[Pattern], solver_name: str = 'highs') -> float:
+def in_whole_rolls(
+    case: Instance, patterns: list[Pattern], solver_name: str = 'highs', options: Options = None
+) -> sps.types.Result:
     """The last restricted master with integer rolls: a plan, not a proven optimum."""
     integral = MASTER.to_dict()
     integral['variables']['rolls']['domain'] = 'integer'
-    with sps.solve(integral, master_sources(case) | columns(patterns), solver_name=solver_name) as plan:
-        return plan.objective
+    sources = master_sources(case) | columns(patterns)
+    return sps.solve(integral, sources, solver_name=solver_name, solver_options=options)
 
 
 # --8<-- [end:integer]
 
 
-def main() -> None:
-    """The loop on seed 0, against the master over every pattern solved in one LP."""
+LADDER = (5, 10, 20, 40, 80)
+TIMES = '\N{MULTIPLICATION SIGN}'
+SINGLE_THREAD = {'highs': {'threads': 1}, 'gurobi': {'Threads': 1}}
+COLUMNS = (
+    'size',
+    'run',
+    f'rows {TIMES} cols',
+    'models',
+    'solves',
+    'build',
+    'solve',
+    'other specsolve',
+    'outside specsolve',
+    'total',
+)
+
+
+def clocked(size: int, run: str, wall: float, metrics: list[sps.types.Metrics]) -> dict[str, object]:
+    """One run's row: specsolve's own clocks summed over every model it built, and the wall time around them.
+
+    The largest piece gives the rows and columns; ``outside specsolve`` is the wall
+    time no clock of specsolve holds — enumerating patterns, the loop's
+    Python and its joins.
+    """
+    largest = max(metrics, key=lambda m: m.rows * m.columns)
+    build = sum(
+        m.load_seconds + m.tidy_seconds + m.attach_seconds + m.build_seconds + m.handoff_seconds for m in metrics
+    )
+    solve = sum(m.solve_seconds for m in metrics)
+    other = sum(m.readback_seconds + m.write_seconds + m.archive_seconds for m in metrics)
+    return {
+        'size': size,
+        'run': run,
+        f'rows {TIMES} cols': f'{largest.rows} {TIMES} {largest.columns}',
+        'models': len(metrics),
+        'solves': sum(m.solves for m in metrics),
+        'build': build,
+        'solve': solve,
+        'other specsolve': other,
+        'outside specsolve': wall - build - solve - other,
+        'total': wall,
+    }
+
+
+def whole_run(size: int, solver_name: str) -> dict[str, object]:
+    """The master over every pattern, from enumerating them to its LP optimum."""
+    start = time.perf_counter()
+    with full_master(instance(0, size), solver_name, SINGLE_THREAD[solver_name]) as whole:
+        metrics = [whole.metrics]
+    return clocked(size, 'whole model', time.perf_counter() - start, metrics)
+
+
+def loop_run(size: int, solver_name: str) -> dict[str, object]:
+    """Column generation to the LP optimum, then the integer plan over the patterns it found."""
+    start = time.perf_counter()
+    case = instance(0, size)
+    run = generate(case, solver_name, SINGLE_THREAD[solver_name])
+    with in_whole_rolls(case, run.patterns, solver_name, SINGLE_THREAD[solver_name]) as plan:
+        metrics = [run.master, run.pricing, plan.metrics]
+    return clocked(size, 'column generation', time.perf_counter() - start, metrics)
+
+
+def ladder(sizes: tuple[int, ...], repeats: int, solver_name: str) -> str:
+    """Each run at each size, once to warm up and then *repeats* times, as ``timings.md``: the median of every cell.
+
+    The minimum and maximum of each time are printed, not written: they are
+    for the pull request that measured them.
+    """
+    load = os.getloadavg()[0]
+    rows = []
+    for size in sizes:
+        for run in (whole_run, loop_run):
+            run(size, solver_name)
+            samples = [run(size, solver_name) for _ in range(repeats)]
+            row = dict(samples[0])
+            for column in COLUMNS[5:]:
+                spread = [sample[column] for sample in samples]
+                row[column] = statistics.median(spread)
+                print(f'{size:4} {row["run"]:18} {column:18} min {min(spread):.3f}  max {max(spread):.3f}', flush=True)
+            rows.append(row)
+    commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True, cwd=HERE).stdout
+    lines = [
+        '| ' + ' | '.join(COLUMNS) + ' |',
+        '|' + '---|' * len(COLUMNS),
+        *(
+            '| ' + ' | '.join(f'{row[c]:.3f}' if isinstance(row[c], float) else str(row[c]) for c in COLUMNS) + ' |'
+            for row in rows
+        ),
+    ]
+    return '\n'.join(
+        [
+            *lines,
+            '',
+            f'Seconds, the median of {repeats} run(s) after one warm-up, seed 0, {solver_name} single-threaded, '
+            f'at commit {commit.strip()}, load average {load:.2f} at the start.',
+            '',
+        ]
+    )
+
+
+def main(argv: tuple[str, ...] | list[str] = ()) -> None:
+    """The loop on seed 0, against the master over every pattern solved in one LP; ``--timings`` runs the ladder."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--timings', action='store_true', help='time the ladder and write timings.md')
+    parser.add_argument('--sizes', type=int, nargs='+', default=LADDER)
+    parser.add_argument('--repeats', type=int, default=5)
+    parser.add_argument('--solver', default='highs', choices=sorted(SINGLE_THREAD))
+    options = parser.parse_args(argv)
+    if options.timings:
+        (HERE / 'timings.md').write_text(ladder(tuple(options.sizes), options.repeats, options.solver))
+        return
+
     case = instance(0)
     print('  '.join(f'{item} wide x {case.demand[item]}' for item in case.width), f'from rolls {case.roll_width} wide')
-    truth = full_master(case)
+    with full_master(case) as whole:
+        truth = whole.objective
     print(f'every pattern that fits: {len(every_pattern(case))}, their master LP: {truth:.4f}\n')
 
     run = generate(case)
@@ -244,11 +385,12 @@ def main() -> None:
     print(f'full master:       {truth:.4f}')
     print(f'difference:        {abs(final - truth) / truth:.1e} relative')
 
-    plan = in_whole_rolls(case, run.patterns)
-    print(f'\nin whole rolls over these patterns: {plan:.0f}, against at least {math.ceil(final - 1e-6)} by the LP')
+    with in_whole_rolls(case, run.patterns) as plan:
+        rolls = plan.objective
+    print(f'\nin whole rolls over these patterns: {rolls:.0f}, against at least {math.ceil(final - 1e-6)} by the LP')
     for name, seen in (('the master', run.master), ('pricing', run.pricing)):
         print(f'{name} took {seen.solver_instances} solver instance(s) in {seen.solves} solves')
 
 
 if __name__ == '__main__':
-    main()
+    main(sys.argv[1:])
