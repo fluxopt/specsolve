@@ -46,6 +46,7 @@ from tests.models import (
     COMMITMENT_YAML,
     QUADRATIC_COST,
     RESOLUTION_PARITY_ACCEPTED,
+    RESOLUTION_PARITY_SPEC,
     ROW_READER_COMMITMENT,
     ROW_READER_COMMITMENT_DATA,
     SOS_CAP,
@@ -824,7 +825,11 @@ class TestBothLanesResolveAConditionAlike:
     @pytest.mark.parametrize('where', [w for w in RESOLUTION_PARITY_ACCEPTED if w != 'False'])
     def test_both_lanes_build_the_same_model(self, tmp_path, dispatch_spec_inputs, where):
         """Both lanes agree on *which* model they built, feasible or not."""
-        _both_lanes_agree(dispatch_spec_path(tmp_path, **{'variables.p.where': where}), dispatch_spec_inputs, where)
+        _both_lanes_agree(
+            dispatch_spec_path(tmp_path, **RESOLUTION_PARITY_SPEC, **{'variables.p.where': where}),
+            dispatch_spec_inputs,
+            where,
+        )
 
     def test_a_condition_that_leaves_no_column_leaves_every_row_on_its_constants(self, tmp_path, dispatch_spec_inputs):
         """``where: False`` leaves ``0 == demand`` at every balance row; the linopy lane holds no row without a column."""

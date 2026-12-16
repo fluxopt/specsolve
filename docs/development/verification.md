@@ -153,7 +153,7 @@ construct, or every combination.
 | [piecewise_ragged](../examples/piecewise_ragged.md) | **✔** 426 | **✓** | · | · | **✓** | · | **✓** | **✓** | **✓** | · | · |
 | [reserves](../examples/reserves.md) | **✔** 915 | **✓** | **✓** | **✓** | · | · | · | **✓** | · | · | · |
 | [seasons](../examples/seasons.md) | · | **✓** | · | · | · | **✓** | · | **✓** | · | · | · |
-| `sos` | · | **✓** | · | · | · | · | **✓** | **✓** | **✓** | **✓** | · |
+| `sos` | · | **✓** | · | · | · | · | · | **✓** | **✓** | **✓** | · |
 | [storage](../examples/storage.md) | **✔** 5650 | **✓** | · | · | · | **✓** | · | **✓** | · | · | · |
 | [transport](../examples/transport.md) | **✔** 4400 | **✓** | **✓** | · | · | · | · | **✓** | · | · | · |
 | [facility_location](../examples/facility_location.md) | **✔** 932616 | **✓** | · | · | · | · | · | **✓** | · | · | **✓** |
@@ -187,7 +187,7 @@ construct, or every combination.
 | [telephone_routing](../examples/telephone_routing.md) | **✔** 380 | **✓** | **✓** | · | · | · | · | **✓** | · | · | **✓** |
 | [transport_dantzig](../examples/transport_dantzig.md) | **✔** 153.675 | **✓** | · | · | · | · | · | **✓** | · | · | · |
 | [transport_modes](../examples/transport_modes.md) | **✔** 1715 | **✓** | **✓** | · | · | · | · | **✓** | · | · | · |
-| [transport_pwl](../examples/transport_pwl.md) | **✔** 8.78685 | **✓** | · | · | · | · | **✓** | **✓** | **✓** | · | **✓** |
+| [transport_pwl](../examples/transport_pwl.md) | **✔** 8.78685 | **✓** | · | · | · | · | · | **✓** | **✓** | · | **✓** |
 | [tsp_mtz](../examples/tsp_mtz.md) | **✔** 2085 | **✓** | · | **✓** | · | · | **✓** | **✓** | · | · | **✓** |
 <!-- constructs:end -->
 

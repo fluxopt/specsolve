@@ -156,7 +156,7 @@ def _bare_spec() -> dict[str, Any]:
         'dimensions': {
             'generator': {'dtype': 'str'},
             'bus': {'dtype': 'str'},
-            'connection': {'over': ['generator', 'bus']},
+            'connection': {'over': ['generator', 'bus'], 'missing': 'absent'},
         },
         'parameters': {'limit': {'dims': ['bus']}, 'w': {'dims': ['generator']}},
         'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 10}}},
@@ -236,7 +236,7 @@ def _conditioned_partition_spec(constraint: dict[str, Any]) -> dict[str, Any]:
             'generator': {'dtype': 'str'},
             'period': {'dtype': 'int', 'ordered': True},
             'season': {'dtype': 'str'},
-            'gen_period': {'over': ['generator', 'period']},
+            'gen_period': {'over': ['generator', 'period'], 'missing': 'absent'},
         },
         'mappings': {'gen_period': {'season': {'dim': 'season', 'missing': 'absent'}}},
         'parameters': {},

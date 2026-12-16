@@ -54,7 +54,7 @@ class TestTheShapesTheRelationalLaneBuilds:
                 id='a-mapping-of-a-plain-dimension',
             ),
             pytest.param(
-                {'connection': {'over': ['generator', 'bus']}},
+                {'connection': {'over': ['generator', 'bus'], 'missing': 'absent'}},
                 {},
                 'sum(p, over=generator, by=connection[bus]) >= load',
                 {'connection'},

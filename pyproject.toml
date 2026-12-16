@@ -111,7 +111,7 @@ python = "3.12.*"
 [tool.pixi.pypi-dependencies]
 specsolve = { path = ".", editable = true }
 # mathspec at main until 0.5.0 is released; the release swaps this for the PyPI floor.
-mathspec = { git = "https://github.com/energy-models/mathspec", rev = "26b5368200acd582ea6f52724d340a20734f0d11" }
+mathspec = { git = "https://github.com/energy-models/mathspec", rev = "39665b349929ca5f1d784708d59e0163fd34aa95" }
 
 [tool.pixi.feature.dev.pypi-dependencies]
 specsolve = { path = ".", editable = true, extras = ["gurobi", "xpress"] }
@@ -129,7 +129,7 @@ specsolve = { path = "." }
 polars = "==1.33.1"
 numpy = "==1.26"
 highspy = "==1.13"
-mathspec = { git = "https://github.com/energy-models/mathspec", rev = "26b5368200acd582ea6f52724d340a20734f0d11" }
+mathspec = { git = "https://github.com/energy-models/mathspec", rev = "39665b349929ca5f1d784708d59e0163fd34aa95" }
 pytest = "*"
 pytest-xdist = "*"
 
@@ -139,7 +139,7 @@ platforms = ["linux-64"]
 # The PyPSA commit and mathspec release the corpus in `pypsa-parity.yml` was certified on.
 [tool.pixi.feature.parity.pypi-dependencies]
 pypsa = { git = "https://github.com/PyPSA/PyPSA", rev = "3625c8168b0b45a7936ddcb3a4da99dd608125ca" }
-mathspec = { git = "https://github.com/energy-models/mathspec", rev = "26b5368200acd582ea6f52724d340a20734f0d11" }
+mathspec = { git = "https://github.com/energy-models/mathspec", rev = "39665b349929ca5f1d784708d59e0163fd34aa95" }
 highspy = "==1.15.1"
 # Under pandas 3.1, PyPSA at that commit gives `Carrier-growth_limit` a third dimension, `name`.
 pandas = "<3.1"

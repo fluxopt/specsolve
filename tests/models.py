@@ -1335,6 +1335,10 @@ def relational_total_cost() -> Sum:
 #: resolved condition type (see the exhaustiveness test below). The dimension
 #: comparisons are always-true: a condition that removes every variable from a
 #: constraint row is pinned separately below.
+#: What each of them is set into ``DISPATCH_SPEC`` with: a bare name and a count
+#: test that a row exists, so the names they read are declared sparse.
+RESOLUTION_PARITY_SPEC = {'parameters.p_max.missing': 'absent', 'parameters.load.missing': 'absent'}
+
 RESOLUTION_PARITY_ACCEPTED = [
     'True',
     'p_max',

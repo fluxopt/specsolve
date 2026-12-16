@@ -1,7 +1,7 @@
 # a mapping of a dimension with two members: read under a condition its row carries, on both lanes, and what its data is held to.
 models:
   - &zonal
-    dimensions: {generator: {dtype: str}, period: {dtype: int, ordered: true}, zone: {dtype: str}, zone_of: {over: [generator, period]}}
+    dimensions: {generator: {dtype: str}, period: {dtype: int, ordered: true}, zone: {dtype: str}, zone_of: {over: [generator, period], missing: absent}}
     mappings: {zone_of: {zone: {dim: zone}}}
     parameters: {cost: {dims: [generator]}, zone_cap: {dims: [period, zone]}, demand: {dims: [period]}}
     variables: {p: {dims: [generator, period], bounds: {lower: 0}}}

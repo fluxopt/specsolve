@@ -14,7 +14,7 @@ import yaml as pyyaml
 import specsolve as sps
 from tests.conftest import DISPATCH_SPEC, dispatch_spec_path, override
 from tests.differential import differential
-from tests.models import RESOLUTION_PARITY_ACCEPTED
+from tests.models import RESOLUTION_PARITY_ACCEPTED, RESOLUTION_PARITY_SPEC
 from tests.oracle import pd, specsolve_linopy  # skips the module without the oracle
 
 #: Conditions this sweep cannot host, with the test or frozen case that checks each instead. A
@@ -108,7 +108,11 @@ class TestBothLanesResolveAConditionAlike:
                     walk(child)
 
         for where in RESOLUTION_PARITY_ACCEPTED:
-            mask = to_spec(override(DISPATCH_SPEC, **{'variables.p.where': where})).program.variables['p'].where
+            mask = (
+                to_spec(override(DISPATCH_SPEC, **RESOLUTION_PARITY_SPEC, **{'variables.p.where': where}))
+                .program.variables['p']
+                .where
+            )
             walk(None if mask is None else mask.root)
         covered |= {t for t in expected if t.__name__ in COVERED_ELSEWHERE}
 

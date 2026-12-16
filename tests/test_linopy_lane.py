@@ -257,7 +257,7 @@ def _compiled(text, parameters=('p_max',), dimensions=('g',)):
 
     spec = {
         'dimensions': {d: {'dtype': 'int', 'ordered': True} if d == 't' else {'dtype': 'str'} for d in dimensions},
-        'parameters': {name: {'dims': list(dimensions)} for name in parameters},
+        'parameters': {name: {'dims': list(dimensions), 'missing': 'absent'} for name in parameters},
         'variables': {'x': {'dims': list(dimensions), 'where': text, 'bounds': {'lower': 0, 'upper': 1}}},
         'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
     }

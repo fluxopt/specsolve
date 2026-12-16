@@ -14,7 +14,7 @@ cases:
   - id: both-lanes-keep-the-tuples-a-where-on-a-dimension-with-members-lists
     why: The linopy lane reads a where on the members as the relational lane does, one unit per listed tuple, rather than crashing (#1897).
     spec:
-      dimensions: {generator: {dtype: str}, bus: {dtype: str}, connection: {over: [generator, bus]}}
+      dimensions: {generator: {dtype: str}, bus: {dtype: str}, connection: {over: [generator, bus], missing: absent}}
       parameters: {}
       variables: {x: {dims: [generator, bus], where: 'connection[bus, generator]', bounds: {lower: 0, upper: 1}}}
       constraints: {}
@@ -29,7 +29,7 @@ cases:
       dimensions:
         snapshot: {dtype: int, ordered: true}
         start: {alias: snapshot}
-        cover: {over: [start, snapshot]}
+        cover: {over: [start, snapshot], missing: absent}
       parameters: {cost: {dims: [snapshot]}}
       variables:
         s: {dims: [start], bounds: {lower: 0, upper: 1}}
@@ -48,7 +48,7 @@ cases:
   - id: a-dimension-with-members-listing-a-tuple-twice-is-refused
     why: A label of a dimension with members is its whole tuple, so a tuple listed twice is one label twice.
     spec:
-      dimensions: {generator: {dtype: str}, bus: {dtype: str}, connection: {over: [generator, bus]}}
+      dimensions: {generator: {dtype: str}, bus: {dtype: str}, connection: {over: [generator, bus], missing: absent}}
       parameters: {limit: {dims: [bus]}, w: {dims: [generator]}}
       variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
       constraints: {capped: {dims: [bus], expression: 'sum(p, over=generator, by=connection[bus]) <= limit'}}
@@ -82,3 +82,20 @@ cases:
       cost: {bus: [a, b, c], value: [1.0, 2.0, 3.0]}
     call: solve
     expect: {primal: {f: {l1: 5.0, l2: 5.0}}}
+  - id: an-alias-reads-the-mappings-of-its-dimension
+    why: peer aliases bus, so peer[zone] reads the source of bus[zone], and only a and b sit in zone n, each capped at its 3.
+    spec:
+      dimensions: {bus: {dtype: str}, peer: {alias: bus}, zone: {dtype: str}}
+      mappings: {bus: {zone: {dim: zone}}}
+      parameters: {cap: {dims: [zone]}}
+      variables: {g: {dims: [peer], where: "peer[zone] == 'n'", bounds: {lower: 0, upper: 10}}}
+      constraints: {capped: {dims: [peer], where: "peer[zone] == 'n'", expression: 'g <= at(cap, by=peer[zone])'}}
+      objective: {sense: maximize, expression: sum(g)}
+    sources:
+      bus: [a, b, c]
+      zone: ['n', s]
+      bus.zone: {bus: [a, b, c], zone: ['n', 'n', s]}
+      cap: {zone: ['n', s], value: [3.0, 4.0]}
+    call: both
+    tolerance: 1.0e-9
+    expect: {objective: 6.0, primal: {g: {a: 3.0, b: 3.0}}}

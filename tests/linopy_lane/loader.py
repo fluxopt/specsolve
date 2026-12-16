@@ -104,7 +104,9 @@ def dimension_coords(
 
     *tidy* is :func:`~specsolve._sources.tidy_sources`' output, so every index and
     map has been read and checked; what happens here is the conversion. A
-    mapping that gives a label none holds a null there.
+    mapping that gives a label none holds a null there. An alias joins the
+    mappings of its dimension, and each alias is a column of its dimension's
+    table, every label sent to itself.
 
     Raises:
         DataError: A mapping, or the tuples of a dimension, that refuses a
@@ -116,22 +118,25 @@ def dimension_coords(
     tables: dict[str, pd.DataFrame] = {}
     for name in program.dimension_tables:
         declared = program.dimensions[name]
+        subject = declared.alias or name
+        aliases = [a for a, d in program.dimensions.items() if d.alias == name]
         rows = labels_of(program, tidy, name).to_frame()
-        if declared.alias is not None:
-            rows = rows.with_columns(pl.col(name).alias(declared.alias))
+        rows = rows.with_columns(
+            pl.col(name).alias(d) for d in [*([declared.alias] if declared.alias else []), *aliases]
+        )
         if declared.over:
             if declared.missing == 'refused':
                 _refuse_a_missing_row('dimension', name, tidy[name], declared.over, lambda d: d, tidy)
             rows = pl.concat([rows, tidy[name].select(*declared.over)], how='horizontal')
-        key = list(declared.over or (name,))
-        for mapping in program.mappings_of(name):
-            rows = rows.join(tidy[f'{name}.{mapping}'], on=key, how='left', maintain_order='left')
+        key = list(declared.over or (subject,))
+        for mapping in program.mappings_of(subject):
+            rows = rows.join(tidy[f'{subject}.{mapping}'], on=key, how='left', maintain_order='left')
             if (
-                mapping not in program.dimension_tables[name].partial
+                mapping not in program.dimension_tables[subject].partial
                 and (gaps := rows.filter(pl.col(mapping).is_null())).height
             ):
                 first = coordinate_text(gaps.select(key).row(0, named=True))
-                raise DataError(missing_row_message('mapping', f'{name}.{mapping}', first, gaps.height))
+                raise DataError(missing_row_message('mapping', f'{subject}.{mapping}', first, gaps.height))
         tables[name] = tidy_to_pandas(rows)
     return master, tables
 

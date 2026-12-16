@@ -28,7 +28,7 @@ SCALAR: dict[str, Any] = {
 class TestAMissingRowIsRefusedByDefault:
     def test_a_dimensionless_parameter_with_no_row_is_refused_by_default(self):
         """With no `missing:`, the one coordinate needs its row."""
-        spec = override(SCALAR, **{'parameters.omega': {'dims': []}})
+        spec = override(SCALAR, **{'parameters.omega': {'dims': []}, 'variables.z.where': 'omega > 0'})
         empty = pl.DataFrame({'value': []}, schema={'value': pl.Float64})
         both_lanes_refuse(
             spec, {'f': ['a', 'b'], 'omega': empty}, match="parameter 'omega' is declared with no dimensions"

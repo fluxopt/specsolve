@@ -200,7 +200,7 @@
   reads: [(y + x) / p]
 - id: 'oracle: a sum through a dimension with members that holds nothing'
   spec:
-    dimensions: {h: {dtype: int}, g: {dtype: str}, t: {dtype: int}, r: {over: [g, h]}}
+    dimensions: {h: {dtype: int}, g: {dtype: str}, t: {dtype: int}, r: {over: [g, h], missing: absent}}
     parameters: {p: {dims: [t, g]}}
     variables: {v: {dims: [h], bounds: {lower: 0, upper: 10}}}
     constraints: {c: {dims: [g, t], expression: 'p <= sum(v, over=h, by=r[g])'}}
@@ -378,7 +378,7 @@
   reads: [v / p]
 - id: 'oracle: a where that reads a dimension with members'
   spec:
-    dimensions: {b: {dtype: str}, g: {dtype: str}, r: {over: [g, b]}}
+    dimensions: {b: {dtype: str}, g: {dtype: str}, r: {over: [g, b], missing: absent}}
     variables: {v: {dims: [b, g], bounds: {lower: 0, upper: 1}}}
     constraints: {c: {dims: [b, g], expression: v <= 1, where: 'r[b, g]'}}
     objective: {sense: maximize, expression: sum(v)}

@@ -35,8 +35,8 @@ SPEC: dict[str, Any] = {
         'bus': {'dtype': 'str'},
         'line': {'dtype': 'str'},
         'zone': {'dtype': 'str'},
-        'gen_t': {'over': ['generator', 't']},
-        'connection': {'over': ['generator', 'bus']},
+        'gen_t': {'over': ['generator', 't'], 'missing': 'absent'},
+        'connection': {'over': ['generator', 'bus'], 'missing': 'absent'},
     },
     'mappings': {
         'generator': {'bus': {'dim': 'bus'}},

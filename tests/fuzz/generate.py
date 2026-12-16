@@ -146,7 +146,7 @@ class Generator:
         }
         for name, rel in self.relations.items():
             if rel.bare:
-                spec['dimensions'][name] = {'over': [rel.key, rel.value]}
+                spec['dimensions'][name] = {'over': [rel.key, rel.value], 'missing': 'absent'}
             else:
                 spec.setdefault('mappings', {}).setdefault(rel.key, {})[name] = _mapping_entry(rel)
         if self.masks:
@@ -297,7 +297,7 @@ class Generator:
                     atoms += [name, f'NOT {name}']
                 elif p.dtype in ('float', 'int'):
                     atoms.append(f'{name} {r.choice((">", ">=", "!=", "<"))} {r.choice((0, 1))}')
-                    if p.dtype == 'float':
+                    if p.dtype == 'float' and p.missing != 'refused':
                         atoms.append(name)
             if p.dtype == 'bool':
                 for d in p.dims:
