@@ -208,6 +208,10 @@ the pages from `differential/pypsa/`.
 writes Benders decomposition as a loop over three specs.
 `tests/test_benders_example.py` checks that it reaches the optimum of the
 monolith.
+[`examples/benders_lazy/`](https://github.com/fluxopt/specsolve/blob/main/examples/benders_lazy/README.md)
+solves an integer master in one search, adding its cuts through `lazy=`.
+`tests/test_benders_lazy_example.py` checks it against the monolith at every
+incumbent, and every cut at the monolith's capacity.
 
 ## What a port could not say
 
@@ -216,4 +220,4 @@ Each row is a verdict: macro, operator, formulation, or refused.
 | Port | What could not be said | Worked around by | Verdict |
 |---|---|---|---|
 | PyPSA transport model | a bound of `-rating` — PyPSA's `p_min_pu = -1` | shipping `neg_rating` as data | **operator**: bounds as expressions, [#31](https://github.com/fluxopt/specsolve/issues/31). A second model asking for it |
-| Travelling salesman | subtour cuts **generated lazily** inside branch-and-cut | [MTZ](../examples/tsp_mtz.md), O(n²) and static | **refused**: a solve loop is an algorithm, not a model |
+| Travelling salesman | subtour cuts **generated lazily** inside branch-and-cut | [MTZ](../examples/tsp_mtz.md), O(n²) and static, or a [`lazy=`](../howto/cuts-during-a-search.md) function on `gurobi` | **refused** by the language: a solve loop is an algorithm, not a model |

@@ -8,11 +8,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve import _clock, _encoding, _sources
+from specsolve import _clock, _encoding, _sinks, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
-from specsolve.types import Model
 from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
 
 
@@ -231,7 +230,7 @@ class TestTheStepsOfAHandoff:
         ('owner', 'slowed', 'step'),
         [
             pytest.param(readback, 'matched_start', 'match', id='matching-a-start'),
-            pytest.param(Model, 'check_sink', 'capability', id='checking-the-solver'),
+            pytest.param(_sinks, 'refusal', 'capability', id='checking-the-solver'),
             pytest.param(Highs, '_load', 'solver_instance', id='loading-a-new-solver'),
         ],
     )

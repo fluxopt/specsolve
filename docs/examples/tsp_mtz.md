@@ -5,7 +5,8 @@ Visit every city once and come home, as cheaply as possible. The most famous pro
 > **✔ Verified against TSPLIB's published optimum** — **2085**, matched to `rtol=1e-09`. Instance `gr17` (Groetschel, 17 cities, explicit distance matrix).
 
 **It is not out of reach.** Miller–Tucker–Zemlin (MTZ) is inside the language.
-Only lazy subtour generation is outside it.
+Only lazy subtour generation is outside it, and
+[`lazy=`](../howto/cuts-during-a-search.md) runs it on `gurobi` instead.
 
 ## What genuinely is refused, and why
 
@@ -20,7 +21,7 @@ Which parts of it the language can say:
 | | Status |
 |---|---|
 | DFJ, subsets **written out** | **sayable** — the subsets go in as data, exactly as [KVL's cycle basis](pypsa_kvl.md) does. Verified on an 8-city instance: 246 subsets, one correct tour |
-| DFJ, subsets **generated lazily** | **outside** — solve, find violations, add rows, re-solve is an *algorithm*, not a model. Nothing declarative describes it |
+| DFJ, subsets **generated lazily** | **outside** the language — finding the subsets an incumbent breaks is an *algorithm*, not a model. The spec declares the subtour rows over a dimension of subsets, and [`lazy=`](../howto/cuts-during-a-search.md) adds them during one `gurobi` search |
 | MTZ | in the language, and what this port uses |
 
 The refusal is only the second row. The first is not a language limit: it is 2ⁿ
@@ -29,8 +30,10 @@ data-dependent *row count* is not itself a refusal, since the
 [cycle basis](pypsa_kvl.md) has one and is ordinary. What rules DFJ out at scale
 is the size of the data, not the shape of the language.
 
-**Lazy generation is what every serious TSP code does.** specsolve can express TSP.
-It is not a good way to solve a large one.
+**Lazy generation is what every serious TSP code does.** With
+[`lazy=`](../howto/cuts-during-a-search.md), a function adds the DFJ rows each
+incumbent breaks, during one `gurobi` search. MTZ needs no function and runs on
+every solver.
 
 ## What that leaves
 

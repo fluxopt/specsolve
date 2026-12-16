@@ -31,6 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
+    from specsolve._sinks.solver import LazyHook
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -161,7 +162,7 @@ class Xpress(Solver):
         else:
             p.loadLPSol(given, None, None, None)
 
-    def _solve(self, tables: SinkTables) -> SolveStatus:
+    def _solve(self, tables: SinkTables, lazy: LazyHook | None) -> SolveStatus:
         """``optimize``, with ``solvestatus`` separating a solve that errored from one that found nothing, as ``solstatus`` cannot."""
         import xpress
 

@@ -40,9 +40,10 @@ class Writer:
 #: Every format, by suffix. Closed. LP text reaches every construct the
 #: language can, though a reader may refuse a section (HiGHS's refuses two).
 #: MPS has no quadratic section, so a quadratic model is refused rather than
-#: written without its quadratic part.
+#: written without its quadratic part. A file holds no search, so neither
+#: takes rows added during one.
 WRITERS: Mapping[str, Writer] = {
-    '.lp': Writer(write_lp_file, Capabilities(supports=frozenset(CAPABILITIES))),
+    '.lp': Writer(write_lp_file, Capabilities(supports=frozenset(CAPABILITIES) - {'lazy_rows'})),
     '.mps': Writer(write_mps_file, Capabilities(supports=frozenset({'integrality', 'sos'}))),
 }
 
@@ -103,18 +104,19 @@ def writer(suffix: str) -> Writer:
     raise SpecsolveError(f'unknown output format {suffix!r} — this build writes {", ".join(sorted(WRITERS))}.')
 
 
-def refusal(tables: SinkTables, name: str) -> str | None:
-    """The sink called *name*'s refusal of the built model in *tables*, or ``None`` where it takes it.
+def refusal(tables: SinkTables, name: str, *, lazy: bool = False) -> str | None:
+    """The sink called *name*'s refusal of the built model in *tables*, solved with a ``lazy=`` hook where *lazy*, or ``None`` where it takes it.
 
     *name* is a solver name or a suffix, in either case, and the refusal
     names the construct, the sink and the sinks that do take it, without
-    importing one; the LP writer takes every construct, so there is always
-    one. What the model needs is [`required`][] of what was built.
+    importing one; the LP writer takes every construct, and ``gurobi`` every
+    construct and a hook, so there is always one. What the model needs is
+    [`required`][] of what was built.
 
     Raises:
         SpecsolveError: A name belonging to neither family.
     """
-    needed = required(tables)
+    needed = required(tables, lazy=lazy)
     if (refused := _refused(name, needed)) is None:
         return None
     takers = sorted(other for other in (*SOLVERS, *WRITERS) if other != name and _refused(other, needed) is None)

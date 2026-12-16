@@ -196,6 +196,11 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 : What a solve begins from: `'previous'`, the default, or `None`. It never
   changes the optimum ([starting from an earlier answer](../howto/warm-start.md)).
 
+**Lazy row**
+: A row a solver adds during a branch-and-bound search, at an incumbent: a
+  row the model gains from the rows of its tables that a `lazy=` function
+  returns ([Adding cuts while a mixed-integer solve runs](../howto/cuts-during-a-search.md)).
+
 ## Sweeps
 
 **Sweep**

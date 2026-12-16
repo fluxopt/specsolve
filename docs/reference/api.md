@@ -235,10 +235,12 @@ from whether the language states it.
 | nonconvex quadratic objective | text section | **not written** | **refused** | native, at default parameters | **no path here** |
 | quadratic objective **and** integrality | text section | **not written** | **refused** | native (MIQP) | **no path here** |
 | quadratic constraint | text section, unreadable | **not written** | **no concept** | `addQConstr` | **no path here** |
+| rows added during the search, `lazy=` | **no search** | **no search** | **no concept** | `cbLazy` at `MIPSOL` | **no path here** |
 
 - **HiGHS refuses a nonconvex quadratic, and a quadratic with integrality.**
 - **The `lp_file` column says what is written, not what reads back.** HiGHS
   reads the quadratic-objective section back and refuses the `sos` and
   quadratic-constraint sections.
 - **"No path here" describes this package, not Xpress.** The Xpress sink never
-  hands the Optimizer a Hessian.
+  hands the Optimizer a Hessian, and adds no row during a search, which
+  Xpress's own callbacks could.

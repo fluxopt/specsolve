@@ -1,0 +1,43 @@
+description: >-
+  Capacity in whole modules and dispatch in one problem: the oracle the lazy
+  decomposition has to reach.
+dimensions:
+  snapshot: {dtype: int, description: "dispatch periods", ordered: true}
+  generator: {dtype: str, description: "generating units"}
+parameters:
+  invest: {dims: [generator], description: "cost of a unit of capacity"}
+  module: {dims: [generator], description: "the capacity one module adds"}
+  cost: {dims: [generator], description: "marginal cost"}
+  load: {dims: [snapshot], description: "demand to be met"}
+  avail: {dims: [snapshot, generator], description: "capacity factor"}
+variables:
+  modules:
+    description: how many modules to build
+    dims: [generator]
+    domain: integer
+    bounds: {lower: 0, upper: 10}
+  cap:
+    description: the capacity those modules give
+    dims: [generator]
+    bounds: {lower: 0}
+  p:
+    description: output of a generator in a snapshot
+    dims: [snapshot, generator]
+    bounds: {lower: 0}
+constraints:
+  sizing:
+    description: capacity comes in whole modules
+    dims: [generator]
+    expression: cap == module * modules
+  capacity:
+    description: output is capped by the capacity built, derated by availability
+    dims: [snapshot, generator]
+    expression: p <= cap * avail
+  balance:
+    description: the fleet covers the load in every snapshot
+    dims: [snapshot]
+    expression: sum(p, over=generator) >= load
+objective:
+  sense: minimize
+  description: what the capacity costs to build, plus what running it costs
+  expression: sum(cap * invest) + sum(p * cost)

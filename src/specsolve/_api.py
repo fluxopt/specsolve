@@ -35,6 +35,7 @@ from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node
+from specsolve._lazy import Lazy
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import refuse_unknown_sources, tidy_sources
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
     from specsolve._inputs import Label, Source, SpecLike
+    from specsolve._sinks.solver import SolveAnswer
 
 
 def check(spec: SpecLike) -> Program:
@@ -329,6 +331,7 @@ class Model:
         archive: str | Path | None = None,
         outputs: Iterable[Output] = (),
         start: Result | Start | Literal['previous'] | None = 'previous',
+        lazy: Callable[[Result], Mapping[str, Source]] | None = None,
     ) -> Result:
         """Hand the built model to a solver and solve it.
 
@@ -390,6 +393,22 @@ class Model:
                 which the solver completes and repairs. Where a solver takes
                 values for an LP and no gain from them is known, the solve
                 warns.
+            lazy: Called at each incumbent the search finds, with the
+                incumbent as a [`Result`][] — its
+                [`primal`][specsolve._answer.result.Result.primal], its
+                objective, and the search's bound as
+                ``record.dual_bound`` — to return the rows that cut it off:
+                new rows of the model's parameter tables and new labels of its
+                dimensions, keyed as *sources* are, or nothing to accept it.
+                The solver adds the rows the model gains with them, during the
+                same search, so a cut family declared as a constraint over a
+                dimension whose labels come from data grows as the search
+                runs. The rows may add rows and nothing else: no column, no
+                bound, no objective term and no row the model already has.
+                ``gurobi`` only, on a mixed-integer model; the answer's
+                [`lazy_rows`][specsolve._answer.result.Result.lazy_rows] says
+                where rows were added. The build is not changed:
+                [`update`][] with the rows makes them part of it.
 
         Returns:
             The solution, holding this model.
@@ -403,18 +422,23 @@ class Model:
                 lacking its dimensions, a basis status outside the five words, a
                 basis alone for a mixed-integer model, a start that lands on
                 no coordinate, or values for an LP that the solver cannot
-                take.
+                take. With *lazy*: a solver without a search that takes
+                rows, a model with no integer variable, an *archive*, or
+                rows that change more than the rows the model has.
             LayoutError: An *archive* directory that already holds something,
                 refused before the solve.
+            DataError: Rows *lazy* returned that attaching refuses, or under
+                a name the spec does not declare.
         """
         self._clock.start()
-        return self._solve(SolveOptions.of(solver_name, solver_options, also_record, outputs), start, archive)
+        return self._solve(SolveOptions.of(solver_name, solver_options, also_record, outputs), start, archive, lazy)
 
     def _solve(
         self,
         options: SolveOptions,
         start: Result | Start | Literal['previous'] | None = 'previous',
         archive: str | Path | None = None,
+        lazy: Callable[[Result], Mapping[str, Source]] | None = None,
     ) -> Result:
         """[`solve`][] with its options already checked; starts no clock, so its laps run on from the build or update.
 
@@ -431,15 +455,20 @@ class Model:
         else:
             refuse_unknown_start(start, self._program)
             read = start
-        solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
+        if lazy is not None:
+            _refuse_a_lazy_solve(self._standing('to hand over').tables.is_discrete, out)
+        solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read, lazy=lazy is not None)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
-        vectors = solver.run(model.tables, basis='basis' in options.outputs)
+        hook = None if lazy is None else self._lazy(model, lazy, options.solver_name)
+        vectors = solver.run(model.tables, basis='basis' in options.outputs, lazy=hook)
         self._clock.lap('solve')
         self._solved = vectors.status
         solved = readback.result(
             model, vectors, options.solver_name, partial(expression_node, self._spec), options.outputs
         )
+        if hook is not None:
+            solved = replace(solved, _lazy_rows=hook.coordinates())
         answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
         answered = replace(answered, _answer=replace(answered._answer, metrics=self._metrics(self._clock.run)))
@@ -447,6 +476,18 @@ class Model:
             answered = self._archive(out, answered)
         self._clock.next_run()
         return answered
+
+    def _lazy(self, model: BuiltModel, lazy: Callable[[Result], Mapping[str, Source]], solver_name: str) -> Lazy:
+        """*lazy* between the solver and the caller: each incumbent read off *model*, and the model built again with the rows returned."""
+
+        def build(tidied: Mapping[str, pl.DataFrame]) -> BuiltModel:
+            _, attached = attach_sources(self._program, tidied, self._clock.lap)
+            return Assembly(attached, Measured(), self._clock.lap).run()
+
+        def read(answer: SolveAnswer) -> Result:
+            return readback.result(model, answer, solver_name, partial(expression_node, self._spec))
+
+        return Lazy(self._program, model, lazy, build, read, dict(self._tidied), self._clock)
 
     def _read_start(self, start: Start) -> dict[str, dict[str, pl.LazyFrame]]:
         """*start*'s tables read against this build, as a solver takes them; a closed model is refused before its names."""
@@ -479,6 +520,7 @@ class Model:
         solver_options: Mapping[str, object] | None,
         *,
         start: Result | Mapping[str, Mapping[str, pl.LazyFrame]] | Literal['previous'] | None = 'previous',
+        lazy: bool = False,
     ) -> tuple[sinks.Solver, bool]:
         """[`solve`][] up to the run, lapped as ``handoff``: the solver, and whether it was loaded again.
 
@@ -490,7 +532,8 @@ class Model:
         model = self._standing('to hand over')
         matched = None if start is None or isinstance(start, str) else readback.matched_start(model, start, solver_name)
         lap('handoff', 'match')
-        self.check_sink(solver_name)
+        if (refused := sinks.refusal(model.tables, solver_name, lazy=lazy)) is not None:
+            raise SpecsolveError(refused)
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
@@ -774,6 +817,21 @@ class Model:
         return False
 
 
+def _refuse_a_lazy_solve(discrete: bool, archive: Path | None) -> None:
+    """Refuse ``lazy=`` where no search runs to call it, or where an archive's sources would not hold the rows it adds."""
+    if not discrete:
+        raise SpecsolveError(
+            'lazy= adds rows at each incumbent of a branch-and-bound search, and this model has no integer '
+            'variable, so no search runs and the rows would never be asked for. Append them to the sources and '
+            'solve again, as examples/benders does.'
+        )
+    if archive is not None:
+        raise SpecsolveError(
+            'archive= writes the sources this answer solves from again, and the rows lazy= adds are not in them. '
+            'Solve without archive=, then update() the model with the rows and archive that solve.'
+        )
+
+
 def _no_infeasible_subsystem_message(solver_name: str, discrete: Sequence[str]) -> str:
     """Why an infeasible solve's solver found no subsystem."""
     if discrete and solver_name == 'highs':
@@ -822,6 +880,7 @@ def solve(
     archive: str | Path | None = None,
     outputs: Iterable[Output] = (),
     start: Result | Start | None = None,
+    lazy: Callable[[Result], Mapping[str, Source]] | None = None,
 ) -> Result:
     """Build *spec* and solve it in one call.
 
@@ -837,6 +896,7 @@ def solve(
         archive: As [`Model.solve`][] takes it — a ``.zip``, or a directory.
         outputs: As [`Model.solve`][] takes them.
         start: As [`Model.solve`][] takes it.
+        lazy: As [`Model.solve`][] takes it.
 
     Returns:
         The solution. It owns its tables; the model and the solver are
@@ -850,7 +910,7 @@ def solve(
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
     model = build(spec, sources)
     try:
-        return model._solve(options, start, archive)
+        return model._solve(options, start, archive, lazy)
     finally:
         model.close()
 

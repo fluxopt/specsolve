@@ -82,6 +82,23 @@ class TestWhatGurobiTakes:
             f'{TABLE} says a quadratic constraint is native on Gurobi'
         )
 
+    def test_gurobi_adds_a_row_at_an_incumbent_during_its_search(self, model):
+        """``cbLazy`` at ``MIPSOL`` under ``LazyConstraints``, the one place the ``lazy_rows`` capability needs."""
+        m = model()
+        x = m.addVars(2, lb=0, ub=10, vtype=gurobipy.GRB.INTEGER)
+        m.setObjective(x[0] + 2 * x[1], gurobipy.GRB.MAXIMIZE)
+        m.Params.LazyConstraints = 1
+
+        def callback(searched, where):
+            if where == gurobipy.GRB.Callback.MIPSOL and sum(searched.cbGetSolution([x[0], x[1]])) > 3 + 1e-6:
+                searched.cbLazy(x[0] + x[1] <= 3)
+
+        m.optimize(callback)
+        assert m.Status == gurobipy.GRB.OPTIMAL
+        assert m.ObjVal == pytest.approx(6.0), (
+            f'{TABLE} says Gurobi takes rows during its search: x1 = 3 under x0 + x1 <= 3'
+        )
+
     def test_both_quadratic_parts_take_a_matrix_through_their_bulk_method(self, model):
         """`addSOS` has no bulk form and the quadratic parts do, measured through the matrix APIs this package calls."""
         m = model()

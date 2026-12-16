@@ -57,6 +57,11 @@ model.check_sink('gurobi')
 The full table is
 [what each sink takes](../reference/api.md#what-each-sink-takes).
 
+## Add rows during the search
+
+`lazy=` adds rows at each incumbent of a mixed-integer search on `gurobi`:
+[Adding cuts while a mixed-integer solve runs](cuts-during-a-search.md).
+
 ## Write the model to a file
 
 For a solver specsolve does not run, write the model. The suffix picks the

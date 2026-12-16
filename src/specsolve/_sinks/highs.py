@@ -34,6 +34,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from specsolve._sinks.solver import LazyHook
     from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
 
 
@@ -198,7 +199,7 @@ class Highs(Solver):
         hint.valid = True
         _accepted(h, h.setBasis(hint), 'the basis')
 
-    def _solve(self, tables: SinkTables) -> SolveStatus:
+    def _solve(self, tables: SinkTables, lazy: LazyHook | None) -> SolveStatus:
         """``run()``; a ``kError`` leaves the status unset, so on a quadratic model it is refused here."""
         import highspy
 

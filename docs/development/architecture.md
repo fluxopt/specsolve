@@ -48,6 +48,8 @@ flowchart TB
         TABLES --> LPS["_sinks/writers.py<br/>a file, chosen by suffix<br/>.lp · .mps"]
         TABLES --> DIRECT["_sinks/, a solver<br/>the matrix in one call → the solver, chosen by name<br/>highs (ships) · gurobi · xpress (extras)"]
         DIRECT --> SOL["_answer/result.py<br/>joined by label, never dense"]
+        DIRECT <-->|"lazy=: an incumbent out, rows in"| LAZY["_lazy.py<br/>the caller's rows, built again by the engine<br/>and compared with the last build"]
+        LAZY --> ENGINE
     end
 
     SOL --> ANS["<b>Result</b> — the lane runs to the answer<br/>objective · primal · dual · activity · evaluate<br/>polars tables you can join"]
@@ -444,6 +446,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
+| `_lazy.py` | a solve's `lazy=` function: each incumbent read back for the caller, and the model built again with the rows it returns, into the rows a solver adds during its search |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
 | `_sinks/` | how a built model leaves: a solver by name, a writer by suffix ([README](https://github.com/fluxopt/specsolve/blob/main/src/specsolve/_sinks/README.md)) |

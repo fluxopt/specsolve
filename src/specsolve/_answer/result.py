@@ -302,6 +302,7 @@ class Result:
     _no_dual_ray: str | None = None
     _spec: Spec | None = None
     _sources: Mapping[str, Source] | None = None
+    _lazy_rows: Mapping[str, pl.DataFrame] = field(default_factory=dict)
 
     @property
     def status(self) -> str:
@@ -332,6 +333,15 @@ class Result:
         """The objective value, or ``nan`` when there is no solution."""
         reached = self._answer.record.objective
         return float('nan') if reached is None else reached
+
+    @property
+    def lazy_rows(self) -> Mapping[str, pl.DataFrame]:
+        """Per constraint a ``lazy=`` hook added rows to during the solve, the coordinate of each, ``(dims…)`` in the order added.
+
+        Empty for a solve with no hook, and for a result read from an
+        archive, which a solve with a hook does not write.
+        """
+        return self._lazy_rows
 
     @property
     def spec(self) -> Spec | None:

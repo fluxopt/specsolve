@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 #: What a model may need a sink to have.
 Capability = Literal[
-    'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective', 'quadratic_constraint'
+    'integrality', 'sos', 'quadratic_objective', 'nonconvex_quadratic_objective', 'quadratic_constraint', 'lazy_rows'
 ]
 
 #: Every capability, in the order a refusal names them, as it reads in a sentence.
@@ -28,6 +28,7 @@ CAPABILITIES: Mapping[Capability, str] = {
     'quadratic_objective': 'a quadratic objective',
     'nonconvex_quadratic_objective': 'a nonconvex quadratic objective',
     'quadratic_constraint': 'a quadratic constraint',
+    'lazy_rows': 'rows added during the search (`lazy=`)',
 }
 
 
@@ -62,8 +63,8 @@ class Capabilities:
         return None
 
 
-def required(tables: SinkTables) -> frozenset[Capability]:
-    """What the built model in *tables* needs a sink to have.
+def required(tables: SinkTables, *, lazy: bool = False) -> frozenset[Capability]:
+    """What the built model in *tables* needs a sink to have, and ``lazy_rows`` where the solve is given *lazy*.
 
     Read off what was built: a square the data prices at zero, an integer
     variable no column is built for, or a set with no members asks for
@@ -76,5 +77,6 @@ def required(tables: SinkTables) -> frozenset[Capability]:
         'quadratic_objective': tables.quad.height,
         'quadratic_constraint': tables.qmatrix.height,
         'sos': tables.sos.height,
+        'lazy_rows': lazy,
     }
     return frozenset(capability for capability, present in built.items() if present)

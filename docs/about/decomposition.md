@@ -32,7 +32,7 @@ The structure of the model decides the method.
 | blocks tied together by a few rows, such as a shared emissions cap | Lagrangian decomposition | — |
 | many blocks under a shared limit, each with choices that can be listed | column generation | — |
 | a subproblem with a convex quadratic part | generalized Benders decomposition | — |
-| an integer decision made once, solved in one branch-and-bound | Benders decomposition with lazy constraints | — |
+| an integer decision made once, solved in one branch-and-bound | Benders decomposition with lazy constraints | [Adding cuts while a mixed-integer solve runs](../howto/cuts-during-a-search.md) |
 | one large linear model with blocks along time, for a parallel solver | a file that marks each block | — |
 
 ## The whole model is the oracle

@@ -169,7 +169,7 @@ class _Answering(Solver):
     def _start(self, given: Any) -> None:
         pass
 
-    def _solve(self, tables: SinkTables) -> SolveStatus:
+    def _solve(self, tables: SinkTables, lazy: object) -> SolveStatus:
         return self._status
 
     def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
