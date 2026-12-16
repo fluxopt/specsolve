@@ -582,7 +582,7 @@ def _tables_over(
     window cuts the table a single solve attaches. A table short of a column it
     is cut on is left out.
     """
-    found = {**_parameters_over(program, sources, dim, labels), **_label_tables_over(program, sources, dim)}
+    found = {**_parameters_over(program, sources, dim, labels), **_table_sources_over(program, sources, dim)}
     windowed = {
         name: _WindowedTable.of(f"{kind} '{name}'", table, columns, labels)
         for name, (table, columns, kind) in found.items()
@@ -602,7 +602,7 @@ def _parameters_over(
     }
 
 
-def _label_tables_over(
+def _table_sources_over(
     program: Program, sources: Mapping[str, Source], dim: str
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
     """Each dimension's tuples or mapping *sources* gives as a table, with its columns over *dim*, where it has one."""
