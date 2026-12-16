@@ -3,7 +3,7 @@
 Hand a model to a decomposition solver, such as GCG's Dantzig–Wolfe, with its
 blocks marked from the spec rather than guessed from the matrix.
 [Decomposing a model](../about/decomposition.md) says which method suits which
-model. Every block runs from the `examples/` folder.
+model. Every code example runs from the `examples/` folder.
 
 ## The whole model
 
@@ -104,6 +104,21 @@ listed = [line for line in dec.splitlines()[4:] if not line.startswith(headers)]
 lp = h.getLp()
 print('each row and column listed once:', sorted(listed) == sorted([*lp.row_names_, *lp.col_names_]))
 ```
+
+## How long it takes
+
+Each size is a number of snapshots, cut into one block per day of 24. Each
+row builds the store once and writes it once, with no solver. `write`
+includes cutting the model into blocks, and `.dec MB` is the size of the file
+beside the model.
+
+--8<-- "examples/blocks/timings.md"
+
+The blocks add to the write and to nothing else: at 140,160 snapshots in
+5,840 blocks, the write takes 1.930 s with the blocks against 1.188 s
+without, and the `.dec` holds 7.8 MB. The build takes the same time either
+way. No solve is timed, because the decomposition solver runs outside
+specsolve, and GCG is not part of this environment.
 
 ## What is refused
 
