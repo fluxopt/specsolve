@@ -53,8 +53,8 @@ def decomposed(seed: int, solver_name: str) -> tuple[Any, Any, float]:
     return case, example.generate(case, solver_name), example.full_master(case, solver_name)
 
 
-@pytest.fixture
 def oracle(seed: int, solver_name: str) -> tuple[Any, Any, float]:
+    """``decomposed``, called from the test body so that a loop which raises fails the check rather than erroring."""
     if solver_name == 'gurobi':
         pytest.importorskip('gurobipy', reason='gurobi is not installed here')
     return decomposed(seed, solver_name)
@@ -63,31 +63,31 @@ def oracle(seed: int, solver_name: str) -> tuple[Any, Any, float]:
 @pytest.mark.parametrize('solver_name', SOLVER_NAMES)
 @pytest.mark.parametrize('seed', SEEDS)
 class TestTheWholeModelIsTheOracle:
-    def test_the_objective_matches(self, oracle, solver_name: str) -> None:
-        _, run, truth = oracle
+    def test_the_objective_matches(self, seed: int, solver_name: str) -> None:
+        _, run, truth = oracle(seed, solver_name)
         final = run.steps[-1].restricted
         assert abs(final - truth) <= RELATIVE * abs(truth), (
             f'the last restricted master ({final}) must reach the master over every pattern ({truth}) within 1e-6'
         )
 
-    def test_the_bounds_bracket_it(self, oracle, solver_name: str) -> None:
+    def test_the_bounds_bracket_it(self, seed: int, solver_name: str) -> None:
         """Every restricted master is a restriction of the full one, and Farley's bound sits below it."""
-        _, run, truth = oracle
+        _, run, truth = oracle(seed, solver_name)
         for step, (restricted, bound, *_) in enumerate(run.steps):
             assert restricted >= truth * (1 - RELATIVE), f'step {step}: a restricted master cannot beat the full one'
             assert bound <= truth * (1 + RELATIVE), f'step {step}: the lower bound must not pass the full master'
 
-    def test_the_decision_is_optimal_in_it(self, oracle, solver_name: str) -> None:
+    def test_the_decision_is_optimal_in_it(self, seed: int, solver_name: str) -> None:
         """The rolls the loop chose, pinned in the master over every pattern, cost the optimum."""
-        case, run, truth = oracle
+        case, run, truth = oracle(seed, solver_name)
         with example.pinned(case, run.rolls, solver_name) as pinned:
             assert pinned.has_primal and abs(pinned.objective - truth) <= RELATIVE * abs(truth), (
                 f'the rolls the loop chose must cost the optimum {truth} in the full master'
             )
 
-    def test_every_column_is_valid(self, oracle, solver_name: str) -> None:
+    def test_every_column_is_valid(self, seed: int, solver_name: str) -> None:
         """A column's form of a valid cut: each pattern fits on a roll, and at the last duals none is left to price."""
-        case, run, truth = oracle
+        case, run, truth = oracle(seed, solver_name)
         every = example.every_pattern(case)
         assert all(pattern in every for pattern in run.patterns), 'the loop may only hold a pattern that fits on a roll'
         reduced = example.reduced_costs(case, run.duals)
@@ -101,9 +101,9 @@ class TestTheWholeModelIsTheOracle:
             'the last duals must price the demand at the optimum'
         )
 
-    def test_the_answer_meets_every_row(self, oracle, solver_name: str) -> None:
+    def test_the_answer_meets_every_row(self, seed: int, solver_name: str) -> None:
         """The rolls the loop chose meet every row of the full master, and the pin that says so holds them exactly."""
-        case, run, _ = oracle
+        case, run, _ = oracle(seed, solver_name)
         with example.pinned(case, run.rolls, solver_name) as pinned:
             assert pinned.has_primal, 'the rolls the loop chose must cover every demand'
         with example.pinned(case, run.rolls.with_columns(pl.col('value') / 2), solver_name) as short:
