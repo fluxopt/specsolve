@@ -26,7 +26,7 @@ integer and has a quadratic row:
 import polars as pl
 
 import specsolve as sps
-from examples.generalized_benders.run import MONOLITH, NO_GAP, instance
+from examples.generalized_benders.run import MONOLITH, EXACT, instance
 
 --8<-- "examples/generalized_benders/run.py:whole"
 
@@ -71,13 +71,13 @@ capacity. Capacity enters two rows of the subproblem, so the slope reads the
 
 <!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="generalized-benders" workdir="examples"
-from examples.generalized_benders.run import QUADRATIC_PRICES, SUB, slice_for
+from examples.generalized_benders.run import PRICED, SUB, slice_for
 
 --8<-- "examples/generalized_benders/run.py:cut"
 
 capacity = pl.DataFrame({'line': ['north', 'south'], 'value': [50.0, 50.0]})
 tried = slice_for(SUB, sources, cap_hat=capacity)
-with sps.solve(SUB, tried, solver_name='gurobi', solver_options=QUADRATIC_PRICES) as sub:
+with sps.solve(SUB, tried, solver_name='gurobi', solver_options=PRICED) as sub:
     slope, here = cut_at(sub, capacity)
     print(f'operating cost at 50 each: {sub.objective:.2f}')
 print(slope.sort('line'))
@@ -96,7 +96,7 @@ far gives an upper bound:
 
 <!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="generalized-benders" workdir="examples"
-from examples.generalized_benders.run import EMPTY, LINES, MASTER, Decomposition, Step, appended, built_cost
+from examples.generalized_benders.run import EMPTY, MASTER, Decomposition, Step, appended, built_cost
 
 --8<-- "examples/generalized_benders/run.py:loop"
 
@@ -131,6 +131,19 @@ print(f'highest cut at the whole model capacity: {highest_cut(run, built):.2f}')
 print(f'operating cost there:                    {operating_cost(sources, built):.2f}')
 ```
 <!-- fmt: on -->
+
+## How long it takes
+
+`python examples/generalized_benders/run.py --timings` solves the whole model
+and runs the loop at each number of lines, and splits each run's time by
+specsolve's own clocks:
+
+--8<-- "examples/generalized_benders/timings.md"
+
+The loop does not overtake the whole model at any size measured: at 2 lines
+the whole model takes 0.038 s and the loop 0.594 s. Building takes 0.482 s of
+the loop's time, because each step loads the subproblem into a new Gurobi
+model.
 
 ## What the loop leaves to you
 
