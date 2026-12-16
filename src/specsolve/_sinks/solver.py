@@ -96,6 +96,25 @@ class SolveAnswer:
 
 
 @dataclass(frozen=True)
+class LazyRows:
+    """Rows a solver adds during its search, in CSR over its own column indices, each ``terms sense constant``."""
+
+    #: Row ``r`` owns ``starts[r] : starts[r + 1]`` of *cols* and *coefficients*.
+    starts: Ints
+    cols: Ints
+    coefficients: np.ndarray[tuple[int], np.dtype[np.float64]]
+    #: [`SENSE_CODES`][specsolve._sinks.tables.SENSE_CODES] codes.
+    sense: Ints
+    constant: np.ndarray[tuple[int], np.dtype[np.float64]]
+
+
+#: What a solver calls at each incumbent its search finds: the incumbent's
+#: value per column, its objective and the search's bound, ``None`` where it
+#: has proved none, in; the rows that cut it off out, or ``None`` to accept it.
+type LazyHook = Callable[[np.ndarray, float, float | None], LazyRows | None]
+
+
+@dataclass(frozen=True)
 class InfeasibleSubsystemIndices:
     """An irreducible infeasible subsystem, in the solver's own row and column indices."""
 
@@ -207,15 +226,17 @@ class Solver(ABC):
             self._spans('start', given, self._column_count)
         self._start(given)
 
-    def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
+    def run(self, tables: SinkTables, *, basis: bool = False, lazy: LazyHook | None = None) -> SolveAnswer:
         """Solve what is loaded and read it back, with the [`Basis`][] it ended on where *basis* asks.
 
         Asks the member only for what [`SolveAnswer`][]'s rules let the answer carry.
+        *lazy* is called at each incumbent of the search, and reaches only a
+        member whose [`capabilities`][] take ``lazy_rows``.
 
         Raises:
             SpecsolveError: A solver vector that does not span the model.
         """
-        status = self._solve(tables)
+        status = self._solve(tables, lazy)
         read = self._solution_if_readable(tables, status, basis=basis)
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
         bound = self._dual_bound(tables) if status.is_ok else None
@@ -296,8 +317,13 @@ class Solver(ABC):
         """Hand *given*, whose span is checked, to the solver: a basis in its own statuses, or the values given; ``None`` discards the last solve's work and keeps the model."""
 
     @abstractmethod
-    def _solve(self, tables: SinkTables) -> SolveStatus:
-        """Solve what is loaded and say how it ended, reading nothing back."""
+    def _solve(self, tables: SinkTables, lazy: LazyHook | None) -> SolveStatus:
+        """Solve what is loaded and say how it ended, reading nothing back.
+
+        A member that takes ``lazy_rows`` adds the rows *lazy* returns at each
+        incumbent before accepting it, and raises what *lazy* raised. Any
+        other is never given one.
+        """
 
     @abstractmethod
     def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:

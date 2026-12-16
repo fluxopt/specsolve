@@ -1,0 +1,46 @@
+description: >-
+  The Benders master with an integer decision: capacity is built in whole
+  modules. Both cut families are declared once and grow during the master's
+  one branch-and-bound search, from rows a lazy= hook returns.
+dimensions:
+  generator: {dtype: str, description: "generating units to size"}
+  cut: {dtype: int, description: "optimality cuts gathered so far"}
+  fcut: {dtype: int, description: "feasibility cuts gathered so far"}
+parameters:
+  invest: {dims: [generator], description: "cost of a unit of capacity"}
+  module: {dims: [generator], description: "the capacity one module adds"}
+  cut_const: {dims: [cut], description: "intercept of an optimality cut"}
+  cut_slope: {dims: [cut, generator], description: "how an optimality cut prices capacity"}
+  fcut_const: {dims: [fcut], description: "intercept of a feasibility cut"}
+  fcut_slope: {dims: [fcut, generator], description: "how a feasibility cut prices capacity"}
+variables:
+  modules:
+    description: how many modules to build, the integer decision
+    dims: [generator]
+    domain: integer
+    bounds: {lower: 0, upper: 10}
+  cap:
+    description: the capacity those modules give, which is all the subproblem sees
+    dims: [generator]
+    bounds: {lower: 0}
+  theta:
+    description: the master's estimate of what operating that capacity will cost
+    dims: []
+    bounds: {lower: 0}
+constraints:
+  sizing:
+    description: capacity comes in whole modules
+    dims: [generator]
+    expression: cap == module * modules
+  optimality_cut:
+    description: what operating a capacity costs, as the subproblem has reported it so far
+    dims: [cut]
+    expression: theta >= cut_const + sum(cut_slope * cap, over=generator)
+  feasibility_cut:
+    description: a capacity that cannot be operated at all is ruled out
+    dims: [fcut]
+    expression: sum(fcut_slope * cap, over=generator) <= fcut_const
+objective:
+  sense: minimize
+  description: what the capacity costs to build, plus the estimate of running it
+  expression: sum(cap * invest) + theta

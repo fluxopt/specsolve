@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(api): a function passed as lazy= adds cut rows at each incumbent of one Gurobi branch-and-bound search ([#2409](https://github.com/fluxopt/specsolve/issues/2409))
 - docs(about): a page says which decomposition method suits which model, and how the whole model checks a decomposed answer ([#2411](https://github.com/fluxopt/specsolve/pull/2411))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))

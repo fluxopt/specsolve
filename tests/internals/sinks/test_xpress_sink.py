@@ -23,7 +23,7 @@ def _tables(spec: Any, sources: Any) -> Any:
 def _solved(**attributes: int) -> Any:
     """What `Xpress._solve` reads off a problem whose solve left *attributes*."""
     problem = SimpleNamespace(optimize=lambda: None, attributes=SimpleNamespace(**attributes))
-    return Xpress._solve(SimpleNamespace(handle=problem), None)  # type: ignore[arg-type]
+    return Xpress._solve(SimpleNamespace(handle=problem), None, None)  # type: ignore[arg-type]
 
 
 class TestWhatXpressTakesAndAnswers:

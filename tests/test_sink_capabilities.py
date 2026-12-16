@@ -34,6 +34,8 @@ class TestWhatEachSinkDeclares:
     def test_the_lp_writer_carries_what_it_writes(self):
         """What the format declares is the writer's, not the reader's: HiGHS parses neither set nor quadratic row."""
         capabilities = WRITERS['.lp'].capabilities
-        assert capabilities.supports == set(CAPABILITIES), 'every section the language can reach is emitted now'
+        assert capabilities.supports == set(CAPABILITIES) - {'lazy_rows'}, (
+            'every section the language can reach is emitted now, and a file holds no search to add rows during'
+        )
         assert 'quadratic_constraint' in capabilities.supports, 'the section this branch taught it to write'
         assert capabilities.excludes == ()

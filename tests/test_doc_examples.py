@@ -60,6 +60,7 @@ TRACKED = [
     'docs/development/verification.md',
     'docs/development/architecture.md',
     'examples/benders/README.md',
+    'examples/benders_lazy/README.md',
 ]
 
 #: Names an example may dot into, and the object that decides what is valid.

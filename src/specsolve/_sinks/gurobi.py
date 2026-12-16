@@ -30,6 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
+    from specsolve._sinks.solver import LazyHook
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -195,8 +196,8 @@ class Gurobi(Solver):
             m.setAttr('Start' if self._is_discrete else 'PStart', values)
         m.update()
 
-    def _solve(self, tables: SinkTables) -> SolveStatus:
-        """``optimize``, translating one ``GurobiError``: a caller's ``QCPDual`` on a nonconvex quadratic constraint.
+    def _solve(self, tables: SinkTables, lazy: LazyHook | None) -> SolveStatus:
+        """``optimize``, through [`_lazily`][] where *lazy* is given, translating one ``GurobiError``: a caller's ``QCPDual`` on a nonconvex quadratic constraint.
 
         The wording is read off ``GRB.Status``, so an unlisted status is named too.
         """
@@ -204,7 +205,10 @@ class Gurobi(Solver):
 
         m = self.handle
         try:
-            m.optimize()
+            if lazy is None:
+                m.optimize()
+            else:
+                _lazily(m, lazy)
         except gurobipy.GurobiError as exc:
             if 'not PSD' not in str(exc):
                 raise
@@ -293,6 +297,45 @@ class Gurobi(Solver):
             lower=np.flatnonzero(m.getAttr('IISLB')),
             upper=np.flatnonzero(m.getAttr('IISUB')),
         )
+
+
+def _lazily(m: Any, lazy: LazyHook) -> None:
+    """``optimize`` under ``LazyConstraints``, handing *lazy* each ``MIPSOL`` incumbent and each row it returns to ``cbLazy``.
+
+    gurobipy prints what a callback raises and carries on, so a hook that
+    raised would leave an answer that never saw its rows: the callback keeps
+    the exception, ``terminate`` stops the search, and it is raised here.
+    """
+    import gurobipy
+
+    grb = gurobipy.GRB
+    columns = m.getVars()
+    spelling = [{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES]
+    raised: list[BaseException] = []
+
+    def callback(model: Any, where: int) -> None:
+        if where != grb.Callback.MIPSOL:
+            return
+        try:
+            bound = model.cbGet(grb.Callback.MIPSOL_OBJBND)
+            rows = lazy(
+                np.asarray(model.cbGetSolution(columns), dtype=np.float64),
+                model.cbGet(grb.Callback.MIPSOL_OBJ),
+                bound if abs(bound) < grb.INFINITY else None,
+            )
+            if rows is not None:
+                for at, sense in enumerate(rows.sense.tolist()):
+                    span = slice(int(rows.starts[at]), int(rows.starts[at + 1]))
+                    terms = gurobipy.LinExpr(rows.coefficients[span].tolist(), [columns[c] for c in rows.cols[span]])
+                    model.cbLazy(terms, spelling[sense], float(rows.constant[at]))
+        except BaseException as exc:  # kept, since gurobipy only prints it
+            raised.append(exc)
+            model.terminate()
+
+    m.Params.LazyConstraints = 1
+    m.optimize(callback)
+    if raised:
+        raise raised[0]
 
 
 def _completed(m: Any, tables: SinkTables, senses: Any, constant: Any, grb: Any) -> None:

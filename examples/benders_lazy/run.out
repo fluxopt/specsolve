@@ -1,0 +1,11 @@
+ 0  feasibility  objective     0.00  bound none yet  wind 0, gas 0       upper undispatchable
+ 1  feasibility  objective     0.00  bound none yet  wind 0, gas 0       upper undispatchable
+ 2  feasibility  objective     0.00  bound none yet  wind 0, gas 0       upper undispatchable
+ 3  feasibility  objective     0.00  bound     0.00  wind 0, gas 0       upper undispatchable
+ 4  optimality   objective  6781.23  bound  5933.57  wind 0, gas 120     upper 16878.75
+ 5  accepted     objective 16878.75  bound  5933.57  wind 0, gas 120     upper 16878.75
+ 6  accepted     objective 16449.59  bound  5933.57  wind 17, gas 100    upper 16449.59
+
+optimum 16449.59 in one search: 7 incumbents, rows added {'feasibility_cut': 4, 'optimality_cut': 1}
+
+the whole model: 16449.59, difference 7.3e-12
