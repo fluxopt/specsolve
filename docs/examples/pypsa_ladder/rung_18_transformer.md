@@ -108,7 +108,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\overline{\sigma}`$ | `Transformer_s_max_pu` over $`\Xi \times \mathcal{T} \times \mathcal{M}`$ — most flow either way, per unit of nominal apparent power |
 | $`\sigma^{\mathrm{nom}}`$ | `Transformer_s_nom` over $`\Xi \times \mathcal{M}`$ — nominal apparent power |
 | $`\mathrm{ext}^{\sigma}`$ | `Transformer_s_nom_extendable` over $`\mathcal{M}`$ — whether the nominal apparent power is a decision |
-| $`\overline{\sigma}^{\mathrm{nom}}`$ | `Transformer_s_nom_max` over $`\Xi \times \mathcal{M}`$ — most nominal apparent power an extendable transformer may be built at |
+| $`\overline{\sigma}^{\mathrm{nom}}`$ | `Transformer_s_nom_max` over $`\Xi \times \mathcal{M}`$, `absent` where the data has no row — most nominal apparent power an extendable transformer may be built at. One without a cap has no row here |
 | $`\underline{\sigma}^{\mathrm{nom}}`$ | `Transformer_s_nom_min` over $`\Xi \times \mathcal{M}`$ — least nominal apparent power an extendable transformer may be built at |
 | $`\sigma^{\mathrm{nom,set}}`$ | `Transformer_s_nom_set` over $`\mathcal{M}`$, `absent` where the data has no row — a given nominal apparent power for an extendable transformer. One without a value has no row here |
 | $`\sigma^{\mathrm{set}}`$ | `Transformer_s_set` over $`\Xi \times \mathcal{T} \times \mathcal{M}`$, `absent` where the data has no row — a given flow schedule. A transformer without one has no row here |
@@ -659,7 +659,9 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         description: whether the nominal apparent power is a decision
       Transformer_s_nom_max:
         dims: [scenario, transformer]
-        description: most nominal apparent power an extendable transformer may be built at
+        missing: absent
+        description: most nominal apparent power an extendable transformer may be built at. One without a
+          cap has no row here
       Transformer_s_nom_min:
         dims: [scenario, transformer]
         description: least nominal apparent power an extendable transformer may be built at
@@ -785,7 +787,7 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         where: Transformer_s_nom_extendable AND Transformer_active_asset AND Transformer_s_nom_max
         expression: Transformer_s_nom_ext <= Transformer_s_nom_max
         description: '`Transformer-ext-s_nom-upper` — the chosen build is at most its cap in every scenario.
-          A cap of infinity is no row'
+          One without a cap has no row'
       Transformer_ext_s_upper:
         dims: [scenario, snapshot, transformer]
         where: Transformer_s_nom_extendable AND Transformer_active
@@ -1109,7 +1111,6 @@ ca2,true
 
 ```csv
 scenario,transformer,value
-base,bc,inf
 base,ca,40.0
 base,ca2,40.0
 ```

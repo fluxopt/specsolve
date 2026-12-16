@@ -100,7 +100,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\overline{\mathrm{s}}`$ | `Line_s_max_pu` over $`\mathcal{K} \times \Xi \times \mathcal{T}`$ — most flow either way, per unit of nominal apparent power |
 | $`\mathrm{s}^{\mathrm{nom}}`$ | `Line_s_nom` over $`\mathcal{K} \times \Xi`$ — nominal apparent power |
 | $`\mathrm{ext}^{s}`$ | `Line_s_nom_extendable` over $`\mathcal{K}`$ — whether the nominal apparent power is a decision |
-| $`\overline{\mathrm{s}}^{\mathrm{nom}}`$ | `Line_s_nom_max` over $`\mathcal{K} \times \Xi`$ — most nominal apparent power an extendable line may be built at |
+| $`\overline{\mathrm{s}}^{\mathrm{nom}}`$ | `Line_s_nom_max` over $`\mathcal{K} \times \Xi`$, `absent` where the data has no row — most nominal apparent power an extendable line may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{s}}^{\mathrm{nom}}`$ | `Line_s_nom_min` over $`\mathcal{K} \times \Xi`$ — least nominal apparent power an extendable line may be built at |
 | $`\mathrm{on}^{f}`$ | `Link_active` over $`\mathcal{L} \times \mathcal{T}`$ — whether a link is active in a snapshot's period. It is PyPSA's `active`, data prep |
 | $`\mathrm{com}^{f}`$ | `Link_committable` over $`\mathcal{L}`$ — whether flow is gated by an on/off status decision |
@@ -125,7 +125,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\overline{\sigma}`$ | `Transformer_s_max_pu` over $`\Xi \times \mathcal{T} \times \mathcal{M}`$ — most flow either way, per unit of nominal apparent power |
 | $`\sigma^{\mathrm{nom}}`$ | `Transformer_s_nom` over $`\Xi \times \mathcal{M}`$ — nominal apparent power |
 | $`\mathrm{ext}^{\sigma}`$ | `Transformer_s_nom_extendable` over $`\mathcal{M}`$ — whether the nominal apparent power is a decision |
-| $`\overline{\sigma}^{\mathrm{nom}}`$ | `Transformer_s_nom_max` over $`\Xi \times \mathcal{M}`$ — most nominal apparent power an extendable transformer may be built at |
+| $`\overline{\sigma}^{\mathrm{nom}}`$ | `Transformer_s_nom_max` over $`\Xi \times \mathcal{M}`$, `absent` where the data has no row — most nominal apparent power an extendable transformer may be built at. One without a cap has no row here |
 | $`\underline{\sigma}^{\mathrm{nom}}`$ | `Transformer_s_nom_min` over $`\Xi \times \mathcal{M}`$ — least nominal apparent power an extendable transformer may be built at |
 | $`\mathrm{w}^{y}`$ | `period_weight_objective` over $`\mathcal{Y}`$ — PyPSA's `investment_period_weightings.objective` — what a period's cost weighs. PyPSA reads it only under `multi_investment_periods`. Otherwise you feed one in data prep, whatever the column contains (`optimize.py:231-233`, `:293-297`) |
 | $`\pi`$ | `scenario_weight` over $`\Xi`$ — PyPSA's `scenario_weightings.weight` — the probability of a future |
@@ -699,7 +699,9 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         description: whether the nominal apparent power is a decision
       Line_s_nom_max:
         dims: [line, scenario]
-        description: most nominal apparent power an extendable line may be built at
+        missing: absent
+        description: most nominal apparent power an extendable line may be built at. One without a cap has
+          no row here
       Line_s_nom_min:
         dims: [line, scenario]
         description: least nominal apparent power an extendable line may be built at
@@ -806,7 +808,9 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         description: whether the nominal apparent power is a decision
       Transformer_s_nom_max:
         dims: [scenario, transformer]
-        description: most nominal apparent power an extendable transformer may be built at
+        missing: absent
+        description: most nominal apparent power an extendable transformer may be built at. One without a
+          cap has no row here
       Transformer_s_nom_min:
         dims: [scenario, transformer]
         description: least nominal apparent power an extendable transformer may be built at
@@ -914,8 +918,8 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         dims: [line, scenario]
         where: Line_s_nom_extendable AND Line_active_asset AND Line_s_nom_max
         expression: Line_s_nom_ext <= Line_s_nom_max
-        description: '`Line-ext-s_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Line-ext-s_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Line_ext_s_upper:
         dims: [line, scenario, snapshot]
         where: Line_s_nom_extendable AND Line_active
@@ -998,7 +1002,7 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         where: Transformer_s_nom_extendable AND Transformer_active_asset AND Transformer_s_nom_max
         expression: Transformer_s_nom_ext <= Transformer_s_nom_max
         description: '`Transformer-ext-s_nom-upper` — the chosen build is at most its cap in every scenario.
-          A cap of infinity is no row'
+          One without a cap has no row'
       Transformer_ext_s_upper:
         dims: [scenario, snapshot, transformer]
         where: Transformer_s_nom_extendable AND Transformer_active

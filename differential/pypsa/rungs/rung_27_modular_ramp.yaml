@@ -114,7 +114,9 @@ parameters:
     description: whether the nominal power is a decision
   Generator_p_nom_max:
     dims: [generator, scenario]
-    description: most nominal power an extendable generator may be built at
+    missing: absent
+    description: most nominal power an extendable generator may be built at. One without a cap has no
+      row here
   Generator_p_nom_min:
     dims: [generator, scenario]
     description: least nominal power an extendable generator may be built at
@@ -238,7 +240,8 @@ parameters:
     description: whether the nominal power is a decision
   Link_p_nom_max:
     dims: [link, scenario]
-    description: most nominal power an extendable link may be built at
+    missing: absent
+    description: most nominal power an extendable link may be built at. One without a cap has no row here
   Link_p_nom_min:
     dims: [link, scenario]
     description: least nominal power an extendable link may be built at
@@ -367,7 +370,9 @@ parameters:
     description: whether the nominal internal power is a decision
   Process_p_nom_max:
     dims: [process, scenario]
-    description: most nominal power an extendable process may be built at
+    missing: absent
+    description: most nominal power an extendable process may be built at. One without a cap has no row
+      here
   Process_p_nom_min:
     dims: [process, scenario]
     description: least nominal power an extendable process may be built at
@@ -596,7 +601,7 @@ constraints:
     where: Generator_p_nom_extendable AND Generator_active_asset AND Generator_p_nom_max
     expression: Generator_p_nom_ext <= Generator_p_nom_max
     description: '`Generator-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-      A cap of infinity is no row'
+      One without a cap has no row'
   Generator_fix_p_lower:
     dims: [generator, scenario, snapshot]
     where: not Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -685,8 +690,8 @@ constraints:
     dims: [link, scenario]
     where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
     expression: Link_p_nom_ext <= Link_p_nom_max
-    description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-      of infinity is no row'
+    description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Link_fix_p_lower:
     dims: [link, scenario, snapshot]
     where: not Link_p_nom_extendable AND not Link_committable AND Link_active
@@ -773,8 +778,8 @@ constraints:
     dims: [process, scenario]
     where: Process_p_nom_extendable AND Process_active_asset AND Process_p_nom_max
     expression: Process_p_nom_ext <= Process_p_nom_max
-    description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A
-      cap of infinity is no row'
+    description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Process_p_nom_modularity:
     dims: [process]
     where: Process_p_nom_extendable AND Process_p_nom_mod > 0 AND Process_active_asset

@@ -115,8 +115,8 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\mathrm{c}^{\mathrm{cap}}`$ | `Generator_capital_cost` over $`\mathcal{G} \times \Xi`$ — cost of one unit of nominal power for the modelled horizon (PyPSA's `periodized_cost`), data prep. It is `overnight_cost` as an annuity over `lifetime` at `discount_rate`, times `nyears`, where `overnight_cost` is given, and `capital_cost` where it is not. Both add `fom_cost` (`components.py:1157-1178`, `costs.py:102-203`) |
 | $`\mathrm{W}`$ | `Generator_capital_weight` over $`\mathcal{G}`$ — the sum of period weights a generator is active in. It is PyPSA's `active * period_weighting`, summed, data prep |
 | $`\mathrm{com}`$ | `Generator_committable` over $`\mathcal{G}`$ — whether output is gated by an on/off status decision |
-| $`\overline{\mathrm{E}}`$ | `Generator_e_sum_max` over $`\mathcal{G} \times \Xi`$ — most energy over the horizon: a fuel or emission budget in energy terms. It is infinity where no cap is meant |
-| $`\underline{\mathrm{E}}`$ | `Generator_e_sum_min` over $`\mathcal{G} \times \Xi`$ — least energy over the horizon. It is minus infinity where no floor is meant |
+| $`\overline{\mathrm{E}}`$ | `Generator_e_sum_max` over $`\mathcal{G} \times \Xi`$, `absent` where the data has no row — most energy over the horizon: a fuel or emission budget in energy terms. One without a cap has no row here |
+| $`\underline{\mathrm{E}}`$ | `Generator_e_sum_min` over $`\mathcal{G} \times \Xi`$, `absent` where the data has no row — least energy over the horizon. One without a floor has no row here |
 | $`\mathrm{c}`$ | `Generator_marginal_cost` over $`\mathcal{G} \times \Xi \times \mathcal{T}`$ — cost of one unit of output |
 | $`\mathrm{p}^{\mathrm{curve}}`$ | `Generator_marginal_cost_curve_p` over $`\mathcal{B} \times \mathcal{G}`$, `absent` where the data has no row — the output at each breakpoint of a generator's piecewise `marginal_cost` curve: PyPSA's `p_pu` breakpoints times `p_nom`, data prep. A generator with no curve has no rows |
 | $`\mathrm{c}^{(2)}`$ | `Generator_marginal_cost_quadratic` over $`\mathcal{G} \times \Xi \times \mathcal{T}`$ — cost of the square of one unit of output |
@@ -126,7 +126,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{p}}`$ | `Generator_p_min_pu` over $`\mathcal{G} \times \Xi \times \mathcal{T}`$ — least output, per unit of nominal power |
 | $`\mathrm{p}^{\mathrm{nom}}`$ | `Generator_p_nom` over $`\mathcal{G} \times \Xi`$ — nominal power |
 | $`\mathrm{ext}`$ | `Generator_p_nom_extendable` over $`\mathcal{G}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{p}}^{\mathrm{nom}}`$ | `Generator_p_nom_max` over $`\mathcal{G} \times \Xi`$ — most nominal power an extendable generator may be built at |
+| $`\overline{\mathrm{p}}^{\mathrm{nom}}`$ | `Generator_p_nom_max` over $`\mathcal{G} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable generator may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{p}}^{\mathrm{nom}}`$ | `Generator_p_nom_min` over $`\mathcal{G} \times \Xi`$ — least nominal power an extendable generator may be built at |
 | $`\mathrm{p}^{\mathrm{mod}}`$ | `Generator_p_nom_mod` over $`\mathcal{G}`$, `absent` where the data has no row — the module size a build comes in whole numbers of. No value means the build is continuous |
 | $`\mathrm{p}^{\mathrm{nom,set}}`$ | `Generator_p_nom_set` over $`\mathcal{G}`$, `absent` where the data has no row — a given nominal power for an extendable generator. One without a value has no row here |
@@ -157,7 +157,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{f}}`$ | `Link_p_min_pu` over $`\mathcal{L} \times \Xi \times \mathcal{T}`$ — least flow, per unit of nominal power: negative for a link that carries both ways |
 | $`\mathrm{f}^{\mathrm{nom}}`$ | `Link_p_nom` over $`\mathcal{L} \times \Xi`$ — nominal power |
 | $`\mathrm{ext}^{f}`$ | `Link_p_nom_extendable` over $`\mathcal{L}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$ — most nominal power an extendable link may be built at |
+| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable link may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_min` over $`\mathcal{L} \times \Xi`$ — least nominal power an extendable link may be built at |
 | $`\mathrm{f}^{\mathrm{mod}}`$ | `Link_p_nom_mod` over $`\mathcal{L}`$, `absent` where the data has no row — the module size a build comes in whole numbers of. No value means the build is continuous |
 | $`\mathrm{f}^{\mathrm{nom,set}}`$ | `Link_p_nom_set` over $`\mathcal{L}`$, `absent` where the data has no row — a given nominal power for an extendable link. One without a value has no row here |
@@ -190,7 +190,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{h}}`$ | `StorageUnit_p_min_pu` over $`\Xi \times \mathcal{T} \times \mathcal{S}`$ — most storing, per unit of nominal power and negated |
 | $`\mathrm{h}^{\mathrm{nom}}`$ | `StorageUnit_p_nom` over $`\Xi \times \mathcal{S}`$ — nominal power |
 | $`\mathrm{ext}^{h}`$ | `StorageUnit_p_nom_extendable` over $`\mathcal{S}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{h}}^{\mathrm{nom}}`$ | `StorageUnit_p_nom_max` over $`\Xi \times \mathcal{S}`$ — most nominal power an extendable storage unit may be built at |
+| $`\overline{\mathrm{h}}^{\mathrm{nom}}`$ | `StorageUnit_p_nom_max` over $`\Xi \times \mathcal{S}`$, `absent` where the data has no row — most nominal power an extendable storage unit may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{h}}^{\mathrm{nom}}`$ | `StorageUnit_p_nom_min` over $`\Xi \times \mathcal{S}`$ — least nominal power an extendable storage unit may be built at |
 | $`\mathrm{h}^{\mathrm{nom,set}}`$ | `StorageUnit_p_nom_set` over $`\mathcal{S}`$, `absent` where the data has no row — a given nominal power for an extendable storage unit. One without a value has no row here |
 | $`\rho`$ | `StorageUnit_retention` over $`\Xi \times \mathcal{T} \times \mathcal{S}`$ — share of charge kept over a snapshot. It is PyPSA's `(1 - standing_loss) ** elapsed hours`, data prep |
@@ -210,7 +210,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{e}}`$ | `Store_e_min_pu` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — least energy held, per unit of nominal capacity: negative for a store that may go short |
 | $`\mathrm{e}^{\mathrm{nom}}`$ | `Store_e_nom` over $`\Xi \times \mathcal{V}`$ — nominal energy capacity |
 | $`\mathrm{ext}^{e}`$ | `Store_e_nom_extendable` over $`\mathcal{V}`$ — whether the nominal energy capacity is a decision |
-| $`\overline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_max` over $`\Xi \times \mathcal{V}`$ — most nominal capacity an extendable store may be built at |
+| $`\overline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_max` over $`\Xi \times \mathcal{V}`$, `absent` where the data has no row — most nominal capacity an extendable store may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_min` over $`\Xi \times \mathcal{V}`$ — least nominal capacity an extendable store may be built at |
 | $`\mathrm{e}^{\mathrm{nom,set}}`$ | `Store_e_nom_set` over $`\mathcal{V}`$, `absent` where the data has no row — a given nominal capacity for an extendable store. One without a value has no row here |
 | $`\eta^{e,+}`$ | `Store_efficiency_dispatch` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — share of the energy drawn down that reaches the bus |
@@ -1256,11 +1256,13 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether output is gated by an on/off status decision
       Generator_e_sum_max:
         dims: [generator, scenario]
-        description: 'most energy over the horizon: a fuel or emission budget in energy terms. It is infinity
-          where no cap is meant'
+        missing: absent
+        description: 'most energy over the horizon: a fuel or emission budget in energy terms. One without
+          a cap has no row here'
       Generator_e_sum_min:
         dims: [generator, scenario]
-        description: least energy over the horizon. It is minus infinity where no floor is meant
+        missing: absent
+        description: least energy over the horizon. One without a floor has no row here
       Generator_marginal_cost:
         dims: [generator, scenario, snapshot]
         description: cost of one unit of output
@@ -1299,7 +1301,9 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether the nominal power is a decision
       Generator_p_nom_max:
         dims: [generator, scenario]
-        description: most nominal power an extendable generator may be built at
+        missing: absent
+        description: most nominal power an extendable generator may be built at. One without a cap has no
+          row here
       Generator_p_nom_min:
         dims: [generator, scenario]
         description: least nominal power an extendable generator may be built at
@@ -1447,7 +1451,8 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether the nominal power is a decision
       Link_p_nom_max:
         dims: [link, scenario]
-        description: most nominal power an extendable link may be built at
+        missing: absent
+        description: most nominal power an extendable link may be built at. One without a cap has no row here
       Link_p_nom_min:
         dims: [link, scenario]
         description: least nominal power an extendable link may be built at
@@ -1590,7 +1595,9 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether the nominal power is a decision
       StorageUnit_p_nom_max:
         dims: [scenario, storage_unit]
-        description: most nominal power an extendable storage unit may be built at
+        missing: absent
+        description: most nominal power an extendable storage unit may be built at. One without a cap has
+          no row here
       StorageUnit_p_nom_min:
         dims: [scenario, storage_unit]
         description: least nominal power an extendable storage unit may be built at
@@ -1675,7 +1682,9 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether the nominal energy capacity is a decision
       Store_e_nom_max:
         dims: [scenario, store]
-        description: most nominal capacity an extendable store may be built at
+        missing: absent
+        description: most nominal capacity an extendable store may be built at. One without a cap has no row
+          here
       Store_e_nom_min:
         dims: [scenario, store]
         description: least nominal capacity an extendable store may be built at
@@ -1862,13 +1871,13 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         where: Generator_e_sum_max AND count(Generator_active, over=snapshot) > 0
         expression: sum(Generator_p * energy_limit_weight, over=snapshot) <= Generator_e_sum_max
         description: '`Generator-e_sum_max` — energy over the horizon, each period weighted by its years,
-          is at most its budget. A budget of infinity is no row, and so is a generator active in no snapshot'
+          is at most its budget. One without a budget has no row, and nor has a generator active in no snapshot'
       Generator_e_sum_min:
         dims: [generator, scenario]
         where: Generator_e_sum_min AND count(Generator_active, over=snapshot) > 0
         expression: sum(Generator_p * energy_limit_weight, over=snapshot) >= Generator_e_sum_min
         description: '`Generator-e_sum_min` — energy over the horizon, each period weighted by its years,
-          is at least its floor. A floor of minus infinity is no row, and so is a generator active in no snapshot'
+          is at least its floor. One without a floor has no row, and nor has a generator active in no snapshot'
       Generator_ext_p_lower:
         dims: [generator, scenario, snapshot]
         where: Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -1885,7 +1894,7 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         where: Generator_p_nom_extendable AND Generator_active_asset AND Generator_p_nom_max
         expression: Generator_p_nom_ext <= Generator_p_nom_max
         description: '`Generator-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-          A cap of infinity is no row'
+          One without a cap has no row'
       Generator_ext_p_upper:
         dims: [generator, scenario, snapshot]
         where: Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -1977,8 +1986,8 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         dims: [link, scenario]
         where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
         expression: Link_p_nom_ext <= Link_p_nom_max
-        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Link_ext_p_upper:
         dims: [link, scenario, snapshot]
         where: Link_p_nom_extendable AND not Link_committable AND Link_active
@@ -2049,7 +2058,7 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         where: StorageUnit_p_nom_extendable AND StorageUnit_active_asset AND StorageUnit_p_nom_max
         expression: StorageUnit_p_nom_ext <= StorageUnit_p_nom_max
         description: '`StorageUnit-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-          A cap of infinity is no row'
+          One without a cap has no row'
       StorageUnit_ext_p_store_lower:
         dims: [scenario, snapshot, storage_unit]
         where: StorageUnit_ext
@@ -2137,8 +2146,8 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         dims: [scenario, store]
         where: Store_e_nom_extendable AND Store_active_asset AND Store_e_nom_max
         expression: Store_e_nom_ext <= Store_e_nom_max
-        description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Store_ext_e_upper:
         dims: [scenario, snapshot, store]
         where: Store_e_nom_extendable AND Store_active
@@ -2665,8 +2674,8 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
                 },
             ),
             'Transformer_phase_shift_varying': per_component('Transformer', varying_, bool),
-            'Transformer_phase_shift_min': per_component('Transformer', transformers['phase_shift_min']),
-            'Transformer_phase_shift_max': per_component('Transformer', transformers['phase_shift_max']),
+            'Transformer_phase_shift_min': finite(per_component('Transformer', transformers['phase_shift_min'])),
+            'Transformer_phase_shift_max': finite(per_component('Transformer', transformers['phase_shift_max'])),
             'Transformer_phase_shift_fixed': long('Transformer', dense),
         }
 
@@ -2914,21 +2923,13 @@ wind,1.0
 
 ```csv
 generator,scenario,value
-coal,base,inf
 diesel,base,70.0
-gas,base,inf
-solar,base,inf
-wind,base,inf
 ```
 
 `Generator_e_sum_min.csv`
 
 ```csv
 generator,scenario,value
-coal,base,-inf
-diesel,base,-inf
-gas,base,-inf
-solar,base,-inf
 wind,base,40.0
 ```
 
@@ -2947,9 +2948,6 @@ wind,base,1.0
 
 ```csv
 generator,scenario,value
-coal,base,inf
-diesel,base,inf
-gas,base,inf
 solar,base,40.0
 wind,base,80.0
 ```
@@ -3098,7 +3096,6 @@ wire,base,1.0
 ```csv
 link,scenario,value
 cable,base,30.0
-wire,base,inf
 ```
 
 `Link_p_nom_min.csv`
@@ -3186,7 +3183,6 @@ pump,1.0
 
 ```csv
 scenario,storage_unit,value
-base,ice,inf
 base,pump,30.0
 ```
 
@@ -3240,7 +3236,6 @@ tank,1.0
 
 ```csv
 scenario,store,value
-base,keg,inf
 base,tank,80.0
 ```
 
