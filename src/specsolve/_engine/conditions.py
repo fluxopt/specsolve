@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from specsolve._engine.scope import Scope
 
 
-def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) -> pl.LazyFrame:
+def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Expression | None) -> pl.LazyFrame:
     """The coordinate product over *dims* where *where* holds, with the positions a caller sorts by.
 
     A joining condition over some of *dims* is evaluated over their product
@@ -74,7 +74,7 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Exp
                 if attached.parameter_rows[read.name]:
                     queried[atom] = _passing(scope, atom, read)
                 else:
-                    out[atom] = not _false_without_a_row(program.Mask(atom), read.name, scope)
+                    out[atom] = not _false_without_a_row(atom, read.name, scope)
     with in_memory():
         counts = collected_all(queried.values())
     for atom, passed in zip(queried, counts, strict=True):
@@ -102,7 +102,7 @@ def _parameter_read(atom: program.Expression) -> program.ParameterReference | No
 def _passing(scope: Scope, atom: program.Expression, read: program.ParameterReference) -> pl.LazyFrame:
     """How many rows of *atom*'s parameter it holds at, read over the parameter's own table as one value."""
     own = scope.attached.parameters[read.name]
-    joined, holds = query_condition(scope, own, program.Mask(atom), read.dims, read.name)
+    joined, holds = query_condition(scope, own, atom, read.dims, read.name)
     return joined.filter(holds.fill_null(value=False)).select(pl.len())
 
 
@@ -121,7 +121,7 @@ def _settled(scope: Scope, atom: program.Expression, passed: int) -> bool | None
     assert read is not None, 'only a test of a parameter by name is settled from its own table'
     everywhere = scope.attached.product_size(read.dims)
     count = passed
-    if not _false_without_a_row(program.Mask(atom), read.name, scope):
+    if not _false_without_a_row(atom, read.name, scope):
         count += everywhere - scope.attached.parameter_rows[read.name]
     if not count:
         return False
@@ -129,20 +129,20 @@ def _settled(scope: Scope, atom: program.Expression, passed: int) -> bool | None
 
 
 def query_condition(
-    scope: Scope, table: pl.LazyFrame, mask: program.Mask, dims: tuple[str, ...], carried: str | None = None
+    scope: Scope, table: pl.LazyFrame, where: program.Expression, dims: tuple[str, ...], carried: str | None = None
 ) -> tuple[pl.LazyFrame, pl.Expr]:
     """*table* with the condition's leaves joined on, and the condition as a boolean expression.
 
     *table* already holds parameter *carried* under [`PublicColumn.VALUE`][specsolve._names.PublicColumn.VALUE]. A name on the ``AND``
-    spine whose absence alone makes the mask false is inner- or semi-joined.
+    spine whose absence alone makes *where* false is inner- or semi-joined.
     No join maintains order: its reader verifies it ([`in_position_order`][]).
     """
-    names = {name for a in mask.conjuncts if (name := _name_tested(a)) is not None}
-    certain = frozenset(name for name in names if _false_without_a_row(mask, name, scope))
+    names = {name for a in program.conjuncts(where) if (name := _name_tested(a)) is not None}
+    certain = frozenset(name for name in names if _false_without_a_row(where, name, scope))
     query = _ConditionQuery(scope, table, dims, certain)
     if carried is not None:
         query.once(InternalColumn.WHERE_PARAMETER, carried, lambda f, column: f.rename({PublicColumn.VALUE: column}))
-    condition = query.condition(mask.root)
+    condition = query.condition(where)
     return query.table, condition
 
 
@@ -253,12 +253,12 @@ class _ConditionQuery:
             case program.Translate(operand=operand, along=along, offset=int() as offset, dims=dims):
                 on = scope.in_dimension_order(dims)
                 return self._joined_as_false_where_absent(
-                    f'shift {along}', lambda a: _translated(scope, program.Mask(operand), along, offset, on, a), on
+                    f'shift {along}', lambda a: _translated(scope, operand, along, offset, on, a), on
                 )
             case program.Join(operand=operand, columns=columns, dims=dims):
                 on = scope.in_dimension_order(dims)
                 return self._joined_as_false_where_absent(
-                    f'at {columns.name}', lambda a: _joined(scope, program.Mask(operand), columns, a), on
+                    f'at {columns.name}', lambda a: _joined(scope, operand, columns, a), on
                 )
             case program.Defined(operand=program.Label(column=program.Column() as column) as label):
                 read = self._join_table(column.table, label.dims, None if label.tests_tuples else column.name)
@@ -385,12 +385,12 @@ def _counted(scope: Scope, count: program.Count, alias: str) -> pl.LazyFrame:
     """How many combinations of labels along ``over`` the condition admits, per coordinate of the rest."""
     dims = scope.in_dimension_order(count.operand.dims)
     keys = [d for d in dims if d not in count.over]
-    surviving = narrowed(scope, dims, program.Mask(count.operand))
+    surviving = narrowed(scope, dims, count.operand)
     return surviving.group_by(keys).agg(pl.len().alias(alias)) if keys else surviving.select(pl.len().alias(alias))
 
 
 def _translated(
-    scope: Scope, operand: program.Mask, along: str, offset: int, on: tuple[str, ...], alias: str
+    scope: Scope, operand: program.Expression, along: str, offset: int, on: tuple[str, ...], alias: str
 ) -> pl.LazyFrame:
     """Where *operand* holds *offset* coordinates back along *along*, true-only: the vacated end has no row."""
     assert along in on, f"a shift along '{along}' is read at a table carrying it"
@@ -399,7 +399,7 @@ def _translated(
     return grouping.remap(passed.with_columns(pl.lit(value=True).alias(alias)), [alias], on, moved=moved)
 
 
-def _joined(scope: Scope, operand: program.Mask, columns: program.JoinColumns, alias: str) -> pl.LazyFrame:
+def _joined(scope: Scope, operand: program.Expression, columns: program.JoinColumns, alias: str) -> pl.LazyFrame:
     """Where *operand* holds at the coordinate the table maps each one to, true-only: an unmapped one has no row."""
     dims = scope.in_dimension_order(operand.dims)
     table, passed = mapping(scope.attached.tables, columns), narrowed(scope, dims, operand).select(*dims)
@@ -448,15 +448,15 @@ def _name_tested(atom: program.Expression) -> str | None:
     return None
 
 
-def _false_without_a_row(mask: program.Mask, name: str, scope: Scope) -> bool:
-    """Whether *mask* is false where *name* has no row, so a join may drop that coordinate.
+def _false_without_a_row(where: program.Expression, name: str, scope: Scope) -> bool:
+    """Whether *where* is false where *name* has no row, so a join may drop that coordinate.
 
     A missing value can still fail a conjunct, as ``installed > 0`` does under ``missing: 0``.
     """
     fill = missing_value(scope.program, name)
     if fill is None:
         return True
-    return any(_false_at(atom, fill) for atom in mask.conjuncts if _name_tested(atom) == name)
+    return any(_false_at(atom, fill) for atom in program.conjuncts(where) if _name_tested(atom) == name)
 
 
 def _false_at(atom: program.Expression, fill: float) -> bool:
@@ -536,7 +536,7 @@ def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl
             scope.admitted[key] = _spread(scope, dims, condition_dims, admitted(scope, condition_dims, condition))
         else:
             keys, position = dims or (InternalColumn.UNIT,), InternalColumn.ENTRY_POSITION
-            kept = narrowed(scope, dims, condition).select(*keys, _position(scope, dims).alias(position))
+            kept = narrowed(scope, dims, condition.root).select(*keys, _position(scope, dims).alias(position))
             scope.admitted[key] = in_position_order(kept.pipe(collected), position).select(*keys).rechunk()
     return scope.admitted[key]
 

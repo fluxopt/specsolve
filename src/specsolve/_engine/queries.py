@@ -668,7 +668,7 @@ class _ExpressionQuery:
                 return replace(x, unclaimed=(*x.unclaimed, Presence(claimed, on, of=('condition', when))))
             x = x.written_out(self.scope)
             join_columns = tuple(dict.fromkeys((*x.keys, *on)))
-            complement = narrowed(self.scope, on, ~when)
+            complement = narrowed(self.scope, on, program.fold(program.Not(when.root)))
             if not join_columns:
                 marks = [
                     f.with_columns(pl.lit(True).alias(InternalColumn.PRESENT)).select(InternalColumn.PRESENT)
@@ -681,9 +681,9 @@ class _ExpressionQuery:
 
         def kept(p: Term) -> Term:
             presences = tuple(relaxed(x) for x in p.presences)
-            region = both_regions(p.region, when)
+            region = both_regions(p.region, when.root)
             if claimed is None:
-                joined, condition = query_condition(self.scope, p.table, when, p.dims)
+                joined, condition = query_condition(self.scope, p.table, when.root, p.dims)
                 table = joined.filter(condition.fill_null(value=False)).select(*p.dims, *p.carried)
                 return replace(p, table=table, presences=presences, region=region)
             shared = tuple(d for d in p.dims if d in on)

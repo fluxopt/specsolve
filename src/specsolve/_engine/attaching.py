@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec import program
-from mathspec.program import MissingBy, assumption_message
+from mathspec.program import And, MissingBy, Not, assumption_message, fold
 
 from specsolve._attached import label_product
 from specsolve._clock import untimed
@@ -96,9 +96,8 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
     """
     scope = Scope(program, attached, {})
     for name, assumption in program.assumptions.items():
-        failing = ~assumption.holds
-        if assumption.where is not None:
-            failing = failing & assumption.where
+        fails = Not(assumption.holds.root)
+        failing = fold(fails if assumption.where is None else And(fails, assumption.where.root))
         dims = scope.in_dimension_order(failing.dims)
         if rules_out(assumption.where, attached) or any(not attached.dimensions[d].size for d in dims):
             continue
@@ -132,8 +131,8 @@ def specialized(compiled: program.Program, attached: AttachedSources) -> program
     def where(entry: program.Variable | program.Constraint) -> program.Mask | None:
         if entry.where is None:
             return None
-        kept = program.Mask(_substituted(entry.where.root, settled))
-        return None if _holds(kept, value=True) else kept
+        kept = program.fold(_substituted(entry.where.root, settled))
+        return None if _holds(kept, value=True) else program.Mask(kept)
 
     def rewritten(e: program.Expression | None) -> program.Expression | None:
         return None if e is None else _regions_specialized(e, settled)
@@ -155,7 +154,7 @@ def specialized(compiled: program.Program, attached: AttachedSources) -> program
 
 def rules_out(where: program.Mask | None, attached: AttachedSources) -> bool:
     """Whether the data settled *where* false at every coordinate, so nothing it gates is read."""
-    return where is not None and _holds(program.Mask(_substituted(where.root, attached.settled)), value=False)
+    return where is not None and _holds(program.fold(_substituted(where.root, attached.settled)), value=False)
 
 
 def is_empty(entry: program.Variable | program.Constraint, attached: AttachedSources) -> bool:
@@ -176,9 +175,9 @@ def _conditions(compiled: program.Program) -> list[program.Mask]:
     return [*(e.where for e in entries if e.where is not None), *regions]
 
 
-def _holds(mask: program.Mask, *, value: bool) -> bool:
-    """Whether *mask* is the literal *value*; constructing a mask simplifies the literals in it."""
-    return isinstance(mask.root, program.Constant) and mask.root.value is value
+def _holds(condition: program.Expression, *, value: bool) -> bool:
+    """Whether *condition*, folded, is the literal *value*."""
+    return isinstance(condition, program.Constant) and condition.value is value
 
 
 def _substituted(node: program.Expression, settled: Mapping[program.Expression, bool]) -> program.Expression:
@@ -200,11 +199,11 @@ def _regions_specialized(e: program.Expression, settled: Mapping[program.Express
     """*e* with each ``cases:`` region specialized, a named expression where it is read."""
     if isinstance(e, program.Cases):
         regions = tuple(
-            program.Region(when, _regions_specialized(r.value, settled))
+            program.Region(program.Mask(when), _regions_specialized(r.value, settled))
             for r in e.regions
-            if not _holds(when := program.Mask(_substituted(r.when.root, settled)), value=False)
+            if not _holds(when := program.fold(_substituted(r.when.root, settled)), value=False)
         )
-        if len(regions) == 1 and _holds(regions[0].when, value=True):
+        if len(regions) == 1 and _holds(regions[0].when.root, value=True):
             return regions[0].value
         return replace(e, regions=regions)
     children = {
