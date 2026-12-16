@@ -1,6 +1,7 @@
 """Benders decomposition with lazy constraints: one branch-and-bound search over an integer master.
 
     pixi run python examples/benders_lazy/run.py
+    pixi run python examples/benders_lazy/run.py --timings
 
 The master builds capacity in whole modules, so it is a mixed-integer model.
 It is solved once: ``lazy=`` hands each incumbent the search finds to a
@@ -13,11 +14,20 @@ holds the modules, the capacity and the two cut families; the subproblem is
 and its rows of the two parameter tables.
 
 The page docs/howto/cuts-during-a-search.md runs the sections marked below.
+``--timings`` times three runs at a ladder of sizes, the whole model, the
+re-solve loop of examples/benders and one ``lazy=`` search, and writes the
+table the page includes to ``timings.md``.
 """
 
 from __future__ import annotations
 
+import argparse
+import os
+import statistics
+import subprocess
+import time
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -33,10 +43,10 @@ MONOLITH = HERE / 'monolith.yaml'
 
 
 # --8<-- [start:instance]
-def instance(seed: int) -> dict[str, pl.DataFrame]:
-    """Four snapshots and two generators, drawn from *seed*: wind is cheap to run and rarely there, gas always there and dear."""
+def instance(seed: int, size: int = 4) -> dict[str, pl.DataFrame]:
+    """*size* snapshots and two generators, drawn from *seed*: wind is cheap to run and rarely there, gas always there and dear."""
     rng = np.random.default_rng(seed)
-    snapshots, generators = [0, 1, 2, 3], ['wind', 'gas']
+    snapshots, generators = list(range(size)), ['wind', 'gas']
     wind = rng.uniform(0.05, 1.0, len(snapshots))
     return {
         'snapshot': pl.DataFrame({'snapshot': snapshots}),
@@ -58,6 +68,11 @@ def instance(seed: int) -> dict[str, pl.DataFrame]:
 # --8<-- [end:instance]
 
 # --8<-- [start:cuts]
+#: HiGHS fixes its threads at a process's first solve, so only ``--timings``, a process of its own, sets one.
+HIGHS: dict[str, object] = {}
+#: ``MIPGap: 0`` for an exact optimum, one thread for one search on every machine.
+GUROBI = {'MIPGap': 0.0, 'Threads': 1}
+
 EMPTY = {
     'cut': [],
     'fcut': [],
@@ -112,7 +127,7 @@ class Cuts:
         """The rows that cut *incumbent* off: an optimality cut off the prices, a feasibility cut off ``dual_ray``, or none."""
         capacity = incumbent.primal('cap').select('generator', 'value')
         theta = incumbent.primal('theta')['value'].item()
-        answer = self.sub.update({'cap_hat': capacity}).solve()
+        answer = self.sub.update({'cap_hat': capacity}).solve(solver_options=HIGHS)
         if answer.has_primal:
             slope = times(answer.dual('capacity'), self.sources['avail'], 'generator')
             here = times(slope, capacity, None).item()
@@ -158,19 +173,22 @@ class Decomposed:
     #: Per cut family that gained rows, the coordinates added.
     lazy_rows: dict[str, pl.DataFrame]
     cuts: dict[str, pl.DataFrame]
+    #: The subproblem's and the master's clocks and counters, over the whole run.
+    spent: list[sps.types.Metrics]
 
 
 def decompose(sources: dict[str, pl.DataFrame]) -> Decomposed:
-    """The master solved once, a ``Cuts`` as its lazy function; ``MIPGap: 0`` for an exact optimum, one thread for one search on every machine."""
+    """The master solved once, a ``Cuts`` as its lazy function."""
     zero = sources['generator'].with_columns(value=pl.lit(0.0))
     with (
         sps.build(SUB, declared(SUB, sources, cap_hat=zero)) as sub,
         sps.build(MASTER, declared(MASTER, sources, **EMPTY)) as master,
     ):
         cuts = Cuts(sources, sub)
-        answer = master.solve(solver_name='gurobi', solver_options={'MIPGap': 0.0, 'Threads': 1}, lazy=cuts)
+        answer = master.solve(solver_name='gurobi', solver_options=GUROBI, lazy=cuts)
         capacity = answer.primal('cap').select('generator', 'value')
-        return Decomposed(answer.objective, capacity, cuts.incumbents, dict(answer.lazy_rows), cuts.tables())
+        spent = [sub.metrics(), master.metrics()]
+        return Decomposed(answer.objective, capacity, cuts.incumbents, dict(answer.lazy_rows), cuts.tables(), spent)
 
 
 def report(found: Decomposed) -> None:
@@ -236,6 +254,87 @@ def checked(sources: dict[str, pl.DataFrame], found: Decomposed) -> Checks:
 # --8<-- [end:checks]
 
 
+def resolve(sources: dict[str, pl.DataFrame]) -> Decomposed:
+    """The re-solve loop of examples/benders with the same ``Cuts``: the master solved to its optimum, cut, and solved again."""
+    zero = sources['generator'].with_columns(value=pl.lit(0.0))
+    with (
+        sps.build(SUB, declared(SUB, sources, cap_hat=zero)) as sub,
+        sps.build(MASTER, declared(MASTER, sources, **EMPTY)) as master,
+    ):
+        cuts = Cuts(sources, sub)
+        answer = master.solve(solver_name='gurobi', solver_options=GUROBI)
+        while cuts(answer):
+            tables = cuts.tables()
+            labels = {'cut': tables['cut_const']['cut'].to_list(), 'fcut': tables['fcut_const']['fcut'].to_list()}
+            answer = master.update({**tables, **labels}).solve(solver_name='gurobi', solver_options=GUROBI)
+        capacity = answer.primal('cap').select('generator', 'value')
+        spent = [sub.metrics(), master.metrics()]
+        return Decomposed(answer.objective, capacity, cuts.incumbents, {}, cuts.tables(), spent)
+
+
+def whole(sources: dict[str, pl.DataFrame]) -> list[sps.types.Metrics]:
+    """The whole model solved once, its clocks and counters."""
+    with sps.solve(MONOLITH, sources, solver_options=HIGHS) as answer:
+        assert answer.metrics is not None, 'a solve records its metrics'
+        return [answer.metrics]
+
+
+RUNS = {
+    'whole model': whole,
+    're-solve loop': lambda sources: resolve(sources).spent,
+    'one `lazy=` search': lambda sources: decompose(sources).spent,
+}
+BUILD = ('load', 'tidy', 'attach', 'build', 'handoff')
+OTHER = ('readback', 'write', 'archive')
+COLUMNS = ('build', 'solve', 'other specsolve', 'outside specsolve', 'total')
+
+
+def timed(run, sources: dict[str, pl.DataFrame]) -> tuple[list[sps.types.Metrics], dict[str, float]]:
+    """*run* on *sources*: its metrics, and its seconds per column, read off the models' clocks and one wall clock."""
+    started = time.perf_counter()
+    spent = run(sources)
+    total = time.perf_counter() - started
+    seconds = {
+        'build': sum(getattr(m, f'{phase}_seconds') for m in spent for phase in BUILD),
+        'solve': sum(m.solve_seconds for m in spent),
+        'other specsolve': sum(getattr(m, f'{phase}_seconds') for m in spent for phase in OTHER),
+    }
+    return spent, {**seconds, 'outside specsolve': total - sum(seconds.values()), 'total': total}
+
+
+def timings(sizes: list[int], repeats: int) -> str:
+    """The table ``timings.md`` holds: each run at each size, each cell the median of *repeats* runs after one warm-up."""
+    load = os.getloadavg()[0]
+    lines = [
+        '| snapshots | run | rows \N{MULTIPLICATION SIGN} cols | models | solves | ' + ' | '.join(COLUMNS) + ' |',
+        '|---:|---|---:|---:|---:|' + '---:|' * len(COLUMNS),
+    ]
+    for size in sizes:
+        sources = instance(0, size)
+        for name, run in RUNS.items():
+            timed(run, sources)
+            seen = [timed(run, sources) for _ in range(repeats)]
+            spent = seen[-1][0]
+            largest = max(spent, key=lambda m: m.rows * m.columns)
+            cells = [statistics.median(s[column] for _, s in seen) for column in COLUMNS]
+            spread = ', '.join(
+                f'{c} {min(s[c] for _, s in seen):.3f}-{max(s[c] for _, s in seen):.3f}' for c in COLUMNS
+            )
+            print(f'{size:>8} {name:20} min-max: {spread}', flush=True)
+            lines.append(
+                f'| {size:,} | {name} | {largest.rows:,} \N{MULTIPLICATION SIGN} {largest.columns:,} | {len(spent)} '
+                f'| {sum(m.solves for m in spent)} | ' + ' | '.join(f'{cell:.3f}' for cell in cells) + ' |'
+            )
+    commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True, cwd=HERE).stdout
+    lines.append('')
+    lines.append(
+        f'Seed 0 at commit `{commit.strip()}`; HiGHS {version("highspy")} for the whole model and the subproblem, '
+        f'Gurobi {version("gurobipy")} for the master, one thread each; the median of {repeats} runs after one '
+        f'warm-up; load average {load:.2f} at the start.'
+    )
+    return '\n'.join(lines) + '\n'
+
+
 def main() -> None:
     """The lazy solve of seed 0, against the same problem solved in one plan."""
     sources = instance(0)
@@ -246,4 +345,13 @@ def main() -> None:
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--timings', action='store_true', help='time the ladder and write timings.md')
+    parser.add_argument('--sizes', type=int, nargs='+', default=[1_000, 4_000, 16_000, 64_000, 256_000, 1_024_000])
+    parser.add_argument('--repeats', type=int, default=5)
+    arguments = parser.parse_args()
+    if arguments.timings:
+        HIGHS['threads'] = 1
+        (HERE / 'timings.md').write_text(timings(arguments.sizes, arguments.repeats))
+    else:
+        main()

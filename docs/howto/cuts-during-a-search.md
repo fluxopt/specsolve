@@ -163,6 +163,25 @@ for what, attempt in attempts.items():
 ```
 <!-- fmt: on -->
 
+## How long it takes
+
+`run.py --timings` solves seed 0 three ways at each number of snapshots. The
+three runs are the whole model, the re-solve loop of
+[examples/benders](https://github.com/fluxopt/specsolve/blob/main/examples/benders/run.py)
+with the same `Cuts`, and one `lazy=` search. Each run's clocks are its
+models' [`metrics`](../reference/api.md#specsolve.types.Model.metrics). The
+build column also holds each `update` and each build at an incumbent. Rows
+and columns are the whole model's, or the subproblem's. The whole model and
+the subproblem are solved by HiGHS, and both masters by Gurobi, since
+`lazy=` needs it. Every solver runs on one thread.
+
+--8<-- "examples/benders_lazy/timings.md"
+
+Up to 4,000 snapshots the whole model is the fastest, at 0.065 s. The
+re-solve loop takes 0.400 s, and one `lazy=` search 0.707 s. Building
+takes most of each loop: 0.450 s of the lazy search's 0.707 s, which builds
+the master again at each incumbent that returns rows.
+
 ## What the loop leaves to you
 
 - **The rows stay in the search.** The build is not changed, so a later
