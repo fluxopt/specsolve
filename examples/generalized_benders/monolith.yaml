@@ -1,0 +1,49 @@
+description: >-
+  Line capacity and its operation in one problem. A line built bigger is more
+  conductors in parallel, so its losses fall as its capacity grows: the loss row
+  is a rotated cone, convex and of degree 2. This is the oracle the
+  decomposition has to reach.
+dimensions:
+  snapshot: {dtype: int, description: "operating periods", ordered: true}
+  line: {dtype: str, description: "lines from a cheap hub, each to its own town"}
+parameters:
+  invest: {dims: [line], description: "cost of a unit of line capacity"}
+  resistance: {dims: [line], description: "losses at full rating, per unit of flow"}
+  import_cost: {dims: [line], description: "cost of energy sent from the hub"}
+  local_cost: {dims: [line], description: "cost of energy made in the town"}
+  load: {dims: [snapshot, line], description: "demand of the town at the end of a line"}
+variables:
+  cap:
+    description: line capacity to build, in whole units
+    dims: [line]
+    domain: integer
+    bounds: {lower: 0, upper: 200}
+  flow:
+    description: energy sent down a line
+    dims: [snapshot, line]
+    bounds: {lower: 0}
+  loss:
+    description: energy a line loses on the way
+    dims: [snapshot, line]
+    bounds: {lower: 0}
+  local:
+    description: energy the town makes itself
+    dims: [snapshot, line]
+    bounds: {lower: 0}
+constraints:
+  rating:
+    description: a line carries no more than its capacity
+    dims: [snapshot, line]
+    expression: flow <= cap
+  losses:
+    description: losses grow with the square of the flow and shrink as the line grows
+    dims: [snapshot, line]
+    expression: loss * cap >= resistance * flow * flow
+  balance:
+    description: what arrives, plus what the town makes, covers its load
+    dims: [snapshot, line]
+    expression: local + flow - loss >= load
+objective:
+  sense: minimize
+  description: what the lines cost to build, plus what serving the towns costs
+  expression: sum(cap * invest) + sum(flow * import_cost) + sum(local * local_cost)

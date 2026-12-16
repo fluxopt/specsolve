@@ -1,0 +1,46 @@
+description: >-
+  The generalized Benders subproblem: operate the lines at a capacity someone
+  else chose. The town's own generation keeps it feasible at any capacity, which
+  it has to, because a solve with a quadratic row returns no certificate of
+  infeasibility to cut with.
+dimensions:
+  snapshot: {dtype: int, description: "operating periods", ordered: true}
+  line: {dtype: str, description: "lines from a cheap hub, each to its own town"}
+parameters:
+  resistance: {dims: [line], description: "losses at full rating, per unit of flow"}
+  import_cost: {dims: [line], description: "cost of energy sent from the hub"}
+  local_cost: {dims: [line], description: "cost of energy made in the town"}
+  load: {dims: [snapshot, line], description: "demand of the town at the end of a line"}
+  cap_hat: {dims: [line], description: "the capacity the master proposed, fixed here"}
+variables:
+  flow:
+    description: energy sent down a line
+    dims: [snapshot, line]
+    bounds: {lower: 0}
+  loss:
+    description: energy a line loses on the way
+    dims: [snapshot, line]
+    bounds: {lower: 0}
+  local:
+    description: energy the town makes itself
+    dims: [snapshot, line]
+    bounds: {lower: 0}
+constraints:
+  rating:
+    description: a line carries no more than the proposed capacity
+    dims: [snapshot, line]
+    expression: flow <= cap_hat
+  losses:
+    description: >-
+      losses grow with the square of the flow and shrink as the line grows; the
+      proposed capacity multiplies the loss, so this row's prices enter the cut too
+    dims: [snapshot, line]
+    expression: loss * cap_hat >= resistance * flow * flow
+  balance:
+    description: what arrives, plus what the town makes, covers its load
+    dims: [snapshot, line]
+    expression: local + flow - loss >= load
+objective:
+  sense: minimize
+  description: cost of serving the towns at the proposed capacity
+  expression: sum(flow * import_cost) + sum(local * local_cost)

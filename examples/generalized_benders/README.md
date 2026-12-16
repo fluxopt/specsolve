@@ -1,0 +1,1 @@
+Solving a model with a quadratic subproblem by generalized Benders: [the how-to](https://github.com/fluxopt/specsolve/blob/main/docs/howto/decompose-generalized-benders.md) runs this folder's `run.py`.
