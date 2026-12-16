@@ -91,10 +91,10 @@ for scenario, model in subproblems(sources, start).items():
 ```
 <!-- fmt: on -->
 
-The first capacity serves `low` and `mid`. In both, one more unit of `base`
-saves 213 and one more unit of `peak` saves nothing. It cannot serve `high`,
+The first capacity serves `s0` and `s1`. In both, one more unit of `base`
+saves 213 and one more unit of `peak` saves nothing. It cannot serve `s2`,
 and the feasibility cut asks for at least 172 of capacity in total, which is
-the peak load of `high`.
+the peak load of `s2`.
 
 ## The loop
 
@@ -136,6 +136,20 @@ for run in (multi, single):
 
 `tests/test_lshaped_example.py` makes the same checks on ten seeds with HiGHS
 and three with Gurobi.
+
+## How long it takes
+
+`python examples/lshaped/run.py --timings` times the whole model and both
+variants of the loop at a ladder of sizes, by specsolve's own clocks, and
+writes this table. A size is the number of scenarios. `build` holds every
+model's load, tidy, attach, build and handoff, and `outside specsolve` the
+cut arithmetic and the joins in `run.py`.
+
+--8<-- "examples/lshaped/timings.md"
+
+The loop does not overtake the whole model at any size measured. At 12
+scenarios the whole model takes 0.020 s and multi-cut 1.014 s. Building the
+13 models takes 0.782 s of multi-cut's 1.014 s, and the solver 0.022 s.
 
 ## What the loop leaves to you
 

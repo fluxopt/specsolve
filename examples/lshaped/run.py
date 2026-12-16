@@ -20,6 +20,11 @@ them, because the page runs from ``examples/`` and states its own.
 
 from __future__ import annotations
 
+import argparse
+import os
+import statistics
+import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -37,20 +42,19 @@ MASTER = to_spec(HERE / 'master.yaml')
 
 
 # --8<-- [start:instance]
-def instance(seed: int) -> tuple[dict[str, pl.DataFrame], dict[str, float]]:
+def instance(seed: int, size: int = 3) -> tuple[dict[str, pl.DataFrame], dict[str, float]]:
     """Sources for the whole model, and a first capacity to try, drawn from *seed*.
 
-    Three futures differ in their load and their probability. The first
+    *size* futures differ in their load and their probability. The first
     capacity totals 60 to 100% of the largest load, so the futures with the
     larger loads may have no dispatch at it.
     """
     rng = np.random.default_rng(seed)
-    scenarios, snapshots, generators = ['low', 'mid', 'high'], [0, 1, 2], ['base', 'peak']
+    scenarios, snapshots, generators = [f's{i}' for i in range(size)], [0, 1, 2], ['base', 'peak']
     level = np.sort(rng.integers(80, 200, size=len(scenarios)))
     shape = rng.uniform(0.7, 1.0, size=len(snapshots))
     load = [(s, t, float(round(level[i] * shape[t]))) for i, s in enumerate(scenarios) for t in snapshots]
-    probability = rng.dirichlet(np.ones(len(scenarios))).round(3)
-    probability[-1] = round(1 - probability[:-1].sum(), 3)
+    probability = rng.dirichlet(np.ones(len(scenarios)))
     capex = [float(rng.integers(100, 200)), float(rng.integers(20, 100))]
     opex = [float(rng.integers(5, 20)), float(rng.integers(40, 120))]
     sources = {
@@ -151,6 +155,7 @@ class Run:
     objective: float = float('inf')
     decision: dict[str, float] = field(default_factory=dict)
     dispatch: pl.DataFrame | None = None
+    metrics: list[sps.types.Metrics] = field(default_factory=list)
 
 
 def weights(sources: dict[str, pl.DataFrame]) -> dict[str, float]:
@@ -236,6 +241,7 @@ def decompose(
             capacity = dict(zip(*answer.primal('p_nom').select('generator', 'value'), strict=True))
             if run.objective < float('inf') and run.objective - answer.objective <= 1e-6 * abs(run.objective):
                 break
+        run.metrics = [model.metrics() for model in (*subs.values(), master)]
     for model in subs.values():
         model.close()
     return run
@@ -312,11 +318,83 @@ def main() -> None:
     for run in runs:
         report(run)
         for name, off in check(run, sources).items():
-            print(f'  {name}: off by {off:.1e}')
+            print(f'  {name}: ' + ('holds' if off <= 1e-6 * abs(run.objective) else f'off by {off:.1e}'))
         print()
     multi, single = runs
     print(f'multi-cut took {len(multi.steps)} steps, single-cut {len(single.steps)}')
 
 
+BUILD = ('load', 'tidy', 'attach', 'build', 'handoff')
+
+
+def timed(size: int, variant: str) -> dict[str, object]:
+    """One run at *size* futures, its phases summed over every model it built, by specsolve's own clocks."""
+    sources, start = instance(0, size)
+    began = time.perf_counter()
+    if variant == 'whole model':
+        result = sps.solve(MONOLITH, sources, solver_options=OPTIONS['highs'])
+        metrics = [result.metrics]
+    else:
+        metrics = decompose(sources, start, variant.removesuffix('-cut')).metrics
+    wall = time.perf_counter() - began
+    phases = pl.concat([m.phases for m in metrics]).group_by('phase').agg(pl.col('seconds').sum())
+    seconds = dict(zip(phases['phase'], phases['seconds'], strict=True))
+    build = sum(seconds[phase] for phase in BUILD)
+    solve = seconds['solve']
+    other = sum(seconds.values()) - build - solve
+    largest = max(metrics, key=lambda m: m.rows * m.columns)
+    return {
+        'size': size,
+        'variant': variant,
+        'rows × cols': f'{largest.rows} × {largest.columns}',  # noqa: RUF001 — the multiplication sign is meant
+        'models': len(metrics),
+        'solves': sum(m.solves for m in metrics),
+        'build': build,
+        'solve': solve,
+        'other specsolve': other,
+        'outside specsolve': wall - build - solve - other,
+        'total': wall,
+    }
+
+
+def timings(sizes: list[int], repeats: int) -> None:
+    """Time the whole model and both variants at each size, and write ``timings.md``.
+
+    Each cell is the median over *repeats* runs after one warm-up run. Every
+    solve is single-threaded. HiGHS fixes its thread count at the first solve
+    of a process and answers ``unknown`` to a later solve that asks for
+    another, so only this entry point sets it, before anything solves.
+    """
+    OPTIONS['highs'] = {'threads': 1}
+    load = os.getloadavg()[0]
+    commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    rows = []
+    for size in sizes:
+        for variant in ('whole model', 'multi-cut', 'single-cut'):
+            timed(size, variant)
+            runs = [timed(size, variant) for _ in range(repeats)]
+            row = dict(runs[0])
+            for column in ('build', 'solve', 'other specsolve', 'outside specsolve', 'total'):
+                row[column] = f'{statistics.median(r[column] for r in runs):.3f}'
+            rows.append(row)
+            print(row)
+    header = list(rows[0])
+    table = [f'| {" | ".join(header)} |', f'|{"---|" * len(header)}']
+    table += [f'| {" | ".join(str(row[c]) for c in header)} |' for row in rows]
+    note = (
+        f'Seed 0, base commit `{commit}`, HiGHS with threads=1 on every model, the median of {repeats} '
+        f'run(s) after one warm-up, load average {load:.2f} when the run began. Times in seconds.'
+    )
+    (HERE / 'timings.md').write_text('\n'.join([*table, '', note]) + '\n')
+
+
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description='The L-shaped example, or with --timings its timing ladder.')
+    parser.add_argument('--timings', action='store_true', help='time the whole model and the loop, write timings.md')
+    parser.add_argument('--sizes', type=int, nargs='+', default=[3, 12, 48, 192, 768], help='futures per rung')
+    parser.add_argument('--repeats', type=int, default=5, help='timed runs per cell, after one warm-up')
+    args = parser.parse_args()
+    if args.timings:
+        timings(args.sizes, args.repeats)
+    else:
+        main()
