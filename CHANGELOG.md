@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- docs(howto): a page solves a multi-stage model under random inflows with stochastic dual dynamic programming and checks it against the whole scenario tree ([#2409](https://github.com/fluxopt/specsolve/issues/2409))
+- docs(howto): a page solves a multi-stage model under random inflows with stochastic dual dynamic programming and checks it against the whole scenario tree ([#2415](https://github.com/fluxopt/specsolve/pull/2415))
 - docs(about): a page says which decomposition method suits which model, and how the whole model checks a decomposed answer ([#2411](https://github.com/fluxopt/specsolve/pull/2411))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))
