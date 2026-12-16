@@ -16,7 +16,13 @@ the test runs the checks against the extensive form over many seeds.
 from __future__ import annotations
 
 # --8<-- [start:imports]
+import argparse
+import contextlib
+import io
+import os
 import random
+import subprocess
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -156,7 +162,9 @@ def stage_sources(case: Instance, stage: int) -> dict[str, object]:
 
 
 # --8<-- [start:cut]
-def cut_at(model: sps.types.Model, level: float, solver_name: str) -> tuple[float, float]:
+def cut_at(
+    model: sps.types.Model, level: float, solver_name: str, solver_options: dict[str, object] | None = None
+) -> tuple[float, float]:
     """The cut a stage's *model*, solved from *level*, hands the stage before it: ``(constant, slope)``.
 
     The objective weights every outcome by its probability, so it is the
@@ -164,7 +172,9 @@ def cut_at(model: sps.types.Model, level: float, solver_name: str) -> tuple[floa
     ``level_initial`` enters, sum to its slope there. The constant puts the cut
     through that cost at *level*.
     """
-    answer = model.update({'level_initial': scalar(level)}).solve(solver_name=solver_name)
+    answer = model.update({'level_initial': scalar(level)}).solve(
+        solver_name=solver_name, solver_options=solver_options
+    )
     slope = answer.dual('level_open')['value'].sum()
     return answer.objective - slope * level, slope
 
@@ -193,7 +203,12 @@ class Policy(NamedTuple):
     answers: dict[tuple[str, ...], sps.types.Result]
 
 
-def forward(case: Instance, models: list[sps.types.Model], solver_name: str) -> Policy:
+def forward(
+    case: Instance,
+    models: list[sps.types.Model],
+    solver_name: str,
+    solver_options: dict[str, object] | None = None,
+) -> Policy:
     """Every inflow path, each stage deciding from its cuts: the policy, priced exactly.
 
     One solve per node of the stage before gives every outcome below it. The
@@ -209,7 +224,8 @@ def forward(case: Instance, models: list[sps.types.Model], solver_name: str) -> 
     for stage, model in enumerate(models):
         following = {}
         for history, (weight, level) in layer.items():
-            answer = model.update({'level_initial': scalar(level)}).solve(solver_name=solver_name)
+            model.update({'level_initial': scalar(level)})
+            answer = model.solve(solver_name=solver_name, solver_options=solver_options)
             lower = answer.objective if stage == 0 else lower
             handed = dict(answer.primal('level_end').iter_rows())
             for name, cost in answer.evaluate('spend').iter_rows():
@@ -236,7 +252,7 @@ class Run(NamedTuple):
     metrics: list[sps.types.Metrics]
 
 
-def sddp(case: Instance, solver_name: str = 'highs') -> Run:
+def sddp(case: Instance, solver_name: str = 'highs', solver_options: dict[str, object] | None = None) -> Run:
     """The loop: price the policy forward, add cuts backward, until the bounds meet.
 
     The backward pass runs last stage first, so the cut a stage receives
@@ -250,7 +266,7 @@ def sddp(case: Instance, solver_name: str = 'highs') -> Run:
     trials: list[list[float]] = [[] for _ in range(stages)]
     bounds = []
     for step in range(50):
-        policy = forward(case, models, solver_name)
+        policy = forward(case, models, solver_name, solver_options)
         bounds.append((policy.lower, policy.upper))
         gap = policy.upper - policy.lower
         print(f'step {step:>2}  lower {policy.lower:12.4f}  upper {policy.upper:12.4f}  gap {gap:10.4f}')
@@ -258,7 +274,7 @@ def sddp(case: Instance, solver_name: str = 'highs') -> Run:
             break
         for stage in reversed(range(stages - 1)):
             for level in sorted({level for path, level in policy.levels.items() if len(path) == stage + 1}):
-                cuts[stage] = appended(cuts[stage], *cut_at(models[stage + 1], level, solver_name))
+                cuts[stage] = appended(cuts[stage], *cut_at(models[stage + 1], level, solver_name, solver_options))
                 trials[stage].append(level)
             models[stage].update(cuts[stage])
     tables = [
@@ -347,7 +363,91 @@ def report(case: Instance, run: Run) -> None:
         print(f'stage {stage} took {seen.solver_instances} solver instance(s) in {seen.solves} solves')
 
 
+#: The phases [`Metrics`][specsolve.types.Metrics] counts as building a model, including an update's build work.
+BUILDING = ('load', 'tidy', 'attach', 'build', 'handoff')
+#: The column naming the largest model's size, its sign spelled out for the linter.
+SIZE = 'rows \u00d7 cols'
+
+
+def timed(label: str, stages: int, seconds: float, metrics: list[sps.types.Metrics]) -> dict[str, object]:
+    """One row of the timings table: *metrics* summed over every model a run built, against its wall *seconds*."""
+    phases = pl.concat(seen.phases for seen in metrics).group_by('phase').agg(pl.col('seconds').sum())
+    spent = dict(phases.iter_rows())
+    build = sum(spent[phase] for phase in BUILDING)
+    other = sum(spent.values()) - build - spent['solve']
+    largest = max(metrics, key=lambda seen: seen.rows * seen.columns)
+    return {
+        'size': stages,
+        'run': label,
+        SIZE: f'{largest.rows} \u00d7 {largest.columns}',
+        'models': len(metrics),
+        'solves': sum(seen.solves for seen in metrics),
+        'build': build,
+        'solve': spent['solve'],
+        'other specsolve': other,
+        'outside specsolve': seconds - build - spent['solve'] - other,
+        'total': seconds,
+    }
+
+
+def once(stages: int, options: dict[str, object]) -> list[dict[str, object]]:
+    """The whole model and the loop on seed 0 with *stages* stages, each timed from its specs to its answer."""
+    case = instance(0, stages)
+    start = time.perf_counter()
+    with sps.solve(TREE, tree(case, 0, case.level_initial), solver_options=options) as whole:
+        rows = [timed('whole model', stages, time.perf_counter() - start, [whole.metrics])]
+    start = time.perf_counter()
+    with contextlib.redirect_stdout(io.StringIO()):
+        run = sddp(case, solver_options=options)
+    return [*rows, timed('SDDP', stages, time.perf_counter() - start, run.metrics)]
+
+
+def ladder(sizes: list[int], repeats: int) -> None:
+    """Time each size *repeats* times after one warm-up, and write the medians to ``timings.md``.
+
+    The minimum and maximum of each cell are printed, not written.
+    """
+    load = os.getloadavg()[0]
+    options = {'threads': 1}
+    cells = []
+    for stages in sizes:
+        once(stages, options)
+        runs = pl.concat(pl.DataFrame(once(stages, options)) for _ in range(repeats))
+        timed_columns = ['build', 'solve', 'other specsolve', 'outside specsolve', 'total']
+        keys = ['size', 'run', SIZE, 'models', 'solves']
+        spread = runs.group_by(keys, maintain_order=True).agg(
+            *(pl.col(c).min().alias(f'{c} min') for c in timed_columns),
+            *(pl.col(c).max().alias(f'{c} max') for c in timed_columns),
+        )
+        print(spread)
+        cells.append(runs.group_by(keys, maintain_order=True).agg(pl.col(c).median() for c in timed_columns))
+    table = pl.concat(cells)
+    commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=HERE, capture_output=True, text=True)
+    lines = [
+        '| ' + ' | '.join(table.columns) + ' |',
+        '|' + '---|' * len(table.columns),
+        *(
+            '| ' + ' | '.join(f'{v:.3f}' if isinstance(v, float) else str(v) for v in row) + ' |'
+            for row in table.iter_rows()
+        ),
+        '',
+        f'Seed 0, size = stages. Commit `{commit.stdout.strip()}`, HiGHS with `threads=1` on both sides, '
+        f'median of {repeats} runs after one warm-up, load average {load:.2f} at the start.',
+    ]
+    (HERE / 'timings.md').write_text('\n'.join(lines) + '\n')
+    print('\n'.join(lines))
+
+
 def main() -> None:
+    """``run.py`` prints the example; ``run.py --timings`` times the ladder and writes ``timings.md``."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--timings', action='store_true')
+    parser.add_argument('--sizes', type=int, nargs='+', default=[3, 4, 5, 6, 7, 8])
+    parser.add_argument('--repeats', type=int, default=5)
+    arguments = parser.parse_args()
+    if arguments.timings:
+        ladder(arguments.sizes, arguments.repeats)
+        return
     case = instance(0)
     report(case, sddp(case))
 

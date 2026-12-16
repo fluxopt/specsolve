@@ -130,6 +130,20 @@ checks(case, run, truth)
 `tests/test_sddp_example.py` asserts the same checks over several seeds, with
 HiGHS and with Gurobi.
 
+## How long it takes
+
+The table times the whole model against the loop on seed 0, with more stages
+each row. Each run is timed from its spec to its answer, with HiGHS on one
+thread on both sides. `build` sums the phases that build a model, the build
+work inside each `update` included; `outside specsolve` is the cut arithmetic
+and the Python around it. `python sddp/run.py --timings` writes the table.
+
+--8<-- "examples/sddp/timings.md"
+
+The whole model is faster at every size here: at 4 stages it takes 0.068 s,
+and the loop 1.771 s. The loop spends 1.137 s of that building, most of it in
+the `update` before each of its 99 solves.
+
 ## What the loop leaves to you
 
 These are specific to SDDP. [What specsolve leaves to
