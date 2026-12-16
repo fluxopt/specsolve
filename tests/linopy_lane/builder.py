@@ -109,9 +109,10 @@ def _in_build_order(variables: Mapping[str, program.Variable]) -> tuple[str, ...
 
 
 def _bound(bound: program.Expression | None, ctx: EvaluationContext, open_side: float) -> Any:
-    """A bound as linopy takes it: the literal, the named parameter's array, or *open_side* where it is open.
+    """A bound as linopy takes it: the literal, the named parameter's array, its lookup, or *open_side* where it is open.
 
-    A gap is open under ``missing: absent``; under a value it reads as that value.
+    A gap is open under ``missing: absent``; under a value it reads as that value. A lookup that reaches no
+    row leaves its side open too.
     """
     if bound is None:
         return open_side
@@ -120,7 +121,9 @@ def _bound(bound: program.Expression | None, ctx: EvaluationContext, open_side: 
     if isinstance(bound, program.ParameterReference):
         values = ctx.dataset[bound.name]
         return values.fillna(open_side) if ctx.absent(bound.name) else values
-    msg = f'bounds accept a number or a parameter, and compiling admits nothing else — got {type(bound).__name__}'
+    if isinstance(bound, program.Join):
+        return _eval(bound, ctx).fillna(open_side)
+    msg = f'bounds accept a number, a parameter or its lookup, and compiling admits nothing else — got {type(bound).__name__}'
     raise AssertionError(msg)
 
 
@@ -477,7 +480,8 @@ def _eval(node: program.Expression, ctx: EvaluationContext) -> Any:
     if isinstance(node, program.Join):
         columns = node.columns
         read = _walked_arrays(columns, columns.dropped, ctx)
-        return operator_at(_eval(node.operand, ctx), read, into=columns.dropped_dims)
+        looked = operator_at(_eval(node.operand, ctx), read, into=columns.dropped_dims)
+        return looked if node.fill is None else absence.filled(looked, node.fill)
 
     if isinstance(node, program.Translate):
         return operator_shift(

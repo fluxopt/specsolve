@@ -15,7 +15,7 @@ Each check is an oracle that needs no expected answer:
   build the same coefficients row for row, and the written LP file re-solves to
   that objective.
 - **shuffle**: the rows of a table carry no order, so shuffling every
-  parameter and relation table moves no read and no objective on the relational
+  parameter and mapping table moves no read and no objective on the relational
   lane.
 
 :func:`check` returns the findings rather than raising, so a campaign can count

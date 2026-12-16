@@ -8,7 +8,7 @@ from tests.models import evaluate_on_the_spec
 
 
 class TestWhatAnExpressionReads:
-    def test_a_grouped_sum_relabels_through_a_relation(self):
+    def test_a_grouped_sum_relabels_through_a_mapping(self):
         table = evaluate_on_the_spec('by_node').sort('snapshot', 'node')
         assert table.columns == ['node', 'snapshot', 'value'], (
             'sum(over=generator, by=bus[node]) replaces generator with the node it maps to, '

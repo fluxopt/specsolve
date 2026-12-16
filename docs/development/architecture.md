@@ -485,9 +485,12 @@ The names the code uses for its own parts. The names a caller meets are in
   `_attached.py`). `tidy_sources` checks each source's shape: its columns,
   their types and no null. `encoded` checks its content: its labels are its
   dimensions', no coordinate has two rows, and none lacks one where the spec
-  refuses that. A column of string labels is an `Enum` in the labels' order
-  inside the build, and `readback` returns it as a `String`
-  ([the type of a label](../reference/data.md#the-type-of-a-label)).
+  refuses that. Inside the build, a column of string labels is an `Enum` in
+  the labels' order, and a column over a dimension with members each tuple's
+  position. `readback` returns the `Enum` as a `String` and a position as its
+  tuple's struct
+  ([the type of a label](../reference/data.md#the-type-of-a-label)). The
+  engine reads a member from the dimension's table, never off a label.
 
 **Positions**
 : The product of some dimensions, each coordinate at its row-major position,

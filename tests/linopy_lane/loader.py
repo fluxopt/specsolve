@@ -23,12 +23,12 @@ import xarray as xr
 from mathspec import program as _program
 
 from specsolve._answer.result import tidy_to_pandas
-from specsolve._encoding import labels_of
-from specsolve._messages import coordinate_text, missing_row_message
+from specsolve._messages import coordinate_text, missing_row_message, refused_by_message
+from specsolve._sources import labels_of
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from mathspec import program
 
@@ -122,7 +122,7 @@ def dimension_coords(
             rows = rows.with_columns(pl.col(name).alias(declared.alias))
         if declared.over:
             if declared.missing == 'refused':
-                _refuse_a_missing_row('dimension', name, tidy[name], declared.over, lambda d: d, tidy)
+                _refuse_a_missing_row('dimension', name, tidy[name], declared.over, program, tidy)
             rows = pl.concat([rows, tidy[name].select(*declared.over)], how='horizontal')
         key = list(declared.over or (name,))
         for mapping in program.mappings_of(name):
@@ -170,7 +170,7 @@ def _refuse_a_missing_row(
     name: str,
     rows: pl.DataFrame,
     columns: tuple[str, ...],
-    dim: Callable[[str], str],
+    program: program.Program,
     tidy: Mapping[str, pl.DataFrame],
 ) -> None:
     """Refuse *rows* that hold no row at some combination of *columns*' labels, naming the first.
@@ -180,7 +180,7 @@ def _refuse_a_missing_row(
     """
     if not columns:
         return
-    labels = [tidy[dim(column)].select(pl.col(dim(column)).alias(column)) for column in columns]
+    labels = [labels_of(program, tidy, column).to_frame() for column in columns]
     product = labels[0]
     for table in labels[1:]:
         product = product.join(table, how='cross')
@@ -195,6 +195,7 @@ def load_parameters(
     program: program.Program,
     tidy: Mapping[str, pl.DataFrame],
     master_coords: Mapping[str, pd.Index],
+    tables: Mapping[str, pd.DataFrame],
 ) -> xr.Dataset:
     """Every declared parameter as the dataset this lane builds against, its ``missing:`` applied.
 
@@ -221,8 +222,12 @@ def load_parameters(
         arr = _from_tidy(table, pdef.dims)
         if pdef.dims:
             if pdef.missing == 'refused':
-                _refuse_a_missing_row('parameter', pname, tidy[pname], pdef.dims, lambda d: d, tidy)
-            arr = _onto(arr, {d: master_coords[d] for d in pdef.dims}, pdef)
+                _refuse_a_missing_row('parameter', pname, tidy[pname], pdef.dims, program, tidy)
+            onto = {d: master_coords[d] for d in pdef.dims}
+            if isinstance(pdef.missing, _program.MissingBy):
+                arr = _read_by(program, pname, arr.reindex(onto), pdef.missing, tables, master_coords)
+            else:
+                arr = _onto(arr, onto, pdef)
         arrays[pname] = arr
     return xr.Dataset(arrays)
 
@@ -262,6 +267,50 @@ def _onto(arr: xr.DataArray, onto: Mapping[str, pd.Index], pdef: program.Paramet
     return arr.astype(bool) if flag else arr
 
 
+def _read_by(
+    program: program.Program,
+    name: str,
+    arr: xr.DataArray,
+    missing: program.MissingBy,
+    tables: Mapping[str, pd.DataFrame],
+    master: Mapping[str, pd.Index],
+) -> xr.DataArray:
+    """*arr* with each coordinate it has no value at read by the label its ``missing: {by: ...}`` column gives it.
+
+    The label is the column read as an array over the dimension table's key, so it lines up with *arr* by
+    dimension name. A value fills the coordinate, ``absent`` leaves it NaN (false for a flag), and ``refused``
+    is raised at the first such coordinate in row-major order.
+
+    Raises:
+        DataError: A coordinate whose label reads ``refused``.
+    """
+    dims = [str(d) for d in arr.dims]
+    view = program.dimension_tables[missing.by].view(dims)
+    labels = table_array(tables, master, missing.by, view.key, missing.column)
+
+    def reading(label: object) -> object:
+        return missing.fill.get(label, missing.otherwise) if isinstance(label, str) else missing.otherwise
+
+    def valued(read: object) -> bool:
+        return not isinstance(read, str)
+
+    readings = xr.apply_ufunc(np.vectorize(reading, otypes=[object]), labels).broadcast_like(arr)
+    gap = arr.isnull()
+    refused = (gap & (readings == 'refused')).transpose(*dims)
+    if bool(refused.any()):
+        at = np.argwhere(refused.to_numpy())[0]
+        coordinate: dict[str, object] = {d: master[d][i] for d, i in zip(dims, at, strict=True)}
+        first = labels.sel({str(d): coordinate[str(d)] for d in labels.dims}).item()
+        label = first if isinstance(first, str) else None
+        same = int((refused & (labels == label if label is not None else labels.isnull())).sum())
+        raise DataError(refused_by_message(name, missing.by, missing.column, coordinate_text(coordinate), label, same))
+    written = gap & xr.apply_ufunc(np.vectorize(valued, otypes=[bool]), readings)
+    filled = arr.where(~written, readings.where(written))
+    if program.parameters[name].dtype == 'bool':
+        return filled.fillna(False).astype(bool)
+    return filled.astype(float)
+
+
 def _fill(pdef: program.Parameter, flag: bool) -> Any:
     """What a reindex writes where the data has no row: the declared value, false for a flag, NaN otherwise."""
     if not isinstance(pdef.missing, str) and pdef.missing is not None:
@@ -277,7 +326,7 @@ def _from_tidy(table: pl.DataFrame, dims: Sequence[str]) -> xr.DataArray:
     """
     if not dims:
         return xr.DataArray(table['value'].to_numpy()[0])
-    columns = [table[d].to_numpy() for d in dims]
+    columns = [tidy_to_pandas(table.select(d))[d] for d in dims]
     index = (
         pd.Index(columns[0], name=dims[0]) if len(dims) == 1 else pd.MultiIndex.from_arrays(columns, names=list(dims))
     )

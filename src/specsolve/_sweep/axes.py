@@ -22,7 +22,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
 from specsolve._inputs import as_table
-from specsolve._names import PublicColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sources import (
     declared_dtype_of,
     dimension_labels,
@@ -576,13 +576,15 @@ def _tables_over(
 ) -> dict[str, _WindowedTable]:
     """Each source a window cuts, by name.
 
-    A parameter over *dim* is cut on its *dim* column, and a dimension's tuples
-    or a mapping on every column over *dim*. One number is every window's number and is
+    A parameter over *dim* is cut on its *dim* column; one over a dimension
+    with *dim* among its members on that member's field, copied out beside the
+    struct as a column the parameter's check does not select; and a dimension's
+    tuples or a mapping on every column over *dim*. One number is every window's number and is
     not cut. A mapping or a sequence is spread over all of *labels* first, so a
     window cuts the table a single solve attaches. A table short of a column it
     is cut on is left out.
     """
-    found = {**_parameters_over(program, sources, dim, labels), **_label_tables_over(program, sources, dim)}
+    found = {**_parameters_over(program, sources, dim, labels), **_table_sources_over(program, sources, dim)}
     windowed = {
         name: _WindowedTable.of(f"{kind} '{name}'", table, columns, labels)
         for name, (table, columns, kind) in found.items()
@@ -593,16 +595,24 @@ def _tables_over(
 def _parameters_over(
     program: Program, sources: Mapping[str, Source], dim: str, labels: Sequence[Label]
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
-    """Each parameter over *dim* that *sources* gives as more than one number, as the table a single solve attaches."""
-    listed = {dim: pl.DataFrame({dim: labels})}
-    return {
-        name: (parameter_table(name, parameter, sources[name], listed), (dim,), 'parameter')
-        for name, parameter in program.parameters.items()
-        if dim in parameter.dims and name in sources and not isinstance(sources[name], (bool, int, float))
-    }
+    """Each parameter over *dim*, or over a dimension with *dim* among its members, that *sources* gives as more than one number, as the table a single solve attaches."""
+    listed = {dim: pl.Series(dim, labels)}
+    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
+    for name, parameter in program.parameters.items():
+        if name not in sources or isinstance(sources[name], (bool, int, float)):
+            continue
+        fields = {
+            InternalColumn.LABEL.of(d): pl.col(d).struct.field(dim)
+            for d in parameter.dims
+            if dim in program.dimensions[d].over
+        }
+        if dim in parameter.dims or fields:
+            table = parameter_table(name, parameter, sources[name], listed).with_columns(**fields)
+            found[name] = (table, (dim,) if dim in parameter.dims else tuple(fields), 'parameter')
+    return found
 
 
-def _label_tables_over(
+def _table_sources_over(
     program: Program, sources: Mapping[str, Source], dim: str
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
     """Each dimension's tuples or mapping *sources* gives as a table, with its columns over *dim*, where it has one."""
@@ -611,7 +621,7 @@ def _label_tables_over(
         columns = tuple(column for column, over in declared if over == dim)
         roles = tuple(column for column, _ in declared)
         if columns and name in sources and (table := as_table(sources[name], roles)) is not None:
-            found[name] = (table, columns, 'mapping' if '.' in name else 'dimension')
+            found[name] = (table, columns, 'dimension' if name in program.dimensions else 'mapping')
     return found
 
 

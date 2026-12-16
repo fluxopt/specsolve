@@ -169,6 +169,71 @@ class TestAnUpdateAnswersWhatAFreshBuildAnswers:
             assert model.metrics().solver_instances == 1, 'each update moved only numbers, so the solver stayed loaded'
 
 
+#: A unit's missing capacity read by the label its kind is given: 3 for main, and 0 or nothing for spare.
+BY_KIND = {
+    'dimensions': {'f': {'dtype': 'str'}, 'kind': {'dtype': 'str', 'one_of': ['main', 'spare']}},
+    'mappings': {'f': {'kind': {'dim': 'kind'}}},
+    'parameters': {
+        'cap': {'dims': ['f'], 'missing': {'by': 'f[kind]', 'fill': {'spare': 0}, 'otherwise': 3}},
+        'w': {'dims': ['f']},
+    },
+    'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 10}}},
+    'constraints': {'c': {'dims': ['f'], 'expression': 'x <= cap'}},
+    'objective': {'sense': 'maximize', 'expression': 'sum(x * w)'},
+}
+
+#: The same, with spare read as absent and x built only where the data gave cap a row and ``on`` holds.
+BY_KIND_GIVEN = override(
+    BY_KIND,
+    **{
+        'parameters.cap.missing': {'by': 'f[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 3},
+        'parameters.on': {'dims': ['f'], 'dtype': 'bool'},
+        'variables.x.where': 'cap AND on',
+    },
+)
+
+
+def _by_kind_sources(**more: pl.DataFrame) -> dict[str, Any]:
+    """Every unit main, so each missing capacity reads 3, and cap given at a alone."""
+    return {
+        'f': ['a', 'b', 'c'],
+        'kind': ['main', 'spare'],
+        'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'main', 'main']}),
+        'cap': pl.DataFrame({'f': ['a'], 'value': [4.0]}),
+        'w': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [1.0, 1.0, 1.0]}),
+        **more,
+    }
+
+
+class TestAMissingRowReadByALabelAfterAnUpdate:
+    @pytest.mark.parametrize(
+        ('spec', 'given', 'change'),
+        [
+            pytest.param(
+                BY_KIND,
+                _by_kind_sources(),
+                {'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
+                id='the-mapping-it-reads-the-label-from',
+            ),
+            pytest.param(
+                BY_KIND_GIVEN,
+                _by_kind_sources(
+                    **{'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'main']})},
+                    on=pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [True, True, True]}),
+                ),
+                {'on': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [True, False, True]})},
+                id='another-parameter-while-it-is-kept',
+            ),
+        ],
+    )
+    def test_an_update_answers_what_a_fresh_build_answers(self, spec, given, change):
+        """A missing row follows the mapping it reads a label from, and a bare name the rows the data gave, as at a build."""
+        with sps.solve(spec, {**given, **change}) as reference, sps.build(spec, given) as model:
+            model.solve()
+            updated = model.update(change).solve()
+            assert updated.objective == pytest.approx(reference.objective), 'the update reached a different optimum'
+
+
 #: The option name each sink gives a time limit; `solver_options` is forwarded
 #: verbatim.
 LIMITS = {'highs': 'time_limit', 'gurobi': 'TimeLimit', 'xpress': 'timelimit'}
@@ -340,14 +405,14 @@ class TestWhatAnUpdateTakesAndLeaves:
 
     def test_an_update_that_drops_a_label_refuses_the_unchanged_parameter_still_over_it(self, update_model):
         """`load` is not in the update, but its row at snapshot 3 names a label the dimension no longer has."""
-        with pytest.raises(sps.errors.DataError, match="parameter 'load' has label"):
+        with pytest.raises(sps.errors.DataError, match="parameter 'load' has value"):
             update_model.update({'snapshot': [0, 1, 2]})
 
     @pytest.mark.parametrize(
         ('labels', 'refusal'),
         [
             pytest.param(['gas', 'wind', 'solar'], None, id='reordered'),
-            pytest.param(['wind', 'gas'], "parameter 'cost' has label", id='short-of-a-label'),
+            pytest.param(['wind', 'gas'], "parameter 'cost' has value", id='short-of-a-label'),
         ],
     )
     def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(

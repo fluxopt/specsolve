@@ -33,12 +33,12 @@ class TestADenseParameterTable:
                 dense_sources_dense().with_columns(
                     g=pl.when(pl.int_range(pl.len()) == 7).then(pl.lit('gx')).otherwise('g')
                 ),
-                "dimension 'g' that are not labels of it: 'gx'",
+                "in 'g' that are not 'g' labels: 'gx'",
                 id='a-label-outside-its-dimension',
             ),
             pytest.param(
                 dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
-                "dimension 't' that are not labels of it: 999",
+                "in 't' that are not 't' labels: 999",
                 id='a-label-outside-an-integer-dimension',
             ),
             pytest.param(

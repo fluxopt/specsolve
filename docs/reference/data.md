@@ -60,6 +60,21 @@ with the columns `generator` and `bus`. A value matching no label is refused, a
 tuple is listed once, and a mapping holds one row per label of its subject. An
 alias takes the labels of the dimension it aliases and no source.
 
+**A label of a dimension with members is a struct of its members**, one field
+per member, in the order the members sort in. A parameter over the dimension
+holds that struct in the dimension's column, its fields matched by name and
+each read as a column over its member is. A `dict` is keyed by a tuple of the
+members in that order, and a sequence runs along the tuples in the order the
+dimension lists them.
+
+```python
+units = pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})
+cap = units.select(pl.struct('period', 'plant').alias('unit'), value=pl.Series([1.0, 2.0, 4.0]))
+same_cap = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
+```
+
+A result holds the same struct, and its pandas table one tuple per label.
+
 ## The type of a label
 
 **A `str` label is a `String` wherever you read it.** A dimension's labels
@@ -126,6 +141,8 @@ A reported quotient by zero is absent
 | a table missing a declared dimension column, or `value` | names the columns needed |
 | a dimension's labels, or a column over it, of another type than its `dtype` | names both types, and the `dtype` to declare or the column to convert |
 | a label the dimension does not have | names the parameter and the strays |
+| a column over a dimension with members that is not a struct of exactly its members | names the members, and the `pl.struct` that packs them |
+| a `dict` key over a dimension with members that is not a tuple of one label per member | names the members, in the order the tuple takes them |
 | two rows for one coordinate | |
 | a mapping with two rows for one label of its subject | names the labels |
 | a dimension with members holding one tuple twice | names the tuples |
@@ -133,6 +150,7 @@ A reported quotient by zero is absent
 | a dimension nothing can supply labels for | names both ways to fix it |
 | a column that is not the declared `dtype` | names both, and the entry the data would satisfy |
 | a parameter, a mapping or a dimension with members with no row at a coordinate, under the default `missing: refused` | names the first such coordinate and how many more have no row ([a missing row](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter)) |
+| a parameter with no row at a coordinate whose label reads `refused` under `missing: {by: ...}` | names the first such coordinate, its label, and how many more share it |
 | a `missing: 0` divisor parameter with no row where the spec divides by it | names the parameter and how many rows ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)) |
 | a constant term with no value where its comparison's row is built, from parameters none of which declares a `missing:` value | names the constraint and the parameters |
 
@@ -144,7 +162,7 @@ A reported quotient by zero is absent
 | a table with no rows whose column over a dimension is of another type | read in the declared type |
 | a datetime label in nanoseconds or milliseconds | stored in microseconds |
 | a pandas `datetime64[s]` column, which `pd.to_datetime` gives a date | stored in microseconds |
-| a coordinate with no row, of a parameter declared `missing: absent` or a value | read as its `missing:` says ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)); `diagnostics().sparse_parameters` names the short parameters ([`Diagnostics`](api.md#specsolve.types.Diagnostics)) |
+| a coordinate with no row, of a parameter declared `missing: absent`, a value, or `missing: {by: ...}` | read as its `missing:` says ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)); `diagnostics().sparse_parameters` names the short parameters ([`Diagnostics`](api.md#specsolve.types.Diagnostics)) |
 | a value that is readable and wrong | bound as given |
 
 ## The tables a solve reads
@@ -155,7 +173,7 @@ attaches**, after every check above:
 | Declared | Columns |
 |---|---|
 | a dimension | `<dim>`: each label once, in position order, so a label's row is its position |
-| a parameter | its dimensions, then `value` |
+| a parameter | its dimensions, then `value`; a column over a dimension with members holds a struct of the members |
 | a dimension with members | one column per member, each tuple once |
 | a mapping, as `subject.mapping` | the subject's columns, then one named after the mapping |
 

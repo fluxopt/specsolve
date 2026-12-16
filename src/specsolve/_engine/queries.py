@@ -176,8 +176,16 @@ class QueryBuilder:
             else:
                 subject = f"bound parameter '{name}' of variable '{variable}'"
                 table = self.scope.parameter_join(table, name, v.dims, alias, subject, maintain_order='left')
+        looked: dict[tuple[object, ...], str] = {}
+        for e in (v.lower, v.upper):
+            if isinstance(e, program.Join) and (key := _bound_key(e)) not in looked:
+                looked[key] = InternalColumn.BOUND_PARAMETER.of(len(columns) + len(looked))
+                table = self._looked_up(table, looked[key], e)
 
         def bound(e: program.Expression | None, open_side: float) -> pl.Expr:
+            if isinstance(e, program.Join):
+                read = pl.col(looked[_bound_key(e)]).cast(pl.Float64)
+                return read.fill_null(open_side if e.fill is None else e.fill)
             if e is None:
                 return pl.lit(open_side, dtype=pl.Float64)
             if isinstance(e, program.Constant):
@@ -194,6 +202,25 @@ class QueryBuilder:
         return table.with_columns(
             bound(v.lower, -math.inf).alias(InternalColumn.LB), bound(v.upper, math.inf).alias(InternalColumn.UB)
         )
+
+    def _looked_up(self, table: pl.LazyFrame, alias: str, at: program.Join) -> pl.LazyFrame:
+        """*table* with the bound ``at(parameter, by=…)`` reads under *alias*, null where the lookup reaches no row.
+
+        A missing row of the parameter that a number stands in for is filled
+        before the lookup: left sparse, the lookup would reach nothing there
+        and read the side as open.
+        """
+        assert isinstance(at.operand, program.ParameterReference), 'a bound looks up a parameter and nothing else'
+        name = at.operand.name
+        dims = self.scope.program.parameters[name].dims
+        values = self.scope.attached.parameters[name].select(*dims, pl.col(PublicColumn.VALUE).alias(alias))
+        fill = missing_value(self.scope.program, name)
+        if fill is not None and not self.scope.attached.is_dense(name):
+            values = join_on(self.scope.product(dims).select(*dims), values, dims, 'left').with_columns(
+                pl.col(alias).fill_null(float(fill))
+            )
+        read, over = table_join(values, mapping(self.scope.attached.tables, at.columns), at.columns, dims, (alias,))
+        return join_on(table, read, over, 'left', maintain_order='left')
 
     def expression(
         self, expr: program.Expression, context: str, *, admits_quadratic: bool = False, reported: bool = False
@@ -477,7 +504,36 @@ class _ExpressionQuery:
         """``at(by=)``: each term read at the coordinates the table maps it to."""
         columns = e.columns
         assert not columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
-        return self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
+        looked = self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
+        return looked if e.fill is None else self._filled(looked, e.dims, e.fill)
+
+    def _filled(self, terms: ExpressionTerms, dims: tuple[str, ...], fill: float) -> ExpressionTerms:
+        """``at(x, by=…, missing=fill)``: *terms* present at every coordinate of *dims*, *fill* where the bare lookup is absent.
+
+        Each term is cut to where the whole lookup is present and drops its
+        presences. The constant terms become one, written at every
+        coordinate, *fill* included and ``0`` too: a divisor or a power reads
+        the lookup as one value, and a coordinate with no row would read as a
+        missing divisor, or as 0 rather than 1 under a power. That term owes
+        the coverage check nothing, since every coordinate has its value.
+        Over a variable alone a fill writes nothing: the coordinate
+        contributes no term, and the program admits no nonzero fill over a
+        variable.
+        """
+        presences = presences_of(terms.every)
+        if not presences:
+            return terms
+        kept = map_terms(propagate_absence(terms, self.scope, ()), lambda p: replace(p, presences=()))
+        if not kept.constant:
+            assert fill == 0, 'the program admits no nonzero fill over a variable'
+            return kept
+        everywhere = self.scope.product(dims).select(*dims)
+        present = where_present(everywhere, presences)
+        absent = everywhere.join(present, on=list(dims), how='anti').with_columns(
+            pl.lit(float(fill), dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        )
+        written = pl.concat([self.builder.summed_onto(kept.constant, present, absent='zero'), absent])
+        return ExpressionTerms((*kept.linear, *kept.quadratic, Term(dims, written, 'constant')))
 
     def _translate(self, e: program.Translate) -> ExpressionTerms:
         """A shift along one dimension; whether its operand carries a variable decides what a fill writes."""
@@ -692,3 +748,8 @@ class _ExpressionQuery:
             return replace(p, dims=out_dims, table=table, presences=presences, region=region)
 
         return map_terms(self.terms(r.value), kept)
+
+
+def _bound_key(e: program.Join) -> tuple[object, ...]:
+    """What tells one bound lookup from another, so a variable whose two sides read the same lookup reads it once."""
+    return (e.columns.name, e.columns.joined, e.columns.grouped, e.columns.spreads, e.operand, e.fill)

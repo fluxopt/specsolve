@@ -101,7 +101,7 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> linopy.Model:
 
         tidy, _ = attach_sources(program, sources)
         master_coords, tables = dimension_coords(program, tidy)
-        dataset = load_parameters(program, tidy, master_coords)
+        dataset = load_parameters(program, tidy, master_coords, tables)
 
         built = linopy.Model()
         build_model(built, program, dataset, master_coords, tables, given_rows(program, tidy, master_coords))
@@ -148,7 +148,7 @@ def evaluate(
         refuse_tables_the_lane_does_not_build(program)
         tidy, _ = attach_sources(program, sources)
         master_coords, tables = dimension_coords(program, tidy)
-        dataset = load_parameters(program, tidy, master_coords)
+        dataset = load_parameters(program, tidy, master_coords, tables)
         given = given_rows(program, tidy, master_coords)
         context = EvaluationContext(dataset, master_coords, built, tables, program, solved=True, given=given)
         named = expression if isinstance(expression, str) and expression in program.expressions else 'the expression'
