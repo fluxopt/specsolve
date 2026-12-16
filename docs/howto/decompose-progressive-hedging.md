@@ -89,18 +89,18 @@ no `w` and no proximal term:
 
 probability = values(sources['probability'])
 zero = dict.fromkeys(GENERATORS, 0.0)
-alone = {s: sps.solve(SCENARIO, future(sources, s, w=zero, xbar=zero, rho=zero)) for s in SCENARIOS}
-copies = {s: values(alone[s].primal('p_nom')) for s in SCENARIOS}
+alone = {s: sps.solve(SCENARIO, future(sources, s, w=zero, xbar=zero, rho=zero)) for s in probability}
+copies = {s: values(alone[s].primal('p_nom')) for s in probability}
 xbar = average(copies, probability)
-w = priced(dict.fromkeys(SCENARIOS, zero), penalty(sources), copies, xbar)
-print(pl.DataFrame([{'future': s, **copies[s]} for s in SCENARIOS]))
+w = priced(dict.fromkeys(probability, zero), penalty(sources), copies, xbar)
+print(pl.DataFrame([{'future': s, **copies[s]} for s in probability]))
 print('xbar', xbar)
-print(pl.DataFrame([{'future': s, **w[s]} for s in SCENARIOS]))
+print(pl.DataFrame([{'future': s, **w[s]} for s in probability]))
 ```
 <!-- fmt: on -->
 
-Alone, each future builds base capacity for its own peak load: 102 MW in
-`mild`, 155 MW in `severe`. `w` is negative where a copy sits below `xbar`,
+Alone, each future builds for its own peak load: 109 MW in `future_0`,
+206 MW in `future_2`. `w` is negative where a copy sits below `xbar`,
 which makes capacity cheaper there, and positive where it sits above.
 
 ## The loop
@@ -124,8 +124,8 @@ print(hedged.xbar)
 <!-- fmt: on -->
 
 The upper bound starts high because the first `xbar` has too little capacity
-for the `severe` load, which sheds at a high price. The gap closes to 0.3%
-in 18 iterations.
+for the load of `future_2`, which sheds at a high price. The gap closes to
+0.25% in 24 iterations.
 
 ## Checking against the whole model
 
@@ -148,6 +148,18 @@ The objective and the decision are relative to the optimum, and both are
 within 0.1%. No bound crossed the optimum, and the last upper bound is the
 cost of `xbar` in the extensive form. The dispatch breaks a capacity row
 by 0.03 MW, because a copy still sits that far from `xbar`.
+
+## How long it takes
+
+`python examples/progressive_hedging/run.py --timings` solves the whole model
+and runs the loop at a growing number of futures. `build` holds the build work
+inside every `update`.
+
+--8<-- "examples/progressive_hedging/timings.md"
+
+The loop does not overtake the whole model at any size in the table. At 4
+futures the whole model takes 0.024 s and the loop 3.3 s. Build work inside
+`update` is 2.9 s of the loop's 3.3 s, and the solves take 0.1 s.
 
 ## What the loop leaves to you
 

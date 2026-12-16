@@ -1,5 +1,5 @@
 description: >-
-  Capacity once, dispatch in each of three futures, as one problem: the
+  Capacity once, dispatch in each of several futures, as one problem: the
   extensive form the scenario decomposition has to reach. Load a future cannot
   serve is shed at a high price, so every capacity has a dispatch.
 dimensions:
