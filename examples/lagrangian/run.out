@@ -23,9 +23,9 @@ the whole model: 34397.3668
 
 gap to the whole model: 0.0e+00 below, 0.0e+00 above
 multipliers took 18 solver instance(s) in 18 solves
-north took 1 solver instance(s) in 18 solves
-south took 1 solver instance(s) in 18 solves
-west took 1 solver instance(s) in 18 solves
+r000 took 1 solver instance(s) in 18 solves
+r001 took 1 solver instance(s) in 18 solves
+r002 took 1 solver instance(s) in 18 solves
 
 worst bound crossing the optimum: 0.0e+00
 bound at the whole model shadow price: 34397.3668

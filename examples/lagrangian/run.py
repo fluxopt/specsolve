@@ -22,15 +22,23 @@ regions' plans into one that keeps to the supply.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
+import os
 import random
+import statistics
+import subprocess
+import time
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import polars as pl
 from mathspec import to_spec
 
 import specsolve as sps
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 HERE = Path(__file__).parent
 MONOLITH = HERE / 'monolith.yaml'
@@ -38,34 +46,34 @@ REGION = to_spec(HERE / 'region.yaml')
 MULTIPLIERS = to_spec(HERE / 'multipliers.yaml')
 AXIS = sps.EachLabel('region')
 RELAXED = 'shared_gas'
-REGIONS = ['north', 'south', 'west']
 TECHS = ['coal', 'gas', 'oil']
 SNAPSHOTS = [0, 1, 2]
 
 
 def _by_region(
-    column: str, labels: list[object], draw: random.Random, low: list[float], high: list[float]
+    regions: list[str], column: str, labels: list[object], draw: random.Random, low: list[float], high: list[float]
 ) -> pl.DataFrame:
     """A table over ``region`` and *column*, each value drawn between the *low* and *high* of its label."""
     rows = [
         (region, label, draw.uniform(lo, hi))
-        for region in REGIONS
+        for region in regions
         for label, lo, hi in zip(labels, low, high, strict=True)
     ]
     return pl.DataFrame(rows, schema=['region', column, 'value'], orient='row')
 
 
 # --8<-- [start:instance]
-def instance(seed: int) -> dict[str, pl.DataFrame]:
-    """Three regions' plant and load, drawn from *seed*, under a gas supply short of what they would burn unpriced."""
+def instance(seed: int, size: int = 3) -> dict[str, pl.DataFrame]:
+    """*size* regions' plant and load, drawn from *seed*, under a gas supply short of what they would burn unpriced."""
     draw = random.Random(seed)
+    names = [f'r{index:03}' for index in range(size)]
     sources = {
-        'region': pl.DataFrame({'region': REGIONS}),
+        'region': pl.DataFrame({'region': names}),
         'tech': pl.DataFrame({'tech': TECHS}),
         'snapshot': pl.DataFrame({'snapshot': SNAPSHOTS}),
-        'cost': _by_region('tech', TECHS, draw, [40.0, 25.0, 120.0], [100.0, 35.0, 180.0]),
-        'cap': _by_region('tech', TECHS, draw, [20.0, 40.0, 120.0], [70.0, 80.0, 120.0]),
-        'load': _by_region('snapshot', SNAPSHOTS, draw, [40.0] * 3, [100.0] * 3),
+        'cost': _by_region(names, 'tech', TECHS, draw, [40.0, 25.0, 120.0], [100.0, 35.0, 180.0]),
+        'cap': _by_region(names, 'tech', TECHS, draw, [20.0, 40.0, 120.0], [70.0, 80.0, 120.0]),
+        'load': _by_region(names, 'snapshot', SNAPSHOTS, draw, [40.0] * 3, [100.0] * 3),
         'gas_rate': pl.DataFrame({'tech': TECHS, 'value': [0.0, 2.0, 0.0]}),
     }
     unpriced_burn = (
@@ -116,13 +124,18 @@ def regions(stack: contextlib.ExitStack, sources: dict[str, pl.DataFrame]) -> di
     unpriced = pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [0.0] * len(SNAPSHOTS)})
     known = {**REGION.parameters, **REGION.dimensions}
     sliced = {name: table for name, table in (sources | {'price': unpriced}).items() if name in known}
-    return {region: stack.enter_context(sps.build_slice(REGION, sliced, AXIS, region)) for region in REGIONS}
+    names = sources['region']['region']
+    return {region: stack.enter_context(sps.build_slice(REGION, sliced, AXIS, region)) for region in names}
     # --8<-- [end:regions]
 
 
 # --8<-- [start:priced]
 def priced(
-    blocks: dict[str, sps.types.Model], sources: dict[str, pl.DataFrame], price: pl.DataFrame, solver_name: str
+    blocks: dict[str, sps.types.Model],
+    sources: dict[str, pl.DataFrame],
+    price: pl.DataFrame,
+    solver_name: str,
+    solver_options: Mapping[str, object] | None = None,
 ) -> tuple[float, pl.DataFrame, pl.DataFrame]:
     """What the regions' plant costs at *price* with gas unpriced, how far they overdraw the supply, and their plan.
 
@@ -130,7 +143,7 @@ def priced(
     """
     cost, burned, plan = 0.0, [], []
     for region, block in blocks.items():
-        answer = block.update({'price': price}).solve(solver_name=solver_name)
+        answer = block.update({'price': price}).solve(solver_name=solver_name, solver_options=solver_options)
         burn = answer.evaluate('gas_use')
         cost += answer.objective - _dot(price, burn)
         burned.append(burn)
@@ -165,7 +178,9 @@ def multipliers(stack: contextlib.ExitStack, sources: dict[str, pl.DataFrame]) -
     return stack.enter_context(sps.build(MULTIPLIERS, given))
 
 
-def repriced(master: sps.types.Model, steps: list[Step], solver_name: str) -> tuple[float, pl.DataFrame, pl.DataFrame]:
+def repriced(
+    master: sps.types.Model, steps: list[Step], solver_name: str, solver_options: Mapping[str, object] | None = None
+) -> tuple[float, pl.DataFrame, pl.DataFrame]:
     """The highest bound under one cut per step, the price that reaches it, and the weight of each cut there."""
     cuts = {
         'cut': list(range(len(steps))),
@@ -174,13 +189,19 @@ def repriced(master: sps.types.Model, steps: list[Step], solver_name: str) -> tu
             [step.overdraw.select(pl.lit(index).alias('cut'), 'snapshot', 'value') for index, step in enumerate(steps)]
         ),
     }
-    answer = master.update(cuts).solve(solver_name=solver_name)
+    answer = master.update(cuts).solve(solver_name=solver_name, solver_options=solver_options)
     return answer.objective, answer.primal('price').select('snapshot', 'value'), answer.dual('cut_holds')
     # --8<-- [end:multipliers]
 
 
 # --8<-- [start:loop]
-def decompose(sources: dict[str, pl.DataFrame], solver_name: str = 'highs', steps: int = 50, gap: float = 1e-9) -> Run:
+def decompose(
+    sources: dict[str, pl.DataFrame],
+    solver_name: str = 'highs',
+    solver_options: Mapping[str, object] | None = None,
+    steps: int = 50,
+    gap: float = 1e-9,
+) -> Run:
     """Price the regions, cut, and price again until the bounds close to *gap* of the upper one, or *steps* run out."""
     price = pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [0.0] * len(SNAPSHOTS)})
     record: list[Step] = []
@@ -188,11 +209,11 @@ def decompose(sources: dict[str, pl.DataFrame], solver_name: str = 'highs', step
     with contextlib.ExitStack() as stack:
         blocks, master = regions(stack, sources), multipliers(stack, sources)
         for _ in range(steps):
-            cost, overdraw, plan = priced(blocks, sources, price, solver_name)
+            cost, overdraw, plan = priced(blocks, sources, price, solver_name, solver_options)
             lower = max([cost + _dot(price, overdraw), *(step.lower for step in record)])
             record.append(Step(price, lower, float('inf'), cost, overdraw))
             plans.append(plan)
-            upper, price, weights = repriced(master, record, solver_name)
+            upper, price, weights = repriced(master, record, solver_name, solver_options)
             record[-1] = record[-1]._replace(upper=upper)
             if upper - lower <= gap * abs(upper):
                 break
@@ -247,6 +268,102 @@ def fixed(
     # --8<-- [end:checks]
 
 
+BUILD_PHASES = frozenset({'load', 'tidy', 'attach', 'build', 'handoff'})
+ONE_THREAD = {'threads': 1}
+
+
+class Timing(NamedTuple):
+    """One run's sizes and seconds, split by where specsolve's clocks put them."""
+
+    shape: tuple[int, int]
+    models: int
+    solves: int
+    build: float
+    solve: float
+    other: float
+    outside: float
+    total: float
+    gap: float | None
+
+
+def _timing(metrics: list[sps.types.Metrics], total: float, gap: float | None) -> Timing:
+    """*metrics* summed by phase: build, solve and the rest; the wall time *total* less all three is outside."""
+    phases = pl.concat([seen.phases for seen in metrics]).group_by('phase').agg(pl.col('seconds').sum())
+    build = phases.filter(pl.col('phase').is_in(BUILD_PHASES))['seconds'].sum()
+    solve = phases.filter(pl.col('phase') == 'solve')['seconds'].sum()
+    other = phases['seconds'].sum() - build - solve
+    largest = max(metrics, key=lambda seen: seen.rows * seen.columns)
+    shape = (largest.rows, largest.columns)
+    return Timing(
+        shape,
+        len(metrics),
+        sum(seen.solves for seen in metrics),
+        build,
+        solve,
+        other,
+        total - build - solve - other,
+        total,
+        gap,
+    )
+
+
+def timed_whole(sources: dict[str, pl.DataFrame]) -> Timing:
+    """The whole model, loaded, built and solved once on one thread."""
+    start = time.perf_counter()
+    with sps.solve(MONOLITH, sources, solver_options=ONE_THREAD) as whole:
+        metrics = whole.metrics
+    return _timing([metrics], time.perf_counter() - start, None)
+
+
+def timed_loop(sources: dict[str, pl.DataFrame]) -> Timing:
+    """The loop run serially on one thread, every model it built counted, and the gap it stopped at."""
+    start = time.perf_counter()
+    run = decompose(sources, solver_options=ONE_THREAD)
+    total = time.perf_counter() - start
+    last = run.steps[-1]
+    return _timing(list(run.metrics.values()), total, (last.upper - last.lower) / abs(last.upper))
+
+
+def write_timings(sizes: list[int], repeats: int) -> None:
+    """Time the whole model and the loop at each number of regions, and write the medians to ``timings.md``.
+
+    Each cell is the median of *repeats* runs after one warm-up run; the
+    minimum and maximum of each are printed, not written.
+    """
+    load = os.getloadavg()[0]
+    commit = subprocess.run(
+        ['git', 'rev-parse', '--short', 'HEAD'], cwd=HERE, capture_output=True, text=True
+    ).stdout.strip()
+    lines = [
+        '| regions | run | rows \N{MULTIPLICATION SIGN} cols | models | solves | build | solve | other specsolve | outside specsolve | total | gap |',
+        '|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+    ]
+    for size in sizes:
+        sources = instance(0, size)
+        for label, timed in (('whole model', timed_whole), ('Lagrangian', timed_loop)):
+            timed(sources)
+            runs = [timed(sources) for _ in range(repeats)]
+            first = runs[0]
+            cells = {
+                field: [getattr(run, field) for run in runs]
+                for field in ('build', 'solve', 'other', 'outside', 'total')
+            }
+            print(size, label, {field: (min(values), max(values)) for field, values in cells.items()})
+            middle = {field: statistics.median(values) for field, values in cells.items()}
+            gap = '—' if first.gap is None else f'{max(statistics.median(run.gap for run in runs), 0.0):.0e}'
+            lines.append(
+                f'| {size} | {label} | {first.shape[0]} \N{MULTIPLICATION SIGN} {first.shape[1]} | {first.models} | {first.solves} '
+                f'| {middle["build"]:.3f} | {middle["solve"]:.3f} | {middle["other"]:.3f} | {middle["outside"]:.3f} '
+                f'| {middle["total"]:.3f} | {gap} |'
+            )
+    lines += [
+        '',
+        f'Seconds, the median of {repeats} run(s) after one warm-up, seed 0, base commit `{commit}`, '
+        f'HiGHS on one thread for every model, load average {load:.2f} when the run started.',
+    ]
+    (HERE / 'timings.md').write_text('\n'.join(lines) + '\n')
+
+
 def main(seed: int = 0) -> None:
     """The loop on the seeded instance, against the whole model on the same sources."""
     sources = instance(seed)
@@ -275,4 +392,12 @@ def main(seed: int = 0) -> None:
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description='The Lagrangian example, or with --timings its timings ladder.')
+    parser.add_argument('--timings', action='store_true', help='time the ladder and write timings.md')
+    parser.add_argument('--sizes', type=int, nargs='+', default=[3, 12, 48, 192], help='numbers of regions')
+    parser.add_argument('--repeats', type=int, default=5, help='timed runs per cell, after one warm-up')
+    arguments = parser.parse_args()
+    if arguments.timings:
+        write_timings(arguments.sizes, arguments.repeats)
+    else:
+        main()

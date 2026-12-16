@@ -167,6 +167,20 @@ optimal one. The gas output and the whole plan are each fixed in the whole
 model as [Fixing a variable](fix-relax-remove.md#fix-a-variable) does, and
 both cost the optimum.
 
+## How long it takes
+
+The table times the whole model and the loop on the same instance. Each size
+has four times the regions of the one before. Every model runs on one HiGHS thread, and
+the loop solves its regions one after another. `build` sums every phase before
+the solver runs, the work inside each `update` included. `outside specsolve` is
+the loop's own Python: the joins, the cut tables and the weighted plan.
+
+--8<-- "examples/lagrangian/timings.md"
+
+The whole model is faster at every size measured: at 12 regions it takes
+0.020 s and the loop 7.650 s. Build is the largest part of the loop, 4.260 s of
+the 7.650 s, spent putting each new price on every region with `update`.
+
 ## What the loop leaves to you
 
 - **A cap on the price.** The first master has one cut and no bound on
