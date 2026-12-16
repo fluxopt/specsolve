@@ -1,0 +1,14 @@
+step  0  lower    2700.1500  upper   85216.9072  gap 82516.7572
+step  1  lower   65336.4360  upper   68679.9628  gap  3343.5268
+step  2  lower   66092.2229  upper   66373.2960  gap   281.0731
+step  3  lower   66215.8578  upper   66228.4680  gap    12.6102
+step  4  lower   66215.8578  upper   66215.8578  gap     0.0000
+
+decomposed: 66215.8578 in 5 steps
+extensive:  66215.8578 over 27 inflow paths
+difference: 0.0000
+cuts per stage: 4, 9, 16, 0
+stage 0 took 5 solver instance(s) in 5 solves
+stage 1 took 5 solver instance(s) in 9 solves
+stage 2 took 5 solver instance(s) in 24 solves
+stage 3 took 1 solver instance(s) in 61 solves

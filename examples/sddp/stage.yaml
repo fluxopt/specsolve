@@ -1,0 +1,81 @@
+description: >-
+  One stage of a hydro schedule under every inflow it may draw: a reservoir
+  and a thermal unit meet the load over the stage's snapshots, starting from
+  the level the stage before left. What the stages after it will cost is
+  theta, which cuts bound from below.
+dimensions:
+  outcome: {dtype: str, description: "the inflows the stage may draw"}
+  snapshot: {dtype: int, description: "dispatch periods inside the stage", ordered: true}
+  cut: {dtype: int, description: "cuts on the cost of the stages after this one, gathered so far"}
+parameters:
+  probability: {dims: [outcome], description: "how likely an outcome is"}
+  load: {dims: [snapshot], description: "demand to be met"}
+  inflow: {dims: [outcome, snapshot], description: "water arriving in the reservoir under an outcome"}
+  level_initial: {dims: [], description: "the level the stage before left, fixed here"}
+  thermal_cost: {dims: [], description: "marginal cost of the thermal unit"}
+  shortfall_cost: {dims: [], description: "what a unit of load left unserved costs"}
+  cut_const: {dims: [cut], description: "intercept of a cut"}
+  cut_slope: {dims: [cut], description: "how a cut prices the level left for the next stage"}
+variables:
+  hydro:
+    description: water turbined in a snapshot
+    dims: [outcome, snapshot]
+    bounds: {lower: 0, upper: 50}
+  spill:
+    description: water let past the turbine
+    dims: [outcome, snapshot]
+    bounds: {lower: 0}
+  thermal:
+    description: output of the thermal unit
+    dims: [outcome, snapshot]
+    bounds: {lower: 0, upper: 40}
+  shortfall:
+    description: load left unserved
+    dims: [outcome, snapshot]
+    bounds: {lower: 0}
+  level:
+    description: water in the reservoir at the end of a snapshot
+    dims: [outcome, snapshot]
+    bounds: {lower: 0, upper: 100}
+  level_end:
+    description: the level handed to the next stage, which is the state
+    dims: [outcome]
+  theta:
+    description: the estimate of what the stages after this one cost, from the level an outcome leaves
+    dims: [outcome]
+    bounds: {lower: 0}
+constraints:
+  balance:
+    description: hydro, thermal and shortfall cover the load
+    dims: [outcome, snapshot]
+    expression: hydro + thermal + shortfall == load
+  level_open:
+    description: >-
+      the first snapshot starts from the level the stage before left; its
+      duals, summed over outcomes, are how the stage's optimum moves with that
+      level, the slope of a cut
+    dims: [outcome, snapshot]
+    where: 'position(snapshot) == 0'
+    expression: level == level_initial + inflow - hydro - spill
+  level_step:
+    description: every later snapshot starts from the one before
+    dims: [outcome, snapshot]
+    expression: level == shift(level, along=snapshot, offset=1) + inflow - hydro - spill
+  outgoing:
+    description: the level at the stage's last snapshot is what it hands on
+    dims: [outcome, snapshot]
+    where: 'position(snapshot) == -1'
+    expression: level_end == level
+  cost_to_go:
+    description: what the stages after this one cost, as they have reported it so far
+    dims: [cut, outcome]
+    expression: theta >= cut_const + cut_slope * level_end
+expressions:
+  spend:
+    description: what running the stage costs under an outcome
+    dims: [outcome]
+    expression: sum(thermal * thermal_cost + shortfall * shortfall_cost, over=snapshot)
+objective:
+  sense: minimize
+  description: the expected cost of the stage and of the stages after it
+  expression: sum(probability * (spend + theta))

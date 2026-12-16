@@ -28,7 +28,7 @@ The structure of the model decides the method.
 | a decision made once, then a large operation that depends on it | Benders decomposition | [`examples/benders/`](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md) |
 | the same, under several scenarios with probabilities | the L-shaped method, one cut per scenario | — |
 | the same, split by scenario rather than by stage | progressive hedging | — |
-| many stages, with a random input in each | stochastic dual dynamic programming (SDDP) | — |
+| many stages, with a random input in each | stochastic dual dynamic programming (SDDP) | [Solving a multi-stage model with SDDP](../howto/decompose-sddp.md) |
 | blocks tied together by a few rows, such as a shared emissions cap | Lagrangian decomposition | — |
 | many blocks under a shared limit, each with choices that can be listed | column generation | — |
 | a subproblem with a convex quadratic part | generalized Benders decomposition | — |
