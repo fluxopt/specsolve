@@ -1,0 +1,16 @@
+every pattern that fits: 37, their master LP: 452.2500
+
+  step 0  restricted LP  515.3095  bound  400.7963  adds 36+36+14+14  reduced cost -0.2857
+  step 1  restricted LP  485.1667  bound  415.8571  adds 36+31+31     reduced cost -0.1667
+  step 2  restricted LP  452.2500  bound  452.2500  no pattern pays
+
+column generation: 452.2500 in 3 steps, 6 of 37 patterns
+full master:       452.2500
+difference:        0.0e+00 relative
+   48.5000 rolls cut to 45+45
+  206.2500 rolls cut to 36+36+14+14
+  197.5000 rolls cut to 36+31+31
+
+in whole rolls over these patterns: 453, against at least 453 by the LP
+the master took 3 solver instance(s) in 3 solves
+pricing took 1 solver instance(s) in 3 solves

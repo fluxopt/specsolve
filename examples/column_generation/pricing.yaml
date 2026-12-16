@@ -1,0 +1,25 @@
+description: >-
+  The pricing problem: the most valuable way to cut one roll, when each piece
+  is worth the master's dual of its item. A pattern worth more than the roll
+  it uses has a negative reduced cost and joins the master.
+dimensions:
+  item: {dtype: str, description: "widths the customers ordered"}
+parameters:
+  width: {dims: [item], description: "width of a piece"}
+  roll_width: {dims: [], description: "width of a stock roll"}
+  price: {dims: [item], description: "the master's dual of an item's cover row"}
+variables:
+  pieces:
+    description: how many pieces of an item the new pattern cuts
+    dims: [item]
+    domain: integer
+    bounds: {lower: 0}
+constraints:
+  fits:
+    description: the pieces fit across one roll
+    dims: []
+    expression: sum(width * pieces) <= roll_width
+objective:
+  sense: maximize
+  description: what the pieces are worth at the master's prices
+  expression: sum(price * pieces)
