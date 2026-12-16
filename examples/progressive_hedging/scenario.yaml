@@ -1,0 +1,46 @@
+description: >-
+  One future of the extensive form, with its own copy of the capacity and the
+  two terms progressive hedging adds: a price w on that copy, and a proximal
+  term pulling it towards the average xbar of every future's copy.
+dimensions:
+  snapshot: {dtype: int, description: "dispatch periods", ordered: true}
+  generator: {dtype: str, description: "generating units"}
+parameters:
+  load: {dims: [snapshot], description: "demand in this future"}
+  capex: {dims: [generator], description: "cost of a unit of capacity"}
+  opex: {dims: [generator], description: "cost of a unit of output"}
+  voll: {dims: [], description: "cost of a unit of load left unserved"}
+  w: {dims: [generator], description: "the price this future pays for departing from the others"}
+  xbar: {dims: [generator], description: "the probability-weighted average capacity over every future"}
+  rho: {dims: [generator], description: "how hard the proximal term pulls a capacity towards xbar"}
+variables:
+  p_nom:
+    description: this future's own copy of the capacity, which hedging drives to agree
+    dims: [generator]
+    bounds: {lower: 0, upper: 400}
+  p:
+    description: output of a generator in a snapshot
+    dims: [snapshot, generator]
+    bounds: {lower: 0}
+  shed:
+    description: load left unserved in a snapshot
+    dims: [snapshot]
+    bounds: {lower: 0}
+constraints:
+  within_capacity:
+    description: a generator produces no more than this future's capacity
+    dims: [snapshot, generator]
+    expression: p <= p_nom
+  power_balance:
+    description: output and unserved load meet the load
+    dims: [snapshot]
+    expression: sum(p, over=generator) + shed == load
+expressions:
+  cost:
+    description: what this future costs, capacity included, without the hedging terms
+    dims: []
+    expression: sum(p_nom * capex) + sum(p * opex) + sum(shed * voll)
+objective:
+  sense: minimize
+  description: the future's cost, plus the price on its capacity, plus the proximal term
+  expression: cost + sum(w * p_nom) + sum(rho / 2 * (p_nom - xbar) * (p_nom - xbar))

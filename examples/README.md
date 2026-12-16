@@ -36,6 +36,7 @@ This directory is the source; that is the guided tour.
 | `rolling/` | a storage schedule solved a window at a time, and what the lookahead buys (`solve_over`, `EachWindow`) |
 | `myopic/` | an investment pathway over periods of typical days, each inheriting the last one's fleet (`solve_over`, `carry`) |
 | `benders/` | the problem split in two and reassembled, checked against the monolith it decomposes |
+| `progressive_hedging/` | a stochastic model split by scenario, whose copies of the capacity are driven to agree, checked against the extensive form |
 | `operators/` | one minimal spec per operator in [the operator reference](https://mathspec.readthedocs.io/en/latest/reference/language/operators/), which is where the math on that page comes from |
 | `ports/` | 33 models somebody else already solved, checked against an optimum that did not come from us |
 

@@ -1,0 +1,40 @@
+description: >-
+  Capacity once, dispatch in each of three futures, as one problem: the
+  extensive form the scenario decomposition has to reach. Load a future cannot
+  serve is shed at a high price, so every capacity has a dispatch.
+dimensions:
+  scenario: {dtype: str, description: "the futures the fleet is built against"}
+  snapshot: {dtype: int, description: "dispatch periods, the same in every future", ordered: true}
+  generator: {dtype: str, description: "generating units, each built once and run in every future"}
+parameters:
+  probability: {dims: [scenario], description: "how likely a future is"}
+  load: {dims: [scenario, snapshot], description: "demand, the one thing that differs between futures"}
+  capex: {dims: [generator], description: "cost of a unit of capacity"}
+  opex: {dims: [generator], description: "cost of a unit of output"}
+  voll: {dims: [], description: "cost of a unit of load left unserved"}
+variables:
+  p_nom:
+    description: capacity built, the first-stage decision, which spans no scenario
+    dims: [generator]
+    bounds: {lower: 0, upper: 400}
+  p:
+    description: output of a generator in a snapshot of a future, the second stage
+    dims: [scenario, snapshot, generator]
+    bounds: {lower: 0}
+  shed:
+    description: load left unserved in a snapshot of a future
+    dims: [scenario, snapshot]
+    bounds: {lower: 0}
+constraints:
+  within_capacity:
+    description: a generator produces no more than the capacity built for it, in every future
+    dims: [scenario, snapshot, generator]
+    expression: p <= p_nom
+  power_balance:
+    description: output and unserved load meet the load of this snapshot of this future
+    dims: [scenario, snapshot]
+    expression: sum(p, over=generator) + shed == load
+objective:
+  sense: minimize
+  description: what the fleet costs to build, plus what it is expected to cost to run
+  expression: sum(p_nom * capex) + sum(probability * p * opex) + sum(probability * shed * voll)
