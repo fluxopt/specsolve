@@ -1,7 +1,7 @@
 """A ``where:`` condition as a boolean array over the coordinates it keeps.
 
 The other half of what an entry says: ``builder.py`` builds the thing,
-this decides where it exists. A :class:`~mathspec.program.Condition` in, one
+this decides where it exists. A condition, an expression of dtype ``bool``, in, one
 ``xr.DataArray`` of booleans out, and :func:`as_linopy_mask` puts it in the
 shape linopy's ``mask=`` takes. Both lanes read the same node kinds, and
 ``_engine/conditions.py`` answers each with a polars
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, assert_never
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
@@ -87,7 +87,7 @@ def evaluate_where(mask: program.Mask | None, ctx: EvaluationContext) -> xr.Data
     return _eval_node(mask.root, ctx)
 
 
-def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
+def _eval_node(node: program.Expression, ctx: EvaluationContext) -> xr.DataArray:
     """One condition node as a boolean DataArray.
 
     Two absences read as exclusion rather than as an answer: a variable's
@@ -101,92 +101,94 @@ def _eval_node(node: program.Condition, ctx: EvaluationContext) -> xr.DataArray:
     """
     dataset, master_coords = ctx.dataset, ctx.master_coords
 
-    def evaluate(child: program.Condition) -> xr.DataArray:
+    def evaluate(child: program.Expression) -> xr.DataArray:
         return _eval_node(child, ctx)
 
-    if isinstance(node, program.BooleanLiteral):
-        return xr.DataArray(node.value)
+    def table_key(column: program.Column, dims: tuple[str, ...]) -> tuple[str, ...]:
+        return ctx.program.dimension_table(column.table, dims).key
 
-    if isinstance(node, program.ParameterDefined):
-        defined = _defined(dataset[node.name], ctx.program.parameters[node.name].dtype)
-        return defined & ctx.given[node.name] if node.name in ctx.given else defined
+    match node:
+        case program.Constant(value=value):
+            return xr.DataArray(value)
+        case program.ParameterReference(name=name) | program.Defined(operand=program.ParameterReference(name=name)):
+            defined = _defined(dataset[name], ctx.program.parameters[name].dtype)
+            return defined & ctx.given[name] if name in ctx.given else defined
+        case program.Defined(operand=program.VariableReference(name=name)):
+            return absence.present(ctx.model, name)
+        case program.Defined(operand=program.Label(column=program.Column() as column) as label):
+            if label.tests_tuples:
+                return read_column(ctx, column.table, table_key(column, label.dims), '') > 0
+            return read_column(ctx, column.table, table_key(column, label.dims), column.name).notnull()
+        case program.Comparison(left=program.ParameterReference(name=name), op=op, right=program.Constant(value=value)):
+            arr = dataset[name]
+            result = _CONDITION_OPS[op](arr, _as_the_axis_spells_it(arr, value)) & arr.notnull()
+            return result.fillna(False).astype(bool)
+        case program.Comparison(
+            left=program.Label(column=None, dimension=name), op=op, right=program.Constant(value=value)
+        ):
+            arr = xr.DataArray(master_coords[name], coords={name: master_coords[name]}, dims=[name])
+            result = _CONDITION_OPS[op](arr, _as_the_axis_spells_it(arr, value)) & arr.notnull()
+            return result.fillna(False).astype(bool)
+        case program.Comparison(
+            left=program.Label(column=program.Column() as column) as label, op=op, right=program.Constant(value=value)
+        ):
+            arr = read_column(ctx, column.table, table_key(column, label.dims), column.name)
+            return (_CONDITION_OPS[op](arr, value) & arr.notnull()).fillna(value=False).astype(bool)
+        case program.Comparison(
+            left=program.Label(column=program.Column() as column) as label,
+            op=op,
+            right=program.Label(column=program.Column() as other_column) as other,
+        ):
+            left = read_column(ctx, column.table, table_key(column, label.dims), column.name)
+            right = read_column(ctx, other_column.table, table_key(other_column, other.dims), other_column.name)
+            defined = left.notnull() & right.notnull()
+            return (_CONDITION_OPS[op](left, right) & defined).fillna(value=False).astype(bool)
+        case program.Comparison(
+            left=program.Count(operand=operand, over=over), op=op, right=program.Constant(value=value)
+        ):
+            admitted = evaluate(operand)
+            for dimension in over:
+                admitted = _along(admitted, dimension, master_coords)
+            return _CONDITION_OPS[op](admitted.sum(list(over)), value).astype(bool)
+        case program.Comparison(
+            left=program.Position() as position, op=op, right=program.Constant(value=int() | float() as value)
+        ):
+            return _position(position, op, int(value), ctx)
+        case program.Comparison(left=left_side, op=op, right=right_side):
+            left, right = (_value(side, ctx) for side in (left_side, right_side))
+            defined = left.notnull() & right.notnull()
+            return (_CONDITION_OPS[op](left, right) & defined).fillna(value=False).astype(bool)
+        case program.Translate(operand=operand, along=along, offset=int() as offset):
+            moved = _along(evaluate(operand), along, master_coords)
+            return moved.shift({along: offset}, fill_value=False)
+        case program.Join(operand=operand, columns=columns):
+            return _joined(operand, columns, ctx)
+        case program.ExpressionReference(body=body):
+            return evaluate(body)
+        case program.Not(operand=operand):
+            return ~evaluate(operand)
+        case program.And(left=left_side, right=right_side):
+            return evaluate(left_side) & evaluate(right_side)
+        case program.Or(left=left_side, right=right_side):
+            return evaluate(left_side) | evaluate(right_side)
+    msg = f'{node!r} is no condition'
+    raise AssertionError(msg)
 
-    if isinstance(node, program.VariableDefined):
-        return absence.present(ctx.model, node.name)
 
-    if isinstance(node, (program.ParameterComparison, program.DimensionComparison)):
-        if isinstance(node, program.ParameterComparison):
-            arr = dataset[node.name]
-        else:
-            arr = xr.DataArray(
-                master_coords[node.name],
-                coords={node.name: master_coords[node.name]},
-                dims=[node.name],
-            )
-
-        result = _CONDITION_OPS[node.op](arr, _as_the_axis_spells_it(arr, node.value)) & arr.notnull()
-        return result.fillna(False).astype(bool)
-
-    if isinstance(node, program.ExpressionComparison):
-        left, right = (_value(side, ctx) for side in (node.left, node.right))
-        defined = left.notnull() & right.notnull()
-        return (_CONDITION_OPS[node.op](left, right) & defined).fillna(value=False).astype(bool)
-
-    if isinstance(node, program.CountComparison):
-        admitted = evaluate(node.condition.root)
-        for dimension in node.over:
-            admitted = _along(admitted, dimension, master_coords)
-        return _CONDITION_OPS[node.op](admitted.sum(list(node.over)), node.value).astype(bool)
-
-    if isinstance(node, program.TranslatedCondition):
-        operand = _along(evaluate(node.operand.root), node.along, master_coords)
-        return operand.shift({node.along: node.offset}, fill_value=False)
-
-    if isinstance(node, program.JoinedCondition):
-        return _joined(node, ctx)
-
-    if isinstance(node, program.DimensionPosition):
-        labels = master_coords[node.name]
-        if node.partition is not None:
-            by = node.partition.name
-            (column,) = node.partition.grouped
-            arr = _group_offsets(node, by, read_column(ctx, by, node.partition.table.key, column), np.asarray(labels))
-            return (_CONDITION_OPS[node.op](arr, 0) & arr.notnull()).fillna(value=False).astype(bool)
-        at = node.position + len(labels) if node.position < 0 else node.position
-        if not 0 <= at < len(labels):
-            raise DataError(position_out_of_range_message(node.name, node.op, node.position, at, len(labels)))
-        arr = xr.DataArray(np.arange(len(labels)), coords={node.name: labels}, dims=[node.name])
-        return _CONDITION_OPS[node.op](arr, at).astype(bool)
-
-    if isinstance(node, program.DimensionTableComparison):
-        arr = read_column(ctx, node.name, ctx.program.dimension_table(node.name, node.dims).key, node.column)
-        return (_CONDITION_OPS[node.op](arr, node.value) & arr.notnull()).fillna(value=False).astype(bool)
-
-    if isinstance(node, program.DimensionTablePairComparison):
-        left = read_column(ctx, node.name, ctx.program.dimension_table(node.name, node.dims).key, node.column)
-        right = read_column(ctx, node.other, ctx.program.dimension_table(node.other, node.dims).key, node.other_column)
-        defined = left.notnull() & right.notnull()
-        return (_CONDITION_OPS[node.op](left, right) & defined).fillna(value=False).astype(bool)
-
-    if isinstance(node, program.DimensionTableDefined):
-        key = ctx.program.dimension_table(node.name, node.dims).key
-        if node.column is None:
-            return read_column(ctx, node.name, key, '') > 0
-        return read_column(ctx, node.name, key, node.column).notnull()
-
-    if isinstance(node, program.ConditionReference):
-        return evaluate(node.body)
-
-    if isinstance(node, program.Not):
-        return ~evaluate(node.operand)
-
-    if isinstance(node, program.And):
-        return evaluate(node.left) & evaluate(node.right)
-
-    if isinstance(node, program.Or):
-        return evaluate(node.left) | evaluate(node.right)
-
-    assert_never(node)
+def _position(node: program.Position, op: str, position: int, ctx: EvaluationContext) -> xr.DataArray:
+    """``position(d) <op> position``, counted inside each group of its partition, or along the whole dimension."""
+    labels = ctx.master_coords[node.dimension]
+    if node.partition is not None:
+        by = node.partition.name
+        (column,) = node.partition.grouped
+        groups = read_column(ctx, by, node.partition.table.key, column)
+        arr = _group_offsets(node.dimension, op, position, by, groups, np.asarray(labels))
+        return (_CONDITION_OPS[op](arr, 0) & arr.notnull()).fillna(value=False).astype(bool)
+    at = position + len(labels) if position < 0 else position
+    if not 0 <= at < len(labels):
+        raise DataError(position_out_of_range_message(node.dimension, op, position, at, len(labels)))
+    arr = xr.DataArray(np.arange(len(labels)), coords={node.dimension: labels}, dims=[node.dimension])
+    return _CONDITION_OPS[op](arr, at).astype(bool)
 
 
 def _value(side: program.Expression, ctx: EvaluationContext) -> xr.DataArray:
@@ -208,8 +210,8 @@ def _value(side: program.Expression, ctx: EvaluationContext) -> xr.DataArray:
     return value if isinstance(value, xr.DataArray) else xr.DataArray(value)
 
 
-def _joined(node: program.JoinedCondition, ctx: EvaluationContext) -> xr.DataArray:
-    """Where the operand holds at the coordinate the table's row reads, for each row of the table.
+def _joined(operand: program.Expression, columns: program.JoinColumns, ctx: EvaluationContext) -> xr.DataArray:
+    """Where *operand* holds at the coordinate the table's row reads, for each row of the table.
 
     The expression ``at`` answers, so the condition is read through the table
     as an array is. A coordinate the table has no row for reads the
@@ -218,11 +220,10 @@ def _joined(node: program.JoinedCondition, ctx: EvaluationContext) -> xr.DataArr
     # in-function: the builder imports this module
     from tests.linopy_lane.builder import _walked_arrays
 
-    columns = node.columns
-    operand = _eval_node(node.operand.root, ctx)
+    held = _eval_node(operand, ctx)
     for dimension in columns.dropped_dims:
-        operand = _along(operand, dimension, ctx.master_coords)
-    read = operator_at(operand, _walked_arrays(columns, columns.dropped, ctx), into=columns.dropped_dims)
+        held = _along(held, dimension, ctx.master_coords)
+    read = operator_at(held, _walked_arrays(columns, columns.dropped, ctx), into=columns.dropped_dims)
     return read.fillna(value=False).astype(bool)
 
 
@@ -250,7 +251,9 @@ def _defined(arr: xr.DataArray, dtype: str) -> xr.DataArray:
     return arr.notnull() & np.isfinite(arr)
 
 
-def _group_offsets(node: program.DimensionPosition, by: str, groups: xr.DataArray, labels: np.ndarray) -> xr.DataArray:
+def _group_offsets(
+    name: str, op: str, position: int, by: str, groups: xr.DataArray, labels: np.ndarray
+) -> xr.DataArray:
     """Each coordinate's distance from the boundary of *its own* group.
 
     Zero marks the coordinate the position names, so every comparator reads the
@@ -261,12 +264,12 @@ def _group_offsets(node: program.DimensionPosition, by: str, groups: xr.DataArra
         DataError: If any group is shorter than the position names, which would
             leave that group's rows unseeded and the model quietly unanchored.
     """
-    partition = _grouped(node.name, labels, groups)
-    needed = node.position + 1 if node.position >= 0 else -node.position
+    partition = _grouped(name, labels, groups)
+    needed = position + 1 if position >= 0 else -position
     short = sorted(str(g) for g, n in zip(partition.names, partition.counts, strict=True) if n < needed)
     if short:
-        raise DataError(short_groups_message(node.name, by, node.op, node.position, short))
-    target = node.position if node.position >= 0 else partition.size + node.position
+        raise DataError(short_groups_message(name, by, op, position, short))
+    target = position if position >= 0 else partition.size + position
     return partition.within.where(partition.grouped) - target
 
 

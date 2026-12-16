@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, assert_never
+from typing import TYPE_CHECKING, Literal
 
 import polars as pl
 from mathspec import program
@@ -118,8 +118,8 @@ class Term:
     presences: tuple[Presence, ...] = ()
     """Where the variables under this term exist; none after a reduction, which skips absent coordinates."""
 
-    region: program.Mask | None = None
-    """The ``cases:`` region this term covers by construction, where the coverage check asks."""
+    region: program.Expression | None = None
+    """The ``cases:`` region this term covers by construction, where the coverage check asks: a condition."""
 
     parameters: frozenset[str] = frozenset()
     """The parameters the coverage check asks of: none under a variable, where a gap is a zero coefficient."""
@@ -284,7 +284,14 @@ def fan_in(expression: program.Expression) -> Literal['one-to-one', 'many-to-one
         ),
     ):
         return 'one-to-one'
-    assert_never(expression)
+    msg = f'{expression!r} is a condition, which the loader keeps out of arithmetic'
+    raise AssertionError(msg)
+
+
+def number_of(constant: program.Constant) -> float:
+    """The number *constant* holds in arithmetic, where the loader admits no label, date or truth."""
+    assert isinstance(constant.value, float | int), 'the loader keeps a label, a date and a truth out of arithmetic'
+    return float(constant.value)
 
 
 def propagate_absence(terms: ExpressionTerms, scope: Scope, along: Sequence[str]) -> ExpressionTerms:
@@ -338,14 +345,14 @@ def map_terms(
     return ExpressionTerms(tuple(rewrite(p) for p in terms.every))
 
 
-def both_regions(a: program.Mask | None, b: program.Mask | None) -> program.Mask | None:
+def both_regions(a: program.Expression | None, b: program.Expression | None) -> program.Expression | None:
     """The region a product of two terms stands over — where both of them do."""
     if a is None or b is None:
         return a or b
-    return a if a == b else a & b
+    return a if a == b else program.fold(program.And(a, b))
 
 
-def region_over(region: program.Mask | None, dims: Sequence[str]) -> program.Mask | None:
+def region_over(region: program.Expression | None, dims: Sequence[str]) -> program.Expression | None:
     """*region* where a term over *dims* can still be cut to it, else ``None``."""
     return region if region is not None and set(region.dims) <= set(dims) else None
 

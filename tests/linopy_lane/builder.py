@@ -19,7 +19,7 @@ import graphlib
 import math
 import operator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, assert_never
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import xarray as xr
@@ -510,7 +510,8 @@ def _eval(node: program.Expression, ctx: EvaluationContext) -> Any:
     if isinstance(node, program.ExpressionReference):
         return _eval(node.body, ctx)
 
-    assert_never(node)
+    msg = f'{node!r} is a condition, which the loader keeps out of arithmetic'
+    raise AssertionError(msg)
 
 
 def _times(left: Any, right: Any) -> Any:

@@ -135,6 +135,7 @@ class TestTheTablesThePagesPrint:
         from mathspec import program
 
         from specsolve._engine.terms import fan_in
+        from tests.conftest import condition_nodes
 
         page = (DOCS / 'development' / 'architecture.md').read_text()
         section = page.split('## The program, node for node')[1].split('## The relational lane')[0]
@@ -142,7 +143,7 @@ class TestTheTablesThePagesPrint:
 
         x = program.VariableReference('x', dims=('g', 't'))
         p = program.ParameterReference('p', dims=())
-        two = program.Constant(2.0, dims=())
+        two = program.Constant(2.0)
         on_bus = program.VariableReference('x', dims=('bus', 't'))
         nodes = {
             type(node).__name__: node
@@ -151,21 +152,21 @@ class TestTheTablesThePagesPrint:
                 p,
                 x,
                 program.Dual('c', dims=()),
-                program.Negate(x, dims=x.dims),
-                program.Add(x, x, dims=x.dims),
-                program.Multiply(x, x, dims=x.dims),
-                program.Divide(x, p, dims=x.dims),
-                program.Power(p, two, dims=()),
-                program.Sum(x, (program.Axis('t'),), dims=('g',)),
-                program.Join(on_bus, _gen_bus_lookup(program), dims=x.dims),
-                program.Translate(x, 't', 1, wrap=False, dims=x.dims),
-                program.WindowSum(x, 't', 3, wrap=False, dims=x.dims),
-                program.Cases((program.Region(program.Mask(program.BooleanLiteral(True)), x),), dims=x.dims),
-                program.ExpressionReference('e', x, dims=x.dims),
+                program.Negate(x),
+                program.Add(x, x),
+                program.Multiply(x, x),
+                program.Divide(x, p),
+                program.Power(p, two),
+                program.Sum(x, (program.Axis('t'),)),
+                program.Join(on_bus, _gen_bus_lookup(program)),
+                program.Translate(x, 't', 1, wrap=False),
+                program.WindowSum(x, 't', 3, wrap=False),
+                program.Cases((program.Region(program.Mask(program.Constant(True)), x),)),
+                program.ExpressionReference('e', x),
             )
         }
-        assert set(nodes) == {c.__name__ for c in get_args(program.Expression)}, (
-            'the instances below stand for every expression node, so a node added to the language is one here too'
+        assert set(nodes) == {c.__name__ for c in get_args(program.Expression)} - condition_nodes(), (
+            'the instances below stand for every arithmetic node, so a node added to the language is one here too'
         )
         assert set(rows) == set(nodes), (
             f"the table shows {sorted(rows)} against the program's {sorted(nodes)} — "

@@ -82,7 +82,7 @@ def constructs(spec: Path) -> set[str]:
         elif isinstance(node, program.Translate):
             used.add("shift(edge='wrap')" if node.wrap else 'shift')
 
-    if any(isinstance(n, program.Condition) for n in nodes):
+    if any(isinstance(n, program.Mask) for n in nodes):
         used.add('where')
     if lowered.footprint.domains - {'continuous'}:
         used.add('MILP')

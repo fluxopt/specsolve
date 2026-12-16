@@ -9,9 +9,11 @@ import numpy as np
 import polars as pl
 import pytest
 from mathspec.program import (
+    Comparison,
+    Constant,
+    Expression,
     Mask,
-    ParameterComparison,
-    ParameterDefined,
+    ParameterReference,
 )
 from mathspec.spec import Spec
 
@@ -139,9 +141,9 @@ SHARED_CONDITION_SOURCES = {
 }
 
 
-def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Mask, tuple[str, ...]]]:
+def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Expression, tuple[str, ...]]]:
     """Every condition a build goes on to read off the data, beside the dimensions it is read over, in order."""
-    read: list[tuple[Mask, tuple[str, ...]]] = []
+    read: list[tuple[Expression, tuple[str, ...]]] = []
     for module in (conditions, queries):
         real = module.narrowed
 
@@ -185,7 +187,7 @@ class TestTheIndexSpace:
     def test_a_condition_several_entries_share_is_read_once(self, monkeypatch):
         """A variable, a constraint and a region under one condition each read it off the data, three reads for one answer."""
         read = _conditions_read(monkeypatch)
-        on = Mask(ParameterDefined('on', ('g',)))
+        on = ParameterReference('on', dims=('g',), dtype='bool')
         with sps.build(SHARED_CONDITION_SPEC, SHARED_CONDITION_SOURCES) as model:
             metrics = model.metrics()
             assert (metrics.columns, metrics.rows) == (10, 10), '`on` holds at two of three `g`, each over two `t`'
@@ -395,7 +397,10 @@ class TestTheIndexSpace:
         gens = gens.assign(p_max=gens['p_max'].where(gens['p_max'] > 0, 1.0))  # the condition leaves nothing absent
 
         indexed = []
-        for where in (None, Mask(ParameterComparison('p_max', '>', 0, ('generator',)))):
+        for where in (
+            None,
+            Mask(Comparison(ParameterReference('p_max', dims=('generator',)), '>', Constant(0))),
+        ):
             base = relational_dispatch_program()
             program = replace(base, variables={'p': replace(base.variables['p'], where=where)})
             built = build_program(program, relational_dispatch_sources(gens, load))

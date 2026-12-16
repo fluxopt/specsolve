@@ -27,6 +27,7 @@ import pytest
 import yaml as pyyaml
 from mathspec.program import (
     Axis,
+    Comparison,
     Constant,
     Constraint,
     Dimension,
@@ -34,7 +35,6 @@ from mathspec.program import (
     Multiply,
     Objective,
     Parameter,
-    ParameterComparison,
     ParameterReference,
     Program,
     Sum,
@@ -1278,8 +1278,8 @@ def relational_dispatch_program() -> Program:
         variables={
             'p': Variable(
                 ('snapshot', 'generator'),
-                where=Mask(ParameterComparison('p_max', '>', 0, ('generator',))),
-                lower=Constant(0.0, dims=()),
+                where=Mask(Comparison(ParameterReference('p_max', dims=('generator',)), '>', Constant(0))),
+                lower=Constant(0.0),
                 upper=ParameterReference('p_max', dims=('generator',)),
             )
         },
@@ -1289,7 +1289,6 @@ def relational_dispatch_program() -> Program:
                 lhs=Sum(
                     VariableReference('p', dims=('generator', 'snapshot')),
                     over=(Axis('generator'),),
-                    dims=('snapshot',),
                 ),
                 sense='==',
                 rhs=ParameterReference('load', dims=('snapshot',)),
@@ -1323,8 +1322,8 @@ RELATIONAL_NODE_CAP_SPEC = {
 def relational_total_cost() -> Sum:
     """``sum(p * cost, over=[generator, snapshot])``, the objective both programs here minimize."""
     p = VariableReference('p', dims=('generator', 'snapshot'))
-    product = Multiply(p, ParameterReference('cost', dims=('generator',)), dims=p.dims)
-    return Sum(product, over=(Axis('generator'), Axis('snapshot')), dims=())
+    product = Multiply(p, ParameterReference('cost', dims=('generator',)))
+    return Sum(product, over=(Axis('generator'), Axis('snapshot')))
 
 
 # ---------------------------------------------------------------------------
