@@ -28,6 +28,7 @@ patterns:
 
 ??? note "The instance and the whole model, from run.py"
 
+    <!-- fmt: off -->
     ```python exec="true" source="material-block" session="column-generation" workdir="examples"
     import itertools
     import math
@@ -42,10 +43,11 @@ patterns:
     MASTER = to_spec('column_generation/master.yaml')
     PRICING = to_spec('column_generation/pricing.yaml')
 
-    --8 < --'examples/column_generation/run.py:instance'
+    --8<-- "examples/column_generation/run.py:instance"
 
-    --8 < --'examples/column_generation/run.py:whole'
+    --8<-- "examples/column_generation/run.py:whole"
     ```
+    <!-- fmt: on -->
 
 ```python exec="true" source="material-block" result="text" session="column-generation" workdir="examples"
 case = instance(0)
@@ -79,8 +81,9 @@ knapsack, solved as a mixed-integer program.
 `price` puts the duals on the pricing problem and reads the pattern back. Its
 reduced cost is one roll less what its pieces are worth at the duals:
 
+<!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="column-generation" workdir="examples"
---8 < --'examples/column_generation/run.py:price'
+--8<-- "examples/column_generation/run.py:price"
 
 
 with sps.solve(MASTER, master_sources(case) | columns(starting_patterns(case))) as first:
@@ -90,6 +93,7 @@ with sps.build(PRICING, pricing_sources(case, duals)) as pricing:
 print(duals)
 print(f'{label(pattern)}: reduced cost {reduced_cost:+.4f}')
 ```
+<!-- fmt: on -->
 
 The master starts from one pattern per item. At its duals, `36+36+28` costs a
 third of a roll less than its pieces are worth, so adding it reduces the
@@ -102,14 +106,16 @@ found, until no pattern has a negative reduced cost. A new pattern is a new
 label of `pattern` and new rows of `count`, passed to
 [`update`](../reference/api.md#specsolve.types.Model.update):
 
+<!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="column-generation" workdir="examples"
---8 < --'examples/column_generation/run.py:loop'
+--8<-- "examples/column_generation/run.py:loop"
 
 
 run = generate(case)
 table = pl.DataFrame([step._asdict() for step in run.steps]).select('restricted', 'bound', 'reduced_cost')
 print(table.with_columns(gap=(pl.col('restricted') - pl.col('bound')) / pl.col('restricted')).with_row_index('step'))
 ```
+<!-- fmt: on -->
 
 The restricted objective is the upper bound and Farley's bound the lower. They
 meet at the step where no pattern pays.
@@ -122,8 +128,9 @@ A column takes the place of a cut, so the cut check becomes two. Every pattern
 the loop added fits on a roll. At the last duals, no pattern of the whole model
 has a negative reduced cost.
 
+<!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="column-generation" workdir="examples"
---8 < --'examples/column_generation/run.py:checks'
+--8<-- "examples/column_generation/run.py:checks"
 
 
 final = run.steps[-1].restricted
@@ -137,6 +144,7 @@ every = every_pattern(case)
 print(f'columns: every pattern added fits on a roll, {all(p in every for p in run.patterns)}')
 print(f'columns: the least reduced cost at the last duals is {reduced_costs(case, run.duals)["value"].min():+.4f}')
 ```
+<!-- fmt: on -->
 
 ## What the loop leaves to you
 
@@ -156,12 +164,14 @@ for name, seen in (('master', run.master), ('pricing', run.pricing)):
 The last restricted master solved with integer rolls gives a plan, and the
 integer optimum may need a pattern the LP never priced:
 
+<!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="column-generation" workdir="examples"
---8 < --'examples/column_generation/run.py:integer'
+--8<-- "examples/column_generation/run.py:integer"
 
 
 print(f'{in_whole_rolls(case, run.patterns):.0f} rolls, against at least {math.ceil(final - 1e-6)} by the LP')
 ```
+<!-- fmt: on -->
 
 Here the plan meets the LP's bound, so this plan is optimal. Where it does not,
 proving it needs branch-and-price, which runs inside the solver's search
