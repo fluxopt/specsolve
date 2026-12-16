@@ -2,15 +2,18 @@
 
 `examples/column_generation/run.py` grows a cutting-stock master a pattern at a
 time; the oracle is the same spec over every pattern that fits on a roll, which
-specsolve solves whole from the same sources. Regenerate the committed output
-with ``--update-golden``.
+specsolve solves whole from the same sources. The checks are the five of
+`docs/about/decomposition.md`, over seeded instances and on each solver that
+serves both the LP and the knapsack. Regenerate the committed output with
+``--update-golden``.
 """
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
@@ -24,9 +27,11 @@ EXAMPLE = EXAMPLES_DIR / 'column_generation' / 'run.py'
 GOLDEN = EXAMPLE.with_name('run.out')
 RELATIVE = 1e-6
 
+SEEDS = [pytest.param(seed, id=f'seed-{seed}') for seed in range(20)]
+SOLVER_NAMES = [pytest.param('highs', id='highs'), pytest.param('gurobi', id='gurobi')]
 
-@pytest.fixture(scope='module')
-def example() -> ModuleType:
+
+def _loaded() -> ModuleType:
     spec = importlib.util.spec_from_file_location('column_generation_oracle', EXAMPLE)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -38,70 +43,74 @@ def example() -> ModuleType:
     return module
 
 
-@pytest.fixture(scope='module')
-def run(example: ModuleType):
-    return example.generate()
+example = _loaded()
 
 
-@pytest.fixture(scope='module')
-def truth(example: ModuleType) -> float:
-    return example.full_master()
+@functools.cache
+def decomposed(seed: int, solver_name: str) -> tuple[Any, Any, float]:
+    """The instance of *seed*, the loop's run over it and the full master's LP, each solved by *solver_name*."""
+    case = example.instance(seed)
+    return case, example.generate(case, solver_name), example.full_master(case, solver_name)
 
 
-@pytest.fixture(scope='module')
-def output() -> str:
-    return run_example(EXAMPLE, 'column_generation_example')
+@pytest.fixture
+def oracle(seed: int, solver_name: str) -> tuple[Any, Any, float]:
+    if solver_name == 'gurobi':
+        pytest.importorskip('gurobipy', reason='gurobi is not installed here')
+    return decomposed(seed, solver_name)
 
 
-class TestTheUndecomposedMasterIsTheOracle:
-    def test_the_final_objective(self, run, truth: float) -> None:
+@pytest.mark.parametrize('solver_name', SOLVER_NAMES)
+@pytest.mark.parametrize('seed', SEEDS)
+class TestTheWholeModelIsTheOracle:
+    def test_the_objective_matches(self, oracle, solver_name: str) -> None:
+        _, run, truth = oracle
         final = run.steps[-1].restricted
         assert abs(final - truth) <= RELATIVE * abs(truth), (
             f'the last restricted master ({final}) must reach the master over every pattern ({truth}) within 1e-6'
         )
 
-    def test_the_bounds_bracket_it_at_every_step(self, run, truth: float) -> None:
+    def test_the_bounds_bracket_it(self, oracle, solver_name: str) -> None:
         """Every restricted master is a restriction of the full one, and Farley's bound sits below it."""
-        assert len(run.steps) > 1, 'the instance must make the loop add at least one pattern'
+        _, run, truth = oracle
         for step, (restricted, bound, *_) in enumerate(run.steps):
             assert restricted >= truth * (1 - RELATIVE), f'step {step}: a restricted master cannot beat the full one'
             assert bound <= truth * (1 + RELATIVE), f'step {step}: the lower bound must not pass the full master'
 
-    def test_the_decision_is_optimal_and_feasible_in_it(self, example: ModuleType, run, truth: float) -> None:
-        """The rolls the loop chose, pinned in the master over every pattern, cover the demand at the optimum."""
-        with example.pinned(run.rolls) as pinned:
-            assert pinned.has_primal, 'the rolls the loop chose must cover every demand'
-            assert abs(pinned.objective - truth) <= RELATIVE * abs(truth), (
-                f'the rolls the loop chose cost {pinned.objective}, not the optimum {truth}'
-            )
-        with example.pinned(run.rolls.with_columns(pl.col('value') / 2)) as short:
-            assert not short.has_primal, (
-                'a pin must hold the rolls exactly, so half of them must leave demand uncovered'
+    def test_the_decision_is_optimal_in_it(self, oracle, solver_name: str) -> None:
+        """The rolls the loop chose, pinned in the master over every pattern, cost the optimum."""
+        case, run, truth = oracle
+        with example.pinned(case, run.rolls, solver_name) as pinned:
+            assert pinned.has_primal and abs(pinned.objective - truth) <= RELATIVE * abs(truth), (
+                f'the rolls the loop chose must cost the optimum {truth} in the full master'
             )
 
-    def test_every_column_is_a_pattern_and_none_is_left_to_price(self, example: ModuleType, run, truth: float) -> None:
-        """The column analogue of a valid cut: what pricing adds fits on a roll, and the last duals price every pattern."""
-        every = example.every_pattern()
-        added = run.patterns[len(example.starting_patterns()) :]
-        assert all(pattern in every for pattern in added), 'pricing may only add a pattern that fits on a roll'
-
-        reduced = (
-            example.columns(every)['count']
-            .join(run.duals, on='item', suffix='_dual')
-            .group_by('pattern')
-            .agg((1 - (pl.col('value') * pl.col('value_dual')).sum()).alias('reduced_cost'))
-        )
+    def test_every_column_is_valid(self, oracle, solver_name: str) -> None:
+        """A column's form of a valid cut: each pattern fits on a roll, and at the last duals none is left to price."""
+        case, run, truth = oracle
+        every = example.every_pattern(case)
+        assert all(pattern in every for pattern in run.patterns), 'the loop may only hold a pattern that fits on a roll'
+        reduced = example.reduced_costs(case, run.duals)
         assert reduced.height == len(every), 'every pattern must be priced'
-        assert reduced['reduced_cost'].min() >= -RELATIVE, (
+        assert reduced['value'].min() >= -RELATIVE, (
             'at the last duals no pattern of the full master may have a negative reduced cost'
         )
-        demand = pl.DataFrame({'item': list(example.DEMAND), 'value': [float(v) for v in example.DEMAND.values()]})
+        demand = example.master_sources(case)['demand']
         priced = demand.join(run.duals, on='item', suffix='_dual').select(pl.col('value') * pl.col('value_dual')).sum()
         assert abs(priced.item() - truth) <= RELATIVE * abs(truth), (
             'the last duals must price the demand at the optimum'
         )
 
+    def test_the_answer_meets_every_row(self, oracle, solver_name: str) -> None:
+        """The rolls the loop chose meet every row of the full master, and the pin that says so holds them exactly."""
+        case, run, _ = oracle
+        with example.pinned(case, run.rolls, solver_name) as pinned:
+            assert pinned.has_primal, 'the rolls the loop chose must cover every demand'
+        with example.pinned(case, run.rolls.with_columns(pl.col('value') / 2), solver_name) as short:
+            assert not short.has_primal, 'half the rolls the loop chose must leave some demand uncovered'
+
 
 class TestTheColumnGenerationExample:
-    def test_the_example_matches_its_committed_output(self, output: str, pytestconfig: pytest.Config) -> None:
-        assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what the README shows:')
+    def test_the_example_matches_its_committed_output(self, pytestconfig: pytest.Config) -> None:
+        output = run_example(EXAMPLE, 'column_generation_example')
+        assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what the docs show:')
