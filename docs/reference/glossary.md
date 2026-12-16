@@ -192,6 +192,14 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
   constraint. A model that needs a capability its sink lacks is refused before
   the solve ([what each sink takes](api.md#what-each-sink-takes)).
 
+**Block** · **border**
+: `write(..., blocks=(dimension, count))` cuts a dimension's labels into
+  blocks of consecutive labels. A row or a column is in the block of its
+  label. The border holds what no one block holds: a row that ties the
+  dimension together or reads across a block's edge, and a column of a
+  variable the dimension does not index
+  ([writing a model's blocks](../howto/decomposition-blocks.md)).
+
 **start**
 : What a solve begins from: `'previous'`, the default, or `None`. It never
   changes the optimum ([starting from an earlier answer](../howto/warm-start.md)).

@@ -31,7 +31,7 @@ from specsolve._messages import coordinate_expr, reported_divisor_message, unkno
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
-from specsolve._sinks.writers import Names
+from specsolve._sinks.writers import Blocks, Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -231,6 +231,83 @@ def file_names(model: BuiltModel) -> Names:
             spelled.append(frame.get_column(InternalColumn.WRITTEN_NAME))
         names.append(pl.concat(spelled) if spelled else pl.Series(InternalColumn.WRITTEN_NAME, [], dtype=pl.String))
     return Names(columns=names[0], rows=names[1])
+
+
+def blocks(model: BuiltModel, dimension: str, count: int) -> Blocks:
+    """Every row and column cut into *count* blocks of consecutive labels along *dimension*, or the border.
+
+    The spec decides it: ``Program.separability`` names the constraints whose
+    rows no block holds whole and the variables no block owns, and those are
+    the border; every other row and column is in the block of its label along
+    *dimension*. A read across a block's edge, such as a level that reads the
+    one before it, is the data's to decide, so a block row that reaches a
+    column of another block joins the border too ([`_reach_across`][]). Every
+    block row then reads only its own block's columns and the border's.
+
+    Raises:
+        SpecsolveError: A name no dimension has; a *count* that is not between
+            one and the dimension's label count; or a set that runs along
+            *dimension*, which no block file can share between two blocks.
+    """
+    program = model.attached.program
+    if dimension not in program.dimensions:
+        raise SpecsolveError(unknown_name_message('dimension', dimension, program.dimensions))
+    labels = model.attached.dimensions[dimension].labels
+    if not 1 <= count <= labels.len():
+        raise SpecsolveError(
+            f'blocks=({dimension!r}, {count}) cuts {dimension}, which has {labels.len()} labels, into blocks of '
+            f'consecutive labels; ask for between 1 and {labels.len()}.'
+        )
+    separability = program.separability[dimension]
+    if shared := [name for name, entry in program.sos.items() if entry.along == dimension]:
+        raise SpecsolveError(
+            f"set '{shared[0]}' {separability.coupled[f"set '{shared[0]}'"]}, and a block file has no place for a "
+            f'set two blocks share. Cut along another dimension, or write the sets out: '
+            'mathspec.to_spec(...).expand() states each as binaries and rows, which a block file places.'
+        )
+    block_of = labels.to_frame().with_columns(
+        (pl.int_range(pl.len(), dtype=pl.Int64) * count // labels.len() + 1).alias(InternalColumn.BLOCK)
+    )
+
+    def assigned(placements: Mapping[str, conditions.Placement], border: tuple[str, ...], size: int) -> np.ndarray:
+        out = np.zeros(size, dtype=np.int64)
+        for name, placement in placements.items():
+            if name not in border and placement.height:
+                found = placement.table.select(dimension).join(block_of.lazy(), on=dimension, maintain_order='left')
+                out[placement.start : placement.start + placement.height] = found.pipe(collected)[InternalColumn.BLOCK]
+        return out
+
+    tables = model.tables
+    columns = assigned(model.variables, separability.linking_columns, tables.column_count)
+    rows = assigned(model.constraints, separability.linking_rows, tables.row_count)
+    rows[_reach_across(tables, rows, columns)] = 0
+    return Blocks(rows=rows, columns=columns, count=count)
+
+
+def _reach_across(tables: SinkTables, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+    """Each block row with a term, linear or quadratic, on a column of another block.
+
+    ``Program.separability`` reports how far a row reads ahead and nothing of
+    what it reads behind, so the built rows are the only place that says which
+    rows a block's edge cuts, and every such row is in the border or the
+    blocks share a row.
+    """
+    qmatrix = tables.qmatrix
+    row = np.concatenate(
+        [
+            np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts)),
+            *(qmatrix[InternalColumn.ROW].to_numpy() for _ in range(2)),
+        ]
+    )
+    col = np.concatenate(
+        [
+            tables.matrix[InternalColumn.COL].to_numpy(),
+            qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
+            qmatrix[InternalColumn.LARGER_COL].to_numpy(),
+        ]
+    ).astype(np.int64)
+    across = (rows[row] > 0) & (columns[col] > 0) & (rows[row] != columns[col])
+    return np.unique(row[across])
 
 
 def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.Series:

@@ -36,7 +36,7 @@ from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node
 from specsolve._messages import unknown_name_message
-from specsolve._sinks.writers import NUMBERED
+from specsolve._sinks.writers import NUMBERED, write_dec_file
 from specsolve._sources import refuse_unknown_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -546,8 +546,13 @@ class Model:
         record = answer._answer.record._replace(solved_at=datetime.now(UTC), **provenance._asdict())
         return replace(answer, _spec=self._spec, _answer=replace(answer._answer, record=record))
 
-    def write(self, path: str | Path, *, names: bool = False) -> Path:
+    def write(self, path: str | Path, *, names: bool = False, blocks: tuple[str, int] | None = None) -> Path:
         """Write the built model to *path*, in the format its suffix names.
+
+        ::
+
+            model.write('storage.mps', blocks=('snapshot', 3))
+            # storage.mps, and storage.dec: three blocks of consecutive snapshots and their border
 
         Args:
             path: Where to write; the suffix picks the format.
@@ -557,6 +562,15 @@ class Model:
                 ``!"#$%&'.;?@`{|}~`` and writes any other character as ``_``;
                 an entry with no dimensions is ``total()``. LP and MPS name a
                 model the same way either way.
+            blocks: A dimension and a count: cut the dimension's labels into
+                that many blocks of consecutive labels, their sizes differing
+                by at most one, for a decomposition solver. Also writes GCG's
+                ``.dec`` file beside *path*, its suffix swapped, which names
+                every row and column under one block or the border. The border
+                holds each row of a constraint that ties the dimension
+                together, as a sum over it does, each column of a variable the
+                dimension does not index, and each row that reads across a
+                block's edge, such as a level that reads the one before it.
 
         Returns:
             The path written.
@@ -564,7 +578,9 @@ class Model:
         Raises:
             ValueError: A suffix nothing writes.
             SpecsolveError: What [`check_sink`][] refuses for this suffix and
-                *names*.
+                *names*; or, of *blocks*, a name no dimension has, a count
+                outside one to the dimension's label count, or a set that
+                runs along the dimension. Nothing is written.
         """
         self._clock.start()
         path = Path(path)
@@ -572,7 +588,11 @@ class Model:
         chosen = sinks.writer(suffix)
         self.check_sink(suffix)
         built = self._standing('to hand over')
-        chosen.write(built.tables, path, readback.file_names(built) if names else NUMBERED)
+        cut = None if blocks is None else readback.blocks(built, *blocks)
+        written = readback.file_names(built) if names else NUMBERED
+        chosen.write(built.tables, path, written)
+        if cut is not None:
+            write_dec_file(path.with_suffix('.dec'), cut, written)
         self._clock.lap('write')
         return path
 
@@ -861,6 +881,7 @@ def write(
     path: str | Path,
     *,
     names: bool = False,
+    blocks: tuple[str, int] | None = None,
 ) -> Path:
     """Build *spec* and write it to *path*, in the format its suffix names.
 
@@ -871,6 +892,9 @@ def write(
             columns and rows the same way.
         names: Name each column and row by its entry and coordinate, as
             [`Model.write`][specsolve._api.Model.write] does.
+        blocks: A dimension and how many blocks to cut it into, writing a
+            ``.dec`` file beside *path*, as
+            [`Model.write`][specsolve._api.Model.write] does.
 
     Returns:
         The path written.
@@ -878,12 +902,13 @@ def write(
     Raises:
         ValueError: A suffix nothing writes — checked before the build.
         SpecsolveError: A construct the format has no section for, read off the
-            built model, naming the sinks that take it; or, with *names*, two
-            coordinates of one entry that write as one name.
+            built model, naming the sinks that take it; with *names*, two
+            coordinates of one entry that write as one name; or what
+            [`Model.write`][specsolve._api.Model.write] refuses of *blocks*.
     """
     sinks.writer(Path(path).suffix.lower())
     with build(spec, sources) as model:
-        return model.write(path, names=names)
+        return model.write(path, names=names, blocks=blocks)
 
 
 @dataclass(frozen=True)

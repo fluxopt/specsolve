@@ -33,7 +33,7 @@ The structure of the model decides the method.
 | many blocks under a shared limit, each with choices that can be listed | column generation | — |
 | a subproblem with a convex quadratic part | generalized Benders decomposition | — |
 | an integer decision made once, solved in one branch-and-bound | Benders decomposition with lazy constraints | — |
-| one large linear model with blocks along time, for a parallel solver | a file that marks each block | — |
+| one large model whose blocks along one dimension are tied by a few rows and columns | a decomposition solver that reads a block file beside the model, such as GCG's Dantzig–Wolfe | [Writing a model's blocks for a decomposition solver](../howto/decomposition-blocks.md) |
 
 ## The whole model is the oracle
 

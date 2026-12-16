@@ -1,0 +1,68 @@
+description: >-
+  A store that buys energy at a price that changes by snapshot, holds it, and
+  meets a load. The store's size is chosen once for every snapshot, and the
+  energy bought over the whole horizon is capped.
+
+dimensions:
+  snapshot:
+    description: periods of the horizon, in order
+    dtype: int
+    ordered: true
+
+parameters:
+  load:
+    description: energy to deliver in a snapshot
+    dims: [snapshot]
+  price:
+    description: price of energy bought in a snapshot
+    dims: [snapshot]
+
+variables:
+  cap:
+    description: size of the store, the same in every snapshot
+    dims: []
+    bounds:
+      lower: 0
+  buy:
+    description: energy bought in a snapshot
+    dims: [snapshot]
+    bounds:
+      lower: 0
+  charge:
+    description: energy put into the store
+    dims: [snapshot]
+    bounds:
+      lower: 0
+  discharge:
+    description: energy taken out of the store
+    dims: [snapshot]
+    bounds:
+      lower: 0
+  soc:
+    description: energy in the store at the end of a snapshot
+    dims: [snapshot]
+    bounds:
+      lower: 0
+
+constraints:
+  balance:
+    description: what is bought and taken out of the store meets the load and what is put in
+    dims: [snapshot]
+    expression: buy + discharge - charge == load
+  level:
+    description: the level is the one before it plus what went in less what came out, and starts empty
+    dims: [snapshot]
+    expression: soc == shift(soc, along=snapshot, offset=1, edge=0) + charge - discharge
+  room:
+    description: the store holds no more than its size
+    dims: [snapshot]
+    expression: soc <= cap
+  budget:
+    description: energy bought over the whole horizon is capped
+    dims: []
+    expression: sum(buy, over=snapshot) <= 100
+
+objective:
+  sense: minimize
+  description: the energy bought at its price, and the store at 2 per unit of size
+  expression: sum(price * buy) + 2 * cap

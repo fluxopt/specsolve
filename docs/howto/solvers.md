@@ -82,3 +82,6 @@ becomes `north_sea`. An entry with no dimensions is written `total()`. When
 two labels of one entry become the same name, the write is refused and the
 error names both labels. `model.check_sink('.lp', names=True)` gives the same
 refusal without writing a file.
+
+For a decomposition solver, `blocks=` also writes the model's blocks beside
+the file ([writing a model's blocks](decomposition-blocks.md)).

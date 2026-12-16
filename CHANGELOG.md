@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(api): a model written with blocks=(dimension, count) gets a .dec file beside it that marks each row and column as one block of that dimension or the border, for a decomposition solver such as GCG ([#2409](https://github.com/fluxopt/specsolve/issues/2409))
 - docs(about): a page says which decomposition method suits which model, and how the whole model checks a decomposed answer ([#2411](https://github.com/fluxopt/specsolve/pull/2411))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))

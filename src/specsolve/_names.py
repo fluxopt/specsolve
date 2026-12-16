@@ -216,6 +216,9 @@ class InternalColumn(enum.StrEnum):
     SOS_ORDER = f'{RESERVED_PREFIX}sos_order'
     """A member's place among every set's members, in the order the sets table holds them; its line's order is twice it."""
 
+    BLOCK = f'{RESERVED_PREFIX}block'
+    """The block a row or a column is written under in a decomposition file, from 1, and 0 for the border."""
+
     SOLVER_COEFFICIENT = f'{RESERVED_PREFIX}solver_coefficient'
     """A coefficient as a solver holds it, twice the model's own on a Hessian's diagonal, which a check of what the solver drops compares."""
 
