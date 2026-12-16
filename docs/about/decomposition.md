@@ -29,7 +29,7 @@ The structure of the model decides the method.
 | the same, under several scenarios with probabilities | the L-shaped method, one cut per scenario | — |
 | the same, split by scenario rather than by stage | progressive hedging | — |
 | many stages, with a random input in each | stochastic dual dynamic programming (SDDP) | — |
-| blocks tied together by a few rows, such as a shared emissions cap | Lagrangian decomposition | — |
+| blocks tied together by a few rows, such as a shared emissions cap | Lagrangian decomposition | [Solving blocks tied by a few rows with Lagrangian decomposition](../howto/decompose-lagrangian.md) |
 | many blocks under a shared limit, each with choices that can be listed | column generation | — |
 | a subproblem with a convex quadratic part | generalized Benders decomposition | — |
 | an integer decision made once, solved in one branch-and-bound | Benders decomposition with lazy constraints | — |
