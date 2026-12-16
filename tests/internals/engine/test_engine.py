@@ -720,7 +720,7 @@ class TestAPowerOverParameters:
         }
         model = sps.build(spec, sources)
         program = model._program
-        expression = Power(VariableReference('p', dims=('g',)), Constant(2.0, dims=()), dims=('g',))
+        expression = Power(VariableReference('p', dims=('g',)), Constant(2.0))
         patched = dataclasses.replace(program, objective=dataclasses.replace(program.objective, expression=expression))
         with pytest.raises((LanguageError, AssertionError), match='power over variables'):
             build_program(patched, dict(model._sources))

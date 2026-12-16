@@ -825,15 +825,15 @@ class TestEveryPlanNode:
         x = program.VariableReference('x', dims=('g', 't'))
         on_bus = program.VariableReference('x', dims=('bus', 't'))
         grouping, lookup = _gen_bus_joins(program)
-        grouped = program.Join(x, grouping, dims=on_bus.dims)
+        grouped = program.Join(x, grouping)
         declared = {
             label: fan_in(node)
             for label, node in (
-                ('Sum', program.Sum(x, (program.Axis('t'),), dims=('g',))),
-                ('Sum through a mapping', program.Sum(grouped, grouping.axes, dims=grouped.dims)),
-                ('Join as a lookup', program.Join(on_bus, lookup, dims=x.dims)),
-                ('Translate', program.Translate(x, 't', 1, wrap=False, dims=x.dims)),
-                ('WindowSum', program.WindowSum(x, 't', 3, wrap=False, dims=x.dims)),
+                ('Sum', program.Sum(x, (program.Axis('t'),))),
+                ('Sum through a mapping', program.Sum(grouped, grouping.axes)),
+                ('Join as a lookup', program.Join(on_bus, lookup)),
+                ('Translate', program.Translate(x, 't', 1, wrap=False)),
+                ('WindowSum', program.WindowSum(x, 't', 3, wrap=False)),
             )
         }
         assert declared == {

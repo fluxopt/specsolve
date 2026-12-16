@@ -398,7 +398,7 @@ class TestTheIndexSpace:
         indexed = []
         for where in (
             None,
-            Mask(Comparison(ParameterReference('p_max', dims=('generator',)), '>', Constant(0, dims=()))),
+            Mask(Comparison(ParameterReference('p_max', dims=('generator',)), '>', Constant(0))),
         ):
             base = relational_dispatch_program()
             program = replace(base, variables={'p': replace(base.variables['p'], where=where)})

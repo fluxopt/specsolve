@@ -12,14 +12,14 @@ spec: examples/walkthrough/walkthrough.yaml
 
 [2] expand macros -> core AST  (Spec.program)
     written      'sum(weighted_sum(p, cost, over=generator))'
-    core AST     Sum(operand=Sum(operand=Multiply(left=VariableReference(name='p', dims=('generator', 'snapshot')), right=ParameterReference(name='cost', dims=('generator',), dtype='float'), dims=('generator', 'snapshot')), over=(Axis(dimension='generator', column=None),), dims=('snapshot',)), over=(Axis(dimension='snapshot', column=None),), dims=())
+    core AST     Sum(operand=Sum(operand=Multiply(left=VariableReference(name='p', dims=('generator', 'snapshot')), right=ParameterReference(name='cost', dims=('generator',), dtype='float')), over=(Axis(dimension='generator', column=None),)), over=(Axis(dimension='snapshot', column=None),))
                  ^ the macro is gone: sum(p * cost, over=generator)
 
 [3] a spec -> the program both lanes build from  (Spec.program)
     Program(
-      p: Variable(dims=('generator', 'snapshot'), where=Mask(root=Comparison(left=ParameterReference(name='p_max', dims=('generator',), dtype='float'), op='>', right=Constant(value=0.0, dims=()))), lower=Constant(value=0.0, dims=()), upper=ParameterReference(name='p_max', dims=('generator',), dtype='float'), domain='continuous', missing='absent', description='output of a generator in a snapshot — the `where` drops the retired unit entirely, so the built model is smaller than the coordinate product')
-      power_balance: Constraint(dims=('snapshot',), lhs=ExpressionReference(name='total_supply', body=Sum(operand=VariableReference(name='p', dims=('generator', 'snapshot')), over=(Axis(dimension='generator', column=None),), dims=('snapshot',)), dims=('snapshot',)), sense='==', rhs=ParameterReference(name='load', dims=('snapshot',), dtype='float'), where=None, description='the fleet meets the load exactly in every snapshot')
-      Objective(sense='minimize', expression=Sum(operand=Sum(operand=Multiply(left=VariableReference(name='p', dims=('generator', 'snapshot')), right=ParameterReference(name='cost', dims=('generator',), dtype='float'), dims=('generator', 'snapshot')), over=(Axis(dimension='generator', column=None),), dims=('snapshot',)), over=(Axis(dimension='snapshot', column=None),), dims=()), description='total cost of generation over every snapshot')
+      p: Variable(dims=('generator', 'snapshot'), where=Mask(root=Comparison(left=ParameterReference(name='p_max', dims=('generator',), dtype='float'), op='>', right=Constant(value=0.0))), lower=Constant(value=0.0), upper=ParameterReference(name='p_max', dims=('generator',), dtype='float'), domain='continuous', missing='absent', description='output of a generator in a snapshot — the `where` drops the retired unit entirely, so the built model is smaller than the coordinate product')
+      power_balance: Constraint(dims=('snapshot',), lhs=ExpressionReference(name='total_supply', body=Sum(operand=VariableReference(name='p', dims=('generator', 'snapshot')), over=(Axis(dimension='generator', column=None),))), sense='==', rhs=ParameterReference(name='load', dims=('snapshot',), dtype='float'), where=None, description='the fleet meets the load exactly in every snapshot')
+      Objective(sense='minimize', expression=Sum(operand=Sum(operand=Multiply(left=VariableReference(name='p', dims=('generator', 'snapshot')), right=ParameterReference(name='cost', dims=('generator',), dtype='float')), over=(Axis(dimension='generator', column=None),)), over=(Axis(dimension='snapshot', column=None),)), description='total cost of generation over every snapshot')
     )
     ^ frozen dataclasses, no macro, no YAML, no linopy, no engine
 

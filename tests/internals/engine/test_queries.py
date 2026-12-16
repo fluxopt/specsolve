@@ -54,7 +54,7 @@ R = program.VariableReference('r', dims=('generator',))
 
 #: A condition over `snapshot`, for a region its variable's condition does not read.
 LOADED = program.Mask(
-    program.Comparison(program.ParameterReference('load', dims=('snapshot',)), '>', program.Constant(0.0, dims=()))
+    program.Comparison(program.ParameterReference('load', dims=('snapshot',)), '>', program.Constant(0.0))
 )
 
 #: The join every grouping case here reads: out of `generator`, into `bus`.
@@ -140,11 +140,11 @@ class TestExpressions:
 
     def test_addition_concatenates_terms_rather_than_joining(self):
         """An LP row is a sum of terms, so ``+`` needs no query at all."""
-        terms = builder().expression(program.Add(P, P, dims=P.dims), 'test')
+        terms = builder().expression(program.Add(P, P), 'test')
         assert len(terms.linear) == 2
 
     def test_multiplying_a_variable_by_a_parameter_joins_on_the_shared_dim(self):
-        terms = builder().expression(program.Multiply(P, COST, dims=P.dims), 'test')
+        terms = builder().expression(program.Multiply(P, COST), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot', 'generator')
         assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT]
@@ -152,20 +152,20 @@ class TestExpressions:
 
     def test_a_variable_referenced_twice_narrows_the_rows_once(self):
         """`p + q + p` narrows by the presences of `p` and `q`, once each: a second semi join by one removes no row (#2323)."""
-        terms = narrowed_builder().expression(program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims), 'test')
+        terms = narrowed_builder().expression(program.Add(program.Add(P, Q), P), 'test')
         assert len(presences_of(terms.linear)) == 2, 'one presence for p and one for q'
 
     @pytest.mark.parametrize(
         'read',
         [
             pytest.param(lambda e: e, id='the expression reads p twice'),
-            pytest.param(lambda e: program.Add(e, P, dims=P.dims), id='the expression and a bare p'),
+            pytest.param(lambda e: program.Add(e, P), id='the expression and a bare p'),
         ],
     )
     def test_a_shared_expression_narrows_by_its_variables_presence_once(self, read) -> None:
         """An expression two entries share is collected into memory, and its terms still carry `p`'s presence itself, so `p` narrows the rows once (#2269)."""
-        shared = program.ExpressionReference('pp', program.Add(P, P, dims=P.dims), dims=P.dims)
-        zero = program.Constant(0.0, dims=())
+        shared = program.ExpressionReference('pp', program.Add(P, P))
+        zero = program.Constant(0.0)
         rows = {f'c{i}': program.Constraint(P.dims, shared, '>=', zero) for i in range(2)}
         narrowed = narrowed_builder()
         builder = replace(
@@ -180,29 +180,24 @@ class TestExpressions:
     @pytest.mark.parametrize(
         ('builder', 'expression'),
         [
-            pytest.param(
-                lambda: narrowed_builder(), program.Add(P, P, dims=P.dims), id='a condition over some dimensions'
-            ),
-            pytest.param(
-                lambda: _wholly_conditioned(), program.Add(R, R, dims=R.dims), id='a condition over every dimension'
-            ),
+            pytest.param(lambda: narrowed_builder(), program.Add(P, P), id='a condition over some dimensions'),
+            pytest.param(lambda: _wholly_conditioned(), program.Add(R, R), id='a condition over every dimension'),
             pytest.param(
                 lambda: narrowed_builder(),
-                program.Cases((program.Region(LOADED, program.Add(P, P, dims=P.dims)),), dims=P.dims),
+                program.Cases((program.Region(LOADED, program.Add(P, P)),)),
                 id='inside a region',
             ),
             pytest.param(
                 lambda: narrowed_builder(),
                 program.Add(
-                    program.Cases((program.Region(LOADED, P),), dims=P.dims),
-                    program.Cases((program.Region(LOADED, P),), dims=P.dims),
-                    dims=P.dims,
+                    program.Cases((program.Region(LOADED, P),)),
+                    program.Cases((program.Region(LOADED, P),)),
                 ),
                 id='in two regions under one condition',
             ),
             pytest.param(
                 lambda: _with_pu(_EVERY_SNAPSHOT),
-                program.Add(program.Multiply(P, PU, dims=P.dims), program.Multiply(P, PU, dims=P.dims), dims=P.dims),
+                program.Add(program.Multiply(P, PU), program.Multiply(P, PU)),
                 id='a parameter with no row at some coordinates',
             ),
         ],
@@ -225,16 +220,14 @@ class TestExpressions:
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
         """A quadratic product in an affine position is the lane contradicting itself, and would drop a variable."""
         with pytest.raises(AssertionError, match='quadratic product in an affine position'):
-            builder().expression(program.Multiply(P, P, dims=P.dims), 'test')
+            builder().expression(program.Multiply(P, P), 'test')
 
 
 def narrowed_builder() -> QueryBuilder:
     """A query builder over two variables with a condition, since a presence only narrows across terms."""
     over = ('snapshot', 'generator')
     where = program.Mask(
-        program.Comparison(
-            program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
-        )
+        program.Comparison(program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0))
     )
     masked = program.Program(
         parameters=PROGRAM.parameters,
@@ -257,9 +250,7 @@ def narrowed_builder() -> QueryBuilder:
 def _wholly_conditioned() -> QueryBuilder:
     """A query builder whose `r` has a condition over every dimension it has."""
     where = program.Mask(
-        program.Comparison(
-            program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
-        )
+        program.Comparison(program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0))
     )
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where)})
     nowhere = pl.LazyFrame(schema={'generator': pl.String})
@@ -276,9 +267,7 @@ def _wholly_conditioned() -> QueryBuilder:
 def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
     """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
     where = program.Mask(
-        program.Comparison(
-            program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
-        )
+        program.Comparison(program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0))
     )
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
     held = Placement(
@@ -310,18 +299,16 @@ _EVERY_SNAPSHOT = pl.DataFrame(
 
 #: A condition over `generator`, for the cases that need one and read none of its rows.
 AVAILABLE = program.Mask(
-    program.Comparison(
-        program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
-    )
+    program.Comparison(program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0))
 )
 
 #: A named expression, `cost * p`, for the cases that read it from one entry or two.
-COST_P = program.ExpressionReference('cost_p', program.Multiply(P, COST, dims=P.dims), dims=P.dims)
+COST_P = program.ExpressionReference('cost_p', program.Multiply(P, COST))
 
 
 def _reading_cost_p(entries: int) -> QueryBuilder:
     """A builder for a build whose *entries* constraints each read `cost_p` once."""
-    zero = program.Constant(0.0, dims=())
+    zero = program.Constant(0.0)
     rows = {f'c{i}': program.Constraint(P.dims, COST_P, '>=', zero) for i in range(entries)}
     reading = replace(PROGRAM, constraints=rows)
     shared = frozenset({'cost_p'} if entries > 1 else ())
@@ -333,7 +320,7 @@ class TestShapeOperators:
 
     def test_sum_drops_the_dim_it_sums_over_without_aggregating(self):
         """The aggregate lives in the terminal assembly, not in the term."""
-        terms = builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
+        terms = builder().expression(program.Sum(P, (program.Axis('generator'),)), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot',)
         assert columns(term.table) == ['snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
@@ -353,32 +340,29 @@ class TestShapeOperators:
                 InternalColumn.COL: range(len(snapshots) * len(generators)),
             }
         )
-        total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
+        total = program.Sum(LOAD, (program.Axis('snapshot'),))
         terms = QueryBuilder(
             Scope(declared(), data, {'p': Placement(('snapshot', 'generator'), coordinates, 0, 72, None)})
-        ).expression(program.Multiply(P, total, dims=P.dims), 'test')
+        ).expression(program.Multiply(P, total), 'test')
         rows = terms.linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'
         assert rows[InternalColumn.COEFFICIENT].unique().to_list() == [24.0], 'every term carries the whole total'
 
     def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
         """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
-        both = narrowed_builder().expression(
-            program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
-        )
+        both = narrowed_builder().expression(program.Sum(program.Add(P, Q), (program.Axis('generator'),)), 'test')
         assert [joins(t.table) for t in both.linear] == [1, 1]
         assert all('SEMI JOIN' in query(t.table) for t in both.linear)
 
-        alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
+        alone = narrowed_builder().expression(program.Sum(P, (program.Axis('generator'),)), 'test')
         assert joins(alone.linear[0].table) == 0
 
     def test_a_reduction_narrows_a_term_by_each_presence_once(self):
         """In `sum(p + q + p)` each term is narrowed by the one presence it does not carry: a repeat removes no row (#2323)."""
         terms = narrowed_builder().expression(
             program.Sum(
-                program.Add(program.Add(P, Q, dims=P.dims), P, dims=P.dims),
+                program.Add(program.Add(P, Q), P),
                 (program.Axis('generator'),),
-                dims=('snapshot',),
             ),
             'test',
         )
@@ -386,9 +370,7 @@ class TestShapeOperators:
 
     def test_a_reduction_narrows_by_existence_and_does_not_deduplicate(self):
         """A semi-join asks whether a key occurs, so a distinct on its right changes no row."""
-        terms = narrowed_builder().expression(
-            program.Sum(program.Add(P, Q, dims=P.dims), (program.Axis('generator'),), dims=('snapshot',)), 'test'
-        )
+        terms = narrowed_builder().expression(program.Sum(program.Add(P, Q), (program.Axis('generator'),)), 'test')
         assert 'UNIQUE' not in query(terms.linear[0].table)
 
     @pytest.mark.parametrize(
@@ -594,9 +576,7 @@ class TestShapeOperators:
         """Regions in many entries test the same few conditions; each condition's coordinates are read once."""
         builder = _reading_cost_p(1)
         when = program.Mask(
-            program.Comparison(
-                program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0, dims=())
-            )
+            program.Comparison(program.ParameterReference('available', dims=('generator',)), '>', program.Constant(0.0))
         )
         first = admitted(builder.scope, ('generator',), when)
         assert admitted(builder.scope, ('generator',), when) is first, (
@@ -605,13 +585,12 @@ class TestShapeOperators:
 
     def test_sum_over_an_absent_dim_scales_by_that_dims_cardinality(self):
         """Linopy parity: summing a snapshot-only term over `generator` repeats it."""
-        inner = program.Sum(P, (program.Axis('generator'),), dims=('snapshot',))
-        terms = builder().expression(program.Sum(inner, (program.Axis('generator'),), dims=('snapshot',)), 'test')
+        inner = program.Sum(P, (program.Axis('generator'),))
+        terms = builder().expression(program.Sum(inner, (program.Axis('generator'),)), 'test')
         assert '3' in query(terms.linear[0].table)
 
     def test_sum_swaps_the_source_dim_for_the_target_and_emits_no_aggregate(self):
-        onto = ('bus', 'snapshot')
-        node = program.Sum(program.Join(P, GEN_BUS_JOIN, dims=onto), GEN_BUS_JOIN.axes, dims=onto)
+        node = program.Sum(program.Join(P, GEN_BUS_JOIN), GEN_BUS_JOIN.axes)
         term = builder().expression(node, 'test').linear[0]
         assert term.dims == ('snapshot', 'bus')
         assert columns(term.table) == ['snapshot', 'bus', InternalColumn.COL, InternalColumn.COEFFICIENT]
@@ -620,25 +599,21 @@ class TestShapeOperators:
 
     def test_translate_keeps_its_dims_and_joins_the_dim_table_twice(self):
         """Bounded halo: a row at ord *o* lands at ord *o + by*, no window."""
-        term = (
-            builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 'test').linear[0]
-        )
+        term = builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True), 'test').linear[0]
         assert term.dims == ('snapshot', 'generator')
         assert columns(term.table) == ['generator', 'snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT]
         assert joins(term.table) == 2
         assert 'OVER' not in query(term.table)
 
     def test_wrapping_is_modulo_and_acyclic_is_not(self):
-        cyclic = builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 't').linear[0]
-        acyclic = (
-            builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=False, dims=P.dims), 't').linear[0]
-        )
+        cyclic = builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True), 't').linear[0]
+        acyclic = builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=False), 't').linear[0]
         assert '%' in query(cyclic.table)
         assert '%' not in query(acyclic.table)
 
     def test_a_shape_operator_along_a_dim_the_expression_lacks_is_refused(self):
         with pytest.raises(SpecsolveError, match='shift'):
-            builder().expression(program.Translate(COST, 'snapshot', offset=1, wrap=True, dims=COST.dims), 'test')
+            builder().expression(program.Translate(COST, 'snapshot', offset=1, wrap=True), 'test')
 
 
 class TestConditions:
@@ -648,9 +623,7 @@ class TestConditions:
             builder().scope,
             ('snapshot',),
             program.Mask(
-                program.Comparison(
-                    program.Label('snapshot', dims=('snapshot',), dtype='int'), '>', program.Constant(0, dims=())
-                )
+                program.Comparison(program.Label('snapshot', dims=('snapshot',), dtype='int'), '>', program.Constant(0))
             ),
         )
         text = query(table)
@@ -684,9 +657,7 @@ class TestConditions:
         where = program.Mask(
             program.Or(
                 program.Defined(program.ParameterReference('available', dims=('generator',))),
-                program.Comparison(
-                    program.Label('generator', dims=('generator',)), '==', program.Constant('g', dims=())
-                ),
+                program.Comparison(program.Label('generator', dims=('generator',)), '==', program.Constant('g')),
             )
         )
         text = query(narrowed(builder().scope, ('generator',), where))
@@ -783,7 +754,7 @@ class TestTablesAndBounds:
             given={},
         )
         q = QueryBuilder(Scope(PROGRAM, sources, VARIABLES))
-        shifted = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=0.0, dims=LOAD.dims)
+        shifted = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=0.0)
 
         rows = q.expression(shifted, 'test').constant[0].table.collect().sort('snapshot')
         assert rows['snapshot'].to_list() == [0, 1, 2], 'the vacated snapshot has no row, so its zero is invisible'
@@ -791,6 +762,6 @@ class TestTablesAndBounds:
             'the fill is the value at the vacated coordinate'
         )
 
-        bare = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=None, dims=LOAD.dims)
+        bare = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=None)
         vacated = q.expression(bare, 'test').constant[0].table.collect().sort('snapshot')
         assert vacated['snapshot'].to_list() == [1, 2], 'a bare shift vacates, and that is a gap on purpose'

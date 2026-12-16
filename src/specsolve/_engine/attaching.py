@@ -184,7 +184,7 @@ def _holds(mask: program.Mask, *, value: bool) -> bool:
 def _substituted(node: program.Expression, settled: Mapping[program.Expression, bool]) -> program.Expression:
     """*node* rebuilt with each settled atom as a literal, a named condition read as its body."""
     if node in settled:
-        return program.Constant(settled[node], dims=())
+        return program.Constant(settled[node])
     if isinstance(node, program.And):
         return program.And(_substituted(node.left, settled), _substituted(node.right, settled))
     if isinstance(node, program.Or):

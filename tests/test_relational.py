@@ -73,8 +73,7 @@ def _onto_bus(operand: Expression, name: str, column: str) -> Sum:
     """*operand* summed through mapping *column* of table *name* the way a nodal balance reads it, onto the bus."""
     table = WIRING[name]
     columns = JoinColumns(name, table, joined=table.key, grouped=(column,))
-    onto = tuple(sorted({*operand.dims} - {*columns.joined_dims} | {*columns.grouped_dims}))
-    return Sum(Join(operand, columns, dims=onto), columns.axes, dims=onto)
+    return Sum(Join(operand, columns), columns.axes)
 
 
 def transport_program() -> Program:
@@ -82,10 +81,8 @@ def transport_program() -> Program:
         Add(
             _onto_bus(VariableReference('p', dims=('generator', 'snapshot')), 'generator', 'bus'),
             _onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'line', 'to'),
-            dims=('bus', 'snapshot'),
         ),
-        Negate(_onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'line', 'from'), dims=('bus', 'snapshot')),
-        dims=('bus', 'snapshot'),
+        Negate(_onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'line', 'from')),
     )
     return Program(
         parameters={
@@ -98,7 +95,7 @@ def transport_program() -> Program:
         variables={
             'p': Variable(
                 ('snapshot', 'generator'),
-                lower=Constant(0.0, dims=()),
+                lower=Constant(0.0),
                 upper=ParameterReference('p_max', dims=('generator',)),
             ),
             'f': Variable(
