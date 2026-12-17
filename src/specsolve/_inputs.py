@@ -218,8 +218,6 @@ def as_table(obj: Source, owner: str = 'a source') -> pl.LazyFrame | None:
 
         if isinstance(obj, pd.DataFrame):
             return from_pandas(obj, owner)
-        if isinstance(obj, (pd.Series, pd.Index)):
-            return None
     if isinstance(obj, ArrowTable):
         try:
             return pl.DataFrame(obj).lazy()
@@ -254,10 +252,10 @@ def read_column(values: object, owner: str) -> pl.Series:
     A missing value is a null, whichever way it was written: ``None``,
     ``NaN``, ``NaT`` or a pandas ``NA``. A numpy array of numbers, booleans,
     strings or datetimes is read off its buffer, a datetime coarser than a
-    millisecond cast to microseconds. A pandas column of a nullable type keeps
-    that type, a categorical is read as its values, and anything else as the
-    numpy array it holds. An object array or a plain sequence is read strictly,
-    so values of two types are refused rather than made one.
+    millisecond cast to microseconds. A pandas column is read as the numpy
+    array it holds, so a categorical as its values. An object array or a plain
+    sequence is read strictly, so values of two types are refused rather than
+    made one.
 
     Raises:
         DataError: Values of more than one type, or of a type polars holds only
@@ -267,20 +265,10 @@ def read_column(values: object, owner: str) -> pl.Series:
         import pandas as pd
 
         if isinstance(values, (pd.Series, pd.Index)):
-            return _pandas_column(values, owner)
+            return _numpy_column(values.to_numpy(), owner)
     if isinstance(values, np.ndarray):
         return _numpy_column(values, owner)
     return _objects(list(cast('Iterable[object]', values)), owner)
-
-
-def _pandas_column(values: pd.Series | pd.Index, owner: str) -> pl.Series:
-    """A pandas column: a nullable type read as its data with a null at each gap, so an ``Int64`` with a gap stays integral."""
-    exact = getattr(values.dtype, 'numpy_dtype', None)
-    if not isinstance(values.dtype, np.dtype) and isinstance(exact, np.dtype) and exact.kind in 'iufb':
-        gaps = np.flatnonzero(np.asarray(values.isna()))
-        read = pl.Series(values.to_numpy(dtype=exact, na_value=exact.type(0)))
-        return read.scatter(gaps, None) if gaps.size else read
-    return _numpy_column(values.to_numpy(), owner)
 
 
 def _numpy_column(values: np.ndarray, owner: str) -> pl.Series:

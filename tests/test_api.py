@@ -86,6 +86,12 @@ _MISREAD_LABELS = [
     ),
     pytest.param('int', lambda pd: pd.Index([1, None], dtype='Int64'), 'hold a null', id='a-gap-in-a-pandas-index'),
     pytest.param(
+        'str',
+        lambda pd: pd.DataFrame({'d': pd.array(['a', None], dtype='string')}),
+        'hold a null',
+        id='a-gap-in-a-pandas-string-column',
+    ),
+    pytest.param(
         'str', lambda pd: pd.Series(['a', 'b']), 'a pandas Series, which holds labels twice over', id='a-pandas-series'
     ),
     pytest.param('str', lambda pd: {'a': 1, 'b': 2}, 'are a dict, whose keys would be the labels', id='a-dict'),

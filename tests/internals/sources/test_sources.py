@@ -54,13 +54,13 @@ class TestTheShapesASourceArrivesIn:
         from specsolve import _inputs
 
         read = []
-        real = _inputs._pandas_column
+        real = _inputs.read_column
 
         def counted(values, owner):
             read.append(owner)
             return real(values, owner)
 
-        monkeypatch.setattr(_inputs, '_pandas_column', counted)
+        monkeypatch.setattr(_inputs, 'read_column', counted)
         generators = pd.Index(['wind', 'gas'], name='generator')
         sources = {
             'snapshot': pd.DataFrame({'snapshot': range(4)}),
