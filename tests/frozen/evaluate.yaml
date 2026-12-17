@@ -27,6 +27,14 @@ dispatched:
       why: A sum over the generators adds the two of them at each snapshot.
       tolerance: 0
       evaluate: {expression: served, value: {0: 12.0, 1: 23.0, 2: 12.0}}
+    an-expression-the-file-never-named-reads-the-same-arithmetic:
+      why: An undeclared expression is compiled against the spec and read as arithmetic.
+      tolerance: 0
+      evaluate: {expression: 'sum(dispatch, over=generator)', value: {0: 12.0, 1: 23.0, 2: 12.0}}
+    a-mapping-is-the-other-form-the-language-writes-an-expression-in:
+      why: The mapping form of an entry reads the value its bare string reads, to the last bit.
+      tolerance: 0
+      evaluate: {expression: {expression: 'sum(dispatch, over=generator)'}, value: {0: 12.0, 1: 23.0, 2: 12.0}}
     the-table-carries-exactly-the-dims-the-expression-survives-over/no-reduction:
       why: The table answers over the dimensions the expression still ranges over after its sums.
       evaluate:

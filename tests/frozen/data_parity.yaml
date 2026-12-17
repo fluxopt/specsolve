@@ -59,6 +59,10 @@ flag:
       why: A column that is not what it declares does not attach, so a 1/0 flag cannot leave every row standing.
       sources: {g: [a, b], active: {g: [a, b], value: [1, 0]}}
       both: {raises: DataError, says: declared 'bool'}
+    a-flag-narrows-by-its-declared-dtype-rather-than-by-its-storage/a-1-0-float-column:
+      why: A column that is not what it declares does not attach, so a 1/0 flag cannot leave every row standing.
+      sources: {g: [a, b], active: {g: [a, b], value: [1.0, 0.0]}}
+      both: {raises: DataError, says: declared 'bool'}
 
 a-bare-where-on-a-string-parameter-asks-whether-it-has-a-row:
   spec:
@@ -93,6 +97,10 @@ mapped:
     a-relation-defect-reads-the-same-on-both-lanes/a-map-carried-on-the-labels-it-runs-over:
       sources: {gen_bus: {g: [w, s], b: [n, e]}, g: {g: [w, s], gen_bus: [n, e]}}
       both: {raises: DataError, says: is a relation with a column over 'g'}
+    the-labels-a-declared-map-is-read-against-are-checked-before-the-read:
+      why: The shared reader, not the engine, refuses a labels table without its label column.
+      sources: {gen_bus: {g: [w, s], b: [n, e]}, b: {b: [n, e]}, g: {gg: [w, s]}}
+      both: {raises: DataError, says: without a 'g' column}
     a-stray-relation-value-reads-the-same-over-an-int-labelled-target:
       why: One sentence, with the label spelled as the caller wrote it and not as numpy holds it.
       patch: {dimensions.b: {dtype: int}}
@@ -110,11 +118,27 @@ mapped-with-labelled:
     a-relation-defect-reads-the-same-on-both-lanes/a-relation-value-that-is-no-label-of-its-target:
       sources: {gen_bus: {g: [w, s], b: [n, zz]}}
       both: {raises: DataError, says: not 'b' labels}
+    a-relation-defect-reads-the-same-on-both-lanes/labels-and-no-map:
+      why: One wording, not two, from the reader both lanes take data through.
+      both: {raises: DataError, says: no data provided for relation}
+    a-relation-defect-reads-the-same-on-both-lanes/a-relation-with-two-values-for-one-label:
+      why: One wording, not two, from the reader both lanes take data through.
+      sources: {gen_bus: {g: [w, w, s], b: [n, e, e]}}
+      both: {raises: DataError, says: more than once}
+    a-relation-defect-reads-the-same-on-both-lanes/a-relation-mapping-a-label-to-nothing:
+      why: One wording, not two, from the reader both lanes take data through.
+      sources: {gen_bus: {g: [w, s], b: [null, e]}}
+      both: {raises: DataError, says: null in 'b'}
     a-relation-a-label-holds-twice-is-refused-before-it-can-drop-a-row:
       why: A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts.
       patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
       sources: {gen_bus: {g: [w, w, s], b: [null, n, n]}}
       both: {raises: DataError, says: null in 'b'}
+    and-where-the-labels-are-clean-the-bus-caps-both-generators:
+      why: Both generators are on the one bus, whose cap of 3 both lanes reach.
+      patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+      sources: {gen_bus: {g: [w, s], b: [n, n]}}
+      both: {objective: 3.0}
 
 priced:
   spec:
@@ -160,6 +184,10 @@ priced-with-two_priced:
     labels-holding-a-null-are-refused/a-bare-sequence-leading-with-a-null:
       why: A null among a dimension's labels is refused at load, before it can become a coordinate.
       sources: {f: [null, a, c]}
+      build: {raises: DataError, says: the labels of dimension 'f' hold a null}
+    labels-holding-a-null-are-refused/a-table-with-a-null-inside:
+      why: A null among a dimension's labels is refused at load, before it can become a coordinate.
+      sources: {f: {f: [a, null, c]}}
       build: {raises: DataError, says: the labels of dimension 'f' hold a null}
 
 entities:

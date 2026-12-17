@@ -16,6 +16,10 @@ dispatch:
       why: build reports the refusal check does, with the data attached.
       patch: {objective: {sense: minimize, expression: sum(p ** 2)}}
       build: {raises: LanguageError, says: has a variable in its base or exponent}
+    check-reports-language-errors-before-any-data-is-bound/two-reductions-multiplied-through-build:
+      why: build reports the refusal check does, with the data attached.
+      patch: {objective: {sense: minimize, expression: sum(p) * sum(p)}}
+      build: {raises: LanguageError, says: sums of more than one term}
     check-catches-a-dim-error-with-no-sources-bound:
       why: check reaches a dimension rule without a byte of data.
       patch: {constraints.stray: {dims: [snapshot], expression: p <= p_max}}
@@ -53,6 +57,26 @@ named:
     two-names-in-one-namespace-differing-only-by-case-are-refused/two-variables:
       why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
       patch: {variables.P: {dims: [t], bounds: {lower: 0, upper: 10}}}
+      check: {raises: SpecsolveError, says: differ only by case}
+    two-names-in-one-namespace-differing-only-by-case-are-refused/a-parameter-beside-a-variable:
+      why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
+      patch: {parameters.P: {dims: [t]}}
+      check: {raises: SpecsolveError, says: differ only by case}
+    two-names-in-one-namespace-differing-only-by-case-are-refused/two-dimensions:
+      why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
+      patch: {dimensions.T: {dtype: int}}
+      check: {raises: SpecsolveError, says: differ only by case}
+    two-names-in-one-namespace-differing-only-by-case-are-refused/two-named-expressions:
+      why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
+      patch: {expressions.SPEND: 3 * p}
+      check: {raises: SpecsolveError, says: differ only by case}
+    two-names-in-one-namespace-differing-only-by-case-are-refused/a-named-expression-beside-a-variable:
+      why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
+      patch: {expressions.P: 3 * p}
+      check: {raises: SpecsolveError, says: differ only by case}
+    two-names-in-one-namespace-differing-only-by-case-are-refused/two-constraints:
+      why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
+      patch: {constraints.MEET: {dims: [t], expression: p >= load}}
       check: {raises: SpecsolveError, says: differ only by case}
     a-case-pair-across-two-namespaces-is-allowed:
       why: The rule is per namespace, so a constraint named as a variable is built beside meet, two rows each.
