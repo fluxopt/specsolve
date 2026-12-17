@@ -14,9 +14,11 @@ from specsolve._sinks import WRITERS
 from specsolve.errors import SpecsolveError
 from tests.conftest import (
     DISPATCH_SPEC,
+    PORT_REFERENCES,
     expanded,
     override,
     port_sources,
+    port_spec,
     scaled_dispatch,
     solve_written_file,
 )
@@ -29,6 +31,7 @@ from tests.models import (
     MPS_TEXT_QUADRATIC_ROW_SPEC,
     QUADRATIC_COST,
     SOS_DATA,
+    lp_text_bits,
     sos_best,
     sos_spec,
 )
@@ -110,6 +113,50 @@ def _gurobi_objective(path: Path) -> float:
         return model.ObjVal
 
 
+#: One row over three columns whose every number a naive formatter rounds:
+#: repeating binary fractions, a sum that is not its own literal, a negative
+#: coefficient, and magnitudes far from one that HiGHS still keeps as written.
+ROUND_TRIP_SPEC = {
+    'dimensions': {'g': {}},
+    'parameters': {'eff': {'dims': ['g']}, 'cap': {'dims': ['g']}, 'cost': {'dims': ['g']}, 'need': {'dims': []}},
+    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+    'constraints': {'meet': {'dims': [], 'expression': 'sum(p * eff, over=g) >= need'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=g)'},
+}
+
+
+ROUND_TRIP_NUMBERS = {
+    'eff': [0.1, -1 / 3, 123456789.12345679],
+    'cap': [7 / 3, 0.1 + 0.2, 9.87654321e12],
+    'cost': [2 / 3, 0.3, 1e-7],
+    'need': [0.7],
+}
+
+
+CASES = [
+    pytest.param(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA, id='lp'),
+    pytest.param(MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA, id='milp'),
+    pytest.param(MPS_TEXT_FREE_SPEC, MPS_TEXT_FREE_DATA, id='free-and-bounded-columns'),
+]
+
+
+#: The labels ``a b`` and ``a_b``, which clean to one name.
+SHARED_DATA = {'g': ['a b', 'a_b'], 'lo': {'a b': 1.0, 'a_b': 2.0}}
+
+
+def _sharing(variables: dict[str, Any], constraints: dict[str, Any], objective: str) -> dict[str, Any]:
+    return {
+        'dimensions': {'g': {'dtype': 'str'}},
+        'parameters': {'lo': {'dims': ['g']}},
+        'variables': variables,
+        'constraints': constraints,
+        'objective': {'sense': 'minimize', 'expression': objective},
+    }
+
+
+LINEAR = [*CASES, pytest.param(MASKED_SPEC, MASKED_DATA, id='masked-and-dropped-rows')]
+
+
 class TestTheFileIsTheModel:
     @pytest.mark.parametrize(
         ('spec', 'data', 'suffix'),
@@ -183,6 +230,136 @@ class TestTheFileIsTheModel:
             path = sps.write(spec, sources, tmp_path / f'{attempt}{suffix}')
             written.add(hashlib.sha256(path.read_bytes()).hexdigest())
         assert len(written) == 1, f'three writes of one model produced different {suffix} bytes'
+
+    @pytest.mark.parametrize(('spec', 'data'), CASES)
+    def test_a_written_model_reaches_the_optimum_the_engine_reaches(self, spec: Any, data: Any, tmp_path: Path) -> None:
+        """Against the direct sink, so a fault both writers share cannot hide, with the LP file as a third opinion."""
+        with sps.build(spec, data) as model:
+            direct = model.solve().objective
+            model.write(tmp_path / 'model.mps')
+            model.write(tmp_path / 'model.lp')
+
+        assert solve_written_file(tmp_path / 'model.mps') == pytest.approx(direct), (
+            'the MPS file describes a different model from the one the engine solved'
+        )
+        assert solve_written_file(tmp_path / 'model.mps') == pytest.approx(solve_written_file(tmp_path / 'model.lp')), (
+            'the MPS and the LP file describe different models'
+        )
+
+    @pytest.mark.parametrize('name', sorted(PORT_REFERENCES), ids=str)
+    def test_every_referenced_model_reaches_its_optimum_through_the_file(self, name: str, tmp_path: Path) -> None:
+        """The corpus against its published numbers, each formulation written out so a set reaches HiGHS as binaries."""
+        path = tmp_path / f'{name}.mps'
+        sps.write(expanded(port_spec(name)), port_sources(name), path)
+        assert solve_written_file(path) == pytest.approx(PORT_REFERENCES[name]['objective'], rel=1e-6), (
+            'the MPS file misses the published optimum to 1e-6'
+        )
+
+    @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
+    @pytest.mark.parametrize(('spec', 'data'), LINEAR)
+    def test_a_named_file_reaches_the_optimum_the_numbered_one_does(
+        self, spec: Any, data: Any, suffix: str, tmp_path: Path
+    ) -> None:
+        numbered = sps.write(spec, data, tmp_path / f'numbered{suffix}')
+        named = sps.write(spec, data, tmp_path / f'named{suffix}', names=True)
+        assert solve_written_file(named) == pytest.approx(solve_written_file(numbered)), (
+            'naming the columns and rows changed the model the file describes'
+        )
+
+    @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
+    @pytest.mark.parametrize(('spec', 'data'), LINEAR)
+    def test_every_named_row_holds_the_terms_the_built_row_holds(
+        self, spec: Any, data: Any, suffix: str, tmp_path: Path
+    ) -> None:
+        """Names against [`Model.row`][], which finds a row by its coordinate and not by position.
+
+        Every row the build made is checked, so a name list shifted by one, or one
+        that kept a row the build dropped, names some row's terms wrongly.
+        """
+        with sps.build(spec, data) as model:
+            model.write(tmp_path / f'model{suffix}', names=True)
+            result = model.solve(outputs={'activity'})
+            expected = {}
+            for constraint, declared in sps.check(spec).constraints.items():
+                built_at = result.activity(constraint).drop('value')
+                for coordinate in built_at.iter_rows(named=True) if declared.dims else [{}]:
+                    built = model.row(constraint, **coordinate)
+                    label = ','.join(str(coordinate[d]) for d in declared.dims)
+                    expected[f'{constraint}({label})'] = {
+                        f'{t["variable"]}({_labels(t["coordinate"])})': t['coefficient']
+                        for t in built.terms.iter_rows(named=True)
+                    }
+        assert _rows_by_name(tmp_path / f'model{suffix}') == expected, 'a row name labels another row, or its terms'
+
+    def test_each_named_column_reads_back_the_value_the_engine_solved(self, tmp_path: Path) -> None:
+        """The dispatch optimum is unique, so HiGHS's value under a name is the engine's value at that coordinate."""
+        with sps.build(DISPATCH_SPEC, MPS_TEXT_DISPATCH_DATA) as model:
+            model.write(tmp_path / 'model.lp', names=True)
+            primal = model.solve().primal('p')
+        expected = {f'p({row["generator"]},{row["snapshot"]})': row['value'] for row in primal.iter_rows(named=True)}
+
+        h = _highs(tmp_path / 'model.lp')
+        h.run()
+        read = dict(zip(h.getLp().col_names_, h.getSolution().col_value, strict=True))
+        assert read == pytest.approx(expected), 'a column name labels another coordinate'
+
+
+class TestEveryNumberIsWrittenExactly:
+    def test_written_bounds_are_bit_exact(self, tmp_path: Path) -> None:
+        """End to end: awkward data in, the same doubles back out of the file."""
+        upper = [1 / 3, 1e-17]
+        cost = [2 / 3, 1.7976931348623157e308]
+        data = {
+            'generator': ['wind', 'gas'],
+            'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': upper}),
+            'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': cost}),
+            'snapshot': pl.DataFrame({'snapshot': [0]}),
+            'load': pl.DataFrame({'snapshot': [0], 'value': [0.0]}),
+        }
+        lp = tmp_path / 'model.lp'
+        with sps.build(DISPATCH_SPEC, data) as model:
+            model.write(lp)
+        text = lp.read_text()
+
+        section = text.split('bounds\n')[1].split('\nend')[0]
+        written = sorted(float(line.rsplit('<=', 1)[1]) for line in section.strip().splitlines())
+        assert written == sorted(upper)
+
+        objective = text.split('obj:\n')[1].split('\ns.t.')[0]
+        coefficients = sorted(float(line.split(' x')[0]) for line in objective.strip().splitlines())
+        assert coefficients == sorted(cost)
+
+    @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
+    def test_a_solver_reads_back_every_number_the_file_holds(self, suffix: str, tmp_path: Path) -> None:
+        """End to end through HiGHS's own reader, from both sinks: costs, bounds, coefficients and constant."""
+        import highspy
+
+        g = ['a', 'b', 'c']
+        data = {
+            'g': g,
+            **{
+                name: pl.DataFrame({'g': g, 'value': values})
+                for name, values in ROUND_TRIP_NUMBERS.items()
+                if name != 'need'
+            },
+            'need': pl.DataFrame({'value': ROUND_TRIP_NUMBERS['need']}),
+        }
+        path = sps.write(ROUND_TRIP_SPEC, data, tmp_path / f'model{suffix}')
+        h = highspy.Highs()
+        h.setOptionValue('output_flag', False)
+        h.readModel(str(path))
+        lp = h.getLp()
+
+        read = {
+            'cost': list(lp.col_cost_),
+            'cap': list(lp.col_upper_),
+            'eff': list(lp.a_matrix_.value_),
+            'need': list(lp.row_lower_),
+        }
+        for name, expected in ROUND_TRIP_NUMBERS.items():
+            assert [lp_text_bits(x) for x in read[name]] == [lp_text_bits(x) for x in expected], (
+                f'{name} must read back bit for bit, in index order: {read[name]} != {expected}'
+            )
 
 
 class TestTheFormatsOwnSpelling:
@@ -271,6 +448,26 @@ class TestTheFormatsOwnSpelling:
         bounded = {line.split()[2] for line in bounds.strip().splitlines()}
         assert named == bounded, 'a column the file bounds but never names is a column the reader does not have'
 
+    def test_section_keywords_survive_sections_far_larger_than_a_buffer(self, tmp_path: Path) -> None:
+        """The sink writes the keywords and polars the sections, on one handle, which megabyte sections would show."""
+        n_generators, n_snapshots = 50, 2000
+        schema, data = scaled_dispatch(n_generators, n_snapshots)
+
+        lp = tmp_path / 'model.lp'
+        with sps.build(schema, data) as model:
+            model.write(lp)
+        lines = lp.read_text().splitlines()
+
+        keywords = ['min', 'obj:', 's.t.', 'bounds', 'end']
+        at = [i for i, line in enumerate(lines) if line in keywords]
+        assert [lines[i] for i in at] == keywords, 'a section keyword is missing, doubled or out of order'
+
+        variables = n_generators * n_snapshots
+        objective, bounds = at[1], at[3]
+        assert lp.stat().st_size > 4_000_000, 'sections too small for the buffer boundary to be crossed'
+        assert sum(1 for line in lines[objective + 1 : at[2]] if line.startswith(('+', '-'))) == variables
+        assert sum(1 for line in lines[bounds + 1 : at[4]] if ' <= x' in line) == variables
+
 
 class TestWhatAFileCannotSpell:
     def test_a_format_nothing_writes_names_both_of_the_ones_that_do(self, tmp_path: Path) -> None:
@@ -357,3 +554,34 @@ class TestWhatAFileCannotSpell:
                 model.check_sink('highs', names=True)
         assert str(checked.value) == str(written.value), 'check and write refuse a shared name in the same words'
         assert not (tmp_path / 'model.lp').exists(), 'a refused write leaves no file behind'
+
+    def test_a_datetime_label_is_written_in_its_iso_spelling(self, tmp_path: Path) -> None:
+        spec = {
+            'dimensions': {'hour': {'dtype': 'datetime'}},
+            'variables': {'p': {'dims': ['hour'], 'bounds': {'lower': 1, 'upper': 5}}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(p, over=hour)'},
+        }
+        path = sps.write(spec, {'hour': [datetime.datetime(2030, 1, 1, 6)]}, tmp_path / 'model.lp', names=True)
+        assert _highs(path).getLp().col_names_ == ['p(2030_01_01_06_00_00.000000)'], (
+            'the dashes, colons and space a reader refuses become underscores'
+        )
+
+    @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
+    @pytest.mark.parametrize(('variables', 'constraints', 'objective', 'named'), SHARED)
+    def test_check_with_names_refuses_what_a_named_write_refuses(
+        self,
+        variables: dict[str, Any],
+        constraints: dict[str, Any],
+        objective: str,
+        named: str,
+        suffix: str,
+        tmp_path: Path,
+    ) -> None:
+        """Without *names* the same model checks clean: a numbered file has no label to share."""
+        with sps.build(_sharing(variables, constraints, objective), SHARED_DATA) as model:
+            model.check_sink(suffix)
+            with pytest.raises(SpecsolveError, match=named) as checked:
+                model.check_sink(suffix, names=True)
+            with pytest.raises(SpecsolveError) as written:
+                model.write(tmp_path / f'model{suffix}', names=True)
+        assert str(checked.value) == str(written.value), 'check and write refuse a shared name in different words'

@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
 FEASIBILITY = Path('tests/frozen/models/objective_feasibility.yaml')
+ACTIVITY_RTOL = 1e-9
+ACTIVITY_ONLY = frozenset({'activity'})
 
 SCALAR_GATE = {
     'dimensions': {'i': {'dtype': 'int'}},
@@ -198,6 +200,29 @@ class TestBothLanesReadTheSameModel:
             assert got == pytest.approx(want), f"the two lanes disagree about named expression '{name}'"
             if each is not None:
                 assert all(v == pytest.approx(each) for v in want.values()), f'each snapshot reads {each}'
+
+    def test_activity_matches_the_linopy_lane(self, dispatch_yaml, dispatch_inputs):
+        """The linopy lane has no accessor, so its half is ``lhs`` evaluated at the solution."""
+        data = dispatch_inputs
+        with differential(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as run:
+            oracle = run.model.constraints['power_balance'].lhs.solution
+            expected = pd.Series(np.asarray(oracle), index=np.asarray(oracle.indexes['snapshot'])).sort_index()
+            actual = run.result.activity('power_balance').sort('snapshot')['value'].to_numpy()
+            assert actual == pytest.approx(expected.to_numpy(), rel=ACTIVITY_RTOL), (
+                "the activity is the value of the linopy lane's row terms at the solution"
+            )
+
+
+class TestAnInfeasibleSolveHasNoActivityToRead:
+    def test_infeasible_solve_refuses_activity(self, dispatch_yaml, dispatch_inputs):
+        """No values at all is the refusal `primal` shares — same class, same gate."""
+        data = dispatch_inputs
+        data = dict(data, load=pd.Series(1e6, index=data['snapshot']))  # more than every generator together
+
+        with sps.solve(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as result:
+            assert not result.has_primal, 'a load past every generator leaves no values'
+            with pytest.raises(NoSolutionError, match='cannot read the activity'):
+                result.activity('power_balance')
 
 
 class TestAModelWithNoObjective:
