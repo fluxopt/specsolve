@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import numpy as np
 import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
@@ -212,14 +213,30 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
 def _labels_from_sequence(dim: str, source: Source, dtype: str) -> pl.LazyFrame:
     """A one-column labels table from a plain sequence of labels; no labels take *dtype*, since a ``Null`` key joins nothing."""
     try:
-        labels = list(cast('Iterable[Label]', source))
-        return pl.LazyFrame({dim: labels}) if labels else pl.LazyFrame(schema={dim: _DECLARED[dtype]})
+        labels = _column(cast('Iterable[Label]', source))
+        return pl.LazyFrame({dim: labels}) if len(labels) else pl.LazyFrame(schema={dim: _DECLARED[dtype]})
     except (TypeError, pl.exceptions.PolarsError) as exc:
         raise DataError(
             f"dimension '{dim}': cannot read labels out of "
             f'{type(source).__name__} — pass a sequence of labels, a table '
             f'polars can read with a {dim!r} column, or a parquet path'
         ) from exc
+
+
+#: The numpy kinds polars reads straight off the buffer: integers, floats, booleans and strings.
+_NUMPY_COLUMN_KINDS = frozenset('iufbU')
+
+
+def _column(values: Iterable[object]) -> pl.Series | list[object]:
+    """*values* as one column: a flat numpy array of a kind polars reads off its buffer as it is, anything else as a list.
+
+    A list costs one Python object per value, which on a few million labels is
+    most of the build. Every other kind of array, a datetime or an object one,
+    still goes through the list, so it is read as it always was.
+    """
+    if isinstance(values, np.ndarray) and values.ndim == 1 and values.dtype.kind in _NUMPY_COLUMN_KINDS:
+        return pl.Series(values)
+    return list(values)
 
 
 def _refuse_null_labels(dim: str, labels: pl.Series) -> None:
@@ -442,7 +459,7 @@ def _spread(
             )
         if isinstance(obj, Mapping):
             return pl.LazyFrame({dims[0]: list(obj.keys()), PublicColumn.VALUE: list(obj.values())})
-        labels, values = _labels(name, dims[0], sources, kind), list(obj)
+        labels, values = _labels(name, dims[0], sources, kind), _column(obj)
         if len(values) != len(labels):
             raise DataError(
                 f"{kind} '{name}': {len(values)} values against {len(labels)} "
