@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -13,19 +15,25 @@ import yaml as pyyaml
 from mathspec import program as mp
 
 import specsolve as sps
-from specsolve._engine import assembly, queries
+from specsolve import _api as api
+from specsolve._engine import assembly, queries, readback
+from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
+from specsolve._sinks import SOLVERS, solver
 from specsolve._sinks.highs import Highs
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.conftest import (
     EXPRESSION_READER_SPEC,
     PORT_REFERENCES,
+    PORTS_DIR,
     build_program,
     dispatch_spec_path,
     expanded,
     expression_reader_sources,
+    override,
     port_sources,
     port_spec,
+    recomputed_row_values,
 )
 from tests.differential import RTOL, differential
 from tests.fixtures import raw_of
@@ -33,20 +41,72 @@ from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import (
     COEFFICIENT_FOLD_SOURCES,
     COEFFICIENT_FOLD_SPEC,
+    COMMITMENT_YAML,
     EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
     EMPTY_ENTRIES_EVERYWHERE_SOURCES,
     EMPTY_ENTRIES_SOURCES,
     EMPTY_ENTRIES_SPEC,
     EMPTY_ENTRIES_TABLED_SOURCES,
     EMPTY_ENTRIES_TABLED_SPEC,
+    QUADRATIC_COST,
     QUADRATIC_ROW,
     RESOLUTION_PARITY_ACCEPTED,
+    ROW_READER_COMMITMENT,
+    ROW_READER_COMMITMENT_DATA,
+    SOS_CAP,
+    SOS_DATA,
+    SOS_SITES,
+    SOS_SIZES,
+    SOS_VALUE,
+    by_site_and_size,
     corpus_parity_check_recorded_duals,
+    slack_spec,
+    sos_spec,
 )
 from tests.oracle import specsolve_linopy
 
-if TYPE_CHECKING:
-    from pathlib import Path
+# --- activity ---
+
+ACTIVITY_RTOL = 1e-9
+ACTIVITY_ONLY = frozenset({'activity'})
+
+
+def _agrees_with_csr(run) -> None:
+    """Each constraint's activity against its slice of the recomputation."""
+    recomputed = recomputed_row_values(run.relational._built, run.result)
+    for name, indexed in run.relational._built.constraints.items():
+        got = run.result.activity(name)['value'].to_numpy()
+        assert got == pytest.approx(recomputed[indexed.start : indexed.start + indexed.height], rel=ACTIVITY_RTOL), (
+            f'the solver judged feasibility against different {name!r} row values than its CSR rows hold. '
+            f'Activity is the value of *all* the terms of a row, which is Ax on a linear row and x^T Q x + Ax '
+            f'on a quadratic one — `recomputed_row_values` adds both, and this disagreement is that '
+            f'invariant failing.'
+        )
+
+
+class TestWhatAnActivityIs:
+    def test_activity_matches_the_csr_recomputation(self, dispatch_yaml, dispatch_inputs):
+        """The solver's row values against Ax recomputed from the model's own CSR."""
+        data = dispatch_inputs
+        with differential(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as run:
+            got = run.result.activity('power_balance')
+            assert got.columns == ['snapshot', 'value'], "the activity is keyed by the row's own dimension"
+            assert got.height == len(data['snapshot']), 'one activity per balance row, a row per snapshot'
+            _agrees_with_csr(run)
+
+    def test_a_milp_returns_activity_where_dual_refuses(self, commitment_inputs):
+        """Activity is gated on `has_primal` alone: an integer incumbent has one."""
+        data = commitment_inputs
+        with differential(COMMITMENT_YAML, data, outputs=ACTIVITY_ONLY) as run:
+            assert run.result.has_primal
+            _agrees_with_csr(run)
+
+            balance = run.result.activity('balance').sort('snapshot')['value'].to_numpy()
+            assert balance == pytest.approx(data['load'].sort_index().to_numpy(), rel=ACTIVITY_RTOL), (
+                'the == balance row is met exactly at any feasible incumbent, so its activity is the load'
+            )
+            with pytest.raises(SpecsolveError, match='mixed-integer'):
+                run.result.dual('balance')
 
 
 # --- entries that hold no row ---
@@ -379,6 +439,33 @@ LANE_GAPS: dict[str, str] = {
 }
 
 
+#: The instance files the ports attach, unfiltered.
+PORTS_DATA = PORTS_DIR / 'data'
+
+#: PyPSA's secant loss mode on ``pypsa_losses``' own network — its default, where
+#: the ported tangent mode is deprecated. From
+#: ``examples/ports/references/pypsa/pypsa_losses.py``'s ``secant_objective``,
+#: pypsa 1.2.4, under the tolerances that script records.
+SECANT_OBJECTIVE = 24432.20488089685
+
+#: The loss each lossy line settles on, ``(snapshot, line)`` in sorted order.
+#: Three low-demand snapshots make the flows reach the early segments too.
+SECANT_LOSSES = [
+    4.319999999999999,
+    1.6236570501210394,
+    4.319999999999999,
+    1.2607240286010466,
+    4.319999999999999,
+    2.034868195461712,
+    0.05571402370778852,
+    0.031231008229264477,
+    0.3029679080268904,
+    0.14940704839558197,
+    1.4593292560812914,
+    0.753085939715055,
+]
+
+
 def _canonical_rows(rows: list[list[float]]) -> list[tuple[float, ...]]:
     """Each row as the sorted multiset of its coefficients, the rows sorted, since the lanes number them apart."""
     return sorted(tuple(sorted(r)) for r in rows)
@@ -434,6 +521,36 @@ class TestEveryReferencedModelOnBothLanes:
                     [c for r in want for c in r], rel=1e-9, abs=1e-12
                 ), f'{name}.{constraint}: the lanes wrote different coefficients'
             corpus_parity_check_recorded_duals(name, PORT_REFERENCES[name], run)
+
+    def test_the_linopy_dual_check_would_notice_a_wrong_price(self) -> None:
+        """A recording one step from the truth is refused."""
+        name = 'monthly_budget'
+        recorded = PORT_REFERENCES[name].get('duals')
+        assert recorded, f'{name} is the probe because it records duals — give the probe another model'
+
+        constraint, table = next(iter(recorded.items()))
+        wrong = {**table, 'value': [v + 1.0 for v in table['value']]}
+        reference = {**PORT_REFERENCES[name], 'duals': {constraint: wrong}}
+
+        with differential(port_spec(name), port_sources(name)) as run, pytest.raises(AssertionError, match=constraint):
+            corpus_parity_check_recorded_duals(name, reference, run)
+
+    def test_the_two_loss_approximations_are_one_model(self) -> None:
+        """PyPSA's other loss mode is the same rows with different numbers in them."""
+        sources = dict(port_sources('pypsa_losses'))
+        sources |= {
+            name: pl.DataFrame(table)
+            for name, table in json.loads((PORTS_DATA / 'pypsa_losses_secants.json').read_text()).items()
+        }
+
+        with differential(port_spec('pypsa_losses'), sources, lp=True) as run:
+            assert run.result.objective == pytest.approx(SECANT_OBJECTIVE, rel=1e-9), (
+                'the secant instance reaches the number PyPSA reaches under its own default mode'
+            )
+            loss = run.result.primal('loss').sort(['snapshot', 'line'])['value'].to_list()
+            assert loss == pytest.approx(SECANT_LOSSES, rel=1e-9), (
+                'and sits where PyPSA sits on the approximated curve, line by line'
+            )
 
 
 # --- order ---
@@ -518,6 +635,30 @@ class TestRowOrderCarriesNoMeaning:
         builds = {_built(spec, given) for _ in range(5)}
         assert len(builds) == 1, 'five builds from the same sources gave more than one model'
 
+    def test_the_same_numbers_in_another_row_order_keep_the_loaded_solver(self) -> None:
+        """A coefficient summed over rows in another order differs in its last bit, which is no reason to load again."""
+        rng = np.random.default_rng(0)
+        items, periods = 2_000, 50
+        spec = {
+            'dimensions': {'i': {'dtype': 'int'}, 't': {'dtype': 'int', 'ordered': True}},
+            'parameters': {'cost': {'dims': ['i', 't']}},
+            'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}}},
+            'constraints': {'budget': {'dims': [], 'expression': 'sum(cost * x) <= 1e6'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        cost = pl.DataFrame(
+            {
+                'i': np.repeat(np.arange(items), periods),
+                't': np.tile(np.arange(periods), items),
+                'value': rng.uniform(0.0, 1e3, items * periods) * 10.0 ** rng.integers(-6, 6, items * periods),
+            }
+        )
+        with sps.build(spec, {'i': list(range(items)), 't': list(range(periods)), 'cost': cost}) as model:
+            model.solve()
+            for seed in range(3):
+                model.update({'cost': cost.sample(fraction=1.0, shuffle=True, seed=seed)}).solve()
+            assert model.metrics().solver_instances == 1, 'the same numbers, shuffled, loaded the solver again'
+
 
 # --- what the plan refuses ---
 
@@ -573,3 +714,416 @@ class TestBothLanesResolveAConditionAlike:
         with sps.build(path, dispatch_spec_inputs) as model:
             rows = model._built.variables['p'].table.select(pl.len()).collect().item()
             assert (rows, model.solve().termination_condition) == linopy, 'the variables `p` holds, and the status'
+
+    def test_a_condition_that_leaves_no_column_leaves_every_row_on_its_constants(self, tmp_path, dispatch_spec_inputs):
+        """``where: False`` leaves ``0 == demand`` at every balance row; the linopy lane holds no row without a column."""
+        with sps.build(dispatch_spec_path(tmp_path, **{'variables.p.where': 'False'}), dispatch_spec_inputs) as model:
+            assert (model.metrics().columns, model.metrics().rows > 0) == (0, True), 'rows with no column at all'
+            assert model.diagnostics().omissions.is_empty(), 'no row was left out'
+
+
+# --- diagnostics ---
+
+
+class TestARowWithNoTerm:
+    """A declared row the data leaves with no variable is built."""
+
+    @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+    def test_a_row_with_no_terms_reaches_every_solver(self, solver_name):
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
+            'parameters': {'load': {'dims': ['t']}},
+            'variables': {'p': {'dims': ['t', 'g'], 'where': 't > 0', 'bounds': {'lower': 0, 'upper': 100}}},
+            'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) == load'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(sum(p, over=g), over=t)'},
+        }
+        data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [0.0, 4.0, 6.0]})}
+        with sps.build(spec, data) as model:
+            tables = model._built.tables
+            occupied = sorted(set(tables.matrix_chunk(0, tables.row_count)[InternalColumn.ROW].to_list()))
+            assert (tables.row_count, occupied) == (3, [1, 2]), 'row 0 is built as 0 == 0 and holds no coefficient'
+            assert model.diagnostics().omissions.is_empty(), 'a row with no term is not an omission'
+            with solver(solver_name)(tables) as sink:
+                answer = sink.run(tables)
+            assert answer.status.termination_condition == 'optimal'
+            assert answer.objective == pytest.approx(4.0 + 6.0, rel=RTOL), 'the two rows with a term still bind'
+
+
+# --- evaluate ---
+
+
+def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
+    """*expression* evaluated on the spec and sources of ``tests/frozen/evaluate.yaml``'s ``dispatched`` group."""
+    group = pyyaml.safe_load((Path(__file__).parents[2] / 'frozen' / 'evaluate.yaml').read_text())['dispatched']
+    sources = {k: pl.DataFrame(v) if isinstance(v, dict) else v for k, v in group['sources'].items()}
+    return sps.evaluate(group['spec'], sources, expression)
+
+
+class TestWhatEvaluateRefusesAndSkips:
+    def test_only_the_expression_asked_for_is_queried(self, monkeypatch):
+        queried = []
+        original = QueryBuilder.expression
+
+        def counting(self, expr, context, **kwargs):
+            queried.append(context)
+            return original(self, expr, context, **kwargs)
+
+        monkeypatch.setattr(QueryBuilder, 'expression', counting)
+        evaluate_on_the_spec('served')
+        assert queried == ["named expression 'served'"], (
+            'four expressions are declared and one is asked for, so exactly that one is queried'
+        )
+
+
+# --- expression reader ---
+
+
+class TestOffAnArchive:
+    def test_a_declared_name_off_an_archive_is_served_from_disk_not_compiled(
+        self, expression_reader_archived, monkeypatch
+    ):
+        """A declared name was written, so it reads back without a rebuild; only another name reaches the reader."""
+        monkeypatch.setattr(api, 'expression_node', lambda *a, **k: pytest.fail('a declared name must not lower'))
+        table = sps.read_archive(expression_reader_archived).evaluate('total_gen')
+        assert table.columns == ['snapshot', 'value'], 'a declared name off an archive reads its written table'
+
+
+# --- grouped sum ---
+
+BROADCAST_GROUP_SUM = {
+    'dimensions': {
+        'snapshot': {'dtype': 'int', 'ordered': True},
+        'generator': {'dtype': 'str'},
+        'bus': {'dtype': 'str'},
+    },
+    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
+    'parameters': {'w': {'dims': ['generator']}, 'limit': {'dims': ['snapshot', 'bus']}},
+    'variables': {'x': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 10}}},
+    'constraints': {
+        'cap': {
+            'dims': ['snapshot', 'bus'],
+            'expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
+        }
+    },
+    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+}
+
+#: g1 and g2 share a bus, so grouping merges two rows carrying the *same*
+#: variable — which is the case a broadcast `over` creates and a `dims:` one
+#: cannot.
+BROADCAST_SOURCES = {
+    'snapshot': [0, 1],
+    'w': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'value': [1.0, 2.0, 5.0]}),
+    'limit': pl.DataFrame({'snapshot': [0, 0, 1, 1], 'bus': ['b1', 'b2'] * 2, 'value': [9.0, 100.0, 9.0, 100.0]}),
+    'generator': ['g1', 'g2', 'g3'],
+    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'bus': ['b1', 'b1', 'b2']}),
+    'bus': pl.DataFrame({'bus': ['b1', 'b2']}),
+}
+
+
+class TestTheHoleACoordinateCloses:
+    """A label that is not a coordinate of its target is refused, and a label in no group is placed nowhere."""
+
+    def test_sum_over_a_broadcast_dim_still_collapses_its_terms(self):
+        """`generator` reaches `x` by broadcast from `w`, so two generators on one bus merge into one coefficient."""
+        with sps.build(BROADCAST_GROUP_SUM, BROADCAST_SOURCES) as model:
+            tables = model._built.tables
+            matrix = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.ROW, InternalColumn.COL)
+            assert matrix.height == 4, 'a column appears twice on a row'
+            assert matrix[InternalColumn.COEFFICIENT].to_list() == [3.0, 3.0, 5.0, 5.0], (
+                'the 1.0 and the 2.0 merged, at b1 in both snapshots before b2'
+            )
+
+            result = model.solve()
+        assert result.termination_condition == 'optimal'
+        assert result.objective == pytest.approx(6.0), '3x <= 9 at b1, over two snapshots'
+
+    def test_sum_over_a_declared_dim_needs_no_such_collapse(self):
+        """When the variable carries the grouped dimension, each merged row has its own column and nothing is added."""
+        spec = override(
+            BROADCAST_GROUP_SUM,
+            **{
+                'variables.x.dims': ['snapshot', 'generator'],
+                'constraints.cap.expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
+            },
+        )
+        with sps.build(spec, BROADCAST_SOURCES) as model:
+            tables = model._built.tables
+            matrix = tables.matrix_chunk(0, tables.row_count).sort(InternalColumn.ROW, InternalColumn.COL)
+            assert matrix.height == 6, 'one coefficient per (row, generator-on-that-bus), not one per bus'
+            assert model.solve().termination_condition == 'optimal'
+
+
+#: `y` is indexed by bus and `w` by snapshot, so `y * w` holds one row per
+#: (bus, snapshot) and one *column* per bus. It is the objective's projection
+#: down to `(col, coeff)` that drops the dimensions and merges those rows.
+BROADCAST_OBJECTIVE = {
+    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'bus': {'dtype': 'str'}},
+    'parameters': {'w': {'dims': ['snapshot']}, 'floor': {'dims': ['bus']}},
+    'variables': {'y': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
+    'constraints': {'atleast': {'dims': ['bus'], 'expression': 'y >= floor'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(y * w)'},
+}
+
+#: ``w`` is deliberately unequal across snapshots, so last-write-wins is not
+#: the same number as the sum.
+BROADCAST_OBJECTIVE_SOURCES = {
+    'snapshot': [0, 1, 2, 3],
+    'w': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [1.0, 10.0, 100.0, 1000.0]}),
+    'floor': pl.DataFrame({'bus': ['b0', 'b1', 'b2'], 'value': [1.0, 2.0, 3.0]}),
+    'bus': pl.DataFrame({'bus': ['b0', 'b1', 'b2']}),
+}
+
+
+class TestTheObjectivesOwnKey:
+    """The projection the matrix does not do."""
+
+    def test_an_objective_term_carrying_dims_is_still_summed_per_column(self):
+        """A coefficient is the sum over the dimensions the objective projects away."""
+        with sps.build(BROADCAST_OBJECTIVE, BROADCAST_OBJECTIVE_SOURCES) as model:
+            obj = model._built.tables.obj.sort(InternalColumn.COL)
+            assert obj.height == 3, 'one row per column, not one per (bus, snapshot)'
+            assert obj[InternalColumn.COEFFICIENT].to_list() == [1111.0] * 3, 'sum(w), not w[-1]'
+
+    def test_an_objective_over_the_variables_own_dims_keeps_its_coefficients(self):
+        """A projection that merges nothing changes nothing: each column holds one row and keeps its coefficient."""
+        spec = override(BROADCAST_OBJECTIVE, **{'objective.expression': 'sum(y * floor)'})
+        with sps.build(spec, BROADCAST_OBJECTIVE_SOURCES) as model:
+            obj = model._built.tables.obj.sort(InternalColumn.COL)
+            assert obj.height == 3
+            assert obj[InternalColumn.COEFFICIENT].to_list() == [1.0, 2.0, 3.0], 'floor itself, un-summed'
+
+
+# --- quadratic objective ---
+
+
+def quadratic_objective_spec(expression: str, **patch) -> dict:
+    """``QUADRATIC_COST.spec`` with another objective."""
+    return {**QUADRATIC_COST.spec, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
+
+
+def quad_of(expression: str, sources=None) -> pl.DataFrame:
+    """The quadratic stream as a sink is handed it, left unsorted so the order contract is what a test sees."""
+    with sps.build(quadratic_objective_spec(expression), dict(sources or QUADRATIC_COST.sources)) as model:
+        return model._built.tables.quad
+
+
+class TestTheFormTheEngineHandsOver:
+    """One coefficient per unordered pair, summed, sorted, and never a zero."""
+
+    def test_a_pair_is_stored_once_whichever_order_it_was_written(self):
+        """``x·y`` and ``y·x`` are one coefficient, since the LP section would carry two rows as the term twice."""
+        written = quad_of('sum(p * q, over=g)')
+        reversed_ = quad_of('sum(q * p, over=g)')
+        assert written.equals(reversed_), 'the order the factors were written in is not part of the model'
+        assert (written[InternalColumn.SMALLER_COL] <= written[InternalColumn.LARGER_COL]).all(), (
+            'a pair is ordered by column index'
+        )
+
+    def test_the_same_pair_twice_is_summed_rather_than_repeated(self):
+        """``p·p + p·p`` is one row of ``2p²``, since a sink scatters by pair and would keep the last write."""
+        once = quad_of('sum(p * p, over=g)')
+        twice = quad_of('sum(p * p + p * p, over=g)')
+        assert twice.height == once.height, 'a repeated pair collapses to one row'
+        assert twice[InternalColumn.COEFFICIENT].to_list() == pytest.approx(
+            [2 * c for c in once[InternalColumn.COEFFICIENT].to_list()]
+        ), 'the one row carries the coefficient twice over'
+
+    def test_the_stream_leaves_sorted_whatever_order_the_terms_were_written_in(self):
+        """Naming the higher-numbered variable first must not arrive unsorted, or `structure` reads a moved pattern."""
+        backwards = quad_of('sum(q * q, over=g) + sum(p * p, over=g)')
+        assert backwards[InternalColumn.SMALLER_COL].to_list() == [0, 1, 2, 3], (
+            'the quadratic stream leaves in (col_l, col_r) order however the expression was written'
+        )
+
+    def test_a_zero_quadratic_coefficient_states_nothing_and_is_dropped(self):
+        """As in the matrix, absence already says zero, and a stored one costs the solver a Hessian coefficient."""
+        zeroed = {**QUADRATIC_COST.sources, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 3.0]})}
+        assert quad_of('sum(p * p * weight, over=g)', zeroed).height == 1
+
+
+class TestAbsenceShapeOperatorsAndTheDegreeCeiling:
+    """A quadratic term is absent, moved and reloaded by the rules every other term follows."""
+
+    def test_a_quadratic_term_is_absent_where_either_factor_is(self):
+        """A `where:` on one factor only makes the presence a conjunction: the term vanishes where ``q`` does."""
+        masked = quadratic_objective_spec('sum(p * p + p * q + q * q, over=g)')
+        masked['variables'] = {
+            **QUADRATIC_COST.spec['variables'],
+            'q': {**QUADRATIC_COST.spec['variables']['q'], 'where': 'weight > 2'},
+        }
+        with differential(masked, QUADRATIC_COST.sources, lp=True):
+            pass
+
+        with sps.build(masked, QUADRATIC_COST.sources) as model:
+            pairs = model._built.tables.quad
+            assert pairs.filter(pl.col(InternalColumn.SMALLER_COL) != pl.col(InternalColumn.LARGER_COL)).height == 1, (
+                "the cross term exists only where 'q' does — one coordinate of two"
+            )
+
+    def test_absence_under_a_quadratic_term_reaches_its_siblings(self):
+        """Where ``q`` is absent the sum takes neither the product nor the lone ``p`` beside it."""
+        masked = quadratic_objective_spec('sum(p * q + p, over=g)')
+        masked['variables'] = {
+            **QUADRATIC_COST.spec['variables'],
+            'q': {**QUADRATIC_COST.spec['variables']['q'], 'where': 'weight > 2'},
+        }
+        with sps.build(masked, QUADRATIC_COST.sources) as model:
+            objective = model._built.tables.obj
+            assert objective.height == 1, (
+                "the lone 'p' survives only where 'q' does — a quadratic term is absent wherever "
+                'either of its factors is, and that absence reaches the terms summed beside it'
+            )
+
+
+# --- row reader ---
+
+
+class TestWhatARowSays:
+    def test_the_row_read_is_the_row_the_solver_was_given(self) -> None:
+        """Every term of every row is the matrix handed to the sink; a wrong row index would still look plausible."""
+        with sps.build(ROW_READER_COMMITMENT, ROW_READER_COMMITMENT_DATA) as model:
+            tables = model._built.tables
+            for name in ('commit', 'balance'):
+                indexed = model._built.constraints[name]
+                coordinates = indexed.table.collect()
+                for offset in range(indexed.height):
+                    at = indexed.start + offset
+                    given = tables.matrix_chunk(at, at + 1)
+                    where = {d: coordinates.item(offset, d) for d in coordinates.columns if d != InternalColumn.ROW}
+                    read = model.row(name, **where)
+                    assert read.terms['coefficient'].to_list() == pytest.approx(
+                        given[InternalColumn.COEFFICIENT].to_list()
+                    ), f'{name} at {where} does not carry the coefficients the sink was handed for row {at}'
+                    assert read.terms.height == given.height
+
+
+# --- slack ---
+
+
+class TestTheSlackOfOneSolve:
+    def test_an_equality_off_its_constant_reads_below_zero_either_way(self) -> None:
+        """``==`` holds only at zero, so a residual of either sign is a violation of that size."""
+        with sps.build(slack_spec({'fixed': 'y == 2'}), {}) as model:
+            tables = model._built.tables
+            over = readback.slacks(tables, pl.Series('value', [2.5]))
+            under = readback.slacks(tables, pl.Series('value', [1.5]))
+        assert (over.item(), under.item()) == pytest.approx((-0.5, -0.5)), 'the residual, signed as a violation'
+
+
+# --- sos ---
+
+
+class TestWhatASetDoesToTheRestOfTheModel:
+    def test_an_absent_member_leaves_the_set_and_its_neighbours_adjacent(self):
+        """With size 1 absent the members are 0, 2 and 3, and a weight orders them without closing the gap."""
+        raw = sos_spec(2)
+        raw['variables'] = {
+            'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'size != 1'}
+        }
+        with sps.build(raw, SOS_DATA) as model:
+            sets = model._built.tables.sos
+        assert sets[InternalColumn.SOS_WEIGHT].to_list() == [1, 3, 4] * 2, (
+            'the absent member is still in the list, or the order moved'
+        )
+
+    def test_regrouping_the_members_is_a_different_model_to_a_loaded_solver(self):
+        """Two builds that differ only in which sets their columns fall into have different structure digests."""
+        raw = {
+            'dimensions': {'site': {'dtype': 'str'}, 'size': {'dtype': 'int', 'ordered': True}},
+            'parameters': {
+                'worth': {'dims': ['site', 'size']},
+                'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False},
+            },
+            'variables': {'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 1}, 'where': 'live'}},
+            'sos': {'pick': {'variable': 'take', 'along': 'size', 'type': 1}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(sum(take * worth, over=site), over=size)'},
+        }
+        worth = by_site_and_size({('north', 0): 3.0, ('north', 1): 5.0, ('south', 0): 5.0, ('south', 1): 0.0})
+        together = {'north': [True, True], 'south': [False, False]}
+        apart = {'north': [True, False], 'south': [True, False]}
+
+        def live(mask: dict[str, list[bool]]) -> dict[str, Any]:
+            return {
+                'site': SOS_SITES,
+                'size': [0, 1],
+                'worth': worth,
+                'live': by_site_and_size({(s, k): mask[s][k] for s in SOS_SITES for k in (0, 1)}),
+            }
+
+        with sps.build(raw, live(together)) as model:
+            one_set = model._built.tables
+            model.update(live(apart))
+            two_sets = model._built.tables
+            assert (one_set.cols.equals(two_sets.cols), one_set.column_count, one_set.row_count) == (True, 2, 0), (
+                'the two builds differ in something other than their sets, so this proves nothing'
+            )
+            assert two_sets.structure != one_set.structure, 'the digest calls a regrouped set the same model'
+
+    def test_a_set_that_runs_along_a_leading_dim_still_arrives_grouped(self):
+        """A set along the leading dimension interleaves with every other in index order, and still arrives grouped by set."""
+        raw = json.loads(json.dumps(sos_spec(1)).replace('site', 'unit'))
+        data = {
+            'unit': SOS_SITES,
+            'size': SOS_SIZES,
+            'value': by_site_and_size(SOS_VALUE).rename({'site': 'unit'}),
+            'cap': by_site_and_size(SOS_CAP).rename({'site': 'unit'}),
+        }
+        assert sps.check(raw).variables['take'].dims == ('size', 'unit'), 'the set runs along the leading dim'
+        with sps.build(raw, data) as model:
+            sets = model._built.tables.sos
+            assert sets[InternalColumn.SOS_SET].to_list() == [0, 0, 0, 0, 1, 1, 1, 1], (
+                'the members of a set did not end up together'
+            )
+            assert sets[InternalColumn.SOS_WEIGHT].to_list() == [1, 2, 3, 4] * 2, 'a set is not in weight order'
+            assert sets[InternalColumn.COL].to_list() == [0, 2, 4, 6, 1, 3, 5, 7], (
+                'a member is not the column its coordinate got'
+            )
+
+    @pytest.mark.parametrize('dims', [['site', 'size'], ['size', 'site']], ids=['over-last', 'over-first'])
+    def test_a_condition_that_drops_nothing_places_the_sets_where_the_arithmetic_does(self, dims: list[str]):
+        """A condition that drops nothing sends one model down the counted path and the arithmetic one, to one table."""
+        take = {'dims': dims, 'bounds': {'lower': 0, 'upper': 'cap'}}
+        raw = sos_spec(2) | {'variables': {'take': take}}
+        masked = raw | {
+            'parameters': raw['parameters'] | {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}},
+            'variables': {'take': take | {'where': 'live'}},
+        }
+        live = by_site_and_size(
+            dict.fromkeys(((site, size) for site in SOS_SITES for size in SOS_SIZES), 1.0)
+        ).with_columns(pl.col('value').cast(pl.Boolean))
+        with sps.build(raw, SOS_DATA) as placed, sps.build(masked, SOS_DATA | {'live': live}) as counted:
+            assert placed._built.tables.sos.equals(counted._built.tables.sos), (
+                'the two placements disagree about which coordinate is in which set, or at which weight'
+            )
+
+    def test_a_condition_that_empties_a_set_leaves_the_numbering_dense(self):
+        """A set is renumbered where a row was dropped, so emptying the first set leaves no gap in the numbers."""
+        take = {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'live'}
+        raw = sos_spec(1) | {'variables': {'take': take}}
+        raw['parameters'] = raw['parameters'] | {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}}
+        live = by_site_and_size(
+            {(site, size): float(site == 'south') for site in SOS_SITES for size in SOS_SIZES}
+        ).with_columns(pl.col('value').cast(pl.Boolean))
+        with sps.build(raw, SOS_DATA | {'live': live}) as model:
+            assert model._built.tables.sos[InternalColumn.SOS_SET].to_list() == [0, 0, 0, 0], (
+                'the emptied set left a gap, so a set number is a position rather than an index'
+            )
+
+
+class TestTheRowStarts:
+    @pytest.mark.parametrize(
+        ('chunks', 'row_count', 'starts'),
+        [
+            pytest.param([[0, 0, 2, 2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='rows-without-a-coefficient'),
+            pytest.param([[0, 0, 2], [2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='a-row-across-two-chunks'),
+            pytest.param([[]], 3, [0, 0, 0, 0], id='no-coefficient'),
+        ],
+    )
+    def test_each_row_starts_at_its_first_coefficient(self, chunks, row_count, starts):
+        """A row with no coefficient starts where the next one does, whatever chunks the matrix arrived in."""
+        matrix = pl.concat(
+            [pl.DataFrame({InternalColumn.ROW: rows}, schema={InternalColumn.ROW: pl.Int64}) for rows in chunks],
+            rechunk=False,
+        )
+        assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'

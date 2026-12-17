@@ -8,13 +8,21 @@ from __future__ import annotations
 
 import datetime
 
+import numpy as np
 import polars as pl
 import pytest
 import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import LanguageError
-from tests.conftest import DISPATCH_SPEC, dispatch_spec_path, override
+from tests.conftest import (
+    DISPATCH_COST,
+    DISPATCH_GENERATORS,
+    DISPATCH_P_MAX,
+    DISPATCH_SPEC,
+    dispatch_spec_path,
+    override,
+)
 from tests.differential import differential
 from tests.models import RESOLUTION_PARITY_ACCEPTED
 from tests.oracle import loader, pd, specsolve_linopy
@@ -87,7 +95,7 @@ class TestBothLanesResolveAConditionAlike:
         ],
     )
     def test_both_lanes_refuse_the_same_spec_in_the_same_words(self, tmp_path, dispatch_spec_inputs, patch, match):
-        """A where, a row deciding nothing or degree 2: each refused at load on both lanes, in one sentence."""
+        """A where, a row deciding nothing (#1171) or degree 2: each refused at load on both lanes, in one sentence."""
         path = dispatch_spec_path(tmp_path, **patch)
         with pytest.raises(LanguageError, match=match) as linopy_lane:
             specsolve_linopy.build(path, dispatch_spec_inputs)
@@ -287,3 +295,55 @@ class TestWhatTheLinopyLaneRefuses:
         with pytest.raises(loader.OracleCannotBuildError, match=match) as caught:
             specsolve_linopy.build(spec, {})
         assert 'sps.build()/sps.solve()' in str(caught.value), 'the refusal names the route around it'
+
+
+#: The same model the language's own expansion suite expands, copied rather
+#: than imported: that suite travels with the language and this one does not.
+EXPANSION_YAML = """
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  generator: {dtype: str}
+parameters:
+  p_max: {dims: [generator]}
+  cost: {dims: [generator]}
+  load: {dims: [snapshot]}
+expressions:
+  total_generation: sum(p, over=generator)
+macros:
+  weighted_sum:
+    args: [array, weights]
+    kwargs: [over]
+    template: sum(array * weights, over=over)
+variables:
+  p:
+    dims: [snapshot, generator]
+    where: "p_max > 0"
+    bounds: {lower: 0, upper: p_max}
+constraints:
+  balance:
+    dims: [snapshot]
+    expression: total_generation == load
+objective:
+  sense: minimize
+  expression: sum(weighted_sum(p, cost, over=generator))
+"""
+
+
+class TestExpansionOnBothLanes:
+    """`macros:` and `expressions:` expand before dispatch, so the harness agreeing on the objective is the claim (#1150)."""
+
+    def test_a_macro_and_a_named_expression_mean_the_same_on_both_lanes(self):
+        rng = np.random.default_rng(5)
+        n_s = 24
+        data = {
+            'p_max': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True))),
+            'cost': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_COST, strict=True))),
+            'load': pd.Series(
+                (rng.uniform(0.2, 0.8, n_s) * sum(DISPATCH_P_MAX)).round(3),
+                index=pd.RangeIndex(n_s, name='snapshot'),
+            ),
+        }
+        labels = {'snapshot': pd.RangeIndex(n_s, name='snapshot'), 'generator': list(DISPATCH_GENERATORS)}
+
+        with differential(EXPANSION_YAML, data | labels):
+            pass

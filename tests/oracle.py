@@ -16,9 +16,19 @@ pd = pytest.importorskip('pandas', reason=_REASON)
 if 'semantics' not in getattr(linopy.options, '_defaults', {}):
     raise RuntimeError(f'linopy {linopy.__version__} has no v1 semantics; install the pin in pyproject.toml')
 from tests import linopy_lane as specsolve_linopy  # noqa: E402  — must follow the guard above
-from tests.linopy_lane import loader, operators  # noqa: E402
+from tests.linopy_lane import builder, loader, operators, where  # noqa: E402
 
-__all__ = ['linopy', 'loader', 'operators', 'pd', 'specsolve_linopy', 'transport_linopy_objective', 'xr']
+__all__ = [
+    'builder',
+    'linopy',
+    'loader',
+    'operators',
+    'pd',
+    'specsolve_linopy',
+    'transport_linopy_objective',
+    'where',
+    'xr',
+]
 
 
 def transport_linopy_objective(gens, lines, load) -> float:

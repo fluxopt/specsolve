@@ -172,6 +172,46 @@ class TestTheVerdictTable:
         assert verdicts == {ACCEPTED, DataError}, f'expected both verdicts to be exercised; got {verdicts}'
 
 
+class TestAHole:
+    """A null in a parameter is refused where it sits, on both lanes."""
+
+    def test_a_hole_is_named_where_it_sits_rather_than_as_a_divisor(self, spec_path: Path):
+        """`x * cost` divides by nothing, so a gap in `cost` is refused at attach as a gap."""
+        labels = {'f': ['a', 'b']}
+        holed = {
+            **labels,
+            'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, None]),
+            'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0]),
+        }
+        linopy_lane = {**labels, 'cost': pd.Series({'a': 1.0, 'b': None}), 'cap': pd.Series({'a': 5.0, 'b': 5.0})}
+
+        with pytest.raises(DataError, match="parameter 'cost'") as relational_error:
+            sps.build(spec_path, holed).close()
+        with pytest.raises(DataError, match="parameter 'cost'") as linopy_error:
+            specsolve_linopy.build(spec_path, linopy_lane)
+
+        assert 'divisor' not in str(relational_error.value), (
+            'the message names the gap, not a divisor the model has not got'
+        )
+        assert 'f=b' in str(relational_error.value), 'and names the coordinate the gap sits at'
+        assert str(relational_error.value) == str(linopy_error.value), 'one defect, one sentence'
+
+    @pytest.mark.parametrize(
+        'holed',
+        [
+            pytest.param(float('nan'), id='a-scalar'),
+            pytest.param([1.0, float('nan')], id='a-sequence'),
+            pytest.param({'a': 1.0, 'b': None}, id='a-dict'),
+            pytest.param(data_parity_tidy(f=['a', 'b'], value=[1.0, None]), id='a-tidy-table'),
+        ],
+    )
+    def test_a_hole_is_refused_in_every_shape_a_source_arrives_in(self, spec_path: Path, holed: Any):
+        """One source object, both lanes — the linopy lane asks at a different site per shape."""
+        sources = {'f': ['a', 'b'], 'cost': holed, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0])}
+
+        both_lanes_refuse(spec_path, sources, match='no value')
+
+
 class TestADenseTable:
     @pytest.mark.parametrize(
         ('cap', 'refusal'),
@@ -198,6 +238,43 @@ class TestADenseTable:
     def test_a_dense_table_of_sixty_thousand_rows_is_judged_as_a_small_one_is(self, cap, refusal):
         """PyPSA hands its spec millions of dense rows, checked by position in the product of their labels."""
         with pytest.raises(DataError, match=refusal):
+            sps.build(DENSE_SOURCES_SPEC, dense_sources_sources(cap))
+
+    def test_a_dense_table_with_one_row_per_coordinate_builds(self):
+        with sps.build(DENSE_SOURCES_SPEC, dense_sources_sources(dense_sources_dense())) as model:
+            assert model.metrics().columns == 60_000, 'one column per row of `cap`'
+
+    @pytest.mark.parametrize(
+        ('cap', 'refusal'),
+        [
+            pytest.param(
+                pl.concat([dense_sources_dense(), dense_sources_dense().tail(1)]),
+                'more than one row for a coordinate',
+                id='a-row-twice',
+            ),
+            pytest.param(
+                dense_sources_dense().with_columns(
+                    g=pl.when(pl.int_range(pl.len()) == 7).then(pl.lit('gx')).otherwise('g')
+                ),
+                "dimension 'g' that are not labels of it: 'gx'",
+                id='a-label-outside-its-dimension',
+            ),
+            pytest.param(
+                dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
+                "dimension 't' that are not labels of it: 999",
+                id='a-label-outside-an-integer-dimension',
+            ),
+            pytest.param(
+                pl.concat([dense_sources_dense(), dense_sources_dense().tail(1)]).with_columns(
+                    pl.col('t').cast(pl.Int32)
+                ),
+                'more than one row for a coordinate',
+                id='a-row-twice-under-a-column-of-another-dtype',
+            ),
+        ],
+    )
+    def test_a_dense_table_is_refused_as_a_small_one_is(self, cap, refusal):
+        with pytest.raises(sps.errors.DataError, match=refusal):
             sps.build(DENSE_SOURCES_SPEC, dense_sources_sources(cap))
 
 

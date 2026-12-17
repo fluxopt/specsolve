@@ -419,6 +419,41 @@ def transport_data():
     return gens, lines, load
 
 
+def recomputed_row_values(built, result) -> Any:
+    """The value of every row's terms at the solution, recomputed from the model.
+
+    ``Ax`` for a linear row and ``xᵀQx + Ax`` for a quadratic one, from the
+    built tables and the primal alone. Scattered rather than ``reduceat``-ed: a
+    purely quadratic row owns no linear coefficients, and ``reduceat`` repeats the
+    previous row on an empty span.
+    """
+    from specsolve._names import InternalColumn
+
+    tables = built.tables
+    x = np.zeros(tables.column_count)
+    for name, indexed in built.variables.items():
+        x[indexed.start : indexed.start + indexed.height] = result.primal(name)['value'].to_numpy()
+
+    values = np.zeros(tables.row_count)
+    spans = np.diff(tables.row_starts)
+    rows = np.repeat(np.arange(tables.row_count), spans)
+    np.add.at(
+        values,
+        rows,
+        tables.matrix[InternalColumn.COEFFICIENT].to_numpy() * x[tables.matrix[InternalColumn.COL].to_numpy()],
+    )
+
+    quadratic = tables.qmatrix
+    if quadratic.height:
+        pairs = (
+            quadratic[InternalColumn.COEFFICIENT].to_numpy()
+            * x[quadratic[InternalColumn.SMALLER_COL].to_numpy()]
+            * x[quadratic[InternalColumn.LARGER_COL].to_numpy()]
+        )
+        np.add.at(values, quadratic[InternalColumn.ROW].to_numpy(), pairs)
+    return values
+
+
 #: Three columns and three rows, every declared row built.
 SOLVER_VECTOR_SPEC = {
     'dimensions': {'t': {'dtype': 'int', 'ordered': True}},

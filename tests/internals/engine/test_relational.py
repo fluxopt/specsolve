@@ -1325,6 +1325,15 @@ FLAT_SPEC = {
 class TestThePositionalHandoff:
     """The sink is handed positions, not an index column, and position is the whole contract."""
 
+    def test_infinite_bounds_survive_the_handoff(self, relational_dispatch_data):
+        """An absent upper bound must reach HiGHS as infinity, not as a number (#2377)."""
+        gens, load = relational_dispatch_data
+        base = relational_dispatch_program()
+        unbounded = replace(base, variables={'p': replace(base.variables['p'], upper=None)})
+        built = build_program(unbounded, relational_dispatch_sources(gens, load))
+        assert built.tables.cols[InternalColumn.UB].is_infinite().all()
+        assert solve_built(built).is_ok
+
     def test_a_solution_is_read_back_in_index_order_without_sorting_for_it(self):
         """An ``arange`` for a solver vector reads back ascending, and the plan that reads it holds no sort."""
         spec = {

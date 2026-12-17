@@ -245,6 +245,12 @@ def _a_column(model: linopy.Model) -> Any:
     return None
 
 
+OBJECTIVE_CONSTANT_IS_A_LANE_GAP = (
+    "the objective carries a constant term, and this lane cannot build one: linopy's objective takes no "
+    'constant. The relational lane builds it: run it with `specsolve.solve` / `specsolve.build`.'
+)
+
+
 def _build_objective(ctx: EvaluationContext) -> None:
     """Build the declared objective, if any; it has no ``where``, and the language has made it scalar."""
     odef = ctx.program.objective
@@ -254,10 +260,7 @@ def _build_objective(ctx: EvaluationContext) -> None:
         check_divisors_cover('objective', (odef.expression,), ctx, None, lambda node: _eval(node, ctx))
         expr = _eval(odef.expression, ctx)
         if bool(np.any(np.asarray(getattr(expr, 'const', 0)) != 0)):
-            raise OracleCannotBuildError(
-                "the objective carries a constant term, and this lane cannot build one: linopy's objective takes no "
-                'constant. The relational lane builds it: run it with `specsolve.solve` / `specsolve.build`.'
-            )
+            raise OracleCannotBuildError(OBJECTIVE_CONSTANT_IS_A_LANE_GAP)
         ctx.model.add_objective(expr, overwrite=True, sense=_LINOPY_SENSE[odef.sense])
 
 
