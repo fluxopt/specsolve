@@ -9,6 +9,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 - docs(about): a page says which decomposition method suits which model, and how the whole model checks a decomposed answer ([#2411](https://github.com/fluxopt/specsolve/pull/2411))
 - docs(howto): a page solves a two-stage stochastic model with the L-shaped method and checks it against the model solved whole ([#2413](https://github.com/fluxopt/specsolve/pull/2413))
+- fix(solver): a HiGHS solve given a thread count runs at it, after an earlier solve in the same process used another ([#2426](https://github.com/fluxopt/specsolve/pull/2426))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))
 - fix(api)!: reading a name a result does not hold raises SpecsolveError, as a sweep does, rather than KeyError, and Record.solve_status is gone ([#2388](https://github.com/fluxopt/specsolve/pull/2388))
