@@ -384,16 +384,9 @@ def _dtype_holding(column: pl.DataType) -> str | None:
 
 
 def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
-    """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position.
-
-    No labels take *dtype*, since a ``Null`` key joins nothing.
-    """
+    """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position."""
     given = as_table(source)
-    if given is None:
-        listed = cast('pl.Series', source).rename(dim)
-        table = (listed.cast(_DECLARED[dtype]) if listed.dtype == pl.Null else listed).to_frame().lazy()
-    else:
-        table = given
+    table = cast('pl.Series', source).rename(dim).to_frame().lazy() if given is None else given
     available = table.collect_schema().names()
     if dim not in available:
         raise DataError(
