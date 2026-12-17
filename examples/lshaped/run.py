@@ -3,9 +3,10 @@
     pixi run python examples/lshaped/run.py
 
 Two-stage stochastic Benders: capacity is chosen once, dispatch once per
-future. The whole model is the port ``../ports/pypsa_stochastic.yaml``, over an
-instance drawn from a seed. ``run.out`` and the how-to page
-``docs/howto/decompose-lshaped.md`` use seed 0, and the test draws twenty.
+future. The whole model is ``whole.yaml``, the port
+``../ports/pypsa_stochastic.yaml`` with capacity bought in whole modules, over
+an instance drawn from a seed. ``run.out`` and the how-to page
+``docs/howto/decompose-lshaped.md`` use seed 0, and the test draws four.
 
 Two specs of its own:
 
@@ -211,15 +212,21 @@ def decompose(
     start: dict[str, float],
     cuts: Literal['multi', 'single'],
     solver_name: str = 'highs',
+    master_gap: float = 0.0,
 ) -> Run:
     """The L-shaped loop from capacity *start*, until the bounds meet within 1e-6 relative.
+
+    The lower bound is the bound the master's search proved, which holds at
+    any MIP gap. The master is solved with *master_gap*, 0 by default, which
+    lets the bounds meet.
 
     The upper bound is known once a capacity serves every future: its cost
     plus the expected cost of operating it. The best such capacity is the
     decision, and its dispatch in each future is the rest of the answer.
     """
     solve = {'solver_name': solver_name, 'solver_options': OPTIONS[solver_name]}
-    exact = {'solver_name': solver_name, 'solver_options': OPTIONS[solver_name] | EXACT[solver_name]}
+    gap = {'highs': {'mip_rel_gap': master_gap}, 'gurobi': {'MIPGap': master_gap}}[solver_name]
+    exact = {'solver_name': solver_name, 'solver_options': OPTIONS[solver_name] | gap}
     run, capacity, weight = Run(cuts), start, weights(sources)
     capex = dict(zip(*sources['capex'].select('generator', 'value'), strict=True))
     loads = sources['load'].partition_by('scenario', as_dict=True, include_key=False)
@@ -245,9 +252,10 @@ def decompose(
                 )
 
             answer = master.update(cut_tables(optimality, feasibility)).solve(**exact)
-            run.steps.append(Step(capacity, costs, added, unserved, answer.objective, run.objective))
+            lower = answer.record.dual_bound
+            run.steps.append(Step(capacity, costs, added, unserved, lower, run.objective))
             capacity = dict(zip(*answer.primal('p_nom').select('generator', 'value'), strict=True))
-            if run.objective < float('inf') and run.objective - answer.objective <= 1e-6 * abs(run.objective):
+            if run.objective < float('inf') and run.objective - lower <= 1e-6 * abs(run.objective):
                 break
         run.metrics = [model.metrics() for model in (*subs.values(), master)]
     for model in subs.values():

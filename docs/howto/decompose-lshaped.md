@@ -70,10 +70,10 @@ print(f'first capacity to try {start}')
   model's sources.
 - **The master is the integer capacity, and one estimate `theta` per
   scenario.** It keeps `modules` and `whole_modules`, and has no dispatch. It
-  is the only integer program in the loop, and it is solved with a MIP gap
-  of 0. Each optimality cut belongs to one scenario through the
-  relation `cut_scenario`, and `at()` picks that scenario's `theta`. The cuts
-  are rows of parameter tables, so the master is built once.
+  is the only integer program in the loop. Each optimality cut belongs to one
+  scenario through the relation `cut_scenario`, and `at()` picks that
+  scenario's `theta`. The cuts are rows of parameter tables, so the master
+  is built once.
 
 ## Reading a cut
 
@@ -169,8 +169,10 @@ The rest is listed in [the hub](../about/decomposition.md#what-specsolve-leaves-
   within a step, so they can run at once.
 - **The master grows by one row per scenario per step.** With many
   scenarios, single-cut keeps the master small and takes more steps.
-- **The master's MIP gap is 0.** A master solved to a gap gives a lower
-  bound only up to that gap, and the bounds can stop short of each other.
+- **The master's MIP gap is 0.** The lower bound is the bound the
+  master's search proved, `record.dual_bound`, so it holds at any gap. A
+  master stopped at a gap gives a weaker bound, and the bounds can stop
+  short of each other.
 - **Gurobi gives a feasibility cut only when asked.** `decompose` passes
   `{'InfUnbdInfo': 1}` to it, and HiGHS needs nothing.
 - **The first capacity is yours.** A capacity that serves every scenario

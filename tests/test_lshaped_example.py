@@ -1,7 +1,7 @@
 """The L-shaped example must keep agreeing with the whole model it decomposes, or it is not evidence (#2409).
 
-Each seed draws an instance of ``examples/ports/pypsa_stochastic.yaml``, and
-both variants must agree with that model solved whole, by the checks
+Each seed draws an instance of ``examples/lshaped/whole.yaml``, and both
+variants must agree with that model solved whole, by the checks
 ``docs/about/decomposition.md`` lists. Regenerate the committed output with
 ``--update-golden``.
 """
@@ -91,6 +91,18 @@ class TestTheWholeModelIsTheOracle:
                         f'a cut of {cut.scenario} from step {i} promises {at} at {later.capacity}, '
                         f'above the true {cost[cut.scenario]}'
                     )
+
+
+class TestALooseMaster:
+    def test_every_lower_bound_stays_below_the_optimum(self) -> None:
+        """The lower bound is the master's proven bound rather than its objective, so a master at a gap keeps it."""
+        sources, start = example.instance(1)
+        optimum = example.sps.solve(example.MONOLITH, sources, solver_options=example.EXACT['highs']).objective
+        run = example.decompose(sources, start, 'multi', master_gap=0.5)
+        for number, step in enumerate(run.steps):
+            assert step.lower <= optimum + TOLERANCE * abs(optimum), (
+                f'step {number}: the lower bound {step.lower} is above the optimum {optimum} with the master at a 50% gap'
+            )
 
 
 class TestTheExample:
