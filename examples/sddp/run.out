@@ -1,0 +1,18 @@
+step   0  lower    2700.1500  sampled cost   71182.1267 ± 15082.8637
+step   1  lower   65336.4360  sampled cost   46442.5175 ± 16185.2440
+step   2  lower   66092.2229  sampled cost   53016.4367 ± 23034.0148
+step   3  lower   66215.8578  sampled cost   49926.6600 ± 13828.6763
+step   4  lower   66215.8578  sampled cost   45766.1133 ± 16373.2022
+step   5  lower   66215.8578  sampled cost   68110.2300 ± 46535.6232
+step   6  lower   66215.8578  sampled cost   45032.4467 ± 24588.0474
+step   7  lower   66215.8578  sampled cost   36229.2000 ±  9638.5240
+step   8  lower   66215.8578  sampled cost   70994.4300 ± 12128.7199
+
+decomposed: lower bound 66215.8578 in 9 steps
+extensive:  66215.8578 over 27 inflow paths
+difference: 0.0000
+cuts per stage: 8, 21, 29, 0
+stage 0 took 9 solver instance(s) in 9 solves
+stage 1 took 9 solver instance(s) in 17 solves
+stage 2 took 9 solver instance(s) in 40 solves
+stage 3 took 1 solver instance(s) in 52 solves
