@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import polars as pl
 
 import specsolve as sps
 from bench.ab import updates
@@ -221,7 +222,8 @@ def _solve(target: Cell) -> _Solved:
     return _Solved(result, result.metrics)
 
 
-#: Each update cell's standing model, kept between the measurements of one worker so every step continues the last.
+#: The standing model of the update cell a worker is on, kept between its measurements so every step continues the last;
+#: moving to another cell closes it, so a worker holds one model at a time.
 _STANDING: dict[str, _Standing] = {}
 
 #: Every solve of an update cell: one thread, so a step's solve is the same work on both sides.
@@ -232,8 +234,8 @@ class _Standing:
     """An update cell's model, the sources it was built from, and the next step its change takes."""
 
     def __init__(self, target: updates.UpdateCell) -> None:
-        self.sources = updates.tables(target.size)
-        self.model = sps.build(updates.SPEC, self.sources)
+        self.sources = target.model.sources(target.size)
+        self.model = sps.build(target.model.spec, self.sources)
         self.model.solve(solver_name='highs', solver_options=ONE_THREAD).close()
         self.step = 0
 
@@ -252,7 +254,7 @@ class _Updated:
         self.loads = loads / steps
         self.phases = {
             phase: seconds / steps
-            for phase, seconds in laps.group_by('phase', maintain_order=True).agg(laps['seconds'].sum()).iter_rows()
+            for phase, seconds in laps.group_by('phase', maintain_order=True).agg(pl.col('seconds').sum()).iter_rows()
             if seconds
         }
         self._last = (status, objective)
@@ -263,15 +265,20 @@ class _Updated:
 
 def _update(target: updates.UpdateCell) -> _Updated:
     """*target*'s steps on its standing model, each an update, a solve and the readback a loop takes before its next step."""
-    standing = _STANDING.get(target.id) or _STANDING.setdefault(target.id, _Standing(target))
-    model, change = standing.model, updates.CHANGES[target.change]
+    if target.id not in _STANDING:
+        for done in _STANDING.values():
+            done.model.close()
+        _STANDING.clear()
+        _STANDING[target.id] = _Standing(target)
+    standing = _STANDING[target.id]
+    model, change, read = standing.model, target.model.changes[target.change], target.model.read
     laps_before, loads_before = model.timings().height, model.metrics().solver_instances
     status, objective = '', float('nan')
     for _ in range(target.steps):
         model.update(change(standing.sources, standing.step))
         with model.solve(solver_name='highs', solver_options=ONE_THREAD) as result:
             status, objective = result.status, result.objective
-            result.primal('cap')
+            result.primal(read)
         standing.step += 1
     loads = model.metrics().solver_instances - loads_before
     return _Updated(standing, model.timings().slice(laps_before), target.steps, loads, status, objective)

@@ -16,6 +16,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from functools import partial
 from pathlib import Path
@@ -46,7 +47,7 @@ from bench.ab.compare import (
     verdict,
 )
 from bench.ab.grid import PYPSA, SHAPES, SIZES, cell, ids, spec, tables
-from bench.ab.updates import CHANGES, update_cell
+from bench.ab.updates import update_cell, update_ids
 from bench.arms import ARMS, solved, unmeasurable
 from bench.arms.specsolve import TIMED_THROUGH, _laps, _tables, checked_sources, unsupported
 from bench.cases import CASES, Shape, _declaration_sweep, _declarations_spec, between_decades, rescaled, shortened
@@ -2626,14 +2627,19 @@ def test_the_phase_table_says_how_many_of_its_verdicts_chance_may_have_made() ->
     ), 'the verdicts counted, and the share chance may have made'
 
 
-@pytest.mark.parametrize('change', list(CHANGES))
-def test_every_update_cell_steps_on_from_where_its_last_measurement_stopped(change: str) -> None:
+@pytest.mark.parametrize('cell_id', [c for c in update_ids(['tiny']) if '-grid-' not in c or '-grid-baseline-' in c])
+def test_every_update_cell_steps_on_from_where_its_last_measurement_stopped(cell_id: str) -> None:
     """A step that solved nothing, or a second measurement that started its change over, would time the wrong loop."""
     from bench.ab import worker
 
-    target = update_cell(f'update-{change}-tiny')
+    target = update_cell(cell_id)
+    change = target.change
     worker._STANDING.pop(target.id, None)
-    first, second = worker._update(target), worker._update(target)
+    first = worker._update(target)
+    start = time.perf_counter()
+    second = worker._update(target)
+    elapsed = time.perf_counter() - start
+    assert sum(second.phases.values()) * target.steps <= elapsed, 'the phases split the steps, they do not repeat them'
     assert worker._STANDING[target.id].step == 2 * target.steps, 'the second measurement continues the first'
     assert second.numbers()['status'][0] == 'ok', f'{change}: the last step solved'
     assert second.phases.get('solve', 0) > 0, 'a step solves'
@@ -2643,11 +2649,13 @@ def test_every_update_cell_steps_on_from_where_its_last_measurement_stopped(chan
 
 def test_an_update_cell_names_a_change_and_a_size_the_module_has() -> None:
     with pytest.raises(KeyError, match='no such update cell'):
-        update_cell('update-rename-tiny')
+        update_cell('update-rename-plain-tiny')
+    with pytest.raises(KeyError, match='no such update cell'):
+        update_cell('update-add-row-grid-baseline-tiny')
 
 
 def test_an_update_ab_reports_each_step_and_the_solver_it_took() -> None:
-    [row] = compare(['update-add-row-tiny'], AB_ROOT, AB_ROOT, rounds=1, op='update')
+    [row] = compare(['update-add-row-linked-tiny'], AB_ROOT, AB_ROOT, rounds=1, op='update')
     assert row.error is None, row.error
     assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout solved two different models'
     assert row.base[0]['loads'] is not None, 'an update cell says how many of its steps loaded a new solver'
