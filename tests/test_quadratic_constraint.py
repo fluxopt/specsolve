@@ -81,6 +81,27 @@ class TestWhereTheRowsLandAndWhatThatBuys:
                 [0.5, 0.5], rel=QUADRATIC_CONSTRAINT_RTOL
             ), 'the price of relaxing p·q >= 4 at p = q = 2'
 
+    @pytest.mark.parametrize(
+        'expression',
+        [
+            pytest.param('p * p - q * q <= floor', id='constraint-Q-not-PSD'),
+            pytest.param(
+                'p * p >= q + floor',
+                id='Q-matrix-is-not-positive-semi-definite',
+                marks=pytest.mark.xfail(strict=True, reason='#2425'),
+            ),
+        ],
+    )
+    def test_quadratic_prices_on_a_row_that_is_not_convex_are_refused_by_name(self, expression):
+        """Gurobi words the refusal two ways, and each reaches the caller as the advice to drop QCPDual (#2425)."""
+        spec = quadratic_constraint_spec(
+            constraints={'coupled': {'dims': ['g'], 'expression': expression}},
+            objective={'sense': 'maximize', 'expression': 'sum(p + q, over=g)'},
+        )
+        options = {'QCPDual': 1, 'NonConvex': 0}
+        with pytest.raises(SpecsolveError, match='Drop QCPDual'):
+            sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi', solver_options=options).close()
+
     def test_a_quadratic_row_is_structure_whole_and_a_update_reloads(self):
         """Nothing replaces part of a quadratic row, so any change to one reloads, unlike the pushed objective."""
         weighted = quadratic_constraint_spec(
