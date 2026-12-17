@@ -98,6 +98,13 @@ class TestWhereTheRowsLandAndWhatThatBuys:
         with pytest.raises(SpecsolveError, match='Drop QCPDual'):
             sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi', solver_options=options).close()
 
+    def test_any_other_gurobi_refusal_reaches_the_caller_as_gurobi_raised_it(self):
+        """A quadratic equality is refused under another code, which the advice to drop QCPDual does not answer (#2425)."""
+        spec = quadratic_constraint_spec(constraints={'coupled': {'dims': ['g'], 'expression': 'p * q == floor'}})
+        options = {'QCPDual': 1, 'NonConvex': 0}
+        with pytest.raises(gurobipy.GurobiError, match='equality'):
+            sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi', solver_options=options).close()
+
     def test_a_quadratic_row_is_structure_whole_and_a_update_reloads(self):
         """Nothing replaces part of a quadratic row, so any change to one reloads, unlike the pushed objective."""
         weighted = quadratic_constraint_spec(
