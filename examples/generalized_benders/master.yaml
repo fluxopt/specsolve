@@ -1,0 +1,30 @@
+description: >-
+  The generalized Benders master: choose whole units of line capacity against
+  cuts. It is linear and integer, so HiGHS solves it; the curvature lives in
+  the subproblem, and reaches the master only as cuts.
+dimensions:
+  line: {dtype: str, description: "lines to size"}
+  cut: {dtype: int, description: "cuts gathered so far"}
+parameters:
+  invest: {dims: [line], description: "cost of a unit of line capacity"}
+  cut_const: {dims: [cut], description: "intercept of a cut"}
+  cut_slope: {dims: [cut, line], description: "how a cut prices capacity"}
+variables:
+  cap:
+    description: line capacity to build, in whole units, which is all the master decides
+    dims: [line]
+    domain: integer
+    bounds: {lower: 0, upper: 200}
+  theta:
+    description: the master's estimate of what operating that capacity will cost
+    dims: []
+    bounds: {lower: 0}
+constraints:
+  optimality_cut:
+    description: what operating a capacity costs, as the subproblem has reported it so far
+    dims: [cut]
+    expression: theta >= cut_const + sum(cut_slope * cap, over=line)
+objective:
+  sense: minimize
+  description: what the lines cost to build, plus the estimate of operating them
+  expression: sum(cap * invest) + theta

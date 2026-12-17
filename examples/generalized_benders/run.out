@@ -1,0 +1,16 @@
+the whole model: 16179.87, building north  93  south 100
+
+step  0  tried north   0  south   0   lower   5833.18   upper  38754.14   gap 32920.96
+step  1  tried north   0  south 143   lower   7579.27   upper  33010.23   gap 25430.95
+step  2  tried north 105  south  43   lower  14262.66   upper  18080.82   gap  3818.16
+step  3  tried north 103  south 200   lower  15302.45   upper  18080.82   gap  2778.37
+step  4  tried north  78  south 100   lower  15924.58   upper  17328.87   gap  1404.30
+step  5  tried north  89  south 101   lower  16050.07   upper  16324.80   gap   274.73
+step  6  tried north  90  south  95   lower  16087.48   upper  16324.80   gap   237.32
+step  7  tried north  92  south 100   lower  16157.02   upper  16186.92   gap    29.90
+step  8  tried north  93  south 101   lower  16172.78   upper  16186.92   gap    14.14
+step  9  tried north  94  south 100   lower  16179.85   upper  16181.11   gap     1.26
+step 10  tried north  93  south 100   lower  16179.87   upper  16179.87   gap     0.00
+
+decomposed: 16179.87 in 11 steps, building north  93  south 100
+difference: 0.00
