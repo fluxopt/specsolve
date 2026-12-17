@@ -289,6 +289,20 @@ class TestAStartThatIsRefusedOrWarnedOf:
         with pytest.raises(SpecsolveError, match=match):
             sps.solve(*target, start=before)
 
+    @pytest.mark.parametrize(
+        'last', [pytest.param(True, id='the-last-answer'), pytest.param(False, id='an-older-answer')]
+    )
+    def test_a_start_from_an_answer_with_no_values_is_refused(self, last):
+        """An infeasible answer gives nothing to start from, whether or not it is the model's last."""
+        with sps.build(*BUSY_DISPATCH.inputs) as model:
+            sources = busy_sources()
+            infeasible = model.update({'load': sources['load'].with_columns(pl.col('value') * 100)}).solve()
+            assert not infeasible.has_primal, 'a load past every generator leaves no values'
+            if not last:
+                model.solve()
+            with pytest.raises(NoSolutionError):
+                model.solve(start=infeasible)
+
     def test_a_start_from_an_older_answer_with_no_values_is_refused(self):
         with sps.build(*BUSY_DISPATCH.inputs) as model:
             infeasible = model.update({'load': busy_sources()['load'].with_columns(pl.col('value') * 100)}).solve()
@@ -459,6 +473,137 @@ class TestWhatASinkIsStartedFrom:
             assert iterations < scratch if carried else iterations == scratch, 'carried on, or repeated in full'
             assert model.metrics().solver_instances == 1, 'the loaded solver is kept'
             assert again.objective == pytest.approx(first.objective), 'a start moves the route, never the answer'
+
+
+class TestACarriedBasisIsWarm:
+    """A carried basis is warm where a fresh session is cold."""
+
+    def test_a_carried_basis_starts_at_the_optimum_not_from_scratch(self, solver_name):
+        """The same tables in a fresh session: cold works, warm starts done."""
+        tables = _tables(*BUSY_DISPATCH.inputs)
+        member = SOLVERS[solver_name]
+        first = member(tables)
+        try:
+            basis = first.run(tables, basis=True).basis
+            cold = SIMPLEX_ITERATIONS[solver_name](first)
+        finally:
+            first.close()
+
+        assert cold > 0, 'the model must make the simplex work, or warmth would be unobservable'
+        assert basis is not None, 'an LP solve leaves a basis to carry'
+
+        fresh = member(tables)
+        try:
+            fresh.start(basis)
+            fresh.run(tables)
+            assert SIMPLEX_ITERATIONS[solver_name](fresh) == 0, (
+                'a carried basis starts at the optimum, not from scratch'
+            )
+        finally:
+            fresh.close()
+
+    def test_a_carried_basis_answers_what_the_cold_session_answered(self, solver_name):
+        """A carry moves the route, never the answer — the oracle for the carry."""
+        tables = _tables(*BUSY_DISPATCH.inputs)
+        member = SOLVERS[solver_name]
+        first = member(tables)
+        try:
+            cold = first.run(tables, basis=True)
+        finally:
+            first.close()
+        assert cold.basis is not None
+
+        fresh = member(tables)
+        try:
+            fresh.start(cold.basis)
+            warm = fresh.run(tables)
+            assert warm.objective == pytest.approx(cold.objective), 'the carried basis reached a different optimum'
+            assert warm.primal.to_list() == pytest.approx(cold.primal.to_list()), 'and a different vertex'
+        finally:
+            fresh.close()
+
+
+def _matched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every start the engine lays onto a build by coordinate, named by how."""
+    from specsolve._engine import readback
+
+    calls: list[str] = []
+    original = readback._place
+
+    def spied(value: Any, *targets: Any) -> None:
+        calls.append('matched_basis' if len(targets) == 2 else 'matched_values')
+        return original(value, *targets)
+
+    monkeypatch.setattr(readback, '_place', spied)
+    return calls
+
+
+class TestWhatAReSolveBeginsFrom:
+    """Nothing, or the answer before it."""
+
+    def test_a_re_solve_carries_on_in_the_solver_by_default(self, solver_name, monkeypatch):
+        """Nothing is read or matched: the solver still holds where the last solve ended."""
+        with sps.build(*BUSY_DISPATCH.inputs) as model:
+            first = model.solve(solver_name=solver_name)
+            scratch = SIMPLEX_ITERATIONS[solver_name](model._solver)
+            matched = _matched(monkeypatch)
+
+            carried = model.solve(solver_name=solver_name)
+            assert SIMPLEX_ITERATIONS[solver_name](model._solver) < scratch, (
+                'carrying the last solve on must cost less work than starting over, or it buys nothing'
+            )
+            assert model.metrics().solver_instances == 1, 'carrying on keeps the solver too'
+            assert not matched, 'the solver still holds the answer, so nothing is laid onto the build'
+            assert carried.objective == pytest.approx(first.objective), 'a start moves the route, never the answer'
+
+    @pytest.mark.parametrize(
+        'last', [pytest.param(True, id='the-last-answer'), pytest.param(False, id='an-older-answer')]
+    )
+    def test_an_answer_given_is_matched(self, monkeypatch, last):
+        """An answer given as `start=` is laid onto the build by coordinate, even the model's last."""
+        with sps.build(*BUSY_DISPATCH.inputs) as model:
+            given = model.solve(outputs={'basis'})
+            if not last:
+                model.solve()
+            matched = _matched(monkeypatch)
+            model.solve(start=given)
+        assert matched == ['matched_basis'], 'the answer starts the solve from its basis'
+
+    def test_the_default_begins_from_nothing_once_an_update_loads_the_solver_again(self, monkeypatch):
+        """A snapshot fewer changes the structure, so the solver to carry on in is gone, and nothing is matched."""
+        with sps.build(*BUSY_DISPATCH.inputs) as model:
+            model.solve()
+            model.update(busy_sources(BUSY_SNAPSHOTS[:-1]))
+            matched = _matched(monkeypatch)
+            again = model.solve()
+            assert model.metrics().solver_instances == 2, 'the update loaded the solver again'
+        assert not matched, 'the default reads and matches nothing'
+        assert again.has_primal
+
+
+class TestTheMixedIntegerArm:
+    """No valid basis survives one, and the incumbent crosses instead."""
+
+    def test_a_mixed_integer_solve_carries_an_incumbent_not_a_basis(self, solver_name):
+        tables = _tables(*KNAPSACK.inputs)
+        member = SOLVERS[solver_name]
+        first = member(tables)
+        try:
+            before = first.run(tables, basis=True)
+        finally:
+            first.close()
+
+        assert before.basis is None, 'a solved MIP leaves no valid basis on any solver'
+        assert before.primal is not None, 'what crosses a MIP rebuild is the incumbent'
+
+        fresh = member(tables)
+        try:
+            fresh.start(before.primal.to_numpy())
+            assert fresh.run(tables).objective == pytest.approx(before.objective), (
+                'an incumbent bounds the search, never the answer'
+            )
+        finally:
+            fresh.close()
 
 
 class TestTheStartOfASweep:

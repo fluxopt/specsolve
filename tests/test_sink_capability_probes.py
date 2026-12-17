@@ -6,13 +6,19 @@ A failure here is a capability that moved in another library; the descriptors it
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import highspy
 import numpy as np
 import pytest
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
 TABLE = 'the sink-capability table in docs/reference/api.md'
+
+#: Minimise ``x0² + x1²`` subject to ``x0 + x1 >= 2``: ``x = (1, 1)``, objective 2.
+CONVEX_OPTIMUM = 2.0
 
 
 def _read(tmp_path: Any, objective: str, row: str = 'c0: +1 x0 +1 x1 >= 2', extra: str = '') -> tuple[Any, Any]:
@@ -22,6 +28,55 @@ def _read(tmp_path: Any, objective: str, row: str = 'c0: +1 x0 +1 x1 >= 2', extr
     h = highspy.Highs()
     h.setOptionValue('output_flag', False)
     return h, h.readModel(str(path))
+
+
+def _highs_qp() -> Any:
+    """A two-column QP: an LP, plus ``Q = 2 · I`` through the sink's own method."""
+    h = highspy.Highs()
+    h.setOptionValue('output_flag', False)
+    lp = highspy.HighsLp()
+    lp.num_col_ = 2
+    lp.num_row_ = 1
+    lp.col_cost_ = np.array([0.0, 0.0])
+    lp.col_lower_ = np.array([0.0, 0.0])
+    lp.col_upper_ = np.array([10.0, 10.0])
+    lp.row_lower_ = np.array([2.0])
+    lp.row_upper_ = np.array([h.getInfinity()])
+    lp.a_matrix_.format_ = highspy.MatrixFormat.kRowwise
+    lp.a_matrix_.start_ = np.array([0, 2])
+    lp.a_matrix_.index_ = np.array([0, 1])
+    lp.a_matrix_.value_ = np.array([1.0, 1.0])
+    assert h.passModel(lp) == highspy.HighsStatus.kOk
+    triangular = int(highspy.HessianFormat.kTriangular)
+    assert h.passHessian(2, 2, triangular, np.array([0, 1, 2]), np.array([0, 1]), np.array([2.0, 2.0])) == (
+        highspy.HighsStatus.kOk
+    ), 'passHessian accepts what it is handed; a refusal comes at run(), not here'
+    return h
+
+
+@pytest.fixture
+def model() -> Iterator[Callable[[], Any]]:
+    """A silent, disposable Gurobi model — one environment per test, since each holds a licence."""
+    gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
+    with gurobipy.Env(params={'OutputFlag': 0}) as env:
+        made: list[Any] = []
+
+        def build() -> Any:
+            m = gurobipy.Model(env=env)
+            made.append(m)
+            return m
+
+        yield build
+        for m in made:
+            m.dispose()
+
+
+def _solved(m: Any) -> float:
+    import gurobipy
+
+    m.optimize()
+    assert m.Status == gurobipy.GRB.OPTIMAL, f'expected an optimal solve, got status {m.Status}'
+    return float(m.ObjVal)
 
 
 class TestWhatTheLibrariesTake:
@@ -91,3 +146,21 @@ class TestWhatTheLibrariesTake:
             m.optimize()
             assert m.Status == gurobipy.GRB.OPTIMAL, f'{TABLE} says Gurobi solves this natively, got status {m.Status}'
             assert m.ObjVal == pytest.approx(objective, rel=1e-3), 'a spatial or MIP solve stops on MIPGap, so 1e-3'
+
+
+class TestTheSolver:
+    def test_highs_solves_a_convex_quadratic_objective(self):
+        h = _highs_qp()
+        assert h.run() == highspy.HighsStatus.kOk, f'{TABLE} says HiGHS takes a convex Hessian through passHessian'
+        assert h.getModelStatus() == highspy.HighsModelStatus.kOptimal
+        assert h.getObjectiveValue() == pytest.approx(CONVEX_OPTIMUM), 'x = (1, 1) is the optimum'
+
+
+class TestWhatGurobiTakes:
+    def test_gurobi_takes_a_convex_quadratic_objective(self, model):
+        gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
+        m = model()
+        x = m.addVars(2, lb=0, ub=10)
+        m.addConstr(x[0] + x[1] >= 2)
+        m.setObjective(x[0] * x[0] + x[1] * x[1], gurobipy.GRB.MINIMIZE)
+        assert _solved(m) == pytest.approx(2.0), f'{TABLE} says a quadratic objective is native on Gurobi'

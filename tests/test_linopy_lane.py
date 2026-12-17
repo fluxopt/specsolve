@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import specsolve as sps
-from specsolve.errors import DataError, SpecsolveError
+from specsolve.errors import DataError, NoSolutionError, SpecsolveError
 from tests.conftest import expanded
 from tests.differential import differential
+from tests.models import COMMITMENT_YAML, DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES
 from tests.oracle import pd, specsolve_linopy, xr
 from tests.piecewise_models import curve_table
 
@@ -191,3 +193,84 @@ class TestTheLaneRefusesADualOfAMixedIntegerModel:
         assert float(specsolve_linopy.evaluate(built, integer, 'spend', dict(EXPRESSION_DATA)).sum()) > 0, (
             'the refusal is per entry: the affine one still reads'
         )
+
+
+DUAL_RTOL = 1e-9
+
+
+class TestADualAgreesWithTheLinopyLane:
+    def test_dual_matches_the_linopy_lane(self, dispatch_yaml, dispatch_inputs):
+        """The price at each snapshot, both lanes, same sign and same magnitude."""
+        data = dispatch_inputs
+
+        with differential(dispatch_yaml, data) as run:
+            got = run.result.dual('power_balance')
+
+            assert got.columns == ['snapshot', 'value'], 'a dual is tidy over the dimensions of its constraint'
+            assert got.height == len(data['snapshot']), 'one price per snapshot'
+
+            oracle = run.model.constraints['power_balance'].dual
+            expected = pd.Series(np.asarray(oracle), index=np.asarray(oracle.indexes['snapshot']))
+            actual = got.sort('snapshot')['value'].to_numpy()
+
+            assert actual == pytest.approx(expected.sort_index().to_numpy(), rel=DUAL_RTOL), (
+                'both lanes price each snapshot alike, to solver precision'
+            )
+
+            assert set(np.round(actual, 6)) <= set(np.round(data['cost'].to_numpy(), 6)), (
+                'a price is what the marginal unit costs: with distinct costs and a binding balance, '
+                'every dual sits on one of the generator costs'
+            )
+
+    def test_dual_respects_the_where_condition(self, dispatch_yaml, dispatch_inputs):
+        """Duals are a label join, so a row a condition leaves out is absent — never a zero."""
+        data = dispatch_inputs
+        trimmed = dict(data, snapshot=data['snapshot'][:12], load=data['load'].iloc[:12])
+
+        with differential(dispatch_yaml, trimmed) as run:
+            got = run.result.dual('power_balance')
+            assert got.height == 12
+            assert sorted(got['snapshot'].to_list()) == list(range(12))
+
+
+class TestADualThatIsNotThereIsRefusedOnTheRelationalLane:
+    def test_milp_refuses_duals_and_names_the_variable(self, commitment_inputs):
+        """Integrality is decidable from the program, so the message says which (#78)."""
+        data = commitment_inputs
+
+        with differential(COMMITMENT_YAML, data) as run:
+            with pytest.raises(SpecsolveError) as excinfo:
+                run.result.dual('balance')
+
+            message = str(excinfo.value)
+            assert 'mixed-integer' in message
+            assert "'u'" in message, 'the refusal should name the non-continuous variable'
+            assert len(run.result.primal('u')) > 0, 'the primal is still perfectly readable — only duals are undefined'
+
+    def test_infeasible_solve_refuses_duals(self, dispatch_yaml, dispatch_inputs):
+        """No values at all is the *other* refusal: `NoSolutionError`, the one `primal` shares."""
+        data = dispatch_inputs
+        data = dict(data, load=pd.Series(1e6, index=data['snapshot']))
+
+        with sps.solve(dispatch_yaml, data) as result:
+            assert not result.has_primal, 'a load past every generator leaves no values'
+            assert result.termination_condition == 'infeasible'
+
+            with pytest.raises(NoSolutionError, match='cannot read the dual'):
+                result.dual('power_balance')
+            with pytest.raises(NoSolutionError):
+                result.primal('p')
+
+
+class TestTheCoefficientRangeAgreesWithTheLinopyLane:
+    def test_the_largest_magnitude_agrees_with_the_oracle(self):
+        """linopy answers the same question per constraint, and the two must not drift."""
+        with differential(DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES) as run:
+            ours = {
+                row['constraint']: row['largest'] for row in run.relational.diagnostics().coefficient_range.to_dicts()
+            }
+            theirs = run.model.constraints.coefficientrange
+
+        for name, largest in ours.items():
+            expected = max(abs(theirs.loc[name, 'min']), abs(theirs.loc[name, 'max']))
+            assert largest == pytest.approx(expected), f"the lanes disagree on the widest coefficient in '{name}'"

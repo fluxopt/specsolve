@@ -17,6 +17,7 @@ from tests.models import (
     MODELS,
     SOLVER_CONFORMANCE_DIVERGENCES,
     Difference,
+    Divergence,
     Model,
     solver_conformance_unaccepted,
 )
@@ -178,3 +179,12 @@ class TestTheDivergenceTable:
         names = {model.name for model in MODELS}
         stray = sorted(key for key in SOLVER_CONFORMANCE_DIVERGENCES if key[1] not in names)
         assert not stray, f'these DIVERGENCES entries name no model, so nothing checks them: {stray}'
+
+    def test_a_divergence_accepts_only_the_answer_it_names(self) -> None:
+        declared = {'termination': Divergence('unknown', 2279, 'a bug')}
+        named = solver_conformance_unaccepted({'termination': Difference('unknown', 'the model allows it')}, declared)
+        assert not named, 'the answer an entry names is accepted'
+        another = solver_conformance_unaccepted({'termination': Difference('other', 'the model allows it')}, declared)
+        assert list(another) == ['termination'], 'a declared field that gives another wrong answer is not accepted'
+        undeclared = solver_conformance_unaccepted({'has_primal': Difference(True, 'the model states False')}, declared)
+        assert list(undeclared) == ['has_primal'], 'an entry accepts its own field and no other'

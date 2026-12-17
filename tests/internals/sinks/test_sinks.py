@@ -276,6 +276,76 @@ class TestWhichSinkRefusesTheBuiltModel:
         assert str(checked.value) == str(acted.value)
         assert all(word in str(checked.value) for word in said), f'the refusal says each of {said}: {checked.value}'
 
+    @pytest.mark.parametrize(
+        ('spec', 'sink', 'verb'),
+        [
+            pytest.param(
+                SINK_REFUSAL_WITH_A_SET, 'highs', lambda model, tmp: model.solve(solver_name='highs'), id='solve'
+            ),
+            pytest.param(WITH_A_QUADRATIC_ROW, '.mps', lambda model, tmp: model.write(tmp / 'm.mps'), id='write'),
+        ],
+    )
+    def test_check_refuses_exactly_what_the_verb_refuses(self, spec, sink, verb, tmp_path):
+        """One path, one message: a CI job that checks instead of solving learns the same thing."""
+        with sps.build(spec, dict(SINK_REFUSAL_SOURCES)) as model:
+            with pytest.raises(SpecsolveError) as checked:
+                model.check_sink(sink)
+            with pytest.raises(SpecsolveError) as acted:
+                verb(model, tmp_path)
+        assert str(checked.value) == str(acted.value)
+
+
+class TestWhatEachSinkDeclares:
+    @pytest.mark.parametrize(
+        ('sink', 'capability', 'takes'),
+        [
+            pytest.param('highs', 'sos', False, id='highs-has-no-set-concept'),
+            pytest.param('highs', 'quadratic_objective', True, id='highs-takes-a-convex-hessian'),
+            pytest.param('highs', 'nonconvex_quadratic_objective', False, id='highs-refuses-a-nonconvex-one'),
+            pytest.param('highs', 'quadratic_constraint', False, id='highs-has-no-quadratic-row-at-all'),
+            pytest.param('gurobi', 'sos', True, id='gurobi-branches-on-a-set'),
+            pytest.param('gurobi', 'quadratic_objective', True, id='gurobi-passes-a-hessian'),
+            pytest.param('gurobi', 'nonconvex_quadratic_objective', True, id='gurobi-goes-spatial'),
+            pytest.param('gurobi', 'quadratic_constraint', True, id='gurobi-takes-a-quadratic-row'),
+        ],
+    )
+    def test_the_shipped_solver_table(self, sink, capability, takes):
+        """What each sink can ingest **as shipped**, not what its library can."""
+        assert (capability in SOLVERS[sink].capabilities.supports) is takes
+
+    def test_only_highs_excludes_a_combination(self):
+        """Gurobi's column has no exclusion, which is what makes it the sink a refusal can name."""
+        assert SOLVERS['highs'].capabilities.excludes == (frozenset({'quadratic_objective', 'integrality'}),), (
+            'HiGHS excludes a Hessian beside integrality, and nothing else'
+        )
+        assert SOLVERS['gurobi'].capabilities.excludes == ()
+
+    def test_the_lp_writer_carries_what_it_writes(self):
+        """What the format declares is the writer's, not the reader's: HiGHS parses neither set nor quadratic row."""
+        capabilities = WRITERS['.lp'].capabilities
+        assert capabilities.supports == set(CAPABILITIES), 'every section the language can reach is emitted now'
+        assert 'quadratic_constraint' in capabilities.supports, 'the section this branch taught it to write'
+        assert capabilities.excludes == (), 'the writer refuses no combination'
+
+    def test_the_highs_descriptor_says_what_these_probes_measured(self):
+        capabilities = SOLVERS['highs'].capabilities
+        assert 'quadratic_objective' in capabilities.supports, 'a convex Hessian solved, above'
+        assert 'nonconvex_quadratic_objective' not in capabilities.supports, 'a non-PSD Hessian was refused, above'
+        assert 'quadratic_constraint' not in capabilities.supports, 'there is no method to call, above'
+        assert 'sos' not in capabilities.supports, (
+            'HiGHS has no set concept — its own LP reader refusing the section is that same fact from the other side'
+        )
+        assert frozenset({'quadratic_objective', 'integrality'}) in capabilities.excludes, (
+            'the pair returned kError above, and a flat set of features cannot say so'
+        )
+
+    def test_the_gurobi_descriptor_says_what_this_sink_does_with_what_it_measured(self):
+        """The claim beside its evidence: this sink hands gurobipy every model above, the quadratic row included."""
+        capabilities = SOLVERS['gurobi'].capabilities
+        for capability in CAPABILITIES:
+            assert capability in capabilities.supports, f'{capability} solved natively above'
+        assert capabilities.excludes == (), 'every combination probed above solved; nothing here is excluded'
+
 
 class TestHowARefusalNamesTheSinks:
     def test_a_sink_is_named_as_the_table_names_it(self):

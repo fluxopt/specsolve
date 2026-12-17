@@ -12,12 +12,22 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import LanguageError, NoSolutionError, SpecsolveError
-from tests.conftest import DISPATCH_SPEC, EXPRESSION_READER_SPEC, expanded, expression_reader_sources, override
+from tests.conftest import (
+    DISPATCH_SPEC,
+    EXPRESSION_READER_SPEC,
+    expanded,
+    expression_reader_sources,
+    override,
+    sweep_shapes,
+)
 from tests.models import (
     BASIS_ONLY,
     INFEASIBLE,
     INFEASIBLE_SUBSYSTEM_SHORT,
     INFEASIBLE_SUBSYSTEM_SOURCES,
+    INTEGER_NO_ROWS,
+    KNAPSACK,
+    MIP,
     QUADRATIC_ROW,
     REDUCED_COST_CASES,
     REDUCED_COST_G,
@@ -29,6 +39,7 @@ from tests.models import (
     SHORT,
     SOS_DATA,
     VERTEX,
+    Model,
     reduced_cost_spec,
     slack_spec,
     sos_spec,
@@ -37,7 +48,7 @@ from tests.models import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from specsolve.types import ConstraintRow
+    from specsolve.types import ConstraintRow, Output
 
 #: How each solver's own status names an infeasible stop, which the refusal quotes.
 INFEASIBLE_AS_THE_SOLVER_SAYS_IT = {'highs': 'Infeasible', 'gurobi': 'INFEASIBLE', 'xpress': 'INFEASIBLE'}
@@ -58,6 +69,8 @@ RAMP_BLOCK = {
 }
 
 INTEGER_RC = reduced_cost_spec('minimize', 'sum(p, over=g) >= total', domain='integer')
+
+SLACK: frozenset[Output] = frozenset({'slack'})
 
 
 #: A row beside the set, so a solver has a row to hand back a dual for.
@@ -205,6 +218,31 @@ class TestWhatEachReaderReads:
             'basic',
         ), 'the variable x and the constraint x each read back their own half'
 
+    def test_an_integer_answer_has_a_slack(self) -> None:
+        """Like the activity, and unlike a dual, the slack exists at any incumbent."""
+        rows = {'floor': 'x >= 1.5', 'cap': 'x <= 4'}
+        with sps.solve(slack_spec(rows, domain='integer'), {}, outputs=SLACK) as answer:
+            assert answer.primal('x')['value'].item() == pytest.approx(2.0), 'the first integer above the floor'
+            assert answer.slack('floor')['value'].item() == pytest.approx(0.5), 'half a unit above a floor of 1.5'
+            assert answer.slack('cap')['value'].item() == pytest.approx(2.0), 'two below a cap of 4'
+
+    def test_a_constraint_named_as_a_variable_keeps_its_own_basis(self, tmp_path: Path) -> None:
+        """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
+        constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
+        spec = {**VERTEX.spec, 'constraints': constraints}
+        sps.solve(spec, {}, outputs=BASIS_ONLY, archive=tmp_path / 'case')
+        loaded = sps.scan_archive(tmp_path / 'case')
+        archived = sps.read_archive(tmp_path / 'case')
+        assert isinstance(archived, sps.types.Result)
+        catalog = pl.read_parquet(tmp_path / 'case' / 'catalog.parquet').filter(pl.col('name') == 'x')
+
+        for answer in (loaded, archived):
+            assert answer.variable_basis('x')['value'].item() == 'basic', 'the variable x is inside its bounds'
+            assert answer.constraint_basis('x')['value'].item() == 'basic', 'the constraint x is not binding'
+        assert {'answer/variable_basis/x.parquet', 'answer/constraint_basis/x.parquet'} <= set(catalog['path']), (
+            'the catalog names each half of the basis at its own path'
+        )
+
 
 class TestWhereThereIsNoneToRead:
     def test_a_set_written_out_is_integrality_and_the_dual_message_names_it(self) -> None:
@@ -284,6 +322,64 @@ class TestWhereThereIsNoneToRead:
         pytest.importorskip('xarray', reason='specsolve does not install xarray')
         with pytest.raises(SpecsolveError, match='mixed-integer'):
             archived.to_dataset(kind='reduced_cost')
+
+    @pytest.mark.parametrize('model', [MIP, KNAPSACK, INTEGER_NO_ROWS], ids=str)
+    def test_a_mixed_integer_model_prices_nothing(self, model: Model, solver_name: str) -> None:
+        """A solver refuses the read or hands back a vector, and neither is a price."""
+        (variable,) = model.spec['variables']
+        with sps.solve(*model.inputs, solver_name=solver_name, outputs={'reduced_cost'}) as result:
+            assert result.has_primal, 'the values are there, only the prices are not'
+            with pytest.raises(SpecsolveError, match='mixed-integer model'):
+                result.reduced_cost(variable)
+            for row in model.spec.get('constraints', {}):
+                with pytest.raises(SpecsolveError, match='mixed-integer model'):
+                    result.dual(row)
+
+    @pytest.mark.parametrize('archived', [pytest.param(False, id='live'), pytest.param(True, id='archived')])
+    def test_an_integer_answer_bridged_to_xarray_gives_the_duals_reason(self, tmp_path: Path, archived: bool) -> None:
+        """A bridge reads every name the output holds, and a mixed-integer answer holds none."""
+        pytest.importorskip('xarray', reason='specsolve does not install xarray, and the floors environment has none')
+        integer = reduced_cost_spec('minimize', 'sum(p, over=g) >= total', domain='integer')
+        with sps.solve(integer, REDUCED_COST_SOURCES, outputs=REDUCED_COST_ONLY, archive=tmp_path / 'case') as answer:
+            read = sps.read_archive(tmp_path / 'case') if archived else answer
+            with pytest.raises(SpecsolveError, match='mixed-integer'):
+                read.to_dataset(kind='reduced_cost')
+
+
+#: Two scenarios. At a total of 5 ``b`` is marginal at a price of 2; at 9 ``b``
+#: is capped and ``c`` is marginal at 3, so every generator's reduced cost moves.
+SCENARIOS = {**REDUCED_COST_SOURCES, 'total': pl.DataFrame({'scenario': ['low', 'high'], 'value': [5.0, 9.0]})}
+BY_HAND = {'low': [-1.0, 0.0, 1.0], 'high': [-2.0, -1.0, 0.0]}
+AXIS = sps.EachLabel('scenario')
+SHAPES = sweep_shapes('in-memory', 'archiving', 'archived')
+
+
+class TestTheReducedCostsOfASweep:
+    @pytest.mark.parametrize('swept', SHAPES)
+    def test_a_sweep_reads_each_slices_reduced_costs(self, tmp_path: Path, swept) -> None:
+        sweep = swept(
+            tmp_path,
+            reduced_cost_spec('minimize', 'sum(p, over=g) >= total'),
+            SCENARIOS,
+            AXIS,
+            outputs=REDUCED_COST_ONLY,
+        )
+        for (scenario,), table in sweep.reduced_cost('p').partition_by('scenario', as_dict=True).items():
+            assert table['value'].to_list() == pytest.approx(BY_HAND[scenario], abs=REDUCED_COST_RTOL), (
+                f'slice {scenario!r} is priced at its own marginal generator'
+            )
+
+    @pytest.mark.parametrize('swept', SHAPES)
+    def test_an_integer_sweep_gives_the_duals_reason(self, tmp_path: Path, swept) -> None:
+        sweep = swept(
+            tmp_path,
+            reduced_cost_spec('minimize', 'sum(p, over=g) >= total', domain='integer'),
+            SCENARIOS,
+            AXIS,
+            outputs=REDUCED_COST_ONLY,
+        )
+        with pytest.raises(SpecsolveError, match='mixed-integer'):
+            sweep.reduced_cost('p')
 
 
 # --- evaluate ---

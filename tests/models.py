@@ -903,6 +903,33 @@ def dense_sources_dense() -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
+# diagnostics: what tests/test_diagnostics.py shares with tests/test_linopy_lane.py
+# ---------------------------------------------------------------------------
+
+#: Three constraints that differ only in scale. `badly_scaled` spans nine orders of
+#: magnitude, `signed` carries `ordinary`'s coefficients negated, and one cost
+#: is negative.
+DIAGNOSTICS_SCALING = {
+    'dimensions': {'unit': {'dtype': 'str'}},
+    'parameters': {'small': {'dims': ['unit']}, 'large': {'dims': ['unit']}, 'cost': {'dims': ['unit']}},
+    'variables': {'p': {'dims': ['unit'], 'bounds': {'lower': 0, 'upper': 10}}},
+    'constraints': {
+        'ordinary': {'dims': ['unit'], 'expression': 'p * small >= 1'},
+        'badly_scaled': {'dims': ['unit'], 'expression': 'p * large <= 10000000'},
+        'signed': {'dims': ['unit'], 'expression': '0 - p * small >= -100'},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=unit)'},
+}
+
+DIAGNOSTICS_SCALING_SOURCES = {
+    'unit': ['a', 'b'],
+    'small': pl.DataFrame({'unit': ['a', 'b'], 'value': [1.0, 4.0]}),
+    'large': pl.DataFrame({'unit': ['a', 'b'], 'value': [1e6, 1e-3]}),
+    'cost': pl.DataFrame({'unit': ['a', 'b'], 'value': [2.0, -0.5]}),
+}
+
+
+# ---------------------------------------------------------------------------
 # empty_entries: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
