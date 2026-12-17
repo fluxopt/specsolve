@@ -36,7 +36,7 @@ from mathspec import to_spec
 import specsolve as sps
 
 HERE = Path(__file__).parent
-MONOLITH = HERE.parent / 'ports' / 'pypsa_stochastic.yaml'
+MONOLITH = HERE / 'whole.yaml'
 SUB = to_spec(HERE / 'sub.yaml')
 MASTER = to_spec(HERE / 'master.yaml')
 
@@ -45,29 +45,34 @@ MASTER = to_spec(HERE / 'master.yaml')
 def instance(seed: int, size: int = 3) -> tuple[dict[str, pl.DataFrame], dict[str, float]]:
     """Sources for the whole model, and a first capacity to try, drawn from *seed*.
 
-    *size* futures differ in their load and their probability. The first
-    capacity totals 60 to 100% of the largest load, so the futures with the
-    larger loads may have no dispatch at it.
+    *size* futures differ in their load and their probability. Eight
+    generators run from cheap to run and dear to build to the reverse, and each
+    is bought in modules of its own size. The first capacity is whole modules totalling
+    60 to 100% of the largest load, so the futures with the larger loads may
+    have no dispatch at it.
     """
     rng = np.random.default_rng(seed)
-    scenarios, snapshots, generators = [f's{i}' for i in range(size)], [0, 1, 2], ['base', 'peak']
+    scenarios, snapshots = [f's{i}' for i in range(size)], list(range(6))
+    generators = [f'g{k}' for k in range(8)]
     level = np.sort(rng.integers(80, 200, size=len(scenarios)))
-    shape = rng.uniform(0.7, 1.0, size=len(snapshots))
-    load = [(s, t, float(round(level[i] * shape[t]))) for i, s in enumerate(scenarios) for t in snapshots]
+    shape = rng.uniform(0.6, 1.0, size=(len(scenarios), len(snapshots)))
+    load = [(s, t, float(round(level[i] * shape[i, t]))) for i, s in enumerate(scenarios) for t in snapshots]
     probability = rng.dirichlet(np.ones(len(scenarios)))
-    capex = [float(rng.integers(100, 200)), float(rng.integers(20, 100))]
-    opex = [float(rng.integers(5, 20)), float(rng.integers(40, 120))]
+    capex = np.sort(rng.integers(20, 200, size=len(generators)))[::-1].astype(float)
+    opex = np.sort(rng.integers(5, 150, size=len(generators))).astype(float)
+    module = rng.integers(15, 45, size=len(generators)).astype(float)
     sources = {
         'scenario': pl.DataFrame({'scenario': scenarios}),
         'snapshot': pl.DataFrame({'snapshot': snapshots}),
         'generator': pl.DataFrame({'generator': generators}),
         'probability': pl.DataFrame({'scenario': scenarios, 'value': probability.tolist()}),
         'load': pl.DataFrame(load, schema=['scenario', 'snapshot', 'value'], orient='row'),
-        'capex': pl.DataFrame({'generator': generators, 'value': capex}),
-        'opex': pl.DataFrame({'generator': generators, 'value': opex}),
+        'capex': pl.DataFrame({'generator': generators, 'value': capex.tolist()}),
+        'opex': pl.DataFrame({'generator': generators, 'value': opex.tolist()}),
+        'module': pl.DataFrame({'generator': generators, 'value': module.tolist()}),
     }
-    total, share = rng.uniform(0.6, 1.0) * max(row[2] for row in load), rng.uniform(0.3, 1.0)
-    return sources, {'base': round(share * total, 1), 'peak': round((1 - share) * total, 1)}
+    share = rng.dirichlet(np.ones(len(generators))) * rng.uniform(0.6, 1.0) * max(row[2] for row in load)
+    return sources, {g: float(m * round(share[k] / m)) for k, (g, m) in enumerate(zip(generators, module, strict=True))}
 
 
 # --8<-- [end:instance]
@@ -131,6 +136,7 @@ def subproblems(sources: dict[str, pl.DataFrame], capacity: dict[str, float]) ->
 
 # --8<-- [start:loop]
 OPTIONS = {'highs': {}, 'gurobi': {'InfUnbdInfo': 1}}
+EXACT = {'highs': {'mip_rel_gap': 0.0}, 'gurobi': {'MIPGap': 0.0}}
 EXPECTED = 'expected'
 
 
@@ -196,7 +202,8 @@ def master_sources(sources: dict[str, pl.DataFrame], cuts: Literal['multi', 'sin
         estimates = {'scenario': sources['scenario'], 'probability': sources['probability']}
     else:
         estimates = {'scenario': [EXPECTED], 'probability': pl.DataFrame({'scenario': [EXPECTED], 'value': [1.0]})}
-    return {'generator': sources['generator'], 'capex': sources['capex'], **estimates, **cut_tables([], [])}
+    first_stage = {name: sources[name] for name in ('generator', 'capex', 'module')}
+    return {**first_stage, **estimates, **cut_tables([], [])}
 
 
 def decompose(
@@ -212,6 +219,7 @@ def decompose(
     decision, and its dispatch in each future is the rest of the answer.
     """
     solve = {'solver_name': solver_name, 'solver_options': OPTIONS[solver_name]}
+    exact = {'solver_name': solver_name, 'solver_options': OPTIONS[solver_name] | EXACT[solver_name]}
     run, capacity, weight = Run(cuts), start, weights(sources)
     capex = dict(zip(*sources['capex'].select('generator', 'value'), strict=True))
     loads = sources['load'].partition_by('scenario', as_dict=True, include_key=False)
@@ -236,7 +244,7 @@ def decompose(
                     [a.primal('p').select(pl.lit(s).alias('scenario'), pl.all()) for s, a in served.items()]
                 )
 
-            answer = master.update(cut_tables(optimality, feasibility)).solve(**solve)
+            answer = master.update(cut_tables(optimality, feasibility)).solve(**exact)
             run.steps.append(Step(capacity, costs, added, unserved, answer.objective, run.objective))
             capacity = dict(zip(*answer.primal('p_nom').select('generator', 'value'), strict=True))
             if run.objective < float('inf') and run.objective - answer.objective <= 1e-6 * abs(run.objective):
@@ -268,7 +276,8 @@ def pinned(sources: dict[str, pl.DataFrame], values: dict[str, pl.DataFrame], so
         spec['parameters'][f'{name}_pin'] = {'dims': spec['variables'][name]['dims']}
         spec['variables'][name]['bounds'] = {'lower': f'{name}_pin', 'upper': f'{name}_pin'}
     pins = {f'{name}_pin': table for name, table in values.items()}
-    return sps.solve(spec, sources | pins, solver_name=solver_name, solver_options=OPTIONS[solver_name])
+    options = OPTIONS[solver_name] | EXACT[solver_name]
+    return sps.solve(spec, sources | pins, solver_name=solver_name, solver_options=options)
 
 
 def cut_excess(run: Run, whole: sps.types.Result, sources: dict[str, pl.DataFrame]) -> float:
@@ -293,7 +302,8 @@ def cut_excess(run: Run, whole: sps.types.Result, sources: dict[str, pl.DataFram
 
 def check(run: Run, sources: dict[str, pl.DataFrame], solver_name: str = 'highs') -> dict[str, float]:
     """Each oracle check this method admits, as how far it is off: zero, up to round-off, where it holds."""
-    whole = sps.solve(MONOLITH, sources, solver_name=solver_name, solver_options=OPTIONS[solver_name])
+    options = OPTIONS[solver_name] | EXACT[solver_name]
+    whole = sps.solve(MONOLITH, sources, solver_name=solver_name, solver_options=options)
     optimum = whole.objective
     decision = pinned(sources, {'p_nom': as_table(run.decision)}, solver_name)
     assembled = pinned(sources, {'p_nom': as_table(run.decision), 'p': run.dispatch}, solver_name)
@@ -312,7 +322,7 @@ def check(run: Run, sources: dict[str, pl.DataFrame], solver_name: str = 'highs'
 def main() -> None:
     """Both variants on seed 0, each held to the whole model."""
     sources, start = instance(0)
-    with sps.solve(MONOLITH, sources) as whole:
+    with sps.solve(MONOLITH, sources, solver_options=EXACT['highs']) as whole:
         print(f'the whole model, solved at once: {whole.objective:.2f}\n')
     runs = [decompose(sources, start, 'multi'), decompose(sources, start, 'single')]
     for run in runs:
@@ -332,7 +342,7 @@ def timed(size: int, variant: str) -> dict[str, object]:
     sources, start = instance(0, size)
     began = time.perf_counter()
     if variant == 'whole model':
-        result = sps.solve(MONOLITH, sources, solver_options=OPTIONS['highs'])
+        result = sps.solve(MONOLITH, sources, solver_options=OPTIONS['highs'] | EXACT['highs'])
         metrics = [result.metrics]
     else:
         metrics = decompose(sources, start, variant.removesuffix('-cut')).metrics
@@ -382,7 +392,8 @@ def timings(sizes: list[int], repeats: int) -> None:
     table = [f'| {" | ".join(header)} |', f'|{"---|" * len(header)}']
     table += [f'| {" | ".join(str(row[c]) for c in header)} |' for row in rows]
     note = (
-        f'Seed 0, base commit `{commit}`, HiGHS with threads=1 on every model, the median of {repeats} '
+        f'Seed 0, base commit `{commit}`, HiGHS with threads=1 on every model and mip_rel_gap=0 on the master and '
+        f'the whole model, the median of {repeats} '
         f'run(s) after one warm-up, load average {load:.2f} when the run began. Times in seconds.'
     )
     (HERE / 'timings.md').write_text('\n'.join([*table, '', note]) + '\n')

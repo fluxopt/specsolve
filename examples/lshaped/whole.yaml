@@ -1,0 +1,71 @@
+description: >-
+  Capacity bought in whole modules, then dispatched in each of several futures:
+  ../ports/pypsa_stochastic.yaml with the capacity of a generator a whole
+  number of its modules. The first stage is integer and the second linear, so
+  the whole model is a mixed-integer program over every future at once.
+
+dimensions:
+  scenario:
+    description: the futures the fleet is built against, one of which will happen
+    dtype: str
+  snapshot:
+    description: dispatch periods, the same in every future
+    dtype: int
+    ordered: true
+  generator:
+    description: generating units, each built once and run in every future
+    dtype: str
+
+parameters:
+  probability:
+    description: how likely a future is
+    dims: [scenario]
+  load:
+    description: demand to be met, and the one thing that differs between futures
+    dims: [scenario, snapshot]
+  capex:
+    description: cost of holding one unit of capacity over the modelled period
+    dims: [generator]
+  opex:
+    description: cost of one unit of output
+    dims: [generator]
+  module:
+    description: the capacity of one module of a generator, which is bought whole
+    dims: [generator]
+
+variables:
+  modules:
+    description: how many modules of a generator are bought — the integer first-stage decision
+    dims: [generator]
+    domain: integer
+    bounds:
+      lower: 0
+  p_nom:
+    description: capacity built at a generator, its modules times their size
+    dims: [generator]
+    bounds:
+      lower: 0
+  p:
+    description: output of a generator in a snapshot of a future, the second-stage decision
+    dims: [scenario, snapshot, generator]
+    bounds:
+      lower: 0
+
+constraints:
+  whole_modules:
+    description: capacity comes in whole modules
+    dims: [generator]
+    expression: p_nom == modules * module
+  within_capacity:
+    description: a generator produces no more than the capacity built for it, in every snapshot of every future
+    dims: [scenario, snapshot, generator]
+    expression: p <= p_nom
+  power_balance:
+    description: what runs in this snapshot of this future meets the load there
+    dims: [scenario, snapshot]
+    expression: sum(p, over=generator) == load
+
+objective:
+  sense: minimize
+  description: what the fleet costs to build, plus what it is expected to cost to run
+  expression: sum(p * opex * probability) + sum(p_nom * capex)

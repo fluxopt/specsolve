@@ -1,6 +1,6 @@
 description: >-
-  The L-shaped master: choose capacity once, against one estimate of operating
-  cost per future. Each optimality cut belongs to one future, so a step adds a
+  The L-shaped master: choose capacity once, in whole modules, against one
+  estimate of operating cost per future. Each optimality cut belongs to one future, so a step adds a
   cut per future rather than one for their expectation. Both cut families are
   declared once and grow as data.
 dimensions:
@@ -13,13 +13,19 @@ relations:
 parameters:
   probability: {dims: [scenario], description: "how likely a future is"}
   capex: {dims: [generator], description: "cost of holding one unit of capacity"}
+  module: {dims: [generator], description: "the capacity of one module of a generator"}
   cut_const: {dims: [cut], description: "intercept of an optimality cut"}
   cut_slope: {dims: [cut, generator], description: "how an optimality cut prices capacity"}
   fcut_const: {dims: [fcut], description: "intercept of a feasibility cut"}
   fcut_slope: {dims: [fcut, generator], description: "how a feasibility cut prices capacity"}
 variables:
+  modules:
+    description: how many modules of a generator are bought — the integer decision
+    dims: [generator]
+    domain: integer
+    bounds: {lower: 0}
   p_nom:
-    description: capacity to build, which is all the master decides
+    description: capacity built, its modules times their size
     dims: [generator]
     bounds: {lower: 0}
   theta:
@@ -27,6 +33,10 @@ variables:
     dims: [scenario]
     bounds: {lower: 0}
 constraints:
+  whole_modules:
+    description: capacity comes in whole modules
+    dims: [generator]
+    expression: p_nom == modules * module
   optimality_cut:
     description: what operating a capacity costs in one future, as its subproblem has reported it so far
     dims: [cut]

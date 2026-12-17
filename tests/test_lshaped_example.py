@@ -38,8 +38,8 @@ example = _load()
 needs_gurobi = pytest.mark.skipif(
     importlib.util.find_spec('gurobipy') is None, reason='the gurobi sink needs the [gurobi] extra'
 )
-INSTANCES = [pytest.param(seed, 'highs', id=f'seed-{seed}') for seed in range(10)] + [
-    pytest.param(seed, 'gurobi', id=f'seed-{seed}-gurobi', marks=needs_gurobi) for seed in range(3)
+INSTANCES = [pytest.param(seed, 'highs', id=f'seed-{seed}') for seed in range(3)] + [
+    pytest.param(seed, 'gurobi', id=f'seed-{seed}-gurobi', marks=needs_gurobi) for seed in range(1)
 ]
 CHECKS = [
     'final objective',

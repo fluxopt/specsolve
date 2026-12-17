@@ -1,11 +1,12 @@
-the whole model, solved at once: 25124.27
+the whole model, solved at once: 78910.75
 
 multi-cut
-  step 0  2 optimality, 1 feasibility   lower  20037.97   upper  none yet   gap -
-  step 1  3 optimality, 0 feasibility   lower  24539.27   upper  25155.32   gap 2.4e-02
-  step 2  3 optimality, 0 feasibility   lower  25124.27   upper  25155.32   gap 1.2e-03
-  step 3  3 optimality, 0 feasibility   lower  25124.27   upper  25124.27   gap 0.0e+00
-  decomposed: 25124.27 in 4 steps
+  step 0  1 optimality, 2 feasibility   lower  15294.57   upper  none yet   gap -
+  step 1  3 optimality, 0 feasibility   lower  39220.60   upper 138257.58   gap 7.2e-01
+  step 2  3 optimality, 0 feasibility   lower  77291.75   upper  89900.75   gap 1.4e-01
+  step 3  3 optimality, 0 feasibility   lower  78910.75   upper  81032.12   gap 2.6e-02
+  step 4  3 optimality, 0 feasibility   lower  78910.75   upper  78910.75   gap 0.0e+00
+  decomposed: 78910.75 in 5 steps
   final objective: holds
   bounds bracket the optimum: holds
   decision pinned in the whole model: holds
@@ -13,17 +14,17 @@ multi-cut
   cuts at the whole optimum: holds
 
 single-cut
-  step 0  0 optimality, 1 feasibility   lower  12040.00   upper  none yet   gap -
-  step 1  1 optimality, 0 feasibility   lower  20081.55   upper  42626.60   gap 5.3e-01
-  step 2  1 optimality, 0 feasibility   lower  24695.28   upper  25366.28   gap 2.6e-02
-  step 3  1 optimality, 0 feasibility   lower  25080.33   upper  25366.28   gap 1.1e-02
-  step 4  1 optimality, 0 feasibility   lower  25124.27   upper  25153.13   gap 1.1e-03
-  step 5  1 optimality, 0 feasibility   lower  25124.27   upper  25124.27   gap 0.0e+00
-  decomposed: 25124.27 in 6 steps
+  step 0  0 optimality, 2 feasibility   lower  12240.00   upper  none yet   gap -
+  step 1  1 optimality, 0 feasibility   lower  38465.00   upper 138257.58   gap 7.2e-01
+  step 2  1 optimality, 0 feasibility   lower  76805.58   upper  89900.75   gap 1.5e-01
+  step 3  1 optimality, 0 feasibility   lower  78457.79   upper  80910.88   gap 3.0e-02
+  step 4  1 optimality, 0 feasibility   lower  78910.75   upper  80521.97   gap 2.0e-02
+  step 5  1 optimality, 0 feasibility   lower  78910.75   upper  78910.75   gap 0.0e+00
+  decomposed: 78910.75 in 6 steps
   final objective: holds
   bounds bracket the optimum: holds
   decision pinned in the whole model: holds
   assembled answer pinned in the whole model: holds
   cuts at the whole optimum: holds
 
-multi-cut took 4 steps, single-cut 6
+multi-cut took 5 steps, single-cut 6
