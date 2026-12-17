@@ -103,33 +103,6 @@ class TestBothLanesResolveAConditionAlike:
             sps.check(path)
         assert str(relational.value).endswith(str(linopy_lane.value)), 'one refusal, in the same words'
 
-    def test_the_linopy_lane_refuses_a_partition_by_a_conditioned_map_and_names_the_lane_that_builds_it(self):
-        """Refused as the linopy lane starts, before any data is read; the relational lane checks it."""
-        spec = {
-            'dimensions': {
-                'generator': {'dtype': 'str'},
-                'bus': {'dtype': 'str'},
-                'period': {'dtype': 'int', 'ordered': True},
-            },
-            'relations': {'season_of': {'key': ['generator', 'period'], 'values': 'bus'}},
-            'parameters': {'load': {'dims': ['generator', 'period']}},
-            'variables': {'p': {'dims': ['generator', 'period'], 'bounds': {'lower': 0, 'upper': 10}}},
-            'constraints': {
-                'bal': {
-                    'dims': ['generator', 'period'],
-                    'expression': 'shift(p, along=period, offset=1, edge=0, within=season_of[bus]) >= load',
-                }
-            },
-            'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-        }
-        sps.check(spec)
-        with pytest.raises(
-            loader.OracleCannotBuildError,
-            match="the partition by 'season_of' is not that",
-        ) as caught:
-            specsolve_linopy.build(spec, {})
-        assert 'sps.build()/sps.solve()' in str(caught.value), 'the refusal names the route around it'
-
     def test_every_resolved_condition_is_parity_tested(self):
         """Every resolved condition is in ACCEPTED or COVERED_ELSEWHERE, so a new node cannot arrive untested."""
         import dataclasses

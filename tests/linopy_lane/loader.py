@@ -26,16 +26,38 @@ class OracleCannotBuildError(SpecsolveError):
 
 
 def refuse_relations_the_lane_does_not_build(program: program.Program) -> None:
-    """Refuse a partition grouped by a map keyed on more than the dimension it joins on, or by more than one column."""
+    """Refuse a relation shape this lane does not build, before any data is read.
+
+    Raises:
+        OracleCannotBuildError: A partition grouped by a map keyed on more than the
+            dimension it joins on or by more than one column.
+    """
     for node in _partitioning(program):
-        partition = node.partition
-        assert partition is not None, '_partitioning yields only the nodes that carry one'
-        if partition.joined or len(partition.grouped) != 1:
+        assert node.partition is not None, '_partitioning yields only the nodes that carry one'
+        if node.partition.joined:
             raise OracleCannotBuildError(
-                f'the linopy lane groups a shift, sum_back or position by one column of a single-valued map keyed by '
-                f"the dimension it joins on alone, and the partition by '{partition.name}' is not that. The language "
-                f'accepts it and the relational lane builds it: build it with sps.build()/sps.solve() instead.'
+                _relation_shape_message(
+                    f"a partition by '{node.partition.name}' groups by a map keyed by {list(node.partition.relation.key)}, "
+                    f'and this lane groups a shift, sum_back or position by a map keyed by the dimension it '
+                    f'joins on alone'
+                )
             )
+        if len(node.partition.grouped) != 1:
+            raise OracleCannotBuildError(
+                _relation_shape_message(
+                    f"a partition by '{node.partition.name}' groups by {list(node.partition.grouped)}, and this "
+                    f'lane groups a shift, sum_back or position by one column'
+                )
+            )
+
+
+def _relation_shape_message(what: str) -> str:
+    return (
+        f'the linopy lane builds the single-valued map — one value column read at the key — '
+        f'and {what}. The language accepts it and the relational '
+        f'lane builds it, so this is a limit of the lane rather than of the spec. Build it with '
+        f'sps.build()/sps.solve() instead.'
+    )
 
 
 def _partitioning(
