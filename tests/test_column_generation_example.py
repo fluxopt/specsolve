@@ -112,6 +112,15 @@ class TestTheWholeModelIsTheOracle:
 
 
 class TestTheColumnGenerationExample:
+    def test_a_whole_model_too_large_to_build_is_counted_not_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The timing ladder's row for a whole model above the cap names its pattern count, and only the loop runs."""
+        monkeypatch.setattr(example, 'BUILDABLE', 58)
+        rows = [line for line in example.ladder((5,), 1, 'highs').splitlines() if line.startswith('| 5 |')]
+        assert [row.split(' | ')[1:3] for row in rows] == [
+            ['whole model', 'not built: 59 patterns'],
+            ['column generation', f'5 {example.TIMES} 10'],
+        ], 'above the cap the whole model is one row naming its 59 patterns, and the loop still runs'
+
     @pytest.mark.parametrize('seed', SEEDS)
     def test_the_patterns_are_counted_as_listed(self, seed: int) -> None:
         """The timing ladder counts the patterns to decide whether the whole model is built."""
