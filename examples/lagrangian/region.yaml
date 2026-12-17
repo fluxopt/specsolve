@@ -1,0 +1,41 @@
+description: >-
+  One region's commitment and dispatch with the shared gas row moved into the
+  objective: each unit of gas costs the region the multiplier, a price the
+  driver sets. No other region appears, so every region solves alone.
+dimensions:
+  tech: {dtype: str, description: "kinds of plant the region may hold"}
+  snapshot: {dtype: int, description: "dispatch periods", ordered: true}
+parameters:
+  cost: {dims: [tech], description: "marginal cost of a plant"}
+  no_load: {dims: [tech], description: "cost of keeping a plant on for a period"}
+  cap: {dims: [tech], description: "capacity of a plant"}
+  p_min: {dims: [tech], description: "the least a plant runs at while it is on"}
+  load: {dims: [snapshot], description: "demand the region meets"}
+  gas_rate: {dims: [tech], description: "gas burned per unit of output"}
+  price: {dims: [snapshot], description: "the multiplier of the shared gas row, charged per unit of gas"}
+variables:
+  p:
+    description: output of a plant in a period
+    dims: [tech, snapshot]
+    bounds: {lower: 0}
+  on:
+    description: whether a plant is on in a period
+    dims: [tech, snapshot]
+    domain: binary
+constraints:
+  capacity:
+    description: a plant runs only while it is on, and at most at its capacity
+    dims: [tech, snapshot]
+    expression: p <= cap * on
+  minimum:
+    description: a plant that is on runs at least at its minimum
+    dims: [tech, snapshot]
+    expression: p >= p_min * on
+  balance:
+    description: the region covers its own load
+    dims: [snapshot]
+    expression: sum(p, over=tech) >= load
+objective:
+  sense: minimize
+  description: what running and keeping on the region's plant costs, plus the gas it burns at the multiplier
+  expression: sum(p * cost) + sum(on * no_load) + sum(price * p * gas_rate)
