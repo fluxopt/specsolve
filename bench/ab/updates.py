@@ -65,10 +65,11 @@ STRIDE = 10
 CUTS = 200
 
 #: The steps one measurement takes at each size, so a measurement is long enough to time and short enough to repeat.
-STEPS = {'tiny': 50, 's': 10, 'below': 3, 'above': 3, 'l': 2}
+STEPS = {'tiny': 20, 's': 5, 'below': 3, 'above': 3, 'l': 2}
 
-#: The sizes a run without ``--sizes`` takes.
-UPDATE_SIZES = ('tiny', 's', 'below')
+#: The sizes a run without ``--sizes`` takes. At ``below`` a step that loads a new solver solves cold, so a cell is
+#: about a minute and the solve is its cost: it is taken where ``--sizes`` names it.
+UPDATE_SIZES = ('tiny', 's')
 
 #: The sizes a ``grid-<shape>`` model is taken at, of those a run asks for.
 GRID_SIZES = ('tiny',)

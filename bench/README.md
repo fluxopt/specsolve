@@ -851,20 +851,27 @@ models of `examples/ports` as `port-<name>`, at their published size: real
 formulations, as a check on a grid this harness chose.
 
 **`--op update` times what a loop pays between two solves**, and nothing
-else: it runs the update cells of `ab/updates.py` instead of the grid, at
-`tiny`, `s` and `below` unless `--sizes` names others, in minutes rather than
-the grid's hour. Their model is built and solved once per worker, then each
-measurement takes a few steps of one change: `update`, `solve` on one thread,
-and a read of the objective and the first-stage capacity. Its milliseconds are
-per step. The eight changes are the kinds a user makes to a model between
-solves: a row's constant (`rhs`), the objective's coefficients (`cost`), a
-column's bound (`bound`), a coefficient inside the matrix (`coefficient`), a
-row added (`add-row`) or removed (`drop-row`), a column added (`add-column`),
-and a coordinate a `where` drops (`presence`). The table's last column is the
-share of steps that loaded a new solver rather than pushing onto the loaded
-one, on each side, so a change that moves an update from one path to the
-other shows there. Its phase table splits a step into the build, the handoff
-and the solve, so what specsolve costs a step is the total less the solve.
+else: it runs the update cells of `ab/updates.py` instead of the grid. A cell
+is one change to one model at one size. Its model is built and solved once per
+worker, then each measurement takes a few steps of the change: `update`,
+`solve` on one thread, and a read of the objective and one variable. Its
+milliseconds are per step. The eight changes are the kinds a user makes to a
+model between solves: a row's constant (`rhs`), the objective's coefficients
+(`cost`), a column's bound (`bound`), a coefficient inside the matrix
+(`coefficient`), a row added (`add-row`) or removed (`drop-row`), a column
+added (`add-column`), and a coordinate a `where` drops (`presence`). Two models
+take all eight, at `tiny` and `s` unless `--sizes` names others: `plain`, whose
+sums are plain ones, and `linked`, whose cut reads its variable through `at`
+and a relation, whose column enters a sum grouped through a relation, and
+whose `where` compares a relation's label. Every grid model HiGHS solves takes
+`rhs`, `cost` and `bound` at `tiny` too, so a change that slows an update down
+under one construct shows in that construct's cell. At `below`, a step that
+loads a new solver solves from cold and takes seconds, so the solver is that
+cell's cost. The table's last column is the share of steps that loaded a new
+solver rather than pushing onto the loaded one, on each side, so a change that
+moves an update from one path to the other shows there. Its phase table splits
+a step into the tidy, the attach, the build, the handoff, the solve and the
+readback, so what specsolve costs a step is the total less the solve.
 
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as
 `pypsa-carbon_management`: 2,131,927 columns, 4,418,981 rows and 9,787,131
