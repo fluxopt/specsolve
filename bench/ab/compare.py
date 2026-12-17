@@ -523,7 +523,7 @@ def _run(args: argparse.Namespace) -> None:
         counted = f'the peak resident memory of a fresh process that ran `sps.{args.op}` once'
     elif updating:
         counted = (
-            'one step of `Model.update`, `solve` on one thread and reading back the objective and `cap`, '
+            'one step of `Model.update`, `solve` on one thread and reading back the objective and one variable, '
             'averaged over a measurement of several steps, warm, a fresh process per side per round'
         )
     elif args.focus:
