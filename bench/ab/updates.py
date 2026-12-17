@@ -66,13 +66,13 @@ SPEC = {
         'cut_const': {'dims': ['cut']},
         'cut_slope': {'dims': ['cut', 'tech']},
         'pattern_cost': {'dims': ['pattern']},
-        'pattern_yield': {'dims': ['pattern', 'snapshot']},
+        'pattern_yield': {'dims': ['pattern', 'snapshot'], 'missing': 'absent'},
     },
     'variables': {
         'p': {'dims': ['snapshot', 'tech'], 'bounds': {'lower': 0}},
         'cap': {'dims': ['tech'], 'bounds': {'lower': 0, 'upper': 'cap_max'}},
         'use': {'dims': ['pattern'], 'bounds': {'lower': 0}},
-        'theta': {'bounds': {'lower': 0}},
+        'theta': {'dims': [], 'bounds': {'lower': 0}},
     },
     'constraints': {
         'balance': {
