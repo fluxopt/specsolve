@@ -119,7 +119,8 @@ day_window:
       why: edge='wrap' closes on the group's size and not the axis's, so the start reaches every hour of its own day and no other.
       patch:
         constraints.stays_up_inside_its_day.expression: sum_back(started, along=t, window=3, within=day_of[day], edge='wrap') <= on
-      both: {objective: 3.0}
+      tolerance: 0
+      both: {objective: 3.0, primal: {'on': [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]}}
     an-hour-the-relation-places-in-no-day-reaches-nothing:
       why: An hour in no group reaches nothing, not even itself, so its window row has no terms and is not built.
       sources: {day_of: {t: [0, 1, 2, 3, 4], day: [early, early, early, late, late]}}
