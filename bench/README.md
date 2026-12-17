@@ -819,6 +819,8 @@ pixi run -e bench ab perf/ordering perf/bounds \
     --focus specsolve._attached:AttachedSources.dense_values      # one function
 pixi run -e bench ab origin/main perf/stream-build --op solve   # the solve, where HiGHS can
 pixi run -e bench ab HEAD HEAD -k tiny                         # an A/A, to see the noise
+pixi run -e bench ab origin/main perf/append-rows --op update  # the updates a loop makes, alone
+pixi run -e bench ab HEAD HEAD --op update -k add-row          # one kind of update, as plain numbers
 ```
 
 Each ref is checked out as a detached worktree. Each round starts one worker
@@ -847,6 +849,22 @@ put the model either side of 250,000 columns. The ladder's own cases come after
 the grid, at each size of the run that is also one of their rungs: `s` or `l`. Last come the 43 referenced
 models of `examples/ports` as `port-<name>`, at their published size: real
 formulations, as a check on a grid this harness chose.
+
+**`--op update` times what a loop pays between two solves**, and nothing
+else: it runs the update cells of `ab/updates.py` instead of the grid, at
+`tiny`, `s` and `below` unless `--sizes` names others, in minutes rather than
+the grid's hour. Their model is built and solved once per worker, then each
+measurement takes a few steps of one change: `update`, `solve` on one thread,
+and a read of the objective and the first-stage capacity. Its milliseconds are
+per step. The eight changes are the kinds a user makes to a model between
+solves: a row's constant (`rhs`), the objective's coefficients (`cost`), a
+column's bound (`bound`), a coefficient inside the matrix (`coefficient`), a
+row added (`add-row`) or removed (`drop-row`), a column added (`add-column`),
+and a coordinate a `where` drops (`presence`). The table's last column is the
+share of steps that loaded a new solver rather than pushing onto the loaded
+one, on each side, so a change that moves an update from one path to the
+other shows there. Its phase table splits a step into the build, the handoff
+and the solve, so what specsolve costs a step is the total less the solve.
 
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as
 `pypsa-carbon_management`: 2,131,927 columns, 4,418,981 rows and 9,787,131
