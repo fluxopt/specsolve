@@ -25,6 +25,7 @@ from tests.conftest import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
+    DISPATCH_SNAPSHOTS,
     _dispatch_load,
     scaled_dispatch,
     solve_written_file,
@@ -41,6 +42,13 @@ _PLAIN = {
         'p_max': list(DISPATCH_P_MAX),
         'cost': list(DISPATCH_COST),
         'load': _dispatch_load(),
+    },
+    'numpy': {
+        'p_max': np.array(DISPATCH_P_MAX),
+        'cost': np.array(DISPATCH_COST),
+        'load': _dispatch_load(),
+        'snapshot': np.arange(DISPATCH_SNAPSHOTS, dtype=np.int32),
+        'generator': np.array(DISPATCH_GENERATORS),
     },
 }
 
@@ -246,13 +254,13 @@ class TestTheShapesASourceArrivesIn:
 
     @pytest.mark.parametrize('shape', sorted(_PLAIN), ids=sorted(_PLAIN))
     def test_plain_python_sources_reach_the_same_answer_as_tables(self, dispatch_yaml, dispatch_table_inputs, shape):
-        """A dict carries its own labels, and a sequence is positional against the dimension's labels."""
+        """A dict carries its own labels, a sequence is positional against the dimension's labels, and numpy arrays are both."""
         tables = dispatch_table_inputs
         with sps.solve(dispatch_yaml, tables) as from_tables:
             expected = from_tables.objective
 
         labels = {'snapshot': tables['snapshot'], 'generator': tables['generator']}
-        with sps.solve(dispatch_yaml, _PLAIN[shape] | labels) as plain:
+        with sps.solve(dispatch_yaml, labels | _PLAIN[shape]) as plain:
             assert plain.objective == pytest.approx(expected, rel=1e-9)
 
     def test_one_number_stands_for_every_coordinate(self, dispatch_yaml, dispatch_table_inputs):

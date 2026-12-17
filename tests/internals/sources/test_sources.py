@@ -163,16 +163,27 @@ class TestADenseParameterTable:
         casts = sum(1 for categories in built if categories == tuple(DENSE_SOURCES_GENERATORS))
         assert casts == 1, f'`g` was cast by {casts} expressions, where the one its three tables share is enough'
 
-    def test_a_large_table_over_one_dimension_is_checked_by_hashing_its_column(self):
-        """One key column hashes once either way, so a lookup of each label into a position only adds to it (#2154)."""
-        from specsolve._attached import Dimension
-        from specsolve._encoding import _coordinate_positions
+    def test_a_large_table_over_one_dimension_is_checked_by_counting_its_column(self, monkeypatch):
+        """One key column is counted as it is, so a lookup of each label into a position only adds to it (#2154)."""
+        from specsolve import _encoding
 
-        labels = pl.Series('g', [f'g{i}' for i in range(60_000)])
-        table = pl.DataFrame({'g': labels, 'value': 1.0})
-        assert _coordinate_positions(('g',), table, {'g': Dimension.of('g', labels)}) is None, (
-            'one column is hashed, not turned into positions'
-        )
+        formed = []
+        real = _encoding._coordinate_positions
+
+        def counted(dims, *args):
+            formed.append(dims)
+            return real(dims, *args)
+
+        monkeypatch.setattr(_encoding, '_coordinate_positions', counted)
+        labels = [f'g{i}' for i in range(60_000)]
+        spec = {
+            'dimensions': {'g': {'dtype': 'str'}},
+            'parameters': {'cap': {'dims': ['g']}},
+            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+        }
+        sps.build(spec, {'g': labels, 'cap': pl.DataFrame({'g': labels, 'value': 1.0})}).close()
+        assert formed == [], f'positions were formed for tables over {formed}, where one column is counted as it is'
 
 
 # --- piecewise ---
