@@ -1,8 +1,14 @@
 | size | run | rows × cols | models | solves | steps | objective | build | solve | other specsolve | outside specsolve | total |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 5 | whole model | 847 × 1936 | 1 | 1 | — | 77549.009 | 0.037 | 0.007 | 0.000 | 0.001 | 0.046 |
-| 5 | SDDP | 90 × 51 | 5 | 137 | 8 | 77549.009 | 1.718 | 0.052 | 0.068 | 0.475 | 2.312 |
-| 7 | whole model | 7651 × 17488 | 1 | 1 | — | 165947.336 | 0.039 | 0.071 | 0.001 | 0.004 | 0.114 |
-| 7 | SDDP | 120 × 51 | 7 | 268 | 9 | 165947.336 | 3.763 | 0.103 | 0.136 | 1.314 | 5.317 |
+| 5 | whole model | 847 × 1936 | 1 | 1 | — | 77549.009 | 0.067 | 0.010 | 0.001 | 0.002 | 0.079 |
+| 5 | SDDP | 90 × 51 | 5 | 137 | 8 | 77549.009 | 3.192 | 0.074 | 0.084 | 1.033 | 4.383 |
+| 7 | whole model | 7651 × 17488 | 1 | 1 | — | 165947.336 | 0.078 | 0.083 | 0.001 | 0.008 | 0.172 |
+| 7 | SDDP | 120 × 51 | 7 | 268 | 9 | 165947.336 | 5.595 | 0.133 | 0.167 | 1.974 | 7.851 |
+| 9 | whole model | 68887 × 157456 | 1 | 1 | — | 164991.349 | 0.156 | 1.527 | 0.004 | 0.083 | 1.776 |
+| 9 | SDDP | 255 × 51 | 9 | 974 | 23 | 164991.348 | 19.788 | 0.545 | 0.599 | 6.969 | 27.902 |
+| 11 | whole model | 620011 × 1417168 | 1 | 1 | — | 294524.820 | 0.832 | 41.926 | 0.039 | 0.434 | 43.369 |
+| 11 | SDDP | 243 × 51 | 11 | 1057 | 20 | 294522.739 | 21.365 | 0.588 | 0.637 | 7.925 | 30.447 |
+| 13 | whole model | not built: 797161 nodes | — | — | — | — | — | — | — | — | — |
+| 13 | SDDP | 174 × 51 | 13 | 776 | 11 | 226848.526 | 14.763 | 0.400 | 0.478 | 5.488 | 21.136 |
 
-Seed 0, size = stages, 3 sampled paths per step. Commit `4f109ddf`, HiGHS with `threads=1` on both sides, median of 1 runs after one warm-up, load average 28.66 at the start.
+Seed 0, size = stages, 3 sampled paths per step. Commit `99249aa1`, HiGHS with `threads=1` on both sides, median of 5 runs after one warm-up, load average 3.73 at the start.
