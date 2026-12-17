@@ -8,6 +8,7 @@ import zoneinfo
 from dataclasses import replace
 
 import polars as pl
+import pyarrow
 import pytest
 
 import specsolve as sps
@@ -258,6 +259,8 @@ class TestEveryFileGoesThroughPyarrowOrIsRefused:
         data_parity_tidy(g=['w', 's']).write_parquet(labels)
         sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': str(labels)}
 
+        # pandas factorizes through pyarrow's cached compute module, which cannot load once the import is blocked
+        pyarrow.array(['w']).dictionary_encode()
         monkeypatch.setitem(sys.modules, 'pyarrow', None)
         with sps.solve(path, sources) as relational:
             assert relational.is_ok
