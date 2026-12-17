@@ -108,6 +108,13 @@ class TestSolverOptionsAndTheIncumbentQuestion:
         with sps.solve(spec, sources) as result:
             assert result.termination_condition == 'optimal'
 
+    @pytest.mark.xfail(strict=True, reason='#2424')
+    def test_highs_takes_a_thread_count_after_a_solve_that_used_another(self):
+        """#2424."""
+        for threads in (1, 2, 1):
+            with sps.solve(*LP.inputs, solver_options={'threads': threads}) as result:
+                assert result.termination_condition == 'optimal', f'threads={threads}: {result.solver_wording}'
+
     def test_a_time_limit_with_no_incumbent_is_ok_but_unreadable(self, knapsack):
         """A MIP stopped before any feasible point rolls up to `ok`, and `has_primal` carries the solver's verdict."""
         spec, sources = knapsack
