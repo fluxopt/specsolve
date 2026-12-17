@@ -715,6 +715,24 @@ class TestTheSourcesASweepTakes:
         assert answer_of(pooled).equals(answer_of(runs)), 'the plain shapes cross a process as themselves'
 
 
+    @pytest.mark.xfail(strict=True, reason='a numpy offset falls past the sequence branch of least_value')
+    def test_an_offset_given_as_a_numpy_array_is_read_as_the_list_it_holds(self):
+        """A windowed sweep reads a numpy array of offsets as the list of them it holds."""
+        numpy = pytest.importorskip('numpy')
+        spec = {
+            'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
+            'parameters': {'delay': {'dims': ['g'], 'dtype': 'int'}},
+            'variables': {'x': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 10}}},
+            'constraints': {'c': {'dims': ['t', 'g'], 'expression': 'x >= shift(x, along=t, offset=delay, edge=0) - 1'}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+        }
+        sources = {'t': list(range(8)), 'g': ['a', 'b']}
+        axis = sps.EachWindow('t', horizon=4, lookahead=0)
+        listed = sps.solve_over(spec, sources | {'delay': [1, 2]}, axis)
+        arrayed = sps.solve_over(spec, sources | {'delay': numpy.array([1, 2])}, axis)
+        assert answer_of(arrayed).equals(answer_of(listed)), 'an array of offsets sweeps as the list it holds'
+
+
 class TestTheCarry:
     """The row at the horizon end is handed to the next window as a parameter."""
 
