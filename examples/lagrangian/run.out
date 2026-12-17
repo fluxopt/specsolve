@@ -1,34 +1,48 @@
 rows no region holds alone: shared_gas
 the row each region prices: shared_gas
-the whole model: 34397.3668
+the whole model: 77371.7347
 
-  step  0  price   0.00   0.00   0.00   lower 23682.7419   upper 55516.7066
-  step  1  price  74.30  74.30  74.30   lower 23682.7419   upper 42312.3593
-  step  2  price   0.00  60.81  74.30   lower 23682.7419   upper 42312.3593
-  step  3  price  44.25  11.43  74.30   lower 25808.1845   upper 42312.3593
-  step  4  price  74.30  34.79  18.09   lower 27985.1326   upper 40726.5906
-  step  5  price  33.88  49.44  36.74   lower 33528.4842   upper 36339.3695
-  step  6  price  16.21  74.30   0.00   lower 33528.4842   upper 35916.9344
-  step  7  price  40.00  42.61   2.05   lower 33528.4842   upper 35016.1708
-  step  8  price   9.90  45.81  25.56   lower 33528.4842   upper 34770.0155
-  step  9  price  28.81  22.93  25.56   lower 33528.4842   upper 34636.7271
-  step 10  price  28.81  34.45  25.56   lower 33975.7632   upper 34567.8593
-  step 11  price  33.57  29.27  25.56   lower 33975.7632   upper 34458.8229
-  step 12  price  33.57  38.70  25.56   lower 33975.7632   upper 34420.5538
-  step 13  price  29.26  29.50  29.22   lower 34387.0482   upper 34406.6293
-  step 14  price  29.77  29.50  29.22   lower 34388.8344   upper 34402.4616
-  step 15  price  29.50  28.81  29.50   lower 34388.8344   upper 34399.0213
-  step 16  price  29.50  29.27  29.19   lower 34388.8344   upper 34397.3668
-  step 17  price  29.50  29.50  29.04   lower 34397.3668   upper 34397.3668
+  step  0  lower 69788.2833   ceiling 103781.9431   upper        inf
+  step  1  lower 69788.2833   ceiling 90353.3938   upper 143036.9125
+  step  2  lower 69788.2833   ceiling 88660.6076   upper 143036.9125
+  step  3  lower 69788.2833   ceiling 87166.4457   upper 96148.7107
+  step  4  lower 69788.2833   ceiling 86033.5845   upper 96148.7107
+  step  5  lower 69788.2833   ceiling 84821.7516   upper 96148.7107
+  step  6  lower 69788.2833   ceiling 83228.3426   upper 84248.3267
+  step  7  lower 69788.2833   ceiling 81484.9369   upper 84248.3267
+  step  8  lower 69788.2833   ceiling 78898.5508   upper 84248.3267
+  step  9  lower 69788.2833   ceiling 78504.6361   upper 78229.0992
+  step 10  lower 70043.9282   ceiling 78009.0458   upper 78229.0992
+  step 11  lower 73861.5615   ceiling 77758.6607   upper 77986.5618
+  step 12  lower 73861.5615   ceiling 77552.6394   upper 77986.5618
+  step 13  lower 73861.5615   ceiling 76840.5002   upper 77986.5618
+  step 14  lower 73861.5615   ceiling 76283.2302   upper 77986.5618
+  step 15  lower 74356.3112   ceiling 76077.9490   upper 77986.5618
+  step 16  lower 74356.3112   ceiling 75823.1899   upper 77986.5618
+  step 17  lower 74356.3112   ceiling 75804.6252   upper 77986.5618
+  step 18  lower 74499.9285   ceiling 75765.8992   upper 77986.5618
+  step 19  lower 74798.4758   ceiling 75730.2700   upper 77986.5618
+  step 20  lower 74798.4758   ceiling 75478.9182   upper 77986.5618
+  step 21  lower 74798.4758   ceiling 75440.0115   upper 77986.5618
+  step 22  lower 74919.3132   ceiling 75413.1688   upper 77986.5618
+  step 23  lower 75018.4498   ceiling 75397.6003   upper 77986.5618
+  step 24  lower 75094.7983   ceiling 75388.8552   upper 77986.5618
+  step 25  lower 75374.2819   ceiling 75388.0362   upper 77986.5618
+  step 26  lower 75374.2819   ceiling 75387.6169   upper 77986.5618
+  step 27  lower 75374.2819   ceiling 75386.9076   upper 77986.5618
+  step 28  lower 75374.2819   ceiling 75386.2096   upper 77986.5618
+  step 29  lower 75374.2819   ceiling 75384.9211   upper 77986.5618
+  step 30  lower 75384.9211   ceiling 75384.9211   upper 77986.5618
 
-gap to the whole model: 0.0e+00 below, 0.0e+00 above
-multipliers took 18 solver instance(s) in 18 solves
-r000 took 1 solver instance(s) in 18 solves
-r001 took 1 solver instance(s) in 18 solves
-r002 took 1 solver instance(s) in 18 solves
+gap the loop reached: 3.34%
+to the whole model: 2.57% below, 0.79% above
+multipliers took 31 solver instance(s) in 31 solves
+dispatch took 1 solver instance(s) in 31 solves
+r000 took 1 solver instance(s) in 31 solves
+r001 took 1 solver instance(s) in 31 solves
+r002 took 1 solver instance(s) in 31 solves
 
-worst bound crossing the optimum: 0.0e+00
-bound at the whole model shadow price: 34397.3668
-worst cut below the optimum there: 6.8e-13
-gas output fixed in the whole model: 34397.3668
-whole plan fixed in the whole model: 34397.3668
+closest a bound came to the optimum: 614.8272
+worst cut below the bound at the last price: 0.0e+00
+commitment fixed in the whole model: 77986.5618
+whole plan fixed in the whole model: 77986.5618

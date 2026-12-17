@@ -1,9 +1,10 @@
 # Solving blocks tied by a few rows with Lagrangian decomposition
 
-Solve a model whose blocks would be independent but for a few shared rows,
-one block at a time, and get the whole model's optimum back with a bound at
-every step. [Decomposing a model](../about/decomposition.md#choosing-a-method)
-says which method suits which model.
+Solve an integer model whose blocks would be independent but for a few shared
+rows, one block at a time, and bracket its optimum with a bound from below and
+a feasible plan from above at every step.
+[Decomposing a model](../about/decomposition.md#choosing-a-method) says which
+method suits which model.
 
 Every block runs from the `examples/` folder, and the code comes from
 `examples/lagrangian/run.py`.
@@ -11,8 +12,10 @@ Every block runs from the `examples/` folder, and the code comes from
 ## The whole model
 
 Three regions each meet their own load from their own coal, gas and oil
-plant. All three burn gas from one supply, and `shared_gas` is the one row
-that sums over regions:
+plant. Each plant is on or off in every period. A plant that is on costs its
+no-load cost and runs between its minimum and its capacity. All three regions
+burn gas from one supply, and `shared_gas` is the one row that sums over
+regions:
 
 ??? note "lagrangian/monolith.yaml"
 
@@ -20,18 +23,19 @@ that sums over regions:
     --8<-- "examples/lagrangian/monolith.yaml"
     ```
 
-`instance(seed)` draws costs, capacities, loads and a supply short of what
-the regions would burn if gas were not scarce. Solve the whole model once:
+`instance(seed)` draws costs, capacities, minimums, loads and a supply short
+of what the regions would burn if gas were not scarce. Solve the whole integer
+model once, to a gap of zero:
 
 ```python exec="true" source="material-block" result="text" session="lagrangian" workdir="examples"
 from examples.lagrangian.run import instance, solve_whole
 
 sources = instance(seed=0)
-truth, shadow = solve_whole(sources)
+truth = solve_whole(sources)
 print(f'{truth:.4f}')
 ```
 
-This number is the oracle the decomposition has to reach.
+This number is the oracle every bound below is checked against.
 
 ## The pieces
 
@@ -53,7 +57,8 @@ The loop prices exactly that row.
     ```
 
 `region.yaml` is the whole model without `region` and without `shared_gas`.
-The gas a region burns costs it `price` in the objective instead.
+The gas a region burns costs it `price` in the objective instead. Each region
+is a small integer program of its own.
 
 ??? note "lagrangian/multipliers.yaml"
 
@@ -73,11 +78,22 @@ whole model's sources, built once:
 ```
 <!-- fmt: on -->
 
+Every integer program is solved to a gap of zero. A region solved to a gap
+reports a cost above its optimum, and the sum would no longer bound anything:
+
+<!-- fmt: off -->
+```python
+--8<-- "examples/lagrangian/run.py:exact"
+```
+<!-- fmt: on -->
+
 ## Updating the multipliers
 
-`priced` puts one price on every region and reads back what they cost and how
-far they overdraw the supply. `repriced` adds that answer as a cut and finds
-the price where the cuts allow the highest bound:
+`priced` puts one price on every region and reads back what they cost, how
+far they overdraw the supply, and which plant they commit. Their cost plus the
+price of the overdraw is a lower bound on the whole model's optimum.
+`repriced` adds that answer as a cut and finds the price where the cuts allow
+the highest bound:
 
 <!-- fmt: off -->
 ```python
@@ -91,6 +107,22 @@ the price where the cuts allow the highest bound:
 ```
 <!-- fmt: on -->
 
+The upper bound comes from the commitment. `dispatch` builds the whole model
+once, with both bounds of `on` read from two parameters, as
+[Fixing a variable](fix-relax-remove.md#fix-a-variable) does. `recovered` fixes
+the regions' commitment there and dispatches every plant that is on against
+the shared supply:
+
+<!-- fmt: off -->
+```python
+--8<-- "examples/lagrangian/run.py:recovery"
+```
+<!-- fmt: on -->
+
+A `binary` variable keeps its bounds of 0 and 1 whatever `bounds:` says, so
+`on` becomes continuous in the dispatch model and the two parameters alone
+bound it.
+
 One step from a price of zero:
 
 ```python exec="true" source="material-block" result="text" session="lagrangian" workdir="examples"
@@ -98,25 +130,30 @@ import contextlib
 
 import polars as pl
 
-from examples.lagrangian.run import SNAPSHOTS, Step, multipliers, priced, regions, repriced
+from examples.lagrangian.run import SNAPSHOTS, Step, dispatch, exact, multipliers, priced, recovered, regions, repriced
 
 price = pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [0.0] * len(SNAPSHOTS)})
 with contextlib.ExitStack() as stack:
-    blocks, master = regions(stack, sources), multipliers(stack, sources)
-    cost, overdraw, _ = priced(blocks, sources, price, 'highs')
-    upper, price, _ = repriced(master, [Step(price, cost, float('inf'), cost, overdraw)], 'highs')
+    blocks, master, whole = regions(stack, sources), multipliers(stack, sources), dispatch(stack, sources)
+    cost, overdraw, commitment = priced(blocks, sources, price, 'highs', exact())
+    found = recovered(whole, commitment, 'highs', exact())
+    step = Step(price, cost, float('inf'), float('inf'), cost, overdraw)
+    ceiling, price = repriced(master, [step], 'highs', exact())
 print(overdraw)
-print(f'upper bound {upper:.4f}')
+print(f'lower bound {cost:.4f}, recovered plan {found}, ceiling {ceiling:.4f}')
 print(price)
 ```
 
-Free gas overdraws the supply in every period. One cut says nothing about how
-far a price may rise, so the next price is the cap in every period.
+Free gas overdraws the supply in every period. With the commitment fixed, the
+gas plants that are on cannot all run at their minimum on that supply, so the
+first recovery finds no plan. One cut says nothing about how far a price may
+rise, so the next price is the cap in every period.
 
 ## The loop
 
-The loop prices the regions, adds their answer as a cut, and stops when the
-two bounds meet. The duals of the cuts weight each step's plan into one plan:
+The loop prices the regions, recovers a plan from their commitment, adds
+their answer as a cut, and stops when the best lower bound reaches the
+highest the cuts allow. It keeps the cheapest plan it recovered:
 
 <!-- fmt: off -->
 ```python
@@ -129,18 +166,22 @@ from examples.lagrangian.run import decompose
 
 run = decompose(sources)
 for index, step in enumerate(run.steps):
-    print(
-        f'{index:2}  lower {step.lower:10.4f}  upper {step.upper:10.4f}  gap {(step.upper - step.lower) / step.upper:.1e}'
-    )
+    print(f'{index:2}  lower {step.lower:10.4f}  upper {step.upper:11.4f}')
 ```
 
-The bounds meet at the whole model's optimum after 18 steps.
+At step 0 the regions' commitment cannot be dispatched, so the upper bound
+starts at infinity. The loop stops after 31 steps with a gap of 3.3%. The lower bound is 2.6%
+below the whole model's optimum and the plan 0.8% above it. No price closes
+the rest. The lower bound is as good as letting each region mix its integer
+plans, part of one and part of another, and with three regions that mixing is
+worth a few percent of the cost. The gap shrinks as regions are added, which the
+[timings](#how-long-it-takes) show.
 
 ## Checking against the whole model
 
 These are the checks from
 [the whole model is the oracle](../about/decomposition.md#the-whole-model-is-the-oracle)
-that this method allows. Each prints how far it is from failing:
+that an integer model allows. Each prints how far it is from failing:
 
 ??? note "the checks, from run.py"
 
@@ -151,46 +192,56 @@ that this method allows. Each prints how far it is from failing:
     <!-- fmt: on -->
 
 ```python exec="true" source="material-block" result="text" session="lagrangian" workdir="examples"
-from examples.lagrangian.run import TECHS, bound_at, crossing, fixed, worst_cut
+from examples.lagrangian.run import bound_at, crossing, fixed, worst_cut
 
-print(f'final bounds to the optimum:  {run.steps[-1].lower - truth:.1e}, {run.steps[-1].upper - truth:.1e}')
-print(f'worst bound past the optimum: {crossing(run, truth):.1e}')
-print(f'bound at the shadow price:    {bound_at(sources, shadow) - truth:.1e}')
-print(f'worst cut below the optimum:  {worst_cut(run, truth, shadow):.1e}')
-print(f'gas output fixed:             {fixed(sources, run.plan, ["gas"]) - truth:.1e}')
-print(f'whole plan fixed:             {fixed(sources, run.plan, TECHS) - truth:.1e}')
+last = run.steps[-1]
+bound = bound_at(sources, last.price)
+print(f'final bounds to the optimum:      {last.lower - truth:.4f}, {last.upper - truth:.4f}')
+print(f'closest a bound came to crossing: {-crossing(run, truth):.4f}')
+print(f'fresh bound to the optimum:       {bound - truth:.4f}')
+print(f'worst cut below the fresh bound:  {worst_cut(run, bound, last.price):.1e}')
+print(f'commitment fixed, to the upper:   {fixed(sources, {"on": run.plan["on"]}) - last.upper:.1e}')
+print(f'whole plan fixed, to the upper:   {fixed(sources, run.plan) - last.upper:.1e}')
 ```
 
-The decision a multiplier loop makes is a price. The bound at the whole
-model's shadow price on `shared_gas` is the optimum, so that price is an
-optimal one. The gas output and the whole plan are each fixed in the whole
-model as [Fixing a variable](fix-relax-remove.md#fix-a-variable) does, and
-both cost the optimum.
+Every lower bound is at or below the integer optimum, and every recovered plan
+at or above it. Regions built afresh and priced at the last price bound the
+optimum too, and no cut falls below that bound. The recovered commitment and
+the whole recovered plan are each fixed in the whole model, and both cost what
+the loop reports. The gap is reported, not checked: a gap above zero is what
+the method leaves on an integer model.
 
 ## How long it takes
 
 The table times the whole model and the loop on the same instance. Each size
-has four times the regions of the one before. Every model runs on one HiGHS thread, and
-the loop solves its regions one after another. `build` sums every phase before
-the solver runs, the work inside each `update` included. `outside specsolve` is
-the loop's own Python: the joins, the cut tables and the weighted plan.
+has twice the regions of the one before. Every model runs on one HiGHS thread,
+every integer program is solved to a gap of zero, and the loop solves its
+regions one after another. `build` sums every phase before the solver runs,
+the work inside each `update` included. `outside specsolve` is the loop's own
+Python: the joins and the cut tables. `gap` is how far apart the loop's bounds
+ended, as a share of its upper bound.
 
 --8<-- "examples/lagrangian/timings.md"
 
-The whole model is faster at every size measured: at 12 regions it takes
-0.020 s and the loop 7.650 s. Build is the largest part of the loop, 4.260 s of
-the 7.650 s, spent putting each new price on every region with `update`.
+The whole model is faster at every size measured: at 6 regions it takes
+0.087 s and the loop 13.663 s. The gap falls from 3.3% at 3 regions to 0.3%
+at 6, because each region's integer choices weigh less in the total as regions
+are added.
 
 ## What the loop leaves to you
 
 - **A cap on the price.** The first master has one cut and no bound on
   `price` but the cap. The cap must be at least the optimal price, so it comes
-  from the data: here, the dearest plant's cost per unit of gas.
-- **The early jumps.** Until enough cuts surround the optimal price, the
-  master sends the price to the cap and back. Nothing damps that.
-- **Every step's plan.** The weighted plan needs the plan of each step whose
-  cut has a weight, so the loop keeps them all.
+  from the data: here, the dearest plant's cost per unit of gas at its
+  minimum, no-load cost included.
+- **The early jumps.** Until enough cuts surround the best price, the master
+  sends the price to the cap and back. Nothing damps that.
+- **The gap.** The loop stops when no price raises the lower bound. What is
+  left between the bounds is the integer gap of the instance, and closing it
+  takes a branch over the commitment that this loop does not make.
+- **A plan from one commitment.** The recovery keeps each region's commitment
+  as priced and only re-dispatches. A commitment that burns too much gas at
+  its minimums finds no plan, and nothing repairs it.
 - **A master built again each step.** A cut is a new row, so the master is
-  loaded again each step, while each region keeps one solver.
-- **Integer blocks.** With an integer variable in a region, the bound stops
-  below the optimum and the weighted plan is no longer integer.
+  loaded again each step, while each region and the dispatch model keep one
+  solver.
