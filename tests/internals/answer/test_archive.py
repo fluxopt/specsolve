@@ -1082,6 +1082,65 @@ class TestAnArchiveInAnotherLayout:
         with sps.solve(inputs.spec, inputs.sources) as again, sps.solve(dispatch_yaml, dispatch_table_inputs) as direct:
             assert again.objective == pytest.approx(direct.objective), 'the inputs read back solve the same model'
 
+    @pytest.mark.parametrize(
+        'stamp', [pytest.param(ARCHIVE_IN_ANOTHER_LAYOUT, id='another-layout'), pytest.param(None, id='no-stamp')]
+    )
+    @pytest.mark.parametrize('read', [sps.read_archive, sps.read_inputs], ids=['read_archive', 'read_inputs'])
+    def test_either_reader_of_inputs_in_another_layout_names_the_files_that_solve_them_again(
+        self,
+        read: Callable[[Path], object],
+        stamp: dict[str, object] | None,
+        dispatch_yaml: Path,
+        dispatch_table_inputs,
+        tmp_path: Path,
+    ) -> None:
+        """The refusal names the files that hold the spec and the data, stamped or not, and they solve as before."""
+        out = archive_restamped(
+            archive_written(dispatch_yaml, dispatch_table_inputs, tmp_path / 'case'), stamp, tmp_path / 'old'
+        )
+
+        with pytest.raises(sps.errors.LayoutError) as refused:
+            read(out)
+        says = str(refused.value)
+        missing = [
+            part for part in (repr(str(out)), 'spec.yaml', 'sources/<key>.parquet', 'to_spec') if part not in says
+        ]
+        assert not missing, (
+            f'the refusal names the archive and how to read its spec and data, and is short of {missing}'
+        )
+
+        sources = {member.stem: member for member in (out / 'sources').glob('*.parquet')}
+        with (
+            sps.solve(to_spec(out / 'spec.yaml'), sources) as again,
+            sps.solve(dispatch_yaml, dispatch_table_inputs) as direct,
+        ):
+            assert again.objective == pytest.approx(direct.objective), (
+                'the files the refusal names solve the same model'
+            )
+
+    @pytest.mark.parametrize('suffix', [pytest.param('', id='directory'), pytest.param('.zip', id='zip')])
+    def test_read_inputs_reads_a_restamped_directory_or_zip_whose_answer_is_in_another_layout(
+        self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, suffix: str
+    ) -> None:
+        """The answer and the inputs are stamped apart, so an answer in an old layout does not lock the inputs away."""
+        tree = archive_written(dispatch_yaml, dispatch_table_inputs, tmp_path / 'case')
+        (tree / 'answer' / 'format.json').write_text(json.dumps(ARCHIVE_IN_ANOTHER_LAYOUT))
+        out = archive_restamped(tree, json.loads((tree / 'format.json').read_text()), tmp_path / f'old{suffix}')
+
+        with pytest.raises(sps.errors.LayoutError) as refused:
+            sps.read_archive(out)
+        assert f'sps.read_inputs({str(out)!r})' in str(refused.value), (
+            'the refusal names the archive as the caller passed it, and the reader that still takes it'
+        )
+
+        inputs = sps.read_inputs(out)
+        assert inputs.axis is None, 'an archive of one solve holds no axis'
+        with (
+            sps.solve(inputs.spec, inputs.sources) as again,
+            sps.solve(dispatch_yaml, dispatch_table_inputs) as direct,
+        ):
+            assert again.objective == pytest.approx(direct.objective), 'the inputs read back solve the same model'
+
     def test_read_inputs_gives_back_what_a_sweep_runs_again_with(self, tmp_path: Path) -> None:
         sps.solve_over(WINDOW, span_sources(12), CARRIED_AXIS, archive=tmp_path / 'roll')
         archived = sps.read_archive(tmp_path / 'roll')

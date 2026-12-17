@@ -41,7 +41,17 @@ class TestTheReleaseAHeadingAsksFor:
         ('text', 'tags', 'expected'),
         [
             pytest.param(changelog('## Upcoming version\n\n- a line\n\n'), TAGS, None, id='upcoming-only'),
+            pytest.param(changelog(), TAGS, None, id='nothing-above-the-history'),
             pytest.param(changelog('## 0.1.0 (2026-10-01)\n\n- a line\n\n'), TAGS, '0.1.0', id='a-new-release'),
+            pytest.param(
+                changelog('## Upcoming version\n\n## 0.1.0 (2026-10-01)\n\n- a line\n\n'),
+                TAGS,
+                '0.1.0',
+                id='a-new-release-under-an-empty-upcoming',
+            ),
+            pytest.param(
+                changelog('## 0.1.0rc1 (2026-10-01)\n\n- a line\n\n'), TAGS, '0.1.0rc1', id='a-release-candidate'
+            ),
             pytest.param(
                 changelog('## 0.1.0 (2026-10-01)\n\n- a line\n\n'),
                 TAGS | {'v0.1.0'},
@@ -65,14 +75,30 @@ class TestTheReleaseAHeadingAsksFor:
             pytest.param(
                 changelog('## Unreleased\n\n- a line\n\n'), TAGS, 'neither "## Upcoming version"', id='another-name'
             ),
+            pytest.param(changelog('## v0.1.0 (2026-10-01)\n\n- a\n\n'), TAGS, 'neither', id='a-v-before-the-version'),
+            pytest.param(changelog('## 0.1 (2026-10-01)\n\n- a\n\n'), TAGS, 'neither', id='two-parts'),
+            pytest.param(changelog('## 0.1.0-alpha.1 (2026-10-01)\n\n- a\n\n'), TAGS, 'neither', id='a-semver-pre'),
+            pytest.param(changelog('## 0.1.0\n\n- a\n\n'), TAGS, 'neither', id='no-date'),
+            pytest.param(
+                changelog('## 0.1.0 (2026-13-01)\n\n- a\n\n'), TAGS, 'not a day', id='a-date-that-is-not-a-day'
+            ),
             pytest.param(changelog('## 0.1.0 (2026-10-01)\n\n'), TAGS, 'nothing under it', id='no-notes'),
+            pytest.param(
+                changelog('## 0.0.1a3 (2026-10-01)\n\n- a\n\n'), TAGS, 'not newer than', id='older-than-the-latest-tag'
+            ),
             pytest.param(
                 changelog('## 0.0.1a357 (2026-10-01)\n\n- a\n\n'),
                 TAGS,
                 'not newer than the latest tag, v0.0.1-alpha.357',
                 id='the-latest-tag-in-the-other-spelling',
             ),
+            pytest.param(
+                changelog('## Upcoming version\n\n## Upcoming version\n\n'), TAGS, 'two "## Upcoming version"', id='two'
+            ),
             pytest.param(PREAMBLE + '## Upcoming version\n\n- a\n', TAGS, 'no release heading', id='no-release-at-all'),
+            pytest.param(
+                changelog(), {'v0.0.1-alpha.356'}, 'release-please heading with no tag', id='untagged-history'
+            ),
         ],
     )
     def test_a_heading_the_workflow_cannot_release_is_refused(self, text, tags, message):
@@ -120,7 +146,18 @@ class TestTheReleaseAHeadingAsksFor:
                 id='a-feat-that-adds-its-line',
             ),
             pytest.param('feat(language): a new thing', BASE, True, id='a-feat-that-adds-none'),
+            pytest.param('fix: a bug', BASE, True, id='a-fix-that-adds-none'),
+            pytest.param('docs: a page', BASE, True, id='a-docs-pr-that-adds-none'),
+            pytest.param('revert: a change', BASE, True, id='a-revert-that-adds-none'),
             pytest.param('chore: a tidy', BASE, False, id='a-chore-owes-none'),
+            pytest.param('ci: a workflow', BASE, False, id='a-ci-pr-owes-none'),
+            pytest.param('test: a case', BASE, False, id='a-test-pr-owes-none'),
+            pytest.param(
+                'feat: a new thing',
+                changelog('## Upcoming version\n\n- an earlier line, reworded\n\n'),
+                False,
+                id='a-reworded-line-counts',
+            ),
             pytest.param(
                 'feat: a new thing',
                 changelog('## 0.1.0 (2026-10-01)\n\n- an earlier line\n- this PR\n\n'),

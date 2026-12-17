@@ -453,6 +453,18 @@ class TestADatetimeLabel:
         ('sources', 'owner', 'match'),
         [
             pytest.param(
+                _temporal_sources(labels=FINE, cap=FINE, day_of=FINE),
+                "the labels table of dimension 'd'",
+                'finer',
+                id='labels-finer',
+            ),
+            pytest.param(
+                _temporal_sources(labels=EVEN, cap=FINE, day_of=EVEN),
+                "parameter 'cap'",
+                'finer',
+                id='parameter-finer',
+            ),
+            pytest.param(
                 _temporal_sources(labels=EVEN, cap=EVEN, day_of=FINE), "relation 'day_of'", 'finer', id='relation-finer'
             ),
             pytest.param(
@@ -470,6 +482,14 @@ class TestADatetimeLabel:
                 "parameter 'cap'",
                 'convert_time_zone',
                 id='parameter-zone',
+            ),
+            pytest.param(
+                _temporal_sources(
+                    labels=_instants('us', 'Europe/Berlin'), cap=_instants('us', 'Europe/Berlin'), day_of=UTC
+                ),
+                "relation 'day_of'",
+                'convert_time_zone',
+                id='relation-other-zone',
             ),
         ],
     )

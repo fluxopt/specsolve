@@ -951,7 +951,9 @@ class TestTheModelIsAskedBeforeItIsSliced:
         'delay',
         [
             pytest.param(-3.0, id='one-number-for-every-generator'),
+            pytest.param({'wind': -3, 'gas': -1}, id='a-map-from-label-to-value'),
             pytest.param([-3, -1], id='a-sequence-in-label-order'),
+            pytest.param(pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [-3, -1]}), id='a-tidy-table'),
         ],
     )
     def test_an_offset_is_read_off_every_shape_a_source_may_arrive_in(self, delay):
@@ -1200,7 +1202,7 @@ class TestExecutors:
             sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=executor)
         assert len(parsed) == 1, f'the model was parsed {len(parsed)} times for three slices'
 
-    @pytest.mark.parametrize('make_executor', [pytest.param(None, id='serial'), EXECUTORS[2]])
+    @pytest.mark.parametrize('make_executor', [pytest.param(None, id='serial'), *EXECUTORS[:2], EXECUTORS[2]])
     def test_a_failing_slice_is_named(self, make_executor):
         """Slice three of three fails to build, and the engine's own error carries a note that says so."""
         base = scenario_sources()

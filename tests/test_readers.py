@@ -184,6 +184,18 @@ class TestWhatEachReaderReads:
         ('rows', 'domain', 'expected'),
         [
             pytest.param(
+                {'floor': 'x >= 1', 'cap': 'x <= 4', 'fixed': 'y == 2', 'loose': 'x + y >= 0'},
+                'continuous',
+                {'floor': 0.0, 'cap': 3.0, 'fixed': 0.0, 'loose': 3.0},
+                id='variables-on-the-left',
+            ),
+            pytest.param(
+                {'floor': '1 <= x', 'cap': '4 >= x', 'fixed': '2 == y', 'loose': '0 <= x + y'},
+                'continuous',
+                {'floor': 0.0, 'cap': 3.0, 'fixed': 0.0, 'loose': 3.0},
+                id='variables-on-the-right',
+            ),
+            pytest.param(
                 {'floor': 'x - 1 >= 0', 'cap': '0 >= x - 4', 'fixed': 'y - 2 == 0', 'loose': '-x <= y'},
                 'continuous',
                 {'floor': 0.0, 'cap': 3.0, 'fixed': 0.0, 'loose': 3.0},
@@ -656,6 +668,8 @@ class TestHowARowPrints:
     @pytest.mark.parametrize(
         ('dim', 'dtype', 'labels', 'at', 'printed'),
         [
+            pytest.param('t', 'int', [0, 1], 1, 'demand[t=1]: +1 p[t=1] >= 20', id='int'),
+            pytest.param('t', 'str', ['a', 'b'], 'b', 'demand[t=b]: +1 p[t=b] >= 20', id='str'),
             pytest.param(
                 't',
                 'datetime',

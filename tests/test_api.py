@@ -233,6 +233,8 @@ class TestTheVerbs:
         'raw',
         [
             pytest.param({'dimensionz': {}}, id='unknown-key'),
+            pytest.param({'dimensions': {'g': {'dtype': 'complex'}}}, id='bad-dtype'),
+            pytest.param({'version': 99}, id='unknown-version'),
             pytest.param(
                 {
                     'dimensions': {'g': {'dtype': 'str'}},

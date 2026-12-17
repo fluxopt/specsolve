@@ -1750,6 +1750,7 @@ class TestCollapsingAShare:
 
 class TestWhereTheLanesDifferByDesign:
     @pytest.mark.parametrize('expression', [
+        pytest.param('sum(x * k + d, over=t) >= load', id='sum-over'),
         pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load', id='sum-by'),
         pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load', id='shift'),
         pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t) >= load', id='sum-back'),

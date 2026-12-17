@@ -99,6 +99,33 @@ class TestTheCoefficientsHighsDrops:
 # --- infeasible subsystem ---
 
 
+def _solved_then_updated(model: Any) -> None:
+    model.solve()
+    model.update({'demand': INFEASIBLE_SUBSYSTEM_SOURCES['demand']})
+
+
+def _solved_then_closed(model: Any) -> None:
+    model.solve()
+    model.close()
+
+
+def _solved_then_broken(model: Any) -> None:
+    """A second solve from nothing whose run raises: the solver no longer holds what the first solved."""
+
+    def broken(self: Highs, tables: object) -> None:
+        raise RuntimeError('the run broke')
+
+    model.solve()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Highs, '_solve', broken)
+        with pytest.raises(RuntimeError, match='the run broke'):
+            model.solve(start=None)
+
+
+#: What every refusal for want of a solve to explain says.
+UNSOLVED = 'not been solved since it was built, updated or closed'
+
+
 def _solved_feasible(model: Any) -> None:
     model.update({'demand': pl.DataFrame({'snapshot': [0, 1], 'value': [60.0, 120.0]})})
     assert model.solve().termination_condition == 'optimal'
@@ -131,6 +158,9 @@ class TestWhereThereIsNoSubsystemToRead:
         ('since', 'refusal'),
         [
             pytest.param(lambda model: None, 'not been solved since it was built', id='never-solved'),
+            pytest.param(_solved_then_updated, UNSOLVED, id='updated'),
+            pytest.param(_solved_then_closed, UNSOLVED, id='closed'),
+            pytest.param(_solved_then_broken, UNSOLVED, id='a-solve-that-raised'),
             pytest.param(_solved_feasible, "terminated 'optimal'", id='feasible'),
             pytest.param(partial(_gurobi_stopped_short, 0), 'found no subsystem', id='gurobi-not-minimal'),
             pytest.param(partial(_gurobi_stopped_short, None), 'found no subsystem', id='gurobi-nothing-readable'),
@@ -414,6 +444,29 @@ class TestWhichSinkRefusesTheBuiltModel:
                 id='a-square-the-data-prices-at-zero-beside-integrality',
             ),
             pytest.param(
+                SINK_REFUSAL_PLAIN
+                | {
+                    'constraints': {
+                        **SINK_REFUSAL_PLAIN['constraints'],
+                        'ball': {'dims': ['g'], 'expression': 'p * p * cost <= 9'},
+                    }
+                },
+                [0.0, 0.0],
+                id='a-quadratic-row-whose-squares-are-all-zero',
+            ),
+            pytest.param(
+                SINK_REFUSAL_INTEGRAL
+                | {
+                    'variables': {
+                        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+                        'n': {'dims': ['g'], 'domain': 'integer', 'where': 'cost > 100', 'bounds': {'lower': 0}},
+                    },
+                    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=g) + sum(p * p, over=g)'},
+                },
+                [1.0, 3.0],
+                id='an-integer-variable-no-column-is-built-for-beside-a-square',
+            ),
+            pytest.param(
                 override(
                     SINK_REFUSAL_PLAIN,
                     **{
@@ -579,6 +632,7 @@ class TestHowARefusalNamesTheSinks:
         ('name', 'what_to_do'),
         [
             pytest.param('highs', 'highspy ships with specsolve, so a build without it is broken', id='highs'),
+            pytest.param('gurobi', 'pip install "specsolve[gurobi]"', id='gurobi'),
             pytest.param('xpress', 'pip install "specsolve[xpress]"', id='xpress'),
         ],
     )

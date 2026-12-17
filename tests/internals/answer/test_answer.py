@@ -98,6 +98,8 @@ class TestTheBasisOfOneSolve:
         ('solver', 'change', 'options'),
         [
             pytest.param('highs', INTEGRAL, None, id='mixed-integer'),
+            pytest.param('gurobi', INTEGRAL, None, id='gurobi-mixed-integer'),
+            pytest.param('xpress', INTEGRAL, None, id='xpress-mixed-integer'),
             *(pytest.param(s, {}, NO_CROSSOVER[s], id=f'interior-point-without-crossover-{s}') for s in NO_CROSSOVER),
         ],
     )

@@ -33,6 +33,9 @@ def _clocks(metrics: Metrics) -> dict[str, float]:
 #: busy runner, and no real time at all. A step no phase clocks loses all of it.
 DELAY = 10.0
 
+#: How long a caller waits between two calls, for real.
+WAIT = 0.1
+
 
 #: CPU time no phase holds. The laps tile each call, so what is left is the
 #: return from one call and the entry into the next: 0.11 to 0.25 ms (#2230).
@@ -233,6 +236,28 @@ class TestThePhasesAddUpToTheCall:
             wall = time.perf_counter() - started
             grown = sum(_clocks(model.metrics()).values()) - before
         assert grown <= wall, f'the wait before the call is in a phase: {grown} past the call, {wall}'
+
+    @pytest.mark.parametrize(
+        'call',
+        [
+            pytest.param(lambda model, tmp_path, load: model.solve(archive=tmp_path / 'case.zip'), id='a solve'),
+            pytest.param(lambda model, tmp_path, load: model.update({'load': load}), id='an update'),
+            pytest.param(lambda model, tmp_path, load: model.write(tmp_path / 'model.lp'), id='a write'),
+        ],
+    )
+    def test_time_before_a_solve_an_update_or_a_write_is_in_no_phase(
+        self, dispatch_yaml, dispatch_table_inputs, tmp_path, call
+    ):
+        """Each call starts the clock, so a caller who waits between two calls is not billed for the wait."""
+        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            before = _clocks(model.metrics())
+            time.sleep(WAIT)
+            started = time.perf_counter()
+            call(model, tmp_path, dispatch_table_inputs['load'])
+            wall = time.perf_counter() - started
+            after = _clocks(model.metrics())
+        grown = {phase: after[phase] - before[phase] for phase in PHASES}
+        assert sum(grown.values()) <= wall, f'the wait before the call is in a phase: {grown} sum past the call, {wall}'
 
     @pytest.mark.parametrize('suffix', [pytest.param('.zip', id='a zip'), pytest.param('', id='a directory')])
     @pytest.mark.parametrize('with_assumption', [False, True], ids=['the build attaches', 'the assumptions attach'])

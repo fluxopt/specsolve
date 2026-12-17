@@ -422,6 +422,25 @@ objective: {sense: minimize, expression: 'sum(p)'}
 """)
 
 
+def _fleet_cap() -> pl.DataFrame:
+    return pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})
+
+
+def _labels_as_an_iterator() -> dict[str, Any]:
+    return {'generator': iter(['a', 'b']), 'cap': _fleet_cap()}
+
+
+def _cap_as_a_record_batch_reader() -> dict[str, Any]:
+    pa = pytest.importorskip('pyarrow')
+    table = _fleet_cap().to_arrow()
+    return {'generator': ['a', 'b'], 'cap': pa.RecordBatchReader.from_batches(table.schema, table.to_batches())}
+
+
+#: The option name each sink gives a time limit; `solver_options` is forwarded
+#: verbatim.
+LIMITS = {'highs': 'time_limit', 'gurobi': 'TimeLimit', 'xpress': 'timelimit'}
+
+
 class TestWhatAnUpdateTakesAndRefuses:
     @pytest.mark.parametrize(
         ('change', 'refusal'),
@@ -458,6 +477,20 @@ class TestWhatAnUpdateTakesAndRefuses:
         with sps.build(
             FLEET, {'generator': iter(['a', 'b']), 'cap': cap, 'demand': pl.DataFrame({'value': [8.0]})}
         ) as model:
+            assert model.solve().objective == pytest.approx(8.0), 'the demand, met from the generators the build read'
+            updated = model.update({'demand': pl.DataFrame({'value': [9.0]})}).solve()
+            assert updated.objective == pytest.approx(9.0), 'the new demand, met from the generators the build read'
+
+    @pytest.mark.parametrize(
+        'one_shot',
+        [
+            pytest.param(_labels_as_an_iterator, id='labels-iterator'),
+            pytest.param(_cap_as_a_record_batch_reader, id='parameter-record-batch-reader'),
+        ],
+    )
+    def test_an_update_keeps_a_one_shot_iterator_or_record_batch_reader_it_does_not_replace(self, one_shot):
+        """An update read every source again, so a one-shot source the build had spent came back empty."""
+        with sps.build(FLEET, one_shot() | {'demand': pl.DataFrame({'value': [8.0]})}) as model:
             assert model.solve().objective == pytest.approx(8.0), 'the demand, met from the generators the build read'
             updated = model.update({'demand': pl.DataFrame({'value': [9.0]})}).solve()
             assert updated.objective == pytest.approx(9.0), 'the new demand, met from the generators the build read'
@@ -813,6 +846,8 @@ class TestAChangeOfNumbersAlone:
         ('entries', 'change', 'skips', 'loads'),
         [
             pytest.param({}, {'cap': [8.0, 9.0]}, True, 1, id='a bound'),
+            pytest.param({}, {'demand': [5.0]}, True, 1, id='a constant'),
+            pytest.param({}, {'price': [3.0, 1.0]}, True, 1, id='a cost'),
             pytest.param({}, {'price': [0.0, 2.0]}, True, 1, id='a cost falling to zero shrinks the objective'),
             pytest.param(
                 {'constraints.meet.expression': COEFFICIENT}, {'eff': [0.5, 2.0]}, True, 1, id='a coefficient'
@@ -1084,6 +1119,18 @@ def _hashes(monkeypatch) -> list[int]:
 
 
 class TestWhenTheSolverIsLoadedAgain:
+    def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
+        """Options are recorded at the load, so they are part of what may be kept."""
+        option = LIMITS[solver_name]
+        update_model.solve(solver_name=solver_name, solver_options={option: 60.0})
+        update_model.solve(solver_name=solver_name, solver_options={option: 120.0})
+        assert update_model.metrics().solver_instances == 2, 'a solver told the first options cannot be told others'
+
+        update_model.solve(solver_name=solver_name, solver_options={option: 120.0})
+        assert update_model.metrics().solver_instances == 2, (
+            'the same options ask for the model the solver already holds'
+        )
+
     @pytest.mark.parametrize(
         ('edited', 'count'),
         [

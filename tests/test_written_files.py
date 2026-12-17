@@ -89,6 +89,11 @@ def _highs(path: Path) -> Any:
     return h
 
 
+def _written(spec: Any, data: Any, directory: Path) -> Path:
+    """*model* built once and written as MPS text."""
+    return sps.write(spec, data, directory / 'model.mps')
+
+
 def _rows_by_name(path: Path) -> dict[str, dict[str, float]]:
     """Each row HiGHS reads back, as ``{column name: coefficient}`` under its own name."""
     lp = _highs(path).getLp()
@@ -204,6 +209,18 @@ class TestTheFileIsTheModel:
         """SOS against the enumerated optimum, read by Gurobi since HiGHS refuses the section."""
         path = sps.write(sos_spec(sos_type), SOS_DATA, tmp_path / f'model{suffix}', names=True)
         assert _gurobi_objective(path) == pytest.approx(sos_best(sos_type)), 'the sets restrict wrongly'
+
+    @pytest.mark.parametrize('sos_type', [1, 2])
+    def test_a_set_survives_an_mps_file_with_numbered_names(self, sos_type: int, tmp_path: Path) -> None:
+        """SOS through MPS against the enumerated optimum, read by Gurobi since HiGHS refuses the section."""
+        pytest.importorskip('gurobipy', reason='no reader here takes an MPS SOS section without it')
+        import gurobipy as gp
+
+        path = _written(sos_spec(sos_type), SOS_DATA, tmp_path)
+        model = gp.read(str(path))
+        model.setParam('OutputFlag', 0)
+        model.optimize()
+        assert model.ObjVal == pytest.approx(sos_best(sos_type)), 'the written sets do not restrict what they should'
 
     def test_a_named_quadratic_constraint_reaches_the_numbered_optimum_under_its_own_name(self, tmp_path: Path) -> None:
         """A quadratic row is built after every linear one, so the names follow the build, not the file."""
@@ -469,6 +486,16 @@ class TestTheFormatsOwnSpelling:
         assert sum(1 for line in lines[bounds + 1 : at[4]] if ' <= x' in line) == variables
 
 
+CLEANED = [
+    pytest.param('north sea', 'p(north_sea)', id='a-space'),
+    pytest.param('H2+CH4', 'p(H2_CH4)', id='an-operator'),
+    pytest.param('a,b', 'p(a_b)', id='the-separator'),
+    pytest.param('f(x)', 'p(f_x_)', id='the-brackets'),
+    pytest.param('Zürich', 'p(Zürich)', id='a-letter-outside-ascii'),
+    pytest.param('#1@x.y', 'p(#1@x.y)', id='punctuation-the-readers-take'),
+]
+
+
 class TestWhatAFileCannotSpell:
     def test_a_format_nothing_writes_names_both_of_the_ones_that_do(self, tmp_path: Path) -> None:
         """The registry's error is where a caller learns MPS shipped."""
@@ -525,6 +552,37 @@ class TestWhatAFileCannotSpell:
             'objective': {'sense': 'minimize', 'expression': 'end'},
         }
         path = sps.write(spec, {}, tmp_path / 'model.lp', names=True)
+        assert solve_written_file(path) == pytest.approx(3.0), 'the reader took a keyword for the end of a section'
+        assert _rows_by_name(path) == {'st()': {'end()': 1.0}}, 'the scalar names are spelled with their parentheses'
+
+    @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
+    @pytest.mark.parametrize(('label', 'written'), CLEANED)
+    def test_a_label_the_format_cannot_hold_is_written_with_an_underscore_in_either_format(
+        self, label: str, written: str, suffix: str, tmp_path: Path
+    ) -> None:
+        spec = {
+            'dimensions': {'g': {'dtype': 'str'}},
+            'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 1, 'upper': 5}}},
+            'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
+        }
+        path = sps.write(spec, {'g': [label, 'other']}, tmp_path / f'model{suffix}', names=True)
+        h = _highs(path)
+        assert h.getLp().col_names_ == [written, 'p(other)'], f'{label!r} did not come back as {written!r}'
+
+    @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
+    def test_an_entry_named_like_a_keyword_still_reads_back_from_either_format(
+        self, suffix: str, tmp_path: Path
+    ) -> None:
+        """``end`` and ``st`` close and open LP sections, so a bare name would end the file early.
+
+        The parentheses an entry with no dimensions carries are what keep them names.
+        """
+        spec = {
+            'variables': {'end': {'dims': [], 'bounds': {'lower': 0}}},
+            'constraints': {'st': {'dims': [], 'expression': 'end >= 3'}},
+            'objective': {'sense': 'minimize', 'expression': 'end'},
+        }
+        path = sps.write(spec, {}, tmp_path / f'model{suffix}', names=True)
         assert solve_written_file(path) == pytest.approx(3.0), 'the reader took a keyword for the end of a section'
         assert _rows_by_name(path) == {'st()': {'end()': 1.0}}, 'the scalar names are spelled with their parentheses'
 

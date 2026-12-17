@@ -352,6 +352,14 @@ class TestAStartThatIsRefusedOrWarnedOf:
                 id='a-key-that-is-no-reader',
             ),
             pytest.param(
+                {'primal': {'tkae': START_TWO_ITEMS}}, "unknown variable 'tkae'.*take", id='a-misspelled-variable'
+            ),
+            pytest.param(
+                {'constraint_basis': {'fist': FITS}},
+                "under 'constraint_basis' an unknown constraint 'fist'",
+                id='a-misspelled-constraint',
+            ),
+            pytest.param(
                 {'primal': {'take': START_TWO_ITEMS.rename({'item': 'items'})}},
                 r"missing columns \['item'\]",
                 id='a-column-not-its-dimensions',
@@ -371,6 +379,11 @@ class TestAStartThatIsRefusedOrWarnedOf:
                 {'primal': {'take': START_TWO_ITEMS.with_columns(item=pl.lit('itme1'))}},
                 "'itme1'",
                 id='a-label-the-dimension-lacks',
+            ),
+            pytest.param(
+                {'primal': {'take': pl.concat([START_TWO_ITEMS, START_TWO_ITEMS])}},
+                'more than one row',
+                id='a-coordinate-twice',
             ),
             pytest.param({'primal': {'take': [1.0, 0.0]}}, '2 values against 12', id='a-sequence-of-the-wrong-length'),
             pytest.param('prev', "takes 'previous' as a word, and not 'prev'", id='a-word-that-is-not-previous'),
@@ -484,15 +497,22 @@ def _carried(solver_name: str, spec: dict[str, Any], given: dict[str, Any]) -> A
 
 
 class _Refusing:
-    """A HiGHS handle refusing ``setBasis``, since nothing reachable from the tables makes the real one refuse."""
+    """A HiGHS handle refusing the hint *call*, since nothing reachable from the tables makes the real one refuse."""
 
-    def __init__(self, handle: Any) -> None:
+    def __init__(self, handle: Any, call: str = 'setBasis') -> None:
         self._handle = handle
+        self._call = call
 
     def __getattr__(self, name: str) -> Any:
         import highspy
 
-        return (lambda *hint: highspy.HighsStatus.kError) if name == 'setBasis' else getattr(self._handle, name)
+        return (lambda *hint: highspy.HighsStatus.kError) if name == self._call else getattr(self._handle, name)
+
+
+HINTS = [
+    pytest.param(*BUSY_DISPATCH.inputs, 'setBasis', id='a basis'),
+    pytest.param(*KNAPSACK.inputs, 'setSolution', id='an incumbent'),
+]
 
 
 def _sink_tables(lb: list[float], ub: list[float], senses: list[str]) -> Any:
@@ -534,6 +554,20 @@ class TestWhatASinkIsStartedFrom:
             session.handle = _Refusing(session.handle)
             with pytest.raises(SpecsolveError, match='refused'):
                 session.start(carried)
+
+    @pytest.mark.parametrize(('spec', 'given', 'call'), HINTS)
+    def test_a_basis_or_an_incumbent_the_solver_refuses_is_loud_not_a_silent_cold_start(self, spec, given, call):
+        """The `_accepted` guard: a refused hint raises instead of solving cold."""
+        tables = _tables(spec, given)
+        member = SOLVERS['highs']
+        session = member(tables)
+        try:
+            answer = session.run(tables, basis=True)
+            session.handle = _Refusing(session.handle, call)
+            with pytest.raises(sps.errors.SpecsolveError, match='refused'):
+                session.start(answer.basis if answer.basis is not None else answer.primal.to_numpy())
+        finally:
+            session.close()
 
     @pytest.mark.parametrize(
         ('status', 'lb', 'ub', 'sense', 'expected'),

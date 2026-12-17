@@ -291,6 +291,29 @@ class TestWhatAnAnswerKeepsOfTheSearch:
             abs(record.objective - record.dual_bound) / abs(record.objective)
         ), 'one formula, over the two numbers the record holds'
 
+    @pytest.mark.parametrize('sense', ['maximize', 'minimize'])
+    @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
+    def test_a_mixed_integer_solve_on_each_solver_records_the_bound_it_proved_and_its_gap(
+        self, knapsack, solver_name: str, sense: str
+    ):
+        """The bound is the solver's own, on the objective the record holds, constant included."""
+        pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
+        with sps.solve(*_knapsack_with_a_constant(knapsack, sense), solver_name=solver_name) as result:
+            record = result.record
+        assert record.termination_condition == 'optimal'
+        assert record.objective is not None
+        assert record.dual_bound is not None
+        proved = record.dual_bound >= record.objective if sense == 'maximize' else record.dual_bound <= record.objective
+        assert proved or record.dual_bound == pytest.approx(record.objective, rel=1e-9), (
+            'a bound lies on the far side of the objective it bounds'
+        )
+        assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), (
+            'an optimal solve closes the gap to within its default tolerance, so a bound off by the constant shows'
+        )
+        assert record.optimality_gap == pytest.approx(
+            abs(record.objective - record.dual_bound) / abs(record.objective)
+        ), 'one formula, over the two numbers the record holds'
+
     @pytest.mark.parametrize(
         ('model', 'solver_name', 'options', 'termination', 'objective'),
         [
@@ -447,6 +470,16 @@ class TestWhatAnAnswerKeepsOfTheSearch:
         assert (record.termination_condition, record.dual_bound) == ('infeasible', None), (
             'no bound on what has no optimum'
         )
+
+
+def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The knapsack with `+ 1e9` in its objective, which one sink adds outside the solver and two inside.
+
+    Larger than the objective itself, so a bound that left the constant out misses by more than any tolerance.
+    """
+    spec, sources = knapsack
+    objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000000000'}
+    return {**spec, 'objective': objective}, sources
 
 
 @pytest.fixture(scope='module')
