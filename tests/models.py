@@ -231,6 +231,12 @@ QUADRATIC_COST = Model(
     determined=False,
 )
 
+
+def quadratic_objective_spec(expression: str, **patch) -> dict:
+    """``QUADRATIC_COST.spec`` with another objective."""
+    return {**QUADRATIC_COST.spec, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
+
+
 #: ``p·q >= floor`` per generator, with a linear cap over the pair. Four
 #: columns, so it runs under the bundled licence — and the optimum is
 #: arithmetic: at the bound ``p = q = 2`` on each generator.

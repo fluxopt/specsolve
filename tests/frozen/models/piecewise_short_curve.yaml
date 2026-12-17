@@ -1,0 +1,15 @@
+# A curve per generator whose `where:` says how far it runs, so one generator's curve may stop short of the last `bp`.
+dimensions: {generator: {dtype: str}, bp: {dtype: int, ordered: true}}
+parameters:
+  p_max: {dims: [generator]}
+  load: {dims: []}
+  bp_x: {dims: [generator, bp], missing: absent}
+  bp_y: {dims: [generator, bp], missing: absent}
+  bp_present: {dims: [generator, bp], dtype: bool, missing: false}
+variables:
+  p: {dims: [generator], bounds: {lower: 0, upper: p_max}}
+  op_cost: {dims: [generator], bounds: {lower: 0}}
+piecewise:
+  cost_curve: {along: bp, dims: [generator], where: bp_present, links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
+constraints: {balance: {dims: [], expression: 'sum(p, over=generator) == load'}}
+objective: {sense: minimize, expression: 'sum(op_cost, over=generator)'}

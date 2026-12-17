@@ -1,24 +1,13 @@
 # composition: a fragment on its own is refused, naming what it reads under `given:`.
 composition_network:
-  spec:
-    # The network of mathspec's composition how-to: it balances `Bus_injection` and minimises `total_cost`, and declares neither.
-    dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}}
-    given: {expressions: {Bus_injection: {dims: [snapshot, bus]}, total_cost: {dims: []}}}
-    constraints: {Bus_balance: {dims: [snapshot, bus], expression: Bus_injection == 0}}
-    objective: {sense: minimize, expression: total_cost}
+  spec: tests/frozen/models/composition_network.yaml
   cases:
     a-fragment-on-its-own-is-refused-naming-what-it-reads/a-network-that-reads-its-sums:
       why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
       check: {raises: LanguageError, says: 'reads ''Bus_injection'', ''total_cost'' under given:'}
 
 composition_load:
-  spec:
-    # The loads of mathspec's composition how-to: each takes its demand off the network's injection.
-    dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}, load: {dtype: str}}
-    relations: {Load_bus: {key: load, values: bus}}
-    parameters: {Load_p_set: {dims: [snapshot, load]}}
-    given: {expressions: {Bus_injection: {dims: [snapshot, bus]}}}
-    expressions: {Load_injection: {expression: '-sum(Load_p_set, over=load, by=Load_bus[bus])', adds_to: Bus_injection}}
+  spec: tests/frozen/models/composition_load.yaml
   cases:
     a-fragment-on-its-own-is-refused-naming-what-it-reads/a-component-that-adds-a-term:
       why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.

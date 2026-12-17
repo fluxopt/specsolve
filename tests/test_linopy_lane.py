@@ -12,8 +12,10 @@ from specsolve.errors import DataError, NoSolutionError, SpecsolveError
 from tests.conftest import expanded
 from tests.differential import differential
 from tests.models import COMMITMENT_YAML, DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES
-from tests.oracle import pd, specsolve_linopy, xr
+from tests.oracle import operators, pd, specsolve_linopy, xr
 from tests.piecewise_models import curve_table
+
+FEASIBILITY = Path('tests/frozen/models/objective_feasibility.yaml')
 
 SCALAR_GATE = {
     'dimensions': {'i': {'dtype': 'int'}},
@@ -180,6 +182,22 @@ class TestAModelWithNoObjective:
             assert result.primal('x')['value'].sum() == pytest.approx(90.0), 'the constraint binds'
         assert 'obj:\n\ns.t.' in sps.write(spec, sources, tmp_path / 'f.lp').read_text(), 'an empty objective section'
 
+    def test_a_model_with_no_objective_is_a_feasibility_problem(self, tmp_path):
+        """Both lanes build it, and the answer is a point, not an optimum, at the zero the sink was handed (#845)."""
+        sources = {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}, 'need': 90.0}
+
+        linopy_lane = specsolve_linopy.build(FEASIBILITY, sources)
+        assert 'meet' in linopy_lane.constraints, 'the linopy lane built the same file'
+
+        with sps.solve(FEASIBILITY, sources) as result:
+            assert result.is_ok, 'the constraints can be met, so this is not a failed solve'
+            assert result.objective == 0.0, 'nothing was optimised, so the objective is the zero it was given'
+            served = result.primal('x')['value'].sum()
+            assert served == pytest.approx(90.0), 'the constraint is the whole model, so it binds'
+
+        lp = sps.write(FEASIBILITY, sources, tmp_path / 'feasibility.lp')
+        assert 'obj:\n\ns.t.' in lp.read_text(), 'the objective section is written, and is empty'
+
 
 class TestTheLaneRefusesADualOfAMixedIntegerModel:
     def test_the_dual_is_refused_and_the_affine_entry_still_reads(self, tmp_path: Path) -> None:
@@ -274,3 +292,22 @@ class TestTheCoefficientRangeAgreesWithTheLinopyLane:
         for name, largest in ours.items():
             expected = max(abs(theirs.loc[name, 'min']), abs(theirs.loc[name, 'max']))
             assert largest == pytest.approx(expected), f"the lanes disagree on the widest coefficient in '{name}'"
+
+
+class TestTheLinopyGrouper:
+    def test_a_grouped_parameter_reads_zero_where_no_member_lands(self):
+        """The combination the unstack invents is an empty sum and not a NaN, checked here since no model reaches it."""
+        generator = pd.Index(['g1', 'g2'], name='generator')
+        cost = xr.DataArray([1.0, 2.0], coords=[generator])
+        of_bus = xr.DataArray(['a', 'b'], coords=[generator])
+        of_tech = xr.DataArray(['wind', 'sun'], coords=[generator])
+        labels = {'bus': pd.Index(['a', 'b'], name='bus'), 'technology': pd.Index(['wind', 'sun'], name='technology')}
+
+        grouped = operators.operator_grouped_sum(cost, (of_bus, of_tech), into=('bus', 'technology'), labels=labels)
+
+        assert grouped.to_series().to_dict() == {
+            ('a', 'wind'): 1.0,
+            ('a', 'sun'): 0.0,
+            ('b', 'wind'): 0.0,
+            ('b', 'sun'): 2.0,
+        }, 'the two combinations nobody sits at are zero-length sums, and a zero-length sum is 0'

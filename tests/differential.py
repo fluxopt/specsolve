@@ -39,6 +39,8 @@ class Agreement:
     result: Result
     """The relational solution; live until the ``with`` block exits."""
     relational: Model
+    lp: Path | None = None
+    """The written LP file when ``lp=True``, already checked to agree; it exists until the ``with`` block exits."""
 
 
 @contextmanager
@@ -62,7 +64,7 @@ def differential(
             "the linopy lane's model is infeasible or unbounded — fix the data, not the tolerance"
         )
 
-    with sps.build(model, dict(sources)) as relational:
+    with sps.build(model, dict(sources)) as relational, tempfile.TemporaryDirectory() as tmp:
         result = relational.solve(outputs=outputs)
         assert result.is_ok, f'the relational lane reached no solution: {result.status}'
         assert result.objective == pytest.approx(oracle, rel=RTOL), (
@@ -71,13 +73,14 @@ def differential(
         metrics = relational.metrics()
         shape = metrics.columns, metrics.rows
         assert shape == (m.nvars, m.ncons), f'columns and rows differ — relational {shape}, linopy {(m.nvars, m.ncons)}'
+        written = None
         if lp:
-            with tempfile.TemporaryDirectory() as tmp:
-                relational.write(Path(tmp) / 'model.lp')
-                assert solve_written_file(Path(tmp) / 'model.lp') == pytest.approx(oracle, rel=RTOL), (
-                    'the written LP file re-solves to a different objective than both lanes reached'
-                )
-        yield Agreement(oracle=oracle, model=m, result=result, relational=relational)
+            written = Path(tmp) / 'model.lp'
+            relational.write(written)
+            assert solve_written_file(written) == pytest.approx(oracle, rel=RTOL), (
+                'the written LP file re-solves to a different objective than both lanes reached'
+            )
+        yield Agreement(oracle=oracle, model=m, result=result, relational=relational, lp=written)
 
 
 @contextmanager

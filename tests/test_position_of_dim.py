@@ -10,11 +10,12 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.conftest import EXAMPLES_DIR, override, primal_by_coordinate, raw_of, relation
-from tests.differential import differential
+from tests.differential import RTOL, differential
 from tests.oracle import specsolve_linopy
 
 #: One balance row whose edge the case under test swaps in. `release` carries an
@@ -47,6 +48,10 @@ objective:
 """
 
 
+def _partitioned(edge: str) -> str:
+    return PARTITIONED.replace('EDGE', edge)
+
+
 def _seasons_sources() -> dict[str, pl.DataFrame]:
     """Snapshots numbered from 1 and seasons of four and three, so no label and no one position bounds both."""
     snapshots = [1, 2, 3, 4, 5, 6, 7]
@@ -70,6 +75,34 @@ class TestTheTeachingModel:
             'winter sells at its best price and hands summer nothing; summer sells 6 early and closes on 6'
         )
         assert '74.0' in Path('docs/examples/seasons.md').read_text(), 'the page quotes another optimum'
+
+    def test_a_bare_partitioned_shift_vacates_each_group_s_first(self):
+        """Bare, the vacated position is each season's first and takes its row with it, so two rows drop."""
+        spec = _partitioned('within=season_of[season]')
+        with differential(spec, _seasons_sources()) as run:
+            assert run.result.is_ok, 'both lanes reach the same answer with two rows missing from it'
+        with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
+            omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
+        assert omitted['season_balance'] == 2, 'one row per season, not one for the whole axis'
+
+    def test_a_filled_partitioned_edge_builds_every_row(self):
+        """`edge=0` per group: the row survives and its first snapshot starts empty."""
+        spec = _partitioned('edge=0, within=season_of[season]')
+        with differential(spec, _seasons_sources()) as run:
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+        with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
+            assert built.diagnostics().omissions.is_empty(), 'a filled edge builds every row'
+        assert held[5] == pytest.approx(0.0), "summer's first snapshot starts from the 0 its own edge was filled with"
+
+    def test_the_axis_wrap_is_a_different_model(self):
+        """Wrapped over the whole axis, winter opens on summer's closing level, which is feasible, higher and wrong."""
+        with differential(_partitioned("edge='wrap'"), _seasons_sources()) as run:
+            assert run.oracle == pytest.approx(80.0, rel=RTOL), 'the whole axis as one cycle, worth 6 more to winter'
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+        assert held[1] == pytest.approx(6.0), "winter's first snapshot opens on what summer left"
+
+        with differential(_partitioned("edge='wrap', within=season_of[season]"), _seasons_sources()) as run:
+            assert run.oracle == pytest.approx(74.0, rel=RTOL), 'each season closed on itself, and 6 poorer for it'
 
 
 class TestTheBoundaryOfEachGroup:

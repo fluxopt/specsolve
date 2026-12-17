@@ -1,13 +1,6 @@
 # cases: one quantity, a value per region; a region reads its data where it applies, and its absence stays inside it.
 cases_capped_by_region:
-  spec:
-    # `cap` is `hi` at the steps `flag` holds and 5 at the rest, and `x` is pushed up to it.
-    dimensions: {t: {dtype: int, ordered: true}}
-    parameters: {flag: {dims: [t], dtype: bool, missing: false}, hi: {dims: [t], missing: 0}, cost: {dims: [t]}}
-    variables: {x: {dims: [t], bounds: {lower: 0, upper: 1000}}}
-    expressions: {cap: {dims: [t], cases: {flagged: {when: flag, expression: hi}}, otherwise: 5}}
-    constraints: {under_cap: {dims: [t], expression: x <= cap}}
-    objective: {sense: maximize, expression: sum(x * cost)}
+  spec: tests/frozen/models/cases_capped_by_region.yaml
   sources:
     t: [0, 1, 2, 3]
     flag: {t: [0, 1, 2, 3], value: [true, false, true, false]}
@@ -107,29 +100,7 @@ a-cased-quantity-summed-onto-a-constant-side-builds:
       both: {objective: 18.0}
 
 cases_carried_in:
-  spec:
-    # Whether a unit was on a step earlier, by region: never off, read from `before` at the first position, or shifted.
-    dimensions: {t: {dtype: int, ordered: true}, g: {}}
-    parameters:
-      switchable: {dims: [g], dtype: bool, missing: false}
-      before: {dims: [g]}
-      cap: {dims: [g]}
-      step: {dims: [g]}
-      first_step: {dims: [g]}
-      load: {dims: [t]}
-      cost: {dims: [g]}
-    variables: {p: {dims: [t, g], bounds: {lower: 0, upper: cap}}, 'on': {dims: [t, g], domain: binary}}
-    expressions:
-      carried:
-        dims: [t, g]
-        cases: {never_off: {when: not switchable, expression: 1}, boundary: {when: switchable and position(t) == 0, expression: before}}
-        # no `edge=`, so this region has nothing at t == 0 - which no region claims it at
-        otherwise: 'shift(on, along=t, offset=1)'
-    constraints:
-      meet_load: {dims: [t], expression: 'sum(p, over=g) == load'}
-      runs_only_when_on: {dims: [t, g], expression: p <= on * cap}
-      ramp: {dims: [t, g], expression: 'p - shift(p, along=t, offset=1, edge=0) <= step * carried + first_step * (1 - carried)'}
-    objective: {sense: minimize, expression: sum(p * cost)}
+  spec: tests/frozen/models/cases_carried_in.yaml
   sources:
     t: [0, 1, 2, 3]
     g: [base, peak]

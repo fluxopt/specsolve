@@ -1,0 +1,39 @@
+# `g3` and `g4` share (b, wind) in the cases' data, so one limit binds across two generators.
+description: capacity limited per bus and technology at once
+
+dimensions:
+  generator: {dtype: str, description: a generating unit}
+  bus: {dtype: str, description: a node of the network}
+  technology: {dtype: str, description: what a generator is built from}
+
+relations:
+  gen_placement:
+    key: generator
+    values: [bus, technology]
+    description: the bus a generator sits on and the technology it is
+
+parameters:
+  cost: {dims: [generator], description: marginal cost of a unit of output}
+  limit: {dims: [bus, technology], description: how much of one technology one bus may run}
+  demand: {dims: [], description: total output the system must reach}
+
+variables:
+  p:
+    dims: [generator]
+    bounds: {lower: 0}
+    description: output of a generator
+
+constraints:
+  technology_at_bus:
+    dims: [bus, technology]
+    expression: sum(p, over=generator, by=gen_placement[bus, technology]) <= limit
+    description: output of one technology at one bus stays under its limit
+  meet_demand:
+    dims: []
+    expression: sum(p, over=generator) >= demand
+    description: the system meets its demand
+
+objective:
+  sense: minimize
+  expression: sum(p * cost, over=generator)
+  description: total marginal cost
