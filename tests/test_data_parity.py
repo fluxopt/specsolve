@@ -411,8 +411,25 @@ def _spec(dtype: str | None) -> dict[str, Any]:
     }
 
 
+def _sources(labels: pl.Series) -> dict[str, object]:
+    return {'d': pl.DataFrame({'d': labels}), 'cap': pl.DataFrame({'d': labels, 'value': [1.0, 2.0]})}
+
+
 MICROSECONDS = pl.Datetime('us')
 ENUM = pl.Enum(['a', 'b'])
+DAYS = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
+
+PORTS = raw_of(Path(__file__).parent / 'frozen' / 'models' / 'label_types_ports.yaml')
+
+
+def _ports(**replaced: object) -> dict[str, object]:
+    return {
+        'unit': ['a', 'b'],
+        'port': [0, 1],
+        'home': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
+        'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': 1.0}),
+        'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
+    } | replaced
 
 
 class TestWhatADeclaredDtypeTakes:
@@ -476,6 +493,70 @@ class TestWhatADeclaredDtypeTakes:
             built = model.metrics()
         assert (built.columns, built.rows, built.nonzeros) == (4, delay.height, delay.height), (
             'a column per (unit, port), and a row only where `delay` has one'
+        )
+
+    @pytest.mark.parametrize(
+        ('dtype', 'labels'),
+        [
+            pytest.param('datetime', pl.Series(DAYS), id='dates-under-datetime'),
+            pytest.param('int', pl.Series([1, 2], dtype=pl.Int32), id='a-narrower-integer'),
+            pytest.param('str', pl.Series(['a', 'b'], dtype=pl.Categorical), id='categorical-strings'),
+            pytest.param('str', pl.Series(['a', 'b'], dtype=pl.Enum(['a', 'b'])), id='enum-strings'),
+            pytest.param(
+                'datetime',
+                pl.Series([dt.datetime(2030, 1, 1), dt.datetime(2030, 1, 2)]).dt.cast_time_unit('ns'),
+                id='datetimes-in-nanoseconds',
+            ),
+        ],
+    )
+    def test_labels_the_declared_dtype_holds_build(self, dtype, labels):
+        """Within a dtype any width, encoding or unit builds; a date under `datetime` is its day's first microsecond."""
+        with sps.build(_spec(dtype), _sources(labels)) as model:
+            assert model.metrics().columns == 2, 'one column per label'
+
+    @pytest.mark.parametrize(
+        ('dtype', 'labels', 'held', 'column'),
+        [
+            pytest.param(
+                None, pl.Series(['a', 'b'], dtype=pl.Categorical), pl.String, pl.Categorical, id='a-categorical'
+            ),
+            pytest.param(None, pl.Series(['a', 'b'], dtype=ENUM), pl.String, ENUM, id='an-enum'),
+            pytest.param('int', pl.Series([1, 2], dtype=pl.Int8), pl.Int8, pl.Int8, id='a-narrower-integer'),
+            pytest.param(
+                'float', pl.Series([0.5, 1.5], dtype=pl.Float32), pl.Float32, pl.Float32, id='a-narrower-float'
+            ),
+            pytest.param('datetime', pl.Series(DAYS), MICROSECONDS, MICROSECONDS, id='dates'),
+        ],
+    )
+    def test_the_tidy_returns_string_labels_as_strings_and_any_other_column_as_it_arrived(
+        self, dtype, labels, held, column
+    ):
+        """A `str` dimension's labels are `String`; a parameter's column and labels of another `dtype` stay as given."""
+        tables = sps.tidy(_spec(dtype), _sources(labels))
+        assert tables['d'].schema['d'] == held, f'the labels of a `{dtype or "str"}` dimension'
+        assert tables['cap'].schema['d'] == column, 'the column of a parameter over it'
+
+    @pytest.mark.parametrize(
+        'empty',
+        [
+            pytest.param(
+                pl.DataFrame(schema={'unit': pl.String, 'port': pl.String, 'value': pl.Float64}), id='typed-as-strings'
+            ),
+            pytest.param(
+                pl.DataFrame(schema={'unit': pl.String, 'port': pl.Null, 'value': pl.Float64}), id='typed-as-null'
+            ),
+        ],
+    )
+    def test_an_empty_table_takes_its_labels_type(self, empty):
+        """An empty table holds no label to misread, so its column is read in the labels' type."""
+        with sps.build(
+            PORTS, _ports(delay=pl.DataFrame(schema={'unit': pl.String, 'port': pl.Int64, 'value': pl.Float64}))
+        ) as typed:
+            expected = typed.metrics()
+        with sps.build(PORTS, _ports(delay=empty)) as model:
+            got = model.metrics()
+        assert (got.columns, got.rows, got.nonzeros) == (expected.columns, expected.rows, expected.nonzeros), (
+            'an empty table of another column type builds the model an empty table of the labels type does'
         )
 
 
@@ -561,3 +642,19 @@ class TestAStrLabelLeavesAsAString:
             for held in (labels, labels.cast(pl.String))
         ]
         assert objectives == [1.0, 1.0], 'only `a` is on under a `where`, in either encoding, and its cap is 1'
+
+    @pytest.mark.parametrize(
+        'encoding',
+        [
+            pytest.param(pl.Categorical, id='categorical'),
+            pytest.param(pl.Enum(['a', 'b', 'c']), id='an-enum-in-another-order-with-a-category-to-spare'),
+        ],
+    )
+    def test_string_labels_with_a_dictionary_of_their_own_are_read_as_plain_strings(self, encoding):
+        """A `Categorical` or an `Enum` encodes strings, and the labels are the strings, in row order (#2255)."""
+        labels = pl.Series('d', ['b', 'a'], dtype=encoding)
+        cap = pl.DataFrame({'d': ['a', 'b'], 'value': [1.0, 2.0]})
+        with sps.solve(_spec(None), {'d': labels, 'cap': cap}) as result:
+            primal = result.primal('x')
+        assert primal.schema['d'] == pl.String, 'what leaves is what a caller can join against'
+        assert primal.rows() == [('b', 2.0), ('a', 1.0)], 'each label in the order of its row, at its own cap'

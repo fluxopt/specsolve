@@ -435,6 +435,56 @@ class TestWhatEvaluateReads:
         with pytest.raises(LanguageError, match='co2_rate'):
             result.evaluate('sum(p * co2_rate, over=generator)')
 
+    def test_an_unknown_name_is_refused_as_a_name_the_model_does_not_declare(self, result):
+        with pytest.raises(LanguageError, match='nope'):
+            result.evaluate('nope')
+
+    def test_an_entry_of_degree_two_reads_the_primal_squared(self, result):
+        """The language holds an entry the math never reads to no degree, and by a read every variable is a number."""
+        primal = result.primal('p')
+        want = (
+            primal.with_columns(pl.col('value') ** 2).group_by('snapshot').agg(pl.col('value').sum()).sort('snapshot')
+        )
+        got = result.evaluate('squared')
+        assert got['snapshot'].to_list() == want['snapshot'].to_list(), 'one row per snapshot, in label order'
+        assert got['value'].to_list() == pytest.approx(want['value'].to_list()), (
+            'p * p at the solution is each primal squared, summed over generators'
+        )
+
+    def test_a_dual_on_a_solve_that_left_none_is_refused_by_name(self):
+        """An integer variable leaves no duals, so the entry reading one is refused and every other entry reads."""
+        result = sps.solve(
+            override(EXPRESSION_READER_SPEC, **{'variables.p.domain': 'integer'}), expression_reader_sources()
+        )
+        with pytest.raises(SpecsolveError, match='duals are undefined'):
+            result.evaluate('price')
+        assert result.evaluate('spend').height == 3, 'the refusal is per entry, not per result'
+
+    def test_a_declared_name_and_the_body_it_stands_for_read_one_value(self, result):
+        """`evaluate` substitutes a declared name where it stands, so the name and its body are one expression."""
+        declared = result.evaluate('total_gen')
+        written = result.evaluate('sum(p, over=generator)')
+        assert declared.equals(result.evaluate('total_gen')), 'a declared name is served by the reader that holds it'
+        assert written.equals(declared), "the body reads what the name reads, the name being the body's own spelling"
+
+    def test_an_expression_the_file_never_declared_reads_what_the_primal_implies(self, result):
+        external = (
+            result.primal('p')
+            .join(expression_reader_sources()['cost'].rename({'value': 'cost'}), on='generator')
+            .group_by('snapshot')
+            .agg((pl.col('value') * pl.col('cost') * 2).sum().alias('value'))
+            .sort('snapshot')
+        )
+        table = result.evaluate('sum(p * cost * 2, over=generator)')
+        assert table.columns == ['snapshot', 'value'], 'an evaluated table is (dimensions…, value), like a declared one'
+        assert table.sort('snapshot').equals(external), (
+            'an expression nothing declared is evaluated at the same primal a declared one is'
+        )
+
+    def test_a_mapping_is_the_other_form_the_language_writes_an_expression_in(self, result):
+        """A bare string and a mapping are `ExpressionBlock`'s two written forms, so `evaluate` takes both."""
+        assert result.evaluate({'expression': 'sum(p, over=generator)'}).equals(result.evaluate('total_gen'))
+
 
 class TestOffAnArchive:
     @pytest.mark.parametrize(
@@ -455,6 +505,82 @@ class TestOffAnArchive:
             sps.scan_archive(expression_reader_archived, into=tmp_path / 'unpacked'),
         ):
             assert opened.evaluate(expression).sort(keys).equals(live.sort(keys)), 'the archived primal reads as live'
+
+    @pytest.mark.parametrize(
+        'expression',
+        [
+            pytest.param('sum(p * p_max, over=generator)', id='over-a-parameter'),
+            pytest.param('sum(p * p, over=generator)', id='nonlinear'),
+            pytest.param('dual(balance)', id='a-dual'),
+            pytest.param('dual(balance) * total_gen', id='a-dual-times-an-expression'),
+        ],
+    )
+    def test_evaluate_off_an_archive_read_whole_reads_the_archived_solution(
+        self, result, expression_reader_archived, expression
+    ):
+        """A quantity the file never named reads off an archive read whole, at the values the solve left."""
+        read_back = sps.read_archive(expression_reader_archived).evaluate(expression)
+        live = result.evaluate(expression)
+        keys = live.columns[:-1]
+        assert read_back.sort(keys).equals(live.sort(keys)), (
+            'an archived evaluate rebuilds the model and reads the archived primal, so it matches the live answer'
+        )
+
+
+EVALUATE_SPEC = {
+    'dimensions': {
+        'snapshot': {'dtype': 'int', 'ordered': True},
+        'generator': {'dtype': 'str'},
+        'node': {'dtype': 'str'},
+    },
+    'parameters': {
+        'dispatch': {'dims': ['snapshot', 'generator']},
+        'cost': {'dims': ['generator']},
+    },
+    'relations': {'bus': {'key': 'generator', 'values': 'node'}},
+    'expressions': {
+        'cost_by_gen': 'dispatch * cost',
+        'total_cost': 'sum(dispatch * cost)',
+        'served': 'sum(dispatch, over=generator)',
+        'by_node': 'sum(dispatch, over=generator, by=bus[node])',
+    },
+}
+
+EVALUATE_GENERATORS = ['wind', 'gas']
+
+
+def evaluate_sources() -> dict[str, object]:
+    return {
+        'snapshot': [0, 1, 2],
+        'generator': EVALUATE_GENERATORS,
+        'node': ['n1', 'n2'],
+        'cost': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'value': [1.0, 50.0]}),
+        'dispatch': pl.DataFrame(
+            {
+                'snapshot': [0, 0, 1, 1, 2, 2],
+                'generator': EVALUATE_GENERATORS * 3,
+                'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
+            }
+        ),
+        'bus': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'node': ['n1', 'n2']}),
+    }
+
+
+def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
+    return sps.evaluate(EVALUATE_SPEC, evaluate_sources(), expression)
+
+
+class TestWhatAnExpressionReads:
+    def test_a_grouped_sum_relabels_through_a_relation(self):
+        table = evaluate_on_the_spec('by_node').sort('snapshot', 'node')
+        assert table.columns == ['node', 'snapshot', 'value'], (
+            'sum(over=generator, by=bus[node]) replaces generator with the node it maps to, '
+            'and the dimensions sort by name'
+        )
+        got = {(s, n): v for n, s, v in table.iter_rows()}
+        assert got == pytest.approx(
+            {(0, 'n1'): 10.0, (0, 'n2'): 2.0, (1, 'n1'): 20.0, (1, 'n2'): 3.0, (2, 'n1'): 5.0, (2, 'n2'): 7.0}
+        ), 'each generator sits alone on its node, so the grouped value is its own dispatch'
 
 
 # --- a built row ---
@@ -582,6 +708,19 @@ class TestHowARowPrints:
             row = model.row('balance', t=0)
         assert row.terms.height == 301, 'the table keeps every term whatever the line does'
         assert str(row) == 'balance[t=0]: 301 terms — p: 300 (|coef| 0.001…0.3), slack: 1 (|coef| 1000) >= 5'
+
+    def test_an_entry_whose_coefficients_are_all_one_says_so_once(self) -> None:
+        """A single magnitude prints as itself, not as a range against itself."""
+        generators = [f'g{i}' for i in range(30)]
+        data = {
+            'generator': generators,
+            'p_max': pl.DataFrame({'generator': generators, 'value': [10.0] * 30}),
+            'cost': pl.DataFrame({'generator': generators, 'value': [1.0] * 30}),
+            'snapshot': pl.DataFrame({'snapshot': [0]}),
+            'load': pl.DataFrame({'snapshot': [0], 'value': [5.0]}),
+        }
+        with sps.build(DISPATCH_SPEC, data) as model:
+            assert str(model.row('balance', snapshot=0)) == 'balance[snapshot=0]: 30 terms — p: 30 (|coef| 1) == 5'
 
     def test_a_row_prints_every_digit_no_zero_term_and_no_empty_bracket(self) -> None:
         """``%g`` rounds at six digits; a zero coefficient is pruned, not ``+0``; a scalar is ``z``, not ``z[]``."""

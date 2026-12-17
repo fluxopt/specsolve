@@ -76,6 +76,31 @@ class TestAnEntryThatHoldsNoRow:
     def test_entries_that_hold_no_row_write_the_model_without_them(self, tmp_path, spec, sources, without):
         assert _written(tmp_path, 'with', spec, sources) == _written(tmp_path, 'without', without, sources)
 
+    def test_a_model_with_entries_that_hold_no_row_is_the_model_without_them(self, tmp_path: Path):
+        without = {
+            **EMPTY_ENTRIES_SPEC,
+            'constraints': {'live': EMPTY_ENTRIES_SPEC['constraints']['live']},
+            'assumptions': {},
+        }
+        sps.write(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES, tmp_path / 'with.lp')
+        sps.write(without, EMPTY_ENTRIES_SOURCES, tmp_path / 'without.lp')
+        assert (tmp_path / 'with.lp').read_text() == (tmp_path / 'without.lp').read_text(), (
+            'an entry without a row changed the written model'
+        )
+        assert sps.solve(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES).objective == pytest.approx(2.0), (
+            'each x is capped at 1 by `live` alone'
+        )
+
+    def test_a_where_that_holds_everywhere_builds_the_model_without_it(self, tmp_path: Path):
+        spec = {**EMPTY_ENTRIES_TABLED_SPEC, 'parameters': EMPTY_ENTRIES_EVERYWHERE_PARAMETERS}
+        gated = {**spec, 'constraints': {'probe': {'dims': ['g', 't'], 'where': 'active', 'expression': 'x <= 0.5'}}}
+        plain = {**spec, 'constraints': {'probe': {'dims': ['g', 't'], 'expression': 'x <= 0.5'}}}
+        sps.write(gated, EMPTY_ENTRIES_EVERYWHERE_SOURCES, tmp_path / 'gated.lp')
+        sps.write(plain, EMPTY_ENTRIES_EVERYWHERE_SOURCES, tmp_path / 'plain.lp')
+        assert (tmp_path / 'gated.lp').read_text() == (tmp_path / 'plain.lp').read_text(), (
+            'a where that holds everywhere changed the written model'
+        )
+
     @pytest.mark.parametrize(('first', 'then'), [
         pytest.param(EMPTY_ENTRIES_SOURCES, EMPTY_ENTRIES_SOURCES | GROWN, id='a-dimension-gains-labels'),
         pytest.param(EMPTY_ENTRIES_SOURCES | GROWN, EMPTY_ENTRIES_SOURCES, id='a-dimension-loses-its-labels'),

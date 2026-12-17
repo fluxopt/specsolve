@@ -345,6 +345,13 @@ class TestAssumptions:
         sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES).close()
         assert not read, f'`{where}` admits no unit, yet `large` was read over {read}'
 
+    def test_a_build_with_assumptions_reports_the_time_its_attach_took(self):
+        """The assumptions attach the sources before the engine runs, and that attach is the one the build times."""
+        spec = {**EMPTY_ENTRIES_TABLED_SPEC, 'assumptions': {'capped': {'holds': 'cap > 0'}}}
+        with sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES) as model:
+            attach = model.metrics().attach_seconds
+        assert attach > 0, 'the one attach of a build with assumptions is timed, whoever asked for it'
+
     def test_a_build_with_assumptions_attaches_its_sources_once(self, monkeypatch):
         """The assumptions are checked on the attach a build reads, rather than on one of their own."""
         from specsolve import _api
