@@ -157,7 +157,7 @@ class TestWhereThereIsNoSubsystemToRead:
     @pytest.mark.parametrize(
         ('since', 'refusal'),
         [
-            pytest.param(lambda model: None, 'not been solved since it was built', id='never-solved'),
+            pytest.param(lambda model: None, UNSOLVED, id='never-solved'),
             pytest.param(_solved_then_updated, UNSOLVED, id='updated'),
             pytest.param(_solved_then_closed, UNSOLVED, id='closed'),
             pytest.param(_solved_then_broken, UNSOLVED, id='a-solve-that-raised'),
