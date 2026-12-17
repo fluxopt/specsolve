@@ -108,9 +108,8 @@ class TestSolverOptionsAndTheIncumbentQuestion:
         with sps.solve(spec, sources) as result:
             assert result.termination_condition == 'optimal'
 
-    @pytest.mark.xfail(strict=True, reason='#2424')
     def test_highs_takes_a_thread_count_after_a_solve_that_used_another(self):
-        """#2424."""
+        """A solve given a thread count runs at it, whatever count an earlier solve in the process used (#2424)."""
         for threads in (1, 2, 1):
             with sps.solve(*LP.inputs, solver_options={'threads': threads}) as result:
                 assert result.termination_condition == 'optimal', f'threads={threads}: {result.solver_wording}'
