@@ -255,7 +255,8 @@ def in_whole_rolls(
 # --8<-- [end:integer]
 
 
-LADDER = (5, 10, 20, 40, 80)
+LADDER = (5, 10, 20, 40, 80, 160)
+BUILDABLE = 5_000_000
 TIMES = '\N{MULTIPLICATION SIGN}'
 SINGLE_THREAD = {'highs': {'threads': 1}, 'gurobi': {'Threads': 1}}
 COLUMNS = (
@@ -299,6 +300,15 @@ def clocked(size: int, run: str, wall: float, metrics: list[sps.types.Metrics]) 
     }
 
 
+def pattern_count(case: Instance) -> int:
+    """How many patterns fit on a roll, the empty one left out, counted without listing them."""
+    ways = [1] + [0] * case.roll_width
+    for w in case.width.values():
+        for room in range(w, case.roll_width + 1):
+            ways[room] += ways[room - w]
+    return sum(ways) - 1
+
+
 def whole_run(size: int, solver_name: str) -> dict[str, object]:
     """The master over every pattern, from enumerating them to its LP optimum."""
     start = time.perf_counter()
@@ -320,13 +330,19 @@ def loop_run(size: int, solver_name: str) -> dict[str, object]:
 def ladder(sizes: tuple[int, ...], repeats: int, solver_name: str) -> str:
     """Each run at each size, once to warm up and then *repeats* times, as ``timings.md``: the median of every cell.
 
+    The whole model is not built where it has more than ``BUILDABLE``
+    patterns; its row says how many it would have.
     The minimum and maximum of each time are printed, not written: they are
     for the pull request that measured them.
     """
     load = os.getloadavg()[0]
     rows = []
     for size in sizes:
-        for run in (whole_run, loop_run):
+        patterns = pattern_count(instance(0, size))
+        if patterns > BUILDABLE:
+            unbuilt = {'size': size, 'run': 'whole model', COLUMNS[2]: f'not built: {patterns:,} patterns'}
+            rows.append(dict.fromkeys(COLUMNS, '—') | unbuilt)
+        for run in (whole_run, loop_run) if patterns <= BUILDABLE else (loop_run,):
             run(size, solver_name)
             samples = [run(size, solver_name) for _ in range(repeats)]
             row = dict(samples[0])

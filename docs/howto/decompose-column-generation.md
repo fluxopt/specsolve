@@ -152,15 +152,17 @@ print(f'columns: the least reduced cost at the last duals is {reduced_costs(case
 
 The table compares the whole model with column generation on seed 0, at a
 ladder of item counts. The whole model enumerates every pattern and solves
-its LP. Column generation runs the loop to the LP optimum, then solves the
+its LP. Above 5,000,000 patterns it is not built, and its row gives the count
+instead. Column generation runs the loop to the LP optimum, then solves the
 integer plan over the patterns it found. `build` includes the master's
 rebuild at every step:
 
 --8<-- "examples/column_generation/timings.md"
 
-Up to 10 items the whole model is faster: 0.016 s against 0.672 s at 10
-items. Building the master again at every step is the larger part of the
-loop, 0.359 of its 0.672 s.
+Up to 10 items the whole model is faster: 0.013 s against 0.650 s at 10
+items. At 160 items the whole model would have 24,729,018 patterns, and the
+loop never lists them. Building the master again at every step is the larger
+part of the loop, 0.430 of its 0.650 s.
 
 ## What the loop leaves to you
 

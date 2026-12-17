@@ -112,6 +112,12 @@ class TestTheWholeModelIsTheOracle:
 
 
 class TestTheColumnGenerationExample:
+    @pytest.mark.parametrize('seed', SEEDS)
+    def test_the_patterns_are_counted_as_listed(self, seed: int) -> None:
+        """The timing ladder counts the patterns to decide whether the whole model is built."""
+        case = example.instance(seed, size=20)
+        assert example.pattern_count(case) == len(example.every_pattern(case)), 'the count must match the enumeration'
+
     def test_the_example_matches_its_committed_output(self, pytestconfig: pytest.Config) -> None:
         output = run_example(EXAMPLE, 'column_generation_example')
         assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what the docs show:')
