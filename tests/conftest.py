@@ -487,8 +487,11 @@ def build_program(program, sources) -> BuiltModel:
     from specsolve._api import attach_sources
     from specsolve._clock import untimed
     from specsolve._engine import assembly
+    from specsolve._sources import as_sources
 
-    return assembly.Assembly(attach_sources(program, sources)[1], assembly.Measured(), untimed).run()
+    return assembly.Assembly(
+        attach_sources(program, as_sources(program, sources))[1], assembly.Measured(), untimed
+    ).run()
 
 
 def solve_built(built: BuiltModel) -> Result:

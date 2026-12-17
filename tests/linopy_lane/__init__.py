@@ -50,6 +50,7 @@ except ModuleNotFoundError as exc:
 
 from specsolve._api import attach_sources
 from specsolve._inputs import as_program, as_spec, expression_node
+from specsolve._sources import as_sources
 from tests.linopy_lane._notes import note
 from tests.linopy_lane.builder import _eval, build_model
 from tests.linopy_lane.coverage import check_read_divisors_cover
@@ -99,7 +100,7 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> linopy.Model:
         program = as_program(spec)
         refuse_tables_the_lane_does_not_build(program)
 
-        tidy, _ = attach_sources(program, sources)
+        tidy, _ = attach_sources(program, as_sources(program, sources))
         master_coords, tables = dimension_coords(program, tidy)
         dataset = load_parameters(program, tidy, master_coords, tables)
 
@@ -146,7 +147,7 @@ def evaluate(
         node = expression_node(written, expression)
         program = as_program(written)
         refuse_tables_the_lane_does_not_build(program)
-        tidy, _ = attach_sources(program, sources)
+        tidy, _ = attach_sources(program, as_sources(program, sources))
         master_coords, tables = dimension_coords(program, tidy)
         dataset = load_parameters(program, tidy, master_coords, tables)
         given = given_rows(program, tidy, master_coords)

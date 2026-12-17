@@ -26,7 +26,7 @@ from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.tables import ranges
-from specsolve._sources import tidy_sources
+from specsolve._sources import as_sources, tidy_sources
 from specsolve.errors import DataError, SpecsolveError
 from tests.conftest import (
     SOLVER_VECTOR_LOAD,
@@ -62,7 +62,8 @@ class TestWhatBindRefusesAndWhatItTakes:
         sources = relational_dispatch_sources(gens, load)
         del sources['cost']
         with pytest.raises(DataError, match="no data provided for parameter 'cost'"):
-            tidy_sources(relational_dispatch_program(), sources)
+            program = relational_dispatch_program()
+            tidy_sources(program, as_sources(program, sources))
 
 
 #: `south` has no generator, so the sum that caps its imports is empty there.
@@ -1196,7 +1197,7 @@ def _tidy_cap(names):
     wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=[*names, 'value'])
     schema = Spec(**NETWORK)
     buses = {'from_bus': ['n1', 'n2'], 'to_bus': ['n1', 'n2']}
-    table = tidy_sources(schema.program, {'cap': wide, **buses})['cap']
+    table = tidy_sources(schema.program, as_sources(schema.program, {'cap': wide, **buses}))['cap']
     columns = table.to_dict(as_series=False)
     return dict(zip(zip(columns['from_bus'], columns['to_bus'], strict=True), columns['value'], strict=True))
 
@@ -1247,7 +1248,7 @@ class TestAttachingAnIndexToADimension:
             paths[key] = str(path)
 
         with pytest.raises(DataError, match=match):
-            tidy_sources(Spec(**MAPPED).program, paths)
+            tidy_sources(Spec(**MAPPED).program, as_sources(Spec(**MAPPED).program, paths))
 
     @pytest.mark.parametrize(
         'largest',

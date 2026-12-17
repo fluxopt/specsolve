@@ -17,6 +17,7 @@ from specsolve._answer import Answer, whole_kind_reason
 from specsolve._answer.layout import read_reasons, write_reasons, write_whole
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
+from specsolve._sources import as_sources
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import CarryRule, Slice, as_built
@@ -358,7 +359,8 @@ class TestBuildSlice:
 
 def _cuts(axis, spec, sources) -> list[dict[str, object]]:
     """The sources of each slice *axis* cuts for *spec*, in slice order."""
-    slices, _ = axis._slice(as_program(spec), sources, 'key')
+    program = as_program(spec)
+    slices, _ = axis._slice(program, as_sources(program, sources), 'key')
     return [dict(current.sources) for current in slices]
 
 

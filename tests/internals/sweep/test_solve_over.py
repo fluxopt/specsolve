@@ -14,6 +14,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._inputs import as_program
+from specsolve._sources import as_sources
 from specsolve._sweep import axes
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
@@ -154,7 +155,8 @@ class TestTheCoordinatesAWindowCuts:
         """A probe: only the last horizon can overshoot and its carry is never read, so no solved sweep shows it."""
         axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
 
-        slices, stitch = axis._slice(as_program(WINDOW), span_sources(periods), 'snapshot_start')
+        program = as_program(WINDOW)
+        slices, stitch = axis._slice(program, as_sources(program, span_sources(periods)), 'snapshot_start')
         horizons = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
         assert horizons == expected, 'each horizon is trimmed to what the axis has left'
         assert sum(horizons) == periods, 'and together they cover it exactly once'
