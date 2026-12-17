@@ -199,10 +199,19 @@ class Highs(Solver):
         _accepted(h, h.setBasis(hint), 'the basis')
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
-        """``run()``; a ``kError`` leaves the status unset, so on a quadratic model it is refused here."""
+        """``run()``; a ``kError`` leaves the status unset, so on a quadratic model it is refused here.
+
+        HiGHS fixes the thread count of its one scheduler per process at the
+        first ``run()``, and a later ``run()`` that asks for another count
+        returns ``kError`` with no status (#2424). A model given ``threads``
+        resets the scheduler first, which starts it again at that count; a
+        model given none runs on whatever scheduler stands.
+        """
         import highspy
 
         h = self.handle
+        if h.getOptionValue('threads')[1]:
+            highspy.Highs.resetGlobalScheduler(True)
         if h.run() == highspy.HighsStatus.kError and tables.quad.height:
             raise SpecsolveError(
                 'the highs sink refused to run this quadratic objective, and a Hessian that is not '
