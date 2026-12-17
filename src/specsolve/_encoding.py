@@ -207,9 +207,7 @@ def _refuse_unknown_or_repeated_coordinates(
         known = table.select(dimensions[d].holds(pl.col(d))).to_series()
         if not known.all():
             _refuse_unknown_labels(name, kind, d, tidy.filter(~known)[d], dimensions[d])
-    positions = _coordinate_positions(dims, table, dimensions)
-    repeated = table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
-    if not repeated:
+    if not _repeats_a_coordinate(dims, table, dimensions):
         return
     duplicated = (
         tidy.group_by(dims)
@@ -242,17 +240,29 @@ def _refuse_unknown_labels(name: str, kind: str, dim: str, strays: pl.Series, di
     )
 
 
+def _repeats_a_coordinate(dims: tuple[str, ...], table: pl.DataFrame, dimensions: Mapping[str, Dimension]) -> bool:
+    """Whether two rows of *table* share a coordinate, by counting distinct keys rather than masking every row.
+
+    One key column is counted as it is; several are counted as one position
+    each where [`_coordinate_positions`][] can form it, and hashed as rows
+    where it cannot, which on two columns is the faster of the two.
+    """
+    if len(dims) == 1:
+        return table[dims[0]].n_unique() < table.height
+    positions = _coordinate_positions(dims, table, dimensions)
+    return table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
+
+
 def _coordinate_positions(
     dims: tuple[str, ...], table: pl.DataFrame, dimensions: Mapping[str, Dimension]
 ) -> pl.Series | None:
     """Each row's coordinate position, row-major, so counting distinct ones replaces hashing every key column.
 
-    ``None`` asks the caller to hash instead: for one key column, which hashes
-    once either way, for a table under 50,000 rows, and where a position cannot
-    be formed — a column of another type than its dimension's, a product past
-    63 bits.
+    ``None`` asks the caller to hash instead: for a table under 50,000 rows,
+    and where a position cannot be formed — a column of another type than its
+    dimension's, a product past 63 bits.
     """
-    if len(dims) < 2 or table.height < 50_000:
+    if table.height < 50_000:
         return None
     if any(table.schema[d] != dimensions[d].labels.dtype for d in dims):
         return None

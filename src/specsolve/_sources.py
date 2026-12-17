@@ -269,9 +269,14 @@ def _of_declared_dtype(dim: str, labels: pl.DataFrame, dtype: str) -> pl.DataFra
 
 
 def _refuse_repeated_labels(dim: str, labels: pl.Series, *, given_as_table: bool) -> None:
-    """Refuse labels that hold one twice: a label's position is the row it is on."""
-    if not (twice := labels.filter(labels.is_duplicated()).unique(maintain_order=True).to_list()):
+    """Refuse labels that hold one twice: a label's position is the row it is on.
+
+    Counting distinct labels settles the common case without a mask over every
+    label; the repeats are found only once there are some.
+    """
+    if labels.n_unique() == labels.len():
         return
+    twice = labels.filter(labels.is_duplicated()).unique(maintain_order=True).to_list()
     shown = ', '.join(repr(label) for label in twice[:5]) + (' …' if len(twice) > 5 else '')
     rewrite = (
         f'Pass the label column alone, each label once: table.select({dim!r}).unique(maintain_order=True)'
