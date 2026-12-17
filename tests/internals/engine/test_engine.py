@@ -5,8 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import polars as pl
@@ -35,7 +34,7 @@ from tests.conftest import (
     port_spec,
     recomputed_row_values,
 )
-from tests.differential import RTOL, differential
+from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, RTOL, differential
 from tests.fixtures import raw_of
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import (
@@ -60,15 +59,17 @@ from tests.models import (
     SOS_VALUE,
     by_site_and_size,
     corpus_parity_check_recorded_duals,
+    evaluate_on_the_spec,
+    quadratic_objective_spec,
     slack_spec,
     sos_spec,
 )
 from tests.oracle import specsolve_linopy
 
-# --- activity ---
+if TYPE_CHECKING:
+    from pathlib import Path
 
-ACTIVITY_RTOL = 1e-9
-ACTIVITY_ONLY = frozenset({'activity'})
+# --- activity ---
 
 
 def _agrees_with_csr(run) -> None:
@@ -318,13 +319,6 @@ def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
 # --- evaluate ---
 
 
-def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
-    """*expression* evaluated on the spec and sources of ``tests/frozen/evaluate.yaml``'s ``dispatched`` group."""
-    group = pyyaml.safe_load((Path(__file__).parents[2] / 'frozen' / 'evaluate.yaml').read_text())['dispatched']
-    sources = {k: pl.DataFrame(v) if isinstance(v, dict) else v for k, v in group['sources'].items()}
-    return sps.evaluate(group['spec'], sources, expression)
-
-
 # --- expression reader ---
 
 
@@ -383,11 +377,6 @@ BROADCAST_OBJECTIVE_SOURCES = {
 
 
 # --- quadratic objective ---
-
-
-def quadratic_objective_spec(expression: str, **patch) -> dict:
-    """``QUADRATIC_COST.spec`` with another objective."""
-    return {**QUADRATIC_COST.spec, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
 
 
 def quad_of(expression: str, sources=None) -> pl.DataFrame:

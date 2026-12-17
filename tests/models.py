@@ -19,6 +19,7 @@ import json
 import struct
 import zipfile
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -33,7 +34,6 @@ from tests.fixtures import DISPATCH_SPEC, expanded, override
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
-    from pathlib import Path
 
     from mathspec import Spec
 
@@ -1495,3 +1495,10 @@ UPDATE_ROLE_DATA = {
 UPDATE_PER_ROW = override(
     UPDATE_ROLES, **{'constraints.limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}
 )
+
+
+def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
+    """*expression* evaluated on the spec and sources of ``tests/frozen/evaluate.yaml``'s ``dispatched`` group."""
+    group = pyyaml.safe_load((Path(__file__).parent / 'frozen' / 'evaluate.yaml').read_text())['dispatched']
+    sources = {k: pl.DataFrame(v) if isinstance(v, dict) else v for k, v in group['sources'].items()}
+    return sps.evaluate(group['spec'], sources, expression)

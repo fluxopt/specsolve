@@ -40,6 +40,7 @@ from tests.models import (
     SOS_DATA,
     VERTEX,
     Model,
+    evaluate_on_the_spec,
     reduced_cost_spec,
     slack_spec,
     sos_spec,
@@ -118,47 +119,7 @@ def result(archive: Path) -> sps.types.Result:
     return sps.solve(PEAKED, data, archive=archive)
 
 
-EVALUATE_SPEC = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
-        'node': {'dtype': 'str'},
-    },
-    'parameters': {
-        'dispatch': {'dims': ['snapshot', 'generator']},
-        'cost': {'dims': ['generator']},
-    },
-    'relations': {'bus': {'key': 'generator', 'values': 'node'}},
-    'expressions': {
-        'cost_by_gen': 'dispatch * cost',
-        'total_cost': 'sum(dispatch * cost)',
-        'served': 'sum(dispatch, over=generator)',
-        'by_node': 'sum(dispatch, over=generator, by=bus[node])',
-    },
-}
-
 EVALUATE_GENERATORS = ['wind', 'gas']
-
-
-def evaluate_sources() -> dict[str, object]:
-    return {
-        'snapshot': [0, 1, 2],
-        'generator': EVALUATE_GENERATORS,
-        'node': ['n1', 'n2'],
-        'cost': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'value': [1.0, 50.0]}),
-        'dispatch': pl.DataFrame(
-            {
-                'snapshot': [0, 0, 1, 1, 2, 2],
-                'generator': EVALUATE_GENERATORS * 3,
-                'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
-            }
-        ),
-        'bus': pl.DataFrame({'generator': EVALUATE_GENERATORS, 'node': ['n1', 'n2']}),
-    }
-
-
-def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
-    return sps.evaluate(EVALUATE_SPEC, evaluate_sources(), expression)
 
 
 # --- a built row ---

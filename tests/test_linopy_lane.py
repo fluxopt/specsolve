@@ -18,7 +18,7 @@ from specsolve._api import attach_sources
 from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, NoSolutionError, SpecsolveError
 from tests.conftest import EXAMPLES_DIR, expanded, schema_of, sources_annotations
-from tests.differential import differential
+from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, differential
 from tests.models import COMMITMENT_YAML, DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES
 from tests.oracle import builder, linopy, loader, operators, pd, specsolve_linopy, where, xr
 from tests.piecewise_models import curve_table
@@ -27,8 +27,6 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
 FEASIBILITY = Path('tests/frozen/models/objective_feasibility.yaml')
-ACTIVITY_RTOL = 1e-9
-ACTIVITY_ONLY = frozenset({'activity'})
 
 SCALAR_GATE = {
     'dimensions': {'i': {'dtype': 'int'}},

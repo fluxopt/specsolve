@@ -15,9 +15,9 @@ import specsolve as sps
 from tests.differential import RTOL, differential
 from tests.oracle import specsolve_linopy
 
-MODELS = Path(__file__).parent / 'frozen' / 'models'
-CAPPED_BY_REGION = yaml.safe_load((MODELS / 'cases_capped_by_region.yaml').read_text())
-CARRIED_IN = yaml.safe_load((MODELS / 'cases_carried_in.yaml').read_text())
+FROZEN_MODELS = Path(__file__).parent / 'frozen' / 'models'
+CAPPED_BY_REGION = yaml.safe_load((FROZEN_MODELS / 'cases_capped_by_region.yaml').read_text())
+CARRIED_IN = yaml.safe_load((FROZEN_MODELS / 'cases_carried_in.yaml').read_text())
 
 
 def cases_tables(sources):
@@ -88,7 +88,7 @@ class TestEdgeCases:
         def test_a_region_binding_tighter_makes_the_model_infeasible_on_both_lanes(self):
             """`boundary` holds a unit that was already on to `step`, so neither lane, asked alone, can meet the load."""
             sources = _carried_sources([False, True], [1.0, 1.0])
-            path = MODELS / 'cases_carried_in.yaml'
+            path = FROZEN_MODELS / 'cases_carried_in.yaml'
 
             relational = sps.solve(path, sources, solver_name='highs').objective
             linopy_lane = specsolve_linopy.build(path, dict(sources))

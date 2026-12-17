@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from specsolve.types import Result
 
 #: The dispatch LP over 40 snapshots, which makes every solver do simplex work.
-DISPATCH = (BUSY_DISPATCH.spec, start_snapshots(40))
+DISPATCH_OVER_FORTY_SNAPSHOTS = (BUSY_DISPATCH.spec, start_snapshots(40))
 
 #: The capacity of a draw that cannot be packed at all.
 EMPTY_HANDED = -1.0
@@ -91,9 +91,11 @@ def _spied(monkeypatch: pytest.MonkeyPatch, given: str) -> list[Any]:
 def _basis_from(kind: str, solver_name: str, tmp_path: Path) -> Any:
     """A dispatch answer with its basis: live, off a zip, solved by HiGHS, or as text tables of all or half of it."""
     if kind == 'run.zip':
-        sps.solve(*DISPATCH, outputs=START_BASIS_ONLY, archive=tmp_path / kind)
+        sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, outputs=START_BASIS_ONLY, archive=tmp_path / kind)
         return sps.read_archive(tmp_path / kind)
-    before, _ = solved(*DISPATCH, 'highs' if kind == 'highs' else solver_name, outputs=START_BASIS_ONLY)
+    before, _ = solved(
+        *DISPATCH_OVER_FORTY_SNAPSHOTS, 'highs' if kind == 'highs' else solver_name, outputs=START_BASIS_ONLY
+    )
     readers = {'tables': ['variable_basis', 'constraint_basis'], 'half': ['variable_basis']}.get(kind)
     if readers is None:
         return before
@@ -235,15 +237,15 @@ class TestContract:
         @pytest.mark.parametrize(
             ('solver_name', 'kind', 'target', 'work'),
             [
-                pytest.param('gurobi', 'run.zip', DISPATCH, 'none', id='an-answer-off-a-zip'),
-                pytest.param('xpress', 'tables', DISPATCH, 'none', id='a-basis-given-as-tables'),
-                pytest.param('gurobi', 'highs', DISPATCH, 'none', id='one-solvers-basis-another'),
+                pytest.param('gurobi', 'run.zip', DISPATCH_OVER_FORTY_SNAPSHOTS, 'none', id='an-answer-off-a-zip'),
+                pytest.param('xpress', 'tables', DISPATCH_OVER_FORTY_SNAPSHOTS, 'none', id='a-basis-given-as-tables'),
+                pytest.param('gurobi', 'highs', DISPATCH_OVER_FORTY_SNAPSHOTS, 'none', id='one-solvers-basis-another'),
                 pytest.param(
                     'highs', 'answer', (BUSY_DISPATCH.spec, start_snapshots(44)), 'less', id='snapshots-gained'
                 ),
                 pytest.param('highs', 'answer', (BUSY_DISPATCH.spec, start_snapshots(36)), 'less', id='snapshots-lost'),
                 pytest.param('highs', 'answer', CAPPED, 'less', id='a-constraint-gained'),
-                pytest.param('highs', 'half', DISPATCH, None, id='half-a-basis'),
+                pytest.param('highs', 'half', DISPATCH_OVER_FORTY_SNAPSHOTS, None, id='half-a-basis'),
             ],
             indirect=['solver_name'],
         )
@@ -411,14 +413,16 @@ class TestContract:
             ('outputs', 'kept', 'target', 'match'),
             [
                 pytest.param((), 'disk', KNAPSACK.inputs, 'no value at any', id='an-lp-answer-off-disk-on-a-mip'),
-                pytest.param(START_BASIS_ONLY, 'closed', DISPATCH, 'closed', id='a-closed-answer'),
+                pytest.param(START_BASIS_ONLY, 'closed', DISPATCH_OVER_FORTY_SNAPSHOTS, 'closed', id='a-closed-answer'),
             ],
         )
         def test_an_answer_that_starts_nothing_is_refused_before_the_solver_loads(
             self, outputs, kept, target, match, tmp_path, monkeypatch
         ) -> None:
             """Names that match no variable would start nothing, a mistake rather than a hint."""
-            before = sps.solve(*DISPATCH, outputs=outputs, archive=tmp_path / 'answer' if kept == 'disk' else None)
+            before = sps.solve(
+                *DISPATCH_OVER_FORTY_SNAPSHOTS, outputs=outputs, archive=tmp_path / 'answer' if kept == 'disk' else None
+            )
             if kept == 'disk':
                 before = sps.read_archive(tmp_path / 'answer')
             else:
@@ -431,7 +435,7 @@ class TestContract:
         def test_a_start_of_values_for_an_lp_is_used_warned_of_or_refused_as_its_sink_says(
             self, solver_name: str, given: str, monkeypatch: pytest.MonkeyPatch
         ) -> None:
-            before = sps.solve(*DISPATCH, solver_name=solver_name)
+            before = sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, solver_name=solver_name)
             primal = before.primal('p')
             start = {'primal': {'p': primal if given == 'complete' else primal.head(primal.height // 2)}}
             expected = LP_VALUES[solver_name][given]
@@ -439,11 +443,11 @@ class TestContract:
             if expected == 'refused':
                 monkeypatch.setattr(sinks, 'loaded', lambda *_: pytest.fail('the solver loaded before the refusal'))
                 with pytest.raises(SpecsolveError, match='leave a column out'):
-                    sps.solve(*DISPATCH, solver_name=solver_name, start=start)
+                    sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, solver_name=solver_name, start=start)
                 return
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter('always')
-                after = sps.solve(*DISPATCH, solver_name=solver_name, start=start)
+                after = sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, solver_name=solver_name, start=start)
             assert bool(_no_gain(caught)) == (expected == 'no_gain'), 'the solve warns exactly where no gain is known'
             assert after.objective == pytest.approx(before.objective), 'the sink took the values and still solved'
 
@@ -760,7 +764,7 @@ class TestRefusals:
     class TestAStartThatIsRefusedOrWarnedOf:
         def test_a_closed_model_is_refused_before_the_names_of_its_start(self) -> None:
             """A closed model refuses a start of tables before it reads the names the start gives (#2369)."""
-            model = sps.build(*DISPATCH)
+            model = sps.build(*DISPATCH_OVER_FORTY_SNAPSHOTS)
             model.close()
             with pytest.raises(SpecsolveError) as refused:
                 model.solve(start={'bogus': {}})
@@ -912,17 +916,19 @@ class TestEdgeCases:
     class TestAStartThatIsRefusedOrWarnedOf:
         @pytest.mark.parametrize('caller', ['model-solve', 'solve', 'solve-over'])
         def test_the_warning_of_a_start_with_no_gain_names_the_callers_line(self, caller: str) -> None:
-            primal = sps.solve(*DISPATCH).primal('p')
+            primal = sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS).primal('p')
             start = {'primal': {'p': primal.head(primal.height // 2)}}
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter('always')
                 if caller == 'model-solve':
-                    with sps.build(*DISPATCH) as model:
+                    with sps.build(*DISPATCH_OVER_FORTY_SNAPSHOTS) as model:
                         model.solve(start=start)
                 elif caller == 'solve':
-                    sps.solve(*DISPATCH, start=start)
+                    sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, start=start)
                 else:
-                    sps.solve_over(*DISPATCH, sps.EachWindow('snapshot', horizon=40, lookahead=0), start=start)
+                    sps.solve_over(
+                        *DISPATCH_OVER_FORTY_SNAPSHOTS, sps.EachWindow('snapshot', horizon=40, lookahead=0), start=start
+                    )
             assert [w.filename for w in _no_gain(caught)] == [__file__], 'one warning, attributed to the caller'
 
     class TestWhatASinkIsStartedFrom:

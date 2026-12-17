@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 
 #: Both lanes hand the same numbers to the same solver, so they agree to solver precision.
 RTOL = 1e-9
+ACTIVITY_RTOL = 1e-9
+ACTIVITY_ONLY = frozenset({'activity'})
 
 
 class NoFiniteAnswerError(AssertionError):
