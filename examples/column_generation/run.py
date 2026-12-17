@@ -327,10 +327,10 @@ def loop_run(size: int, solver_name: str) -> dict[str, object]:
     return clocked(size, 'column generation', time.perf_counter() - start, metrics)
 
 
-def ladder(sizes: tuple[int, ...], repeats: int, solver_name: str) -> str:
+def ladder(sizes: tuple[int, ...], repeats: int, solver_name: str, buildable: int = BUILDABLE) -> str:
     """Each run at each size, once to warm up and then *repeats* times, as ``timings.md``: the median of every cell.
 
-    The whole model is not built where it has more than ``BUILDABLE``
+    The whole model is not built where it has more than *buildable*
     patterns; its row says how many it would have.
     The minimum and maximum of each time are printed, not written: they are
     for the pull request that measured them.
@@ -339,10 +339,10 @@ def ladder(sizes: tuple[int, ...], repeats: int, solver_name: str) -> str:
     rows = []
     for size in sizes:
         patterns = pattern_count(instance(0, size))
-        if patterns > BUILDABLE:
+        if patterns > buildable:
             unbuilt = {'size': size, 'run': 'whole model', COLUMNS[2]: f'not built: {patterns:,} patterns'}
             rows.append(dict.fromkeys(COLUMNS, '—') | unbuilt)
-        for run in (whole_run, loop_run) if patterns <= BUILDABLE else (loop_run,):
+        for run in (whole_run, loop_run) if patterns <= buildable else (loop_run,):
             run(size, solver_name)
             samples = [run(size, solver_name) for _ in range(repeats)]
             row = dict(samples[0])
