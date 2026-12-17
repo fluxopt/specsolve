@@ -20,6 +20,24 @@ disjoint:
     where-the-sum-is-written-decides-what-it-counts/a-divisor-applied-to-the-group:
       patch: {objective.expression: (sum(x * a) + sum(y * b)) / 2}
       both: {objective: 16.0}
+    where-the-sum-is-written-decides-what-it-counts/one-sum-around-both-broadcasts:
+      patch: {objective.expression: sum(x * a + y * b)}
+      both: {objective: 66.0}
+    where-the-sum-is-written-decides-what-it-counts/a-difference:
+      patch: {objective.expression: sum(x * a) - sum(y * b)}
+      both: {objective: -28.0}
+    where-the-sum-is-written-decides-what-it-counts/negated:
+      patch: {objective.expression: -(sum(x * a) + sum(y * b))}
+      both: {objective: -32.0}
+    where-the-sum-is-written-decides-what-it-counts/a-factor-in-each-term:
+      patch: {objective.expression: sum(x * a * c) + sum(y * b * c)}
+      both: {objective: 6400.0}
+    where-the-sum-is-written-decides-what-it-counts/a-factor-over-the-broadcast-group:
+      patch: {objective.expression: sum((x * a + y * b) * c)}
+      both: {objective: 13200.0}
+    where-the-sum-is-written-decides-what-it-counts/the-dimensions-named-one-at-a-time:
+      patch: {objective.expression: 'sum(x * a, over=i) + sum(y * b, over=j)'}
+      both: {objective: 32.0}
     an-objective-carrying-dims-is-refused-with-the-wrapper-named:
       why: An objective that carries dimensions is a load error that asks for a sum around each term.
       patch: {objective.expression: x * a + y * b}
@@ -38,6 +56,11 @@ bracketed:
       patch: {objective: {sense: minimize, expression: sum(c * (x + y))}}
       lp: true
       both: {objective: 660.0}
+    a-bracketed-addition-under-a-product-means-what-it-prints/distributed-by-hand-is-a-different-model:
+      why: Where the sum closes around each term, a unit of x[0] costs 10 (#1046).
+      patch: {objective: {sense: minimize, expression: sum(c * x) + sum(c * y)}}
+      lp: true
+      both: {objective: 440.0}
 
 objective_feasibility:
   spec: tests/frozen/models/objective_feasibility.yaml

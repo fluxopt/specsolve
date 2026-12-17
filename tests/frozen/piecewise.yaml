@@ -19,6 +19,10 @@ piecewise_nonconvex:
       patch: {piecewise.cost_curve.method: convex}
       sources: {bp_x: [0.0, 50.0, 40.0]}
       both: {raises: DataError, says: strictly increasing}
+    the-curvature-guard-also-fires-through-the-relational-adapter:
+      why: A curve that bends one way passes the guard the backwards one above meets, and solves to its chord.
+      patch: {piecewise.cost_curve.method: convex}
+      both: {objective: 49.5}
 
 piecewise_nonconvex-with-out_of_order:
   spec: piecewise_nonconvex
@@ -93,6 +97,12 @@ piecewise_short_curve:
     a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/lp:
       patch: {piecewise.cost_curve.method: lp, piecewise.cost_curve.links.op_cost: [op_cost, bp_y, '>=']}
       both: {objective: 155.0}
+    a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/sos2:
+      patch: {piecewise.cost_curve.method: sos2}
+      both: {objective: 155.0}
+    a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/convex:
+      patch: {piecewise.cost_curve.method: convex}
+      both: {objective: 155.0}
     a-condition-with-a-gap-in-it-is-refused/a-gap-in-the-condition:
       why: The rows read the condition as a length, so a gap in it would build another curve; both curves are whole here.
       patch: {}
@@ -125,6 +135,11 @@ piecewise_short_curve:
         says:
           - every breakpoint the curve runs through needs a row
           - 'narrow where: ''bp_present'' to where the curve runs'
+    values-the-condition-leaves-out-are-left-alone:
+      why: A table wider than the block uses is ordinary; the row the condition leaves out is not read.
+      sources:
+        bp_x: {generator: [A, A, A, B, B, B], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 20.0, 10.0, 20.0, 999.0]}
+      both: {objective: 155.0}
 
 piecewise_short_curve-with-own-sources:
   spec: piecewise_short_curve
@@ -146,3 +161,24 @@ piecewise_short_curve-with-own-sources:
         bp_x: {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 20.0, 10.0, 20.0]}
         bp_y: {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 50.0, 140.0, 100.0, 130.0]}
       both: {raises: DataError, says: 'declare a where: that sets how far the curve runs'}
+
+two_dim_every_breakpoint:
+  spec: two_dim
+  sources:
+    snapshot: [0]
+    generator: [A, B]
+    load: [25.0]
+  cases:
+    a-curve-supplied-at-every-breakpoint-passes:
+      why: The guard is about gaps, not about how the table is written.
+      sources:
+        bp: [0, 1, 2]
+        bp_x: {generator: [A, A, A, B, B, B], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 20.0, 10.0, 20.0, 30.0]}
+        bp_y: {generator: [A, A, A, B, B, B], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 50.0, 140.0, 100.0, 130.0, 200.0]}
+      both: {objective: 155.0}
+    a-dimension-with-no-labels-keeps-its-own-message:
+      why: A curve cannot be short of a breakpoint no one declared, so a complete one meets the message that names the labels.
+      sources:
+        bp_x: {generator: [A, A, B, B], bp: [0, 1, 0, 1], value: [0.0, 20.0, 10.0, 20.0]}
+        bp_y: {generator: [A, A, B, B], bp: [0, 1, 0, 1], value: [0.0, 140.0, 100.0, 130.0]}
+      both: {raises: DataError, says: has no labels}

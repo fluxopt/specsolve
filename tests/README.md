@@ -83,7 +83,7 @@ A case holds:
 | `solver`, `options`, `over`, `lp`, `tolerance`, `xfail` | which solver and how; `over:` makes a solve a sweep; `lp: true` re-solves the written file; the relative tolerance is 1e-9 unless stated, and `0` compares exactly; `xfail` is the reason a filed bug still fails |
 | one call | `check`, `build`, `solve`, `both` for the two lanes, or `evaluate`, holding what it gives |
 
-What a call gives is a refusal (`raises` with `says`, `matches`, `unsaid`), a
+What a call gives is a refusal (`raises` with `says`, `matches`, `unsaid`, or the whole `message`), a
 warning (`warns`), the model (`rows`, `columns`), the answer (`status`,
 `termination`, `objective`, `primal`, `dual`, `expression`), a sweep (`keys`,
 `objectives`), the reference lane (`linopy`), or for `evaluate`, the

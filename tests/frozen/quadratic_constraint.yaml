@@ -13,6 +13,11 @@ row:
       solver: gurobi
       tolerance: 1.0e-06
       solve: {objective: 8.0}
+    the-optimum-is-the-one-done-by-hand/at-equal-factors:
+      why: The factors are 2 each, to a looser tolerance than the objective, since the search closes a gap and not a point.
+      solver: gurobi
+      tolerance: 0.001
+      solve: {primal: {p: [2.0, 2.0], q: [2.0, 2.0]}}
     a-quadratic-row-whose-pairs-all-cancel-reaches-gurobi/a-linear-term-beside-the-cancelled-pairs:
       why: A row of a quadratic constraint whose every pair is zero is still a row the sink loads, here by its linear term.
       patch:

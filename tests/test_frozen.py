@@ -39,7 +39,7 @@ STATED = {'status': 'status', 'termination': 'termination_condition'}
 #: The tables a solve can be read by, each by the method that reads it.
 READS = {'primal': 'primal', 'dual': 'dual', 'expression': 'evaluate'}
 EXPECT_WORDS = frozenset(
-    {'raises', 'says', 'matches', 'unsaid', 'warns', 'rows', 'columns', 'objective', 'objectives'}
+    {'raises', 'says', 'matches', 'unsaid', 'message', 'warns', 'rows', 'columns', 'objective', 'objectives'}
     | {'keys', 'value', 'linopy', *STATED, *READS}
 )
 ERRORS = (specsolve.errors, mathspec.errors, builtins)
@@ -154,13 +154,15 @@ def _refused(expect: dict[str, Any], call: Any) -> None:
 
 
 def _worded(expect: dict[str, Any], message: str) -> None:
-    """*message* says each thing the case lists, matches each pattern, and leaves unsaid what it must."""
+    """*message* says each thing the case lists, matches each pattern, leaves unsaid what it must, and is the case's whole message."""
     for words in _listed(expect.get('says')):
         assert words in message, f'the refusal does not say {words!r}: {message}'
     for pattern in _listed(expect.get('matches')):
         assert re.search(pattern, message), f'the refusal does not match {pattern!r}: {message}'
     for words in _listed(expect.get('unsaid')):
         assert words not in message, f'the refusal says {words!r}, which it must not: {message}'
+    if 'message' in expect:
+        assert message == expect['message'].strip(), 'the refusal is this sentence, to the letter'
 
 
 def _listed(value: Any) -> list[Any]:

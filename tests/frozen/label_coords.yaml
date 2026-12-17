@@ -44,6 +44,10 @@ periods:
       why: A key the map sends to two values is refused.
       sources: {period_of: {snapshot: [0, 0, 1, 2], period: [1, 2, 1, 2]}}
       build: {raises: DataError, says: more than once}
+    both-lanes-read-the-same-labels:
+      why: The linopy lane reads the period_of relation as the relational lane does.
+      sources: {period_of: {snapshot: [0, 1, 2], period: [1, 1, 2]}}
+      both: {objective: 6.0}
 
 periods-with-own-sources:
   spec: periods
@@ -79,6 +83,9 @@ unused_target:
     a-relation-may-target-a-dimension-nothing-spans-yet/a-table:
       why: The first build after declaring a relation, before a constraint groups into its target (#488).
       sources: {month: {month: [jan, feb]}}
+      solve: {objective: 10.0}
+    a-relation-may-target-a-dimension-nothing-spans-yet/a-bare-sequence:
+      sources: {month: [jan, feb]}
       solve: {objective: 10.0}
     an-unused-target-still-checks-containment:
       why: A map into a dimension no constraint groups by is checked all the same, on both lanes.
@@ -116,6 +123,24 @@ network:
     a-where-reads-a-relation/a-bare-relation-is-the-partial-case:
       patch: {variables.f.where: recv}
       solve: {primal: {f: {loop: 30.0, ring_a: 10.0, ring_b: 20.0}}}
+    a-where-reads-a-relation/a-relation-against-a-label:
+      patch: {variables.f.where: send == 'north'}
+      solve: {primal: {f: {loop: 30.0, ring_a: 10.0, spur: 40.0}}}
+    a-where-reads-a-relation/two-relations-over-one-dimension:
+      patch: {variables.f.where: send != recv}
+      solve: {primal: {f: {ring_a: 10.0, ring_b: 20.0}}}
+    a-where-reads-a-relation/negated:
+      patch: {variables.f.where: NOT voltage == 220}
+      solve: {primal: {f: {ring_b: 20.0, spur: 40.0}}}
+    a-where-reads-a-relation/conjoined-with-a-pair-comparison:
+      patch: {variables.f.where: voltage == 380 AND send != recv}
+      solve: {primal: {f: {ring_b: 20.0}}}
+    a-where-reads-a-relation/a-condition-read-at:
+      patch: {variables.f.where: 'at(bus == ''north'', by=send[bus])'}
+      solve: {primal: {f: {loop: 30.0, ring_a: 10.0, spur: 40.0}}}
+    a-where-reads-a-relation/read-at-a-partial-relation:
+      patch: {variables.f.where: 'at(bus == ''north'', by=recv[bus])'}
+      solve: {primal: {f: {loop: 30.0, ring_b: 20.0}}}
     a-relation-where-agrees-with-the-oracle/the-two-ring-lines-survive:
       why: A wrong condition still solves, so the lanes must reach one objective on which rows survive (#553).
       patch: {variables.f.where: send != recv}
@@ -123,6 +148,22 @@ network:
     a-relation-where-agrees-with-the-oracle/read-at-conjoined:
       patch: {variables.f.where: 'at(bus == ''north'', by=recv[bus]) AND voltage == 220'}
       both: {objective: 30.0}
+    a-relation-where-agrees-with-the-oracle/negated-over-a-partial-relation:
+      patch: {variables.f.where: NOT send != recv}
+      both: {objective: 70.0}
+    a-relation-where-agrees-with-the-oracle/not-equal-over-a-null-value:
+      why: numpy answers None != 'north' with True, so the linopy lane has to exclude the null itself (#553).
+      patch: {variables.f.where: recv != 'north'}
+      both: {objective: 10.0}
+    a-relation-where-agrees-with-the-oracle/not-equal-between-two-relations:
+      patch: {variables.f.where: recv != send}
+      both: {objective: 30.0}
+    a-relation-where-agrees-with-the-oracle/a-condition-read-at:
+      patch: {variables.f.where: 'at(bus == ''north'', by=send[bus])'}
+      both: {objective: 80.0}
+    a-relation-where-agrees-with-the-oracle/negated-read-at-a-partial-relation:
+      patch: {variables.f.where: 'NOT at(bus == ''south'', by=recv[bus])'}
+      both: {objective: 90.0}
     a-where-on-a-relation-outside-the-entrys-dimensions-is-refused:
       why: A relation is read on the dimension it maps out of, which has to be one of the entry's.
       patch:
@@ -145,6 +186,13 @@ network:
       why: A label no bus carries matches nothing and does not raise, so no f is built.
       patch: {variables.f.where: send == 'atlantis'}
       build: {columns: 0}
+    two-relations-into-different-label-sets-cannot-be-compared/two-targets-of-the-same-dtype:
+      why: One dimension is necessary but not sufficient, since a bus label is never a zone label.
+      patch: {dimensions.zone: {dtype: str}, relations.area: {key: line, values: zone}, variables.f.where: send != area}
+      check: {raises: SpecsolveError, says: over the same dimension}
+    two-relations-into-different-label-sets-cannot-be-compared/two-targets-of-different-dtypes:
+      patch: {dimensions.zone: {dtype: str}, variables.f.where: send != voltage}
+      check: {raises: SpecsolveError, says: over the same dimension}
 
 generators:
   spec:
@@ -181,6 +229,19 @@ generators:
       solve:
         raises: DataError
         says: 'relation ''gen_bus'' has value(s) in ''generator'' that are not ''generator'' labels: ''g9'''
+    a-supplied-relation-agrees-with-the-oracle:
+      why: Both lanes read the relation through tidy_sources, so both see it.
+      both: {objective: 13.0}
+    a-supplied-relation-must-be-what-a-map-is/no-key-column:
+      sources: {gen_bus: {bus: [north]}}
+      solve: {raises: DataError, says: 'must carry a column per column it declares, [''generator'', ''bus'']'}
+    a-supplied-relation-must-be-what-a-map-is/mapped-twice:
+      sources: {gen_bus: {generator: [g1, g1], bus: [north, south]}}
+      solve: {raises: DataError, says: 'maps 1 key(s) more than once: generator=g1'}
+    a-supplied-relation-is-refused-the-same-way-on-both-lanes:
+      why: The checks live in tidy_sources, which both lanes read data through, so one defect is one sentence.
+      sources: {gen_bus: {generator: [g1, g1], bus: [north, south]}}
+      both: {raises: DataError, says: maps 1 key(s) more than once}
 
 generators-with-no_generators:
   spec: generators
@@ -240,3 +301,16 @@ a-supplied-map-does-not-reorder-the-labels-it-joins-onto:
         cost: [1.0, 10.0, 100.0]
         cap: {t: [0, 1, 2], value: [1.0, 0.0, 0.0]}
       solve: {objective: 1.0}
+
+grouped_into_draws:
+  spec:
+    dimensions: {bus: {}, generator: {}}
+    relations: {gen_bus: {key: generator, values: bus}}
+    parameters: {cost: {dims: [generator]}}
+    variables: {p: {dims: [generator], bounds: {lower: 0, upper: 1}}}
+    constraints: {c: {dims: [generator], expression: p <= 1}}
+    objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator, by=gen_bus[bus]), over=bus)'}
+  cases:
+    a-dimension-grouped-into-draws-no-advice:
+      why: by= lands terms on its target, so the target is an axis with nothing declared over it and no warning fires.
+      check:

@@ -50,6 +50,19 @@ per_unit:
         objective.expression: sum(sum(pick, over=unit), over=step)
         variables.pick.where: live AND shift(live, along=step, offset=1)
       both: {objective: 2.0}
+    a-side-of-numbers-alone-is-one-of-the-two-sides:
+      why: '`4.0 <= p_max` compares expressions too, the literal side carries no coordinate, and every cap clears four.'
+      patch: {variables.pick.where: 4.0 <= p_max}
+      tolerance: 1.0e-9
+      both: {objective: 3.0}
+    the-end-a-shift-vacates-is-false-rather-than-wrapped:
+      why: Step 0 is not carried round from the last step; the successors that run are those of `a` at 0 and 1 and of `b` at 1.
+      patch:
+        variables.pick.dims: [unit, step]
+        variables.pick.where: shift(live, along=step, offset=-1)
+        objective.expression: sum(sum(pick, over=unit), over=step)
+      tolerance: 1.0e-9
+      both: {objective: 3.0}
 
 per_unit-with-no_p_min_at_c:
   spec: per_unit
@@ -67,6 +80,11 @@ per_unit-with-no_p_min_at_c:
       why: '`p_min + p_max` has no value where either operand has none; read as a zero it admits every unit, not the two with both rows.'
       patch: {variables.pick.where: p_min + p_max >= 1}
       both: {objective: 2.0}
+    a-side-with-no-value-makes-the-comparison-false:
+      why: A missing row is absence and a comparison over absence admits nothing; read as a zero, `c` would pass `0 <= 5`.
+      patch: {variables.pick.where: p_min <= 0.5 * p_max}
+      tolerance: 1.0e-9
+      both: {objective: 1.0}
 
 everywhere:
   spec:
@@ -85,6 +103,17 @@ everywhere:
     a-where-that-holds-everywhere-builds-the-entry-it-would-without-it:
       why: A variable and a constraint the data leaves dense take the paths of entries with no `where`, and `take` is `cap / (1 + share)`.
       lp: true
+      both:
+        columns: 4
+        rows: 4
+        objective: 4.25
+        primal: {take: {'0,a': 0.5, '0,b': 0.75, '1,a': 1.0, '1,b': 2.0}}
+        expression: {doubled: {'0,a': 1.0, '0,b': 1.5, '1,a': 2.0, '1,b': 4.0}}
+    a-dense-variable-under-a-numeric-missing-is-read-back-with-nothing-to-fill:
+      why: '`missing: 0` fills the coordinates a `where` leaves out, and this one leaves none out.'
+      patch: {variables.take.missing: 0}
+      lp: true
+      tolerance: 1.0e-9
       both:
         columns: 4
         rows: 4

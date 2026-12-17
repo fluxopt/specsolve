@@ -23,15 +23,27 @@ sos1:
       why: The set written out restricts what the set restricts; both lanes and the LP file reach the enumerated optimum.
       lp: true
       both: {objective: 14.0}
+    both-lanes-and-the-enumeration-agree/sos2:
+      patch: {sos.pick.type: 2}
+      lp: true
+      both: {objective: 26.0}
     a-set-over-a-variable-whose-where-holds-everywhere-is-the-set-without-it/sos1:
       why: '`cap > 2 OR cap <= 2` holds at every size though neither side does, so the sets are numbered as with no `where`.'
       patch: {variables.take.where: cap > 2 OR cap <= 2}
       lp: true
       both: {objective: 14.0}
+    a-set-over-a-variable-whose-where-holds-everywhere-is-the-set-without-it/sos2:
+      patch: {variables.take.where: cap > 2 OR cap <= 2, sos.pick.type: 2}
+      lp: true
+      both: {objective: 26.0}
     the-native-sink-reaches-the-same-optimum/sos1:
       why: Gurobi branches on the set where HiGHS is handed it written out, and both give one answer.
       solver: gurobi
       solve: {objective: 14.0}
+    the-native-sink-reaches-the-same-optimum/sos2:
+      patch: {sos.pick.type: 2}
+      solver: gurobi
+      solve: {objective: 26.0}
     a-set-on-a-sink-with-no-concept-is-refused-naming-the-expansion:
       why: Nothing is rewritten at the handoff; the way past is the expansion, which the sos1 case above solves, or another sink.
       solve: {raises: SpecsolveError, says: [special-ordered sets, expand(), gurobi]}
@@ -64,6 +76,9 @@ sos1:
     a-malformed-set-is-a-load-error-naming-it/unknown-key:
       patch: {sos: {pick: {type: 1, variable: take, along: size, kind: 1}}}
       check: {raises: LanguageError, says: unknown key 'kind'}
+    a-malformed-set-is-a-load-error-naming-it/open-above:
+      patch: {variables.take.bounds: {lower: 0}}
+      check: {raises: LanguageError, says: has no upper bound}
     a-sos2-set-of-one-member-restricts-nothing:
       why: The lone member of the south's set is left alone rather than linked to a neighbour that does not exist and pinned to zero.
       patch:
