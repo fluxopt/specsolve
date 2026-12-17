@@ -11,7 +11,7 @@ periods:
     load: {snapshot: [0, 1, 2], value: [1.0, 2.0, 3.0]}
     snapshot: {snapshot: [0, 1, 2]}
     period: {period: [1, 2]}
-  cases:
+  contract:
     a-relation-joins-the-flat-namespace:
       why: A parameter cannot take the name of a relation.
       patch: {parameters.period_of: {dims: [snapshot]}}
@@ -51,7 +51,7 @@ periods:
 
 periods-with-own-sources:
   spec: periods
-  cases:
+  contract:
     a-where-reads-a-map-that-leaves-a-label-out:
       why: A label the map has no row for satisfies no comparison over it, so nothing constrains snapshot 2.
       patch: {relations.period_of.missing: absent, constraints.c.where: period_of == 1}
@@ -79,14 +79,7 @@ unused_target:
     month_of: {snapshot: [0, 1, 2], month: [jan, feb, jan]}
     period: {period: [2030, 2050]}
     cap: {period: [2030, 2050], value: [5.0, 5.0]}
-  cases:
-    a-relation-may-target-a-dimension-nothing-spans-yet/a-table:
-      why: The first build after declaring a relation, before a constraint groups into its target (#488).
-      sources: {month: {month: [jan, feb]}}
-      solve: {objective: 10.0}
-    a-relation-may-target-a-dimension-nothing-spans-yet/a-bare-sequence:
-      sources: {month: [jan, feb]}
-      solve: {objective: 10.0}
+  contract:
     an-unused-target-still-checks-containment:
       why: A map into a dimension no constraint groups by is checked all the same, on both lanes.
       sources: {month: {month: [jan]}}
@@ -94,6 +87,14 @@ unused_target:
     an-unused-target-without-labels-is-refused-with-the-true-reason:
       why: The refusal names the missing labels, not data the caller may well have supplied (#488).
       both: {raises: DataError, says: [no labels of its own, Pass the labels of 'month']}
+  edge_cases:
+    a-relation-may-target-a-dimension-nothing-spans-yet/a-table:
+      why: The first build after declaring a relation, before a constraint groups into its target (#488).
+      sources: {month: {month: [jan, feb]}}
+      solve: {objective: 10.0}
+    a-relation-may-target-a-dimension-nothing-spans-yet/a-bare-sequence:
+      sources: {month: [jan, feb]}
+      solve: {objective: 10.0}
 
 network:
   spec:
@@ -115,7 +116,7 @@ network:
     voltage: {line: [ring_a, ring_b, loop, spur], kv: [220, 380, 220, 380]}
     cap: {line: [ring_a, ring_b, loop, spur], value: [10.0, 20.0, 30.0, 40.0]}
     price: {line: [ring_a, ring_b, loop, spur], value: [1.0, 1.0, 1.0, 1.0]}
-  cases:
+  contract:
     a-where-reads-a-relation/a-relation-into-an-int-dimension:
       why: A where reads a relation as a comparison, a bare name or at(), and a line the map leaves out satisfies none (#553).
       patch: {variables.f.where: voltage == 220}
@@ -208,7 +209,7 @@ generators:
     load: {bus: [north, south], value: [5.0, 4.0]}
     generator: [g1, g2, g3]
     gen_bus: {generator: [g1, g2], bus: [north, south]}
-  cases:
+  contract:
     a-map-is-not-a-column-of-the-labels-it-runs-over:
       why: A labels table may carry stray columns, but one named after a relation over it is a map somebody meant to supply.
       sources: {generator: {generator: [g1, g2, g3], gen_bus: [south, north, null]}}
@@ -249,7 +250,7 @@ generators-with-no_generators:
     bus: [north, south]
     cost: {generator: [g1, g2, g3], value: [1.0, 2.0, 0.5]}
     load: {bus: [north, south], value: [5.0, 4.0]}
-  cases:
+  contract:
     a-map-alone-does-not-say-which-labels-exist:
       why: A map may omit labels and its order is whatever was typed, so it never supplies the labels of the dimension it is over.
       sources: {gen_bus: {generator: [g1, g2], bus: [north, south]}}
@@ -274,7 +275,7 @@ two_maps:
     load: {bus: [north, south], value: [1.0, 2.0]}
     line_from: {line: [l1, l2], bus: [south, north]}
     line_to: {line: [l1, l2], bus: [north, south]}
-  cases:
+  contract:
     two-maps-into-one-target-each-take-their-own-key:
       why: Two relations of identical schema are told apart by the key they arrive under.
       solve: {objective: 3.0}
@@ -291,7 +292,7 @@ a-supplied-map-does-not-reorder-the-labels-it-joins-onto:
     variables: {x: {dims: [t], bounds: {lower: 0, upper: cap}}}
     constraints: {c: {dims: [t], expression: x >= cap}}
     objective: {sense: minimize, expression: 'sum(x * cost, over=t)'}
-  cases:
+  contract:
     a-supplied-map-does-not-reorder-the-labels-it-joins-onto:
       why: A positional parameter is placed against the labels after the map is joined on, and the join may not move them.
       sources:
@@ -310,7 +311,7 @@ grouped_into_draws:
     variables: {p: {dims: [generator], bounds: {lower: 0, upper: 1}}}
     constraints: {c: {dims: [generator], expression: p <= 1}}
     objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator, by=gen_bus[bus]), over=bus)'}
-  cases:
+  contract:
     a-dimension-grouped-into-draws-no-advice:
       why: by= lands terms on its target, so the target is an axis with nothing declared over it and no warning fires.
       check:

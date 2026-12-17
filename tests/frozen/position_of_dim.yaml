@@ -18,7 +18,7 @@ seeded:
     soc_initial: 20.0
     inflow: {snapshot: [4, 5, 6], value: [5.0, 5.0, 5.0]}
     price: {snapshot: [4, 5, 6], value: [1.0, 2.0, 3.0]}
-  cases:
+  contract:
     a-boundary-survives-the-snapshots-being-relabelled:
       why: On snapshots that start at 4 the seeded row ties the first level to soc_initial, so 35 units exist and all leave last.
       lp: true
@@ -35,12 +35,6 @@ seeded:
     a-position-no-coordinate-occupies-is-an-error-at-bind/past-the-start:
       patch: {constraints.soc_start.where: position(snapshot) == -4}
       both: {raises: DataError, says: which has 3 coordinate(s)}
-    a-position-along-a-dimension-the-entry-lacks-is-refused:
-      why: '`position(dim)` yields an integer, so the dimension rule every where-comparison meets is the one that speaks.'
-      patch: {dimensions.other: {dtype: int, ordered: true}, constraints.soc_start.where: position(other) == 0}
-      check:
-        raises: SpecsolveError
-        says: where-dimension 'other' reads dims ['other'] outside the declared dims ['snapshot']
     the-label-that-happens-to-be-first-is-not-the-rule:
       why: The clause names the position, so the same model with the snapshots at 0..2 gives the same answer.
       sources:
@@ -50,10 +44,17 @@ seeded:
       lp: true
       tolerance: 1.0e-9
       both: {objective: 105.0}
+  refusals:
+    a-position-along-a-dimension-the-entry-lacks-is-refused:
+      why: '`position(dim)` yields an integer, so the dimension rule every where-comparison meets is the one that speaks.'
+      patch: {dimensions.other: {dtype: int, ordered: true}, constraints.soc_start.where: position(other) == 0}
+      check:
+        raises: SpecsolveError
+        says: where-dimension 'other' reads dims ['other'] outside the declared dims ['snapshot']
 
 seeded-with-own-sources:
   spec: seeded
-  cases:
+  contract:
     the-hardcoded-label-is-what-this-replaces:
       why: A clause naming the label seeds no row on the relabelled snapshots, and solves to 420 against the true 105 (#707).
       patch: {constraints.soc_start.where: snapshot == 0}
@@ -71,7 +72,7 @@ position_of_dim_pinned:
     period_of: {snapshot: [10, 11, 20, 21, 22], period: [0, 0, 1, 1, 1]}
     period: {period: [0, 1]}
     price: {snapshot: [10, 11, 20, 21, 22, 99], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}
-  cases:
+  contract:
     each-group-is-seeded-at-its-own-first-position/grouped:
       why: A position counts inside each group, so the boundary is each period's first snapshot and not the first of all.
       patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) == 0'}
@@ -98,6 +99,15 @@ position_of_dim_pinned:
     by-takes-a-relation/by-nothing:
       patch: {constraints.pin.where: 'position(snapshot, within=nowhere[period]) == 0'}
       check: {raises: LanguageError, says: 'position(within=nowhere[...]) does not name a relation'}
+    a-negative-position-is-each-group-s-last:
+      why: With periods of different lengths no single position is the last of both, and -1 per group is.
+      patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) == -1'}
+      both: {primal: {soc: {10: 0.0, 11: 5.0, 20: 0.0, 21: 0.0, 22: 5.0, 99: 0.0}}}
+    a-coordinate-in-no-group-has-no-boundary/everything:
+      why: Snapshot 99 maps nowhere, so a condition every grouped position meets still places no row on it.
+      patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) >= 0'}
+      both: {primal: {soc: {10: 5.0, 11: 5.0, 20: 5.0, 21: 5.0, 22: 5.0, 99: 0.0}}}
+  refusals:
     a-relation-over-another-dimension-carries-no-position:
       why: A relation over another dimension names groups no row of this one is in, so there is no position within one.
       patch:
@@ -109,6 +119,7 @@ position_of_dim_pinned:
       why: Position 2 exists in the three-snapshot period and not in the two-snapshot one, which would go unseeded.
       patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) == 2'}
       solve: {raises: DataError, says: 1 of them are shorter than that}
+  edge_cases:
     two-positions-in-one-condition-are-two-boundaries:
       why: Each comparison reads its own position, so a group's interior is the one snapshot after its first and before its last (#2368).
       patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) > 0 AND position(snapshot, within=period_of[period]) != -1'}
@@ -118,14 +129,6 @@ position_of_dim_pinned:
       patch: {dimensions.season: {dtype: str}, relations.calendar: {key: snapshot, values: [period, season], missing: absent}, constraints.pin.where: 'position(snapshot, within=calendar[period]) == 0 OR position(snapshot, within=calendar[season]) == 0'}
       sources: {calendar: {snapshot: [10, 11, 20, 21, 22], period: [0, 0, 1, 1, 1], season: [w, w, w, s, s]}, season: {season: [w, s]}}
       both: {primal: {soc: {10: 5.0, 11: 0.0, 20: 5.0, 21: 5.0, 22: 0.0, 99: 0.0}}}
-    a-negative-position-is-each-group-s-last:
-      why: With periods of different lengths no single position is the last of both, and -1 per group is.
-      patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) == -1'}
-      both: {primal: {soc: {10: 0.0, 11: 5.0, 20: 0.0, 21: 0.0, 22: 5.0, 99: 0.0}}}
-    a-coordinate-in-no-group-has-no-boundary/everything:
-      why: Snapshot 99 maps nowhere, so a condition every grouped position meets still places no row on it.
-      patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) >= 0'}
-      both: {primal: {soc: {10: 5.0, 11: 5.0, 20: 5.0, 21: 5.0, 22: 5.0, 99: 0.0}}}
 
 a-relation-over-another-dimension-cannot-partition-a-translation:
   spec:
@@ -140,7 +143,7 @@ a-relation-over-another-dimension-cannot-partition-a-translation:
         dims: [snapshot]
         expression: soc == shift(soc, along=snapshot, offset=1, edge='wrap', within=plant_season[season]) + inflow - release
     objective: {sense: maximize, expression: 'sum(release * price, over=snapshot)'}
-  cases:
+  refusals:
     a-relation-over-another-dimension-cannot-partition-a-translation:
       why: within= groups the axis being stepped along, or no coordinate has a neighbour in a group.
       check: {raises: SpecsolveError, says: '''plant_season'' has no key column over ''snapshot'''}

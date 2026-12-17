@@ -15,7 +15,7 @@ dispatch:
       scenario: [low, low, low, low, mid, mid, mid, mid, high, high, high, high]
       snapshot: [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
       value: [5.0, 6.0, 7.0, 8.0, 10.0, 11.0, 12.0, 13.0, 15.0, 16.0, 17.0, 18.0]
-  cases:
+  contract:
     an-axis-naming-a-column-no-source-carries-says-so:
       why: A label sweep reads its labels off the sources, so an axis no source carries has nothing to cut.
       over: {each: label, dim: draw}
@@ -40,12 +40,6 @@ dispatch:
       why: A query engine reads Specsolve_run as specsolve_run, so the reserved prefix is refused in any letter case.
       over: {each: label, dim: scenario, key_name: specsolve_case}
       solve: {raises: SpecsolveError, says: key_name='specsolve_case' starts with 'specsolve_'}
-    a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/Specsolve_case:
-      over: {each: label, dim: scenario, key_name: Specsolve_case}
-      solve: {raises: SpecsolveError, says: key_name='Specsolve_case' starts with 'specsolve_'}
-    a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/SPECSOLVE_CASE:
-      over: {each: label, dim: scenario, key_name: SPECSOLVE_CASE}
-      solve: {raises: SpecsolveError, says: key_name='SPECSOLVE_CASE' starts with 'specsolve_'}
     a-key-that-collides-with-a-fixed-column-is-refused/value:
       why: A key named like a column every table or the record carries would replace that column rather than join it.
       over: {each: label, dim: scenario, key_name: value}
@@ -75,6 +69,13 @@ dispatch:
     a-key-named-like-a-metrics-column-is-refused-before-a-slice-is-solved/build_seconds:
       over: {each: label, dim: scenario, key_name: build_seconds}
       solve: {raises: SpecsolveError, matches: key_name='build_seconds' .* column}
+  refusals:
+    a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/Specsolve_case:
+      over: {each: label, dim: scenario, key_name: Specsolve_case}
+      solve: {raises: SpecsolveError, says: key_name='Specsolve_case' starts with 'specsolve_'}
+    a-slice-key-with-the-reserved-prefix-is-refused-in-any-letter-case/SPECSOLVE_CASE:
+      over: {each: label, dim: scenario, key_name: SPECSOLVE_CASE}
+      solve: {raises: SpecsolveError, says: key_name='SPECSOLVE_CASE' starts with 'specsolve_'}
     a-taken-key-name-is-refused-before-the-sources-are-sliced/a-label-no-source-carries:
       why: The key name is refused before the axis reads a source, so a source it would refuse does not hide it (#2369).
       over: {each: label, dim: draw, key_name: snapshot}
@@ -88,7 +89,7 @@ dispatch-with-one_load:
     cost: {generator: [wind, gas], value: [1.0, 50.0]}
     snapshot: [0, 1, 2, 3]
     load: {snapshot: [0, 1, 2, 3], value: [5.0, 6.0, 7.0, 8.0]}
-  cases:
+  contract:
     a-window-over-a-dimension-not-declared-ordered-is-refused:
       why: A window is a run of consecutive labels, and only an ordered dimension says which labels are consecutive.
       patch: {dimensions.snapshot: {dtype: int}}
@@ -187,7 +188,7 @@ window:
     snapshot: [0, 1, 2, 3, 4, 5, 6, 7]
     load: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7], value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0]}
     soc_initial: {value: [0.0]}
-  cases:
+  contract:
     a-budget-over-the-whole-windowed-dimension-is-refused-with-the-change-that-would-lift-it:
       why: A sum over every snapshot couples every window, and the refusal names the rolling form that windows.
       patch: {constraints.extra: {dims: [], expression: 'sum(discharge, over=snapshot) <= 100'}}
@@ -236,17 +237,6 @@ window:
       sources: {delay: {generator: [wind, gas], value: [-1, -3]}}
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 3}
       solve: {keys: [0, 4]}
-    a-reach-a-relation-decides-is-refused-with-the-relation-named:
-      why: A shift within the groups of a relation reaches as far as the groups do, which the driver does not compute.
-      patch:
-        dimensions.day: {dtype: int, ordered: true}
-        relations.day_of: {key: snapshot, values: day}
-        parameters.day_cap: {dims: [day]}
-        constraints.extra:
-          dims: [snapshot, generator]
-          expression: p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0) - at(day_cap, by=day_of[day])
-      over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
-      solve: {raises: SpecsolveError, says: 'constraint ''extra'': through the relation ''day_of'''}
     a-window-over-a-dimension-the-spec-does-not-declare-is-refused-by-name:
       why: A window cuts a declared dimension, and the refusal names the near miss and the axis for a column of the data.
       over: {each: window, dim: snapshots, horizon: 4, lookahead: 0}
@@ -288,6 +278,18 @@ window:
         load: {snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 99], value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 1.0]}
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
       solve: {raises: DataError, says: label(s) in dimension 'snapshot' that are not labels}
+  refusals:
+    a-reach-a-relation-decides-is-refused-with-the-relation-named:
+      why: A shift within the groups of a relation reaches as far as the groups do, which the driver does not compute.
+      patch:
+        dimensions.day: {dtype: int, ordered: true}
+        relations.day_of: {key: snapshot, values: day}
+        parameters.day_cap: {dims: [day]}
+        constraints.extra:
+          dims: [snapshot, generator]
+          expression: p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0) - at(day_cap, by=day_of[day])
+      over: {each: window, dim: snapshot, horizon: 4, lookahead: 0}
+      solve: {raises: SpecsolveError, says: 'constraint ''extra'': through the relation ''day_of'''}
 
 window-with-span12:
   spec: window
@@ -300,7 +302,7 @@ window-with-span12:
       snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
       value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
     soc_initial: {value: [0.0]}
-  cases:
+  contract:
     an-axis-dict-that-names-no-axis-is-refused-with-the-keys-it-takes/no-each:
       why: An axis given as plain data names its kind and its keys, and the refusal lists the ones it takes.
       over: {dim: snapshot}
@@ -329,9 +331,6 @@ window-with-span12:
     a-carry-that-cannot-line-up-says-so-before-anything-solves/parameter-over-more-than-the-variable:
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {p_max: soc}}
       solve: {raises: SpecsolveError, says: cannot line up}
-    a-carry-that-cannot-line-up-says-so-before-anything-solves/a-name-neither-side-declares:
-      over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: nope}}
-      solve: {raises: SpecsolveError, says: does not declare}
     a-carry-that-cannot-line-up-says-so-before-anything-solves/a-window-carrying-a-whole-table-over-the-dimension-it-windows:
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {load: soc}}
       solve:
@@ -348,6 +347,10 @@ window-with-span12:
           value: [5.0, 9.0, 30.0, 40.0, 6.0, 10000.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc}}
       solve: {raises: SpecsolveError, matches: slice 4 .*infeasible, says: slice 8}
+  refusals:
+    a-carry-that-cannot-line-up-says-so-before-anything-solves/a-name-neither-side-declares:
+      over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: nope}}
+      solve: {raises: SpecsolveError, says: does not declare}
     a-taken-key-name-is-refused-before-the-sources-are-sliced/a-horizon-list-that-stops-short:
       why: The key name is refused before the axis reads a source, so a source it would refuse does not hide it (#2369).
       over: {each: window, dim: snapshot, horizon: [3, 4], lookahead: 0, key_name: value}
@@ -369,11 +372,12 @@ window-with-unseeded:
     load:
       snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
       value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
-  cases:
+  contract:
     a-carry-with-no-seed-says-the-first-slice-needs-one:
       why: A carry writes its parameter from the second slice on, so the first needs a value and the refusal says so.
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc}}
       solve: {raises: SpecsolveError, says: carry writes 'soc_initial' from the second slice on}
+  refusals:
     every-carry-is-checked-against-the-spec-before-any-against-its-seed:
       why: A carry that names no variable is refused ahead of an earlier carry with no seed (#2369).
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc, p_max: nope}}
@@ -385,7 +389,7 @@ window-with-static:
     generator: {generator: [wind, gas]}
     p_max: {generator: [wind, gas], value: [10.0, 100.0]}
     cost: {generator: [wind, gas], value: [1.0, 50.0]}
-  cases:
+  contract:
     a-window-needs-the-labels-a-single-solve-needs:
       why: The labels a window cuts are the dimension's own, so a sweep with no labels for it is refused.
       sources:
@@ -410,7 +414,7 @@ myopic:
     cost: {generator: [wind, gas], value: [1.0, 50.0]}
     existing: {generator: [wind, gas], value: [0.0, 0.0]}
     demand: {period: [1, 2, 3], value: [10.0, 25.0, 40.0]}
-  cases:
+  contract:
     a-source-short-of-a-coordinate-of-the-axis-is-reported:
       why: A cost that stops at period 2 leaves period 3 free, and the warning names the source, the label and a source that has it.
       patch: {parameters.cost.missing: 0}
@@ -465,7 +469,7 @@ stores:
       snapshot: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
       value: [5.0, 9.0, 30.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
     soc_initial: {value: [0.0]}
-  cases:
+  contract:
     a-carry-that-cannot-line-up-says-so-before-anything-solves/a-window-collapsing-a-dimension-that-is-not-its-own:
       why: Whether a carry lines up is answerable from its two entries and the axis, which advances along one dimension.
       patch: {parameters.budget: {dims: []}, variables.built: {dims: [storage], bounds: {lower: 0, upper: 100}}}

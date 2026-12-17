@@ -5,7 +5,7 @@ one_dimension:
     parameters: {cap: {dims: [d]}}
     variables: {x: {dims: [d], bounds: {lower: 0, upper: cap}}}
     objective: {sense: maximize, expression: sum(x)}
-  cases:
+  contract:
     labels-of-another-type-than-the-declared-dtype-are-refused/int-given-strings:
       why: The refusal names the dimension, the type given and the type declared, str where the spec declares none.
       sources: {d: {d: ['1', '2']}, cap: {d: ['1', '2'], value: [1.0, 2.0]}}

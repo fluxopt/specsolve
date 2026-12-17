@@ -7,7 +7,7 @@ capped:
     constraints: {c: {dims: [f], expression: x <= cap}}
     objective: {sense: maximize, expression: sum(x)}
   sources: {f: [a, b], cap: {f: [a], value: [4.0]}}
-  cases:
+  contract:
     a-parameter-short-of-a-row-is-refused-by-default-and-the-coordinate-is-named:
       why: With no missing value every coordinate needs a row, and the refusal names the declarations that accept the gap.
       both: {raises: DataError, says: [parameter 'cap' has no row at f=b, 'missing: absent']}
@@ -56,7 +56,7 @@ capped:
 
 capped-with-own-sources:
   spec: capped
-  cases:
+  contract:
     a-relation-short-of-a-key-is-refused-by-default-and-the-key-is-named:
       why: A map with no missing value has a row for every key, so a unit on no bus is refused on both lanes.
       patch:

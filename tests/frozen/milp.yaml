@@ -6,7 +6,7 @@ one_integer:
     variables: {v: {dims: [g], bounds: {lower: lo, upper: hi}, domain: integer}}
     constraints: {c: {dims: [g], expression: v <= 1.5}}
     objective: {sense: minimize, expression: sum(v)}
-  cases:
+  edge_cases:
     an-integer-variable-reads-its-bounds-as-whole-numbers/a-fractional-lower-bound-rounds-up:
       why: HiGHS answered a lower bound of -0.5 as optimal with no feasible values, and the linopy lane as -0.5 (#2048).
       sources: {g: [g3], lo: -0.5, hi: 10.0}

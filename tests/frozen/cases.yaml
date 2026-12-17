@@ -6,7 +6,7 @@ cases_capped_by_region:
     flag: {t: [0, 1, 2, 3], value: [true, false, true, false]}
     hi: {t: [0, 2], value: [40.0, 60.0]}
     cost: {t: [0, 1, 2, 3], value: [1.0, 1.0, 1.0, 1.0]}
-  cases:
+  contract:
     a-constant-side-is-asked-for-data-only-where-its-region-applies/every-flagged-step-has-a-cap:
       why: hi is the flagged region's cap, so it answers for that region and is never asked about the rest.
       both: {objective: 110.0}
@@ -14,10 +14,6 @@ cases_capped_by_region:
       why: hi is the flagged region's cap, so it answers for that region and is never asked about the rest.
       sources: {hi: {t: [0, 1, 2, 3], value: [40.0, 9.0, 60.0, 9.0]}}
       both: {objective: 110.0}
-    a-missing-row-inside-the-region-reads-as-zero:
-      why: 'hi is missing: 0, so the flagged step it has no row at, t=2, caps at 0 on both lanes.'
-      sources: {hi: {t: [0], value: [40.0]}}
-      both: {objective: 50.0}
     one-parameter-answering-for-two-regions:
       why: hi caps the flagged steps and, doubled, the rest, which is one name owed two answers.
       patch:
@@ -27,6 +23,15 @@ cases_capped_by_region:
           otherwise: 0
       sources: {hi: {t: [0, 1, 2, 3], value: [40.0, 10.0, 60.0, 20.0]}}
       both: {objective: 160.0}
+    a-divisor-inside-a-region-that-a-missing-row-makes-zero-is-refused-at-load:
+      why: 'missing: 0 under a divisor is refused by mathspec before any data arrives, region or not.'
+      patch: {parameters.rate: {dims: [t], missing: 0}, expressions.cap.cases.flagged.expression: hi / rate}
+      build: {raises: SchemaError, says: 'the divisor contains ''rate'', which is declared missing: 0'}
+  edge_cases:
+    a-missing-row-inside-the-region-reads-as-zero:
+      why: 'hi is missing: 0, so the flagged step it has no row at, t=2, caps at 0 on both lanes.'
+      sources: {hi: {t: [0], value: [40.0]}}
+      both: {objective: 50.0}
     a-region-whose-condition-reads-no-dimension/a-region-that-is-everywhere:
       why: A scalar when names no coordinate set to cut the region down by; true, the region takes every step and hi caps each.
       patch:
@@ -51,10 +56,6 @@ cases_capped_by_region:
       patch: {parameters.rate: {dims: [t], missing: 1}, expressions.cap.cases.flagged.expression: hi / rate}
       sources: {rate: {t: [0], value: [2.0]}}
       both: {objective: 90.0}
-    a-divisor-inside-a-region-that-a-missing-row-makes-zero-is-refused-at-load:
-      why: 'missing: 0 under a divisor is refused by mathspec before any data arrives, region or not.'
-      patch: {parameters.rate: {dims: [t], missing: 0}, expressions.cap.cases.flagged.expression: hi / rate}
-      build: {raises: SchemaError, says: 'the divisor contains ''rate'', which is declared missing: 0'}
 
 cases_capped_by_region-with-summed:
   spec: cases_capped_by_region
@@ -64,7 +65,7 @@ cases_capped_by_region-with-summed:
     hi: {t: [0, 0, 2, 2], g: [u, v, u, v], value: [30.0, 10.0, 30.0, 30.0]}
     cost: {t: [0, 1, 2, 3], value: [1.0, 1.0, 1.0, 1.0]}
     g: [u, v]
-  cases:
+  edge_cases:
     a-region-narrows-what-a-summed-constant-side-owes:
       why: hi owes two coordinates per flagged step and none for the rest; the flagged steps cap at 30+10 and 30+30.
       patch:
@@ -89,7 +90,7 @@ a-cased-quantity-summed-onto-a-constant-side-builds:
     expressions: {bound: {dims: [k, t], cases: {a: {when: k == 'a', expression: hi}}, otherwise: lo}}
     constraints: {cap: {dims: [k], expression: 'x <= sum(bound, over=t)'}}
     objective: {sense: maximize, expression: 'sum(x, over=k)'}
-  cases:
+  edge_cases:
     a-cased-quantity-summed-onto-a-constant-side-builds:
       why: A region's claim survives the reduction that keeps the dimensions it reads; k=a caps at 5+6 and k=b at 3+4.
       sources:
@@ -109,7 +110,7 @@ cases_carried_in:
     first_step: {g: [base, peak], value: [70.0, 55.0]}
     cost: {g: [base, peak], value: [12.0, 45.0]}
     load: {t: [0, 1, 2, 3], value: [90.0, 60.0, 60.0, 60.0]}
-  cases:
+  contract:
     a-region-is-read-and-its-own-data-decides-the-answer/peak-starts-cold:
       why: 'boundary: peak was off before the first snapshot, so it may start at first_step 55.'
       sources: {switchable: {g: [base, peak], value: [false, true]}, before: {g: [base, peak], value: [1.0, 0.0]}}
@@ -133,7 +134,7 @@ outage_flow:
       outage_s: {dims: [outage], expression: 'at(monitored, by=outage_line[line])'}
     constraints: {after: {dims: [line, outage], expression: monitored + share * outage_s <= cap}}
     objective: {sense: maximize, expression: 'sum(s, over=line)'}
-  cases:
+  edge_cases:
     a-region-worth-zero-read-through-a-pullback-owes-nothing:
       why: The otherwise 0 adds nothing anywhere, so no row is short of it; a out puts half its flow on b, and s_a at 10 leaves s_b 5.
       sources:
@@ -153,7 +154,7 @@ a-variable-read-inside-a-region-and-outside-it-is-absent-where-it-is:
     expressions: {e: {dims: [t], cases: {late: {when: t >= 2, expression: p}}, otherwise: 0}}
     constraints: {floor: {dims: [t], expression: e + p >= 1}}
     objective: {sense: minimize, expression: 'sum(p, over=t)'}
-  cases:
+  edge_cases:
     a-variable-read-inside-a-region-and-outside-it-is-absent-where-it-is:
       why: At t=0 p is absent, so the row p + p >= 1 is too; the region's p admits t=0 only because the region does not claim it (#2323).
       sources: {t: [0, 1, 2, 3], has_p: {t: [0, 1, 2, 3], value: [false, true, true, true]}}
@@ -166,7 +167,7 @@ a-read-through-a-cased-divisor-whose-otherwise-is-missing-zero-is-refused-at-loa
     variables: {v: {dims: [h], bounds: {lower: 0, upper: 1}}}
     expressions: {e: {dims: [h], cases: {flagged: {when: a > 0, expression: a}}, otherwise: b}}
     objective: {sense: maximize, expression: sum(v)}
-  cases:
+  refusals:
     a-read-through-a-cased-divisor-whose-otherwise-is-missing-zero-is-refused-at-load:
       why: '`b` answers where `a` is not positive and is `missing: 0`, so a read of `v / e` is refused at load.'
       sources: {h: [1, 2, 3], a: {h: [1, 2, 3], value: [2.0, -1.0, -1.0]}, b: {h: [2], value: [4.0]}}
@@ -182,7 +183,7 @@ an-expression-read-from-a-solve-keeps-the-dimension-only-a-region-that-claims-no
     variables: {v: {dims: [h, g], bounds: {lower: 0, upper: 5}}}
     expressions: {e: {dims: [g, h], cases: {flat: {when: 'on', expression: '0.5'}}, otherwise: v}}
     objective: {sense: maximize, expression: sum(v)}
-  cases:
+  edge_cases:
     an-expression-read-from-a-solve-keeps-the-dimension-only-a-region-that-claims-nothing-spans:
       why: '`flat` claims every step, so `otherwise`, the one region over `g`, claims none, and a read still has `g`.'
       sources: {g: [a, b], h: [7], 'on': {h: [7], value: [true]}, w: {h: [7, 7], g: [a, b], value: [1.0, 2.0]}}
@@ -193,7 +194,7 @@ a-calculation-evaluated-without-a-solve-keeps-the-dimension-only-a-region-that-c
     dimensions: {g: {}, h: {dtype: int, ordered: true}}
     parameters: {'on': {dims: [h], dtype: bool}, w: {dims: [h, g]}}
     expressions: {e: {dims: [g, h], cases: {flat: {when: 'on', expression: '0.5'}}, otherwise: w}}
-  cases:
+  edge_cases:
     a-calculation-evaluated-without-a-solve-keeps-the-dimension-only-a-region-that-claims-nothing-spans:
       why: '`flat` claims every step, so `otherwise`, the one region over `g`, claims none, and a read still has `g`.'
       sources: {g: [a, b], h: [7], 'on': {h: [7], value: [true]}, w: {h: [7, 7], g: [a, b], value: [1.0, 2.0]}}

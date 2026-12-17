@@ -6,7 +6,7 @@ a-gap-in-a-scalar-parameter-is-refused-on-both-lanes:
     variables: {x: {dims: [f], bounds: {lower: 0, upper: 1}}}
     constraints: {k: {dims: [f], expression: x <= 1}}
     objective: {sense: maximize, expression: sum(x * rate)}
-  cases:
+  contract:
     a-gap-in-a-scalar-parameter-is-refused-on-both-lanes:
       why: A parameter with no dimensions attaches one value, and one value that is a gap is still a gap.
       sources: {f: [a, b], rate: {value: [null]}}
@@ -20,7 +20,7 @@ position:
     constraints: {c: {dims: [g, t], expression: 'shift(x, along=t, offset=lead, edge=0) >= demand'}}
     objective: {sense: minimize, expression: sum(x)}
   sources: {t: [0, 1, 2], g: [a], demand: {g: [a, a, a], t: [0, 1, 2], value: [0.0, 2.0, 3.0]}}
-  cases:
+  contract:
     a-parameter-declared-int-takes-no-float-column-so-a-fraction-cannot-arrive:
       why: A parameter declared int takes an integer column, which has no fraction to hold.
       sources: {lead: {g: [a], value: [1.5]}}
@@ -37,7 +37,7 @@ whole-numbers-serve-a-parameter-declared-float:
     variables: {x: {dims: [g], bounds: {lower: 0, upper: 1}}}
     constraints: {k: {dims: [], expression: 'sum(x, over=g) <= 9'}}
     objective: {sense: minimize, expression: sum(x * cost)}
-  cases:
+  contract:
     whole-numbers-serve-a-parameter-declared-float:
       why: An integer column serves a parameter declared float on both lanes, the one widening.
       sources: {g: [a, b], cost: {g: [a, b], value: [1, 2]}}
@@ -50,7 +50,7 @@ flag:
     variables: {x: {dims: [g], where: active, bounds: {lower: 0, upper: 1}}}
     constraints: {k: {dims: [], expression: 'sum(x, over=g) <= 9'}}
     objective: {sense: maximize, expression: sum(x)}
-  cases:
+  contract:
     a-flag-narrows-by-its-declared-dtype-rather-than-by-its-storage/a-boolean-column:
       why: A boolean column attaches and leaves the inactive generator absent.
       sources: {g: [a, b], active: {g: [a, b], value: [true, false]}}
@@ -71,7 +71,7 @@ a-bare-where-on-a-string-parameter-asks-whether-it-has-a-row:
     variables: {x: {dims: [g], where: fuel, bounds: {lower: 0, upper: 1}}}
     constraints: {k: {dims: [], expression: 'sum(x, over=g) <= 9'}}
     objective: {sense: maximize, expression: sum(x)}
-  cases:
+  contract:
     a-bare-where-on-a-string-parameter-asks-whether-it-has-a-row:
       why: A string parameter is defined wherever it has a row, and only a has one.
       sources: {g: [a, b], fuel: {g: [a], value: [gas]}}
@@ -86,17 +86,18 @@ mapped:
     constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 10'}}
     objective: {sense: maximize, expression: sum(x)}
   sources: {p_max: {g: [w, s], value: [5.0, 5.0]}}
-  cases:
+  contract:
     a-relation-defect-reads-the-same-on-both-lanes/a-map-and-no-labels:
       why: One wording, not two, from the reader both lanes take data through.
       sources: {gen_bus: {g: [w, s], b: [n, e]}}
       both: {raises: DataError, says: has its maps}
-    a-relation-defect-reads-the-same-on-both-lanes/labels-without-the-label-column:
-      sources: {gen_bus: {g: [w, s], b: [n, e]}, g: {gg: [w, s]}}
-      both: {raises: DataError, says: without a 'g' column}
     a-relation-defect-reads-the-same-on-both-lanes/a-map-carried-on-the-labels-it-runs-over:
       sources: {gen_bus: {g: [w, s], b: [n, e]}, g: {g: [w, s], gen_bus: [n, e]}}
       both: {raises: DataError, says: is a relation with a column over 'g'}
+  refusals:
+    a-relation-defect-reads-the-same-on-both-lanes/labels-without-the-label-column:
+      sources: {gen_bus: {g: [w, s], b: [n, e]}, g: {gg: [w, s]}}
+      both: {raises: DataError, says: without a 'g' column}
     the-labels-a-declared-map-is-read-against-are-checked-before-the-read:
       why: The shared reader, not the engine, refuses a labels table without its label column.
       sources: {gen_bus: {g: [w, s], b: [n, e]}, b: {b: [n, e]}, g: {gg: [w, s]}}
@@ -110,7 +111,7 @@ mapped:
 mapped-with-labelled:
   spec: mapped
   sources: {p_max: {g: [w, s], value: [5.0, 5.0]}, g: {g: [w, s]}, b: {b: [n, e]}}
-  cases:
+  contract:
     a-relation-defect-reads-the-same-on-both-lanes/a-map-named-after-itself-and-not-its-target:
       why: One wording, not two, from the reader both lanes take data through.
       sources: {gen_bus: {g: [w, s], gen_bus: [n, e]}}
@@ -129,16 +130,17 @@ mapped-with-labelled:
       why: One wording, not two, from the reader both lanes take data through.
       sources: {gen_bus: {g: [w, s], b: [null, e]}}
       both: {raises: DataError, says: null in 'b'}
-    a-relation-a-label-holds-twice-is-refused-before-it-can-drop-a-row:
-      why: A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts.
-      patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
-      sources: {gen_bus: {g: [w, w, s], b: [null, n, n]}}
-      both: {raises: DataError, says: null in 'b'}
     and-where-the-labels-are-clean-the-bus-caps-both-generators:
       why: Both generators are on the one bus, whose cap of 3 both lanes reach.
       patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
       sources: {gen_bus: {g: [w, s], b: [n, n]}}
       both: {objective: 3.0}
+  refusals:
+    a-relation-a-label-holds-twice-is-refused-before-it-can-drop-a-row:
+      why: A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts.
+      patch: {constraints.k.expression: 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+      sources: {gen_bus: {g: [w, w, s], b: [null, n, n]}}
+      both: {raises: DataError, says: null in 'b'}
 
 priced:
   spec:
@@ -148,7 +150,7 @@ priced:
     constraints: {k: {dims: [f], expression: x <= cap}}
     objective: {sense: maximize, expression: sum(x * cost)}
   sources: {cost: {f: [a, b, c], value: [1.0, 2.0, 3.0]}, cap: {f: [a, b, c], value: [5.0, 5.0, 5.0]}}
-  cases:
+  contract:
     labels-holding-a-label-twice-name-the-labels-and-the-fix/a-bare-sequence:
       why: Two rows give one label two positions, so the refusal names them and the rewrite for the shape that was given.
       sources: {f: [a, b, a, c, b]}
@@ -168,7 +170,7 @@ priced:
 
 priced-with-own-sources:
   spec: priced
-  cases:
+  contract:
     a-source-key-the-model-does-not-declare-is-refused-on-both-lanes:
       why: An undeclared source key is a typo, not something to ignore.
       sources:
@@ -180,7 +182,7 @@ priced-with-own-sources:
 priced-with-two_priced:
   spec: priced
   sources: {cost: {f: [a, c], value: [1.0, 3.0]}, cap: {f: [a, c], value: [5.0, 5.0]}}
-  cases:
+  refusals:
     labels-holding-a-null-are-refused/a-bare-sequence-leading-with-a-null:
       why: A null among a dimension's labels is refused at load, before it can become a coordinate.
       sources: {f: [null, a, c]}
@@ -203,7 +205,7 @@ entities:
     b: {b: [n, e]}
     gen_bus: {g: [w, s], b: [n, e]}
     cap: {g: [w, s], value: [10.0, 20.0]}
-  cases:
+  contract:
     an-entity-table-is-a-dimension-s-labels-columns-and-all:
       why: An undeclared column of a labels table is ignored where an undeclared key is not.
       solve: {objective: 30.0}

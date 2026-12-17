@@ -6,7 +6,7 @@ free_slack:
     variables: {x: {dims: [t], bounds: {lower: 0, upper: cap}}, slack: {dims: [t]}}
     constraints: {limit: {dims: [t], expression: x <= cap}}
     objective: {sense: minimize, expression: 'sum(x + slack, over=t)'}
-  cases:
+  contract:
     the-note-reaches-the-caller-as-a-warning-off-check:
       why: '`check` hands the note to the caller whole: the variable, its open side, the missing constraint, and the word of a solve.'
       check:

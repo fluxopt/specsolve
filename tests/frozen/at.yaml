@@ -9,7 +9,7 @@ dangling:
     constraints: {link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}}
     objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(level, over=component)'}
   sources: {flow: {flow: [f1, f2, f3]}, component_of: {flow: [f1, f2], component: [c1, c1]}, component: [c1, c2]}
-  cases:
+  contract:
     at-through-a-null-relation-takes-the-row-with-it:
       why: A flow mapping nowhere has no value to read, so its row is not built and take[f3] is limited by its own bound (#897).
       both: {objective: 10.0, linopy: {link: {rows: 2, absent: [2]}}}
@@ -20,7 +20,7 @@ dangling:
 
 dangling-with-own-sources:
   spec: dangling
-  cases:
+  contract:
     at-over-a-narrowed-variable-takes-the-row-with-it:
       why: A pullback carries the condition under it and not only the relation's own gaps, so f3 reads an absent level (#968).
       patch: {parameters.usable: {dims: [component]}, variables.level.where: usable > 0}
@@ -39,7 +39,7 @@ a-constant-without-the-looked-up-dimension-is-refused-by-name:
     variables: {x: {dims: [h], bounds: {lower: 0, upper: 1}}}
     constraints: {c: {dims: [k], expression: 'at(x + 3, by=r[h]) <= 5'}}
     objective: {sense: maximize, expression: sum(x)}
-  cases:
+  refusals:
     a-constant-without-the-looked-up-dimension-is-refused-by-name:
       why: A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator.
       sources: {h: [h1], k: [k1, k2], r: {k: [k1, k2], h: [h1, h1]}}
@@ -47,7 +47,7 @@ a-constant-without-the-looked-up-dimension-is-refused-by-name:
 
 pullback_into_shift:
   spec: {dimensions: {flow: {dtype: str}, component: {dtype: str}, t: {dtype: int, ordered: true}, u: {dtype: str}}, relations: {component_of: {key: flow, values: component, missing: absent}}, variables: {level: {dims: [component, t, u], bounds: {lower: 0, upper: 10}}, take: {dims: [flow, t, u], bounds: {lower: 0, upper: 10}}}, constraints: {link: {dims: [flow, t, u], expression: 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)'}}, objective: {sense: maximize, expression: 'sum(sum(sum(take, over=flow), over=t), over=u) - 1000 * sum(sum(sum(level, over=component), over=t), over=u)'}}
-  cases:
+  edge_cases:
     a-pullbacks-absence-reaches-a-shift-that-spans-more-dims:
       why: An absence that arrived before the shift is not the edge, so it is not filled and f3 keeps no row at either t (#987).
       sources: {flow: {flow: [f1, f2, f3]}, component_of: {flow: [f1, f2], component: [c1, c1]}, component: [c1, c2], t: [0, 1], u: [a, b]}
@@ -73,7 +73,7 @@ one-binary-gates-every-flow-of-its-component:
     component: {component: [c1, c2]}
     cost: {flow: [f1, f2, f3], value: [1.0, 2.0, 1.5]}
     oncost: {component: [c1, c2], value: [5.0, 7.0]}
-  cases:
+  contract:
     one-binary-gates-every-flow-of-its-component:
       why: A per-component binary is read on each of that component's flows, so c1 alone runs and gates f1 and f2 (#185).
       solve:
@@ -100,7 +100,7 @@ at-agrees-with-the-oracle-through-a-reduction:
     component: [c1, c2]
     cost: {flow: [f1, f2, f3], value: [1.0, 2.0, 1.5]}
     share: {flow: [f1, f2, f3], value: [1.0, 2.0, 3.0]}
-  cases:
+  edge_cases:
     at-agrees-with-the-oracle-through-a-reduction:
       why: A pullback summed back over flow brings two copies of one column into a row, and they add.
       both: {objective: 3.0}
@@ -119,7 +119,7 @@ at-through-a-pair-the-relation-leaves-out-takes-the-row-with-it:
     placed: {flow: [f1, f2], component: [c1, c1], kind: [k1, k1]}
     component: [c1, c2]
     kind: [k1]
-  cases:
+  edge_cases:
     at-through-a-pair-the-relation-leaves-out-takes-the-row-with-it:
       why: A pullback reads a tuple of labels, so one null anywhere leaves nothing and f3 has no row.
       lp: true

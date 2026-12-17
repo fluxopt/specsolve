@@ -7,7 +7,7 @@ gen_bus:
     variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
     constraints: {capped: {dims: [bus], expression: 'sum(load * p, over=generator, by=gen_bus[bus]) <= cap'}}
     objective: {sense: maximize, expression: sum(p)}
-  cases:
+  contract:
     a-walk-onto-a-dimension-the-operand-carries-is-refused-and-names-the-rewrite:
       why: A join brings the dimension it lands on, so an operand that already carries it is refused.
       check:
@@ -28,11 +28,16 @@ bare:
     connection: {generator: [g1, g1, g2], bus: [a, b, b]}
     limit: {bus: [a, b, c], value: [5.0, 5.0, 5.0]}
     w: {generator: [g1, g2], value: [1.0, 2.0]}
-  cases:
+  contract:
     a-sum-through-a-bare-relation-counts-a-member-in-every-group-it-is-related-to:
       why: g1 is connected to both buses, so its term is in two sums and bus b holds both generators under one limit.
       lp: true
       both: {objective: 5.0}
+    a-bare-relation-holding-a-pair-twice-is-refused:
+      why: A table has each coordinate at most once, and a bare relation's coordinate is the whole row.
+      sources: {connection: {generator: [g1, g1, g2, g1], bus: [a, b, b, a]}}
+      solve: {raises: DataError, says: 'relates 1 tuple(s) more than once: bus=a, generator=g1'}
+  edge_cases:
     a-constant-summed-through-a-bare-relation-reads-zero-where-nothing-reaches:
       why: The weights land on every bus a label reaches, a reads g1 alone, b both, and c the empty sum.
       patch:
@@ -49,10 +54,6 @@ bare:
         objective.expression: sum(x)
       lp: true
       both: {objective: 3.0, primal: {x: {'a,g1': 1.0, 'b,g1': 1.0, 'b,g2': 1.0}}}
-    a-bare-relation-holding-a-pair-twice-is-refused:
-      why: A table has each coordinate at most once, and a bare relation's coordinate is the whole row.
-      sources: {connection: {generator: [g1, g1, g2, g1], bus: [a, b, b, a]}}
-      solve: {raises: DataError, says: 'relates 1 tuple(s) more than once: bus=a, generator=g1'}
 
 two_roles_one_dimension:
   spec:
@@ -70,7 +71,7 @@ two_roles_one_dimension:
     snapshot: [0, 1, 2, 3]
     cover: {start: [0, 0, 1, 1, 2, 2, 3], covered: [0, 1, 1, 2, 2, 3, 3]}
     cost: {snapshot: [0, 1, 2, 3], value: [5.0, 1.0, 1.0, 5.0]}
-  cases:
+  contract:
     both-lanes-carry-a-member-through-a-bare-relation-whose-two-roles-range-over-one-dimension:
       why: start and covered are both snapshots, and the one start made opens the cheapest window, from 1 over 1 and 2.
       tolerance: 1.0e-9
@@ -95,7 +96,7 @@ two_columns_row_by_row:
     ends: {line: [l1, l2, l3], bus0: [a, b, c], bus1: [b, c, c]}
     load: {bus: [a, b, c], value: [0.0, 0.0, 5.0]}
     cost: {bus: [a, b, c], value: [1.0, 2.0, 3.0]}
-  cases:
+  contract:
     a-where-compares-two-columns-of-one-relation-row-by-row:
       why: ends[bus0] != ends[bus1] excludes the self-loop l3 and nothing else.
       solve: {primal: {f: {l1: 5.0, l2: 5.0}}}

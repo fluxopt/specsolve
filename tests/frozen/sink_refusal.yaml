@@ -7,7 +7,7 @@ with_a_set:
     constraints: {total: {dims: [], expression: 'sum(p, over=g) <= 5'}}
     sos: {pick: {variable: p, along: g, type: 1}}
     objective: {sense: minimize, expression: 'sum(p * cost, over=g)'}
-  cases:
+  contract:
     a-set-on-highs-is-refused-before-the-load-naming-the-expansion:
       why: Nothing is rewritten at the handoff, so the refusal names the sinks that take a set and the expansion that writes one out.
       sources: {g: [a, b], cost: {g: [a, b], value: [1.0, 3.0]}}

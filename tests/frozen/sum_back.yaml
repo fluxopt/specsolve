@@ -17,7 +17,7 @@ up_time:
       g: [slow, slow, slow, slow, slow, fast, fast, fast, fast, fast]
       t: [0, 1, 2, 3, 4, 0, 1, 2, 3, 4]
       value: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-  cases:
+  contract:
     a-window-width-may-differ-per-entity/acyclic:
       why: window= names a parameter, so each unit stays on for its own width, and nothing beyond the axis is reached.
       both:
@@ -52,26 +52,6 @@ up_time:
             slow,2: 0
             slow,3: 0
             slow,4: 1
-    a-window-wider-than-the-axis-counts-each-position-once:
-      why: A cyclic window at least as wide as the axis is capped at the dimension and holds every position on, once.
-      patch:
-        constraints.stays_up_its_own_time.expression: sum_back(started, along=t, window=min_up, edge='wrap') <= on
-      sources: {min_up: {g: [slow, fast], value: [7, 7]}}
-      both: {objective: 10.0}
-    a-negative-width-in-the-data-is-refused-on-both-lanes:
-      why: A width counts positions, so the data may hold none below zero, as a literal window=-2 is refused at load (#2048).
-      sources: {min_up: {g: [slow, fast], value: [3, -1]}}
-      both: {raises: DataError, says: [parameter 'min_up' is the window of a sum_back, holds -1.]}
-    a-literal-width-is-a-whole-number-of-positions/zero:
-      why: Below one position there is no window, and a negative width keeps its sign to be refused (mathspec#222).
-      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=0) <= on'}
-      check: {raises: LanguageError, says: must be a whole number of at least 1}
-    a-literal-width-is-a-whole-number-of-positions/fractional:
-      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=1.5) <= on'}
-      check: {raises: LanguageError, says: must be a whole number of at least 1}
-    a-literal-width-is-a-whole-number-of-positions/negative:
-      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=-2) <= on'}
-      check: {raises: LanguageError, says: must be a whole number of at least 1}
     a-window-refuses-a-numeric-edge:
       why: A window has no vacated coordinate to fill, since a short window is simply short.
       patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=min_up, edge=0) <= on'}
@@ -97,6 +77,28 @@ up_time:
             slow,2: 0
             slow,3: 0
             slow,4: 1
+  refusals:
+    a-negative-width-in-the-data-is-refused-on-both-lanes:
+      why: A width counts positions, so the data may hold none below zero, as a literal window=-2 is refused at load (#2048).
+      sources: {min_up: {g: [slow, fast], value: [3, -1]}}
+      both: {raises: DataError, says: [parameter 'min_up' is the window of a sum_back, holds -1.]}
+    a-literal-width-is-a-whole-number-of-positions/zero:
+      why: Below one position there is no window, and a negative width keeps its sign to be refused (mathspec#222).
+      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=0) <= on'}
+      check: {raises: LanguageError, says: must be a whole number of at least 1}
+    a-literal-width-is-a-whole-number-of-positions/fractional:
+      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=1.5) <= on'}
+      check: {raises: LanguageError, says: must be a whole number of at least 1}
+    a-literal-width-is-a-whole-number-of-positions/negative:
+      patch: {constraints.stays_up_its_own_time.expression: 'sum_back(started, along=t, window=-2) <= on'}
+      check: {raises: LanguageError, says: must be a whole number of at least 1}
+  edge_cases:
+    a-window-wider-than-the-axis-counts-each-position-once:
+      why: A cyclic window at least as wide as the axis is capped at the dimension and holds every position on, once.
+      patch:
+        constraints.stays_up_its_own_time.expression: sum_back(started, along=t, window=min_up, edge='wrap') <= on
+      sources: {min_up: {g: [slow, fast], value: [7, 7]}}
+      both: {objective: 10.0}
 
 day_window:
   spec:
@@ -114,7 +116,7 @@ day_window:
     day: [early, late]
     day_of: {t: [0, 1, 2, 3, 4, 5], day: [early, early, early, late, late, late]}
     must_start: {t: [0, 1, 2, 3, 4, 5], value: [0, 0, 1, 0, 0, 0]}
-  cases:
+  contract:
     a-partitioned-window-wraps-inside-its-own-group:
       why: edge='wrap' closes on the group's size and not the axis's, so the start reaches every hour of its own day and no other.
       patch:
@@ -137,7 +139,7 @@ scalar_width:
     variables: {x: {dims: [t], bounds: {lower: 0}}}
     constraints: {c: {dims: [t], expression: 'sum_back(x, along=t, window=w) >= 1'}}
     objective: {sense: minimize, expression: sum(x)}
-  cases:
+  edge_cases:
     a-width-with-no-dimensions-is-one-window-for-every-position/one-number:
       why: A dimensionless int width reads as the literal window=2 does, given as one number or as a one-row table (#1891).
       sources: {t: [1, 2, 3], w: 2}
@@ -153,7 +155,7 @@ absent_width:
     variables: {x: {dims: [t, u], bounds: {lower: 0, upper: 10}}, y: {dims: [t, u], bounds: {lower: 0, upper: 10}}}
     constraints: {c: {dims: [t, u], expression: 'y <= sum_back(x, along=t, window=w)'}}
     objective: {sense: maximize, expression: sum(y) - 1000 * sum(x)}
-  cases:
+  contract:
     an-entity-whose-width-is-absent-has-no-window-and-no-row/narrowed-operand:
       why: A missing-absent width with no row at an entity leaves its window undefined there, so y[a] is capped by no row (#2095).
       patch: {variables.x.where: live}
@@ -168,7 +170,7 @@ absent_width:
 narrowed_operand:
   spec: tests/frozen/models/narrowed_operand.yaml
   sources: {t: [0, 1, 2, 3], usable: {t: [0, 1, 2, 3], value: [1.0, 0.0, 1.0, 1.0]}}
-  cases:
+  contract:
     a-window-over-only-absent-coordinates-is-zero-and-its-row-stands:
       why: A width of 1 at the absent snapshot is an empty sum, so its row holds take[1] at 0 rather than dropping (#2092).
       patch: {constraints.capped: {dims: [t], expression: 'take <= sum_back(level, along=t, window=1)'}}
@@ -193,7 +195,7 @@ only_absent_terms:
       y: {dims: [t], bounds: {lower: 0, upper: 10}}
     constraints: {window: {dims: [t], expression: 'y <= sum_back(x, along=t, window=2)'}}
     objective: {sense: maximize, expression: 'sum(y, over=t)'}
-  cases:
+  contract:
     a-window-over-only-absent-terms-is-zero-and-its-row-stands:
       why: The first two windows reach only absent x, an empty sum, so their rows stand and hold y[0] and y[1] at 0 (#2092).
       sources: {t: [0, 1, 2], live: {t: [0, 1, 2], value: [false, false, true]}}
@@ -207,7 +209,7 @@ power_of_absent_window:
     variables: {p: {dims: [s, t], bounds: {lower: 0, upper: 1}}, q: {dims: [s, t], bounds: {lower: 0, upper: 1}}}
     constraints: {c: {dims: [s], expression: 'sum((p + q) * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}}
     objective: {sense: maximize, expression: sum(p + q)}
-  cases:
+  edge_cases:
     a-power-of-a-window-whose-width-is-absent-has-no-term-there/two-terms-share-the-window:
       why: w has no row at x, so the window is absent there, and 2 ** its empty sum must not put p or q in the row at x (#2323).
       sources: {s: [0], t: [x, y], a: {s: [0, 0], t: [x, y], value: [0.0, 0.0]}, w: {t: [y], value: [1]}}
@@ -220,7 +222,7 @@ an-operand-carrying-a-constant-owes-the-window-of-constants:
     variables: {x: {dims: [t], bounds: {lower: 0, upper: 10}}}
     constraints: {w: {dims: [t], expression: 'sum_back(x - p, along=t, window=2) >= 0'}}
     objective: {sense: minimize, expression: 'sum(x, over=t)'}
-  cases:
+  edge_cases:
     an-operand-carrying-a-constant-owes-the-window-of-constants:
       why: '`x - p` puts a constant beside the variable in every lag, so each row owes its window of constants: 1, 3, 5, 7.'
       sources: {t: [0, 1, 2, 3], p: [1.0, 2.0, 3.0, 4.0]}
@@ -228,7 +230,7 @@ an-operand-carrying-a-constant-owes-the-window-of-constants:
 
 width_through_relation:
   spec: {dimensions: {t: {dtype: int, ordered: true}, season: {dtype: str}}, relations: {season_of: {key: t, values: season, missing: absent}}, parameters: {w: {dims: [season], dtype: int}, price: {dims: [t]}}, variables: {x: {dims: [t], bounds: {lower: 0, upper: 5}}}, constraints: {rolling: {dims: [t], expression: 'sum_back(x, along=t, window=w, within=season_of[season]) <= 4'}}, objective: {sense: maximize, expression: 'sum(x * price, over=t)'}}
-  cases:
+  contract:
     a-width-read-through-a-relation-that-maps-nothing-there-builds-no-row:
       why: A coordinate in no group has no width, which is a window of nothing, so it holds no row and reaches its own bound (#1535).
       sources: {t: [0, 1, 2, 3], season: [summer], season_of: {t: [0, 1, 2], season: [summer, summer, summer]}, w: {season: [summer], value: [2]}, price: {t: [0, 1, 2, 3], value: [1.0, 1.0, 1.0, 1.0]}}
@@ -237,7 +239,7 @@ width_through_relation:
 
 zero_widths:
   spec: {dimensions: {t: {dtype: int, ordered: true}, u: {dtype: str}}, parameters: {w: {dims: [u], dtype: int}, need: {dims: [t]}}, variables: {x: {dims: [t, u], bounds: {lower: 0}}}, constraints: {meet: {dims: [t], expression: 'sum(x, over=u) >= need'}, window: {dims: [t, u], expression: 'sum_back(x, along=t, window=w) >= 0'}}, objective: {sense: minimize, expression: sum(x)}}
-  cases:
+  edge_cases:
     a-window-whose-every-width-is-zero-builds-its-rows-on-constants:
       why: A per-entity width can be zero everywhere, a fleet with no committable unit, and then every window row is the empty sum 0 >= 0, which holds (#1306).
       sources: {t: [0, 1, 2], u: [a, b], w: {u: [a, b], value: [0, 0]}, need: {t: [0, 1, 2], value: [1.0, 2.0, 3.0]}}
@@ -255,7 +257,7 @@ up_time_first_position:
       g: [slow, slow, slow, slow, slow, fast, fast, fast, fast, fast]
       t: [0, 1, 2, 3, 4, 0, 1, 2, 3, 4]
       value: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
-  cases:
+  contract:
     a-window-at-the-first-position-is-short-not-empty:
       why: The lags past the start contribute a zero and not an absence, so a start at the first position lasts its window.
       both:
@@ -280,7 +282,7 @@ day_window_per_group:
     day_of: {t: [0, 1, 2, 3, 4, 5], day: [early, early, early, late, late, late]}
     must_start: {t: [0, 1, 2, 3, 4, 5], value: [0, 1, 0, 1, 0, 0]}
     up: {day: [early, late], value: [1, 3]}
-  cases:
+  edge_cases:
     a-window-width-may-be-read-per-group:
       why: The width is read under the group's column, so the early day holds for one hour and the late day for three.
       patch:
@@ -303,7 +305,7 @@ per_entity_absent:
     t: [0, 1, 2, 3]
     width: {g: [narrow, wide], value: [1, 2]}
     usable: {t: [0, 1, 2, 3], value: [1.0, 0.0, 1.0, 1.0]}
-  cases:
+  contract:
     a-per-entity-window-over-only-absent-coordinates-keeps-that-entitys-row:
       why: narrow's window at the absent snapshot reaches that coordinate alone, an empty sum, and its row holds take at 0 (#2092).
       lp: true
@@ -316,7 +318,7 @@ power_of_absent_window_one_term:
     t: [x, y]
     a: {s: [0, 0], t: [x, y], value: [0.0, 0.0]}
     w: {t: [y], value: [1]}
-  cases:
+  edge_cases:
     a-power-of-a-window-whose-width-is-absent-has-no-term-there/one-term:
       why: w has no row at x, so the window is absent there, and 2 ** its empty sum must not put p or q in the row at x (#2323).
       patch: {constraints.c.expression: 'sum(p * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}

@@ -7,7 +7,7 @@ row:
     constraints: {cap: {dims: [], expression: 'sum(p, over=g) <= 9'}, coupled: {dims: [g], expression: p * q >= floor}}
     objective: {sense: minimize, expression: 'sum(p + q, over=g)'}
   sources: {g: [a, b], floor: {value: [4.0]}}
-  cases:
+  contract:
     the-optimum-is-the-one-done-by-hand:
       why: The product is fixed, so the sum is least where the factors are equal; two encodings may share a misreading, arithmetic not.
       solver: gurobi
@@ -18,6 +18,21 @@ row:
       solver: gurobi
       tolerance: 0.001
       solve: {primal: {p: [2.0, 2.0], q: [2.0, 2.0]}}
+    highs-refuses-it-before-the-load-and-names-who-takes-it:
+      why: A sink with no quadratic row refuses the model before the load, and names the sink that takes one.
+      solve: {raises: SpecsolveError, says: [no such concept, gurobi]}
+    a-bare-check-stays-silent-about-all-of-it:
+      why: Whether a model is in the language does not depend on the solver, and this one is.
+      check: null
+  refusals:
+    asking-for-prices-on-a-nonconvex-row-says-which-option-did-it:
+      why: Convexity is data, so the refusal comes at the solve, and it names the option the caller set rather than a solver error.
+      patch: {constraints: {coupled: {dims: [g], expression: p * p + q * q >= floor}}}
+      solver: gurobi
+      options: {QCPDual: 1}
+      tolerance: 1.0e-06
+      solve: {raises: SpecsolveError, matches: not convex.*QCPDual}
+  edge_cases:
     a-quadratic-row-whose-pairs-all-cancel-reaches-gurobi/a-linear-term-beside-the-cancelled-pairs:
       why: A row of a quadratic constraint whose every pair is zero is still a row the sink loads, here by its linear term.
       patch:
@@ -42,16 +57,3 @@ row:
       solver: gurobi
       tolerance: 1.0e-06
       solve: {objective: 4.0}
-    asking-for-prices-on-a-nonconvex-row-says-which-option-did-it:
-      why: Convexity is data, so the refusal comes at the solve, and it names the option the caller set rather than a solver error.
-      patch: {constraints: {coupled: {dims: [g], expression: p * p + q * q >= floor}}}
-      solver: gurobi
-      options: {QCPDual: 1}
-      tolerance: 1.0e-06
-      solve: {raises: SpecsolveError, matches: not convex.*QCPDual}
-    highs-refuses-it-before-the-load-and-names-who-takes-it:
-      why: A sink with no quadratic row refuses the model before the load, and names the sink that takes one.
-      solve: {raises: SpecsolveError, says: [no such concept, gurobi]}
-    a-bare-check-stays-silent-about-all-of-it:
-      why: Whether a model is in the language does not depend on the solver, and this one is.
-      check: null

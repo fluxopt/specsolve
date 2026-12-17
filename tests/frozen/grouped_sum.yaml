@@ -8,7 +8,7 @@ a-region-that-holds-no-member-of-a-group-adds-the-empty-sum:
     expressions: {demand: {dims: [load], cases: {'on': {when: active, expression: p_set}}, otherwise: 0}}
     constraints: {balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load_bus[bus])'}}
     objective: {sense: minimize, expression: sum(g)}
-  cases:
+  edge_cases:
     a-region-that-holds-no-member-of-a-group-adds-the-empty-sum:
       why: Every load stands, so the otherwise region is empty at both buses, a sum of nothing and not a missing value.
       sources:
@@ -27,7 +27,7 @@ a-partial-coordinate-places-its-orphans-nowhere:
     variables: {x: {dims: [item], bounds: {lower: 0, upper: cap}}}
     constraints: {meet: {dims: [g], expression: 'sum(x, over=item, by=grp[g]) >= target'}}
     objective: {sense: minimize, expression: 'sum(x, over=item)'}
-  cases:
+  contract:
     a-partial-coordinate-places-its-orphans-nowhere:
       why: '`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0.'
       sources:
@@ -50,7 +50,7 @@ lands:
     generator: [g1, g2]
     gen_bus: {generator: [g1, g2], bus: [north, south]}
     p_max: {generator: [g1, g2], value: [10.0, 10.0]}
-  cases:
+  edge_cases:
     a-grouped-sum-lands-on-the-dimension-it-declares/a label no generator reaches:
       why: The result spans the labels bus is given, in their order, and not the sorted ones the relation reaches.
       sources: {bus: {bus: [north, south, east]}, load: {bus: [north, south, east], value: [4.0, 6.0, 0.0]}}
@@ -67,7 +67,7 @@ the-broadcast-objective-agrees-with-the-linopy-lane:
     variables: {y: {dims: [bus], bounds: {lower: 0, upper: 100}}}
     constraints: {atleast: {dims: [bus], expression: y >= floor}}
     objective: {sense: minimize, expression: sum(y * w)}
-  cases:
+  contract:
     the-broadcast-objective-agrees-with-the-linopy-lane:
       why: An objective coefficient is the sum over the dimensions it projects away, 6666.0 where the last write gives 6000.0.
       sources:
@@ -85,7 +85,7 @@ a-bare-sum-skips-the-coordinates-its-operand-does-not-reach:
     variables: {p: {dims: [snapshot, generator], where: p_max > 0, bounds: {lower: 0, upper: p_max}}}
     constraints: {budget: {dims: [], expression: sum(p * cost) <= cap}}
     objective: {sense: maximize, expression: sum(p)}
-  cases:
+  contract:
     a-bare-sum-skips-the-coordinates-its-operand-does-not-reach:
       why: A reduction skips absent coordinates, so with gas absent the budget row is wind's two terms and does not bind.
       sources:

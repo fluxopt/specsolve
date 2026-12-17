@@ -71,73 +71,6 @@ def _spec_of(table: Path) -> Path:
     return spec
 
 
-class TestAModelsPage:
-    @pytest.mark.parametrize(('name', 'path'), SHOWN, ids=[name for name, _ in SHOWN])
-    def test_the_page_shows_the_model_that_runs_and_the_catalogue_lists_it(self, name: str, path: Path) -> None:
-        """The YAML fence equals the model file, which carries a description, under a math block the site renders."""
-        page = (GALLERY / f'{name}.md').read_text()
-        assert path.read_text().rstrip() + '\n' in fenced(page, 'yaml'), f'docs/examples/{name}.md has drifted'
-        assert to_spec(path).description, f'{path} has no `description:` — the generated legend opens with it'
-        assert gallery_math.BEGIN in page, f'{name}.md has no math block, so it opts out of the check on it'
-        assert '<details markdown="1">' in page, f'{name}.md: a <details> without markdown="1" renders literally'
-        listed = {name for _, pages in constructs.nav_groups() for _, name in pages}
-        assert name in listed, f'{name} is in no group under `Models:` in mkdocs.yml, so the catalogue omits it'
-
-    def test_every_page_and_tab_has_a_model_behind_it_and_the_math_is_current(self) -> None:
-        named = {name for name, _ in constructs.models()} | {'index', 'data', 'pypsa_ladder'}
-        orphans = sorted(p.stem for p in GALLERY.glob('*.md') if p.stem not in named)
-        assert not orphans, f'gallery pages with no model behind them: {orphans}'
-        assert gallery_math.main(['--check']) == 0, 'stale gallery math'
-        arm_of = {display: arm for arm, display in ARMS.items()}
-        for page in sorted(GALLERY.glob('*.md')):
-            for title in re.findall(r'^=== "(.+)"$', page.read_text(), re.MULTILINE):
-                if title != 'specsolve':
-                    assert title in arm_of, f'{page} has a tab `{title}` that is neither specsolve nor a named arm'
-                    assert (PORTS / arm_of[title] / f'{page.stem}.py').exists(), f'{page}: `{title}` has no script'
-
-    @pytest.mark.parametrize(
-        'reference',
-        sorted(p for p in PORTS.glob('*/*.py') if (GALLERY / f'{p.stem}.md').exists()),
-        ids=lambda p: f'{p.parent.name}-{p.stem}',
-    )
-    def test_the_reference_tab_shows_the_script_that_runs_beside_the_call(self, reference: Path) -> None:
-        page = GALLERY / f'{reference.stem}.md'
-        text = page.read_text()
-        assert reference.parent.name in ARMS, f'{reference} sits in an arm directory ARMS does not name'
-        assert f'=== "{ARMS[reference.parent.name]}"' in text, f'{page} shows no tab for its reference'
-        assert '=== "specsolve"' in text, f'{page} has an arm tab but no `=== "specsolve"` tab beside it'
-        python = fenced(text, 'python')
-        assert _build_slice(reference) in python, f'{page} has drifted from the build function of {reference}'
-        assert _call_snippet(reference.stem) in python, f'{page} does not show the call, derived from references.json'
-
-    def test_the_generated_blocks_are_current_and_every_construct_is_exercised(self) -> None:
-        for path in constructs.PAGES:
-            page = path.read_text()
-            assert constructs.rendered(page, path) == page, f'{path.name} is stale — run `python -m tools.constructs`'
-        exercised = set().union(*(constructs.constructs(path) for _, path in constructs.models()))
-        unexercised = [column for column in constructs.COLUMNS if column not in exercised]
-        assert not unexercised, f'{unexercised} ship, but no model exercises them, so the matrix shows empty columns'
-
-    def test_the_prose_counts_the_ports_there_are(self) -> None:
-        expected = f'| `ports/` | {len(constructs.ports())} models somebody else already solved'
-        assert expected in (constructs.ROOT / 'examples/README.md').read_text(), 'the port count in prose has drifted'
-
-
-class TestTheGeneratedBlocks:
-    @pytest.mark.parametrize(
-        'markers',
-        [
-            pytest.param((constructs.CAT_BEGIN, constructs.CAT_END), id='catalogue'),
-            pytest.param((constructs.BEGIN, constructs.END), id='constructs'),
-            pytest.param((constructs.REF_BEGIN, constructs.REF_END), id='references'),
-        ],
-    )
-    def test_each_generated_block_lives_on_exactly_one_page(self, markers: tuple[str, str]) -> None:
-        """The generator fills only the blocks it finds, so a dropped marker would stop it silently."""
-        carriers = [path.name for path in constructs.PAGES if all(m in path.read_text() for m in markers)]
-        assert len(carriers) == 1, f'{markers[0]} must be on exactly one of constructs.PAGES, found on {carriers}'
-
-
 #: Hand-written prose that shows model YAML, checked against the models that
 #: run. `docs/run.md` links the language rather than teaching it, so it is
 #: not here.
@@ -197,19 +130,6 @@ def _declared(node: object) -> Iterator[str]:
     elif isinstance(node, list):
         for item in node:
             yield from _declared(item)
-
-
-class TestTheProse:
-    @pytest.mark.parametrize('page', TEACHING_PAGES, ids=lambda p: p.name)
-    def test_the_prose_teaches_lines_that_exist(self, page: Path) -> None:
-        """Every expression a prose page shows is copied from a model that runs."""
-        declared = {text for _, path in constructs.models() for text in _declared(yaml.safe_load(path.read_text()))}
-        taught = _taught(page.read_text())
-        assert taught, f'no expressions found in {page.name} — the extractor is broken'
-        for expression in taught:
-            assert expression in declared, (
-                f'{page.name} teaches an expression no example model contains:\n  {expression}'
-            )
 
 
 _OPERATORS = frozenset({r'\sum', r'\min', r'\max', r'\prod', r'\int'})
@@ -367,112 +287,199 @@ def _structural_errors(tex: str) -> list[str]:
     return errors
 
 
-class TestEveryModelRendered:
-    @pytest.mark.parametrize('fmt', get_args(FormatName))
-    def test_every_model_renders(self, fmt: str) -> None:
-        empty = [str(path) for path in SPEC_PATHS if not typeset(path, fmt).strip()]
-        assert not empty, f'these models render empty in {fmt}'
-
-    def test_every_committed_symbol_table_still_fits_its_model(self) -> None:
-        """A sidecar is matched to its model by filename alone, so `checked_against` runs for every committed pair."""
-        for table in SYMBOL_TABLES:
-            assert typeset(_spec_of(table), SymbolTable.load(table).notation, symbols=table).strip()
-
-    @pytest.mark.parametrize(
-        ('name', 'foreign'),
-        [('latex', 'typst'), ('typst', 'latex'), ('markdown', 'typst')],
-    )
-    def test_no_format_leaks_another_formats_syntax(self, name: str, foreign: str):
-        """The format interface's whole job."""
-        text = '\n'.join(typeset(p, name, standalone=True) for p in SPEC_PATHS)
-        assert any(mark in text for mark in _FINGERPRINTS[name if name != 'markdown' else 'latex']), (
-            f'{name} output contains none of its own syntax — is this test still reading anything?'
-        )
-        for mark in _FINGERPRINTS[foreign]:
-            assert mark not in text, f'{foreign} syntax {mark!r} leaked into the {name} output'
-
-    def test_markdown_avoids_escapes_github_eats_inside_math(self):
-        r"""GitHub runs Markdown's backslash-escape processing *inside* `$$`.
-
-        `\,` arrives as a literal comma and `\;` as a semicolon, so `\forall\, s`
-        renders as "\u2200, s" and `\,:\,` as ",:,". Letter-named macros are
-        untouched and MathJax treats them identically, so the Markdown format uses
-        those. LaTeX and Typst are unaffected — no Markdown processor sees them.
-        """
-        md = _generated('dispatch', legend=True)
-        for block in md.split('$$')[1::2]:
-            for eaten in (r'\,', r'\;', r'\!', r'\:'):
-                assert eaten not in block, f'{eaten!r} does not survive GitHub inside math: {block!r}'
-
-    def test_every_summary_declares_itself(self):
-        """A page with hand-written math is checked against the generator, or says why not."""
-        with_math = {p.stem for p in GALLERY.glob('*.md') if p.stem != 'index' and _summary(p.stem).strip()}
-        undeclared = with_math - set(REPRODUCIBLE) - set(DIVERGENT)
-        assert not undeclared, (
-            f'gallery summaries that neither claim reproducibility nor explain a divergence: '
-            f'{sorted(undeclared)} — add each to REPRODUCIBLE or to DIVERGENT with its reason'
-        )
-        stale = (set(REPRODUCIBLE) | set(DIVERGENT)) - with_math
-        assert not stale, f'declared pages that no longer carry hand-written math: {sorted(stale)}'
-
-    @pytest.mark.parametrize('stem', REPRODUCIBLE)
-    def test_a_reproducible_summary_uses_only_symbols_the_generator_emits(self, stem: str):
-        """The oracle direction: the hand-written notation is the expectation, and the renderer is what has to meet it."""
-        generated = _generated(stem)
-        missing = sorted(_symbols(_summary(stem)) - _symbols(generated))
-        assert not missing, (
-            f'docs/examples/{stem}.md writes {missing}, which the generated math does not — '
-            f'either the summary drifted from the model, or the renderer cannot say what '
-            f'the gallery promises it can'
-        )
-
-    def test_the_dispatch_summary_still_carries_the_condition(self):
-        """Pinned by value: `> 0` is a condition, not a subscripted quantity, so the symbol check would not see it go."""
-        assert r'\bar p_g > 0' in _summary('dispatch')
-        assert r'\bar p_{g} > 0' in _generated('dispatch')
-
-    def test_typst_output_compiles(self, typst, tmp_path: Path):
-        """The only check that the Typst output is real."""
-        for path in SPEC_PATHS:
-            source = tmp_path / f'{path.stem}.typ'
-            source.write_text(to_typst(path, standalone=True))
-            typst.compile(str(source), output=str(tmp_path / f'{path.stem}.pdf'))
-
-    @pytest.mark.parametrize('path', SPEC_PATHS, ids=lambda p: p.stem)
-    def test_the_latex_is_structurally_well_formed(self, path: Path):
-        assert _structural_errors(to_latex(path, standalone=True)) == [], 'the LaTeX has no structural error'
-
-    def test_a_generated_variable_carries_the_description_its_expander_gave_it(self):
-        """`piecewise:` invents the λ weights, so nothing the author wrote can describe them — the expander is the only
-        thing that knows what they are.
-        """
-        expanded = to_spec('examples/piecewise.yaml').expand('piecewise')
-
-        assert 'convex-combination weight on a breakpoint' in to_latex(expanded)
-
-
 #: Committed tables written in typst, by what they declare rather than by what
 #: they are called — the notation is the file's own word (#740).
 TYPST_TABLES = sorted(p for p in SYMBOL_TABLES if SymbolTable.load(p).notation == 'typst')
 
 
-class TestTheCommittedSymbolTables:
-    def test_the_typst_path_has_a_committed_artifact(self):
-        assert TYPST_TABLES, (
-            'no committed typst symbol table — the file-load, checked-against and compile paths '
-            'for a typst table would again be reached only by an inline dict in this file'
+class TestContract:
+    class TestAModelsPage:
+        @pytest.mark.parametrize(('name', 'path'), SHOWN, ids=[name for name, _ in SHOWN])
+        def test_the_page_shows_the_model_that_runs_and_the_catalogue_lists_it(self, name: str, path: Path) -> None:
+            """The YAML fence equals the model file, which carries a description, under a math block the site renders."""
+            page = (GALLERY / f'{name}.md').read_text()
+            assert path.read_text().rstrip() + '\n' in fenced(page, 'yaml'), f'docs/examples/{name}.md has drifted'
+            assert to_spec(path).description, f'{path} has no `description:` — the generated legend opens with it'
+            assert gallery_math.BEGIN in page, f'{name}.md has no math block, so it opts out of the check on it'
+            assert '<details markdown="1">' in page, f'{name}.md: a <details> without markdown="1" renders literally'
+            listed = {name for _, pages in constructs.nav_groups() for _, name in pages}
+            assert name in listed, f'{name} is in no group under `Models:` in mkdocs.yml, so the catalogue omits it'
+
+        def test_every_page_and_tab_has_a_model_behind_it_and_the_math_is_current(self) -> None:
+            named = {name for name, _ in constructs.models()} | {'index', 'data', 'pypsa_ladder'}
+            orphans = sorted(p.stem for p in GALLERY.glob('*.md') if p.stem not in named)
+            assert not orphans, f'gallery pages with no model behind them: {orphans}'
+            assert gallery_math.main(['--check']) == 0, 'stale gallery math'
+            arm_of = {display: arm for arm, display in ARMS.items()}
+            for page in sorted(GALLERY.glob('*.md')):
+                for title in re.findall(r'^=== "(.+)"$', page.read_text(), re.MULTILINE):
+                    if title != 'specsolve':
+                        assert title in arm_of, f'{page} has a tab `{title}` that is neither specsolve nor a named arm'
+                        assert (PORTS / arm_of[title] / f'{page.stem}.py').exists(), f'{page}: `{title}` has no script'
+
+        @pytest.mark.parametrize(
+            'reference',
+            sorted(p for p in PORTS.glob('*/*.py') if (GALLERY / f'{p.stem}.md').exists()),
+            ids=lambda p: f'{p.parent.name}-{p.stem}',
         )
+        def test_the_reference_tab_shows_the_script_that_runs_beside_the_call(self, reference: Path) -> None:
+            page = GALLERY / f'{reference.stem}.md'
+            text = page.read_text()
+            assert reference.parent.name in ARMS, f'{reference} sits in an arm directory ARMS does not name'
+            assert f'=== "{ARMS[reference.parent.name]}"' in text, f'{page} shows no tab for its reference'
+            assert '=== "specsolve"' in text, f'{page} has an arm tab but no `=== "specsolve"` tab beside it'
+            python = fenced(text, 'python')
+            assert _build_slice(reference) in python, f'{page} has drifted from the build function of {reference}'
+            assert _call_snippet(reference.stem) in python, (
+                f'{page} does not show the call, derived from references.json'
+            )
 
-    @pytest.mark.parametrize('table', TYPST_TABLES, ids=lambda p: p.name)
-    def test_a_committed_typst_table_compiles_beside_its_model(self, typst, tmp_path: Path, table: Path):
-        """The table on disk, against the model on disk, through the compiler."""
-        source = tmp_path / f'{table.name}.typ'
-        source.write_text(to_typst(_spec_of(table), symbols=table, standalone=True))
-        typst.compile(str(source), output=str(tmp_path / f'{table.name}.pdf'))
+        def test_the_generated_blocks_are_current_and_every_construct_is_exercised(self) -> None:
+            for path in constructs.PAGES:
+                page = path.read_text()
+                assert constructs.rendered(page, path) == page, (
+                    f'{path.name} is stale — run `python -m tools.constructs`'
+                )
+            exercised = set().union(*(constructs.constructs(path) for _, path in constructs.models()))
+            unexercised = [column for column in constructs.COLUMNS if column not in exercised]
+            assert not unexercised, (
+                f'{unexercised} ship, but no model exercises them, so the matrix shows empty columns'
+            )
 
-    def test_the_table_loads_from_a_file_and_the_committed_one_applies(self):
-        expanded = to_spec('examples/piecewise.yaml').expand('piecewise')
-        tex = to_latex(expanded, symbols='examples/symbols/piecewise.yaml')
-        assert r'\lambda_{' in tex
-        assert r'k \in \mathcal{K}' in tex
-        assert 'breakpoints of the cost curve' in tex
+        def test_the_prose_counts_the_ports_there_are(self) -> None:
+            expected = f'| `ports/` | {len(constructs.ports())} models somebody else already solved'
+            assert expected in (constructs.ROOT / 'examples/README.md').read_text(), (
+                'the port count in prose has drifted'
+            )
+
+    class TestTheProse:
+        @pytest.mark.parametrize('page', TEACHING_PAGES, ids=lambda p: p.name)
+        def test_the_prose_teaches_lines_that_exist(self, page: Path) -> None:
+            """Every expression a prose page shows is copied from a model that runs."""
+            declared = {text for _, path in constructs.models() for text in _declared(yaml.safe_load(path.read_text()))}
+            taught = _taught(page.read_text())
+            assert taught, f'no expressions found in {page.name} — the extractor is broken'
+            for expression in taught:
+                assert expression in declared, (
+                    f'{page.name} teaches an expression no example model contains:\n  {expression}'
+                )
+
+
+class TestEdgeCases:
+    class TestTheGeneratedBlocks:
+        @pytest.mark.parametrize(
+            'markers',
+            [
+                pytest.param((constructs.CAT_BEGIN, constructs.CAT_END), id='catalogue'),
+                pytest.param((constructs.BEGIN, constructs.END), id='constructs'),
+                pytest.param((constructs.REF_BEGIN, constructs.REF_END), id='references'),
+            ],
+        )
+        def test_each_generated_block_lives_on_exactly_one_page(self, markers: tuple[str, str]) -> None:
+            """The generator fills only the blocks it finds, so a dropped marker would stop it silently."""
+            carriers = [path.name for path in constructs.PAGES if all(m in path.read_text() for m in markers)]
+            assert len(carriers) == 1, f'{markers[0]} must be on exactly one of constructs.PAGES, found on {carriers}'
+
+    class TestEveryModelRendered:
+        @pytest.mark.parametrize('fmt', get_args(FormatName))
+        def test_every_model_renders(self, fmt: str) -> None:
+            empty = [str(path) for path in SPEC_PATHS if not typeset(path, fmt).strip()]
+            assert not empty, f'these models render empty in {fmt}'
+
+        def test_every_committed_symbol_table_still_fits_its_model(self) -> None:
+            """A sidecar is matched to its model by filename alone, so `checked_against` runs for every committed pair."""
+            for table in SYMBOL_TABLES:
+                assert typeset(_spec_of(table), SymbolTable.load(table).notation, symbols=table).strip()
+
+        @pytest.mark.parametrize(
+            ('name', 'foreign'),
+            [('latex', 'typst'), ('typst', 'latex'), ('markdown', 'typst')],
+        )
+        def test_no_format_leaks_another_formats_syntax(self, name: str, foreign: str):
+            """The format interface's whole job."""
+            text = '\n'.join(typeset(p, name, standalone=True) for p in SPEC_PATHS)
+            assert any(mark in text for mark in _FINGERPRINTS[name if name != 'markdown' else 'latex']), (
+                f'{name} output contains none of its own syntax — is this test still reading anything?'
+            )
+            for mark in _FINGERPRINTS[foreign]:
+                assert mark not in text, f'{foreign} syntax {mark!r} leaked into the {name} output'
+
+        def test_markdown_avoids_escapes_github_eats_inside_math(self):
+            r"""GitHub runs Markdown's backslash-escape processing *inside* `$$`.
+
+            `\,` arrives as a literal comma and `\;` as a semicolon, so `\forall\, s`
+            renders as "\u2200, s" and `\,:\,` as ",:,". Letter-named macros are
+            untouched and MathJax treats them identically, so the Markdown format uses
+            those. LaTeX and Typst are unaffected — no Markdown processor sees them.
+            """
+            md = _generated('dispatch', legend=True)
+            for block in md.split('$$')[1::2]:
+                for eaten in (r'\,', r'\;', r'\!', r'\:'):
+                    assert eaten not in block, f'{eaten!r} does not survive GitHub inside math: {block!r}'
+
+        def test_every_summary_declares_itself(self):
+            """A page with hand-written math is checked against the generator, or says why not."""
+            with_math = {p.stem for p in GALLERY.glob('*.md') if p.stem != 'index' and _summary(p.stem).strip()}
+            undeclared = with_math - set(REPRODUCIBLE) - set(DIVERGENT)
+            assert not undeclared, (
+                f'gallery summaries that neither claim reproducibility nor explain a divergence: '
+                f'{sorted(undeclared)} — add each to REPRODUCIBLE or to DIVERGENT with its reason'
+            )
+            stale = (set(REPRODUCIBLE) | set(DIVERGENT)) - with_math
+            assert not stale, f'declared pages that no longer carry hand-written math: {sorted(stale)}'
+
+        @pytest.mark.parametrize('stem', REPRODUCIBLE)
+        def test_a_reproducible_summary_uses_only_symbols_the_generator_emits(self, stem: str):
+            """The oracle direction: the hand-written notation is the expectation, and the renderer is what has to meet it."""
+            generated = _generated(stem)
+            missing = sorted(_symbols(_summary(stem)) - _symbols(generated))
+            assert not missing, (
+                f'docs/examples/{stem}.md writes {missing}, which the generated math does not — '
+                f'either the summary drifted from the model, or the renderer cannot say what '
+                f'the gallery promises it can'
+            )
+
+        def test_the_dispatch_summary_still_carries_the_condition(self):
+            """Pinned by value: `> 0` is a condition, not a subscripted quantity, so the symbol check would not see it go."""
+            assert r'\bar p_g > 0' in _summary('dispatch')
+            assert r'\bar p_{g} > 0' in _generated('dispatch')
+
+        def test_typst_output_compiles(self, typst, tmp_path: Path):
+            """The only check that the Typst output is real."""
+            for path in SPEC_PATHS:
+                source = tmp_path / f'{path.stem}.typ'
+                source.write_text(to_typst(path, standalone=True))
+                typst.compile(str(source), output=str(tmp_path / f'{path.stem}.pdf'))
+
+        @pytest.mark.parametrize('path', SPEC_PATHS, ids=lambda p: p.stem)
+        def test_the_latex_is_structurally_well_formed(self, path: Path):
+            assert _structural_errors(to_latex(path, standalone=True)) == [], 'the LaTeX has no structural error'
+
+        def test_a_generated_variable_carries_the_description_its_expander_gave_it(self):
+            """`piecewise:` invents the λ weights, so nothing the author wrote can describe them — the expander is the only
+            thing that knows what they are.
+            """
+            expanded = to_spec('examples/piecewise.yaml').expand('piecewise')
+
+            assert 'convex-combination weight on a breakpoint' in to_latex(expanded)
+
+    class TestTheCommittedSymbolTables:
+        def test_the_typst_path_has_a_committed_artifact(self):
+            assert TYPST_TABLES, (
+                'no committed typst symbol table — the file-load, checked-against and compile paths '
+                'for a typst table would again be reached only by an inline dict in this file'
+            )
+
+        @pytest.mark.parametrize('table', TYPST_TABLES, ids=lambda p: p.name)
+        def test_a_committed_typst_table_compiles_beside_its_model(self, typst, tmp_path: Path, table: Path):
+            """The table on disk, against the model on disk, through the compiler."""
+            source = tmp_path / f'{table.name}.typ'
+            source.write_text(to_typst(_spec_of(table), symbols=table, standalone=True))
+            typst.compile(str(source), output=str(tmp_path / f'{table.name}.pdf'))
+
+        def test_the_table_loads_from_a_file_and_the_committed_one_applies(self):
+            expanded = to_spec('examples/piecewise.yaml').expand('piecewise')
+            tex = to_latex(expanded, symbols='examples/symbols/piecewise.yaml')
+            assert r'\lambda_{' in tex
+            assert r'k \in \mathcal{K}' in tex
+            assert 'breakpoints of the cost curve' in tex

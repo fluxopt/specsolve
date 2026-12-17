@@ -1,7 +1,7 @@
 # language_boundary: the streaming subset is the language, so a construct outside it is a load error naming its context.
 dispatch:
   spec: examples/dispatch.yaml
-  cases:
+  contract:
     inside-the-language/binary-variable:
       why: Each of these compiles with no data attached, so both lanes accept it.
       patch: {variables.p.domain: binary, variables.p.bounds: {}}

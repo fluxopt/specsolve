@@ -7,7 +7,7 @@ label_types_ports:
     home: {unit: [a, b], port: [0, 1]}
     eff: {unit: [a, a, b, b], port: [0, 1, 0, 1], value: [1.0, 1.0, 1.0, 1.0]}
     delay: {unit: [a], port: [1], value: [1.0]}
-  cases:
+  contract:
     a-label-column-of-another-type-than-its-labels-is-refused-by-name/an-int-dimension-given-as-strings-in-a-parameter:
       why: The refusal names the source, the column, the type given and the labels' type, where polars used to fail in a join (#2220).
       sources: {delay: {unit: [a], port: ['1'], value: [1.0]}}
@@ -23,7 +23,7 @@ snapshots:
     variables: {p: {dims: [snapshot], bounds: {lower: 0}}}
     constraints: {meet: {dims: [snapshot], expression: p >= load}}
     objective: {sense: minimize, expression: sum(p)}
-  cases:
+  contract:
     a-label-column-of-another-type-than-its-labels-is-refused-by-name/string-labels-given-as-datetimes:
       why: The refusal names the source, the column, the type given and the labels' type, where polars used to fail in a join (#2220).
       sources:

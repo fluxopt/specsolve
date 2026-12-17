@@ -7,7 +7,7 @@ dispatch:
     p_max: {generator: [wind, solar, gas], value: [100.0, 60.0, 200.0]}
     cost: {generator: [wind, solar, gas], value: [1.0, 2.0, 50.0]}
     load: {snapshot: [0, 1, 2], value: [80.0, 120.0, 150.0]}
-  cases:
+  contract:
     check-reports-language-errors-before-any-data-is-bound/a-power-over-a-variable:
       why: check enforces the ceiling with no data attached, and the refusal is the language's.
       patch: {objective: {sense: minimize, expression: sum(p ** 2)}}
@@ -39,7 +39,7 @@ a-positional-source-needs-the-labels-it-is-written-against:
     parameters: {cap: {dims: [g]}}
     variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
     objective: {sense: maximize, expression: 'sum(x, over=g)'}
-  cases:
+  contract:
     a-positional-source-needs-the-labels-it-is-written-against:
       why: A sequence says what the values are and not what they are labelled, and no lane reads labels off the parameters.
       sources: {cap: [1.0, 2.0]}
@@ -53,7 +53,7 @@ named:
     constraints: {meet: {dims: [t], expression: p >= load}}
     expressions: {spend: 2 * p}
     objective: {sense: minimize, expression: sum(p)}
-  cases:
+  contract:
     two-names-in-one-namespace-differing-only-by-case-are-refused/two-variables:
       why: p beside P is refused, since on a case-insensitive filesystem their files fold into one.
       patch: {variables.P: {dims: [t], bounds: {lower: 0, upper: 10}}}
@@ -153,7 +153,7 @@ named:
 
 dimension_named_lag:
   spec: {dimensions: {__lag: {dtype: str}, t: {dtype: int, ordered: true}}, parameters: {width: {dims: [__lag], dtype: int}, lead: {dims: [__lag], dtype: int}, need: {dims: [__lag, t]}}, variables: {x: {dims: [__lag, t], bounds: {lower: 0}}}, constraints: {window: {dims: [__lag, t], expression: 'sum_back(x, along=t, window=width) >= need'}, moved: {dims: [__lag, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}}, objective: {sense: minimize, expression: sum(x)}}
-  cases:
+  edge_cases:
     a-dimension-named-like-a-column-a-window-or-a-shift-adds-builds/__lag:
       why: A column a window or a shift adds is named under the specsolve_ prefix, so a dimension called __lag is none of them; a covers each period with its own unit, b every second one (#2374).
       sources: {__lag: [a, b], t: [0, 1, 2], width: {__lag: [a, b], value: [1, 2]}, lead: {__lag: [a, b], value: [1, 1]}, need: {__lag: [a, a, a, b, b, b], t: [0, 1, 2, 0, 1, 2], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}}
@@ -161,7 +161,7 @@ dimension_named_lag:
 
 dimension_named_offset:
   spec: {dimensions: {__offset: {dtype: str}, t: {dtype: int, ordered: true}}, parameters: {width: {dims: [__offset], dtype: int}, lead: {dims: [__offset], dtype: int}, need: {dims: [__offset, t]}}, variables: {x: {dims: [__offset, t], bounds: {lower: 0}}}, constraints: {window: {dims: [__offset, t], expression: 'sum_back(x, along=t, window=width) >= need'}, moved: {dims: [__offset, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}}, objective: {sense: minimize, expression: sum(x)}}
-  cases:
+  edge_cases:
     a-dimension-named-like-a-column-a-window-or-a-shift-adds-builds/__offset:
       why: A column a window or a shift adds is named under the specsolve_ prefix, so a dimension called __lag is none of them; a covers each period with its own unit, b every second one (#2374).
       sources: {__offset: [a, b], t: [0, 1, 2], width: {__offset: [a, b], value: [1, 2]}, lead: {__offset: [a, b], value: [1, 1]}, need: {__offset: [a, a, a, b, b, b], t: [0, 1, 2, 0, 1, 2], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}}
@@ -169,7 +169,7 @@ dimension_named_offset:
 
 dimension_named_width:
   spec: {dimensions: {__width: {dtype: str}, t: {dtype: int, ordered: true}}, parameters: {width: {dims: [__width], dtype: int}, lead: {dims: [__width], dtype: int}, need: {dims: [__width, t]}}, variables: {x: {dims: [__width, t], bounds: {lower: 0}}}, constraints: {window: {dims: [__width, t], expression: 'sum_back(x, along=t, window=width) >= need'}, moved: {dims: [__width, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}}, objective: {sense: minimize, expression: sum(x)}}
-  cases:
+  edge_cases:
     a-dimension-named-like-a-column-a-window-or-a-shift-adds-builds/__width:
       why: A column a window or a shift adds is named under the specsolve_ prefix, so a dimension called __lag is none of them; a covers each period with its own unit, b every second one (#2374).
       sources: {__width: [a, b], t: [0, 1, 2], width: {__width: [a, b], value: [1, 2]}, lead: {__width: [a, b], value: [1, 1]}, need: {__width: [a, a, a, b, b, b], t: [0, 1, 2, 0, 1, 2], value: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}}

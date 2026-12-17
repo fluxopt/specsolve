@@ -12,6 +12,24 @@ using the harness that serves it — not a hand-rolled copy.
 | **goldens** | an example prints what the docs show | `conftest.run_example` + `assert_golden`; regenerate with `--update-golden` |
 | **fuzz** | a random model and its data, drawn from a seed, passes every oracle: both lanes build, read at a point, solve and write the LP alike, and a shuffle of the table rows moves nothing | `python -m tests.fuzz --seeds 0:2000` runs a campaign and `--reduce` shrinks a seed's findings; `test_fuzz.py` keeps each reduced finding as a strict `xfail`. CI (`fuzz.yml`) runs `pixi run fuzz` on every pull request, which compares a thousand seeds with `tests/fuzz/baseline.json` both ways, and `pixi run fuzz-fresh` every night, which fails only on a kind `tests/fuzz/kinds.json` does not name |
 
+## Three categories
+
+The tiers say how a test checks. A category says how much it matters, and
+every test and every case has exactly one:
+
+| category | what it holds |
+|---|---|
+| **Contract** | a promise a user can read: a table, an example or a stated behaviour on a docs page, a public docstring, the language reference, or the gallery and ports; a refusal the docs print as a rule |
+| **Refusals** | what specsolve refuses beyond that, and the words it uses |
+| **Edge cases** | corner inputs, `#nnn` regressions, and what no page states |
+
+A module nests its claim classes under `TestContract`, `TestRefusals` and
+`TestEdgeCases`, in that order, after its helpers. A frozen group files its
+cases under `contract`, `refusals` and `edge_cases`. `pytest -k Contract`
+runs the first category across the suite, `-k Refusals` and `-k EdgeCases`
+the others. The modules that test the repository itself take none, and
+neither do the fuzzer's findings. `test_suite_layout.py` checks it.
+
 `examples/ports/` cuts across the tiers: the one corpus checked against optima
 that did not come from us (`conftest.port`, `references.json`) — data and
 reference committed *because* the provenance is external.
@@ -57,7 +75,7 @@ by_parameter:
     dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
     ...
   sources: {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}}
-  cases:
+  edge_cases:
     a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it:
       why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
       sources: {usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
@@ -71,7 +89,7 @@ A file is groups of cases that share a model. A group holds:
 |---|---|
 | `spec` | a mapping, a path from the repository root, or the name of another group of the file, whose spec it shares |
 | `sources` | the data its cases share: a mapping of columns is a table, a list is labels, a scalar is a scalar; a relation leaves out the label it does not map |
-| `cases` | each case by its name in `pytest -k` |
+| `contract`, `refusals`, `edge_cases` | each case by its name in `pytest -k`, under its category |
 
 A case holds:
 
@@ -119,7 +137,7 @@ answers compared with each other.
   `internals/` calls specsolve as a user does. What the two halves of a topic
   share is in `tests/models.py` under the topic's banner, or in `conftest.py`
   where it is a fixture. `test_suite_layout.py` checks the rule, and names the
-  four modules that test the repository itself and so read what they check.
+  modules that test the repository itself and so read what they check.
 - **A claim about every output, or every shape of answer, is one test over the
   list.** `OUTPUT_KINDS` names the tables an output carries and
   `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: in memory, pooled,
@@ -135,11 +153,12 @@ answers compared with each other.
   every load off it before it compares.
 - **A test's docstring is one sentence and its `#nnn`.** What was wrong and
   how it was found are in the pull request the number names.
-- **Every test stands in a class.** A module gives each claim it makes a
-  class, named for the claim as a phrase: `TestWhatBindRefusesAndWhatItTakes`,
-  not `TestBind`. A module that makes one claim holds one class. A class takes
-  a docstring where the name leaves something unsaid. `test_suite_layout.py`
-  checks that no test stands outside one.
+- **Every test stands in a class, under its category.** A module gives each
+  claim it makes a class, named for the claim as a phrase:
+  `TestWhatBindRefusesAndWhatItTakes`, not `TestBind`, nested in the category
+  class of how much the claim matters. A module that makes one claim holds one
+  class. A class takes a docstring where the name leaves something unsaid.
+  `test_suite_layout.py` checks that no test stands outside one.
 - **A claim decided at `to_spec` lives in mathspec's own suite** (#1150),
   and nothing there imports a tool — including `specsolve` itself, whose
   top-level namespace is the runner. The function the claim is *decided at* is the test, not

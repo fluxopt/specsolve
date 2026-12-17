@@ -17,7 +17,7 @@ zonal:
     cost: {generator: [g1, g2], value: [1.0, 2.0]}
     zone_cap: {period: [1, 1, 2, 2], zone: [n, s, n, s], value: [4.0, 10.0, 10.0, 6.0]}
     demand: {period: [1, 2], value: [10.0, 5.0]}
-  cases:
+  contract:
     a-map-keyed-by-two-columns-groups-per-condition:
       why: Period 1 caps g1 at 4 in zone n, and period 2 puts both generators in zone s, where the cheaper g1 serves it all.
       lp: true
@@ -32,12 +32,6 @@ zonal:
       patch: {constraints.zonal: {dims: [generator, period], expression: 'p <= at(zone_cap, by=zone_of[zone])'}}
       lp: true
       both: {objective: 21.0, primal: {p: {'g1,1': 4.0, 'g1,2': 5.0, 'g2,1': 6.0, 'g2,2': 0.0}}}
-    a-where-reads-a-conditioned-map-at-both-key-dimensions:
-      why: zone_of == 'n' selects the pairs and not the generators, and only (g1, 1) sits in zone n.
-      patch: {variables.p.where: zone_of == 'n'}
-      sources: {demand: {period: [1, 2], value: [4.0, 0.0]}}
-      lp: true
-      both: {objective: 4.0, primal: {p: {'g1,1': 4.0}}}
     a-pair-supplied-twice-is-refused:
       why: The key is the pair, so a second row for one pair is what single-valued refuses.
       sources: {zone_of: {generator: [g1, g1, g2, g2, g1], period: [1, 2, 1, 2, 1], zone: [n, s, s, s, n]}}
@@ -48,12 +42,20 @@ zonal:
       solve:
         raises: DataError
         says: must carry a column per column it declares, ['generator', 'period', 'zone']
+  refusals:
     a-key-column-naming-no-label-is-refused:
       why: Both halves of the key are checked against their own dimension's labels.
       sources: {zone_of: {generator: [g1, g1, g2, g2], period: [9, 2, 1, 2], zone: [n, s, s, s]}}
       solve:
         raises: DataError
         says: 'relation ''zone_of'' has value(s) in ''period'' that are not ''period'' labels: 9'
+  edge_cases:
+    a-where-reads-a-conditioned-map-at-both-key-dimensions:
+      why: zone_of == 'n' selects the pairs and not the generators, and only (g1, 1) sits in zone n.
+      patch: {variables.p.where: zone_of == 'n'}
+      sources: {demand: {period: [1, 2], value: [4.0, 0.0]}}
+      lp: true
+      both: {objective: 4.0, primal: {p: {'g1,1': 4.0}}}
 
 seasonal:
   spec:
@@ -73,7 +75,7 @@ seasonal:
       generator: [g1, g1, g1, g1, g2, g2, g2, g2]
       period: [1, 2, 3, 4, 1, 2, 3, 4]
       season: [summer, summer, winter, winter, summer, winter, winter, winter]
-  cases:
+  contract:
     a-partition-by-a-conditioned-map-walks-inside-each-generators-own-seasons/a-shift:
       why: The shift ramps from the edge of this generator's own season, so g2 ramps 1, 1, 2, 3.
       solve:

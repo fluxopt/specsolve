@@ -2,7 +2,7 @@
 piecewise_nonconvex:
   spec: tests/frozen/models/piecewise_nonconvex.yaml
   sources: {snapshot: [0, 1], bp: [0, 1, 2], load: [20.0, 70.0], bp_x: [0.0, 40.0, 100.0], bp_y: [0.0, 30.0, 55.0]}
-  cases:
+  contract:
     both-lanes-check-the-entries-a-formulation-emits:
       why: A values parameter over a dimension its link's row is not is refused by name of the link, not of a generated row.
       patch: {dimensions.zone: {dtype: str}, parameters.bp_y: {dims: [zone, bp]}}
@@ -31,12 +31,13 @@ piecewise_nonconvex-with-out_of_order:
     load: [20.0, 70.0]
     bp_x: {bp: [2, 0, 1], value: [100.0, 0.0, 40.0]}
     bp_y: {bp: [2, 0, 1], value: [55.0, 0.0, 30.0]}
-  cases:
+  contract:
     a-curve-written-out-of-order-is-the-same-curve:
       why: A row order is not a breakpoint order; the order of the labels of `bp` is, so this is the curve above (#1122).
       patch: {piecewise.cost_curve.method: convex}
       sources: {bp: [0, 1, 2]}
       both: {objective: 49.5}
+  refusals:
     a-breakpoint-dimension-with-no-labels-keeps-its-own-message:
       why: With no labels there is no order, so a curve written out of order meets the message that names the labels.
       patch: {piecewise.cost_curve.method: convex}
@@ -59,7 +60,7 @@ two_dim:
     load: [25.0]
     bp_x: {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 20.0, 10.0, 20.0]}
     bp_y: {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 50.0, 140.0, 100.0, 130.0]}
-  cases:
+  contract:
     a-curve-short-of-a-breakpoint-is-refused:
       why: A missing breakpoint row read as zero is a vertex at the origin, so both lanes refuse it and name the row.
       both: {raises: DataError, says: 'parameter ''bp_x'' has no row at bp=2, generator=B'}
@@ -74,7 +75,7 @@ piecewise_short_curve:
     bp_x: {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 20.0, 10.0, 20.0]}
     bp_y: {generator: [A, A, A, B, B], bp: [0, 1, 2, 0, 1], value: [0.0, 50.0, 140.0, 100.0, 130.0]}
     bp_present: {generator: [A, A, A, B, B, B], bp: [0, 1, 2, 0, 1, 2], value: [true, true, true, true, true, false]}
-  cases:
+  contract:
     a-narrowed-curve-reaches-the-optimum-its-own-points-put-it-at/adjacency:
       why: Every method reads the condition on both lanes; B runs at 20 on its own two points and A at 5.
       patch: {piecewise.cost_curve.method: adjacency}
@@ -128,7 +129,7 @@ piecewise_short_curve:
 
 piecewise_short_curve-with-own-sources:
   spec: piecewise_short_curve
-  cases:
+  refusals:
     the-gap-message-offers-the-condition-to-a-block-that-has-none:
       why: A ragged curve under a block with no `where:` is told to declare one; with one declared, the case above.
       patch:
@@ -153,7 +154,7 @@ two_dim_every_breakpoint:
     snapshot: [0]
     generator: [A, B]
     load: [25.0]
-  cases:
+  contract:
     a-curve-supplied-at-every-breakpoint-passes:
       why: The guard is about gaps, not about how the table is written.
       sources:
@@ -161,6 +162,7 @@ two_dim_every_breakpoint:
         bp_x: {generator: [A, A, A, B, B, B], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 10.0, 20.0, 10.0, 20.0, 30.0]}
         bp_y: {generator: [A, A, A, B, B, B], bp: [0, 1, 2, 0, 1, 2], value: [0.0, 50.0, 140.0, 100.0, 130.0, 200.0]}
       both: {objective: 155.0}
+  refusals:
     a-dimension-with-no-labels-keeps-its-own-message:
       why: A curve cannot be short of a breakpoint no one declared, so a complete one meets the message that names the labels.
       sources:

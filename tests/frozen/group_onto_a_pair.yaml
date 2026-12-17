@@ -9,11 +9,27 @@ group_onto_a_pair_placement:
     gen_placement: {generator: [g1, g2, g3, g4], bus: [a, a, b, b], technology: [wind, sun, wind, wind]}
     bus: [a, b]
     technology: [wind, sun]
-  cases:
+  contract:
     grouping-onto-two-dimensions-agrees-across-the-lanes:
       why: (a, wind) caps g1 at 10 and (a, sun) g2 at 5, and the cheaper g3 takes the rest of the 20 from the pair it shares with g4.
       lp: true
       both: {objective: 35.0, primal: {p: {g1: 10.0, g2: 5.0, g3: 5.0, g4: 0.0}}}
+    a-pullback-reads-a-two-column-slot-at-each-generator:
+      why: at() is the adjoint, each generator's own limit, so g3 and g4 each take (b, wind)'s 7 and the dearest serves the rest.
+      patch:
+        constraints.technology_at_bus:
+          dims: [generator]
+          expression: p <= at(limit, by=gen_placement[bus, technology])
+      sources: {demand: 24.0}
+      lp: true
+      both: {objective: 49.0, primal: {p: {g1: 10.0, g2: 5.0, g3: 7.0, g4: 2.0}}}
+    a-call-walks-one-table-and-says-so:
+      why: A pair of dimensions comes from one relation's two columns, not from two relations.
+      patch:
+        relations.gen_bus: {key: generator, values: bus}
+        constraints.technology_at_bus.expression: sum(p, over=generator, by=[gen_placement, gen_bus]) <= limit
+      check: {raises: SchemaError, says: takes columns of one relation}
+  edge_cases:
     a-combination-no-member-lands-on-is-a-group-of-nothing:
       why: (b, sun) has no generator, so tightening its limit to zero binds nothing and changes no answer on either lane.
       sources: {limit: {bus: [a, a, b, b], technology: [wind, sun, wind, sun], value: [10.0, 5.0, 7.0, 0.0]}}
@@ -27,15 +43,6 @@ group_onto_a_pair_placement:
         objective.expression: 'sum(p * cost, over=generator) - sum(sum(headroom, over=bus), over=technology)'
       lp: true
       both: {objective: 32.0, primal: {headroom: {'a,sun': 0.0, 'a,wind': 0.0, 'b,sun': 1.0, 'b,wind': 2.0}}}
-    a-pullback-reads-a-two-column-slot-at-each-generator:
-      why: at() is the adjoint, each generator's own limit, so g3 and g4 each take (b, wind)'s 7 and the dearest serves the rest.
-      patch:
-        constraints.technology_at_bus:
-          dims: [generator]
-          expression: p <= at(limit, by=gen_placement[bus, technology])
-      sources: {demand: 24.0}
-      lp: true
-      both: {objective: 49.0, primal: {p: {g1: 10.0, g2: 5.0, g3: 7.0, g4: 2.0}}}
     a-constant-grouped-onto-an-empty-combination-is-an-empty-sum:
       why: (b, sun) has no generator, so the bonus grouped there is a zero rather than a gap that refuses the row.
       patch:
@@ -46,9 +53,3 @@ group_onto_a_pair_placement:
       sources: {demand: 0.0, bonus: {generator: [g1, g2, g3, g4], value: [1.0, 1.0, 1.0, 1.0]}}
       lp: true
       both: {objective: -19.0, primal: {headroom: {'a,sun': 4.0, 'a,wind': 9.0, 'b,sun': 1.0, 'b,wind': 5.0}}}
-    a-call-walks-one-table-and-says-so:
-      why: A pair of dimensions comes from one relation's two columns, not from two relations.
-      patch:
-        relations.gen_bus: {key: generator, values: bus}
-        constraints.technology_at_bus.expression: sum(p, over=generator, by=[gen_placement, gen_bus]) <= limit
-      check: {raises: SchemaError, says: takes columns of one relation}

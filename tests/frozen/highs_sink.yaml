@@ -5,7 +5,7 @@ row:
     variables: {x: {dims: [], bounds: {lower: 0}}}
     constraints: {c: {dims: [], expression: a * x >= 0.001}}
     objective: {sense: minimize, expression: x}
-  cases:
+  edge_cases:
     a-coefficient-below-the-highs-default-reaches-the-solver:
       why: 5e-10 is under HiGHS's default cut of 1e-9, which read the row as 0 >= 0.001 and gave an infeasible solve.
       sources: {a: {value: [5.0e-10]}}
@@ -29,7 +29,7 @@ square:
     parameters: {a: {dims: []}}
     variables: {x: {dims: [], bounds: {lower: 0, upper: 10}}}
     objective: {sense: minimize, expression: a * x * x - x}
-  cases:
+  edge_cases:
     a-coefficient-highs-cannot-take-warns/quadratic-objective:
       why: A square term under the lowest cut is dropped as a row's coefficient is, and the solve says so.
       sources: {a: {value: [5.0e-13]}}

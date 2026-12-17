@@ -7,7 +7,7 @@ piecewise_lp_lines:
     load: [5.0, 15.0, 25.0]
     bp_x: [0.0, 10.0, 20.0, 30.0]
     bp_y: [0.0, 10.0, 30.0, 60.0]
-  cases:
+  contract:
     the-cost-lands-on-the-curve-and-both-lanes-agree:
       why: Under minimisation the epigraph binds, so each snapshot's cost is the curve read at its load.
       lp: true
@@ -24,16 +24,17 @@ piecewise_lp_lines:
       why: The repeated breakpoint repeats its cost, so it bends neither way and only the check on the run refuses it.
       sources: {bp_x: [0.0, 10.0, 10.0, 30.0], bp_y: [0.0, 10.0, 10.0, 60.0]}
       both: {raises: DataError, says: requires strictly increasing breakpoints}
-    a-curve-that-does-not-start-at-the-origin:
-      why: The first breakpoint has no predecessor and writes no row; the ray from the origin through it would force 30 for 13.
-      sources: {bp: [0, 1, 2], load: [1.0, 2.0, 3.0], bp_x: [1.0, 2.0, 3.0], bp_y: [10.0, 11.0, 13.0]}
-      both: {objective: 34.0}
     the-bounded-link-may-be-written-first:
       why: Which link is the x of the curve is the sign, not the position in `links:`, so the chords still run against `bp_x`.
       patch: {piecewise.cost_curve.links: {op_cost: [op_cost, bp_y, '>='], p: [p, bp_x]}}
       lp: false
       tolerance: 1.0e-9
       both: {objective: 70.0}
+  edge_cases:
+    a-curve-that-does-not-start-at-the-origin:
+      why: The first breakpoint has no predecessor and writes no row; the ray from the origin through it would force 30 for 13.
+      sources: {bp: [0, 1, 2], load: [1.0, 2.0, 3.0], bp_x: [1.0, 2.0, 3.0], bp_y: [10.0, 11.0, 13.0]}
+      both: {objective: 34.0}
     a-convex-curve-that-falls-is-still-convex:
       why: Convexity is the slopes rising, whatever their sign; each load sits on a breakpoint of a falling curve.
       sources: {load: [0.0, 10.0, 30.0], bp_y: [60.0, 30.0, 10.0, 0.0]}
@@ -44,7 +45,11 @@ piecewise_lp_lines:
 piecewise_lp_lines-with-one_point:
   spec: piecewise_lp_lines
   sources: {snapshot: [0, 1, 2], bp: [0], load: [10.0, 10.0, 10.0], bp_x: [10.0], bp_y: [25.0]}
-  cases:
+  contract:
+    a-one-breakpoint-curve-is-refused-rather-than-dropped:
+      why: A curve of one point has no segment and `lp` would leave the cost on its bound; the refusal names the methods that take it (#1121).
+      both: {raises: DataError, says: [needs at least two breakpoints, adjacency]}
+  edge_cases:
     a-one-breakpoint-curve-is-that-point-under-the-weight-methods/adjacency:
       why: One weight, forced to 1, puts both links on the only breakpoint there is; `lp` is asked for this number below.
       patch:
@@ -62,13 +67,10 @@ piecewise_lp_lines-with-one_point:
       lp: false
       tolerance: 1.0e-9
       both: {objective: 75.0}
-    a-one-breakpoint-curve-is-refused-rather-than-dropped:
-      why: A curve of one point has no segment and `lp` would leave the cost on its bound; the refusal names the methods that take it (#1121).
-      both: {raises: DataError, says: [needs at least two breakpoints, adjacency]}
 
 piecewise_lp_lines-with-own-sources:
   spec: piecewise_lp_lines
-  cases:
+  refusals:
     a-curve-that-bends-the-wrong-way-twice-is-named-at-its-first-bend:
       why: Of two wrong bends, at bp=1 and bp=2, the refusal names bp=1, on every build (#1124, #2296).
       patch: {variables.p.bounds.upper: 3000000.0}
@@ -89,7 +91,7 @@ ragged_by_values:
     load: [5.0]
     bp_x: {unit: [a, a, a, b, b], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 20.0, 5.0, 15.0]}
     bp_y: {unit: [a, a, a, b, b], bp: [0, 1, 2, 0, 1], value: [0.0, 10.0, 30.0, 25.0, 60.0]}
-  cases:
+  contract:
     a-ragged-curve-down-to-one-point-is-refused/values-parameter-with-two-points:
       why: Two points is one segment, and that is enough.
       patch: {parameters.bp_x.missing: absent, parameters.bp_y.missing: absent, piecewise.cost_curve.where: bp_x}
@@ -104,7 +106,7 @@ ragged_by_values-with-b_runs_one:
     load: [5.0]
     bp_x: {unit: [a, a, a, b], bp: [0, 1, 2, 0], value: [0.0, 10.0, 20.0, 5.0]}
     bp_y: {unit: [a, a, a, b], bp: [0, 1, 2, 0], value: [0.0, 10.0, 30.0, 25.0]}
-  cases:
+  contract:
     a-ragged-curve-down-to-one-point-is-refused/values-parameter:
       why: The count that decides is the curve's, not the dimension's; the refusal names the curve that is short.
       patch: {parameters.bp_x.missing: absent, parameters.bp_y.missing: absent, piecewise.cost_curve.where: bp_x}
@@ -134,7 +136,7 @@ per_unit:
       unit: [a, a, a, a, b, b, b, b]
       bp: [0, 1, 2, 3, 0, 1, 2, 3]
       value: [0.0, 10.0, 30.0, 60.0, 0.0, 10.0, 30.0, 60.0]
-  cases:
+  contract:
     each-curve-of-a-block-is-checked-on-its-own:
       why: A concave curve hidden among convex ones is refused on its own account, and the refusal names it.
       sources:
@@ -167,7 +169,7 @@ ragged_by_mask:
     unit: [a, b]
     bp: [0, 1, 2]
     load: [5.0]
-  cases:
+  contract:
     a-ragged-curve-down-to-one-point-is-refused/boolean-mask-with-two-points:
       why: Two points is one segment, and that is enough.
       patch: {piecewise.cost_curve.where: runs_to}

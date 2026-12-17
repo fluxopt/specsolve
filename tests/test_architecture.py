@@ -199,7 +199,7 @@ class TestWhatMayImportWhat:
                 _naming_an_engine,
                 'a contract module names an implementation: the fact belongs under _engine/, or what crosses '
                 'should be a type the contract already owns',
-                id='no-contract-module-names-an-engine',
+                id='no-module-outside-the-engines-names-one',
             ),
             pytest.param(
                 _reaching_a_sibling_sink,

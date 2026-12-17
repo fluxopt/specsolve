@@ -7,7 +7,7 @@ sparse_coefficient:
     constraints: {cap: {dims: [t], expression: w * x <= c}}
     objective: {sense: maximize, expression: 'sum(x, over=t)'}
   sources: {t: [0, 1, 2], w: {t: [0, 1, 2], value: [1.0, 1.0, 1.0]}, c: {t: [1, 2], value: [4.0, 5.0]}}
-  cases:
+  contract:
     a-missing-row-on-the-constant-side-reads-as-its-declared-zero/at-the-row-key:
       why: 'A missing value of 0 makes c 0 at t=0 in a constant too; c holds 4 and 5, x stops at 10 (#1465, #1521).'
       both: {objective: 9.0}
@@ -22,11 +22,6 @@ sparse_coefficient:
       why: A where on c drops the row at t=0, so x runs to its bound there rather than to the 0 that c reads as.
       patch: {constraints.cap.where: c}
       both: {objective: 19.0}
-    a-missing-row-on-the-constant-side-reads-as-its-declared-zero/times-a-given-scalar:
-      why: A missing row of c is 0 in a product with a scalar s that has its row, so x stops at 0, 8 and 10 (#2312).
-      patch: {parameters.s: {dims: []}, constraints.cap.expression: w * x <= s * c}
-      sources: {s: 2.0}
-      both: {objective: 18.0}
     a-sparse-coefficient-is-still-a-zero-coefficient:
       why: A coordinate a coefficient does not cover contributes no term, and the row at t=0 constrains nothing.
       sources: {w: {t: [1, 2], value: [1.0, 1.0]}, c: {t: [0, 1, 2], value: [0.0, 4.0, 5.0]}}
@@ -44,6 +39,12 @@ sparse_coefficient:
       why: Inside a sum a missing row of a parameter whose missing value is 0 adds 0, so the sum of c is 9 on either side.
       patch: {constraints.cap: {dims: [], expression: 'sum(w * x, over=t) + sum(c, over=t) <= 30'}}
       both: {objective: 21.0}
+  edge_cases:
+    a-missing-row-on-the-constant-side-reads-as-its-declared-zero/times-a-given-scalar:
+      why: A missing row of c is 0 in a product with a scalar s that has its row, so x stops at 0, 8 and 10 (#2312).
+      patch: {parameters.s: {dims: []}, constraints.cap.expression: w * x <= s * c}
+      sources: {s: 2.0}
+      both: {objective: 18.0}
     a-sparse-coefficient-beside-a-constant-term-is-still-a-zero:
       why: w stands with a variable, so its missing row is a zero and x runs to its bound; c alone is owed rows (#1521).
       patch: {constraints.cap.expression: w * x + c <= 100}
@@ -64,7 +65,7 @@ grouped_constant:
     generator: {generator: [g1, g2]}
     gen_bus: {generator: [g1, g2], bus: [north, north]}
     capacity: {generator: [g1, g2], value: [3.0, 4.0]}
-  cases:
+  edge_cases:
     an-empty-group-on-the-constant-side-is-a-zero-and-not-a-gap:
       why: A group with no labels holds the empty sum, which is a value, so south imports up to nothing.
       lp: true
@@ -96,7 +97,7 @@ an-empty-combination-of-two-groups-is-a-zero-and-not-a-gap:
     generator: {generator: [g1, g2]}
     gen_placement: {generator: [g1, g2], bus: [north, north], technology: [wind, solar]}
     capacity: {generator: [g1, g2], value: [3.0, 4.0]}
-  cases:
+  edge_cases:
     an-empty-combination-of-two-groups-is-a-zero-and-not-a-gap:
       why: A combination of two groups that no label sits at holds the empty sum, where a relation maps to two columns.
       patch:
@@ -126,7 +127,7 @@ absent_variable:
     gate: {f: [a], value: [true]}
     relmax: {f: [a, b], value: [0.5, 0.5]}
     cost: {f: [a, b], value: [1.0, 1.0]}
-  cases:
+  contract:
     a-bare-variable-name-in-a-where-asks-whether-it-exists:
       why: Two complementary clauses on the variable's existence keep a row where it is absent, which pins x there.
       patch:
@@ -143,7 +144,7 @@ absent_variable:
 a-sparse-coefficient-on-the-bound-side-still-pins-the-variable:
   spec: absent_variable
   sources: {f: [a, b], relmax: {f: [a], value: [0.5]}, cost: {f: [a, b], value: [1.0, 1.0]}}
-  cases:
+  contract:
     a-sparse-coefficient-on-the-bound-side-still-pins-the-variable:
       why: What is missing at b is the parameter and not the variable, so nothing propagates and the row x <= 0 is built.
       patch:
@@ -161,7 +162,7 @@ absent_scalar:
       slack: {dims: [], where: budget > 1000, bounds: {lower: 0, upper: 10}}
     constraints: {cap: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}}
     objective: {sense: maximize, expression: sum(x * cost)}
-  cases:
+  edge_cases:
     an-absent-scalar-variable-drops-the-row-that-uses-it:
       why: An absent variable takes its row with it at no dimension too, and a dropped row has no dual (#340).
       sources: {f: [a, b], cost: {f: [a, b], value: [1.0, 2.0]}, budget: 120.0}
@@ -196,7 +197,7 @@ a-condition-survives-a-broadcast-into-a-reduction:
     demand: {node: [n1, n1, n2, n2], carrier: [elec, heat, elec, heat], value: [10.0, 20.0, 10.0, 20.0]}
     cost: {tech: [t1, t2], value: [1.0, 2.0]}
     installed: {node: [n1, n1, n2, n2], tech: [t1, t2, t1, t2], value: [100.0, 100.0, 100.0, 100.0]}
-  cases:
+  edge_cases:
     a-condition-survives-a-broadcast-into-a-reduction:
       why: A condition keeps its own dimensions through a product that widens them (#345).
       both: {objective: 100.0}
@@ -208,7 +209,7 @@ a-sum-whose-every-term-is-absent-keeps-its-row:
     variables: {size: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 5}}}
     constraints: {each: {dims: [f], expression: 'sum(size, over=t) >= 1'}}
     objective: {sense: minimize, expression: sum(size)}
-  cases:
+  edge_cases:
     a-sum-whose-every-term-is-absent-keeps-its-row:
       why: size is absent at every t of b, so the sum leaves every term out and the row at b is 0 >= 1, which makes the model infeasible rather than a row short (#2314).
       sources: {f: [a, b], t: [0, 1], gate: {f: [a, a], t: [0, 1], value: [true, true]}}

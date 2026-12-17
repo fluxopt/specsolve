@@ -7,7 +7,7 @@ qp:
     constraints: {meet: {dims: [], expression: 'sum(p, over=g) + sum(q, over=g) >= need'}}
     objective: {sense: minimize, expression: 'sum(p * p + p * q + q * q + q * toll, over=g)'}
   sources: {g: [a, b], need: {value: [24.0]}, toll: {g: [a, b], value: [1.0, 7.0]}}
-  cases:
+  contract:
     gurobi-takes-the-two-quadratic-models-highs-refuses/highs-refuses-a-concave-objective:
       why: HiGHS solves convex QPs only, so a refusal that names Gurobi is true only if Gurobi solves this one.
       patch: {objective: {sense: minimize, expression: '-sum(p * p, over=g)'}}
@@ -28,6 +28,7 @@ qp:
       solver: gurobi
       tolerance: 1.0e-06
       solve: {status: ok, objective: 250.0}
+  edge_cases:
     gurobi-takes-the-two-quadratic-models-highs-refuses/the-relaxation-on-gurobi:
       why: The relaxation of the case before reaches the same 250, so the integral optimum is integral here.
       solver: gurobi

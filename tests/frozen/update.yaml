@@ -1,7 +1,7 @@
 # update: the shape a build hands the solver, which a condition narrows.
 dispatch:
   spec: examples/dispatch.yaml
-  cases:
+  contract:
     a-condition-that-removes-a-column-removes-it-from-the-shape:
       why: The shape is read off the built model, so a condition that admits other coordinates changes the counts with it.
       sources:

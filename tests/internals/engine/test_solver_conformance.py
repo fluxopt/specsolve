@@ -152,39 +152,47 @@ def _refusal(model: Model, solver_name: str) -> str | None:
     return None
 
 
-class TestEverySolverOnEveryModel:
-    @pytest.mark.parametrize('model', MODELS, ids=str)
-    def test_every_solver_ends_as_the_model_states_and_answers_as_highs_does(
-        self, model: Model, solver_name: str
-    ) -> None:
-        if (refused := _refusal(model, solver_name)) is not None:
-            pytest.skip(refused)
-        found = _differences(model, solver_name)
+class TestEdgeCases:
+    class TestEverySolverOnEveryModel:
+        @pytest.mark.parametrize('model', MODELS, ids=str)
+        def test_every_solver_ends_as_the_model_states_and_answers_as_highs_does(
+            self, model: Model, solver_name: str
+        ) -> None:
+            if (refused := _refusal(model, solver_name)) is not None:
+                pytest.skip(refused)
+            found = _differences(model, solver_name)
 
-        declared = {
-            key[2]: entry
-            for key, entry in SOLVER_CONFORMANCE_DIVERGENCES.items()
-            if key[:2] == (solver_name, model.name)
-        }
-        unaccepted = solver_conformance_unaccepted(found, declared)
-        assert not unaccepted, (
-            f'{solver_name} answers {model} wrongly, and DIVERGENCES does not accept it: {unaccepted}'
-        )
-        agreed = sorted(set(declared) - set(found))
-        assert not agreed, f'{solver_name} now answers {model} rightly on {agreed}: delete those DIVERGENCES entries'
+            declared = {
+                key[2]: entry
+                for key, entry in SOLVER_CONFORMANCE_DIVERGENCES.items()
+                if key[:2] == (solver_name, model.name)
+            }
+            unaccepted = solver_conformance_unaccepted(found, declared)
+            assert not unaccepted, (
+                f'{solver_name} answers {model} wrongly, and DIVERGENCES does not accept it: {unaccepted}'
+            )
+            agreed = sorted(set(declared) - set(found))
+            assert not agreed, (
+                f'{solver_name} now answers {model} rightly on {agreed}: delete those DIVERGENCES entries'
+            )
 
+    class TestTheDivergenceTable:
+        def test_every_divergence_names_a_model(self) -> None:
+            names = {model.name for model in MODELS}
+            stray = sorted(key for key in SOLVER_CONFORMANCE_DIVERGENCES if key[1] not in names)
+            assert not stray, f'these DIVERGENCES entries name no model, so nothing checks them: {stray}'
 
-class TestTheDivergenceTable:
-    def test_every_divergence_names_a_model(self) -> None:
-        names = {model.name for model in MODELS}
-        stray = sorted(key for key in SOLVER_CONFORMANCE_DIVERGENCES if key[1] not in names)
-        assert not stray, f'these DIVERGENCES entries name no model, so nothing checks them: {stray}'
-
-    def test_a_divergence_accepts_only_the_answer_it_names(self) -> None:
-        declared = {'termination': Divergence('unknown', 2279, 'a bug')}
-        named = solver_conformance_unaccepted({'termination': Difference('unknown', 'the model allows it')}, declared)
-        assert not named, 'the answer an entry names is accepted'
-        another = solver_conformance_unaccepted({'termination': Difference('other', 'the model allows it')}, declared)
-        assert list(another) == ['termination'], 'a declared field that gives another wrong answer is not accepted'
-        undeclared = solver_conformance_unaccepted({'has_primal': Difference(True, 'the model states False')}, declared)
-        assert list(undeclared) == ['has_primal'], 'an entry accepts its own field and no other'
+        def test_a_divergence_accepts_only_the_answer_it_names(self) -> None:
+            declared = {'termination': Divergence('unknown', 2279, 'a bug')}
+            named = solver_conformance_unaccepted(
+                {'termination': Difference('unknown', 'the model allows it')}, declared
+            )
+            assert not named, 'the answer an entry names is accepted'
+            another = solver_conformance_unaccepted(
+                {'termination': Difference('other', 'the model allows it')}, declared
+            )
+            assert list(another) == ['termination'], 'a declared field that gives another wrong answer is not accepted'
+            undeclared = solver_conformance_unaccepted(
+                {'has_primal': Difference(True, 'the model states False')}, declared
+            )
+            assert list(undeclared) == ['has_primal'], 'an entry accepts its own field and no other'

@@ -11,7 +11,7 @@ priced_at_its_representative:
     snapshot: [0, 1, 2]
     rep_of: {snapshot: [0, 1, 2], rep: [0, 0, 2]}
     price: {snapshot: [0, 1, 2], value: [1.0, 2.0, 3.0]}
-  cases:
+  contract:
     a-pullback-through-a-self-map-reads-the-representative:
       why: '`at(price, by=rep_of[rep])` is the price at the snapshot that stands for this one, so 1 is capped at the price of 0 (#1652).'
       both: {objective: 12.0, primal: {p: [1.0, 1.0, 3.0]}}

@@ -129,18 +129,6 @@ def _disagreements(under):
     ]
 
 
-class TestThePage:
-    def test_every_block_on_the_page_runs_but_the_ones_it_says_do_not_and_writes_one_folder(self, page):
-        """Two single solves, a scenario sweep and a rolling horizon, every column a type every reader agrees on."""
-        runs, namespace = page
-        unrun = [code.splitlines()[0] for _, code, ran in _blocks() if not ran]
-        assert len(unrun) == 2, f'only the DuckDB-only and Delta Lake blocks are shown and not run: {unrun}'
-        assert sorted(path.name for path in runs.iterdir()) == RUNS, 'two solves, a scenario sweep and a rolling one'
-        assert namespace['moved'] == ['load'], 'base and peak differ in their load alone'
-        assert namespace['sql_results'], 'the sql blocks ran'
-        assert not _disagreements(runs), 'a column of a type readers disagree on'
-
-
 _RECORD = ['status', 'termination_condition', 'objective', 'has_primal', 'dual_bound', 'optimality_gap', 'solved_at']
 _PROVENANCE = ['solver', 'solver_version', 'solver_options', 'specsolve_version', 'mathspec_version']
 _PHASES = ['load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write', 'archive']
@@ -194,118 +182,132 @@ def _value_table(runs: Path, name: str = 'p') -> pl.DataFrame:
     return pl.concat([pl.read_parquet(file) for file in files], how='diagonal')
 
 
-class TestOneGlobOneSchema:
-    @pytest.mark.parametrize('member', sorted(STRICT), ids=str)
-    def test_one_table_reads_every_run_under_one_strict_schema(self, member, runs):
-        """A column added, dropped or retyped in one kind of run fails the read, as it fails a warehouse."""
-        table = _stacked(runs, member, STRICT[member])
-        assert table['specsolve_run'].unique().sort().to_list() == RUNS, 'every run is in the one table'
-        if member.startswith('answer/'):
-            assert table.select('specsolve_run', 'slice_axis', 'slice').sort('specsolve_run', 'slice').rows() == [
-                ('base', None, None), ('peak', None, None), ('rolling', 't_start', '0'), ('rolling', 't_start', '4'),
-                ('scenarios', 'scenario', 'high'), ('scenarios', 'scenario', 'low'),
-            ], 'one row per solve and per slice, the slice named as text and null for a single solve'  # fmt: skip
-
-    def test_a_value_table_unions_by_name_across_kinds_of_run(self, runs: Path) -> None:
-        """A union by name has exactly the columns the runs add."""
-        union = _value_table(runs)
-        assert union.select(sorted(union.columns)).schema == pl.Schema(dict(sorted(P_UNION.items()))), (
-            'the union of p is t, generator and value, plus the key of each sweep'
-        )
-
-
-class TestTheWarehouseJoins:
-    def test_a_value_table_joins_its_dimension_tables_on_run_and_label(self, runs: Path) -> None:
-        """Every row of every run finds its label in its own run's table, and only there."""
-        p = _value_table(runs)
-        generators = _stacked(runs, 'sources/generator.parquet')
-        assert generators.select('specsolve_run', 'generator').is_duplicated().sum() == 0, 'run and label is a key'
-        assert generators['generator'].is_duplicated().any(), 'and the label alone is not one across runs'
-        stray = p.join(generators, on=['specsolve_run', 'generator'], how='anti')
-        assert stray.is_empty(), 'every generator of the answer is a label of its run'
-
-        held = sorted(runs.glob('*/sources/t.parquet'))
-        steps = pl.concat([pl.read_parquet(file) for file in held])
-        assert p.join(steps, on=['specsolve_run', 't'], how='anti').is_empty(), 'every step is a label of its run'
-        assert sorted(file.parent.parent.name for file in held) == RUNS, (
-            'every run holds the labels of t, a rolling horizon the whole of it'
-        )
-
-    def test_a_value_table_joins_the_record_on_the_run(self, runs: Path) -> None:
-        """A run's objective reaches each of its rows, and a sweep's through its slice."""
-        record = _stacked(runs, 'answer/record.parquet')
-        single = record.filter(pl.col('slice').is_null())
-        joined = _value_table(runs).join(single.select('specsolve_run', 'objective'), on='specsolve_run')
-        assert sorted(joined['specsolve_run'].unique()) == ['base', 'peak'], 'a single solve has one record row'
-        sweeps = record.filter(pl.col('slice').is_not_null()).group_by('specsolve_run').agg(pl.col('slice').sort())
-        assert sorted(sweeps.rows()) == [
-            ('rolling', ['0', '4']),
-            ('scenarios', ['high', 'low']),
-        ], 'a sweep has one record row per slice, named in slice as text'
-
-    def test_a_relation_keyed_by_one_dimension_joins_on_run_and_its_key(self, runs: Path) -> None:
-        """Output per bus, through ``sited``, balances the load less what the line moves."""
-        sited = _stacked(runs, 'sources/sited.parquet')
-        p = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'p.parquet')
-        per_bus = p.join(sited, on=['specsolve_run', 'generator']).group_by('t', 'bus').agg(pl.col('value').sum())
-        flow = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'f.parquet')
-        load = pl.read_parquet(runs / 'base' / 'sources' / 'load.parquet')
-        balance = (
-            load.join(per_bus, on=['t', 'bus'], suffix='_made')
-            .join(flow.select('t', pl.col('value').alias('flow')), on='t')
-            .with_columns(moved=pl.when(pl.col('bus') == 'north').then(-pl.col('flow')).otherwise(pl.col('flow')))
-        )
-        assert (balance['value_made'] + balance['moved'] - balance['value']).abs().max() < 1e-9, (
-            'the join through sited reproduces the balance the model met, to solver precision'
-        )
-
-    def test_a_total_through_a_bare_relation_counts_a_member_once_per_row_it_is_related_to(self, runs: Path) -> None:
-        """``reach`` gives each bus every connected generator's output, so its total counts ``wind`` twice."""
-        p = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'p.parquet')
-        reach = pl.read_parquet(runs / 'base' / 'answer' / 'expression' / 'reach.parquet')
-        wind = p.filter(pl.col('generator') == 'wind')['value'].sum()
-        assert wind > 0, 'wind runs, so counting it twice shows'
-        assert reach['value'].sum() == pytest.approx(p['value'].sum() + wind, rel=1e-9), (
-            'the sum of reach over buses is the total output plus wind once more, wind being connected to both buses'
-        )
-
-
 HOURS = [datetime(2026, 1, 1, hour) for hour in range(3)]
 
 
-class TestTheTypesEveryReaderAgreesOn:
-    @pytest.mark.parametrize(
-        ('labels', 'weight', 'written'),
-        [
-            pytest.param(pl.Series([0, 1, 2], dtype=pl.UInt32), pl.Int64, pl.Int64, id='unsigned-labels'),
-            pytest.param(pl.Series([0, 1, 2]), pl.UInt8, pl.Int64, id='an-unsigned-value'),
-            pytest.param(pl.Series(HOURS, dtype=pl.Datetime('ns')), pl.Int64, pl.Datetime('us'), id='nanosecond-labels'),
-            pytest.param(
-                pl.Series(HOURS, dtype=pl.Datetime('us', 'Europe/Berlin')), pl.Int64, pl.Datetime('us', 'UTC'),
-                id='labels-in-a-time-zone',
-            ),
-        ],
-    )  # fmt: skip
-    def test_an_archive_writes_a_source_of_a_type_readers_disagree_on_as_one_they_agree_on(
-        self, labels, weight, written, tmp_path
-    ):
-        """Each of these reached ``sources/`` and ``answer/`` as it arrived."""
-        spec = {
-            'dimensions': {'t': {'dtype': 'datetime' if labels.dtype.is_temporal() else 'int', 'ordered': True}},
-            'parameters': {'load': {'dims': ['t']}, 'weight': {'dims': ['t'], 'dtype': 'int'}},
-            'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}}},
-            'constraints': {'covered': {'dims': ['t'], 'expression': 'p >= load'}},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p * weight)'},
-        }
-        steps = labels.alias('t')
-        sources = {
-            't': steps.to_frame(),
-            'load': pl.DataFrame({'t': steps, 'value': [1.0, 2.0, 3.0]}),
-            'weight': pl.DataFrame({'t': steps, 'value': pl.Series([1, 2, 3], dtype=weight)}),
-        }
-        with sps.solve(spec, sources, archive=tmp_path / 'run') as result:
-            live = result.primal('p')
-        assert not _disagreements(tmp_path / 'run'), 'a column of a type readers disagree on'
-        archived = pl.read_parquet(tmp_path / 'run' / 'answer' / 'primal' / 'p.parquet')
-        assert archived['t'].dtype == written
-        assert archived['t'].to_list() == live['t'].cast(written).to_list(), 'the same labels, as the same instants'
+class TestContract:
+    class TestThePage:
+        def test_every_block_on_the_page_runs_but_the_ones_it_says_do_not_and_writes_one_folder(self, page):
+            """Two single solves, a scenario sweep and a rolling horizon, every column a type every reader agrees on."""
+            runs, namespace = page
+            unrun = [code.splitlines()[0] for _, code, ran in _blocks() if not ran]
+            assert len(unrun) == 2, f'only the DuckDB-only and Delta Lake blocks are shown and not run: {unrun}'
+            assert sorted(path.name for path in runs.iterdir()) == RUNS, (
+                'two solves, a scenario sweep and a rolling one'
+            )
+            assert namespace['moved'] == ['load'], 'base and peak differ in their load alone'
+            assert namespace['sql_results'], 'the sql blocks ran'
+            assert not _disagreements(runs), 'a column of a type readers disagree on'
+
+    class TestOneGlobOneSchema:
+        @pytest.mark.parametrize('member', sorted(STRICT), ids=str)
+        def test_one_table_reads_every_run_under_one_strict_schema(self, member, runs):
+            """A column added, dropped or retyped in one kind of run fails the read, as it fails a warehouse."""
+            table = _stacked(runs, member, STRICT[member])
+            assert table['specsolve_run'].unique().sort().to_list() == RUNS, 'every run is in the one table'
+            if member.startswith('answer/'):
+                assert table.select('specsolve_run', 'slice_axis', 'slice').sort('specsolve_run', 'slice').rows() == [
+                    ('base', None, None), ('peak', None, None), ('rolling', 't_start', '0'), ('rolling', 't_start', '4'),
+                    ('scenarios', 'scenario', 'high'), ('scenarios', 'scenario', 'low'),
+                ], 'one row per solve and per slice, the slice named as text and null for a single solve'  # fmt: skip
+
+        def test_a_value_table_unions_by_name_across_kinds_of_run(self, runs: Path) -> None:
+            """A union by name has exactly the columns the runs add."""
+            union = _value_table(runs)
+            assert union.select(sorted(union.columns)).schema == pl.Schema(dict(sorted(P_UNION.items()))), (
+                'the union of p is t, generator and value, plus the key of each sweep'
+            )
+
+    class TestTheWarehouseJoins:
+        def test_a_value_table_joins_its_dimension_tables_on_run_and_label(self, runs: Path) -> None:
+            """Every row of every run finds its label in its own run's table, and only there."""
+            p = _value_table(runs)
+            generators = _stacked(runs, 'sources/generator.parquet')
+            assert generators.select('specsolve_run', 'generator').is_duplicated().sum() == 0, 'run and label is a key'
+            assert generators['generator'].is_duplicated().any(), 'and the label alone is not one across runs'
+            stray = p.join(generators, on=['specsolve_run', 'generator'], how='anti')
+            assert stray.is_empty(), 'every generator of the answer is a label of its run'
+
+            held = sorted(runs.glob('*/sources/t.parquet'))
+            steps = pl.concat([pl.read_parquet(file) for file in held])
+            assert p.join(steps, on=['specsolve_run', 't'], how='anti').is_empty(), 'every step is a label of its run'
+            assert sorted(file.parent.parent.name for file in held) == RUNS, (
+                'every run holds the labels of t, a rolling horizon the whole of it'
+            )
+
+        def test_a_value_table_joins_the_record_on_the_run(self, runs: Path) -> None:
+            """A run's objective reaches each of its rows, and a sweep's through its slice."""
+            record = _stacked(runs, 'answer/record.parquet')
+            single = record.filter(pl.col('slice').is_null())
+            joined = _value_table(runs).join(single.select('specsolve_run', 'objective'), on='specsolve_run')
+            assert sorted(joined['specsolve_run'].unique()) == ['base', 'peak'], 'a single solve has one record row'
+            sweeps = record.filter(pl.col('slice').is_not_null()).group_by('specsolve_run').agg(pl.col('slice').sort())
+            assert sorted(sweeps.rows()) == [
+                ('rolling', ['0', '4']),
+                ('scenarios', ['high', 'low']),
+            ], 'a sweep has one record row per slice, named in slice as text'
+
+        def test_a_relation_keyed_by_one_dimension_joins_on_run_and_its_key(self, runs: Path) -> None:
+            """Output per bus, through ``sited``, balances the load less what the line moves."""
+            sited = _stacked(runs, 'sources/sited.parquet')
+            p = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'p.parquet')
+            per_bus = p.join(sited, on=['specsolve_run', 'generator']).group_by('t', 'bus').agg(pl.col('value').sum())
+            flow = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'f.parquet')
+            load = pl.read_parquet(runs / 'base' / 'sources' / 'load.parquet')
+            balance = (
+                load.join(per_bus, on=['t', 'bus'], suffix='_made')
+                .join(flow.select('t', pl.col('value').alias('flow')), on='t')
+                .with_columns(moved=pl.when(pl.col('bus') == 'north').then(-pl.col('flow')).otherwise(pl.col('flow')))
+            )
+            assert (balance['value_made'] + balance['moved'] - balance['value']).abs().max() < 1e-9, (
+                'the join through sited reproduces the balance the model met, to solver precision'
+            )
+
+        def test_a_total_through_a_bare_relation_counts_a_member_once_per_row_it_is_related_to(
+            self, runs: Path
+        ) -> None:
+            """``reach`` gives each bus every connected generator's output, so its total counts ``wind`` twice."""
+            p = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'p.parquet')
+            reach = pl.read_parquet(runs / 'base' / 'answer' / 'expression' / 'reach.parquet')
+            wind = p.filter(pl.col('generator') == 'wind')['value'].sum()
+            assert wind > 0, 'wind runs, so counting it twice shows'
+            assert reach['value'].sum() == pytest.approx(p['value'].sum() + wind, rel=1e-9), (
+                'the sum of reach over buses is the total output plus wind once more, wind being connected to both buses'
+            )
+
+    class TestTheTypesEveryReaderAgreesOn:
+        @pytest.mark.parametrize(
+            ('labels', 'weight', 'written'),
+            [
+                pytest.param(pl.Series([0, 1, 2], dtype=pl.UInt32), pl.Int64, pl.Int64, id='unsigned-labels'),
+                pytest.param(pl.Series([0, 1, 2]), pl.UInt8, pl.Int64, id='an-unsigned-value'),
+                pytest.param(pl.Series(HOURS, dtype=pl.Datetime('ns')), pl.Int64, pl.Datetime('us'), id='nanosecond-labels'),
+                pytest.param(
+                    pl.Series(HOURS, dtype=pl.Datetime('us', 'Europe/Berlin')), pl.Int64, pl.Datetime('us', 'UTC'),
+                    id='labels-in-a-time-zone',
+                ),
+            ],
+        )  # fmt: skip
+        def test_an_archive_writes_a_source_of_a_type_readers_disagree_on_as_one_they_agree_on(
+            self, labels, weight, written, tmp_path
+        ):
+            """Each of these reached ``sources/`` and ``answer/`` as it arrived."""
+            spec = {
+                'dimensions': {'t': {'dtype': 'datetime' if labels.dtype.is_temporal() else 'int', 'ordered': True}},
+                'parameters': {'load': {'dims': ['t']}, 'weight': {'dims': ['t'], 'dtype': 'int'}},
+                'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}}},
+                'constraints': {'covered': {'dims': ['t'], 'expression': 'p >= load'}},
+                'objective': {'sense': 'minimize', 'expression': 'sum(p * weight)'},
+            }
+            steps = labels.alias('t')
+            sources = {
+                't': steps.to_frame(),
+                'load': pl.DataFrame({'t': steps, 'value': [1.0, 2.0, 3.0]}),
+                'weight': pl.DataFrame({'t': steps, 'value': pl.Series([1, 2, 3], dtype=weight)}),
+            }
+            with sps.solve(spec, sources, archive=tmp_path / 'run') as result:
+                live = result.primal('p')
+            assert not _disagreements(tmp_path / 'run'), 'a column of a type readers disagree on'
+            archived = pl.read_parquet(tmp_path / 'run' / 'answer' / 'primal' / 'p.parquet')
+            assert archived['t'].dtype == written
+            assert archived['t'].to_list() == live['t'].cast(written).to_list(), 'the same labels, as the same instants'

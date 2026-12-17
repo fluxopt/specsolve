@@ -31,7 +31,8 @@ REPO = Path(__file__).parent.parent
 #: The words a group and a case are written in, and the calls a case can make.
 #: A word outside these is refused when the file is read, so no expectation is
 #: skipped unseen.
-GROUP_WORDS = frozenset({'spec', 'sources', 'cases'})
+SECTIONS = ('contract', 'refusals', 'edge_cases')
+GROUP_WORDS = frozenset({'spec', 'sources', *SECTIONS})
 CALLS = ('check', 'build', 'solve', 'both', 'evaluate')
 CASE_WORDS = frozenset({'why', 'patch', 'sources', 'over', 'xfail', 'lp', 'solver', 'options', 'tolerance', *CALLS})
 #: What a solve states of itself, by the attribute that holds it.
@@ -45,30 +46,35 @@ EXPECT_WORDS = frozenset(
 ERRORS = (specsolve.errors, mathspec.errors, builtins)
 
 
-def _cases() -> list[Any]:
-    """Every case of every file, as parameters named ``<file>/<id>``; a file that does not read is one failing case."""
+def _cases(section: str) -> list[Any]:
+    """Every case filed under *section*, as parameters named ``<file>/<id>``; a file that does not read fails in each."""
     found = []
     for path in sorted(FROZEN.glob('*.yaml')):
         try:
-            found += _of(path)
+            found += [
+                pytest.param(case, id=f'{path.stem}/{id_}', marks=marks)
+                for id_, (filed, case, marks) in _of(path).items()
+                if filed == section
+            ]
         except Exception as unread:  # whatever stops a file reading is reported as that file's failure
             found.append(pytest.param({'unread': f'{path.name}: {unread!r}'}, id=f'{path.stem}/unread'))
     return found
 
 
-def _of(path: Path) -> list[Any]:
-    """The file's cases, each with its group's spec and sources merged in, and its one call split from what it expects."""
+def _of(path: Path) -> dict[str, tuple[str, dict[str, Any], list[Any]]]:
+    """The file's cases by id, each with its section, its group's spec and sources merged in, and its xfail mark."""
     found, groups = {}, yaml.safe_load(path.read_text())
     for name, group in groups.items():
         if unknown := set(group) - GROUP_WORDS:
             raise ValueError(f'group {name!r} is written in words the runner does not read: {sorted(unknown)}')
         spec = group['spec']
         spec = groups[spec]['spec'] if isinstance(spec, str) and spec in groups else spec
-        for id_, case in group['cases'].items():
-            if id_ in found:
-                raise ValueError(f'case {id_!r} repeats an id of its file')
-            found[id_] = _case(id_, spec, group.get('sources') or {}, case)
-    return [pytest.param(case, id=f'{path.stem}/{id_}', marks=marks) for id_, (case, marks) in found.items()]
+        for section in SECTIONS:
+            for id_, case in (group.get(section) or {}).items():
+                if id_ in found:
+                    raise ValueError(f'case {id_!r} repeats an id of its file')
+                found[id_] = (section, *_case(id_, spec, group.get('sources') or {}, case))
+    return found
 
 
 def _case(id_: str, spec: Any, sources: dict[str, Any], case: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
@@ -249,11 +255,28 @@ def _built(case: dict[str, Any], spec: Any, sources: dict[str, Any], expect: dic
         return _answered(expect, result.metrics, result, case.get('tolerance'))
 
 
-class TestTheFrozenCases:
-    @pytest.mark.parametrize('case', _cases())
+def _gives(case: dict[str, Any]) -> None:
+    """Run the case on its solver, skipped where that solver is not installed."""
+    assert 'unread' not in case, case.get('unread')
+    solver = SOLVERS.get(case.get('solver', 'highs'))
+    if solver is not None and not solver.is_available():
+        pytest.skip(f'{case["solver"]} is not installed')
+    _run(case)
+
+
+class TestContract:
+    @pytest.mark.parametrize('case', _cases('contract'))
     def test_a_case_gives_what_its_file_states(self, case: dict[str, Any]) -> None:
-        assert 'unread' not in case, case.get('unread')
-        solver = SOLVERS.get(case.get('solver', 'highs'))
-        if solver is not None and not solver.is_available():
-            pytest.skip(f'{case["solver"]} is not installed')
-        _run(case)
+        _gives(case)
+
+
+class TestRefusals:
+    @pytest.mark.parametrize('case', _cases('refusals'))
+    def test_a_case_gives_what_its_file_states(self, case: dict[str, Any]) -> None:
+        _gives(case)
+
+
+class TestEdgeCases:
+    @pytest.mark.parametrize('case', _cases('edge_cases'))
+    def test_a_case_gives_what_its_file_states(self, case: dict[str, Any]) -> None:
+        _gives(case)
