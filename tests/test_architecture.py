@@ -46,7 +46,7 @@ FAMILY_SHARED = {'solvers': 'solver', 'writers': 'text'}
 DELIBERATE_LAZY_IMPORTS: dict[tuple[str, str], str] = {
     ('_engine/conditions.py', 'specsolve._engine.queries'): (
         'the same comparison on the relational lane, and the query builder reads this module for the condition '
-        'walk and the carrier both of its walks join on'
+        'traversal and the carrier both of its traversals join on'
     ),
 }
 
@@ -296,7 +296,7 @@ class TestTheSinksAndTheSharedFunctions:
 
     def test_each_sink_is_its_module_and_its_registry_key_and_declares_what_it_needs(self):
         from specsolve._sinks import SOLVERS, WRITERS, Solver
-        from specsolve._sinks.capabilities import ALL_CAPABILITIES, Capabilities
+        from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
 
         families = _families()
         on_disk = {path.stem for path in SINKS.glob('*.py')} - {'__init__', 'tables', 'capabilities'}
@@ -310,7 +310,7 @@ class TestTheSinksAndTheSharedFunctions:
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}
         for sink, capabilities in described.items():
             assert isinstance(capabilities, Capabilities), f'{sink} declares no capabilities'
-            strangers = sorted(set(capabilities.supports) - set(ALL_CAPABILITIES))
+            strangers = sorted(set(capabilities.supports) - set(CAPABILITIES))
             assert not strangers, f'{sink} names capabilities the vocabulary has not got: {strangers}'
 
     def test_the_door_takes_the_dtype_vocabulary_the_language_declares(self):
@@ -375,6 +375,53 @@ class TestEveryPlanNode:
                 }
                 missing = sorted({c.__name__ for c in get_args(union)} - handled)
                 assert not missing, f'{module.name} dispatches on {missing} nowhere'
+
+    def test_every_column_specsolve_names_is_named_in_one_module(self):
+        """A name spelled outside ``_names.InternalColumn`` is one no declared name is refused for, and one two meanings can share (#2374)."""
+        spelled = {
+            f'{path.relative_to(PKG).as_posix()}:{node.lineno}'
+            for path in _all_modules()
+            if path != PKG / '_names.py'
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node.value.startswith(('__', '#', 'specsolve_'))
+        }
+        assert not spelled, (
+            f'{sorted(spelled)} spell a column name of their own; add a member to _names.InternalColumn, '
+            f'under the prefix every declared name is refused'
+        )
+
+    def test_no_module_builds_a_name_from_the_reserved_prefix(self):
+        """An f-string or a sum on ``RESERVED_PREFIX`` is a column named outside ``_names.InternalColumn``, which the literal check misses (#2376)."""
+
+        def reads_prefix(node: ast.AST) -> bool:
+            return any(
+                (isinstance(n, ast.Name) and n.id == 'RESERVED_PREFIX')
+                or (isinstance(n, ast.Attribute) and n.attr == 'RESERVED_PREFIX')
+                for n in ast.walk(node)
+            )
+
+        built = {
+            f'{path.relative_to(PKG).as_posix()}:{node.lineno}'
+            for path in _all_modules()
+            if path != PKG / '_names.py'
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, (ast.JoinedStr, ast.BinOp)) and reads_prefix(node)
+        }
+        assert not built, f'{sorted(built)} build a name from RESERVED_PREFIX; add a member to _names.InternalColumn'
+
+    def test_every_column_specsolve_names_is_reserved_and_one_per_member_and_parts(self):
+        """``InternalColumn.of`` joins its parts with a space, so a member with none keeps a space out of its own name (#2374)."""
+        import specsolve._names as names
+
+        spelled = [str(member) for member in names.InternalColumn]
+        assert [name for name in spelled if not re.fullmatch(f'{names.RESERVED_PREFIX}[a-z][a-z0-9_]*', name)] == [], (
+            'every member is the reserved prefix and lower-case words or numbers joined by underscores'
+        )
+        answered = {str(member) for member in names.PublicColumn}
+        assert answered.isdisjoint(spelled), 'no internal column spells a column a caller sees'
+        assert names.InternalColumn.ADDED.of('a', 'b') != names.InternalColumn.ADDED.of('a_b'), 'parts stay apart'
 
 
 def _phase_diagram() -> str:

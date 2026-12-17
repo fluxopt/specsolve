@@ -152,7 +152,7 @@ attaches**, after every check above:
 
 | Declared | Columns |
 |---|---|
-| a dimension | `<dim>, specsolve_position`: each label once, and its position as an `Int64` from 0 |
+| a dimension | `<dim>`: each label once, in position order, so a label's row is its position |
 | a parameter | its dimensions, then `value` |
 | a relation | the columns it declares |
 

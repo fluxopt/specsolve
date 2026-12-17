@@ -45,7 +45,7 @@ OUTPUTS = ('activity', 'reduced_cost')
 
 def _solved(spec: Spec | Mapping[str, Any], model: Model, solver_name: str) -> sps.types.Result:
     options = model.options.get(solver_name)
-    return sps.solve(spec, dict(model.sources), solver_name, solver_options=options, outputs=OUTPUTS)
+    return sps.solve(spec, dict(model.sources), solver_name=solver_name, solver_options=options, outputs=OUTPUTS)
 
 
 def _stated_differences(model: Model, got: sps.types.Result) -> dict[str, Difference]:

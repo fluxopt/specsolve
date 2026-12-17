@@ -230,7 +230,7 @@ class TestEveryDocstringLink:
                     package[path.removeprefix('specsolve.')]
                 except (KeyError, griffe.AliasResolutionError):
                     broken.append(f'{obj.path}: [`{display}`][{written}] -> {path}')
-        assert read > 260, f'the walk read {read} links, so it no longer reaches the docstrings it is for'
+        assert read > 260, f'the crawl read {read} links, so it no longer reaches the docstrings it is for'
         assert not broken, (
             f'docstring links that land nowhere, or outside specsolve: {sorted(broken)} — link a name as [`name`][] '
             f'where the module imports it, [`name`][dotted.path] where it does not, and write a name from '

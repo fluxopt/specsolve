@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 
 import specsolve as sps
-from specsolve._answer.outputs import NO_BASIS, OUTPUT_KINDS, OUTPUTS
-from specsolve._archive_layout import _with_run
+from specsolve._answer import NO_BASIS, OUTPUT_KINDS, OUTPUTS
+from specsolve._archive_layout import _writer_for
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve.errors import SpecsolveError
@@ -29,8 +31,6 @@ from tests.models import (
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
-
-    import numpy as np
 
     from specsolve.types import Output, Result, Sweep
 
@@ -68,7 +68,7 @@ ACTIVITY: frozenset[Output] = frozenset({'activity'})
 
 #: An entry of the dispatch model for each kind of table an output carries: its one constraint, or its one variable.
 ENTRY = {kind: 'balance' if carried.per == 'constraint' else 'p' for kind, carried in OUTPUT_KINDS.items()}
-KINDS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
+OUTPUT_KIND_PARAMS = [pytest.param(kind, id=kind.replace('_', '-')) for kind in OUTPUT_KINDS]
 
 #: Each sink's own way to an LP answer that is not a vertex. HiGHS's presolve
 #: solves this model outright and then reports its status as unknown.
@@ -98,7 +98,9 @@ class TestTheBasisOfOneSolve:
         if not SOLVERS[solver].is_available():
             pytest.skip(f'{solver} is not installed here')
         with (
-            sps.solve({**VERTEX.spec, **change}, {}, solver, solver_options=options, outputs=BASIS_ONLY) as answer,
+            sps.solve(
+                {**VERTEX.spec, **change}, {}, solver_name=solver, solver_options=options, outputs=BASIS_ONLY
+            ) as answer,
             pytest.raises(SpecsolveError, match=NO_BASIS[:40]),
         ):
             answer.variable_basis('x')
@@ -108,9 +110,11 @@ class TestTheBasisOfOneSolve:
         """A basis is positional, as a primal is, so one a member reads short is a different model's."""
 
         class Crooked(Highs):
-            def _basis(self) -> tuple[np.ndarray, np.ndarray]:
-                columns, rows = super()._basis()
-                return (columns[:-1], rows) if side == 'columns' else (columns, rows[:-1])
+            def _solution(self, tables, *, dual, basis):
+                read = super()._solution(tables, dual=dual, basis=basis)
+                if side == 'columns':
+                    return replace(read, column_basis=read.column_basis[:-1])
+                return replace(read, row_basis=read.row_basis[:-1])
 
         monkeypatch.setitem(SOLVERS, 'highs', Crooked)
         which = {'columns': 'column basis values for a model with 5', 'rows': 'row basis values for a model with 4'}
@@ -182,7 +186,7 @@ def alone() -> dict[str, Result]:
 
 
 class TestEveryShapeAnAnswerTakes:
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize('swept', sweep_shapes())
     def test_a_sweep_reads_each_slice_as_that_slice_solved_alone(
         self, swept: Callable[..., Sweep], kind: str, alone: dict[str, Result], tmp_path: Path
@@ -204,7 +208,7 @@ class TestEveryShapeAnAnswerTakes:
             f'a scan of {kind} collects to the read'
         )
 
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize(
         'opened', [pytest.param(sps.read_archive, id='read'), pytest.param(sps.scan_archive, id='scanned')]
     )
@@ -222,7 +226,7 @@ class TestEveryShapeAnAnswerTakes:
         assert not list(tmp_path.rglob('activity')), 'no activity directory anywhere an answer was written'
 
     @pytest.mark.parametrize('answered', ANSWERED)
-    @pytest.mark.parametrize('kind', KINDS)
+    @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
     @pytest.mark.parametrize(
         'read',
         [
@@ -273,6 +277,7 @@ class TestOnDisk:
 
 
 class TestTheTypesEveryReaderAgreesOn:
-    def test_an_unsigned_integer_int64_cannot_hold_is_archived_as_it_arrived(self) -> None:
-        table = _with_run(pl.LazyFrame({'id': pl.Series([2**64 - 1], dtype=pl.UInt64)}), 'run').collect()
+    def test_an_unsigned_integer_int64_cannot_hold_is_archived_as_it_arrived(self, tmp_path: Path) -> None:
+        _writer_for('run')(pl.LazyFrame({'id': pl.Series([2**64 - 1], dtype=pl.UInt64)}), tmp_path / 'id.parquet')
+        table = pl.read_parquet(tmp_path / 'id.parquet')
         assert table['id'].to_list() == [2**64 - 1], 'a UInt64 past Int64 keeps its value'

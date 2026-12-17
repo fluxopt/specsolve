@@ -20,6 +20,10 @@ dispatch:
       why: A label sweep reads its labels off the sources, so an axis no source carries has nothing to cut.
       over: {each: label, dim: draw}
       solve: {raises: DataError, says: no source carries a 'draw' column}
+    a-taken-key-name-is-refused-before-the-sources-are-sliced/a-label-no-source-carries:
+      why: The key name is refused before the axis reads a source, so a source it would refuse does not hide it (#2369).
+      over: {each: label, dim: draw, key_name: snapshot}
+      solve: {raises: SpecsolveError, says: key_name='snapshot' is a dimension the spec declares, unsaid: no source carries}
     an-over-that-is-no-axis-is-refused-before-anything-is-read/a-list-of-pairs:
       why: Anything but an axis is refused by its type rather than at the first attribute an axis has.
       over: [[low, {}], [high, {}]]
@@ -318,6 +322,15 @@ window-with-span12:
       why: The labels past the last horizon would be solved by no window, and the stitch would read as a whole schedule.
       over: {each: window, dim: snapshot, horizon: [3, 4], lookahead: 0}
       solve: {raises: DataError, matches: keeps 7 label\(s\) across 2 window\(s\).*has 12}
+    a-taken-key-name-is-refused-before-the-sources-are-sliced/a-horizon-list-that-stops-short:
+      over: {each: window, dim: snapshot, horizon: [3, 4], lookahead: 0, key_name: value}
+      solve: {raises: SpecsolveError, matches: key_name='value' .* column, unsaid: horizon keeps}
+    a-window-cuts-its-tables-before-it-refuses-a-horizon-list-that-stops-short:
+      why: A parameter the windows cannot cut is refused ahead of a horizon list that stops short (#2369).
+      patch: {parameters.price: {dims: [snapshot, generator]}}
+      sources: {price: [1.0, 2.0]}
+      over: {each: window, dim: snapshot, horizon: [3, 4], lookahead: 0}
+      solve: {raises: DataError, says: "parameter 'price': a sequence runs along one dimension", unsaid: horizon keeps}
     a-carry-that-cannot-line-up-says-so-before-anything-solves/collapses-two-dimensions:
       why: Whether a carry lines up is answerable from its two entries and the axis, which advances along one dimension.
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: p}}
@@ -360,6 +373,10 @@ window-with-unseeded:
       why: A carry writes its parameter from the second slice on, so the first needs a value and the refusal says so.
       over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc}}
       solve: {raises: SpecsolveError, says: carry writes 'soc_initial' from the second slice on}
+    every-carry-is-checked-against-the-spec-before-any-against-its-seed:
+      why: A carry that names no variable is refused ahead of an earlier carry with no seed (#2369).
+      over: {each: window, dim: snapshot, horizon: 4, lookahead: 0, carry: {soc_initial: soc, p_max: nope}}
+      solve: {raises: SpecsolveError, says: carry reads variable 'nope', unsaid: from the second slice on}
 
 window-with-static:
   spec: window

@@ -12,7 +12,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from specsolve._sweep import solve_over as driver
 from specsolve.types import Metrics, Record
 from tests.conftest import (
@@ -29,6 +29,7 @@ from tests.models import (
     SOLVE_OVER_ARCHIVE_CARRIED,
     SOLVE_OVER_ARCHIVE_PRICED_AXIS,
     SPENDING,
+    SWEEP_GENERATORS,
     WINDOW,
     WINDOW_AXIS,
     charging_at_each_horizon_end,
@@ -66,13 +67,16 @@ class TestArchivingAsTheFoldGoes:
     def test_an_archived_sweep_holds_every_kind_keeps_nothing_in_memory_and_is_done_when_asked_again(
         self, priced, builds, tmp_path
     ):
-        """Every kind, the record and the metrics land per slice, and the same call reads them back and solves nothing."""
+        """Every kind, the record and the metrics land per slice, and the same call reads them back and solves nothing (#2386)."""
         runs = _archiving(tmp_path / 'sweep')
         out = tmp_path / 'sweep' / 'answer'
         assert sorted(p.name for p in out.iterdir()) == [
             'dual', 'expression', 'format.json', 'horizon.parquet', 'keys.parquet', 'metrics', 'primal', 'record',
-            'spec.yaml', 'sweep.json',
-        ], 'the three kinds, the record, the spec, the manifest, the keys, the layout it is in, and the way back'  # fmt: skip
+            'sweep.json',
+        ], (
+            'the three kinds, the record, the manifest, the keys, the layout it is in, and the way back; the spec is '
+            "the archive's, beside answer/"
+        )  # fmt: skip
         assert not list(tmp_path.rglob('*.part')), 'every file landed under its final name'
         keyed = {
             str(file.relative_to(out)): pl.read_parquet_schema(file)[runs.key_name]
@@ -249,6 +253,19 @@ class TestResuming:
                 sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, archive=out)
         assert _the_files_under(out) == before, 'and what was there is left byte for byte'
 
+    def test_another_sweep_in_the_directory_is_refused_before_a_source_is_checked(self, tmp_path):
+        """A directory holding another sweep is refused before the sources are tidied, so a refused source does not hide it (#2369)."""
+        sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, archive=tmp_path)
+        sources = scenario_sources()
+        other = {
+            **sources,
+            'load': sources['load'].filter(pl.col('scenario') != 'mid'),
+            'p_max': pl.DataFrame({'generator': SWEEP_GENERATORS, 'value': [float('nan'), 100.0]}),
+        }
+        with pytest.raises(sps.errors.SpecsolveError) as refused:
+            sps.solve_over(DISPATCH_SPEC, other, SCENARIO, archive=tmp_path)
+        assert 'holds a sweep keyed by' in str(refused.value), 'the other sweep is named, not the NaN in p_max'
+
     @pytest.mark.parametrize('lost', ['keys.parquet', 'horizon.parquet'])
     def test_an_archive_stamped_halfway_is_stamped_again_rather_than_resumed(self, monkeypatch, tmp_path, lost):
         """``sweep.json`` was written first, so a crash before the files beside it left a directory read as stamped."""
@@ -326,7 +343,28 @@ SWITCHED_OFF = {
 }
 
 
+def _stopped_at_the_second_window(archived) -> tuple[sps.EachWindow, dict[str, object]]:
+    """A carried sweep run to where it stops: its second window cannot meet a load beyond every generator."""
+    axis = sps.EachWindow('snapshot', horizon=3, lookahead=3, carry={'soc_initial': 'soc'})
+    sources = span_sources()
+    beyond = sources['load'].with_columns(
+        pl.when(pl.col('snapshot').is_between(6, 8)).then(pl.col('value') + 1_000).otherwise(pl.col('value'))
+    )
+    stopped = {**sources, 'load': beyond}
+    with pytest.raises(sps.errors.SpecsolveError, match='leaves nothing to carry'):
+        sps.solve_over(WINDOW, stopped, axis, archive=archived)
+    return axis, stopped
+
+
 class TestBuildSlice:
+    @pytest.mark.parametrize('opened', [sps.scan_archive, sps.read_archive], ids=['scanned', 'read'])
+    def test_a_carried_sweep_that_stopped_evaluates_the_slices_it_solved(self, opened, tmp_path):
+        """Past the window a carried sweep stopped at, nothing was built, so `evaluate` reads the windows before it (#2392)."""
+        _stopped_at_the_second_window(tmp_path / 'runs')
+        sweep = opened(tmp_path / 'runs')
+        per_window = sweep.evaluate('sum(p * cost)', per_window=True)
+        assert per_window[sweep.key_name].to_list() == [0], 'only the first window left a primal to read at'
+
     @pytest.mark.parametrize(
         ('over', 'without', 'key', 'refusal'),
         [
@@ -431,7 +469,7 @@ class TestARollingHorizonArchive:
             sps.scan_archive(tmp_path / 'roll.zip', tmp_path / 'scan'),
         )
         stamps = {
-            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[RUN].unique().item()
+            table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[InternalColumn.RUN].unique().item()
             for table in (tmp_path / 'out').rglob('*.parquet')
         }
         kept = {'answer/horizon.parquet', 'answer/keys.parquet', 'answer/primal/soc/000000.parquet'}
@@ -441,7 +479,9 @@ class TestARollingHorizonArchive:
         assert loaded.axis == sps.read_inputs(tmp_path / 'out').axis == CARRIED_AXIS, (
             'the axis reads back with its carry'
         )
-        assert all(RUN not in source.columns for source in loaded.sources.values()), 'a source read back is as given'
+        assert all(InternalColumn.RUN not in source.columns for source in loaded.sources.values()), (
+            'a source read back is as given'
+        )
         assert loaded.primal('soc', per_window=True).equals(runs.primal('soc', per_window=True))
         assert scanned.scan('soc').collect().equals(runs.primal('soc')), 'and read off disk'
         assert loaded.dual('balance', per_window=True).equals(runs.dual('balance', per_window=True))

@@ -7,19 +7,38 @@ import math
 from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.metadata import version
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._answer import Answer
 from specsolve._answer.layout import ANSWER_LAYOUT
-from specsolve._answer.records import NO_PROVENANCE, settings_of
-from specsolve._api import _provenance
-from specsolve._names import RUN
+from specsolve._answer.records import Provenance, Record, settings_of
+from specsolve._answer.result import Result
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from specsolve.types import Provenance
 from tests.conftest import load_by_scenario
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from specsolve.types import Model
+
+
+@pytest.fixture
+def model(dispatch_yaml: Path, dispatch_table_inputs) -> Model:
+    return sps.build(dispatch_yaml, dispatch_table_inputs)
+
+
+def _provenance(
+    model: Model, solver_name: str, solver_options: dict[str, object] | None, also_record: tuple[str, ...] = ()
+) -> Provenance:
+    """What a solve on *solver_name* with *solver_options* records, without the solve."""
+    answer = Result(Answer(Record.of('optimal', 0.0, has_primal=True, solved_at=None)))
+    return model._with_record_fields(answer, solver_name, solver_options, also_record).provenance
 
 
 class TestWhatAnArchiveRecordsOfEachSolve:
@@ -34,13 +53,18 @@ class TestWhatAnArchiveRecordsOfEachSolve:
             reached, provenance = solved.solved_at, solved.provenance
         case = sps.read_archive(out, tmp_path / 'out')
         row = pl.read_parquet(tmp_path / 'out' / 'answer' / 'record.parquet').row(0, named=True)
-        stamps = {pl.read_parquet(table)[RUN].unique().item() for table in (tmp_path / 'out').rglob('*.parquet')}
+        stamps = {
+            pl.read_parquet(table)[InternalColumn.RUN].unique().item()
+            for table in (tmp_path / 'out').rglob('*.parquet')
+        }
 
         assert stamps == {'nightly-2026-09-10'}, "every table carries the archive's own name, suffix dropped"
         assert case.record.specsolve_run == 'nightly-2026-09-10', 'and the answer read back says it'
         assert row['solved_at'] == reached, 'and when the solver returned, as the result reports it'
         assert before <= reached <= datetime.now(UTC), 'which is a real clock, not a placeholder'
-        assert all(RUN not in source.columns for source in case.sources.values()), 'a source read back is the one given'
+        assert all(InternalColumn.RUN not in source.columns for source in case.sources.values()), (
+            'a source read back is the one given'
+        )
         assert json.loads((tmp_path / 'out' / 'answer' / 'format.json').read_text()) == {
             'layout': ANSWER_LAYOUT,
             'specsolve': sps.__version__,
@@ -122,12 +146,12 @@ class TestTheProvenanceARecordCarries:
         ],
     )  # fmt: skip
     def test_the_recorded_options_are_json_every_reader_decodes_and_settings_hand_back_unconverted(
-        self, solver, options, also_record, written
+        self, model, solver, options, also_record, written
     ):
         """``math.inf`` was written ``Infinity``, a ``numpy.int64`` ``"4"``, and a Gurobi licence kept its value."""
         if solver == 'gurobi':
             pytest.importorskip('gurobipy')
-        recorded = _provenance(solver, options, also_record=also_record)
+        recorded = _provenance(model, solver, options, also_record=tuple(also_record))
         assert recorded.solver_options == written, 'one JSON object, non-finite by name, off-list gone'
         assert pl.Series([written]).str.json_decode().to_list() == [json.loads(written)], 'polars decodes it too'
         assert settings_of(recorded, 'this answer')['solver_options'] == json.loads(written), 'every value as recorded'
@@ -154,7 +178,7 @@ class TestSolvingAgainWithTheRecordedSettings:
             assert again.objective == archived.objective
             assert again.provenance.solver_options == archived.provenance.solver_options
         with pytest.raises(sps.errors.SpecsolveError, match='records no solver'):
-            settings_of(NO_PROVENANCE, 'this answer')
+            settings_of(Provenance(), 'this answer')
 
     @pytest.mark.parametrize(
         ('verb', 'options', 'also_record', 'refusal'),

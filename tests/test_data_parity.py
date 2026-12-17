@@ -16,7 +16,7 @@ import pytest
 import yaml as pyyaml
 
 import specsolve as sps
-from specsolve._answer.outputs import OUTPUTS
+from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
 from tests.conftest import override, raw_of
 from tests.differential import both_lanes_refuse, differential
@@ -434,11 +434,15 @@ class TestWhatADeclaredDtypeTakes:
         ],
     )
     def test_any_width_encoding_or_unit_builds_and_the_tidy_keeps_it_but_for_str(self, dtype, labels, held, column):
-        """A `str` dimension's labels are `String`; a parameter's column, and labels of another dtype, stay as given."""
+        """A `str` dimension's labels are `String`; a parameter's column, and labels of another dtype, stay as given.
+
+        A dimension comes back as its labels alone, with no position beside them (#2383).
+        """
         sources = {'d': pl.DataFrame({'d': labels}), 'cap': pl.DataFrame({'d': labels, 'value': [1.0, 2.0]})}
         with sps.build(_spec(dtype), sources) as model:
             assert model.metrics().columns == 2, 'one column per label'
         tables = sps.tidy(_spec(dtype), sources)
+        assert tables['d'].columns == ['d'], 'the labels alone, and no position stands beside them'
         assert tables['d'].schema['d'] == held, f'the labels of a `{dtype or "str"}` dimension'
         assert tables['cap'].schema['d'] == column, 'the column of a parameter over it'
 
@@ -473,6 +477,39 @@ class TestWhatADeclaredDtypeTakes:
         assert (built.columns, built.rows, built.nonzeros) == (4, delay.height, delay.height), (
             'a column per (unit, port), and a row only where `delay` has one'
         )
+
+
+class TestWhatAParameterDtypeTakes:
+    """A value column is one of the types its parameter's `dtype` names, an integer serving a `float` the one widening."""
+
+    @pytest.mark.parametrize(
+        ('dtype', 'values'),
+        [
+            pytest.param('float', pl.Series([1, 2], dtype=pl.UInt64), id='an-unsigned-integer-under-float'),
+            pytest.param('int', pl.Series([1, 2], dtype=pl.Int8), id='a-narrow-integer-under-int'),
+        ],
+    )
+    def test_a_value_column_the_declared_dtype_names_builds(self, dtype, values):
+        """Any width the dtype names builds."""
+        spec = _spec('str') | {'parameters': {'cap': {'dims': ['d'], 'dtype': dtype}}}
+        with sps.build(spec, {'d': ['a', 'b'], 'cap': pl.DataFrame({'d': ['a', 'b'], 'value': values})}) as model:
+            assert model.metrics().columns == 2, 'one column per label'
+
+    @pytest.mark.parametrize(
+        ('dtype', 'values'),
+        [
+            pytest.param('float', pl.Series([1, 2], dtype=pl.Int128), id='a-128-bit-integer-under-float'),
+            pytest.param('int', pl.Series([1, 2], dtype=pl.Int128), id='a-128-bit-integer-under-int'),
+            pytest.param('float', pl.Series([dt.datetime(2030, 1, 1)] * 2), id='datetimes-under-float'),
+        ],
+    )
+    def test_a_value_column_the_declared_dtype_does_not_name_is_refused(self, dtype, values):
+        """A 128-bit integer or a datetime is no parameter dtype, so the refusal suggests none."""
+        spec = _spec('str') | {'parameters': {'cap': {'dims': ['d'], 'dtype': dtype}}}
+        sources = {'d': ['a', 'b'], 'cap': pl.DataFrame({'d': ['a', 'b'], 'value': values})}
+        with pytest.raises(DataError, match=f"is declared '{dtype}'") as refused:
+            sps.build(spec, sources)
+        assert 'dtype: datetime' not in str(refused.value), 'a parameter cannot declare datetime'
 
 
 class TestAStrLabelLeavesAsAString:

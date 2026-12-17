@@ -11,9 +11,9 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
 from specsolve._answer.records import _column_types
-from specsolve._answer.status import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
-from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS, _LINOPY_DIVERGENCES
+from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
@@ -41,6 +41,14 @@ def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
     rhs = a.group_by('k', maintain_order=True).agg(pl.col('value').sum() // 2)
     c = pl.DataFrame({'i': list(range(n)), 'value': [float(random.randint(1, 50)) for _ in range(n)]})
     return spec, {'i': list(range(n)), 'k': list(range(m)), 'a': a, 'rhs': rhs, 'c': c}
+
+
+#: Where the gurobi sink's status map departs from linopy's, and why.
+_LINOPY_DIVERGENCES = {
+    10: 'SOLUTION_LIMIT stopped early after n incumbents; linopy calls it optimal',
+    16: 'WORK_LIMIT is a limit, not a solver failure; linopy calls it internal_solver_error',
+    17: 'MEM_LIMIT is the resource_interrupt linopy itself maps kMemoryLimit to on HiGHS',
+}
 
 
 class TestLinopyAsTheOracleForTheVocabulary:
@@ -93,7 +101,7 @@ class TestTheRecordOfASolve:
     def test_a_result_hands_back_the_row_its_archive_writes_and_an_absent_objective_is_null(
         self, tmp_path: Path
     ) -> None:
-        """`result.record` is the record as a value; where nothing was reached the objective is null, never nan."""
+        """`result.record` is the record as a value; where nothing was reached the objective is null, never nan (#2386)."""
         with sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'case') as result:
             record = result.record
         written = Record(**pl.read_parquet(tmp_path / 'case' / 'answer' / 'record.parquet').row(0, named=True))
@@ -104,8 +112,7 @@ class TestTheRecordOfASolve:
             'format.json',
             'metrics.parquet',
             'record.parquet',
-            'spec.yaml',
-        ], 'the record, its cost, the spec and the layout it is in; no values, so no primal/, dual/ or expression/'
+        ], 'the record, its cost and the layout it is in; no values, so no primal/, dual/ or expression/'
 
     @pytest.mark.parametrize(
         ('objective', 'dual_bound', 'has_primal', 'expected'),
@@ -128,7 +135,7 @@ class TestTheRecordOfASolve:
         class Unwritable(NamedTuple):
             when: bytes
 
-        with pytest.raises(sps.errors.SpecsolveError, match='_WRITTEN_AS'):
+        with pytest.raises(sps.errors.SpecsolveError, match='_column_types'):
             _column_types(Unwritable)
 
         for row_type in (Record, Metrics):
@@ -168,7 +175,7 @@ class TestWhatAnAnswerKeepsOfTheSearch:
     ) -> None:
         """No branch-and-bound: read anyway, HiGHS reports 0.0 and Xpress -1e40, finite numbers that bound nothing."""
         pytest.importorskip(LIBRARY[solver_name])
-        with sps.solve(*model, solver_name, solver_options=options) as result:
+        with sps.solve(*model, solver_name=solver_name, solver_options=options) as result:
             record = result.record
         assert (record.termination_condition, record.dual_bound, record.optimality_gap) == (termination, None, None), (
             'a run with no search proves no bound and no gap'

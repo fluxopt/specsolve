@@ -11,12 +11,11 @@ import pytest
 from mathspec import program
 
 from specsolve._attached import AttachedSources, Dimension
-from specsolve._engine.conditions import narrowed
-from specsolve._engine.indices import Placement, admitted
-from specsolve._engine.queries import QueryBuilder, Solution, shared_expressions
+from specsolve._engine.conditions import Placement, admitted, narrowed
+from specsolve._engine.queries import QueryBuilder, Solution, _ExpressionQuery
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
-from specsolve._names import COEFF, COL, CONSTANT
+from specsolve._names import InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -74,7 +73,7 @@ PARAMETERS = {
 VARIABLES = {
     'p': Placement(
         ('snapshot', 'generator'),
-        pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, COL: pl.Int64}),
+        pl.LazyFrame(schema={'snapshot': pl.Int64, 'generator': pl.String, InternalColumn.COL: pl.Int64}),
         0,
         0,
         None,
@@ -128,7 +127,7 @@ class TestExpressions:
         term = terms.linear[0]
         assert term.dims == ('snapshot', 'generator'), "the term keeps the variable's dimensions in order"
         assert term.kind == 'linear'
-        assert columns(term.table) == ['snapshot', 'generator', COL, COEFF], (
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT], (
             'labels, then the column index and the coefficient'
         )
 
@@ -137,7 +136,9 @@ class TestExpressions:
         assert not terms.linear, 'a parameter alone carries no linear term'
         assert terms.constant[0].dims == ('generator',), "the constant keeps the parameter's dimension"
         assert terms.constant[0].kind == 'constant'
-        assert columns(terms.constant[0].table) == ['generator', CONSTANT], 'labels, then the constant'
+        assert columns(terms.constant[0].table) == ['generator', InternalColumn.CONSTANT_TERM], (
+            'labels, then the constant'
+        )
 
     def test_addition_concatenates_terms_rather_than_joining(self):
         """An LP row is a sum of terms, so ``+`` needs no query at all."""
@@ -148,7 +149,7 @@ class TestExpressions:
         terms = builder().expression(program.Multiply(P, COST, dims=P.dims), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot', 'generator'), "the product keeps the variable's dimensions"
-        assert columns(term.table) == ['snapshot', 'generator', COL, COEFF], (
+        assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT], (
             'labels, then the column index and the coefficient'
         )
         assert 'JOIN' in query(term.table)
@@ -175,7 +176,7 @@ class TestExpressions:
             narrowed,
             scope=replace(narrowed.scope, program=replace(narrowed.scope.program, constraints=rows)),
             builds=True,
-            shared=shared_expressions(replace(narrowed.scope.program, constraints=rows)),
+            shared=frozenset({'pp'}),
         )
         terms = builder.expression(read(shared), 'test')
         assert len(presences_of(terms.linear)) == 1, 'one presence for p, however it was read'
@@ -217,12 +218,12 @@ class TestExpressions:
 
     def test_a_dense_variable_carries_no_presence(self) -> None:
         """A condition that admits every coordinate leaves nothing for a presence to narrow, and each one costs a join."""
-        term = _dense_under_a_condition('absent')._variable_term('r')
+        term = replace(_dense_under_a_condition('absent'), solution=None).expression(R, 'test').linear[0]
         assert term.presences == (), '`r` is built at every generator, so no row can lie outside it'
 
     def test_a_dense_variable_is_read_back_with_nothing_to_fill(self) -> None:
         """A numeric `missing:` fills the coordinates a condition leaves out by a join, and a dense variable has none."""
-        term = _dense_under_a_condition(0)._solved_term('r')
+        term = _dense_under_a_condition(0).expression(R, 'test').constant[0]
         assert joins(term.table) == 0, '`r` has a value at every generator, so no join looks for one to fill'
 
     def test_a_quadratic_product_in_an_affine_position_is_an_invariant_not_a_refusal(self):
@@ -260,7 +261,7 @@ def _wholly_conditioned() -> QueryBuilder:
     nowhere = pl.LazyFrame(schema={'generator': pl.String})
     held = Placement(
         ('generator',),
-        nowhere.with_columns(pl.lit(0, dtype=pl.Int64).alias(COL)),
+        nowhere.with_columns(pl.lit(0, dtype=pl.Int64).alias(InternalColumn.COL)),
         0,
         0,
         Presence(nowhere, ('generator',), of=('variable', 'r')),
@@ -272,7 +273,9 @@ def _dense_under_a_condition(missing: program.VariableMissing) -> QueryBuilder:
     """A query builder at a solution, whose `r` has a condition that admits every generator, declared with *missing*."""
     where = program.Mask(program.ParameterComparison('available', '>', 0.0, ('generator',)))
     masked = replace(PROGRAM, variables={'r': program.Variable(('generator',), where=where, missing=missing)})
-    held = Placement(('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], COL: [0, 1, 2]}), 0, 3, None)
+    held = Placement(
+        ('generator',), pl.LazyFrame({'generator': ['g0', 'g1', 'g2'], InternalColumn.COL: [0, 1, 2]}), 0, 3, None
+    )
     solution = Solution(pl.Series([1.0, 2.0, 3.0]), None, {}, 'the probe solved nothing')
     return QueryBuilder(Scope(masked, attached(), {'r': held}), solution)
 
@@ -309,7 +312,8 @@ def _reading_cost_p(entries: int) -> QueryBuilder:
     zero = program.Constant(0.0, dims=())
     rows = {f'c{i}': program.Constraint(P.dims, COST_P, '>=', zero) for i in range(entries)}
     reading = replace(PROGRAM, constraints=rows)
-    return QueryBuilder(Scope(reading, attached(), VARIABLES), builds=True, shared=shared_expressions(reading))
+    shared = frozenset({'cost_p'} if entries > 1 else ())
+    return QueryBuilder(Scope(reading, attached(), VARIABLES), builds=True, shared=shared)
 
 
 class TestShapeOperators:
@@ -320,7 +324,9 @@ class TestShapeOperators:
         terms = builder().expression(program.Sum(P, (program.Axis('generator'),), dims=('snapshot',)), 'test')
         term = terms.linear[0]
         assert term.dims == ('snapshot',), 'the summed dimension is gone'
-        assert columns(term.table) == ['snapshot', COL, COEFF], 'labels, then the column index and the coefficient'
+        assert columns(term.table) == ['snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT], (
+            'labels, then the column index and the coefficient'
+        )
         assert 'AGGREGATE' not in query(term.table)
 
     def test_a_factor_with_a_sum_under_it_is_added_up_before_the_product(self):
@@ -334,7 +340,7 @@ class TestShapeOperators:
             {
                 'snapshot': [s for s in snapshots for _ in generators],
                 'generator': generators * len(snapshots),
-                COL: range(len(snapshots) * len(generators)),
+                InternalColumn.COL: range(len(snapshots) * len(generators)),
             }
         )
         total = program.Sum(LOAD, (program.Axis('snapshot'),), dims=())
@@ -343,7 +349,7 @@ class TestShapeOperators:
         ).expression(program.Multiply(P, total, dims=P.dims), 'test')
         rows = terms.linear[0].table.collect()
         assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'
-        assert rows[COEFF].unique().to_list() == [24.0], 'every term carries the whole total'
+        assert rows[InternalColumn.COEFFICIENT].unique().to_list() == [24.0], 'every term carries the whole total'
 
     def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
         """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
@@ -381,15 +387,17 @@ class TestShapeOperators:
         ('presence', 'keys'),
         [
             pytest.param(
-                lambda: narrowed_builder()._variable_term('p'), ('generator',), id='a variable by its condition'
+                lambda: narrowed_builder().expression(P, 'test').linear[0],
+                ('generator',),
+                id='a variable by its condition',
             ),
             pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT)._parameter_term('pu'),
+                lambda: _with_pu(_EVERY_SNAPSHOT).expression(PU, 'test').constant[0],
                 ('generator',),
                 id='a parameter whole along one dimension',
             ),
             pytest.param(
-                lambda: _with_pu(_EVERY_SNAPSHOT.slice(1))._parameter_term('pu'),
+                lambda: _with_pu(_EVERY_SNAPSHOT.slice(1)).expression(PU, 'test').constant[0],
                 ('snapshot', 'generator'),
                 id='a parameter with a gap along both',
             ),
@@ -432,15 +440,19 @@ class TestShapeOperators:
             pytest.param(1, 2, id='read by one entry, built at each ask'),
         ],
     )
-    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(self, entries: int, built: int) -> None:
+    def test_a_named_expression_is_built_once_per_build_where_entries_share_it(
+        self, monkeypatch: pytest.MonkeyPatch, entries: int, built: int
+    ) -> None:
         """Each entry runs its own query, so an expression two of them read is collected into memory once; one entry's stays a query its joins push into."""
-        builder, calls = _reading_cost_p(entries), []
+        builder, calls, real = _reading_cost_p(entries), [], _ExpressionQuery.terms
 
-        def build() -> ExpressionTerms:
-            calls.append(1)
-            return ExpressionTerms()
+        def counted(self: _ExpressionQuery, e: program.Expression) -> ExpressionTerms:
+            if e is COST_P.body:
+                calls.append(1)
+            return real(self, e)
 
-        first, second = builder._shared_terms('cost_p', build), builder._shared_terms('cost_p', build)
+        monkeypatch.setattr(_ExpressionQuery, 'terms', counted)
+        first, second = builder.expression(COST_P, 'first'), builder.expression(COST_P, 'second')
         assert len(calls) == built, 'the expression is built once where the program reads it twice'
         assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
 
@@ -590,7 +602,7 @@ class TestShapeOperators:
         node = program.Sum(program.Join(P, GEN_BUS_JOIN, dims=onto), GEN_BUS_JOIN.axes, dims=onto)
         term = builder().expression(node, 'test').linear[0]
         assert term.dims == ('snapshot', 'bus'), '`generator` is swapped for `bus`'
-        assert columns(term.table) == ['snapshot', 'bus', COL, COEFF], (
+        assert columns(term.table) == ['snapshot', 'bus', InternalColumn.COL, InternalColumn.COEFFICIENT], (
             'labels, then the column index and the coefficient'
         )
         assert 'AGGREGATE' not in query(term.table)
@@ -602,7 +614,7 @@ class TestShapeOperators:
             builder().expression(program.Translate(P, 'snapshot', offset=1, wrap=True, dims=P.dims), 'test').linear[0]
         )
         assert term.dims == ('snapshot', 'generator'), 'a shift keeps its dimensions'
-        assert columns(term.table) == ['generator', 'snapshot', COL, COEFF], (
+        assert columns(term.table) == ['generator', 'snapshot', InternalColumn.COL, InternalColumn.COEFFICIENT], (
             'the shifted dimension is rejoined last, then the column index and the coefficient'
         )
         assert joins(term.table) == 2
@@ -690,8 +702,9 @@ class TestConditions:
 class TestTablesAndBounds:
     def test_a_table_cross_joins_its_dim_tables_and_carries_their_positions(self):
         table = narrowed(builder().scope, ('snapshot', 'generator'), None)
-        assert columns(table) == ['snapshot', '__position snapshot__', 'generator', '__position generator__'], (
-            'each label beside its position'
+        positions = [InternalColumn.POSITION.of('snapshot'), InternalColumn.POSITION.of('generator')]
+        assert columns(table) == ['snapshot', positions[0], 'generator', positions[1]], (
+            'each dimension, then its position, in the order the product was asked for'
         )
         assert 'CROSS' in query(table)
 
@@ -720,19 +733,19 @@ class TestTablesAndBounds:
     def test_a_parameter_bound_joins_on_the_variable_table(self):
         variable = program.Variable(('snapshot', 'generator'), upper=COST)
         bounded = builder().bounds(VARIABLES['p'].table, 'p', variable)
-        assert {'lb', 'ub'} <= set(columns(bounded)), 'both bounds are columns'
+        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded)), 'both bounds are columns'
         assert joins(bounded) == 1
 
     def test_a_constant_bound_needs_no_join_at_all(self):
         bounded = builder().bounds(VARIABLES['p'].table, 'p', PROGRAM.variables['p'])
-        assert {'lb', 'ub'} <= set(columns(bounded)), 'both bounds are columns'
+        assert {InternalColumn.LB, InternalColumn.UB} <= set(columns(bounded)), 'both bounds are columns'
         assert joins(bounded) == 0
 
     def test_a_side_the_program_leaves_open_is_an_infinite_column(self):
         """A program says an open side is `None`, and a relational sink reads an infinity in `lb` and `ub`."""
         variable = program.Variable(('snapshot', 'generator'), lower=None, upper=None)
-        table = pl.LazyFrame({'snapshot': [0], 'generator': ['a'], COL: [0]})
-        bounded = builder().bounds(table, 'p', variable).select('lb', 'ub').collect()
+        table = pl.LazyFrame({'snapshot': [0], 'generator': ['a'], InternalColumn.COL: [0]})
+        bounded = builder().bounds(table, 'p', variable).select(InternalColumn.LB, InternalColumn.UB).collect()
         assert bounded.row(0) == (float('-inf'), float('inf')), 'an open side is the infinity on that side'
 
     def test_a_zero_edge_writes_its_rows_like_any_other_fill(self):
@@ -750,7 +763,9 @@ class TestTablesAndBounds:
 
         rows = q.expression(shifted, 'test').constant[0].table.collect().sort('snapshot')
         assert rows['snapshot'].to_list() == [0, 1, 2], 'the vacated snapshot has no row, so its zero is invisible'
-        assert rows[CONSTANT].to_list() == [0.0, 10.0, 20.0], 'the fill is the value at the vacated coordinate'
+        assert rows[InternalColumn.CONSTANT_TERM].to_list() == [0.0, 10.0, 20.0], (
+            'the fill is the value at the vacated coordinate'
+        )
 
         bare = program.Translate(LOAD, 'snapshot', 1, wrap=False, fill=None, dims=LOAD.dims)
         vacated = q.expression(bare, 'test').constant[0].table.collect().sort('snapshot')

@@ -68,6 +68,20 @@ position_of_dim_pinned:
       why: The complement of at-or-after, which an unsigned rank wrapped past zero would read backwards.
       patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) < 1'}
       both: {primal: {soc: {10: 5.0, 11: 0.0, 20: 5.0, 21: 0.0, 22: 0.0, 99: 0.0}}}
+    two-positions-in-one-condition-are-two-boundaries:
+      why: Each comparison reads its own position, so a group's interior is the one snapshot after its first and before its last (#2368).
+      patch: {constraints.pin.where: 'position(snapshot, within=period_of[period]) > 0 AND position(snapshot, within=period_of[period]) != -1'}
+      both: {primal: {soc: {10: 0.0, 11: 0.0, 20: 0.0, 21: 5.0, 22: 0.0, 99: 0.0}}}
+    two-positions-in-one-condition-are-two-boundaries/by-two-columns-of-one-relation:
+      why: Each comparison groups by its own column, so 21 starts season s while it sits inside period 1 (#2368).
+      patch:
+        dimensions.season: {dtype: str}
+        relations.calendar: {key: snapshot, values: [period, season], missing: absent}
+        constraints.pin.where: 'position(snapshot, within=calendar[period]) == 0 OR position(snapshot, within=calendar[season]) == 0'
+      sources:
+        calendar: {snapshot: [10, 11, 20, 21, 22], period: [0, 0, 1, 1, 1], season: [w, w, w, s, s]}
+        season: {season: [w, s]}
+      both: {primal: {soc: {10: 5.0, 11: 0.0, 20: 5.0, 21: 5.0, 22: 0.0, 99: 0.0}}}
     by-takes-a-relation/by-a-parameter:
       why: within= names a relation and its columns, as by= does in sum and at, or it is nothing.
       patch: {constraints.pin.where: 'position(snapshot, within=price[period]) == 0'}
@@ -105,5 +119,5 @@ a-relation-over-another-dimension-cannot-partition-a-translation:
     objective: {sense: maximize, expression: 'sum(release * price, over=snapshot)'}
   cases:
     a-relation-over-another-dimension-cannot-partition-a-translation:
-      why: within= groups the axis being walked, or no coordinate has a neighbour in a group.
+      why: within= groups the axis being stepped along, or no coordinate has a neighbour in a group.
       check: {raises: SpecsolveError, says: '''plant_season'' has no key column over ''snapshot'''}

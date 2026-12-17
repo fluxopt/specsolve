@@ -14,10 +14,10 @@ from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
+from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
-from specsolve._answer.outputs import KINDS
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
-from specsolve._names import RUN
+from specsolve._names import InternalColumn
 from tests.conftest import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -78,7 +78,7 @@ class TestAnArchivedSolution:
             scanned.primal('p')
 
     def test_an_integer_answer_archives_what_it_has_and_why_it_lacks_the_rest(self, tmp_path):
-        """No duals and no value for an expression that reads one: the absence is written with its reason and read back."""
+        """No duals and no value for an expression that reads one: the absence is written with its reason and read back (#2386)."""
         with sps.solve(INTEGER, {'t': range(2), 'load': [1.5, 2.5]}, archive=tmp_path / 'case') as result:
             with pytest.raises(sps.errors.SpecsolveError, match='integer') as no_dual:
                 result.dual('meet')
@@ -86,9 +86,12 @@ class TestAnArchivedSolution:
                 result.evaluate('price')
         out = tmp_path / 'case' / 'answer'
         assert sorted(p.name for p in out.iterdir()) == [
-            'expression', 'format.json', 'metrics.parquet', 'primal', 'reasons.parquet', 'record.parquet', 'spec.yaml',
-        ], 'no dual/, there being none to write, and no activity/, which was not asked for'  # fmt: skip
-        assert pl.read_parquet(out / 'reasons.parquet').drop(RUN).sort('kind', 'name').rows() == [
+            'expression', 'format.json', 'metrics.parquet', 'primal', 'reasons.parquet', 'record.parquet',
+        ], (
+            'no dual/, there being none to write, no activity/, which was not asked for, '
+            'and no spec.yaml, which the archive holds once, beside answer/'
+        )  # fmt: skip
+        assert pl.read_parquet(out / 'reasons.parquet').drop(InternalColumn.RUN).sort('kind', 'name').rows() == [
             ('dual', '', str(no_dual.value)),
             ('expression', 'price', str(no_price.value)),
         ], 'the whole kind for the duals, one name for the expression, each with the sentence the reader gives'
@@ -102,12 +105,29 @@ class TestAnArchivedSolution:
         assert str(loaded_no_dual.value) == str(no_dual.value), 'the dual refuses for the reason it refused live'
         assert str(loaded_no_price.value) == str(no_price.value), 'and the expression names the same reason'
 
+    def test_an_archived_expression_with_no_value_refuses_with_its_reason(self, tmp_path):
+        """A declared expression the solve could not value reads back as the same refusal, alone and in a dataset."""
+        pytest.importorskip('xarray')
+        with (
+            sps.solve(INTEGER, {'t': range(2), 'load': [1.5, 2.5]}, archive=tmp_path / 'case') as result,
+            pytest.raises(sps.errors.SpecsolveError) as no_price,
+        ):
+            result.evaluate('price')
+        loaded = sps.read_archive(tmp_path / 'case')
+
+        with pytest.raises(sps.errors.SpecsolveError) as read_back:
+            loaded.evaluate('price')
+        assert str(read_back.value) == str(no_price.value), 'the reason the solve gave, read off the archive'
+        with pytest.raises(sps.errors.SpecsolveError) as in_a_dataset:
+            loaded.to_dataset(kind='expression')
+        assert str(in_a_dataset.value) == str(no_price.value), 'a dataset of every expression asks for it too'
+
 
 class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
     def test_a_source_is_archived_as_the_table_the_build_read_whatever_shape_it_arrived_in(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path
     ):
-        """A dict, a sequence, a label range, a one-shot iterator and a path rewritten after the build are read once."""
+        """A dict, a sequence, a label range, a one-shot iterator and a path rewritten after the build are read once (#2383)."""
         path = tmp_path / 'load.parquet'
         dispatch_table_inputs['load'].with_columns(pl.lit('a stray column').alias('note')).write_parquet(path)
         given = {
@@ -123,11 +143,14 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
             model.solve(archive=tmp_path / 'dispatch').close()
         held = {name: pl.read_parquet(tmp_path / 'dispatch' / 'sources' / f'{name}.parquet') for name in given}
 
-        assert held['cost'].columns == ['generator', 'value', RUN], 'a positional sequence is spread over its labels'
+        assert held['cost'].columns == ['generator', 'value', InternalColumn.RUN], (
+            'a positional sequence is spread over its labels'
+        )
         assert held['cost']['value'].to_list() == list(DISPATCH_COST), 'in label order'
-        assert held['snapshot'].columns == ['snapshot', 'specsolve_position', RUN], 'a bare range is a labels table'
+        assert held['snapshot'].columns == ['snapshot', InternalColumn.RUN], 'a bare range is a labels table'
+        assert held['snapshot']['snapshot'].to_list() == list(range(DISPATCH_SNAPSHOTS)), 'one row per label, in order'
         assert held['generator']['generator'].to_list() == list(DISPATCH_GENERATORS), 'the labels the iterator gave'
-        assert held['load'].drop(RUN).equals(tidy), 'the table read: stray gone, values as built'
+        assert held['load'].drop(InternalColumn.RUN).equals(tidy), 'the table read: stray gone, values as built'
 
     def test_an_updated_model_archives_the_data_it_actually_answered(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path
@@ -249,13 +272,13 @@ class TestAnArchiveLandsWhole:
     ) -> None:
         """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
         staged: list[Path] = []
-        catalogs = archive_layout._write_catalogs
+        catalogs = archive_layout._write_catalog
 
         def watched(*args, **kwargs):
             staged.extend(p.relative_to(tmp_path) for p in tmp_path.rglob('*') if p.is_file())
             return catalogs(*args, **kwargs)
 
-        monkeypatch.setattr(archive_layout, '_write_catalogs', watched)
+        monkeypatch.setattr(archive_layout, '_write_catalog', watched)
         archive(dispatch_yaml, dispatch_table_inputs, tmp_path / 'study')
         (out,) = tmp_path.iterdir()
         assert out.stem == 'study', 'and nothing staged is left beside the archive'
@@ -280,7 +303,7 @@ class TestAnArchiveLandsWhole:
 def _held_files(archive):
     """Every source, and every table of the answer, as its path inside *archive*: a file, or a sweep's directory."""
     held = [*(archive / 'sources').glob('*.parquet')]
-    held += [path for kind in KINDS for path in (archive / ANSWER_DIR / kind).glob('*')]
+    held += [path for kind in ENTRIES for path in (archive / ANSWER_DIR / kind).glob('*')]
     return {path.relative_to(archive).as_posix() for path in held}
 
 
@@ -333,9 +356,11 @@ class TestTheCatalog:
         assert any(path.startswith(f'{ANSWER_DIR}/') for path in held) == sweep, 'the case leaves its tables'
         assert set(catalog['path']) == held, 'every source and answer file is listed by its path, and only those'
         assert catalog.select('path', 'column').is_duplicated().sum() == 0, 'a path and a column name one row'
-        assert catalog[RUN].unique().to_list() == ['case'], 'every row carries the archive it came from'
+        assert catalog[InternalColumn.RUN].unique().to_list() == ['case'], 'every row carries the archive it came from'
         every = {path.relative_to(out).as_posix() for path in out.rglob('*.parquet')}
-        assert not [path for path in every if RUN not in pl.read_parquet_schema(out / path)], 'a file without the run'
+        assert not [path for path in every if InternalColumn.RUN not in pl.read_parquet_schema(out / path)], (
+            'a file without the run'
+        )
 
     def test_a_query_the_catalog_drives_reads_every_file_of_a_rolling_horizon_as_written(self, tmp_path):
         """The catalog was built from the spec, so it missed a window's key column."""

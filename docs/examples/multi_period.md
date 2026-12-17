@@ -37,7 +37,7 @@ within_cap:
 ```
 
 `at` and `sum(by=)` take the same argument: the relation names one table, and
-the operator says which direction it is walked.
+the operator says which direction it is read.
 
 A per-period **parameter** needs neither: join it onto the snapshot labels
 before the model sees it. `p_nom` is a **variable**, which no join can reach,

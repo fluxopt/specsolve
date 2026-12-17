@@ -13,7 +13,7 @@ from mathspec import to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
-from specsolve._answer.outputs import OUTPUTS
+from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
 from tests.conftest import (
     DISPATCH_GENERATORS,
@@ -82,7 +82,7 @@ class TestTheVerbs:
     def test_every_verb_opens_a_model_the_way_the_language_does(
         self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, pl.DataFrame], tmp_path: Path, form: str
     ) -> None:
-        """One first argument across the five verbs, and it is `to_spec`'s own."""
+        """One first argument across the five verbs, and it is `to_spec`'s own; both writes hand back their path (#2387)."""
         spec = {
             'path': dispatch_yaml,
             'str': str(dispatch_yaml),
@@ -94,10 +94,14 @@ class TestTheVerbs:
 
         assert sps.check(spec).variables['p'].dims == ('generator', 'snapshot'), 'check reads every form alike'
         with sps.build(spec, dispatch_table_inputs) as model:
-            assert model.solve('highs').objective == pytest.approx(expected, rel=1e-9), 'build takes it'
+            assert model.solve(solver_name='highs').objective == pytest.approx(expected, rel=1e-9), 'build takes it'
+            built = model.write(path=str(tmp_path / f'{form}-built.lp'))
         with sps.solve(spec, dispatch_table_inputs) as result:
             assert result.objective == pytest.approx(expected, rel=1e-9), 'and so does solve'
-        assert sps.write(spec, dispatch_table_inputs, tmp_path / f'{form}.lp').exists(), 'and write'
+        written = sps.write(spec, dispatch_table_inputs, path=str(tmp_path / f'{form}.lp'))
+        assert written == tmp_path / f'{form}.lp', 'and write, which hands back the path it wrote, as a Path'
+        assert built == tmp_path / f'{form}-built.lp', "and so does the model's write"
+        assert built.read_bytes() == written.read_bytes(), 'one model, one file'
 
         one_draw = {**dispatch_table_inputs, 'load': dispatch_table_inputs['load'].with_columns(draw=pl.lit(0))}
         runs = sps.solve_over(spec, one_draw, sps.EachLabel('draw'))
@@ -197,7 +201,7 @@ class TestTheNamesAModelMayNotTake:
 
     @pytest.mark.parametrize('verb', ['build', 'solve', 'archive'], ids=str)
     def test_every_verb_refuses_a_case_pair_rather_than_only_the_front_one(self, verb: str, tmp_path: Path) -> None:
-        """A rule only `check` enforced is one `solve` walks past."""
+        """A rule only `check` enforced is one `solve` lets through."""
         sources = LP.sources
         call = {
             'build': lambda: sps.build(CASE_PAIR, sources),

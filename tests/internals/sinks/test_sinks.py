@@ -14,9 +14,10 @@ import pytest
 
 import specsolve as sps
 from specsolve import _sinks as sinks
-from specsolve._sinks import SOLVERS, WRITERS, lp_file, mps_file
-from specsolve._sinks.lp_file import _signed
-from specsolve._sinks.text import number
+from specsolve._sinks import SOLVERS, WRITERS, writers
+from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal
+from specsolve._sinks.tables import ranges
+from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError
 from tests.conftest import override, scaled_dispatch
 from tests.models import (
@@ -64,8 +65,8 @@ def _gurobi_stopped_short(minimal: int | None, model: Any) -> None:
     """A time limit can stop ``computeIIS`` early, which no small model does reliably, so one is stood in for."""
     if not SOLVERS['gurobi'].is_available():
         pytest.skip('gurobi is not installed here')
-    model.solve('gurobi')
-    model._solver._m = _StoppedShort(model._solver._m, minimal)
+    model.solve(solver_name='gurobi')
+    model._solver.handle = _StoppedShort(model._solver.handle, minimal)
 
 
 class TestWhereThereIsNoSubsystemToRead:
@@ -109,10 +110,10 @@ AWKWARD = [
 class TestWhatTheTextWritersWrite:
     @pytest.mark.parametrize('value', AWKWARD, ids=repr)
     def test_every_number_round_trips(self, value: float) -> None:
-        """``number`` writes bounds and constants bit for bit; ``_signed`` writes a coefficient with exactly one sign."""
+        """``number`` writes bounds and constants bit for bit; ``_term`` writes a coefficient with exactly one sign."""
         table = pl.DataFrame({'v': [value]}, schema={'v': pl.Float64})
         plain = table.select(number(pl.col('v'))).item()
-        signed = table.select(pl.concat_str(*_signed(pl.col('v')))).item()
+        signed = table.select(_term(pl.col('v'), pl.lit(0), NUMBERED).str.strip_suffix(' x0')).item()
         assert lp_text_bits(float(plain)) == lp_text_bits(value), 'an extreme that became inf or 0 differs in bits'
         assert signed[0] in '+-', f'coefficient {signed!r} carries no explicit sign'
         assert signed[:2] != '+-', f'coefficient {signed!r} carries two signs'
@@ -121,18 +122,17 @@ class TestWhatTheTextWritersWrite:
             assert signed == '+0.0', '-0.0 satisfies >= 0, so it is written once, as +0.0'
 
     @pytest.mark.parametrize(
-        ('writer', 'budget', 'inputs'),
+        ('suffix', 'budget', 'inputs'),
         [
-            pytest.param(lp_file, 3, scaled_dispatch(n_generators=5, n_snapshots=40), id='lp-budget-3'),
-            pytest.param(mps_file, 1, (MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA), id='mps-budget-1'),
+            pytest.param('.lp', 3, scaled_dispatch(n_generators=5, n_snapshots=40), id='lp-budget-3'),
+            pytest.param('.mps', 1, (MPS_TEXT_COMMITMENT, MPS_TEXT_COMMITMENT_DATA), id='mps-budget-1'),
         ],
     )
-    def test_chunking_a_section_leaves_the_bytes_alone(self, writer, budget, inputs, tmp_path, monkeypatch) -> None:
+    def test_chunking_a_section_leaves_the_bytes_alone(self, suffix, budget, inputs, tmp_path, monkeypatch) -> None:
         """The chunk width bounds the writer's peak, and is a memory knob and nothing else."""
-        suffix = '.lp' if writer is lp_file else '.mps'
-        sps.write(*inputs, tmp_path / f'one{suffix}')
-        monkeypatch.setattr(writer, 'EMIT_BUDGET', budget)
-        sps.write(*inputs, tmp_path / f'many{suffix}')
+        sps.write(*inputs, path=tmp_path / f'one{suffix}')
+        monkeypatch.setattr(writers, 'ranges', lambda total, _, width: ranges(total, budget, width))
+        sps.write(*inputs, path=tmp_path / f'many{suffix}')
         assert (tmp_path / f'one{suffix}').read_bytes() == (tmp_path / f'many{suffix}').read_bytes()
 
 
@@ -154,7 +154,7 @@ class TestWhatAReducedCostIs:
         """Every sink's native reduced costs carry the same convention, so a sink whose duals drifted shows here."""
         with (
             sps.build(reduced_cost_spec(sense, balance), REDUCED_COST_SOURCES) as model,
-            model.solve(solver_name, outputs=REDUCED_COST_ONLY) as answer,
+            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as answer,
         ):
             computed = answer.reduced_cost('p')['value'].to_list()
             own = _native_reduced_costs(solver_name, model._solver.handle)
@@ -174,7 +174,10 @@ class TestWhatAReducedCostIs:
         if 'quadratic_objective' not in SOLVERS[solver_name].capabilities.supports:
             pytest.skip(f'{solver_name} takes no quadratic objective')
         spec = reduced_cost_spec(sense, 'sum(p, over=g) == total', objective)
-        with sps.build(spec, REDUCED_COST_SOURCES) as model, model.solve(solver_name, outputs=REDUCED_COST_ONLY) as got:
+        with (
+            sps.build(spec, REDUCED_COST_SOURCES) as model,
+            model.solve(solver_name=solver_name, outputs=REDUCED_COST_ONLY) as got,
+        ):
             computed = got.reduced_cost('p')['value'].to_list()
             own = _native_reduced_costs(solver_name, model._solver.handle)
         assert computed == pytest.approx(own, abs=REDUCED_COST_RTOL), f"{solver_name}'s own reduced costs agree"
@@ -192,7 +195,7 @@ class TestASolverThisEnvironmentCannotRun:
         from specsolve import _api as api
 
         monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
-        monkeypatch.setattr(api, 'build_model', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
+        monkeypatch.setattr(api, 'build', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
         with pytest.raises(ModuleNotFoundError, match=r'not installed here.*\[gurobi\] extra'):
             sps.solve(dispatch_yaml, dispatch_table_inputs, solver_name='gurobi')
 
@@ -205,9 +208,10 @@ SQUARED_BESIDE_INTEGRALITY = override(SINK_REFUSAL_INTEGRAL, **{'objective.expre
 
 class TestWhichSinkRefusesTheBuiltModel:
     def test_an_exclusion_fires_on_the_whole_pair_however_much_else_is_asked(self):
-        highs = SOLVERS['highs'].capabilities
-        assert highs.excluded([*highs.excludes[0], 'sos']) == highs.excludes[0]
-        assert highs.excluded(['quadratic_objective']) is None, 'half a pair is no exclusion'
+        pair = SOLVERS['highs'].capabilities.excludes[0]
+        everything = Capabilities(supports=frozenset(CAPABILITIES), excludes=(pair,))
+        assert everything.refused(pair | {'sos'}) == Refusal(sorted(pair), together=True)
+        assert everything.refused(frozenset({'quadratic_objective'})) is None, 'half a pair is no exclusion'
 
     @pytest.mark.parametrize(
         ('spec', 'refusing'),
@@ -268,7 +272,7 @@ class TestWhichSinkRefusesTheBuiltModel:
             with pytest.raises(SpecsolveError) as checked:
                 model.check_sink('highs')
             with pytest.raises(SpecsolveError) as acted:
-                model.solve('highs')
+                model.solve(solver_name='highs')
         assert str(checked.value) == str(acted.value)
         assert all(word in str(checked.value) for word in said), f'the refusal says each of {said}: {checked.value}'
 
@@ -282,7 +286,9 @@ class TestHowARefusalNamesTheSinks:
         ):
             model.check_sink('cplex')
         assert re.search(r'\.lp, \.mps, gurobi, highs, xpress', str(refused.value)), 'every sink there is is listed'
-        assert sinks.sink_capabilities('.LP') is sinks.sink_capabilities('.lp')
+        assert sinks._refused('.MPS', frozenset({'quadratic_objective'})) == sinks._refused(
+            '.mps', frozenset({'quadratic_objective'})
+        )
 
     @pytest.mark.parametrize(
         ('name', 'what_to_do'),
@@ -322,7 +328,12 @@ class TestWhatEverySolverPromises:
     def test_an_xpress_solve_that_errored_is_not_reported_as_unknown(self) -> None:
         """A failure and a model nobody solved differ on Xpress's second status axis; no solve fails reliably."""
         pytest.importorskip('xpress', reason='the xpress sink needs the [xpress] extra')
-        from specsolve._sinks.xpress import _status_of
+        from specsolve._sinks.xpress import Xpress
+
+        def _status_of(handle: SimpleNamespace) -> Any:
+            stub = object.__new__(Xpress)
+            stub.handle = SimpleNamespace(optimize=lambda: None, **vars(handle))
+            return stub._solve(None)
 
         failed = _status_of(SimpleNamespace(attributes=SimpleNamespace(solvestatus=2, solstatus=0)))
         assert failed.termination_condition == 'internal_solver_error'

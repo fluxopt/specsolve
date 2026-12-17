@@ -13,6 +13,20 @@ dangling:
     at-through-a-null-relation-takes-the-row-with-it:
       why: A flow mapping nowhere has no value to read, so its row is not built and take[f3] is limited by its own bound (#897).
       both: {objective: 10.0, linopy: {link: {rows: 2, absent: [2]}}}
+    a-pullbacks-absence-reaches-a-shift-that-spans-more-dims:
+      why: An absence that arrived before the shift is not the edge, so it is not filled and f3 keeps no row at either t (#987).
+      patch:
+        dimensions.t: {dtype: int, ordered: true}
+        dimensions.u: {dtype: str}
+        variables.level.dims: [component, t, u]
+        variables.take.dims: [flow, t, u]
+        constraints.link:
+          dims: [flow, t, u]
+          expression: 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)'
+        objective.expression: 'sum(sum(sum(take, over=flow), over=t), over=u) - 1000 * sum(sum(sum(level, over=component), over=t), over=u)'
+      sources: {t: [0, 1], u: [a, b]}
+      lp: true
+      both: {rows: 8, objective: 40.0}
 
 dangling-with-own-sources:
   spec: dangling

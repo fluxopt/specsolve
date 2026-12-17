@@ -2456,7 +2456,7 @@ def test_every_grid_shape_builds_and_solves_where_highs_can(name: str) -> None:
     model = sps.build(spec(shape), tables(shape, 24))
     assert model.metrics().columns > 0
     if not shape.quadratic:
-        assert sps.solve(spec(shape), tables(shape, 24), 'highs').status == 'ok'
+        assert sps.solve(spec(shape), tables(shape, 24), solver_name='highs').status == 'ok'
 
 
 def test_an_ab_of_a_checkout_against_itself_builds_one_model() -> None:
@@ -2473,7 +2473,7 @@ def test_a_focus_times_one_function_and_says_where_it_is_not_reached() -> None:
         AB_ROOT,
         AB_ROOT,
         rounds=1,
-        focus='specsolve._engine.positional:bound',
+        focus='specsolve._attached:AttachedSources.dense_values',
     )
     assert reached.base[0]['calls'] > 0, 'a model with bounds over every dimension reads its bound by position'
     assert reached.base[0]['seconds'] < reached.base[0]['total_seconds'], 'the focus clock counts only the function'

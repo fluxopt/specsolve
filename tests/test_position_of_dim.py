@@ -1,4 +1,4 @@
-"""``position(dim)`` over ``examples/seasons.yaml``: the optimum its page quotes.
+"""``position(dim)`` over ``examples/seasons.yaml``: the optimum its page quotes, and a snapshot in no season.
 
 A boundary by position, along the axis and inside each group, each edge and its refusals are in
 ``frozen/position_of_dim.yaml`` and ``frozen/shift.yaml``.
@@ -14,21 +14,55 @@ import pytest
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.conftest import EXAMPLES_DIR, override, primal_by_coordinate, raw_of, relation
+from tests.differential import differential
 from tests.oracle import specsolve_linopy
+
+#: One balance row whose edge the case under test swaps in. `release` carries an
+#: upper bound because a dropped row leaves that snapshot's release in no
+#: constraint at all, and an unbounded lane has no optimum to agree on.
+PARTITIONED = """
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  season: {dtype: str}
+
+relations:
+  season_of: {key: snapshot, values: season, missing: absent}
+
+parameters:
+  inflow: {dims: [snapshot]}
+  price: {dims: [snapshot]}
+
+variables:
+  soc: {dims: [snapshot], bounds: {lower: 0, upper: 60}}
+  release: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+
+constraints:
+  season_balance:
+    dims: [snapshot]
+    expression: soc == shift(soc, along=snapshot, offset=1, EDGE) + inflow - release
+
+objective:
+  sense: maximize
+  expression: sum(release * price, over=snapshot)
+"""
+
+
+def _seasons_sources() -> dict[str, pl.DataFrame]:
+    """Snapshots numbered from 1 and seasons of four and three, so no label and no one position bounds both."""
+    snapshots = [1, 2, 3, 4, 5, 6, 7]
+    return {
+        'snapshot': pl.DataFrame({'snapshot': snapshots}),
+        'season_of': relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3),
+        'season': pl.DataFrame({'season': ['winter', 'summer']}),
+        'inflow': pl.DataFrame({'snapshot': snapshots, 'value': [0.0, 10.0, 0.0, 0.0, 0.0, 6.0, 0.0]}),
+        'price': pl.DataFrame({'snapshot': snapshots, 'value': [1.0, 2.0, 5.0, 3.0, 4.0, 1.0, 2.0]}),
+    }
 
 
 class TestTheTeachingModel:
     def test_the_seasons_page_number(self):
         """Winter closes where it opened, and summer sells 6 a snapshot before its own inflow arrives."""
-        snapshots = [1, 2, 3, 4, 5, 6, 7]
-        sources = {
-            'snapshot': pl.DataFrame({'snapshot': snapshots}),
-            'season_of': relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3),
-            'season': pl.DataFrame({'season': ['winter', 'summer']}),
-            'inflow': pl.DataFrame({'snapshot': snapshots, 'value': [0.0, 10.0, 0.0, 0.0, 0.0, 6.0, 0.0]}),
-            'price': pl.DataFrame({'snapshot': snapshots, 'value': [1.0, 2.0, 5.0, 3.0, 4.0, 1.0, 2.0]}),
-        }
-        with sps.solve(EXAMPLES_DIR / 'seasons.yaml', sources) as result:
+        with sps.solve(EXAMPLES_DIR / 'seasons.yaml', _seasons_sources()) as result:
             assert result.objective == pytest.approx(74.0), 'winter 50 and summer 24'
             released = primal_by_coordinate(result, 'release', 'snapshot')
             held = primal_by_coordinate(result, 'soc', 'snapshot')
@@ -55,3 +89,29 @@ class TestTheBoundaryOfEachGroup:
         for build in (sps.build, specsolve_linopy.build):
             with pytest.raises(DataError, match='1 of them are shorter than that'):
                 build(spec, sources)
+
+    @pytest.mark.parametrize(
+        ('edge', 'omissions'),
+        [
+            pytest.param("edge='wrap', within=season_of[season]", 2, id='wrap'),
+            pytest.param('edge=0, within=season_of[season]', 2, id='zero'),
+            pytest.param('within=season_of[season]', 4, id='bare'),
+        ],
+    )
+    def test_coordinates_in_no_group_translate_from_nothing(self, edge, omissions):
+        """Two snapshots the relation sends nowhere are in no group and reach nothing under any edge (#1061)."""
+        sources = _seasons_sources()
+        snapshots = [1, 2, 3, 4, 5, 6, 7, 98, 99]
+        sources['snapshot'] = pl.DataFrame({'snapshot': snapshots})
+        sources['season_of'] = relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None])
+        for name in ('inflow', 'price'):
+            sources[name] = pl.concat([sources[name], pl.DataFrame({'snapshot': [98, 99], 'value': [1.0, 1.0]})])
+
+        spec = PARTITIONED.replace('EDGE', edge)
+        with differential(spec, sources) as run:
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+        with sps.build(spec, sources) as built:
+            omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
+
+        assert omitted['season_balance'] == omissions, f'{edge}: the two group-less snapshots build no row'
+        assert (held[98], held[99]) == pytest.approx((0.0, 0.0)), f'{edge}: and their levels sit in no balance at all'
