@@ -26,7 +26,7 @@ The structure of the model decides the method.
 | The model | Method | How-to |
 | --- | --- | --- |
 | a decision made once, then a large operation that depends on it | Benders decomposition | [`examples/benders/`](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md) |
-| the same, under several scenarios with probabilities | the L-shaped method, one cut per scenario | — |
+| the same, under several scenarios with probabilities | the L-shaped method, one cut per scenario | [Solving a two-stage model with the L-shaped method](../howto/decompose-lshaped.md) |
 | the same, split by scenario rather than by stage | progressive hedging | — |
 | many stages, with a random input in each | stochastic dual dynamic programming (SDDP) | — |
 | blocks tied together by a few rows, such as a shared emissions cap | Lagrangian decomposition | — |

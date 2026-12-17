@@ -1,0 +1,51 @@
+description: >-
+  The L-shaped master: choose capacity once, in whole modules, against one
+  estimate of operating cost per future. Each optimality cut belongs to one future, so a step adds a
+  cut per future rather than one for their expectation. Both cut families are
+  declared once and grow as data.
+dimensions:
+  scenario: {dtype: str, description: "the futures the fleet is built against"}
+  generator: {dtype: str, description: "generating units to size"}
+  cut: {dtype: int, description: "optimality cuts gathered so far, each from one future"}
+  fcut: {dtype: int, description: "feasibility cuts gathered so far"}
+relations:
+  cut_scenario: {key: cut, values: scenario, description: "the future an optimality cut was read from"}
+parameters:
+  probability: {dims: [scenario], description: "how likely a future is"}
+  capex: {dims: [generator], description: "cost of holding one unit of capacity"}
+  module: {dims: [generator], description: "the capacity of one module of a generator"}
+  cut_const: {dims: [cut], description: "intercept of an optimality cut"}
+  cut_slope: {dims: [cut, generator], description: "how an optimality cut prices capacity"}
+  fcut_const: {dims: [fcut], description: "intercept of a feasibility cut"}
+  fcut_slope: {dims: [fcut, generator], description: "how a feasibility cut prices capacity"}
+variables:
+  modules:
+    description: how many modules of a generator are bought — the integer decision
+    dims: [generator]
+    domain: integer
+    bounds: {lower: 0}
+  p_nom:
+    description: capacity built, its modules times their size
+    dims: [generator]
+    bounds: {lower: 0}
+  theta:
+    description: the master's estimate of what operating that capacity costs in a future
+    dims: [scenario]
+    bounds: {lower: 0}
+constraints:
+  whole_modules:
+    description: capacity comes in whole modules
+    dims: [generator]
+    expression: p_nom == modules * module
+  optimality_cut:
+    description: what operating a capacity costs in one future, as its subproblem has reported it so far
+    dims: [cut]
+    expression: at(theta, by=cut_scenario[scenario]) >= cut_const + sum(cut_slope * p_nom, over=generator)
+  feasibility_cut:
+    description: a capacity that cannot serve some future at all is ruled out
+    dims: [fcut]
+    expression: sum(fcut_slope * p_nom, over=generator) <= fcut_const
+objective:
+  sense: minimize
+  description: what the capacity costs to build, plus the expected estimate of running it
+  expression: sum(p_nom * capex) + sum(theta * probability)

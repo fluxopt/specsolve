@@ -36,6 +36,7 @@ nav:
       - Archiving a solve: howto/archiving.md
       - Reading a directory of runs: howto/warehouse.md
       - Debugging a wrong answer: howto/debug.md
+      - Solving a two-stage model with the L-shaped method: howto/decompose-lshaped.md
   - Reference:
       - Python API: reference/api.md
       - The data contract: reference/data.md

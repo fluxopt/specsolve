@@ -1,0 +1,32 @@
+description: >-
+  One future's dispatch at a capacity the master chose: the second stage of
+  ../ports/pypsa_stochastic.yaml with the scenario sliced away and the capacity
+  a parameter. Below some capacity there is no dispatch that meets the load,
+  and the model says so by being infeasible.
+dimensions:
+  snapshot: {dtype: int, description: "dispatch periods", ordered: true}
+  generator: {dtype: str, description: "generating units"}
+parameters:
+  opex: {dims: [generator], description: "cost of one unit of output"}
+  load: {dims: [snapshot], description: "demand to be met in this future"}
+  p_nom_hat: {dims: [generator], description: "the capacity the master proposed, fixed here"}
+variables:
+  p:
+    description: output of a generator in a snapshot
+    dims: [snapshot, generator]
+    bounds: {lower: 0}
+constraints:
+  within_capacity:
+    description: >-
+      output is capped by the proposed capacity — its duals are the slope of
+      the optimality cut, and its ray weights the slope of the feasibility cut
+    dims: [snapshot, generator]
+    expression: p <= p_nom_hat
+  power_balance:
+    description: what runs in this snapshot meets the load
+    dims: [snapshot]
+    expression: sum(p, over=generator) == load
+objective:
+  sense: minimize
+  description: what dispatching this future at the proposed capacity costs
+  expression: sum(p * opex)
