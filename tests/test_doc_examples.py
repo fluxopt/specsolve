@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import ast
 import functools
+import json
 import re
 import textwrap
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, get_args
 
+import polars as pl
 import pytest
 import yaml
 from mathspec import to_spec
@@ -68,6 +70,25 @@ _FENCE = re.compile(
     r'^[ \t]*(?P=fence)[ \t]*$',
     re.DOTALL | re.MULTILINE,
 )
+
+
+#: Any fenced block, whatever its language.
+_ANY_FENCE = re.compile(r'^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^\n]*)$', re.MULTILINE)
+
+
+def _fence_openings(text: str) -> list[tuple[int, str]]:
+    """(line, language) for every opening fence, by walking open/close pairs."""
+    out: list[tuple[int, str]] = []
+    open_delim: str | None = None
+    for m in _ANY_FENCE.finditer(text):
+        delim, info = m.group('fence'), m.group('info').strip()
+        line = text.count('\n', 0, m.start()) + 1
+        if open_delim is None:
+            open_delim = delim
+            out.append((line, info.split()[0] if info else ''))
+        elif delim == open_delim:
+            open_delim = None
+    return out
 
 
 class Block(NamedTuple):
@@ -203,6 +224,38 @@ class TestEveryDocExample:
         assert ns['result'].objective == pytest.approx(float(claimed.group(1))), 'README claims another objective'
 
 
+class TestEveryBlockIsChecked:
+    """The guard against an example nothing above sees."""
+
+    def test_every_fence_is_seen(self) -> None:
+        """`_FENCE` must match every python/yaml block a language-agnostic scan finds."""
+        missed = []
+        for doc in TRACKED:
+            text = (REPO / doc).read_text()
+            seen = {b.line for b in _blocks() if b.doc == doc}
+            for line, lang in _fence_openings(text):
+                if lang in ('python', 'yaml') and line not in seen:
+                    missed.append(f'{doc}:{line} (```{lang})')
+        assert not missed, (
+            'these blocks exist but _FENCE did not match them, so nothing checks '
+            'them and no other test would notice:\n  ' + '\n  '.join(missed)
+        )
+
+    def test_tracked_docs_exist(self) -> None:
+        """Renaming a doc must not silently drop its examples from the sweep."""
+        missing = [d for d in TRACKED if not (REPO / d).is_file()]
+        assert not missing, f'tracked docs missing (update TRACKED): {missing}'
+        assert _blocks('python'), 'no python examples found — the regex has drifted'
+        assert _blocks('yaml'), 'no yaml examples found — the regex has drifted'
+
+
+class TestModuleDocstrings:
+    @pytest.mark.parametrize('module', DOCSTRING_MODULES)
+    def test_module_documents_its_api(self, module: str) -> None:
+        """A module docstring with no example would leave the per-example tests collecting nothing."""
+        assert _docstring_examples(REPO / module), f'{module}: no API example found in the module docstring'
+
+
 class TestTheDataPreparationPage:
     def test_the_page_shows_the_files_that_are_committed(self) -> None:
         csv = re.findall(r'^```csv\n(.*?)^```', DATA_PAGE.read_text(), re.MULTILINE | re.DOTALL)
@@ -226,3 +279,42 @@ class TestTheDataPreparationPage:
         exec(block, scope)
         with sps.solve(str(REPO / 'examples' / 'dispatch.yaml'), scope['sources']) as result:
             assert result.objective == pytest.approx(10500.0, rel=1e-9), 'the dispatch optimum references.json records'
+
+    def test_the_pypsa_shapes_block_produces_tidy_sources(self) -> None:
+        """The PyPSA conversion, run against a stub carrying PyPSA's real shapes."""
+        from types import SimpleNamespace
+
+        pd = pytest.importorskip('pandas')
+
+        generators = pd.DataFrame(
+            {'bus': ['north', 'south'], 'p_nom': [60.0, 150.0], 'marginal_cost': [10.0, 40.0]},
+            index=pd.Index(['wind_n', 'gas_s'], name='name'),
+        )
+        loads = pd.DataFrame({'bus': ['north', 'south']}, index=pd.Index(['ln', 'ls'], name='name'))
+        p_set = pd.DataFrame(
+            {'ln': [20.0, 30.0], 'ls': [70.0, 80.0]}, index=pd.Index([0, 1], name='snapshot')
+        ).rename_axis(columns='name')
+        n = SimpleNamespace(generators=generators, loads=loads, loads_t=SimpleNamespace(p_set=p_set))
+
+        scope: dict = {'n': n}
+        (block,) = [b.code for b in _blocks('python') if b.doc == 'docs/howto/data.md' and 'n.generators' in b.code]
+        exec(block, scope)
+        instance = json.loads((DATA / 'transport.json').read_text())
+        sources = scope['sources'] | {
+            key: pl.DataFrame(instance[key]) for key in ('line', 'cap', 'neg_cap', 'generator', 'line_from', 'line_to')
+        }
+        with sps.solve(str(REPO / 'examples' / 'transport.yaml'), sources) as result:
+            assert result.objective == pytest.approx(4400.0, rel=1e-9), (
+                'pypsa-shaped sources do not reach the recorded transport optimum'
+            )
+
+    def test_the_folder_and_the_instance_agree(self) -> None:
+        """The CSV folder and dispatch.json carry the same instance."""
+        instance = json.loads((DATA / 'dispatch.json').read_text())
+        generators = pl.read_csv(DATA / 'dispatch' / 'generators.csv')
+        for parameter in ('p_max', 'cost'):
+            from_csv = generators.select('generator', pl.col(parameter).alias('value'))
+            assert from_csv.equals(pl.DataFrame(instance[parameter])), f'{parameter} differs between CSV and JSON'
+        assert pl.read_csv(DATA / 'dispatch' / 'load.csv').equals(pl.DataFrame(instance['load'])), (
+            'load differs between CSV and JSON'
+        )

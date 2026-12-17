@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tools.changelog import LEGACY, PATH, RELEASE, ChangelogError, missing_line, notes, pending, sections
+from tools.changelog import LEGACY, PATH, RELEASE, ChangelogError, missing_line, notes, order, pending, sections
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((REPO / '.github' / 'workflows').glob('*.y*ml'))
@@ -78,6 +78,22 @@ class TestTheReleaseAHeadingAsksFor:
     def test_a_heading_the_workflow_cannot_release_is_refused(self, text, tags, message):
         with pytest.raises(ChangelogError, match=re.escape(message)):
             pending(text, tags)
+
+    @pytest.mark.parametrize(
+        ('smaller', 'larger'),
+        [
+            pytest.param('v0.0.1-alpha.9', 'v0.0.1-alpha.10', id='the-alpha-counter-as-a-number'),
+            pytest.param('v0.0.1-alpha.357', 'v0.0.1a358', id='both-spellings-of-an-alpha'),
+            pytest.param('v0.1.0a1', 'v0.1.0b1', id='alpha-before-beta'),
+            pytest.param('v0.1.0rc2', 'v0.1.0', id='a-candidate-before-the-release'),
+            pytest.param('v0.9.0', 'v0.10.0', id='a-part-as-a-number'),
+        ],
+    )
+    def test_tags_order_as_versions(self, smaller, larger):
+        assert order(smaller) < order(larger)
+
+    def test_a_tag_that_is_not_a_version_is_ignored(self):
+        assert order('docs-snapshot') is None, 'a stray tag neither blocks nor pins a release'
 
     def test_the_notes_are_the_section_as_written(self):
         text = changelog('## 0.1.0 (2026-10-01)\n\n### Features\n\n- a line\n\n')

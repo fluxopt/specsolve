@@ -26,11 +26,25 @@ SCRIPTS = {
 
 BENCH_SPECS = sorted((Path(__file__).resolve().parent.parent / 'bench' / 'models').glob('*/spec.yaml'))
 
+#: Case names are the directory each model sits in, read off the tree so the load gate runs on a bare install.
+CASE_NAMES = [p.parent.name for p in BENCH_SPECS]
+
 
 @functools.cache
 def output(name: str) -> str:
     """One run of an example, shared by every test that reads it."""
     return run_example(SCRIPTS[name], f'{name}_example')
+
+
+@pytest.fixture(name='output', scope='module')
+def walkthrough_output() -> str:
+    """One run of the walkthrough, as the tests that read its whole output take it."""
+    return output('walkthrough')
+
+
+@pytest.fixture(scope='module')
+def bench_cases():
+    return pytest.importorskip('bench.cases', reason='needs pandas; the bare install has none')
 
 
 class TestTheExamples:
@@ -77,6 +91,20 @@ class TestTheExamples:
         assert gaps[-1] == 0.0, 'enough lookahead must reach full foresight'
         assert all(peak > 0 for peak in peaks), 'the store must cycle in every schedule'
 
+    def test_walkthrough_claims_hold(self, output: str) -> None:
+        """The golden file catches *any* change; this names the ones that matter."""
+        for stage in range(1, 8):
+            assert f'[{stage}]' in output, f'stage {stage} did not run'
+
+        (core,) = [line for line in output.splitlines() if line.strip().startswith('core AST ')]
+        assert 'weighted_sum' in output and 'weighted_sum' not in core, (
+            'the macro is what the file wrote and not what the program carries'
+        )
+        assert 'row absence' in output and 'not 24' in output, 'a condition removes rows, not values'
+        assert 'ok (optimal)' in output
+        assert 'degree 3' in output, 'the ceiling still bites — the objective takes 2 and no more'
+        assert 'caught by check()' in output, 'and with no data attached, so CI can run it'
+
 
 class TestTheBenchmarkCorpus:
     """The benchmark workflow runs only on request, so this is the gate that opens `bench/models/` (#343)."""
@@ -96,3 +124,12 @@ class TestTheBenchmarkCorpus:
             (tmp_path / name).mkdir()
             sources = cases[name].write(cases[name].shape('xs'), tmp_path / name)
             sps.build(cases[name].spec, sources).close()
+
+    def test_every_model_backs_a_case(self, bench_cases):
+        """No model nothing runs, and no case whose model was renamed away."""
+        static = sorted(name for name, case in bench_cases.CASES.items() if case.spec is not None)
+        assert static == CASE_NAMES
+        for name, case in bench_cases.CASES.items():
+            assert (case.spec is None) != (case.generate_spec is None), (
+                f'{name}: a case carries a committed spec or a generator — never both, never neither'
+            )

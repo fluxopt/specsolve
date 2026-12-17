@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -52,6 +53,21 @@ class TestARungsPage:
         attached = {s for s, r in STAMPED.items() if 'unattached' not in r['parity']}
         assert attached == set(STEMS), 'a certified rung without a projection, or a projection no run certifies'
 
+    def test_every_stamped_rung_has_a_page_and_a_projection(self):
+        stamped = json.loads((ladder.LADDER / 'references.json').read_text())
+        attached = {s for s, r in stamped.items() if 'unattached' not in r['parity']}
+        assert attached == set(STEMS), 'a certified rung without a projection, or a projection no run certifies'
+        missing = [s for s in STEMS if not (ladder.PAGES / f'{s}.md').exists()]
+        assert not missing, f'rungs without a page: {missing}'
+        index = ladder.INDEX.read_text()
+        unlisted = [s for s in stamped if s not in attached and 'prep cannot prepare' not in index]
+        assert not unlisted, f'unattached rungs the index does not list: {unlisted}'
+
+    def test_the_index_lists_every_rung(self):
+        text = ladder.INDEX.read_text()
+        missing = [s for s in STEMS if f'pypsa_ladder/{s}.md' not in text]
+        assert not missing, f'rungs the index does not list: {missing}'
+
     @pytest.mark.parametrize('stem', STEMS, ids=STEMS)
     def test_the_page_shows_the_projection_the_script_and_the_tables_that_ran(self, stem: str):
         page = (ladder.PAGES / f'{stem}.md').read_text()
@@ -79,6 +95,11 @@ class TestARungsPage:
         expressions, parameters, _ = json.loads(orders.pop())
         assert expressions == ['zeta', 'eta', 'theta'], "and the order is the file's own, not any set's"
         assert parameters == ['alpha', 'beta', 'gamma', 'delta', 'epsilon'], 'parameters likewise'
+
+
+def _conjunct_stamps(marks: str) -> list[dict]:
+    """One stamp per rung, each recording what an entry's single conjunct did there."""
+    return [{'conjuncts': {'block': mark}} for mark in marks]
 
 
 class TestTheDifferencesARungDeclares:
@@ -126,3 +147,29 @@ class TestTheDifferencesARungDeclares:
                 checked.add(name)
             assert not recorded & set(duals['differences']), f'{stem}: names differ after being negated'
         assert checked == recorded, f'`negated:` reasons no rung checks: {sorted(recorded - checked)}'
+
+    @pytest.mark.parametrize(
+        ('marks', 'expected'),
+        [
+            pytest.param('bt', None, id='a rung has it true of some coordinates and not others'),
+            pytest.param('ff', 'never true', id='no rung makes it true'),
+            pytest.param('tt', 'never false', id='no rung makes it false'),
+            pytest.param('tf', None, id='true on one rung and false on another'),
+            pytest.param('-t', 'never false', id='a rung that builds no row of the entry says nothing'),
+        ],
+    )
+    def test_a_conjunct_no_rung_varies_is_reported(self, marks, expected):
+        """The half the entry-level sweep cannot reach — mathspec#312."""
+        if str(ladder.LADDER) not in sys.path:
+            sys.path.insert(0, str(ladder.LADDER))
+        import sweep
+
+        mask = SimpleNamespace(conjuncts=('the conjunct',))
+        program = SimpleNamespace(constraints={'block': SimpleNamespace(where=mask, dims=('t',))}, variables={})
+
+        gaps = sweep.untested_conjuncts('pypsa.yaml', program, _conjunct_stamps(marks))
+
+        if expected is None:
+            assert gaps == [], 'a conjunct the ladder varies is not a gap'
+        else:
+            assert len(gaps) == 1 and expected in gaps[0], f'expected a {expected!r} gap, got {gaps}'

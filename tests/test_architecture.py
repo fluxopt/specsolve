@@ -219,10 +219,90 @@ class TestWhatMayImportWhat:
         found = {str(p.relative_to(REPO)): bad for p in modules if '__pycache__' not in p.parts and (bad := reached(p))}
         assert not found, f'{found} — {fix}'
 
+    def test_the_lane_fences_see_running_code_and_only_running_code(self):
+        """The pruner keeps what the interpreter reaches and drops only what it never runs."""
+        erased, executed, otherwise = (
+            'if TYPE_CHECKING:\n    import xarray\n',
+            'def f():\n    import xarray\n',
+            'if TYPE_CHECKING:\n    import xarray\nelse:\n    import linopy\n',
+        )
+
+        def imported(source: str) -> set[str]:
+            return {
+                alias.name
+                for node in _runtime_nodes(ast.parse(source))
+                if isinstance(node, ast.Import)
+                for alias in node.names
+            }
+
+        assert imported(erased) == set(), 'an annotation-only import is not a dependency'
+        assert imported(executed) == {'xarray'}, 'a lazy import inside a function still runs'
+        assert imported(otherwise) == {'linopy'}, 'the else branch of a TYPE_CHECKING guard does run'
+
     def test_every_lazy_import_inside_the_package_is_declared(self):
         """Hard rule 0: an undeclared in-function import is an unnoticed cycle or a leftover."""
         found = _lazy_imports_undeclared_or_stale()
         assert not found, f'{found} — hoist it to module level, or list it in DELIBERATE_LAZY_IMPORTS with its cycle'
+
+
+#: What a caller calls, by role (hard rule 5). Everything ``specsolve`` binds.
+PUBLIC_API = {
+    'run it': {'build', 'check', 'evaluate', 'solve', 'write'},
+    'run it many times': {'solve_over', 'build_slice', 'EachLabel', 'EachWindow'},
+    'see what it reads': {'tidy'},
+    'read it back': {'read_archive', 'read_inputs', 'scan_archive'},
+}
+
+#: The two public submodules, and every name each one binds.
+PUBLIC_MODULES = {
+    'types': {
+        'ArchivedInputs',
+        'ConstraintRow',
+        'Diagnostics',
+        'InfeasibleSubsystem',
+        'Metrics',
+        'Model',
+        'Output',
+        'Provenance',
+        'Record',
+        'Result',
+        'SolverSettings',
+        'Start',
+        'Sweep',
+    },
+    'errors': {
+        'SpecsolveError',
+        'LanguageError',
+        'DataError',
+        'DimensionError',
+        'LayoutError',
+        'SchemaError',
+        'NoSolutionError',
+        'SpecsolveWarning',
+    },
+}
+
+
+def _api_problems(module: Any, declared: set[str]) -> list[str]:
+    """How *module*'s ``__all__`` and its public attributes depart from *declared*."""
+    name = module.__name__
+    problems = []
+    unresolved = sorted(n for n in module.__all__ if not hasattr(module, n))
+    if unresolved:
+        problems.append(f'{name}.__all__ names what the module does not bind: {unresolved}')
+    if set(module.__all__) != declared:
+        problems.append(
+            f'{name}.__all__ and the declared table disagree: only in __all__ '
+            f'{sorted(set(module.__all__) - declared)}, only in the table {sorted(declared - set(module.__all__))}'
+        )
+    leaked = sorted(
+        n
+        for n in dir(module)
+        if not n.startswith('_') and n not in declared and not inspect.ismodule(getattr(module, n))
+    )
+    if leaked:
+        problems.append(f'{name} binds public names outside __all__: {leaked}')
+    return problems
 
 
 class TestThePublicApi:
@@ -258,6 +338,18 @@ class TestThePublicApi:
             if kind(getattr(specsolve, m).__dict__[n]) != m
         ]
         assert not wrong, f'{wrong} are in the wrong module: types holds results and vocabularies, errors errors'
+
+    def test_the_public_api_is_exactly_what_is_declared(self):
+        """Hard rule 5, in names: the public API is narrow, and stays narrow."""
+        import specsolve
+
+        problems = _api_problems(specsolve, {name for names in PUBLIC_API.values() for name in names})
+        for module, names in PUBLIC_MODULES.items():
+            problems += _api_problems(getattr(specsolve, module), names)
+        assert not problems, (
+            f'{problems} — declare a name in PUBLIC_API or PUBLIC_MODULES, with the role it plays, and in '
+            f'docs/development/architecture.md; or import it privately. A public API that grows by accident is not narrow.'
+        )
 
     def test_the_spec_and_sources_arguments_are_one_type_at_every_door(self):
         """A spec is what ``to_spec`` takes minus a compiled ``Program``, and sources are ``Mapping[str, Source]``."""
@@ -328,6 +420,60 @@ class TestTheSinksAndTheSharedFunctions:
             'int-for-float is the only widening'
         )
 
+    def test_each_sink_is_its_module_and_its_registry_key(self):
+        """One shape per family, checked off the registry."""
+
+        from specsolve._sinks import SOLVERS, WRITERS, Solver
+
+        families = _families()
+        shared = {'__init__', 'tables', 'capabilities', *FAMILY_SHARED.values()}
+        held = families['solvers'] | families['writers']
+        on_disk = {path.stem for path in SINKS.glob('*.py')} - shared
+        assert held == on_disk, f'sink modules and registry keys disagree: {sorted(held ^ on_disk)}'
+        assert not families['solvers'] & families['writers'], 'a module serves both families'
+
+        assert set(SOLVERS) == families['solvers'], 'a solver is keyed by the name of its module'
+        for name in sorted(SOLVERS):
+            found = SOLVERS[name]
+            assert issubclass(found, Solver), f'SOLVERS[{name!r}] is not a Solver'
+            assert found.requires and all(isinstance(package, str) for package in found.requires), (
+                f'{name} does not name the packages it needs, so is_available() cannot answer for it'
+            )
+            assert isinstance(found.is_available(), bool), (
+                f'{name}.is_available() must answer without importing the solver or raising'
+            )
+            assert found.unavailable_message, f'{name} does not say what to do when is_available() is False'
+
+        assert all(s.startswith('.') for s in WRITERS), 'writers are keyed by file suffix'
+
+    def test_every_sink_declares_what_it_can_ingest(self):
+        """Both families answer the capability axis, in one vocabulary."""
+
+        from specsolve._sinks import SOLVERS, WRITERS
+        from specsolve._sinks.capabilities import CAPABILITIES, Capabilities
+
+        described = {f'solver {name}': held.capabilities for name, held in SOLVERS.items()}
+        described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}
+        for sink, capabilities in described.items():
+            assert isinstance(capabilities, Capabilities), f'{sink} declares no capabilities'
+            strangers = sorted(set(capabilities.supports) - set(CAPABILITIES))
+            assert not strangers, f'{sink} names capabilities the vocabulary has not got: {strangers}'
+            for combination in capabilities.excludes:
+                unsupported = sorted(combination - capabilities.supports)
+                assert not unsupported, (
+                    f'{sink} excludes the combination {sorted(combination)} while lacking {unsupported} '
+                    f'outright — an exclusion is about a *pair* it has both halves of, and a capability '
+                    f'it simply does not have is already refused on its own'
+                )
+
+    def test_the_door_holds_labels_of_every_declared_dimension_dtype(self):
+        """``_sources._HOLDS`` has a test for each dtype a dimension declares, and none for another."""
+        from mathspec.program import DimensionDtype
+
+        from specsolve._sources import _HOLDS
+
+        assert set(_HOLDS) == set(get_args(DimensionDtype)), 'the label table and the language disagree'
+
     def test_each_kind_of_work_goes_through_one_function(self):
         """A program is read through ``as_program``, parquet through ``_parquet.py``, a collect through ``_collect.py``."""
         program, parquet, collect = set(), set(), set()
@@ -353,6 +499,15 @@ class TestTheSinksAndTheSharedFunctions:
         assert not collect, f'{sorted(collect)} collect directly; pipe through _collect.collected, or joins reorder'
 
 
+def _gen_bus_joins(program: Any) -> tuple[Any, Any]:
+    """One map joined both ways: a sum by ``gen_bus[bus]``, and a lookup ``at(x, by=gen_bus[bus])``."""
+    gen_bus = program.Relation((('g', 'g'), ('bus', 'bus')), ('g',))
+    return (
+        program.JoinColumns('gen_bus', gen_bus, joined=('g',), grouped=('bus',)),
+        program.JoinColumns('gen_bus', gen_bus, joined=('bus',), grouped=('g',)),
+    )
+
+
 class TestEveryPlanNode:
     """A node of the program is handled wherever a program is read."""
 
@@ -375,6 +530,34 @@ class TestEveryPlanNode:
                 }
                 missing = sorted({c.__name__ for c in get_args(union)} - handled)
                 assert not missing, f'{module.name} dispatches on {missing} nowhere'
+
+    def test_every_shape_operator_declares_its_fan_in(self):
+        """The absence pass asks :func:`fan_in`, so it has to answer for each shape operator (#1142)."""
+        from mathspec import program
+
+        from specsolve._engine.terms import fan_in
+
+        x = program.VariableReference('x', dims=('g', 't'))
+        on_bus = program.VariableReference('x', dims=('bus', 't'))
+        grouping, lookup = _gen_bus_joins(program)
+        grouped = program.Join(x, grouping, dims=on_bus.dims)
+        declared = {
+            label: fan_in(node)
+            for label, node in (
+                ('Sum', program.Sum(x, (program.Axis('t'),), dims=('g',))),
+                ('Sum through a relation', program.Sum(grouped, grouping.axes, dims=grouped.dims)),
+                ('Join as a lookup', program.Join(on_bus, lookup, dims=x.dims)),
+                ('Translate', program.Translate(x, 't', 1, wrap=False, dims=x.dims)),
+                ('WindowSum', program.WindowSum(x, 't', 3, wrap=False, dims=x.dims)),
+            )
+        }
+        assert declared == {
+            'Sum': 'many-to-one',
+            'Sum through a relation': 'many-to-one',
+            'Join as a lookup': 'one-to-one',
+            'Translate': 'one-to-one',
+            'WindowSum': 'one-to-many',
+        }, 'a fan-in moved — the absence pass now treats that operator differently, which is a semantic change'
 
     def test_every_column_specsolve_names_is_named_in_one_module(self):
         """A name spelled outside ``_names.InternalColumn`` is one no declared name is refused for, and one two meanings can share (#2374)."""
@@ -430,6 +613,49 @@ def _phase_diagram() -> str:
     return next(fence for fence in fences if 'subgraph LOAD[' in fence)
 
 
+def _drawn_steps(diagram: str) -> dict[str, set[str]]:
+    """Each band of *diagram* by the phase its title begins with, and the steps its boxes name in bold.
+
+    A band inside a band is part of the outer one.
+    """
+    bands: dict[str, set[str]] = {}
+    open_bands: list[str] = []
+    for line in map(str.strip, diagram.splitlines()):
+        if line.startswith('subgraph '):
+            title = re.search(r'\["([^"]*)"\]', line)
+            assert title, f'a band without a quoted title: {line}'
+            open_bands.append(title.group(1).split(' · ')[0])
+            bands.setdefault(open_bands[0], set())
+        elif line == 'end':
+            open_bands.pop()
+        elif open_bands:
+            bands[open_bands[0]].update(re.findall(r'<b>(\w+)</b>', line))
+    return bands
+
+
+def _lapped_steps() -> dict[str, set[str]]:
+    """Each phase's steps, read off every ``lap(phase, step, …)`` in the package and every entry a build times."""
+    from specsolve._answer.records import PHASES
+
+    steps: dict[str, set[str]] = {phase: set() for phase in PHASES}
+    for path in _all_modules():
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call):
+                continue
+            called = getattr(node.func, 'attr', getattr(node.func, 'id', None))
+            words = [
+                leaf.value
+                for arg in node.args[:2]
+                for leaf in ast.walk(arg)
+                if isinstance(leaf, ast.Constant) and isinstance(leaf.value, str)
+            ]
+            if called == 'lap' and words and words[0] in steps:
+                steps[words[0]].update(words[1:])
+            elif called == '_timed' and words:
+                steps['build'].add(words[0])
+    return steps
+
+
 class TestTheArchitecturePage:
     def test_the_page_documents_every_module_and_draws_every_step(self):
         """The diagram is drawn by hand, so a step or a module added, renamed or moved has to be redrawn."""
@@ -455,3 +681,13 @@ class TestTheArchitecturePage:
         existing = {path.name for path in _all_modules()}
         assert named <= existing, f'the diagram names {sorted(named - existing)}, which no module is called'
         assert len(named) > 10, f'the diagram names {len(named)} modules, where it should place most of the lane'
+
+    def test_the_phase_diagram_draws_every_phase_and_the_steps_each_one_laps(self):
+        """The diagram is drawn by hand, so a phase or a step added, renamed or moved has to be redrawn."""
+        from specsolve._answer.records import PHASES
+        from specsolve._clock import Step
+
+        drawn, lapped = _drawn_steps(_phase_diagram()), _lapped_steps()
+        assert list(drawn) == list(PHASES), 'one band per phase, in the order `Metrics` holds them'
+        assert drawn == lapped, 'each band names in bold exactly the steps the package laps under its phase'
+        assert set().union(*lapped.values()) == set(get_args(Step)), 'and every step `Step` names is lapped somewhere'

@@ -64,6 +64,24 @@ KEPT = {
     'tests/test_written_files.py': {'rhs'},
 }
 
+#: Uses left in another sense, such as a dtype declaration.
+#: A ratchet: lower it in the PR that lowers the count.
+CEILING = {
+    'declaration': 3,
+    'declarations': 1,
+    'lhs': 2,
+    'rhs': 5,
+    'walked': 1,
+}
+
+#: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
+NAME_CEILING = {
+    'frame': 3,
+    'lhs': 2,
+    'owned': 3,
+    'rhs': 2,
+}
+
 #: Words a name keeps: ``dims`` is mathspec's own attribute and key.
 NAMES_KEPT = frozenset({'dim', 'dims'})
 
@@ -181,3 +199,43 @@ class TestOneWordPerMeaning:
             if word not in KEPT.get(where.split(':')[0], ())
         )
         assert not found, 'a word the glossary does not use — write its replacement:\n' + '\n'.join(found)
+
+    def test_a_retired_word_is_not_written_where_its_replacement_is_meant(self) -> None:
+        """A word over its ceiling is a new use; the message names the word to write instead."""
+        uses = _uses()
+        over = {word: found for word, found in uses.items() if len(found) > CEILING.get(word, 0)}
+        assert not over, 'prose uses a word the glossary does not use — write its replacement:\n' + '\n'.join(
+            f'  {word!r} → {INSTEAD[word]} ({len(found)} uses, ceiling {CEILING.get(word, 0)}): {", ".join(found)}'
+            for word, found in sorted(over.items())
+        )
+
+    def test_each_ceiling_is_the_count_left_in_the_tree(self) -> None:
+        """Below its ceiling a word left headroom for a new use, so the ceiling comes down with the count."""
+        counts = {word: len(found) for word, found in _uses().items()}
+        stale = {
+            word: (ceiling, counts.get(word, 0)) for word, ceiling in CEILING.items() if counts.get(word, 0) != ceiling
+        }
+        assert not stale, 'set each ceiling to the count the tree holds: ' + ', '.join(
+            f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
+        )
+
+    def test_a_name_does_not_use_a_retired_word(self) -> None:
+        """A name over its word's ceiling is a new use; the message names the word to write instead."""
+        uses = _name_uses()
+        over = {word: found for word, found in uses.items() if len(found) > NAME_CEILING.get(word, 0)}
+        assert not over, 'a name uses a word the glossary does not use — name it with the replacement:\n' + '\n'.join(
+            f'  {word!r} → {INSTEAD[word]} ({len(found)} uses, ceiling {NAME_CEILING.get(word, 0)}): {", ".join(found)}'
+            for word, found in sorted(over.items())
+        )
+
+    def test_each_name_ceiling_is_the_count_left_in_the_tree(self) -> None:
+        """Below its ceiling a word left headroom for a new name, so the ceiling comes down with the count."""
+        counts = {word: len(found) for word, found in _name_uses().items()}
+        stale = {
+            word: (ceiling, counts.get(word, 0))
+            for word, ceiling in NAME_CEILING.items()
+            if counts.get(word, 0) != ceiling
+        }
+        assert not stale, 'set each name ceiling to the count the tree holds: ' + ', '.join(
+            f'{word!r} {ceiling} → {count}' for word, (ceiling, count) in sorted(stale.items())
+        )

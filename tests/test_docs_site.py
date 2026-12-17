@@ -188,6 +188,32 @@ class TestTheMathAPagePrints:
         )
         assert '$`' not in html and 'language-math' not in html, 'no delimiter is left for the reader to see'
 
+    @pytest.mark.parametrize(
+        ('source', 'expected'),
+        [
+            pytest.param('| $`\\mathcal{T}`$ | index $`t`$ |', '| $\\mathcal{T}$ | index $t$ |', id='inline-math'),
+            pytest.param('the pair ``$`x`$`` inline', 'the pair ``$`x`$`` inline', id='the-syntax-quoted-in-prose'),
+            pytest.param('```math\n\\mathrm{a\\_b}\n```', '```math\n\\mathrm{a\\_b}\n```', id='a-math-fence'),
+            pytest.param(
+                '    ```math\n    \\mathrm{a\\_b}\n    ```',
+                '    ```math\n    \\mathrm{a\\_b}\n    ```',
+                id='a-math-fence-indented-in-a-tab',
+            ),
+            pytest.param('```yaml\nname: $`x`$\n```', '```yaml\nname: $`x`$\n```', id='a-model-that-shows-the-syntax'),
+            pytest.param(
+                '````text\n$`x`$\n````\n\nand $`y`$ after',
+                '````text\n$`x`$\n````\n\nand $y$ after',
+                id='a-fence-opened-with-more-than-three-backticks',
+            ),
+        ],
+    )
+    def test_the_extension_rewrites_math_and_nothing_that_only_quotes_it(self, source: str, expected: str) -> None:
+        """Inline math becomes `$…$`; a fence and a code span are left exactly as they are."""
+        pytest.importorskip('markdown', reason='the docs group; the default environment skips it')
+        from tools.mdx_github_math import rewrite
+
+        assert rewrite(source) == expected
+
 
 class TestEveryDocstringLink:
     def test_every_docstring_link_lands_on_a_specsolve_object(self):

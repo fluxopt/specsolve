@@ -52,6 +52,71 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture
+def guarded(tmp_path: Path) -> Path:
+    (tmp_path / 'g.py').write_text(GUARDED)
+    return tmp_path
+
+
+class TestAGuardArgument:
+    @pytest.mark.parametrize(
+        ('spec', 'start', 'end'),
+        [
+            pytest.param('g.py:2', 2, 2, id='one line'),
+            pytest.param('g.py:2-3', 2, 3, id='a range'),
+            pytest.param('g.py:2-3#the negativity guard', 2, 3, id='a range with a label'),
+        ],
+    )
+    def test_a_guard_argument_names_lines(self, guarded: Path, spec: str, start: int, end: int) -> None:
+        guard = tool.parse_guard(spec, root=guarded)
+        assert (guard.start, guard.end) == (start, end), 'the span comes off the argument as written'
+
+    def test_a_label_left_out_is_read_off_the_source(self, guarded: Path) -> None:
+        guard = tool.parse_guard('g.py:2', root=guarded)
+        assert guard.label == 'drop `if value < 0:`', 'the first mutated line names the row when nothing else does'
+
+    def test_a_long_line_is_cut_rather_than_run_into_the_table(self, guarded: Path) -> None:
+        (guarded / 'g.py').write_text(f'x = {"a" * 200}\n')
+        label = tool.parse_guard('g.py:1', root=guarded).label
+        assert '…' in label and len(label) < 80, f'a table cell cannot take 200 characters, got {len(label)}'
+
+    @pytest.mark.parametrize(
+        'spec',
+        [
+            pytest.param('g.py', id='no line at all'),
+            pytest.param('g.py:x', id='not a number'),
+            pytest.param('nowhere.py:1', id='no such file'),
+            pytest.param('g.py:99', id='past the end'),
+            pytest.param('g.py:3-2', id='backwards'),
+            pytest.param('g.py:0', id='before the first line'),
+        ],
+    )
+    def test_an_unusable_argument_says_what_is_wrong(self, guarded: Path, spec: str) -> None:
+        with pytest.raises(tool.SpecError):
+            tool.parse_guard(spec, root=guarded)
+
+
+class TestTheMutation:
+    def test_a_whole_statement_is_deleted(self, guarded: Path) -> None:
+        guard = tool.parse_guard('g.py:2-3', root=guarded)
+        mutated, form = tool.mutate(GUARDED, guard)
+        assert form == 'deleted', 'removing a whole if leaves the file parsing, so nothing has to stand in for it'
+        assert 'ValueError' not in mutated, 'the guard is gone'
+
+    def test_a_body_becomes_pass_because_deleting_it_would_not_parse(self, guarded: Path) -> None:
+        guard = tool.parse_guard('g.py:3', root=guarded)
+        mutated, form = tool.mutate(GUARDED, guard)
+        assert form == 'pass', 'an if with nothing under it is a syntax error, so the body is replaced instead'
+        assert '        pass' in mutated, 'the stand-in keeps the body indentation'
+        assert 'ValueError' not in mutated, 'the guard is still gone'
+
+    def test_a_range_no_mutation_of_can_parse_is_refused(self, guarded: Path) -> None:
+        (guarded / 'g.py').write_text('def f(\n    a: int,\n) -> int:\n    return a\n')
+        guard = tool.parse_guard('g.py:1', root=guarded)
+        with pytest.raises(tool.SpecError, match='narrow the range'):
+            tool.mutate((guarded / 'g.py').read_text(), guard)
+
+
 class TestTheRunAndItsVerdict:
     def test_an_uncommitted_change_stops_the_run_before_anything_is_written(self, repo: Path) -> None:
         (repo / 'src' / 'g.py').write_text(GUARDED + '# uncommitted\n')
@@ -94,3 +159,92 @@ class TestTheRunAndItsVerdict:
     )
     def test_exit_two_is_a_catch_only_where_a_test_failed(self, summary: str, expected: str) -> None:
         assert tool.verdict(2, summary).startswith(expected), f'exit 2 with {summary!r} reads as {expected!r}'
+
+    def test_the_bytecode_is_dropped_so_a_restored_file_is_really_restored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The precaution the whole tool rests on, and the one hardest to see fail."""
+        monkeypatch.setattr(tool, 'REPO', tmp_path)
+        swept = tmp_path / 'src' / 'specsolve' / '__pycache__'
+        swept.mkdir(parents=True)
+        (swept / 'engine.cpython-311.pyc').write_bytes(b'stale')
+        spared = tmp_path / '.venv' / 'lib' / 'site-packages' / '__pycache__'
+        spared.mkdir(parents=True)
+
+        tool._drop_bytecode()
+
+        assert not swept.exists(), "the mutant's bytecode outlived its source, so the next row is measured wrong"
+        assert spared.exists(), 'the virtualenv is not ours to sweep, and sweeping it costs a reinstall'
+
+    def test_an_untracked_file_does_not_block_the_run(self, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        """The narrowing: `git checkout --` cannot touch a file git does not track."""
+        (repo / 'a-scratch-note.md').write_text('not committed, not at risk\n')
+
+        code = tool.main(['src/g.py:2-3#the negativity guard', '--tests', 'test_g.py'])
+
+        out = capsys.readouterr().out
+        assert code == 0, f'an untracked file is not uncommitted work, got {code} — {out}'
+        assert '**caught**' in out, f'and the run went ahead: {out}'
+        assert (repo / 'a-scratch-note.md').exists(), 'and the file it ignored is still there'
+
+    @pytest.mark.parametrize(
+        ('returncode', 'summary', 'expected'),
+        [
+            pytest.param(0, '3352 passed in 42.61s', '3352 passed in 42.61s', id='green — the guard survived'),
+            pytest.param(1, '1 failed, 12 passed in 3.10s', '**caught**', id='failed, plain'),
+            pytest.param(2, '1 failed in 0.38s', '**caught**', id='failed under -x, which xdist exits 2 for'),
+            pytest.param(5, 'no tests ran in 0.01s', '**nothing ran**', id='--tests matched nothing'),
+            pytest.param(2, '1 error in 0.37s', '**errored, not failed**', id='the mutation broke an import'),
+            pytest.param(3, 'INTERNALERROR', '**pytest exited 3**', id='pytest itself fell over'),
+        ],
+    )
+    def test_a_verdict_needs_a_failure_not_merely_a_non_zero_exit(
+        self, returncode: int, summary: str, expected: str
+    ) -> None:
+        """Three different outcomes share exit code 2, and only one of them is a catch."""
+        assert tool.verdict(returncode, summary).startswith(expected), (
+            f'exit {returncode} with {summary!r} must read as {expected!r}, not as something stronger'
+        )
+
+    @pytest.mark.parametrize(
+        ('returncode', 'summary'),
+        [
+            pytest.param(5, 'no tests ran in 0.01s', id='nothing collected'),
+            pytest.param(2, '1 error in 0.37s', id='a collection error'),
+            pytest.param(3, 'INTERNALERROR', id='pytest fell over'),
+        ],
+    )
+    def test_a_row_that_proves_nothing_says_so_in_the_cell(self, returncode: int, summary: str) -> None:
+        """The cell is the whole record, so a worthless row cannot look like a result."""
+        cell = tool.verdict(returncode, summary)
+        assert 'proves nothing' in cell, f'a reader of the table alone has to see it: {cell!r}'
+        assert '**caught**' not in cell, f'and it must not read as a catch: {cell!r}'
+
+    def test_the_command_only_asks_for_xdist_where_xdist_is_installed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The bare-install job has no xdist, and pytest answers `-n` with exit 4."""
+        monkeypatch.setattr(tool.importlib.util, 'find_spec', lambda name: None)
+        assert '-n' not in tool.command(['tests']), 'without xdist the flag is left off rather than sent and refused'
+
+        monkeypatch.setattr(tool.importlib.util, 'find_spec', lambda name: object())
+        assert '-n' in tool.command(['tests']), (
+            'and it is used where it is there, because the suite is minutes without it'
+        )
+
+    def test_a_run_that_printed_only_to_stderr_still_says_why(self) -> None:
+        """A usage error writes nothing to stdout, and "no output" hides the fix."""
+        assert tool._summary('', 'error: unrecognized arguments: -n') == 'error: unrecognized arguments: -n', (
+            'the reason a run never started is the only useful thing in that row'
+        )
+
+    def test_a_tree_left_dirty_is_reported_rather_than_passed_over(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The last line of defence: the run says what it left behind."""
+        calls = iter([[], ['src/g.py']])
+        monkeypatch.setattr(tool, 'dirty_paths', lambda: next(calls))
+
+        code = tool.main(['src/g.py:2-3#the negativity guard', '--tests', 'test_g.py'])
+
+        out = capsys.readouterr().out
+        assert code == 1, f'a run that left the tree dirty does not exit 0, got {code}'
+        assert 'a tracked file was left modified' in out, f'and it says which file: {out}'
