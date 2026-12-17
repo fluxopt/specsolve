@@ -14,6 +14,11 @@ takes them and renders them to a file. Everything else follows.
 | registry | `SOLVERS`, closed, holding the classes | `WRITERS`, closed |
 | members | `highs.py` (`highspy`, ships), `gurobi.py` (`[gurobi]`: `gurobipy`, `scipy`), `xpress.py` (`[xpress]`), over `solver.py` | `write_lp_file` and `write_mps_file` in `writers.py` (nothing beyond polars) |
 
+`write_dec_file` beside them is no member: a `.dec` describes the blocks of the
+LP or MPS file it sits beside, and holds no model. `Model.write(blocks=)`
+writes it after the model file, from the block of each row and column that
+`readback.blocks` reads off the spec and the build.
+
 `tables.py` is what both read: the sink tables, and what a sink can ingest.
 
 ## Staying loaded

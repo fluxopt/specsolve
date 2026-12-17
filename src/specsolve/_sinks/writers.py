@@ -1,4 +1,4 @@
-"""The writers: the model as LP or MPS text.
+"""The writers: the model as LP or MPS text, and its blocks as a ``.dec`` file beside it.
 
 Every section is a lazy table of lines sunk straight into the open file, in
 index order, so a model writes the same bytes twice. Both formats call a
@@ -21,7 +21,7 @@ from specsolve._names import InternalColumn
 from specsolve._sinks.tables import IS_INTEGRAL, SENSE_LETTERS, ranges
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from specsolve._sinks.tables import SinkTables
 
@@ -56,6 +56,15 @@ _LP_DOMAIN_SECTION = {
 
 #: The names a file carries unless the caller asks for the declared ones.
 NUMBERED = Names()
+
+
+@dataclass(frozen=True)
+class Blocks:
+    """The block of each row and each column, indexed by the solver's own index: ``1`` to *count*, and ``0`` for the border."""
+
+    rows: np.ndarray
+    columns: np.ndarray
+    count: int
 
 
 def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
@@ -334,6 +343,42 @@ def _mps_set_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
         pl.lit('    '), names.column(pl.col(InternalColumn.COL)), pl.lit(' '), digits(pl.col(InternalColumn.SOS_WEIGHT))
     )
     return _in_line_order(InternalColumn.SOS_ORDER, 0, 2, [_Lines(headers, 0, header), _Lines(members, 1, member)])
+
+
+def write_dec_file(path: str | Path, blocks: Blocks, names: Names = NUMBERED) -> None:
+    """Write *blocks* as GCG's ``.dec`` decomposition of the model file that *names* names alike.
+
+    Every row is listed once, under ``BLOCK k`` or, for the border, under
+    ``MASTERCONSS``, and every column once, under ``BLOCKVARS k`` or, for the
+    border, ``LINKINGVARS``. A block no row or column falls in keeps its
+    header, since ``NBLOCKS`` counts it. ``PRESOLVED 0`` says the names are
+    the file's own, before a solver's presolve renames anything.
+    """
+    with open(Path(path), 'wb') as f:
+        f.write(f'PRESOLVED\n0\nNBLOCKS\n{blocks.count}\n'.encode())
+        append_lines(_dec_lines(InternalColumn.ROW, blocks.rows, blocks.count, 'MASTERCONSS', 'BLOCK', names.row), f)
+        append_lines(
+            _dec_lines(InternalColumn.COL, blocks.columns, blocks.count, 'LINKINGVARS', 'BLOCKVARS', names.column), f
+        )
+
+
+def _dec_lines(
+    index: str, assigned: np.ndarray, count: int, border: str, block: str, name: Callable[[pl.Expr], pl.Expr]
+) -> pl.LazyFrame:
+    """One section per block, the border's first: its header, then each index *assigned* to it, by *name*, in index order."""
+    headers = pl.LazyFrame({InternalColumn.BLOCK: np.arange(count + 1, dtype=np.int64)})
+    header = (
+        pl.when(pl.col(InternalColumn.BLOCK) == 0)
+        .then(pl.lit(border))
+        .otherwise(pl.concat_str(pl.lit(f'{block} '), digits(pl.col(InternalColumn.BLOCK))))
+    )
+    members = pl.LazyFrame({InternalColumn.BLOCK: assigned.astype(np.int64)}).with_row_index(index)
+    return _in_line_order(
+        InternalColumn.BLOCK,
+        0,
+        len(assigned) + 1,
+        [_Lines(headers, 0, header), _Lines(members, pl.col(index).cast(pl.Int64) + 1, name(pl.col(index)))],
+    )
 
 
 @dataclass(frozen=True)
