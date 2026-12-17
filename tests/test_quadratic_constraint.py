@@ -85,11 +85,7 @@ class TestWhereTheRowsLandAndWhatThatBuys:
         'expression',
         [
             pytest.param('p * p - q * q <= floor', id='constraint-Q-not-PSD'),
-            pytest.param(
-                'p * p >= q + floor',
-                id='Q-matrix-is-not-positive-semi-definite',
-                marks=pytest.mark.xfail(strict=True, reason='#2425'),
-            ),
+            pytest.param('p * p >= q + floor', id='Q-matrix-is-not-positive-semi-definite'),
         ],
     )
     def test_quadratic_prices_on_a_row_that_is_not_convex_are_refused_by_name(self, expression):
