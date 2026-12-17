@@ -1,42 +1,32 @@
 # power: `**` over parameters, the one exponent the language reads off the data, added up before the power is taken.
-models:
-  - &discounted
+discounted:
+  spec:
     dimensions: {g: {dtype: str}}
     parameters: {cost: {dims: [g]}, growth: {dims: []}, period: {dims: [g]}}
     variables: {p: {dims: [g], bounds: {lower: 0, upper: 10}}}
     constraints: {meet: {dims: [], expression: sum(p) >= 12}}
     objective: {sense: minimize, expression: sum(p * cost / growth ** period)}
-data:
-  - &three_periods
+  sources:
     g: [a, b, c]
     cost: {g: [a, b, c], value: [5.0, 5.0, 5.0]}
     growth: {value: [1.1]}
     period: {g: [a, b, c], value: [0.0, 1.0, 2.0]}
-
-cases:
-  - id: the-discount-factor-is-the-one-a-hand-computes/a-growth-parameter
-    why: Unit costs discount to 5, 5/1.1 and 5/1.21, so the cheapest twelve units are all ten of c and two of b.
-    spec: *discounted
-    sources: *three_periods
-    call: solve
-    expect: {objective: 50.41322314049587, primal: {p: [0.0, 2.0, 10.0]}}
-  - id: a-missing-row-under-a-power-that-adds-reads-as-zero-on-both-lanes
-    why: (1 + period) ** 2 is 1 where period has no row, so c is priced at 5 like a, and twelve units are ten of a and two of c.
-    spec: *discounted
-    patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * (1 + period) ** 2)}
-    sources: {<<: *three_periods, period: {g: [a, b], value: [0.0, 1.0]}}
-    call: both
-    expect: {objective: 60.0}
-  - &power_of_a_missing_row
-    id: a-power-reads-a-missing-row-as-zero/the-base
-    why: period ** 0 is 1 where period has no row, as 0 ** 0 is, so a is priced at 5 like b and c, and twelve units cost 60 (#2309).
-    spec: *discounted
-    patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * period ** 0)}
-    sources: {<<: *three_periods, period: {g: [b, c], value: [1.0, 2.0]}}
-    call: both
-    expect: {objective: 60.0}
-  - <<: *power_of_a_missing_row
-    id: a-power-reads-a-missing-row-as-zero/a-read
-    why: An expression read at the solution takes 0 ** 0 as 1 where period has no row, as the build does (#2309).
-    call: solve
-    expect: {expression: {'2 ** period': [1.0, 2.0, 4.0]}}
+  cases:
+    the-discount-factor-is-the-one-a-hand-computes/a-growth-parameter:
+      why: Unit costs discount to 5, 5/1.1 and 5/1.21, so the cheapest twelve units are all ten of c and two of b.
+      solve: {objective: 50.41322314049587, primal: {p: [0.0, 2.0, 10.0]}}
+    a-missing-row-under-a-power-that-adds-reads-as-zero-on-both-lanes:
+      why: (1 + period) ** 2 is 1 where period has no row, so c is priced at 5 like a, and twelve units are ten of a and two of c.
+      patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * (1 + period) ** 2)}
+      sources: {period: {g: [a, b], value: [0.0, 1.0]}}
+      both: {objective: 60.0}
+    a-power-reads-a-missing-row-as-zero/the-base:
+      why: period ** 0 is 1 where period has no row, as 0 ** 0 is, so a is priced at 5 like b and c, and twelve units cost 60 (#2309).
+      patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * period ** 0)}
+      sources: {period: {g: [b, c], value: [1.0, 2.0]}}
+      both: {objective: 60.0}
+    a-power-reads-a-missing-row-as-zero/a-read:
+      why: An expression read at the solution takes 0 ** 0 as 1 where period has no row, as the build does (#2309).
+      patch: {parameters.period: {dims: [g], missing: 0}, objective.expression: sum(p * cost * period ** 0)}
+      sources: {period: {g: [b, c], value: [1.0, 2.0]}}
+      solve: {expression: {2 ** period: [1.0, 2.0, 4.0]}}

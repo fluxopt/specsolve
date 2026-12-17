@@ -52,29 +52,46 @@ written in Python. It is an entry in the file of its construct under
 `tests/frozen/`:
 
 ```yaml
-- id: a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it
-  why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
-  spec: *by_parameter
-  sources: {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}, usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
-  call: both
-  lp: true
-  expect: {rows: 2, objective: 10.0}
+by_parameter:
+  spec:
+    dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+    ...
+  sources: {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}}
+  cases:
+    a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it:
+      why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
+      sources: {usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
+      lp: true
+      both: {rows: 2, objective: 10.0}
 ```
+
+A file is groups of cases that share a model. A group holds:
 
 | word | what it holds |
 |---|---|
-| `id`, `why` | the case's name in `pytest -k`, and one sentence with its `#nnn` |
-| `spec`, `patch` | a mapping, usually an anchor under the file's `models:`, or a path from the repository root; then dotted paths to replace |
-| `sources` | a mapping of columns is a table, a list is labels, a scalar is a scalar; a relation leaves out the label it does not map |
-| `call` | `check`, `build`, `solve`, `both` for the two lanes, or `{evaluate: <expression>}`; `over:` makes a solve a sweep |
-| `solver`, `options`, `lp`, `tolerance`, `xfail` | which solver and how; `lp: true` re-solves the written file; `tolerance: 0` compares exactly; `xfail` is the reason a filed bug still fails |
-| `expect` | a refusal (`raises` with `says`, `matches`, `unsaid`, `message`), a warning (`warns`), the model (`rows`, `columns`), the answer (`status`, `termination`, `objective`, `primal`, `dual`, `expression`, `value`), a sweep (`keys`, `objectives`), the reference lane (`linopy`) |
+| `spec` | a mapping, a path from the repository root, or the name of another group of the file, whose spec it shares |
+| `sources` | the data its cases share: a mapping of columns is a table, a list is labels, a scalar is a scalar; a relation leaves out the label it does not map |
+| `cases` | each case by its name in `pytest -k` |
 
+A case holds:
+
+| word | what it holds |
+|---|---|
+| `why` | one sentence with its `#nnn` |
+| `patch` | dotted paths of the spec to replace |
+| `sources` | the data it adds to the group's, or replaces by name |
+| `solver`, `options`, `over`, `lp`, `tolerance`, `xfail` | which solver and how; `over:` makes a solve a sweep; `lp: true` re-solves the written file; the relative tolerance is 1e-9 unless stated, and `0` compares exactly; `xfail` is the reason a filed bug still fails |
+| one call | `check`, `build`, `solve`, `both` for the two lanes, or `evaluate`, holding what it gives |
+
+What a call gives is a refusal (`raises` with `says`, `matches`, `unsaid`), a
+warning (`warns`), the model (`rows`, `columns`), the answer (`status`,
+`termination`, `objective`, `primal`, `dual`, `expression`), a sweep (`keys`,
+`objectives`), the reference lane (`linopy`), or for `evaluate`, the
+`expression` and its `value`.
 A table of values is a list in coordinate order, or a mapping by coordinate
 such as `'a,0': 1.0`, with the dimensions in name order.
-A parametrized case is
-written once with an anchor and merged, `<<: *anchor`, into each variant. A
-word the runner does not read fails the file, so an expectation cannot be
+A model a Python test also reads is a file under `tests/frozen/models/`.
+A word the runner does not read fails the file, so an expectation cannot be
 skipped by a typo.
 
 A test stays in Python where it needs more than that: a fixture of generated

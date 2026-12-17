@@ -1,63 +1,52 @@
 # objective: what an objective sums when its terms do not carry the same dimensions (#197), and a model with none.
-models:
-  # Two variables pinned to 1 on disjoint dimensions, so the objective is arithmetic: what comes out is what was summed.
-  - &disjoint
+disjoint:
+  spec:
     dimensions: {i: {dtype: int}, j: {dtype: int}, k: {dtype: int}}
     parameters: {a: {dims: [i]}, b: {dims: [j]}, c: {dims: [k]}}
     variables: {x: {dims: [i], bounds: {lower: 1, upper: 1}}, y: {dims: [j], bounds: {lower: 1, upper: 1}}}
     constraints: {floor: {dims: [i], expression: x >= 0}}
     objective: {sense: minimize, expression: sum(x * a) + sum(y * b)}
-  - &bracketed
-    dimensions: {i: {dtype: int}, j: {dtype: int}}
-    parameters: {c: {dims: [i]}}
-    variables: {x: {dims: [i], bounds: {lower: 1, upper: 1}}, y: {dims: [j], bounds: {lower: 1, upper: 1}}}
-    constraints: {floor: {dims: [i], expression: x >= 0}}
-data:
-  # sum(x * a) is 2, sum(y * b) is 30 and sum(c) is 200, so a broadcast is a different number and not a coincidence.
-  - &distinct
+  sources:
     i: [0, 1]
     j: [0, 1, 2]
     k: [0, 1]
     a: {i: [0, 1], value: [1.0, 1.0]}
     b: {j: [0, 1, 2], value: [10.0, 10.0, 10.0]}
     c: {k: [0, 1], value: [100.0, 100.0]}
-  - &two_by_three {i: [0, 1], j: [0, 1, 2], c: {i: [0, 1], value: [10.0, 100.0]}}
+  cases:
+    where-the-sum-is-written-decides-what-it-counts/a-sum-per-term:
+      why: Two readings, both in the language; 32 against 66, and 6400 against 13200, differ only in where the bracket closes.
+      both: {objective: 32.0}
+    where-the-sum-is-written-decides-what-it-counts/a-divisor-applied-to-the-group:
+      patch: {objective.expression: (sum(x * a) + sum(y * b)) / 2}
+      both: {objective: 16.0}
+    an-objective-carrying-dims-is-refused-with-the-wrapper-named:
+      why: An objective that carries dimensions is a load error that asks for a sum around each term.
+      patch: {objective.expression: x * a + y * b}
+      check: {raises: DimensionError, matches: 'carries dims \[''i'', ''j''\].*Wrap each additive term'}
 
-cases:
-  - &summed
-    id: where-the-sum-is-written-decides-what-it-counts/a-sum-per-term
-    why: Two readings, both in the language; 32 against 66, and 6400 against 13200, differ only in where the bracket closes.
-    spec: *disjoint
-    sources: *distinct
-    call: both
-    expect: {objective: 32.0}
-  - <<: *summed
-    id: where-the-sum-is-written-decides-what-it-counts/a-divisor-applied-to-the-group
-    patch: {objective.expression: (sum(x * a) + sum(y * b)) / 2}
-    expect: {objective: 16.0}
-  - id: a-bracketed-addition-under-a-product-means-what-it-prints/the-bracket-broadcasts-and-the-page-says-so
-    why: c * (x + y) carrying dimensions is refused, so both readings are written down; 30 per unit of x[0] here (#1046).
-    spec: *bracketed
-    patch: {objective: {sense: minimize, expression: sum(c * (x + y))}}
-    sources: *two_by_three
-    call: both
-    lp: true
-    expect: {objective: 660.0}
-  - id: an-objective-carrying-dims-is-refused-with-the-wrapper-named
-    why: An objective that carries dimensions is a load error that asks for a sum around each term.
-    spec: *disjoint
-    patch: {objective.expression: x * a + y * b}
-    call: check
-    expect: {raises: DimensionError, matches: "carries dims \\['i', 'j'\\].*Wrap each additive term"}
-  - &feasibility
-    id: a-model-with-no-objective-is-a-feasibility-problem
-    why: The answer is a point at the zero the sink was handed, not an optimum, and the constraint binds it (#845).
-    spec: tests/frozen/models/objective_feasibility.yaml
-    sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 100.0]}, need: 90.0}
-    call: solve
-    expect: {status: ok, objective: 0.0, rows: 1}
-  - <<: *feasibility
-    id: a-model-with-no-objective-still-says-when-it-cannot-be-met
-    why: The caps sum to 50 against a need of 90, and that is the answer a feasibility problem exists to give.
-    sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 10.0]}, need: 90.0}
-    expect: {status: warning, termination: infeasible}
+bracketed:
+  spec:
+    dimensions: {i: {dtype: int}, j: {dtype: int}}
+    parameters: {c: {dims: [i]}}
+    variables: {x: {dims: [i], bounds: {lower: 1, upper: 1}}, y: {dims: [j], bounds: {lower: 1, upper: 1}}}
+    constraints: {floor: {dims: [i], expression: x >= 0}}
+  sources: {i: [0, 1], j: [0, 1, 2], c: {i: [0, 1], value: [10.0, 100.0]}}
+  cases:
+    a-bracketed-addition-under-a-product-means-what-it-prints/the-bracket-broadcasts-and-the-page-says-so:
+      why: c * (x + y) carrying dimensions is refused, so both readings are written down; 30 per unit of x[0] here (#1046).
+      patch: {objective: {sense: minimize, expression: sum(c * (x + y))}}
+      lp: true
+      both: {objective: 660.0}
+
+objective_feasibility:
+  spec: tests/frozen/models/objective_feasibility.yaml
+  cases:
+    a-model-with-no-objective-is-a-feasibility-problem:
+      why: The answer is a point at the zero the sink was handed, not an optimum, and the constraint binds it (#845).
+      sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 100.0]}, need: 90.0}
+      solve: {status: ok, objective: 0.0, rows: 1}
+    a-model-with-no-objective-still-says-when-it-cannot-be-met:
+      why: The caps sum to 50 against a need of 90, and that is the answer a feasibility problem exists to give.
+      sources: {g: [wind, gas], cap: {g: [wind, gas], value: [40.0, 10.0]}, need: 90.0}
+      solve: {status: warning, termination: infeasible}

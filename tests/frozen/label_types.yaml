@@ -1,43 +1,38 @@
 # a label column in another type than its dimension's labels is refused at load by name, on both lanes (#2220).
-models:
-  - &snapshots
-    dimensions: {snapshot: {dtype: str}}
-    parameters: {load: {dims: [snapshot]}}
-    variables: {p: {dims: [snapshot], bounds: {lower: 0}}}
-    constraints: {meet: {dims: [snapshot], expression: p >= load}}
-    objective: {sense: minimize, expression: sum(p)}
-data:
-  - &ports
+label_types_ports:
+  spec: tests/frozen/models/label_types_ports.yaml
+  sources:
     unit: [a, b]
     port: [0, 1]
     home: {unit: [a, b], port: [0, 1]}
     eff: {unit: [a, a, b, b], port: [0, 1, 0, 1], value: [1.0, 1.0, 1.0, 1.0]}
     delay: {unit: [a], port: [1], value: [1.0]}
+  cases:
+    a-label-column-of-another-type-than-its-labels-is-refused-by-name/an-int-dimension-given-as-strings-in-a-parameter:
+      why: The refusal names the source, the column, the type given and the labels' type, where polars used to fail in a join (#2220).
+      sources: {delay: {unit: [a], port: ['1'], value: [1.0]}}
+      both: {raises: DataError, says: holds, matches: ^parameter 'delay' holds 'port' as String}
+    a-label-column-of-another-type-than-its-labels-is-refused-by-name/an-int-dimension-given-as-strings-in-a-relation:
+      sources: {home: {unit: [a, b], port: ['0', '1']}}
+      both: {raises: DataError, says: holds, matches: ^relation 'home' holds 'port' as String}
 
-cases:
-  - &typed
-    id: a-label-column-of-another-type-than-its-labels-is-refused-by-name/an-int-dimension-given-as-strings-in-a-parameter
-    why: The refusal names the source, the column, the type given and the labels' type, where polars used to fail in a join (#2220).
-    spec: tests/frozen/models/label_types_ports.yaml
-    sources: {<<: *ports, delay: {unit: [a], port: ['1'], value: [1.0]}}
-    call: both
-    expect: {raises: DataError, says: holds, matches: "^parameter 'delay' holds 'port' as String"}
-  - <<: *typed
-    id: a-label-column-of-another-type-than-its-labels-is-refused-by-name/an-int-dimension-given-as-strings-in-a-relation
-    sources: {<<: *ports, home: {unit: [a, b], port: ['0', '1']}}
-    expect: {raises: DataError, says: holds, matches: "^relation 'home' holds 'port' as String"}
-  - <<: *typed
-    id: a-label-column-of-another-type-than-its-labels-is-refused-by-name/string-labels-given-as-datetimes
-    spec: *snapshots
-    sources:
-      snapshot: ['2013-05-01 00:00:00', '2013-05-01 03:00:00']
-      load: {snapshot: [2013-05-01 00:00:00, 2013-05-01 03:00:00], value: [1.0, 2.0]}
-    expect: {raises: DataError, says: holds, matches: "^parameter 'load' holds 'snapshot' as Datetime"}
-  - <<: *typed
-    id: a-label-column-of-another-type-than-its-labels-is-refused-by-name/datetime-labels-given-as-strings
-    spec: *snapshots
-    patch: {dimensions: {snapshot: {dtype: datetime}}}
-    sources:
-      snapshot: {snapshot: [2013-05-01 00:00:00, 2013-05-01 03:00:00]}
-      load: {snapshot: ['2013-05-01 00:00:00', '2013-05-01 03:00:00'], value: [1.0, 2.0]}
-    expect: {raises: DataError, says: holds, matches: "^parameter 'load' holds 'snapshot' as String"}
+snapshots:
+  spec:
+    dimensions: {snapshot: {dtype: str}}
+    parameters: {load: {dims: [snapshot]}}
+    variables: {p: {dims: [snapshot], bounds: {lower: 0}}}
+    constraints: {meet: {dims: [snapshot], expression: p >= load}}
+    objective: {sense: minimize, expression: sum(p)}
+  cases:
+    a-label-column-of-another-type-than-its-labels-is-refused-by-name/string-labels-given-as-datetimes:
+      why: The refusal names the source, the column, the type given and the labels' type, where polars used to fail in a join (#2220).
+      sources:
+        snapshot: ['2013-05-01 00:00:00', '2013-05-01 03:00:00']
+        load: {snapshot: [!!timestamp '2013-05-01 00:00:00', !!timestamp '2013-05-01 03:00:00'], value: [1.0, 2.0]}
+      both: {raises: DataError, says: holds, matches: ^parameter 'load' holds 'snapshot' as Datetime}
+    a-label-column-of-another-type-than-its-labels-is-refused-by-name/datetime-labels-given-as-strings:
+      patch: {dimensions: {snapshot: {dtype: datetime}}}
+      sources:
+        snapshot: {snapshot: [!!timestamp '2013-05-01 00:00:00', !!timestamp '2013-05-01 03:00:00']}
+        load: {snapshot: ['2013-05-01 00:00:00', '2013-05-01 03:00:00'], value: [1.0, 2.0]}
+      both: {raises: DataError, says: holds, matches: ^parameter 'load' holds 'snapshot' as String}

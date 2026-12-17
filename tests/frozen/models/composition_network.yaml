@@ -1,5 +1,0 @@
-# The network of mathspec's composition how-to: it balances `Bus_injection` and minimises `total_cost`, and declares neither.
-dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}}
-given: {expressions: {Bus_injection: {dims: [snapshot, bus]}, total_cost: {dims: []}}}
-constraints: {Bus_balance: {dims: [snapshot, bus], expression: Bus_injection == 0}}
-objective: {sense: minimize, expression: total_cost}

@@ -1,7 +1,7 @@
 # where: a comparison of two expressions, a count along a dimension, and a condition read at the neighbouring coordinate.
 # The condition sits on a variable worth one in the objective, so the optimum counts the coordinates the condition keeps.
-models:
-  - &per_unit
+per_unit:
+  spec:
     dimensions: {unit: {dtype: str}, step: {dtype: int, ordered: true}}
     parameters:
       p_min: {dims: [unit], missing: absent}
@@ -9,27 +9,7 @@ models:
       live: {dims: [unit, step], dtype: bool, missing: false}
     variables: {pick: {dims: [unit], bounds: {lower: 0, upper: 1}}}
     objective: {sense: maximize, expression: 'sum(pick, over=unit)'}
-  - &per_unit_and_step
-    <<: *per_unit
-    variables: {pick: {dims: [unit, step], bounds: {lower: 0, upper: 1}}}
-    objective: {sense: maximize, expression: 'sum(sum(pick, over=unit), over=step)'}
-  # `cap > 2 OR cap <= 2` holds at every coordinate though neither side does, so no data settles it away.
-  - &everywhere
-    dimensions: {unit: {dtype: str}, step: {dtype: int, ordered: true}}
-    parameters: {cap: {dims: [unit, step]}, share: {dims: [unit, step]}}
-    variables: {take: {dims: [unit, step], where: cap > 2 OR cap <= 2, bounds: {lower: 0, upper: cap}}}
-    expressions: {doubled: 2 * take}
-    constraints: {limit: {dims: [unit, step], where: cap > 2 OR cap <= 2, expression: share * take + take <= cap}}
-    objective: {sense: maximize, expression: 'sum(sum(take, over=unit), over=step)'}
-data:
-  - &by_unit_and_step {unit: [a, a, b, b], step: [0, 1, 0, 1]}
-  - &caps
-    unit: [a, b]
-    step: [0, 1]
-    cap: {<<: *by_unit_and_step, value: [1.0, 2.0, 3.0, 4.0]}
-    share: {<<: *by_unit_and_step, value: [1.0, 1.0, 3.0, 1.0]}
-  # `a` is cheap and runs at three consecutive steps, `b` is dear and runs at two that are not, `c` is cheap and runs at one.
-  - &units
+  sources:
     unit: [a, b, c]
     step: [0, 1, 2, 3]
     p_min: {unit: [a, b, c], value: [1.0, 4.0, 2.0]}
@@ -38,61 +18,76 @@ data:
       unit: [a, a, a, a, b, b, b, b, c, c, c, c]
       step: [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
       value: [true, true, true, false, true, false, true, false, true, false, false, false]
-  - &no_p_min_at_c {<<: *units, p_min: {unit: [a, b], value: [1.0, 4.0]}}
+  cases:
+    a-where-comparing-arithmetic-admits-the-coordinates-it-holds-at:
+      why: '`p_min <= 0.5 * p_max` is read per unit; `a` and `c` clear half their cap and `b` does not.'
+      patch: {variables.pick.where: p_min <= 0.5 * p_max}
+      both: {objective: 2.0}
+    a-where-counting-a-condition-reduces-the-dimension-it-counts-along:
+      why: '`count(live, over=step)` is one number per unit; `a` runs three steps and `b` two, `c` runs one.'
+      patch: {variables.pick.where: 'count(live, over=step) >= 2'}
+      both: {objective: 2.0}
+    a-count-of-a-condition-nothing-admits-is-zero-rather-than-absent:
+      why: A unit the table has no row for is counted at zero, not dropped, so the one unit that runs nowhere is admitted.
+      patch: {variables.pick.where: 'count(live, over=step) == 0'}
+      sources:
+        live:
+          unit: [a, a, a, a, b, b, b, b]
+          step: [0, 1, 2, 3, 0, 1, 2, 3]
+          value: [true, true, true, false, true, false, true, false]
+      both: {objective: 1.0}
+    a-where-reading-a-variable-that-sorts-after-its-own-builds-that-variable-first:
+      why: '`follow` exists only where `pick` does, so it builds after `pick` although its name sorts first (#2311).'
+      patch:
+        variables.pick.where: p_min <= 0.5 * p_max
+        variables.follow: {dims: [unit], bounds: {lower: 0, upper: 1}, where: pick}
+        objective.expression: sum(follow, over=unit)
+      both: {columns: 4, objective: 2.0}
+    a-where-shifting-a-condition-reads-it-one-coordinate-back:
+      why: '`shift(live, along=step, offset=1)` is `live` at the step before, and only `a` has a step whose predecessor also runs.'
+      patch:
+        variables.pick.dims: [unit, step]
+        objective.expression: sum(sum(pick, over=unit), over=step)
+        variables.pick.where: live AND shift(live, along=step, offset=1)
+      both: {objective: 2.0}
 
-cases:
-  - &admits
-    id: a-where-comparing-arithmetic-admits-the-coordinates-it-holds-at
-    why: '`p_min <= 0.5 * p_max` is read per unit; `a` and `c` clear half their cap and `b` does not.'
-    spec: *per_unit
-    patch: {variables.pick.where: p_min <= 0.5 * p_max}
-    sources: *units
-    call: both
-    tolerance: 1.0e-9
-    expect: {objective: 2.0}
-  - <<: *admits
-    id: a-null-spreads-through-the-arithmetic-of-a-side
-    why: '`p_min + p_max` has no value where either operand has none; read as a zero it admits every unit, not the two with both rows.'
-    patch: {variables.pick.where: p_min + p_max >= 1}
-    sources: *no_p_min_at_c
-  - <<: *admits
-    id: a-where-counting-a-condition-reduces-the-dimension-it-counts-along
-    why: '`count(live, over=step)` is one number per unit; `a` runs three steps and `b` two, `c` runs one.'
-    patch: {variables.pick.where: 'count(live, over=step) >= 2'}
-  - <<: *admits
-    id: a-count-of-a-condition-nothing-admits-is-zero-rather-than-absent
-    why: A unit the table has no row for is counted at zero, not dropped, so the one unit that runs nowhere is admitted.
-    patch: {variables.pick.where: 'count(live, over=step) == 0'}
-    sources:
-      <<: *units
-      live:
-        unit: [a, a, a, a, b, b, b, b]
-        step: [0, 1, 2, 3, 0, 1, 2, 3]
-        value: [true, true, true, false, true, false, true, false]
-    expect: {objective: 1.0}
-  - <<: *admits
-    id: a-where-shifting-a-condition-reads-it-one-coordinate-back
-    why: '`shift(live, along=step, offset=1)` is `live` at the step before, and only `a` has a step whose predecessor also runs.'
-    spec: *per_unit_and_step
-    patch: {variables.pick.where: 'live AND shift(live, along=step, offset=1)'}
-  - <<: *admits
-    id: a-where-reading-a-variable-that-sorts-after-its-own-builds-that-variable-first
-    why: '`follow` exists only where `pick` does, so it builds after `pick` although its name sorts first (#2311).'
-    patch:
-      variables.pick.where: p_min <= 0.5 * p_max
-      variables.follow: {dims: [unit], bounds: {lower: 0, upper: 1}, where: pick}
-      objective.expression: 'sum(follow, over=unit)'
-    expect: {columns: 4, objective: 2.0}
-  - id: a-where-that-holds-everywhere-builds-the-entry-it-would-without-it
-    why: A variable and a constraint the data leaves dense take the paths of entries with no `where`, and `take` is `cap / (1 + share)`.
-    spec: *everywhere
-    sources: *caps
-    call: both
-    lp: true
-    tolerance: 1.0e-9
-    expect:
-      columns: 4
-      rows: 4
-      objective: 4.25
-      primal: {take: {'0,a': 0.5, '0,b': 0.75, '1,a': 1.0, '1,b': 2.0}}
-      expression: {doubled: {'0,a': 1.0, '0,b': 1.5, '1,a': 2.0, '1,b': 4.0}}
+per_unit-with-no_p_min_at_c:
+  spec: per_unit
+  sources:
+    unit: [a, b, c]
+    step: [0, 1, 2, 3]
+    p_min: {unit: [a, b], value: [1.0, 4.0]}
+    p_max: {unit: [a, b, c], value: [10.0, 6.0, 8.0]}
+    live:
+      unit: [a, a, a, a, b, b, b, b, c, c, c, c]
+      step: [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+      value: [true, true, true, false, true, false, true, false, true, false, false, false]
+  cases:
+    a-null-spreads-through-the-arithmetic-of-a-side:
+      why: '`p_min + p_max` has no value where either operand has none; read as a zero it admits every unit, not the two with both rows.'
+      patch: {variables.pick.where: p_min + p_max >= 1}
+      both: {objective: 2.0}
+
+everywhere:
+  spec:
+    dimensions: {unit: {dtype: str}, step: {dtype: int, ordered: true}}
+    parameters: {cap: {dims: [unit, step]}, share: {dims: [unit, step]}}
+    variables: {take: {dims: [unit, step], where: cap > 2 OR cap <= 2, bounds: {lower: 0, upper: cap}}}
+    expressions: {doubled: 2 * take}
+    constraints: {limit: {dims: [unit, step], where: cap > 2 OR cap <= 2, expression: share * take + take <= cap}}
+    objective: {sense: maximize, expression: 'sum(sum(take, over=unit), over=step)'}
+  sources:
+    unit: [a, b]
+    step: [0, 1]
+    cap: {unit: [a, a, b, b], step: [0, 1, 0, 1], value: [1.0, 2.0, 3.0, 4.0]}
+    share: {unit: [a, a, b, b], step: [0, 1, 0, 1], value: [1.0, 1.0, 3.0, 1.0]}
+  cases:
+    a-where-that-holds-everywhere-builds-the-entry-it-would-without-it:
+      why: A variable and a constraint the data leaves dense take the paths of entries with no `where`, and `take` is `cap / (1 + share)`.
+      lp: true
+      both:
+        columns: 4
+        rows: 4
+        objective: 4.25
+        primal: {take: {'0,a': 0.5, '0,b': 0.75, '1,a': 1.0, '1,b': 2.0}}
+        expression: {doubled: {'0,a': 1.0, '0,b': 1.5, '1,a': 2.0, '1,b': 4.0}}

@@ -1,21 +1,14 @@
 # gurobi_sink: the two quadratic models HiGHS refuses, which the gurobi sink takes.
-models:
-  - &qp
+qp:
+  spec:
     dimensions: {g: {dtype: str}}
     parameters: {need: {dims: []}, toll: {dims: [g]}}
-    variables:
-      p: {dims: [g], bounds: {lower: 0, upper: 10}}
-      q: {dims: [g], bounds: {lower: 0, upper: 10}}
+    variables: {p: {dims: [g], bounds: {lower: 0, upper: 10}}, q: {dims: [g], bounds: {lower: 0, upper: 10}}}
     constraints: {meet: {dims: [], expression: 'sum(p, over=g) + sum(q, over=g) >= need'}}
     objective: {sense: minimize, expression: 'sum(p * p + p * q + q * q + q * toll, over=g)'}
-data:
-  - &need {g: [a, b], need: {value: [24.0]}, toll: {g: [a, b], value: [1.0, 7.0]}}
-
-cases:
-  - id: gurobi-takes-the-two-quadratic-models-highs-refuses/the-relaxation-on-gurobi
-    why: The relaxation of the case before reaches the same 250, so the integral optimum is integral here.
-    spec: *qp
-    sources: *need
-    call: solve
-    solver: gurobi
-    expect: {objective: 250.0}
+  sources: {g: [a, b], need: {value: [24.0]}, toll: {g: [a, b], value: [1.0, 7.0]}}
+  cases:
+    gurobi-takes-the-two-quadratic-models-highs-refuses/the-relaxation-on-gurobi:
+      why: The relaxation of the case before reaches the same 250, so the integral optimum is integral here.
+      solver: gurobi
+      solve: {objective: 250.0}

@@ -1,27 +1,17 @@
 # boundedness: a model no data can make bounded is named by `check`, and by no other verb (#229).
-models:
-  # `slack` is unbounded below, is in the objective, and no constraint names it.
-  - &free_slack
+free_slack:
+  spec:
     dimensions: {t: {dtype: int, ordered: true}}
     parameters: {cap: {dims: [t]}, cost: {dims: [t]}}
-    variables:
-      x: {dims: [t], bounds: {lower: 0, upper: cap}}
-      slack: {dims: [t]}
+    variables: {x: {dims: [t], bounds: {lower: 0, upper: cap}}, slack: {dims: [t]}}
     constraints: {limit: {dims: [t], expression: x <= cap}}
     objective: {sense: minimize, expression: 'sum(x + slack, over=t)'}
-
-cases:
-  - id: the-note-reaches-the-caller-as-a-warning-off-check
-    why: '`check` hands the note to the caller whole: the variable, its open side, the missing constraint, and the word of a solve.'
-    spec: *free_slack
-    call: check
-    expect:
-      warns:
-        category: SpecsolveWarning
-        says: ["Variable 'slack'", bounds.lower, no constraint names it, unbounded]
-  - id: the-note-closes-no-door
-    why: Every verb but `check` is silent, which the suite holds by raising on a warning, and the solve still answers unbounded.
-    spec: *free_slack
-    sources: {t: [0, 1, 2], cap: [1.0, 1.0, 1.0], cost: [1.0, 1.0, 1.0]}
-    call: solve
-    expect: {termination: unbounded}
+  cases:
+    the-note-reaches-the-caller-as-a-warning-off-check:
+      why: '`check` hands the note to the caller whole: the variable, its open side, the missing constraint, and the word of a solve.'
+      check:
+        warns: {category: SpecsolveWarning, says: [Variable 'slack', bounds.lower, no constraint names it, unbounded]}
+    the-note-closes-no-door:
+      why: Every verb but `check` is silent, which the suite holds by raising on a warning, and the solve still answers unbounded.
+      sources: {t: [0, 1, 2], cap: [1.0, 1.0, 1.0], cost: [1.0, 1.0, 1.0]}
+      solve: {termination: unbounded}

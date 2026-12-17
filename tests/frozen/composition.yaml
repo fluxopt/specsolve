@@ -1,28 +1,47 @@
 # composition: a fragment on its own is refused, naming what it reads under `given:`.
-cases:
-  - &alone
-    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-network-that-reads-its-sums
-    why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
-    spec: tests/frozen/models/composition_network.yaml
-    call: check
-    expect: {raises: LanguageError, says: "reads 'Bus_injection', 'total_cost' under given:"}
-  - <<: *alone
-    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-component-that-adds-a-term
-    spec: tests/frozen/models/composition_load.yaml
-    expect: {raises: LanguageError, says: "reads 'Bus_injection' under given:"}
-  - <<: *alone
-    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-variable-another-file-declares
-    spec:
-      dimensions: {snapshot: {dtype: int, ordered: true}}
-      parameters: {load: {dims: [snapshot]}}
-      given: {variables: {supply: {dims: [snapshot]}}}
-      constraints: {meet: {dims: [snapshot], expression: supply >= load}}
-    expect: {raises: LanguageError, says: "reads 'supply' under given:"}
-  - <<: *alone
-    id: a-fragment-on-its-own-is-refused-naming-what-it-reads/a-condition-another-file-declares
-    spec:
-      dimensions: {f: {dtype: str}}
-      given: {conditions: {'on': {dims: [f]}}}
-      variables: {x: {dims: [f], where: 'on', bounds: {lower: 0, upper: 1}}}
-      objective: {sense: maximize, expression: sum(x)}
-    expect: {raises: LanguageError, says: "reads 'on' under given:"}
+composition_network:
+  spec:
+    # The network of mathspec's composition how-to: it balances `Bus_injection` and minimises `total_cost`, and declares neither.
+    dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}}
+    given: {expressions: {Bus_injection: {dims: [snapshot, bus]}, total_cost: {dims: []}}}
+    constraints: {Bus_balance: {dims: [snapshot, bus], expression: Bus_injection == 0}}
+    objective: {sense: minimize, expression: total_cost}
+  cases:
+    a-fragment-on-its-own-is-refused-naming-what-it-reads/a-network-that-reads-its-sums:
+      why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
+      check: {raises: LanguageError, says: 'reads ''Bus_injection'', ''total_cost'' under given:'}
+
+composition_load:
+  spec:
+    # The loads of mathspec's composition how-to: each takes its demand off the network's injection.
+    dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}, load: {dtype: str}}
+    relations: {Load_bus: {key: load, values: bus}}
+    parameters: {Load_p_set: {dims: [snapshot, load]}}
+    given: {expressions: {Bus_injection: {dims: [snapshot, bus]}}}
+    expressions: {Load_injection: {expression: '-sum(Load_p_set, over=load, by=Load_bus[bus])', adds_to: Bus_injection}}
+  cases:
+    a-fragment-on-its-own-is-refused-naming-what-it-reads/a-component-that-adds-a-term:
+      why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
+      check: {raises: LanguageError, says: 'reads ''Bus_injection'' under given:'}
+
+a-fragment-on-its-own-is-refused-naming-what-it-reads/a-variable-another-file-declares:
+  spec:
+    dimensions: {snapshot: {dtype: int, ordered: true}}
+    parameters: {load: {dims: [snapshot]}}
+    given: {variables: {supply: {dims: [snapshot]}}}
+    constraints: {meet: {dims: [snapshot], expression: supply >= load}}
+  cases:
+    a-fragment-on-its-own-is-refused-naming-what-it-reads/a-variable-another-file-declares:
+      why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
+      check: {raises: LanguageError, says: 'reads ''supply'' under given:'}
+
+a-fragment-on-its-own-is-refused-naming-what-it-reads/a-condition-another-file-declares:
+  spec:
+    dimensions: {f: {dtype: str}}
+    given: {conditions: {'on': {dims: [f]}}}
+    variables: {x: {dims: [f], where: 'on', bounds: {lower: 0, upper: 1}}}
+    objective: {sense: maximize, expression: sum(x)}
+  cases:
+    a-fragment-on-its-own-is-refused-naming-what-it-reads/a-condition-another-file-declares:
+      why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
+      check: {raises: LanguageError, says: 'reads ''on'' under given:'}
