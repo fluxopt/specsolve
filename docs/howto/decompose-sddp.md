@@ -92,11 +92,13 @@ saving is largest when the reservoir starts empty and shrinks as it fills.
 
 ## The loop
 
-The forward pass solves every node of the tree, each stage deciding from its
-cuts, and hands each outcome's `level_end` to the next stage. The first
-stage's objective is the lower bound, and the expected cost of what the nodes
-decided is the upper bound. The backward pass then adds one cut to each stage
-at every level the forward pass left it at, from the last stage back:
+Each step draws three inflow paths from a seeded generator. The forward pass
+follows each path from the first stage, each stage deciding from its cuts and
+handing on the `level_end` of the outcome the path drew. The first stage's
+objective is the lower bound. The mean cost of the three paths is an estimate
+of the policy's cost, not a bound, so it prints with its standard deviation.
+The backward pass then adds one cut to each stage at every level the forward
+pass left it at, from the last stage back:
 
 <!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="sddp" workdir="examples"
@@ -108,16 +110,19 @@ run = sddp(case)
 ```
 <!-- fmt: on -->
 
-The loop stops when the two bounds meet. On this tree the forward pass solves
-every path, so the upper bound is the policy's exact expected cost.
+The loop stops once the lower bound has risen by no more than a millionth over
+five steps, or after 200 steps. A step costs the same few solves per stage
+however many paths the tree has, so the loop grows with the stages while the
+tree grows threefold with each one.
 
 ## Checking against the whole model
 
 The checks are the ones
 [the whole model is the oracle](../about/decomposition.md#the-whole-model-is-the-oracle)
 lists. `true_cost` solves `tree.yaml` over the stages after one, from a given
-level, and `pinned` holds every variable of `tree.yaml` at the policy's
-schedule:
+level. `priced` runs the cuts' policy over every path of this small tree,
+which is the exact upper bound the sampled loop does not compute, and `pinned`
+holds every variable of `tree.yaml` at that policy's schedule:
 
 <!-- fmt: off -->
 ```python exec="true" source="material-block" result="text" session="sddp" workdir="examples"
@@ -133,25 +138,28 @@ HiGHS and with Gurobi.
 ## How long it takes
 
 The table times the whole model against the loop on seed 0, with more stages
-each row. Each run is timed from its spec to its answer, with HiGHS on one
+each row. Above 100,000 nodes the whole model is not built, and its row gives
+the node count. `objective` is the whole model's optimum, or the loop's last
+lower bound. Each run is timed from its spec to its answer, with HiGHS on one
 thread on both sides. `build` sums the phases that build a model, the build
 work inside each `update` included; `outside specsolve` is the cut arithmetic
 and the Python around it. `python sddp/run.py --timings` writes the table.
 
 --8<-- "examples/sddp/timings.md"
 
-The whole model is faster at every size here: at 4 stages it takes 0.068 s,
-and the loop 1.771 s. The loop spends 1.137 s of that building, most of it in
-the `update` before each of its 99 solves.
+At 7 stages the whole model takes 0.114 s and the loop 5.317 s. The loop
+spends 3.763 s of that building, most of it in the `update` before each of its
+268 solves.
 
 ## What the loop leaves to you
 
 These are specific to SDDP. [What specsolve leaves to
 you](../about/decomposition.md#what-specsolve-leaves-to-you) lists the rest.
 
-- **Sampling.** A tree with more stages has too many paths to solve them all.
-  Sample a few in each forward pass, and the upper bound becomes an estimate
-  with a confidence interval.
+- **An upper bound.** The sampled cost is an estimate. A bound with a
+  confidence level needs many more paths, simulated after the loop.
+- **The stopping rule.** A lower bound that stalls for five steps can still be
+  short of the optimum, which the `objective` column of the table shows.
 - **Inflows that depend on the stage before.** The cuts of a stage are shared
   by all its nodes only while each stage's outcomes are independent of the
   ones before. Otherwise the inflow joins `level_end` in the state.

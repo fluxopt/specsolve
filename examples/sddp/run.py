@@ -19,8 +19,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import itertools
+import math
 import os
 import random
+import statistics
 import subprocess
 import time
 from pathlib import Path
@@ -119,13 +122,18 @@ def tree(case: Instance, start: int, level: float) -> dict[str, object]:
     label = {path: '/'.join(path) for path, _, _ in nodes}
     children = [path for path, _, _ in nodes if len(path) > 1]
     roots = [label[path] for path, _, _ in nodes if len(path) == 1]
+    every = [(label[path], snapshot) for path, _, _ in nodes for snapshot in SNAPSHOTS]
     return {
         'node': list(label.values()),
         'snapshot': SNAPSHOTS,
         'parent': pl.DataFrame({'node': [label[p] for p in children], 'parent': [label[p[:-1]] for p in children]}),
         'probability': pl.DataFrame({'node': list(label.values()), 'value': [p for _, p, _ in nodes]}),
-        'load': pl.concat(over_snapshots({'node': label[path]}, case.load[stage]) for path, _, stage in nodes),
-        'inflow': pl.concat(over_snapshots({'node': label[path]}, inflows[path[-1]]) for path, _, _ in nodes),
+        'load': pl.DataFrame(every, schema=['node', 'snapshot'], orient='row').with_columns(
+            value=pl.Series([v for _, _, stage in nodes for v in case.load[stage]])
+        ),
+        'inflow': pl.DataFrame(every, schema=['node', 'snapshot'], orient='row').with_columns(
+            value=pl.Series([v for path, _, _ in nodes for v in inflows[path[-1]]])
+        ),
         'level_initial': pl.DataFrame({'node': roots, 'value': [level] * len(roots)}),
         **costs(case),
     }
@@ -193,50 +201,54 @@ def appended(cuts: dict[str, object], constant: float, slope: float) -> dict[str
 
 
 # --8<-- [start:forward]
-class Policy(NamedTuple):
-    """What one forward pass over every inflow path found."""
+class Pass(NamedTuple):
+    """What one forward pass along some inflow paths found."""
 
     lower: float
-    upper: float
+    costs: list[float]
     levels: dict[tuple[str, ...], float]
     spent: dict[tuple[str, ...], float]
     answers: dict[tuple[str, ...], sps.types.Result]
 
 
+def sampled(case: Instance, draw: random.Random, count: int) -> list[tuple[str, ...]]:
+    """*count* inflow paths, each stage's outcome drawn by its probability."""
+    stages = [outcomes(case, stage) for stage in range(len(case.load))]
+    return [
+        tuple(draw.choices(list(drawn), weights=[p for p, _ in drawn.values()])[0] for drawn in stages)
+        for _ in range(count)
+    ]
+
+
 def forward(
     case: Instance,
     models: list[sps.types.Model],
-    solver_name: str,
+    paths: list[tuple[str, ...]],
+    solver_name: str = 'highs',
     solver_options: dict[str, object] | None = None,
-) -> Policy:
-    """Every inflow path, each stage deciding from its cuts: the policy, priced exactly.
+) -> Pass:
+    """Each of *paths*, each stage deciding from its cuts and handing on the level its outcome leaves.
 
-    One solve per node of the stage before gives every outcome below it. The
-    first stage's objective, ``theta`` included, is the lower bound. What each
-    node spends, weighted by the probability of its path, sums to the policy's
-    expected cost, the upper bound.
+    A stage solves every outcome at once, so paths that share a history share
+    its solve. The first stage's objective, ``theta`` included, is the lower
+    bound. A path's cost is what its stages spend along it.
     """
     levels: dict[tuple[str, ...], float] = {}
     spent: dict[tuple[str, ...], float] = {}
     answers: dict[tuple[str, ...], sps.types.Result] = {}
-    lower = upper = 0.0
-    layer = {(): (1.0, case.level_initial)}
-    for stage, model in enumerate(models):
-        following = {}
-        for history, (weight, level) in layer.items():
-            model.update({'level_initial': scalar(level)})
-            answer = model.solve(solver_name=solver_name, solver_options=solver_options)
-            lower = answer.objective if stage == 0 else lower
-            handed = dict(answer.primal('level_end').iter_rows())
-            for name, cost in answer.evaluate('spend').iter_rows():
-                path = (*history, name)
-                probability = weight * outcomes(case, stage)[name][0]
-                upper += probability * cost
-                levels[path], spent[path] = handed[name], cost
-                following[path] = (probability, handed[name])
-            answers[history] = answer
-        layer = following
-    return Policy(lower, upper, levels, spent, answers)
+    for path in paths:
+        level = case.level_initial
+        for stage, model in enumerate(models):
+            history = path[:stage]
+            if history not in answers:
+                model.update({'level_initial': scalar(level)})
+                answers[history] = answer = model.solve(solver_name=solver_name, solver_options=solver_options)
+                handed = dict(answer.primal('level_end').iter_rows())
+                for name, cost in answer.evaluate('spend').iter_rows():
+                    levels[(*history, name)], spent[(*history, name)] = handed[name], cost
+            level = levels[path[: stage + 1]]
+    costs = [sum(spent[path[: stage + 1]] for stage in range(len(path))) for path in paths]
+    return Pass(answers[()].objective, costs, levels, spent, answers)
 
 
 # --8<-- [end:forward]
@@ -244,49 +256,51 @@ def forward(
 
 # --8<-- [start:sddp]
 class Run(NamedTuple):
-    """What the decomposition reached, for the checks against the extensive form."""
+    """What the decomposition reached: its lower bounds, its sampled costs and the cuts each stage holds."""
 
-    bounds: list[tuple[float, float]]
-    cuts: list[pl.DataFrame]
-    policy: Policy
+    lower: list[float]
+    sampled: list[tuple[float, float]]
+    cuts: list[dict[str, object]]
+    trials: list[list[float]]
     metrics: list[sps.types.Metrics]
 
 
-def sddp(case: Instance, solver_name: str = 'highs', solver_options: dict[str, object] | None = None) -> Run:
-    """The loop: price the policy forward, add cuts backward, until the bounds meet.
+def sddp(
+    case: Instance,
+    solver_name: str = 'highs',
+    solver_options: dict[str, object] | None = None,
+    seed: int = 0,
+    paths: int = 3,
+) -> Run:
+    """The loop: follow a few sampled paths forward, add cuts at their levels backward, until the lower bound stalls.
 
     The backward pass runs last stage first, so the cut a stage receives
-    already prices the cuts the stage after it received this iteration. Two
-    paths that leave a stage at one level ask for one cut, so each level is
-    visited once.
+    already prices the cuts the stage after it received this iteration. The
+    loop stops once five steps in a row have raised the lower bound by no
+    more than a millionth, or after 200 steps.
     """
     stages = len(case.load)
+    draw = random.Random(seed)
     models = [sps.build(STAGE, stage_sources(case, stage)) for stage in range(stages)]
     cuts = [no_cuts() for _ in range(stages)]
     trials: list[list[float]] = [[] for _ in range(stages)]
-    bounds = []
-    for step in range(50):
-        policy = forward(case, models, solver_name, solver_options)
-        bounds.append((policy.lower, policy.upper))
-        gap = policy.upper - policy.lower
-        print(f'step {step:>2}  lower {policy.lower:12.4f}  upper {policy.upper:12.4f}  gap {gap:10.4f}')
-        if gap <= 1e-6 * abs(policy.upper):
+    lower, costs = [], []
+    for step in range(200):
+        walked = forward(case, models, sampled(case, draw, paths), solver_name, solver_options)
+        lower.append(walked.lower)
+        costs.append((statistics.fmean(walked.costs), statistics.stdev(walked.costs)))
+        print(f'step {step:>3}  lower {walked.lower:12.4f}  sampled cost {costs[-1][0]:12.4f} ± {costs[-1][1]:10.4f}')
+        if step >= 5 and lower[-1] - lower[-6] <= 1e-6 * abs(lower[-1]):
             break
         for stage in reversed(range(stages - 1)):
-            for level in sorted({level for path, level in policy.levels.items() if len(path) == stage + 1}):
+            for level in sorted({level for path, level in walked.levels.items() if len(path) == stage + 1}):
                 cuts[stage] = appended(cuts[stage], *cut_at(models[stage + 1], level, solver_name, solver_options))
                 trials[stage].append(level)
             models[stage].update(cuts[stage])
-    tables = [
-        table['cut_const']
-        .join(table['cut_slope'], on='cut', suffix='_slope')
-        .select('cut', pl.Series('level', levels, dtype=pl.Float64), const='value', slope='value_slope')
-        for table, levels in zip(cuts, trials, strict=True)
-    ]
     metrics = [model.metrics() for model in models]
     for model in models:
         model.close()
-    return Run(bounds, tables, policy, metrics)
+    return Run(lower, costs, cuts, trials, metrics)
 
 
 # --8<-- [end:sddp]
@@ -306,44 +320,72 @@ def true_cost(case: Instance, stage: int, levels: list[float], solver_name: str 
         ]
 
 
-def schedule(policy: Policy) -> dict[str, pl.DataFrame]:
-    """Every node's dispatch under *policy*, one table per variable of ``tree.yaml``, keyed by node."""
+def every_path(case: Instance) -> list[tuple[str, ...]]:
+    return list(itertools.product(*(list(outcomes(case, stage)) for stage in range(len(case.load)))))
+
+
+def probability(case: Instance, path: tuple[str, ...]) -> float:
+    return math.prod(outcomes(case, stage)[name][0] for stage, name in enumerate(path))
+
+
+def priced(case: Instance, run: Run, solver_name: str = 'highs') -> tuple[Pass, float]:
+    """The policy *run*'s cuts make, over every inflow path: the pass, and its expected cost, an upper bound."""
+    models = [sps.build(STAGE, stage_sources(case, stage) | run.cuts[stage]) for stage in range(len(case.load))]
+    paths = every_path(case)
+    walked = forward(case, models, paths, solver_name)
+    for model in models:
+        model.close()
+    return walked, sum(probability(case, path) * cost for path, cost in zip(paths, walked.costs, strict=True))
+
+
+def cut_table(run: Run, stage: int) -> pl.DataFrame:
+    """Stage *stage*'s cuts as ``(cut, level, const, slope)``, *level* the one each was taken at."""
+    cuts = run.cuts[stage]
+    return (
+        cuts['cut_const']
+        .join(cuts['cut_slope'], on='cut', suffix='_slope')
+        .select('cut', pl.Series('level', run.trials[stage], dtype=pl.Float64), const='value', slope='value_slope')
+    )
+
+
+def schedule(walked: Pass) -> dict[str, pl.DataFrame]:
+    """Every node's dispatch on *walked*'s paths, one table per variable of ``tree.yaml``, keyed by node."""
     parts: dict[str, list[pl.DataFrame]] = {name: [] for name in TREE.variables}
-    for history, answer in policy.answers.items():
+    for history, answer in walked.answers.items():
         node = pl.lit(''.join(f'{step}/' for step in history)) + pl.col('outcome')
         for variable, rows in parts.items():
             rows.append(answer.primal(variable).with_columns(node=node).drop('outcome'))
     return {name: pl.concat(rows) for name, rows in parts.items()}
 
 
-def pinned(case: Instance, policy: Policy, solver_name: str = 'highs') -> sps.types.Result:
-    """``tree.yaml`` with every variable held at *policy*'s schedule: both bounds read one parameter per variable."""
+def pinned(case: Instance, walked: Pass, solver_name: str = 'highs') -> sps.types.Result:
+    """``tree.yaml`` with every variable held at *walked*'s schedule: both bounds read one parameter per variable."""
     spec = TREE.to_dict()
     for name, variable in spec['variables'].items():
         spec['parameters'][f'{name}_pin'] = {'dims': variable['dims']}
         variable['bounds'] = {'lower': f'{name}_pin', 'upper': f'{name}_pin'}
-    pins = {f'{name}_pin': table for name, table in schedule(policy).items()}
+    pins = {f'{name}_pin': table for name, table in schedule(walked).items()}
     return sps.solve(spec, tree(case, 0, case.level_initial) | pins, solver_name=solver_name)
 
 
 def checks(case: Instance, run: Run, truth: float) -> None:
     """Each check against the whole model's optimum *truth*, printed."""
-    lower, upper = run.bounds[-1]
-    print(f'final bounds        lower {lower:.4f}  upper {upper:.4f}  whole model {truth:.4f}')
-    held = sum(low <= truth + 1e-6 * truth and up >= truth - 1e-6 * truth for low, up in run.bounds)
-    print(f'every step          {held} of {len(run.bounds)} steps bracket the whole model')
+    print(f'final lower bound   {run.lower[-1]:.4f}  whole model {truth:.4f}  gap {1 - run.lower[-1] / truth:.2e}')
+    held = sum(lower <= truth + 1e-6 * truth for lower in run.lower)
+    print(f'every step          {held} of {len(run.lower)} lower bounds at or below the whole model')
+    walked, upper = priced(case, run)
     first = (FIRST,)
-    rest = true_cost(case, 0, [run.policy.levels[first]])[0]
-    print(
-        f'first stage         leaves {run.policy.levels[first]:.4f}, which costs {run.policy.spent[first] + rest:.4f}'
-    )
+    rest = true_cost(case, 0, [walked.levels[first]])[0]
+    print(f'first stage         leaves {walked.levels[first]:.4f}, which costs {walked.spent[first] + rest:.4f}')
     excess = []
-    for stage, cuts in enumerate(run.cuts[:-1]):
+    for stage in range(len(case.load) - 1):
+        cuts = cut_table(run, stage)
         levels = cuts['level'].to_list()
         for level, true in zip(levels, true_cost(case, stage, levels), strict=True):
             excess.append(cuts.select((pl.col('const') + pl.col('slope') * level).max()).item() - true)
     print(f'cuts                {len(excess)} cuts, at most {max(excess):.4f} above the true cost')
-    with pinned(case, run.policy) as fixed:
+    print(f'every path          the policy costs {upper:.4f} in expectation')
+    with pinned(case, walked) as fixed:
         print(f'schedule            pinned in the whole model: {fixed.status}, cost {fixed.objective:.4f}')
 
 
@@ -354,11 +396,10 @@ def report(case: Instance, run: Run) -> None:
     """What *run* reached, against the same problem solved whole on its scenario tree."""
     with sps.solve(TREE, tree(case, 0, case.level_initial)) as whole:
         truth = whole.objective
-    lower, _ = run.bounds[-1]
-    print(f'\ndecomposed: {lower:.4f} in {len(run.bounds)} steps')
+    print(f'\ndecomposed: lower bound {run.lower[-1]:.4f} in {len(run.lower)} steps')
     print(f'extensive:  {truth:.4f} over {len(case.outcomes) ** (len(case.load) - 1)} inflow paths')
-    print(f'difference: {abs(lower - truth):.4f}')
-    print(f'cuts per stage: {", ".join(str(table.height) for table in run.cuts)}')
+    print(f'difference: {abs(run.lower[-1] - truth):.4f}')
+    print(f'cuts per stage: {", ".join(str(len(cuts["cut"])) for cuts in run.cuts)}')
     for stage, seen in enumerate(run.metrics):
         print(f'stage {stage} took {seen.solver_instances} solver instance(s) in {seen.solves} solves')
 
@@ -369,7 +410,13 @@ BUILDING = ('load', 'tidy', 'attach', 'build', 'handoff')
 SIZE = 'rows \u00d7 cols'
 
 
-def timed(label: str, stages: int, seconds: float, metrics: list[sps.types.Metrics]) -> dict[str, object]:
+#: The largest scenario tree the ladder builds whole; above it the row records the node count instead.
+MOST_NODES = 100_000
+
+
+def timed(
+    label: str, stages: int, seconds: float, metrics: list[sps.types.Metrics], objective: float, steps: int | None
+) -> dict[str, object]:
     """One row of the timings table: *metrics* summed over every model a run built, against its wall *seconds*."""
     phases = pl.concat(seen.phases for seen in metrics).group_by('phase').agg(pl.col('seconds').sum())
     spent = dict(phases.iter_rows())
@@ -382,6 +429,8 @@ def timed(label: str, stages: int, seconds: float, metrics: list[sps.types.Metri
         SIZE: f'{largest.rows} \u00d7 {largest.columns}',
         'models': len(metrics),
         'solves': sum(seen.solves for seen in metrics),
+        'steps': steps,
+        'objective': objective,
         'build': build,
         'solve': spent['solve'],
         'other specsolve': other,
@@ -391,15 +440,21 @@ def timed(label: str, stages: int, seconds: float, metrics: list[sps.types.Metri
 
 
 def once(stages: int, options: dict[str, object]) -> list[dict[str, object]]:
-    """The whole model and the loop on seed 0 with *stages* stages, each timed from its specs to its answer."""
+    """The whole model, where it fits, and the loop on seed 0 with *stages* stages, each timed from spec to answer."""
     case = instance(0, stages)
-    start = time.perf_counter()
-    with sps.solve(TREE, tree(case, 0, case.level_initial), solver_options=options) as whole:
-        rows = [timed('whole model', stages, time.perf_counter() - start, [whole.metrics])]
+    nodes = (3**stages - 1) // 2
+    if nodes > MOST_NODES:
+        rows = [{'size': stages, 'run': 'whole model', SIZE: f'not built: {nodes} nodes'}]
+    else:
+        start = time.perf_counter()
+        with sps.solve(TREE, tree(case, 0, case.level_initial), solver_options=options) as whole:
+            seconds = time.perf_counter() - start
+            rows = [timed('whole model', stages, seconds, [whole.metrics], whole.objective, None)]
     start = time.perf_counter()
     with contextlib.redirect_stdout(io.StringIO()):
         run = sddp(case, solver_options=options)
-    return [*rows, timed('SDDP', stages, time.perf_counter() - start, run.metrics)]
+    seconds = time.perf_counter() - start
+    return [*rows, timed('SDDP', stages, seconds, run.metrics, run.lower[-1], len(run.lower))]
 
 
 def ladder(sizes: list[int], repeats: int) -> None:
@@ -409,30 +464,34 @@ def ladder(sizes: list[int], repeats: int) -> None:
     """
     load = os.getloadavg()[0]
     options = {'threads': 1}
+    keys = ['size', 'run', SIZE, 'models', 'solves', 'steps', 'objective']
+    timed_columns = ['build', 'solve', 'other specsolve', 'outside specsolve', 'total']
     cells = []
     for stages in sizes:
         once(stages, options)
-        runs = pl.concat(pl.DataFrame(once(stages, options)) for _ in range(repeats))
-        timed_columns = ['build', 'solve', 'other specsolve', 'outside specsolve', 'total']
-        keys = ['size', 'run', SIZE, 'models', 'solves']
-        spread = runs.group_by(keys, maintain_order=True).agg(
-            *(pl.col(c).min().alias(f'{c} min') for c in timed_columns),
-            *(pl.col(c).max().alias(f'{c} max') for c in timed_columns),
+        runs = pl.concat((pl.DataFrame(once(stages, options)) for _ in range(repeats)), how='diagonal_relaxed')
+        print(
+            runs.group_by(keys, maintain_order=True).agg(
+                *(pl.col(c).min().alias(f'{c} min') for c in timed_columns),
+                *(pl.col(c).max().alias(f'{c} max') for c in timed_columns),
+            )
         )
-        print(spread)
         cells.append(runs.group_by(keys, maintain_order=True).agg(pl.col(c).median() for c in timed_columns))
-    table = pl.concat(cells)
+    table = pl.concat(cells, how='diagonal_relaxed').select(*keys, *timed_columns)
     commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=HERE, capture_output=True, text=True)
+
+    def cell(value: object) -> str:
+        if value is None:
+            return '\u2014'
+        return f'{value:.3f}' if isinstance(value, float) else str(value)
+
     lines = [
         '| ' + ' | '.join(table.columns) + ' |',
         '|' + '---|' * len(table.columns),
-        *(
-            '| ' + ' | '.join(f'{v:.3f}' if isinstance(v, float) else str(v) for v in row) + ' |'
-            for row in table.iter_rows()
-        ),
+        *('| ' + ' | '.join(cell(v) for v in row) + ' |' for row in table.iter_rows()),
         '',
-        f'Seed 0, size = stages. Commit `{commit.stdout.strip()}`, HiGHS with `threads=1` on both sides, '
-        f'median of {repeats} runs after one warm-up, load average {load:.2f} at the start.',
+        f'Seed 0, size = stages, 3 sampled paths per step. Commit `{commit.stdout.strip()}`, HiGHS with '
+        f'`threads=1` on both sides, median of {repeats} runs after one warm-up, load average {load:.2f} at the start.',
     ]
     (HERE / 'timings.md').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
@@ -442,7 +501,7 @@ def main() -> None:
     """``run.py`` prints the example; ``run.py --timings`` times the ladder and writes ``timings.md``."""
     parser = argparse.ArgumentParser()
     parser.add_argument('--timings', action='store_true')
-    parser.add_argument('--sizes', type=int, nargs='+', default=[3, 4, 5, 6, 7, 8])
+    parser.add_argument('--sizes', type=int, nargs='+', default=[5, 7, 9, 11, 13])
     parser.add_argument('--repeats', type=int, default=5)
     arguments = parser.parse_args()
     if arguments.timings:
