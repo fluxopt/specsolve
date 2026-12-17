@@ -24,3 +24,16 @@ row:
       solve:
         termination: infeasible
         warns: {category: SpecsolveWarning, says: 'in [5e-10, 5e-10], at or below its small_matrix_value of 1e-09'}
+square:
+  spec:
+    parameters: {a: {dims: []}}
+    variables: {x: {dims: [], bounds: {lower: 0, upper: 10}}}
+    objective: {sense: minimize, expression: a * x * x - x}
+  cases:
+    a-coefficient-highs-cannot-take-warns/quadratic-objective:
+      why: A square term under the lowest cut is dropped as a row's coefficient is, and the solve says so.
+      sources: {a: {value: [5.0e-13]}}
+      solve:
+        warns:
+          category: SpecsolveWarning
+          says: drops 1 quadratic objective coefficient(s) with an absolute value in [5e-13, 5e-13], at or below its small_matrix_value of 1e-12
