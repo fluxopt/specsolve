@@ -1269,6 +1269,11 @@ SOLVE_OVER_ARCHIVE_PRICED_AXIS = sps.EachWindow('snapshot', horizon=3, lookahead
 SOLVE_OVER_ARCHIVE_CARRIED = replace(SOLVE_OVER_ARCHIVE_PRICED_AXIS, carry={'soc_initial': 'soc'})
 
 
+def solve_over_archive_scenarios(spec: dict = DISPATCH_SPEC, sources: dict | None = None):
+    """The scenario sweep of *spec* over *sources*, archived where it is given."""
+    return lambda out: sps.solve_over(spec, sources or scenario_sources(), sps.EachLabel('scenario'), archive=out)
+
+
 # ---------------------------------------------------------------------------
 # solver_conformance: what tests/internals/engine/test_solver_conformance.py uses
 # ---------------------------------------------------------------------------
