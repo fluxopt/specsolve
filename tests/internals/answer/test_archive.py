@@ -310,6 +310,24 @@ class TestAnArchiveHoldsTheSpecAndTheDataThatSolved:
         assert held['generator']['generator'].to_list() == list(DISPATCH_GENERATORS), 'the labels the iterator gave'
         assert held['load'].drop(InternalColumn.RUN).equals(tidy), 'the table read: stray gone, values as built'
 
+    def test_an_update_that_moved_the_answer_archives_the_data_it_answered(
+        self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+    ) -> None:
+        """An update moves the question, and the archive holds the merged data."""
+        halved = dispatch_table_inputs['load'].with_columns(pl.col('value') * 0.5)
+        with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            before = model.solve().objective
+            after = model.update({'load': halved}).solve(archive=tmp_path / 'updated.zip')
+            assert after.objective != pytest.approx(before, rel=1e-9), (
+                'the update moved the answer, or this proves nothing'
+            )
+
+        loaded = sps.read_archive(tmp_path / 'updated.zip', tmp_path / 'updated')
+        with sps.solve(*archive_question(loaded)) as resolved:
+            assert resolved.objective == pytest.approx(after.objective, rel=1e-9), (
+                'the archived question is the updated one, so it re-solves to the answer it carries'
+            )
+
     def test_an_updated_model_archives_the_data_it_actually_answered(
         self, dispatch_yaml, dispatch_table_inputs, tmp_path
     ):

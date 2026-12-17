@@ -209,6 +209,7 @@ class TestTheVerbs:
 
         one_draw = {**dispatch_table_inputs, 'load': dispatch_table_inputs['load'].with_columns(draw=pl.lit(0))}
         runs = sps.solve_over(spec, one_draw, sps.EachLabel('draw'))
+        assert runs.keys == [0], 'a sweep of one slice still runs, whatever the model arrived as'
         assert runs.records['objective'].to_list() == pytest.approx([expected], rel=1e-9), 'and a sweep of one slice'
 
     def test_every_refusal_is_one_catchable_tree_and_no_list_or_registry_is_offered(

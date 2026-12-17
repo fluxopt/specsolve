@@ -48,6 +48,10 @@ objective:
 """
 
 
+SEASONS = EXAMPLES_DIR / 'seasons.yaml'
+SEASONS_PAGE = Path('docs/examples/seasons.md')
+
+
 def _partitioned(edge: str) -> str:
     return PARTITIONED.replace('EDGE', edge)
 
@@ -75,6 +79,20 @@ class TestTheTeachingModel:
             'winter sells at its best price and hands summer nothing; summer sells 6 early and closes on 6'
         )
         assert '74.0' in Path('docs/examples/seasons.md').read_text(), 'the page quotes another optimum'
+
+    def test_both_lanes_agree_on_the_seasons_page_number(self):
+        """The optimum `docs/examples/seasons.md` quotes, where summer sells 6 before its own inflow arrives."""
+        with differential(SEASONS, _seasons_sources()) as run:
+            assert run.oracle == pytest.approx(74.0, rel=RTOL), 'winter 50 and summer 24, agreed by both lanes'
+            released = primal_by_coordinate(run.result, 'release', 'snapshot')
+            held = primal_by_coordinate(run.result, 'soc', 'snapshot')
+
+        assert released[3] == pytest.approx(10.0), "winter's inflow leaves at winter's own best price"
+        assert held[4] == pytest.approx(0.0), 'and winter closes where it opened, handing summer nothing'
+        assert released[5] == pytest.approx(6.0), 'summer sells a snapshot before its inflow arrives'
+        assert held[7] == pytest.approx(6.0), 'and closes holding what it opened with, three snapshots later'
+
+        assert '74.0' in SEASONS_PAGE.read_text(), 'the page quotes an optimum this test does not hold'
 
     def test_a_bare_partitioned_shift_vacates_each_group_s_first(self):
         """Bare, the vacated position is each season's first and takes its row with it, so two rows drop."""

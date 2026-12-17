@@ -531,6 +531,41 @@ class TestEveryPlanNode:
                 missing = sorted({c.__name__ for c in get_args(union)} - handled)
                 assert not missing, f'{module.name} dispatches on {missing} nowhere'
 
+    def test_a_census_of_plan_nodes_that_is_not_empty_is_dispatched_on_somewhere_in_each_lane(self):
+        """Hard rule 3: the same program, dispatched on by both lanes."""
+        from mathspec import program
+
+        declared = {node.__name__ for union in (program.Expression, program.Condition) for node in get_args(union)}
+        assert declared, 'no program node classes found — the census has nothing to run over'
+
+        def dispatched_on(*paths: Path) -> set[str]:
+            """Every ``program.X`` named in an isinstance test, however the tuple is written."""
+            found: set[str] = set()
+            for path in paths:
+                for node in ast.walk(ast.parse(path.read_text())):
+                    if not (
+                        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'isinstance'
+                    ):
+                        continue
+                    second = node.args[1] if len(node.args) > 1 else None
+                    options = second.elts if isinstance(second, ast.Tuple) else [second]
+                    found |= {
+                        o.attr
+                        for o in options
+                        if isinstance(o, ast.Attribute) and getattr(o.value, 'id', None) == 'program'
+                    }
+            return found
+
+        lanes = {
+            'relational': dispatched_on(*(PKG / '_engine').glob('*.py')),
+            'linopy': dispatched_on(*ORACLE.glob('*.py')),
+        }
+        for lane, handled in lanes.items():
+            assert not declared - handled, (
+                f'the {lane} lane dispatches on {sorted(declared - handled)} nowhere — a node kind one '
+                f'lane builds and the other falls through on is the dialect split hard rule 3 refuses'
+            )
+
     def test_every_shape_operator_declares_its_fan_in(self):
         """The absence pass asks :func:`fan_in`, so it has to answer for each shape operator (#1142)."""
         from mathspec import program

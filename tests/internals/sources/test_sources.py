@@ -247,6 +247,23 @@ class TestEveryFileGoesThroughPyarrowOrIsRefused:
         with sps.solve(path, sources) as relational:
             assert relational.is_ok
 
+    def test_a_dimension_s_labels_may_be_a_parquet_path_without_pyarrow_on_the_linopy_lane_too(
+        self, tmp_path, monkeypatch
+    ):
+        """The linopy lane brings pandas and xarray, and nothing says it brings pyarrow."""
+        from tests.oracle import specsolve_linopy
+
+        path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
+        labels = tmp_path / 'g.parquet'
+        data_parity_tidy(g=['w', 's']).write_parquet(labels)
+        sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': str(labels)}
+
+        monkeypatch.setitem(sys.modules, 'pyarrow', None)
+        with sps.solve(path, sources) as relational:
+            assert relational.is_ok
+        built = specsolve_linopy.build(path, sources)
+        assert set(built.variables['x'].coords['g'].to_numpy()) == {'w', 's'}, 'the linopy lane read the same path'
+
     def test_an_answer_archived_through_pyarrow_reads_back_its_enums_and_a_scan_reads_at_the_call(
         self, without_parquet, dispatch_yaml, dispatch_table_inputs, tmp_path
     ):

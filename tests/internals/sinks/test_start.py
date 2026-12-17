@@ -548,6 +548,40 @@ class TestWhatASinkIsStartedFrom:
         ):
             session.start(carried)
 
+    @pytest.mark.parametrize(
+        ('spec', 'given', 'other'),
+        [
+            pytest.param(
+                *BUSY_DISPATCH.inputs,
+                (BUSY_DISPATCH.spec, busy_sources(BUSY_SNAPSHOTS, BUSY_GENERATORS[:5])),
+                id='a column short',
+            ),
+            pytest.param(
+                *BUSY_DISPATCH.inputs,
+                BUSY_DISPATCH_CAPPED.inputs,
+                id='rows extra under the same columns',
+            ),
+            pytest.param(
+                *KNAPSACK.inputs,
+                (KNAPSACK.spec, knapsack_sources(ITEMS[:8])),
+                id='an incumbent for other items',
+            ),
+        ],
+    )
+    def test_a_start_for_a_differently_shaped_model_is_refused_with_how_many_values_it_has(
+        self, solver_name, spec, given, other
+    ):
+        """A basis and an incumbent are positional, so a wrong span is a start about a different model."""
+        carried = _carried(solver_name, spec, given)
+        other_spec, other_given = other
+        tables = _tables(other_spec, other_given)
+        session = SOLVERS[solver_name](tables)
+        try:
+            with pytest.raises(sps.errors.SpecsolveError, match='values for a model with'):
+                session.start(carried)
+        finally:
+            session.close()
+
     def test_a_hint_the_solver_refuses_is_loud_not_a_silent_cold_start(self):
         carried = _carried('highs', *BUSY_DISPATCH.inputs)
         with Highs(_tables(*BUSY_DISPATCH.inputs)) as session:
