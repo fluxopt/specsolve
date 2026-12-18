@@ -13,7 +13,7 @@ import pytest
 
 import specsolve as sps
 from tests.helpers import RTOL, in_coordinate_order, override, schema_of, spec_mapping
-from tests.models import law_data, law_spec
+from tests.models import DIVISOR, law_data, law_spec
 
 #: `x` total, `y` absent at f=b, `w` a dense coefficient.
 DATA = law_data()
@@ -111,18 +111,6 @@ dimensions:
 objective: {sense: maximize, expression: sum(x)}
 """)
 
-#: ``x`` capped by ten times ``d`` through the quotient ``x / d``.
-DIVISOR = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  d: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-constraints:
-  c: {dims: [f], expression: x / d <= 10}
-objective: {sense: maximize, expression: sum(x)}
-""")
 
 #: ``d`` where it is 1 or more, and the literal 0 below.
 WORTH_ZERO_BELOW_ONE = {'dims': ['f'], 'cases': {'small': {'when': 'd < 1', 'expression': '0'}}, 'otherwise': 'd'}

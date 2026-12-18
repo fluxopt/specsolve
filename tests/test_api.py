@@ -26,6 +26,7 @@ from tests.models import (
     DISPATCH_SPEC,
     DISPATCH_YAML,
     LP,
+    SCALAR_ROW,
     dispatch_load,
     dispatch_table_inputs,
 )
@@ -105,21 +106,11 @@ objective: {sense: minimize, expression: sum(x)}
 #: A variable that stays inside the reserved-name tests' bounds.
 BOUNDED = {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}
 
-SCALAR_SPEC = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['f']}, 'budget': {'dims': []}},
-    'variables': {
-        'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}},
-        'slack': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'constraints': {'budget_row': {'dims': [], 'expression': 'sum(x, over=f) - slack <= budget'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-}
 
 SCALAR_SOURCES = {'f': ['a', 'b', 'c'], 'cost': {'a': 1.0, 'b': 2.0, 'c': 3.0}, 'budget': 120.0}
 
-#: [`SCALAR_SPEC`][] with an expression that reads the dual of its one row.
-PRICED_SCALAR_SPEC = {**SCALAR_SPEC, 'expressions': {'price': {'dims': [], 'expression': 'dual(budget_row)'}}}
+#: [`SCALAR_ROW`][] with an expression that reads the dual of its one row.
+PRICED_SCALAR_SPEC = {**SCALAR_ROW, 'expressions': {'price': {'dims': [], 'expression': 'dual(budget_row)'}}}
 
 
 def _over(name: str) -> dict:
@@ -134,9 +125,9 @@ def _over(name: str) -> dict:
 
 
 def _left_absent(missing: str) -> dict:
-    """[`SCALAR_SPEC`][] with ``slack`` left absent under *missing*."""
-    slack = {**SCALAR_SPEC['variables']['slack'], 'where': 'budget > 999', 'missing': missing}
-    return {**SCALAR_SPEC, 'variables': {**SCALAR_SPEC['variables'], 'slack': slack}}
+    """[`SCALAR_ROW`][] with ``slack`` left absent under *missing*."""
+    slack = {**SCALAR_ROW['variables']['slack'], 'where': 'budget > 999', 'missing': missing}
+    return {**SCALAR_ROW, 'variables': {**SCALAR_ROW['variables'], 'slack': slack}}
 
 
 def _archived(spec, sources, tmp_path):
@@ -560,11 +551,11 @@ class TestContract:
         @pytest.mark.parametrize(
             ('spec', 'read', 'expected'),
             [
-                pytest.param(SCALAR_SPEC, _read('primal', 'slack'), [{'value': 10.0}], id='primal'),
-                pytest.param(SCALAR_SPEC, _read('dual', 'budget_row'), [{'value': 2.0}], id='dual'),
-                pytest.param(SCALAR_SPEC, _read('activity', 'budget_row'), [{'value': 120.0}], id='activity'),
+                pytest.param(SCALAR_ROW, _read('primal', 'slack'), [{'value': 10.0}], id='primal'),
+                pytest.param(SCALAR_ROW, _read('dual', 'budget_row'), [{'value': 2.0}], id='dual'),
+                pytest.param(SCALAR_ROW, _read('activity', 'budget_row'), [{'value': 120.0}], id='activity'),
                 pytest.param(
-                    SCALAR_SPEC,
+                    SCALAR_ROW,
                     _read('evaluate', {'dims': ['f'], 'expression': 'x + slack'}),
                     [{'f': 'a', 'value': 10.0}, {'f': 'b', 'value': 40.0}, {'f': 'c', 'value': 110.0}],
                     id='broadcast-over-a-dimension',
@@ -602,20 +593,20 @@ class TestContract:
         @pytest.mark.parametrize(
             ('spec', 'read', 'expected'),
             [
-                pytest.param(SCALAR_SPEC, _evaluated('slack'), [{'value': 10.0}], id='bare'),
-                pytest.param(SCALAR_SPEC, _evaluated('2 * slack'), [{'value': 20.0}], id='arithmetic'),
+                pytest.param(SCALAR_ROW, _evaluated('slack'), [{'value': 10.0}], id='bare'),
+                pytest.param(SCALAR_ROW, _evaluated('2 * slack'), [{'value': 20.0}], id='arithmetic'),
                 pytest.param(
-                    SCALAR_SPEC,
+                    SCALAR_ROW,
                     _evaluated({'dims': ['f'], 'expression': 'x + slack'}),
                     [{'f': 'a', 'value': 10.0}, {'f': 'b', 'value': 40.0}, {'f': 'c', 'value': 110.0}],
                     id='broadcast-over-a-dimension',
                 ),
                 pytest.param(
-                    SCALAR_SPEC, _evaluated('sum(x, over=f) - slack'), [{'value': 120.0}], id='the-rows-left-side'
+                    SCALAR_ROW, _evaluated('sum(x, over=f) - slack'), [{'value': 120.0}], id='the-rows-left-side'
                 ),
-                pytest.param(SCALAR_SPEC, _evaluated('twice'), [{'value': 20.0}], id='declared'),
-                pytest.param(SCALAR_SPEC, _archived, [{'value': 20.0}], id='archive'),
-                pytest.param(SCALAR_SPEC, _swept, [{'value': 20.0}], id='solve_over'),
+                pytest.param(SCALAR_ROW, _evaluated('twice'), [{'value': 20.0}], id='declared'),
+                pytest.param(SCALAR_ROW, _archived, [{'value': 20.0}], id='archive'),
+                pytest.param(SCALAR_ROW, _swept, [{'value': 20.0}], id='solve_over'),
                 pytest.param(
                     _left_absent(0), _evaluated('2 * slack'), [{'value': 0.0}], id='absent-under-missing-zero'
                 ),

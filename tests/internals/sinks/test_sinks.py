@@ -33,6 +33,8 @@ from tests.models import (
     LP,
     MPS_TEXT_COMMITMENT,
     MPS_TEXT_COMMITMENT_DATA,
+    ONE_COEFFICIENT_ROW,
+    ONE_COEFFICIENT_SQUARE,
     REDUCED_COST_CASES,
     REDUCED_COST_ONLY,
     REDUCED_COST_RTOL,
@@ -53,19 +55,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 # --- highs sink ---
-
-ROW = {
-    'parameters': {'a': {'dims': []}},
-    'variables': {'x': {'dims': [], 'bounds': {'lower': 0}}},
-    'constraints': {'c': {'dims': [], 'expression': 'a * x >= 0.001'}},
-    'objective': {'sense': 'minimize', 'expression': 'x'},
-}
-
-SQUARE = {
-    'parameters': {'a': {'dims': []}},
-    'variables': {'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}}},
-    'objective': {'sense': 'minimize', 'expression': 'a * x * x - x'},
-}
 
 
 # --- infeasible subsystem ---
@@ -462,8 +451,8 @@ class TestEdgeCases:
         @pytest.mark.parametrize(
             ('spec', 'held'),
             [
-                pytest.param(ROW, lambda model: model.lp_.a_matrix_.value_, id='constraint'),
-                pytest.param(SQUARE, lambda model: model.hessian_.value_, id='quadratic-objective'),
+                pytest.param(ONE_COEFFICIENT_ROW, lambda model: model.lp_.a_matrix_.value_, id='constraint'),
+                pytest.param(ONE_COEFFICIENT_SQUARE, lambda model: model.hessian_.value_, id='quadratic-objective'),
             ],
         )
         def test_highs_holds_a_coefficient_below_its_default(self, spec, held):

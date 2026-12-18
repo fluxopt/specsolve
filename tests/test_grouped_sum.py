@@ -25,7 +25,7 @@ import specsolve as sps
 from specsolve.errors import DataError
 from tests.differential import RTOL, differential
 from tests.helpers import EXAMPLES_DIR, override, schema_of, spec_mapping
-from tests.models import transport_data
+from tests.models import BROADCAST_OBJECTIVE, TIMINGS_GROUPED, transport_data
 from tests.oracle import pd, transport_linopy_objective
 
 TRANSPORT_YAML = EXAMPLES_DIR / 'transport.yaml'
@@ -139,38 +139,6 @@ variables:
 constraints:
   meet: {dims: [g], expression: 'sum(x, over=item, by=grp[g]) >= target'}
 objective: {sense: minimize, expression: 'sum(x, over=item)'}
-""")
-
-#: Generators meeting the load at the bus each sits on.
-AT_A_BUS = spec_mapping("""
-dimensions:
-  generator: {dtype: str}
-  bus: {dtype: str}
-relations:
-  gen_bus: {key: generator, values: bus}
-parameters:
-  p_max: {dims: [generator]}
-  load: {dims: [bus]}
-variables:
-  p: {dims: [generator], bounds: {lower: 0, upper: p_max}}
-constraints:
-  balance: {dims: [bus], expression: 'sum(p, over=generator, by=gen_bus[bus]) >= load'}
-objective: {sense: minimize, expression: 'sum(p, over=generator)'}
-""")
-
-#: A floor per bus, priced by a weight per snapshot the objective sums away.
-BROADCAST = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  bus: {dtype: str}
-parameters:
-  w: {dims: [snapshot]}
-  floor: {dims: [bus]}
-variables:
-  y: {dims: [bus], bounds: {lower: 0, upper: 100}}
-constraints:
-  atleast: {dims: [bus], expression: y >= floor}
-objective: {sense: minimize, expression: sum(y * w)}
 """)
 
 
@@ -380,7 +348,7 @@ class TestContract:
                 'w': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [1.0, 10.0, 100.0, 1000.0]}),
                 'floor': pl.DataFrame({'bus': ['b0', 'b1', 'b2'], 'value': [1.0, 2.0, 3.0]}),
             }
-            with differential(BROADCAST, sources, lp=True) as run:
+            with differential(BROADCAST_OBJECTIVE, sources, lp=True) as run:
                 assert run.result.objective == pytest.approx(6666.0, rel=1e-9, abs=1e-9), (
                     'each floor times the sum of the four weights'
                 )
@@ -459,7 +427,7 @@ class TestEdgeCases:
                 'bus': pl.DataFrame({'bus': bus}),
                 'load': load,
             }
-            with differential(AT_A_BUS, sources) as run:
+            with differential(TIMINGS_GROUPED, sources) as run:
                 assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'the loads of 4 and 6'
 
     class TestAGroupingOntoAPairIsOneProgramNode:

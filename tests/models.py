@@ -1948,3 +1948,146 @@ def ports_sources(**replaced: object) -> dict[str, object]:
         'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': [1.0, 1.0, 1.0, 1.0]}),
         'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
     } | replaced
+
+
+# ---------------------------------------------------------------------------
+# specs two modules read
+# ---------------------------------------------------------------------------
+
+#: A floor per bus, priced by a weight per snapshot the objective sums away: ``y * w`` holds a row per
+#: (bus, snapshot) and a column per bus, so the objective merges rows that share a column.
+BROADCAST_OBJECTIVE = spec_mapping("""
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  bus: {dtype: str}
+parameters:
+  w: {dims: [snapshot]}
+  floor: {dims: [bus]}
+variables:
+  y: {dims: [bus], bounds: {lower: 0, upper: 100}}
+constraints:
+  atleast: {dims: [bus], expression: y >= floor}
+objective: {sense: minimize, expression: sum(y * w)}
+""")
+
+#: A bus imports up to the capacity of the generators a relation places at it.
+GROUPED_CONSTANT = spec_mapping("""
+dimensions:
+  generator: {}
+  bus: {dtype: str}
+relations:
+  gen_bus: {key: generator, values: bus}
+parameters:
+  capacity: {dims: [generator]}
+variables:
+  imports: {dims: [bus], bounds: {lower: 0, upper: 100}}
+constraints:
+  import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}
+objective: {sense: maximize, expression: 'sum(imports, over=bus)'}
+""")
+
+#: A cap over a pair of buses.
+BUS_PAIRS = spec_mapping("""
+dimensions:
+  from_bus: {dtype: str}
+  to_bus: {dtype: str}
+parameters:
+  cap: {dims: [from_bus, to_bus]}
+variables:
+  f: {dims: [from_bus, to_bus], bounds: {lower: 0, upper: cap}}
+objective: {sense: maximize, expression: sum(f)}
+""")
+
+#: One row, ``a * x >= 0.001``, whose coefficient the data sets.
+ONE_COEFFICIENT_ROW = spec_mapping("""
+parameters:
+  a: {dims: []}
+variables:
+  x: {dims: [], bounds: {lower: 0}}
+constraints:
+  c: {dims: [], expression: a * x >= 0.001}
+objective: {sense: minimize, expression: x}
+""")
+
+#: One square term in the objective, ``a * x * x - x``, whose coefficient the data sets.
+ONE_COEFFICIENT_SQUARE = spec_mapping("""
+parameters:
+  a: {dims: []}
+variables:
+  x: {dims: [], bounds: {lower: 0, upper: 10}}
+objective: {sense: minimize, expression: a * x * x - x}
+""")
+
+#: The window model with a store per entry of a `storage` dimension, each with its own efficiency.
+MULTI_STORE = spec_mapping("""
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  generator: {dtype: str}
+  storage: {dtype: str}
+parameters:
+  p_max: {dims: [generator]}
+  cost: {dims: [generator]}
+  load: {dims: [snapshot]}
+  soc_initial: {dims: [storage]}
+  efficiency: {dims: [storage]}
+variables:
+  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
+  charge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
+  discharge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
+  soc: {dims: [snapshot, storage], bounds: {lower: 0, upper: 100}}
+constraints:
+  balance:
+    dims: [snapshot]
+    expression: sum(p, over=generator) + sum(discharge, over=storage) - sum(charge, over=storage) == load
+  soc_open:
+    dims: [snapshot, storage]
+    where: position(snapshot) == 0
+    expression: soc == soc_initial + charge * efficiency - discharge
+  soc_step:
+    dims: [snapshot, storage]
+    where: position(snapshot) > 0
+    expression: soc == shift(soc, along=snapshot, offset=1) + charge * efficiency - discharge
+objective: {sense: minimize, expression: sum(p * cost)}
+""")
+
+#: A scalar row, a scalar column and a scalar parameter beside a column per `f`.
+SCALAR_ROW = spec_mapping("""
+dimensions:
+  f: {dtype: str}
+parameters:
+  cost: {dims: [f]}
+  budget: {dims: []}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 100}}
+  slack: {dims: [], bounds: {lower: 0, upper: 10}}
+constraints:
+  budget_row: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}
+objective: {sense: maximize, expression: sum(x * cost)}
+""")
+
+#: ``x`` capped by ten times ``d`` through the quotient ``x / d``.
+DIVISOR = spec_mapping("""
+dimensions:
+  f: {dtype: str}
+parameters:
+  d: {dims: [f]}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 100}}
+constraints:
+  c: {dims: [f], expression: x / d <= 10}
+objective: {sense: maximize, expression: sum(x)}
+""")
+
+#: A cost and a cap over string labels, the cost read as zero where it has no row.
+CAPPED_COST = spec_mapping("""
+dimensions:
+  f: {dtype: str}
+parameters:
+  cost: {dims: [f], missing: 0}
+  cap: {dims: [f]}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: cap}}
+constraints:
+  k: {dims: [f], expression: x <= cap}
+objective: {sense: maximize, expression: sum(x * cost)}
+""")

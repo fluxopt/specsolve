@@ -30,6 +30,7 @@ from specsolve.types import Metrics, Provenance
 from tests.helpers import EXECUTORS, SWEEP_SHAPES, Inline, answer_of, entered, override
 from tests.models import (
     DISPATCH_YAML,
+    MULTI_STORE,
     SOLVE_OVER_DISPATCH,
     SPENDING,
     STATIC,
@@ -51,46 +52,6 @@ CARRIED = replace(WINDOW_AXIS, carry={'soc_initial': 'soc'})
 NOT_CUT = 'not cut into windows: its answer already is one table per slice'
 
 STORES = ['battery', 'pumped']
-
-#: Two stores, so `soc` is over `(snapshot, storage)` and the carried `soc_initial` over `(storage)`. `charge` and
-#: `discharge` are capped below a window's worth, or every window ends empty and a carry is told from none by nothing.
-MULTI_STORE = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
-        'storage': {'dtype': 'str'},
-    },
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['generator']},
-        'load': {'dims': ['snapshot']},
-        'soc_initial': {'dims': ['storage']},
-        'efficiency': {'dims': ['storage']},
-    },
-    'variables': {
-        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'charge': {'dims': ['snapshot', 'storage'], 'bounds': {'lower': 0, 'upper': 5}},
-        'discharge': {'dims': ['snapshot', 'storage'], 'bounds': {'lower': 0, 'upper': 5}},
-        'soc': {'dims': ['snapshot', 'storage'], 'bounds': {'lower': 0, 'upper': 100}},
-    },
-    'constraints': {
-        'balance': {
-            'dims': ['snapshot'],
-            'expression': 'sum(p, over=generator) + sum(discharge, over=storage) - sum(charge, over=storage) == load',
-        },
-        'soc_open': {
-            'dims': ['snapshot', 'storage'],
-            'where': 'position(snapshot) == 0',
-            'expression': 'soc == soc_initial + charge * efficiency - discharge',
-        },
-        'soc_step': {
-            'dims': ['snapshot', 'storage'],
-            'where': 'position(snapshot) > 0',
-            'expression': 'soc == shift(soc, along=snapshot, offset=1) + charge * efficiency - discharge',
-        },
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
 
 
 def _draw(base: dict, scenario: str, snapshots: int = 4) -> pl.DataFrame:

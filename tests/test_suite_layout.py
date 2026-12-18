@@ -1,7 +1,8 @@
 """Where each test stands in the suite, checked rather than reviewed.
 
 What two test modules share lives in ``tests/models.py``, a model and its data, or ``tests/helpers.py``, anything
-else; never in a test module another imports. A fixture lives in ``tests/conftest.py`` or its module and is taken by
+else; never in a test module another imports. A spec is written out once, in ``tests/models.py`` if two modules
+read it. A fixture lives in ``tests/conftest.py`` or its module and is taken by
 name, never imported, and it sets something up: a fixture that only hands out data is a function. Every test stands in a class named for its claim, under the category of how much it matters. A test that patches a function or reads a private name
 of specsolve stands under ``tests/internals/<component>/``; a module outside it calls specsolve as a user does.
 """
@@ -9,9 +10,13 @@ of specsolve stands under ``tests/internals/<component>/``; a module outside it 
 from __future__ import annotations
 
 import ast
+import json
 import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import yaml
 
 if TYPE_CHECKING:
     import pytest
@@ -40,6 +45,8 @@ OF_THE_REPOSITORY = frozenset(
 CATEGORIES = frozenset({'TestContract', 'TestRefusals', 'TestEdgeCases'})
 #: The fuzzer's findings, each a strict ``xfail`` of a seed, which keep a home of their own.
 UNFILED = OF_THE_REPOSITORY | {'test_fuzz.py'}
+#: The keys that mark a dictionary literal as a spec rather than a table or a patch.
+SPEC_KEYS = (frozenset({'variables', 'objective'}), frozenset({'dimensions', 'variables'}))
 PATCHES = frozenset({'setattr', 'setitem', 'delattr', 'delitem'})
 OF_A_NAMEDTUPLE = frozenset({'_asdict', '_replace', '_fields', '_make'})
 
@@ -157,6 +164,45 @@ def _private_reach(node: ast.Attribute) -> str | None:
     return f'reads {held}.{node.attr}' if private and held not in ('self', 'cls') else None
 
 
+def _written_specs(path: Path) -> list[tuple[str, str]]:
+    """``(spec as sorted JSON, path:line)`` for each spec *path* writes out, as YAML text or as a dictionary.
+
+    Two spellings of one model, YAML in one module and a dictionary in another, compare equal, since both are read
+    to the mapping the loader takes.
+    """
+    found = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        spec = None
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == 'spec_mapping'
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            spec = yaml.safe_load(node.args[0].value)
+        elif isinstance(node, ast.Dict):
+            keys = {key.value for key in node.keys if isinstance(key, ast.Constant)}
+            if any(marks <= keys for marks in SPEC_KEYS):
+                try:
+                    spec = ast.literal_eval(node)
+                except ValueError:
+                    continue
+        if isinstance(spec, dict) and ('variables' in spec or 'parameters' in spec):
+            found.append((json.dumps(spec, sort_keys=True), f'{path.relative_to(TESTS.parent)}:{node.lineno}'))
+    return found
+
+
+def _specs_written_twice() -> list[str]:
+    """The places of each spec written out more than once under ``tests/``, one line per spec."""
+    places = defaultdict(list)
+    for path in sorted(TESTS.rglob('*.py')):
+        for spec, place in _written_specs(path):
+            places[spec].append(place)
+    return [' = '.join(found) for found in places.values() if len(found) > 1]
+
+
 class TestTheSuiteLayout:
     def test_each_test_stands_in_a_class_where_its_reach_says_and_imports_no_test_module(self) -> None:
         borrowed = [found for path in sorted(TESTS.rglob('*.py')) for found in _imports_of_test_modules(path)]
@@ -188,6 +234,11 @@ class TestTheSuiteLayout:
         assert not unfiled, (
             'a test stands outside TestContract, TestRefusals and TestEdgeCases — nest its class under the one '
             'that says how much it matters:\n  ' + '\n  '.join(unfiled)
+        )
+        twice = _specs_written_twice()
+        assert not twice, (
+            'a spec is written out twice, so one copy can drift from the other — keep it once, in tests/models.py if '
+            'two modules read it, and import it or derive a variant with override():\n  ' + '\n  '.join(twice)
         )
         patching = _patching_fixtures()
         outside = [path for path in sorted(TESTS.glob('test_*.py')) if path.name not in OF_THE_REPOSITORY]
@@ -238,3 +289,25 @@ class TestTheSuiteLayout:
         assert _fixtures_that_only_hand_out_data(module) == ['data'], 'only the fixture that sets nothing up is found'
         imported = [found.rsplit(' — ', 1)[1] for found in _imports_of_test_modules(module)]
         assert imported == ['tests.conftest'], 'conftest is found, tests.models is not'
+
+    def test_one_spec_written_as_yaml_and_as_a_dictionary_is_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The spec check reads YAML text and a dictionary as one spec, and leaves a different spec alone."""
+        monkeypatch.setattr(sys.modules[__name__], 'TESTS', tmp_path / 'tests')
+        (tmp_path / 'tests' / 'internals').mkdir(parents=True)
+        (tmp_path / 'tests' / 'test_a.py').write_text(
+            'from tests.helpers import spec_mapping\n'
+            'SPEC = spec_mapping("""\n'
+            'variables:\n'
+            '  x: {lower: 0}\n'
+            'objective: {sense: minimize, expression: x}\n'
+            '""")\n'
+        )
+        (tmp_path / 'tests' / 'internals' / 'test_b.py').write_text(
+            "SPEC = {'variables': {'x': {'lower': 0}}, 'objective': {'sense': 'minimize', 'expression': 'x'}}\n"
+            "OTHER = {'variables': {'y': {}}, 'objective': {'sense': 'minimize', 'expression': 'y'}}\n"
+        )
+        assert _specs_written_twice() == ['tests/internals/test_b.py:1 = tests/test_a.py:2'], (
+            'only the spec written in both modules is found, its places in path order'
+        )

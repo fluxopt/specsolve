@@ -614,19 +614,6 @@ class TestEdgeCases:
             assert sum(1 for line in lines[bounds + 1 : at[4]] if ' <= x' in line) == variables
 
     class TestWhatAFileCannotSpell:
-        def test_an_entry_named_like_a_keyword_still_reads_back(self, tmp_path: Path) -> None:
-            """``end`` and ``st`` close and open LP sections; the parentheses of an entry with no dimensions keep them names."""
-            spec = {
-                'variables': {'end': {'dims': [], 'bounds': {'lower': 0}}},
-                'constraints': {'st': {'dims': [], 'expression': 'end >= 3'}},
-                'objective': {'sense': 'minimize', 'expression': 'end'},
-            }
-            path = sps.write(spec, {}, tmp_path / 'model.lp', names=True)
-            assert solve_written_file(path) == pytest.approx(3.0), 'the reader took a keyword for the end of a section'
-            assert _rows_by_name(path) == {'st()': {'end()': 1.0}}, (
-                'the scalar names are spelled with their parentheses'
-            )
-
         @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
         def test_an_entry_named_like_a_keyword_still_reads_back_from_either_format(
             self, suffix: str, tmp_path: Path
