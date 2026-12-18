@@ -92,7 +92,9 @@ parameters:
     description: whether the nominal power is a decision
   Generator_p_nom_max:
     dims: [generator, scenario]
-    description: most nominal power an extendable generator may be built at
+    missing: absent
+    description: most nominal power an extendable generator may be built at. One without a cap has no
+      row here
   Generator_p_nom_min:
     dims: [generator, scenario]
     description: least nominal power an extendable generator may be built at
@@ -222,7 +224,7 @@ constraints:
     where: Generator_p_nom_extendable AND Generator_active_asset AND Generator_p_nom_max
     expression: Generator_p_nom_ext <= Generator_p_nom_max
     description: '`Generator-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-      A cap of infinity is no row'
+      One without a cap has no row'
   Generator_ext_p_upper:
     dims: [generator, scenario, snapshot]
     where: Generator_p_nom_extendable AND not Generator_committable AND Generator_active

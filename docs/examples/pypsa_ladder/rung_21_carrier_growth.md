@@ -108,7 +108,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\overline{\mathrm{h}}`$ | `StorageUnit_p_max_pu` over $`\Xi \times \mathcal{T} \times \mathcal{S}`$ — most dispatch, per unit of nominal power |
 | $`\underline{\mathrm{h}}`$ | `StorageUnit_p_min_pu` over $`\Xi \times \mathcal{T} \times \mathcal{S}`$ — most storing, per unit of nominal power and negated |
 | $`\mathrm{ext}^{h}`$ | `StorageUnit_p_nom_extendable` over $`\mathcal{S}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{h}}^{\mathrm{nom}}`$ | `StorageUnit_p_nom_max` over $`\Xi \times \mathcal{S}`$ — most nominal power an extendable storage unit may be built at |
+| $`\overline{\mathrm{h}}^{\mathrm{nom}}`$ | `StorageUnit_p_nom_max` over $`\Xi \times \mathcal{S}`$, `absent` where the data has no row — most nominal power an extendable storage unit may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{h}}^{\mathrm{nom}}`$ | `StorageUnit_p_nom_min` over $`\Xi \times \mathcal{S}`$ — least nominal power an extendable storage unit may be built at |
 | $`\rho`$ | `StorageUnit_retention` over $`\Xi \times \mathcal{T} \times \mathcal{S}`$ — share of charge kept over a snapshot. It is PyPSA's `(1 - standing_loss) ** elapsed hours`, data prep |
 | $`\mathrm{sgn}^{h}`$ | `StorageUnit_sign` over $`\mathcal{S}`$ — the sign net dispatch enters its bus's balance with. It is PyPSA's `sign`, `1` unless given. PyPSA refuses one that differs by scenario (`constants.py:46`) |
@@ -125,7 +125,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\overline{\mathrm{e}}`$ | `Store_e_max_pu` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — most energy held, per unit of nominal capacity |
 | $`\underline{\mathrm{e}}`$ | `Store_e_min_pu` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — least energy held, per unit of nominal capacity: negative for a store that may go short |
 | $`\mathrm{ext}^{e}`$ | `Store_e_nom_extendable` over $`\mathcal{V}`$ — whether the nominal energy capacity is a decision |
-| $`\overline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_max` over $`\Xi \times \mathcal{V}`$ — most nominal capacity an extendable store may be built at |
+| $`\overline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_max` over $`\Xi \times \mathcal{V}`$, `absent` where the data has no row — most nominal capacity an extendable store may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_min` over $`\Xi \times \mathcal{V}`$ — least nominal capacity an extendable store may be built at |
 | $`\eta^{e,+}`$ | `Store_efficiency_dispatch` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — share of the energy drawn down that reaches the bus |
 | $`\eta^{e,-}`$ | `Store_efficiency_store` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — share of the power drawn from the bus that becomes energy held |
@@ -740,7 +740,9 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot E_{v} \qquad
         description: whether the nominal power is a decision
       StorageUnit_p_nom_max:
         dims: [scenario, storage_unit]
-        description: most nominal power an extendable storage unit may be built at
+        missing: absent
+        description: most nominal power an extendable storage unit may be built at. One without a cap has
+          no row here
       StorageUnit_p_nom_min:
         dims: [scenario, storage_unit]
         description: least nominal power an extendable storage unit may be built at
@@ -812,7 +814,9 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot E_{v} \qquad
         description: whether the nominal energy capacity is a decision
       Store_e_nom_max:
         dims: [scenario, store]
-        description: most nominal capacity an extendable store may be built at
+        missing: absent
+        description: most nominal capacity an extendable store may be built at. One without a cap has no row
+          here
       Store_e_nom_min:
         dims: [scenario, store]
         description: least nominal capacity an extendable store may be built at
@@ -1000,7 +1004,7 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot E_{v} \qquad
         where: StorageUnit_p_nom_extendable AND StorageUnit_active_asset AND StorageUnit_p_nom_max
         expression: StorageUnit_p_nom_ext <= StorageUnit_p_nom_max
         description: '`StorageUnit-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-          A cap of infinity is no row'
+          One without a cap has no row'
       StorageUnit_ext_p_store_lower:
         dims: [scenario, snapshot, storage_unit]
         where: StorageUnit_ext
@@ -1046,8 +1050,8 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot E_{v} \qquad
         dims: [scenario, store]
         where: Store_e_nom_extendable AND Store_active_asset AND Store_e_nom_max
         expression: Store_e_nom_ext <= Store_e_nom_max
-        description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Store_ext_e_upper:
         dims: [scenario, snapshot, store]
         where: Store_e_nom_extendable AND Store_active

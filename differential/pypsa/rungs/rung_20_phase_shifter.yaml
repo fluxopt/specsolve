@@ -197,13 +197,16 @@ parameters:
       enters the cycle sum in radians, data prep. It is zero for a fixed transformer or one in no cycle
   Transformer_phase_shift_max:
     dims: [scenario, transformer]
+    missing: absent
     description: the most a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_max`.
-      Equal to `phase_shift_min` for a fixed transformer
+      Equal to `phase_shift_min` for a fixed transformer. A transformer without an upper limit has no
+      row here
   Transformer_phase_shift_min:
     dims: [scenario, transformer]
+    missing: absent
     description: the least a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_min`.
       Where it is below `phase_shift_max` the shift is a decision, otherwise the transformer keeps its
-      fixed `phase_shift`
+      fixed `phase_shift`. A transformer without a lower limit has no row here
   Transformer_phase_shift_varying:
     dims: [scenario, transformer]
     dtype: bool

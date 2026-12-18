@@ -108,7 +108,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{e}}`$ | `Store_e_min_pu` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — least energy held, per unit of nominal capacity: negative for a store that may go short |
 | $`\mathrm{e}^{\mathrm{nom}}`$ | `Store_e_nom` over $`\Xi \times \mathcal{V}`$ — nominal energy capacity |
 | $`\mathrm{ext}^{e}`$ | `Store_e_nom_extendable` over $`\mathcal{V}`$ — whether the nominal energy capacity is a decision |
-| $`\overline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_max` over $`\Xi \times \mathcal{V}`$ — most nominal capacity an extendable store may be built at |
+| $`\overline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_max` over $`\Xi \times \mathcal{V}`$, `absent` where the data has no row — most nominal capacity an extendable store may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{e}}^{\mathrm{nom}}`$ | `Store_e_nom_min` over $`\Xi \times \mathcal{V}`$ — least nominal capacity an extendable store may be built at |
 | $`\eta^{e,+}`$ | `Store_efficiency_dispatch` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — share of the energy drawn down that reaches the bus |
 | $`\eta^{e,-}`$ | `Store_efficiency_store` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — share of the power drawn from the bus that becomes energy held |
@@ -688,7 +688,9 @@ q_{\xi,t,v} + q^{-}_{\xi,t,v} \le \frac{\overline{\mathrm{q}}_{\xi,t,v}}{\mathrm
         description: whether the nominal energy capacity is a decision
       Store_e_nom_max:
         dims: [scenario, store]
-        description: most nominal capacity an extendable store may be built at
+        missing: absent
+        description: most nominal capacity an extendable store may be built at. One without a cap has no row
+          here
       Store_e_nom_min:
         dims: [scenario, store]
         description: least nominal capacity an extendable store may be built at
@@ -870,8 +872,8 @@ q_{\xi,t,v} + q^{-}_{\xi,t,v} \le \frac{\overline{\mathrm{q}}_{\xi,t,v}}{\mathrm
         dims: [scenario, store]
         where: Store_e_nom_extendable AND Store_active_asset AND Store_e_nom_max
         expression: Store_e_nom_ext <= Store_e_nom_max
-        description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Store_ext_e_upper:
         dims: [scenario, snapshot, store]
         where: Store_e_nom_extendable AND Store_active

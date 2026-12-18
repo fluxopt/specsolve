@@ -35,6 +35,7 @@ dimensions:
     dtype: str
   plant:
     over: [bus, tech]
+    missing: absent
 
 mappings:
   line:

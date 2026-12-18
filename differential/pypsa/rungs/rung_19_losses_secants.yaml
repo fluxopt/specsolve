@@ -150,7 +150,9 @@ parameters:
     description: whether the nominal apparent power is a decision
   Line_s_nom_max:
     dims: [line, scenario]
-    description: most nominal apparent power an extendable line may be built at
+    missing: absent
+    description: most nominal apparent power an extendable line may be built at. One without a cap has
+      no row here
   Line_s_nom_min:
     dims: [line, scenario]
     description: least nominal apparent power an extendable line may be built at
@@ -312,8 +314,8 @@ constraints:
     dims: [line, scenario]
     where: Line_s_nom_extendable AND Line_active_asset AND Line_s_nom_max
     expression: Line_s_nom_ext <= Line_s_nom_max
-    description: '`Line-ext-s_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-      of infinity is no row'
+    description: '`Line-ext-s_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Line_ext_s_upper:
     dims: [line, scenario, snapshot]
     where: Line_s_nom_extendable AND Line_active

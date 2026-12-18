@@ -124,7 +124,7 @@ A committable generator, link or process has a status, starts and stops that are
 | $`\mathrm{nonneg}^{f}`$ | `Link_p_min_pu_nonneg` over $`\mathcal{L}`$ — true where none of the link's own minimums-per-unit is negative. It is PyPSA's per-unit `(p_min_pu >= 0).all()` over every snapshot and scenario, data prep |
 | $`\mathrm{f}^{\mathrm{nom}}`$ | `Link_p_nom` over $`\mathcal{L} \times \Xi`$ — nominal power |
 | $`\mathrm{ext}^{f}`$ | `Link_p_nom_extendable` over $`\mathcal{L}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$ — most nominal power an extendable link may be built at |
+| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable link may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_min` over $`\mathcal{L} \times \Xi`$ — least nominal power an extendable link may be built at |
 | $`\mathrm{f}^{\mathrm{mod}}`$ | `Link_p_nom_mod` over $`\mathcal{L}`$, `absent` where the data has no row — the module size a build comes in whole numbers of. No value means the build is continuous |
 | $`\mathrm{rd}^{f}`$ | `Link_ramp_limit_down` over $`\mathcal{L} \times \Xi \times \mathcal{T}`$, `absent` where the data has no row — most a link may lower its flow between snapshots, per unit of nominal power. No value means no limit. The value at the later of the two snapshots applies, so the limit may change over time |
@@ -1069,7 +1069,8 @@ u^{z}_{j,\xi,t} \le \mathrm{N}^{z,\mathrm{fix}}_{j,\xi} \qquad \forall\, j \in \
         description: whether the nominal power is a decision
       Link_p_nom_max:
         dims: [link, scenario]
-        description: most nominal power an extendable link may be built at
+        missing: absent
+        description: most nominal power an extendable link may be built at. One without a cap has no row here
       Link_p_nom_min:
         dims: [link, scenario]
         description: least nominal power an extendable link may be built at
@@ -1453,8 +1454,8 @@ u^{z}_{j,\xi,t} \le \mathrm{N}^{z,\mathrm{fix}}_{j,\xi} \qquad \forall\, j \in \
         dims: [link, scenario]
         where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
         expression: Link_p_nom_ext <= Link_p_nom_max
-        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Link_fix_p_lower:
         dims: [link, scenario, snapshot]
         where: not Link_p_nom_extendable AND not Link_committable AND Link_active
@@ -2129,8 +2130,6 @@ wire,false
 ```csv
 link,scenario,value
 ext67,base,30.0
-tie67,base,inf
-wire,base,inf
 ```
 
 `Link_p_nom_min.csv`

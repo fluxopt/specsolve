@@ -1,16 +1,4 @@
-"""A random model and random data for it, from one seed.
-
-The generator knows the entries it made, so every expression it writes
-reads names that exist, carries the dimensions it says it carries, and stays
-inside degree two. It does not try to know every rule the loader holds a file
-to: a spec the language refuses is counted as *rejected*, not as a finding, and
-:mod:`tests.fuzz.run` reports the rate so a generator that drifts out of the
-language shows. The data is written against the same entries, dense where
-a parameter refuses a missing row and sparse where its ``missing:`` allows one.
-
-Everything is drawn from one ``random.Random(seed)``, so a seed is the whole
-reproduction.
-"""
+"""A random model and its data, drawn from one ``random.Random(seed)``, so a seed is the whole reproduction."""
 
 from __future__ import annotations
 
@@ -37,15 +25,7 @@ LITERALS = ('1', '2', '0.5', '3', '1.5')
 
 @dataclass(frozen=True)
 class Node:
-    """One generated expression and what the language would say about it.
-
-    Attributes:
-        text: The expression as the file writes it.
-        dims: The dimensions it carries.
-        degree: 0 for data, 1 linear, 2 quadratic.
-        reduced: Whether a sum of terms sits at the top, which a product of two
-            variable factors refuses on both sides.
-    """
+    """One generated expression, and whether a sum of terms sits at its top, which a product of two variables refuses."""
 
     text: str
     dims: frozenset[str]
@@ -113,10 +93,6 @@ class Generator:
         self.named_entries: dict[str, Any] = {}
         self.masks: dict[str, tuple[str, frozenset[str]]] = {}
 
-    # ------------------------------------------------------------------
-    # entries
-    # ------------------------------------------------------------------
-
     def case(self) -> Case:
         r = self.rng
         self._dimensions()
@@ -146,7 +122,7 @@ class Generator:
         }
         for name, pt in self.pair_tables.items():
             if pt.members:
-                spec['dimensions'][name] = {'over': [pt.key, pt.value]}
+                spec['dimensions'][name] = {'over': [pt.key, pt.value], 'missing': 'absent'}
             else:
                 spec.setdefault('mappings', {}).setdefault(pt.key, {})[name] = _mapping_entry(pt)
         if self.masks:
@@ -275,10 +251,6 @@ class Generator:
             coords = [(*c, label) for c in coords for label in self.dims[d].labels]
         return coords
 
-    # ------------------------------------------------------------------
-    # conditions
-    # ------------------------------------------------------------------
-
     def _named_mask(self, name: str) -> None:
         table = frozenset(self._some_dims(at_least=1))
         text = self._mask(table, tuples=False)
@@ -297,7 +269,7 @@ class Generator:
                     atoms += [name, f'NOT {name}']
                 elif p.dtype in ('float', 'int'):
                     atoms.append(f'{name} {r.choice((">", ">=", "!=", "<"))} {r.choice((0, 1))}')
-                    if p.dtype == 'float':
+                    if p.dtype == 'float' and p.missing != 'refused':
                         atoms.append(name)
             if p.dtype == 'bool':
                 for d in p.dims:
@@ -347,10 +319,6 @@ class Generator:
     @staticmethod
     def _quoted(label: Any) -> str:
         return f"'{label}'" if isinstance(label, str) else str(label)
-
-    # ------------------------------------------------------------------
-    # expressions
-    # ------------------------------------------------------------------
 
     def expression(self, depth: int, *, variable_free: bool = False) -> Node | None:
         """One expression up to *depth* deep, or None where a draw found nothing that fits."""
@@ -512,10 +480,6 @@ class Generator:
             args.append(f'within={within}')
         return Node(f'sum_back({a}, {", ".join(args)})', a.dims, a.degree, reduced=True)
 
-    # ------------------------------------------------------------------
-    # entries
-    # ------------------------------------------------------------------
-
     def _named_expression(self, name: str) -> None:
         r = self.rng
         body = self.expression(r.randint(1, 3))
@@ -567,10 +531,6 @@ class Generator:
         if body.dims:
             body = Node(f'sum({body})', frozenset(), body.degree, reduced=True)
         return body
-
-    # ------------------------------------------------------------------
-    # data
-    # ------------------------------------------------------------------
 
     def _sources(self) -> dict[str, Any]:
         r = self.rng

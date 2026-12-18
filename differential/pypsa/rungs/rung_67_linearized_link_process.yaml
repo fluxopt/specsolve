@@ -185,7 +185,8 @@ parameters:
     description: whether the nominal power is a decision
   Link_p_nom_max:
     dims: [link, scenario]
-    description: most nominal power an extendable link may be built at
+    missing: absent
+    description: most nominal power an extendable link may be built at. One without a cap has no row here
   Link_p_nom_min:
     dims: [link, scenario]
     description: least nominal power an extendable link may be built at
@@ -569,8 +570,8 @@ constraints:
     dims: [link, scenario]
     where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
     expression: Link_p_nom_ext <= Link_p_nom_max
-    description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-      of infinity is no row'
+    description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Link_fix_p_lower:
     dims: [link, scenario, snapshot]
     where: not Link_p_nom_extendable AND not Link_committable AND Link_active

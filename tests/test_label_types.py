@@ -1,57 +1,73 @@
-"""An empty table and an integer column of another width are read in their dimension's label type (#2220).
-
-A label column of another type, refused at load by name on both lanes, is in ``frozen/label_types.yaml``.
-"""
+"""A label column in another type than its dimension's labels is refused at load by name, on both lanes (#2220)."""
 
 from __future__ import annotations
 
-from pathlib import Path
+import datetime as dt
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 
-import specsolve as sps
-from tests.conftest import raw_of
+from tests.differential import both_lanes_refuse
+from tests.helpers import override, spec_mapping
+from tests.models import PORTS_YAML, ports_sources
 
-PORTS = raw_of(Path(__file__).parent / 'frozen' / 'models' / 'label_types_ports.yaml')
+if TYPE_CHECKING:
+    from pathlib import Path
+
+#: A load over snapshots, met by one variable at each.
+SNAPSHOTS = spec_mapping("""
+dimensions:
+  snapshot: {dtype: str}
+parameters:
+  load: {dims: [snapshot]}
+variables:
+  p: {dims: [snapshot], bounds: {lower: 0}}
+constraints:
+  meet: {dims: [snapshot], expression: p >= load}
+objective: {sense: minimize, expression: sum(p)}
+""")
+
+STAMPS = ['2013-05-01 00:00:00', '2013-05-01 03:00:00']
+INSTANTS = [dt.datetime(2013, 5, 1, 0), dt.datetime(2013, 5, 1, 3)]
 
 
-def _ports(**replaced: object) -> dict[str, object]:
-    return {
-        'unit': ['a', 'b'],
-        'port': [0, 1],
-        'unit.port': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
-        'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': 1.0}),
-        'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
-    } | replaced
-
-
-class TestTheTypeOfALabelColumn:
-    @pytest.mark.parametrize(
-        'empty',
-        [
-            pytest.param(
-                pl.DataFrame(schema={'unit': pl.String, 'port': pl.String, 'value': pl.Float64}), id='typed-as-strings'
-            ),
-            pytest.param(
-                pl.DataFrame(schema={'unit': pl.String, 'port': pl.Null, 'value': pl.Float64}), id='typed-as-null'
-            ),
-        ],
-    )
-    def test_an_empty_table_takes_its_labels_type(self, empty):
-        """An empty table holds no label to misread, so its column is read in the labels' type."""
-        with sps.build(
-            PORTS, _ports(delay=pl.DataFrame(schema={'unit': pl.String, 'port': pl.Int64, 'value': pl.Float64}))
-        ) as typed:
-            expected = typed.metrics()
-        with sps.build(PORTS, _ports(delay=empty)) as model:
-            got = model.metrics()
-        assert (got.columns, got.rows, got.nonzeros) == (expected.columns, expected.rows, expected.nonzeros), (
-            'an empty table of another column type builds the model an empty table of the labels type does'
+class TestContract:
+    class TestALabelColumnOfAnotherType:
+        @pytest.mark.parametrize(
+            ('spec', 'sources', 'refused'),
+            [
+                pytest.param(
+                    PORTS_YAML,
+                    ports_sources(delay=pl.DataFrame({'unit': ['a'], 'port': ['1'], 'value': [1.0]})),
+                    "^parameter 'delay' holds 'port' as String",
+                    id='an-int-dimension-given-as-strings-in-a-parameter',
+                ),
+                pytest.param(
+                    PORTS_YAML,
+                    ports_sources(**{'unit.port': pl.DataFrame({'unit': ['a', 'b'], 'port': ['0', '1']})}),
+                    "^mapping 'unit.port' holds 'port' as String",
+                    id='an-int-dimension-given-as-strings-in-a-mapping',
+                ),
+                pytest.param(
+                    SNAPSHOTS,
+                    {'snapshot': STAMPS, 'load': pl.DataFrame({'snapshot': INSTANTS, 'value': [1.0, 2.0]})},
+                    "^parameter 'load' holds 'snapshot' as Datetime",
+                    id='string-labels-given-as-datetimes',
+                ),
+                pytest.param(
+                    override(SNAPSHOTS, dimensions={'snapshot': {'dtype': 'datetime'}}),
+                    {
+                        'snapshot': pl.DataFrame({'snapshot': INSTANTS}),
+                        'load': pl.DataFrame({'snapshot': STAMPS, 'value': [1.0, 2.0]}),
+                    },
+                    "^parameter 'load' holds 'snapshot' as String",
+                    id='datetime-labels-given-as-strings',
+                ),
+            ],
         )
-
-    def test_an_integer_column_of_another_width_is_read_as_its_labels(self):
-        """Int32 beside Int64 labels is the same kind of label, so it builds, as it always has."""
-        narrow = pl.DataFrame({'unit': ['a'], 'port': pl.Series([1], dtype=pl.Int32), 'value': [1.0]})
-        with sps.build(PORTS, _ports(delay=narrow)) as model:
-            assert model.metrics().columns == 4, 'one column per (unit, port)'
+        def test_a_label_column_of_another_type_than_its_labels_is_refused_by_name(
+            self, spec: Path | dict, sources: dict, refused: str
+        ) -> None:
+            """The refusal names the source, the column, the type given and the labels' type, where polars used to fail in a join (#2220)."""
+            both_lanes_refuse(spec, sources, match=refused)
