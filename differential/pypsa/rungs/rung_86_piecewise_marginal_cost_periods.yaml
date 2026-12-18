@@ -143,11 +143,9 @@ constraints:
     where: (Generator_marginal_cost_as_lp AND Generator_marginal_cost_curve AND Generator_active AND Generator_marginal_cost_curve_p)
       AND shift(Generator_marginal_cost_as_lp AND Generator_marginal_cost_curve AND Generator_active AND
       Generator_marginal_cost_curve_p, along=breakpoint, offset=1)
-    expression: (Generator_marginal_cost_piecewise) * (Generator_marginal_cost_curve_p - shift(Generator_marginal_cost_curve_p,
-      along=breakpoint, offset=1, edge=0)) >= (Generator_marginal_cost_curve_cost - shift(Generator_marginal_cost_curve_cost,
+    expression: (Generator_marginal_cost_piecewise) >= (Generator_marginal_cost_curve_cost - shift(Generator_marginal_cost_curve_cost,
+      along=breakpoint, offset=1, edge=0)) / (Generator_marginal_cost_curve_p - shift(Generator_marginal_cost_curve_p,
       along=breakpoint, offset=1, edge=0)) * ((Generator_p) - Generator_marginal_cost_curve_p) + Generator_marginal_cost_curve_cost
-      * (Generator_marginal_cost_curve_p - shift(Generator_marginal_cost_curve_p, along=breakpoint, offset=1,
-      edge=0))
   Generator_marginal_cost_lp_domain_hi:
     description: '`Generator-marginal_cost_piecewise_domain_hi` — the `domain_hi` part of `Generator_marginal_cost_lp`,
       as the expansion writes it'

@@ -86,7 +86,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{f}}`$ | `Link_p_min_pu` over $`\mathcal{L} \times \Xi \times \mathcal{T}`$ — least flow, per unit of nominal power: negative for a link that carries both ways |
 | $`\mathrm{f}^{\mathrm{nom}}`$ | `Link_p_nom` over $`\mathcal{L} \times \Xi`$ — nominal power |
 | $`\mathrm{ext}^{f}`$ | `Link_p_nom_extendable` over $`\mathcal{L}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$ — most nominal power an extendable link may be built at |
+| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable link may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_min` over $`\mathcal{L} \times \Xi`$ — least nominal power an extendable link may be built at |
 | $`\mathrm{on}^{\mathrm{load}}`$ | `Load_active` over $`\mathcal{D}`$ — whether a load is active in the network, PyPSA's `active`. A load has no build year and no lifetime, so the flag is the same in every snapshot. PyPSA refuses one that differs by scenario (`constants.py:54`) |
 | $`\mathrm{load}`$ | `Load_p_set` over $`\mathcal{D} \times \Xi \times \mathcal{T}`$ — demand |
@@ -513,7 +513,8 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         description: whether the nominal power is a decision
       Link_p_nom_max:
         dims: [link, scenario]
-        description: most nominal power an extendable link may be built at
+        missing: absent
+        description: most nominal power an extendable link may be built at. One without a cap has no row here
       Link_p_nom_min:
         dims: [link, scenario]
         description: least nominal power an extendable link may be built at
@@ -605,8 +606,8 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         dims: [link, scenario]
         where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
         expression: Link_p_nom_ext <= Link_p_nom_max
-        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Link_ext_p_upper:
         dims: [link, scenario, snapshot]
         where: Link_p_nom_extendable AND not Link_committable AND Link_active

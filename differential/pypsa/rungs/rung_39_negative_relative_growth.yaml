@@ -153,7 +153,9 @@ parameters:
     description: whether the nominal energy capacity is a decision
   Store_e_nom_max:
     dims: [scenario, store]
-    description: most nominal capacity an extendable store may be built at
+    missing: absent
+    description: most nominal capacity an extendable store may be built at. One without a cap has no row
+      here
   Store_e_nom_min:
     dims: [scenario, store]
     description: least nominal capacity an extendable store may be built at
@@ -318,8 +320,8 @@ constraints:
     dims: [scenario, store]
     where: Store_e_nom_extendable AND Store_active_asset AND Store_e_nom_max
     expression: Store_e_nom_ext <= Store_e_nom_max
-    description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-      of infinity is no row'
+    description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Store_ext_e_upper:
     dims: [scenario, snapshot, store]
     where: Store_e_nom_extendable AND Store_active

@@ -74,7 +74,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\mathrm{on}`$ | `Generator_active` over $`\mathcal{G} \times \mathcal{T}`$ — whether a generator is active in a snapshot's period. It is PyPSA's `active`, from build year and lifetime, data prep |
 | $`\mathrm{act}`$ | `Generator_active_asset` over $`\mathcal{G}`$ — whether a generator is one of PyPSA's `active_assets`, by its `active` flag alone, without build year and lifetime. A unit that is active in no snapshot of the horizon still counts. PyPSA refuses one that differs by scenario (`constants.py:54`) |
 | $`\mathrm{com}`$ | `Generator_committable` over $`\mathcal{G}`$ — whether output is gated by an on/off status decision |
-| $`\overline{\mathrm{E}}`$ | `Generator_e_sum_max` over $`\mathcal{G} \times \Xi`$ — most energy over the horizon: a fuel or emission budget in energy terms. It is infinity where no cap is meant |
+| $`\overline{\mathrm{E}}`$ | `Generator_e_sum_max` over $`\mathcal{G} \times \Xi`$, `absent` where the data has no row — most energy over the horizon: a fuel or emission budget in energy terms. One without a cap has no row here |
 | $`\mathrm{c}`$ | `Generator_marginal_cost` over $`\mathcal{G} \times \Xi \times \mathcal{T}`$ — cost of one unit of output |
 | $`\mathrm{p}^{\mathrm{curve}}`$ | `Generator_marginal_cost_curve_p` over $`\mathcal{B} \times \mathcal{G}`$, `absent` where the data has no row — the output at each breakpoint of a generator's piecewise `marginal_cost` curve: PyPSA's `p_pu` breakpoints times `p_nom`, data prep. A generator with no curve has no rows |
 | $`\mathrm{c}^{(2)}`$ | `Generator_marginal_cost_quadratic` over $`\mathcal{G} \times \Xi \times \mathcal{T}`$ — cost of the square of one unit of output |
@@ -85,8 +85,8 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\mathrm{sgn}`$ | `Generator_sign` over $`\mathcal{G}`$ — the sign output enters its bus's balance with. It is PyPSA's `sign`, `1` unless given, `-1` for a unit that draws power. PyPSA refuses one that differs by scenario (`constants.py:46`) |
 | $`\mathrm{on}^{f}`$ | `Link_active` over $`\mathcal{L} \times \mathcal{T}`$ — whether a link is active in a snapshot's period. It is PyPSA's `active`, data prep |
 | $`\mathrm{com}^{f}`$ | `Link_committable` over $`\mathcal{L}`$ — whether flow is gated by an on/off status decision |
-| $`\overline{\mathrm{E}}^{f}`$ | `Link_e_sum_max` over $`\mathcal{L} \times \Xi`$ — most energy of its flow at `bus0`, the withdrawal there, over the horizon. It is infinity where no cap is meant |
-| $`\underline{\mathrm{E}}^{f}`$ | `Link_e_sum_min` over $`\mathcal{L} \times \Xi`$ — least energy of its flow at `bus0`, the withdrawal there, over the horizon. It is minus infinity where no floor is meant |
+| $`\overline{\mathrm{E}}^{f}`$ | `Link_e_sum_max` over $`\mathcal{L} \times \Xi`$, `absent` where the data has no row — most energy of its flow at `bus0`, the withdrawal there, over the horizon. One without a cap has no row here |
+| $`\underline{\mathrm{E}}^{f}`$ | `Link_e_sum_min` over $`\mathcal{L} \times \Xi`$, `absent` where the data has no row — least energy of its flow at `bus0`, the withdrawal there, over the horizon. One without a floor has no row here |
 | $`\eta`$ | `Link_efficiency` over $`\mathcal{O} \times \Xi \times \mathcal{T}`$ — share of the flow that arrives at an output port, PyPSA's `efficiency`, `efficiency2`, … read long: negative where that port consumes rather than delivers. Read at the snapshot the flow arrives, so a delayed port delivers at its arrival snapshot's efficiency (`constraints.py:1575`) |
 | $`\mathrm{c}^{f}`$ | `Link_marginal_cost` over $`\mathcal{L} \times \Xi \times \mathcal{T}`$ — cost of one unit of flow |
 | $`\mathrm{c}^{f,(2)}`$ | `Link_marginal_cost_quadratic` over $`\mathcal{L} \times \Xi \times \mathcal{T}`$ — cost of the square of one unit of flow |
@@ -101,8 +101,8 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\mathrm{sgn}^{\mathrm{load}}`$ | `Load_sign` over $`\mathcal{D}`$ — the sign a load's demand enters its bus's balance with. It is PyPSA's `sign`, `-1` unless given, `1` for a load that feeds its bus. PyPSA refuses one that differs by scenario (`constants.py:46`) |
 | $`\mathrm{on}^{z}`$ | `Process_active` over $`\mathcal{J} \times \mathcal{T}`$ — whether a process is active in a snapshot's period. It is PyPSA's `active`, data prep |
 | $`\mathrm{com}^{z}`$ | `Process_committable` over $`\mathcal{J}`$ — whether internal power is gated by an on/off status decision |
-| $`\overline{\mathrm{E}}^{z}`$ | `Process_e_sum_max` over $`\mathcal{J} \times \Xi`$ — most energy of its internal power over the horizon. It is infinity where no cap is meant |
-| $`\underline{\mathrm{E}}^{z}`$ | `Process_e_sum_min` over $`\mathcal{J} \times \Xi`$ — least energy of its internal power over the horizon. It is minus infinity where no floor is meant |
+| $`\overline{\mathrm{E}}^{z}`$ | `Process_e_sum_max` over $`\mathcal{J} \times \Xi`$, `absent` where the data has no row — most energy of its internal power over the horizon. One without a cap has no row here |
+| $`\underline{\mathrm{E}}^{z}`$ | `Process_e_sum_min` over $`\mathcal{J} \times \Xi`$, `absent` where the data has no row — least energy of its internal power over the horizon. One without a floor has no row here |
 | $`\mathrm{c}^{z}`$ | `Process_marginal_cost` over $`\mathcal{J} \times \Xi \times \mathcal{T}`$ — cost of one unit of internal power |
 | $`\mathrm{c}^{z,(2)}`$ | `Process_marginal_cost_quadratic` over $`\mathcal{J} \times \Xi \times \mathcal{T}`$ — cost of the square of one unit of internal power |
 | $`\mathrm{cyc}^{z}`$ | `Process_output_cyclic_delay` over $`\mathcal{R}`$ — whether a delayed port's transfer wraps from the end of its investment period (PyPSA's `cyclic_delay0`, `cyclic_delay1`, …). Where it does not, the energy still in transit at each period's first snapshots is lost. The flag is the same in every scenario, as the delay is |
@@ -121,8 +121,8 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{e}}`$ | `Store_e_min_pu` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — least energy held, per unit of nominal capacity: negative for a store that may go short |
 | $`\mathrm{e}^{\mathrm{nom}}`$ | `Store_e_nom` over $`\Xi \times \mathcal{V}`$ — nominal energy capacity |
 | $`\mathrm{ext}^{e}`$ | `Store_e_nom_extendable` over $`\mathcal{V}`$ — whether the nominal energy capacity is a decision |
-| $`\overline{\mathrm{E}}^{q}`$ | `Store_e_sum_max` over $`\Xi \times \mathcal{V}`$ — most energy of its net dispatch over the horizon. It is infinity where no cap is meant |
-| $`\underline{\mathrm{E}}^{q}`$ | `Store_e_sum_min` over $`\Xi \times \mathcal{V}`$ — least energy of its net dispatch over the horizon. It is minus infinity where no floor is meant |
+| $`\overline{\mathrm{E}}^{q}`$ | `Store_e_sum_max` over $`\Xi \times \mathcal{V}`$, `absent` where the data has no row — most energy of its net dispatch over the horizon. One without a cap has no row here |
+| $`\underline{\mathrm{E}}^{q}`$ | `Store_e_sum_min` over $`\Xi \times \mathcal{V}`$, `absent` where the data has no row — least energy of its net dispatch over the horizon. One without a floor has no row here |
 | $`\eta^{e,+}`$ | `Store_efficiency_dispatch` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — share of the energy drawn down that reaches the bus |
 | $`\eta^{e,-}`$ | `Store_efficiency_store` over $`\Xi \times \mathcal{T} \times \mathcal{V}`$ — share of the power drawn from the bus that becomes energy held |
 | $`\mathrm{idle}^{e}`$ | `Store_inactive_snapshots` over $`\mathcal{V}`$ — how many snapshots a store is not active in. It is PyPSA's `(~active).sum()`, data prep. A cyclic store reaches back this many snapshots further, so it closes on the last snapshot it is active in |
@@ -574,8 +574,9 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether output is gated by an on/off status decision
       Generator_e_sum_max:
         dims: [generator, scenario]
-        description: 'most energy over the horizon: a fuel or emission budget in energy terms. It is infinity
-          where no cap is meant'
+        missing: absent
+        description: 'most energy over the horizon: a fuel or emission budget in energy terms. One without
+          a cap has no row here'
       Generator_marginal_cost:
         dims: [generator, scenario, snapshot]
         description: cost of one unit of output
@@ -614,12 +615,14 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether flow is gated by an on/off status decision
       Link_e_sum_max:
         dims: [link, scenario]
-        description: most energy of its flow at `bus0`, the withdrawal there, over the horizon. It is infinity
-          where no cap is meant
+        missing: absent
+        description: most energy of its flow at `bus0`, the withdrawal there, over the horizon. One without
+          a cap has no row here
       Link_e_sum_min:
         dims: [link, scenario]
-        description: least energy of its flow at `bus0`, the withdrawal there, over the horizon. It is minus
-          infinity where no floor is meant
+        missing: absent
+        description: least energy of its flow at `bus0`, the withdrawal there, over the horizon. One without
+          a floor has no row here
       Link_efficiency:
         dims: [link_output, scenario, snapshot]
         description: 'share of the flow that arrives at an output port, PyPSA''s `efficiency`, `efficiency2`,
@@ -680,11 +683,12 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether internal power is gated by an on/off status decision
       Process_e_sum_max:
         dims: [process, scenario]
-        description: most energy of its internal power over the horizon. It is infinity where no cap is meant
+        missing: absent
+        description: most energy of its internal power over the horizon. One without a cap has no row here
       Process_e_sum_min:
         dims: [process, scenario]
-        description: least energy of its internal power over the horizon. It is minus infinity where no floor
-          is meant
+        missing: absent
+        description: least energy of its internal power over the horizon. One without a floor has no row here
       Process_marginal_cost:
         dims: [process, scenario, snapshot]
         description: cost of one unit of internal power
@@ -763,11 +767,12 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         description: whether the nominal energy capacity is a decision
       Store_e_sum_max:
         dims: [scenario, store]
-        description: most energy of its net dispatch over the horizon. It is infinity where no cap is meant
+        missing: absent
+        description: most energy of its net dispatch over the horizon. One without a cap has no row here
       Store_e_sum_min:
         dims: [scenario, store]
-        description: least energy of its net dispatch over the horizon. It is minus infinity where no floor
-          is meant
+        missing: absent
+        description: least energy of its net dispatch over the horizon. One without a floor has no row here
       Store_efficiency_dispatch:
         dims: [scenario, snapshot, store]
         description: share of the energy drawn down that reaches the bus
@@ -901,7 +906,7 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         where: Generator_e_sum_max AND count(Generator_active, over=snapshot) > 0
         expression: sum(Generator_p * energy_limit_weight, over=snapshot) <= Generator_e_sum_max
         description: '`Generator-e_sum_max` — energy over the horizon, each period weighted by its years,
-          is at most its budget. A budget of infinity is no row, and so is a generator active in no snapshot'
+          is at most its budget. One without a budget has no row, and nor has a generator active in no snapshot'
       Generator_fix_p_lower:
         dims: [generator, scenario, snapshot]
         where: not Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -917,15 +922,15 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         where: Link_e_sum_max AND count(Link_active, over=snapshot) > 0
         expression: sum(Link_p * energy_limit_weight, over=snapshot) <= Link_e_sum_max
         description: '`Link-e_sum_max` — energy withdrawn at `bus0` over the horizon, each period weighted
-          by its years, is at most its budget. A budget of infinity is no row, and so is a link active in
-          no snapshot'
+          by its years, is at most its budget. One without a budget has no row, and nor has a link active
+          in no snapshot'
       Link_e_sum_min:
         dims: [link, scenario]
         where: Link_e_sum_min AND count(Link_active, over=snapshot) > 0
         expression: sum(Link_p * energy_limit_weight, over=snapshot) >= Link_e_sum_min
         description: '`Link-e_sum_min` — energy withdrawn at `bus0` over the horizon, each period weighted
-          by its years, is at least its floor. A floor of minus infinity is no row, and so is a link active
-          in no snapshot'
+          by its years, is at least its floor. One without a floor has no row, and nor has a link active in
+          no snapshot'
       Link_fix_p_lower:
         dims: [link, scenario, snapshot]
         where: not Link_p_nom_extendable AND not Link_committable AND Link_active
@@ -942,14 +947,14 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         where: Process_e_sum_max AND count(Process_active, over=snapshot) > 0
         expression: sum(Process_p * energy_limit_weight, over=snapshot) <= Process_e_sum_max
         description: '`Process-e_sum_max` — energy of the internal power over the horizon, each period weighted
-          by its years, is at most its budget. A budget of infinity is no row, and so is a process active
+          by its years, is at most its budget. One without a budget has no row, and nor has a process active
           in no snapshot'
       Process_e_sum_min:
         dims: [process, scenario]
         where: Process_e_sum_min AND count(Process_active, over=snapshot) > 0
         expression: sum(Process_p * energy_limit_weight, over=snapshot) >= Process_e_sum_min
         description: '`Process-e_sum_min` — energy of the internal power over the horizon, each period weighted
-          by its years, is at least its floor. A floor of minus infinity is no row, and so is a process active
+          by its years, is at least its floor. One without a floor has no row, and nor has a process active
           in no snapshot'
       Process_fix_p_lower:
         dims: [process, scenario, snapshot]
@@ -967,14 +972,14 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         where: Store_e_sum_max AND count(Store_active, over=snapshot) > 0
         expression: sum(Store_p * energy_limit_weight, over=snapshot) <= Store_e_sum_max
         description: '`Store-e_sum_max` — net energy delivered over the horizon, each period weighted by its
-          years, is at most its budget. A budget of infinity is no row, and so is a store active in no snapshot'
+          years, is at most its budget. One without a budget has no row, and nor has a store active in no
+          snapshot'
       Store_e_sum_min:
         dims: [scenario, store]
         where: Store_e_sum_min AND count(Store_active, over=snapshot) > 0
         expression: sum(Store_p * energy_limit_weight, over=snapshot) >= Store_e_sum_min
         description: '`Store-e_sum_min` — net energy delivered over the horizon, each period weighted by its
-          years, is at least its floor. A floor of minus infinity is no row, and so is a store active in no
-          snapshot'
+          years, is at least its floor. One without a floor has no row, and nor has a store active in no snapshot'
       Store_energy_balance:
         dims: [scenario, snapshot, store]
         where: Store_active
@@ -1234,8 +1239,8 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
                 },
             ),
             'Transformer_phase_shift_varying': per_component('Transformer', varying_, bool),
-            'Transformer_phase_shift_min': per_component('Transformer', transformers['phase_shift_min']),
-            'Transformer_phase_shift_max': per_component('Transformer', transformers['phase_shift_max']),
+            'Transformer_phase_shift_min': finite(per_component('Transformer', transformers['phase_shift_min'])),
+            'Transformer_phase_shift_max': finite(per_component('Transformer', transformers['phase_shift_max'])),
             'Transformer_phase_shift_fixed': long('Transformer', dense),
         }
 

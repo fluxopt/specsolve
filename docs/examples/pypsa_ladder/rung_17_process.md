@@ -104,7 +104,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{z}}`$ | `Process_p_min_pu` over $`\mathcal{J} \times \Xi \times \mathcal{T}`$ — least internal power, per unit of nominal power: negative for a process that runs both ways |
 | $`\mathrm{z}^{\mathrm{nom}}`$ | `Process_p_nom` over $`\mathcal{J} \times \Xi`$ — nominal internal power |
 | $`\mathrm{ext}^{z}`$ | `Process_p_nom_extendable` over $`\mathcal{J}`$ — whether the nominal internal power is a decision |
-| $`\overline{\mathrm{z}}^{\mathrm{nom}}`$ | `Process_p_nom_max` over $`\mathcal{J} \times \Xi`$ — most nominal power an extendable process may be built at |
+| $`\overline{\mathrm{z}}^{\mathrm{nom}}`$ | `Process_p_nom_max` over $`\mathcal{J} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable process may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{z}}^{\mathrm{nom}}`$ | `Process_p_nom_min` over $`\mathcal{J} \times \Xi`$ — least nominal power an extendable process may be built at |
 | $`\mathrm{z}^{\mathrm{mod}}`$ | `Process_p_nom_mod` over $`\mathcal{J}`$, `absent` where the data has no row — the module size a build comes in whole numbers of. No value means the build is continuous |
 | $`\mathrm{z}^{\mathrm{nom,set}}`$ | `Process_p_nom_set` over $`\mathcal{J}`$, `absent` where the data has no row — a given nominal power for an extendable process. One without a value has no row here |
@@ -746,7 +746,9 @@ z_{j,\xi,t} = \mathrm{z}^{\mathrm{set}}_{j,\xi,t} \qquad \forall\, j \in \mathca
         description: whether the nominal internal power is a decision
       Process_p_nom_max:
         dims: [process, scenario]
-        description: most nominal power an extendable process may be built at
+        missing: absent
+        description: most nominal power an extendable process may be built at. One without a cap has no row
+          here
       Process_p_nom_min:
         dims: [process, scenario]
         description: least nominal power an extendable process may be built at
@@ -889,8 +891,8 @@ z_{j,\xi,t} = \mathrm{z}^{\mathrm{set}}_{j,\xi,t} \qquad \forall\, j \in \mathca
         dims: [process, scenario]
         where: Process_p_nom_extendable AND Process_active_asset AND Process_p_nom_max
         expression: Process_p_nom_ext <= Process_p_nom_max
-        description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A
-          cap of infinity is no row'
+        description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Process_ext_p_upper:
         dims: [process, scenario, snapshot]
         where: Process_p_nom_extendable AND not Process_committable AND Process_active
@@ -1401,8 +1403,6 @@ conv_set,false
 ```csv
 process,scenario,value
 conv_ext,base,40.0
-conv_fix,base,inf
-conv_set,base,inf
 ```
 
 `Process_p_nom_min.csv`

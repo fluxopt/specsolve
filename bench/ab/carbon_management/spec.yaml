@@ -58,24 +58,31 @@ dimensions:
     description: dispatch periods
   Generator_maintenance_cover:
     over: [Generator, scenario, snapshot, start]
+    missing: absent
     description: "the snapshots an event covers, by the snapshot it starts in"
   Link_delayed:
     over: [Link, port, snapshot]
+    missing: absent
     description: "the snapshots a delayed port delivers in"
   Link_maintenance_cover:
     over: [Link, scenario, snapshot, start]
+    missing: absent
     description: "the snapshots an event covers, by the snapshot it starts in"
   Link_port:
     over: [Link, port]
+    missing: absent
     description: "the ports a Link unit uses, each delivering to one bus"
   Process_delayed:
     over: [Process, port, snapshot]
+    missing: absent
     description: "the snapshots a delayed port delivers in"
   Process_maintenance_cover:
     over: [Process, scenario, snapshot, start]
+    missing: absent
     description: "the snapshots an event covers, by the snapshot it starts in"
   Process_port:
     over: [Process, port]
+    missing: absent
     description: "the ports a Process unit uses, each delivering to one bus"
   start:
     alias: snapshot
@@ -4321,7 +4328,7 @@ assumptions:
     description: a `flow_based` row has the sense `<=`
   GlobalConstraint_tech_capacity_expansion_limit_without_scenarios:
     holds: GlobalConstraint_type != 'tech_capacity_expansion_limit'
-    where: count(scenario_weight, over=scenario) > 1
+    where: count(scenario_weight > 0, over=scenario) > 1
     description: a `tech_capacity_expansion_limit` row is not allowed with scenarios
   Line_capital_cost_curve_without_overnight_cost:
     holds: NOT Line_overnight_cost
