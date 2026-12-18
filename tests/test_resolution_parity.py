@@ -1,7 +1,7 @@
 """The linopy lane refuses what the relational lane refuses, in the same words, and builds the same model.
 
 Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A table shape both lanes build is in
-``test_conditioned_relations.py``.
+``test_member_mappings.py``.
 """
 
 from __future__ import annotations

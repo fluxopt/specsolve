@@ -22,8 +22,8 @@ from tests.helpers import override, spec_mapping
 from tests.models import (
     CAPPED_COST,
     DATA_PARITY_MAP,
+    DATA_PARITY_MAPPING_SPEC,
     DATA_PARITY_P_MAX,
-    DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_SPEC,
     PORTS_YAML,
     data_parity_tidy,
@@ -404,7 +404,7 @@ class TestContract:
                 ),
                 pytest.param(
                     dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
-                    "dimension 't' that are not labels of it: 999",
+                    "in 't' that are not 't' labels: 999",
                     id='a-label-outside-an-integer-dimension',
                 ),
             ],
@@ -426,12 +426,12 @@ class TestContract:
                     dense_sources_dense().with_columns(
                         g=pl.when(pl.int_range(pl.len()) == 7).then(pl.lit('gx')).otherwise('g')
                     ),
-                    "dimension 'g' that are not labels of it: 'gx'",
+                    "in 'g' that are not 'g' labels: 'gx'",
                     id='a-label-outside-its-dimension',
                 ),
                 pytest.param(
                     dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
-                    "dimension 't' that are not labels of it: 999",
+                    "in 't' that are not 't' labels: 999",
                     id='a-label-outside-an-integer-dimension',
                 ),
                 pytest.param(
@@ -474,7 +474,7 @@ class TestContract:
             ('spec', 'sources', 'refusal', 'named'),
             [
                 pytest.param(
-                    DATA_PARITY_RELATION_SPEC,
+                    DATA_PARITY_MAPPING_SPEC,
                     {
                         **DATA_PARITY_P_MAX,
                         **DATA_PARITY_MAP,
@@ -486,7 +486,7 @@ class TestContract:
                     id='labels-as-a-table-under-the-dimensions-own-key',
                 ),
                 pytest.param(
-                    DATA_PARITY_RELATION_SPEC,
+                    DATA_PARITY_MAPPING_SPEC,
                     lambda pd: {
                         'p_max': pd.Series(
                             [5.0, 5.0], index=pd.MultiIndex.from_tuples([('w', 0), ('s', 0)], names=['g', 'k'])
@@ -942,13 +942,13 @@ class TestContract:
             """One wording, not two, from the reader both lanes take data through."""
             from tests.differential import both_lanes_refuse
 
-            both_lanes_refuse(DATA_PARITY_RELATION_SPEC, {**DATA_PARITY_P_MAX, **sources}, match=re.escape(says))
+            both_lanes_refuse(DATA_PARITY_MAPPING_SPEC, {**DATA_PARITY_P_MAX, **sources}, match=re.escape(says))
 
         def test_and_where_the_labels_are_clean_the_bus_caps_both_generators(self):
             """Both generators are on the one bus, whose cap of 3 both lanes reach."""
             from tests.differential import differential
 
-            spec = override(DATA_PARITY_RELATION_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=g[b]) <= 3'})
+            spec = override(DATA_PARITY_MAPPING_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=g[b]) <= 3'})
             sources = {**DATA_PARITY_P_MAX, **LABELLED, 'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'n'])}
             with differential(spec, sources) as run:
                 assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'the cap of the one bus'
@@ -1037,7 +1037,7 @@ class TestRefusals:
             from tests.differential import both_lanes_refuse
 
             sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, **labels, 'g': data_parity_tidy(gg=['w', 's'])}
-            both_lanes_refuse(DATA_PARITY_RELATION_SPEC, sources, match="without a 'g' column")
+            both_lanes_refuse(DATA_PARITY_MAPPING_SPEC, sources, match="without a 'g' column")
 
         def test_a_stray_mapping_value_reads_the_same_over_an_int_labelled_target(self):
             """One sentence, with the label spelled as the caller wrote it and not as numpy holds it."""
@@ -1049,14 +1049,14 @@ class TestRefusals:
                 'b': data_parity_tidy(b=[1, 2]),
                 'g.b': data_parity_tidy(g=['w', 's'], b=[1, 99]),
             }
-            spec = override(DATA_PARITY_RELATION_SPEC, **{'dimensions.b': {'dtype': 'int'}})
+            spec = override(DATA_PARITY_MAPPING_SPEC, **{'dimensions.b': {'dtype': 'int'}})
             assert '99.' in both_lanes_refuse(spec, sources, match="not 'b' labels"), 'the label as the caller wrote it'
 
         def test_a_mapping_a_label_holds_twice_is_refused_before_it_can_drop_a_row(self):
             """A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts."""
             from tests.differential import both_lanes_refuse
 
-            spec = override(DATA_PARITY_RELATION_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=g[b]) <= 3'})
+            spec = override(DATA_PARITY_MAPPING_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=g[b]) <= 3'})
             sources = {
                 **DATA_PARITY_P_MAX,
                 **LABELLED,

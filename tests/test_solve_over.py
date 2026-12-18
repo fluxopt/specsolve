@@ -259,7 +259,7 @@ class TestContract:
                 }
             )
             with pytest.raises(
-                sps.errors.DataError, match=re.escape("label(s) in dimension 'snapshot' that are not labels")
+                sps.errors.DataError, match=re.escape("value(s) in 'snapshot' that are not 'snapshot' labels")
             ):
                 sps.solve_over(WINDOW, span_sources(8) | {'load': load}, WINDOWS)
 

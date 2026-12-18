@@ -582,7 +582,7 @@ class TestContract:
             [
                 pytest.param({'p_maxx': 1}, 'p_maxx', id='a-source-the-model-does-not-declare'),
                 pytest.param(
-                    {'snapshot': [0, 1, 2]}, "parameter 'load' has label", id='a-label-an-unchanged-source-names'
+                    {'snapshot': [0, 1, 2]}, "parameter 'load' has value", id='a-label-an-unchanged-source-names'
                 ),
                 pytest.param(
                     {'snapshot': [0, 1], 'load': pl.DataFrame({'snapshot': [0, 1], 'value': [5.0, 6.0]})},
@@ -971,7 +971,7 @@ class TestRefusals:
                 DISPATCH_YAML, update_sources() | {'snapshot': UPDATE_SNAPSHOTS, 'generator': path}
             ) as model:
                 pl.DataFrame({'generator': ['wind', 'gas']}).write_parquet(path)
-                with pytest.raises(sps.errors.DataError, match="parameter 'cost' has label"):
+                with pytest.raises(sps.errors.DataError, match="parameter 'cost' has value"):
                     model.update(_load(41.0, 81.0, 56.0, 96.0))
 
         def test_an_update_after_a_refused_one_reads_the_refused_source_again(self, update_model):
@@ -1065,7 +1065,7 @@ class TestEdgeCases:
             ('labels', 'refusal'),
             [
                 pytest.param(['gas', 'wind', 'solar'], None, id='reordered'),
-                pytest.param(['wind', 'gas'], "parameter 'cost' has label", id='short-of-a-label'),
+                pytest.param(['wind', 'gas'], "parameter 'cost' has value", id='short-of-a-label'),
             ],
         )
         def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(
