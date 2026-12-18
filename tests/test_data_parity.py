@@ -20,6 +20,7 @@ from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
 from tests.helpers import override, spec_mapping
 from tests.models import (
+    CAPPED_COST,
     DATA_PARITY_MAP,
     DATA_PARITY_P_MAX,
     DATA_PARITY_RELATION_SPEC,
@@ -36,14 +37,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-#: One dimension, one variable, a coefficient and a bound.
-SPEC = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['f'], 'missing': 0}, 'cap': {'dims': ['f']}},
-    'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'k': {'dims': ['f'], 'expression': 'x <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-}
 
 ACCEPTED = 'accepted'
 
@@ -143,7 +136,7 @@ CASES = _cases()
 def spec_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The linopy lane only takes a path, so the model has to hit disk once."""
     path = tmp_path_factory.mktemp('data-parity') / 'm.yaml'
-    path.write_text(pyyaml.safe_dump(SPEC))
+    path.write_text(pyyaml.safe_dump(CAPPED_COST))
     return path
 
 
@@ -337,7 +330,7 @@ def entity_sources(**replaced: object) -> dict[str, object]:
 
 
 def costed(*labels: str) -> dict[str, pl.DataFrame]:
-    """The cost of `SPEC`, 1, 2 or 3 at a, b or c, and its cap of 5, at each of *labels*."""
+    """The cost of `CAPPED_COST`, 1, 2 or 3 at a, b or c, and its cap of 5, at each of *labels*."""
     return {
         'cost': data_parity_tidy(f=list(labels), value=[{'a': 1.0, 'b': 2.0, 'c': 3.0}[label] for label in labels]),
         'cap': data_parity_tidy(f=list(labels), value=[5.0] * len(labels)),
@@ -542,7 +535,7 @@ class TestContract:
             from tests.differential import both_lanes_refuse
 
             sources = {**costed('a', 'b'), 'csot': data_parity_tidy(f=['a', 'b'], value=[1.0, 2.0])}
-            both_lanes_refuse(SPEC, sources, match="Did you mean 'cost'")
+            both_lanes_refuse(CAPPED_COST, sources, match="Did you mean 'cost'")
 
     class TestADatetimeLabel:
         @pytest.mark.parametrize('column', SPELLINGS, ids=[f'column-{s}' for s in SPELLINGS])
@@ -980,7 +973,7 @@ class TestContract:
         def test_labels_holding_a_label_twice_name_the_labels_and_the_fix(self, labels, fix, unsaid):
             """Two rows give one label two positions, so the refusal names them and the rewrite for the shape that was given."""
             with pytest.raises(DataError) as refused:
-                sps.build(SPEC, {'f': labels, **costed('a', 'b', 'c')}).close()
+                sps.build(CAPPED_COST, {'f': labels, **costed('a', 'b', 'c')}).close()
             message = str(refused.value)
             assert "the labels of dimension 'f' hold 2 label(s) more than once: 'a', 'b'" in message
             assert fix in message, 'and the rewrite for the shape that was given'
@@ -1083,7 +1076,7 @@ class TestRefusals:
         def test_labels_holding_a_null_are_refused(self, labels):
             """A null among a dimension's labels is refused at load, before it can become a coordinate."""
             with pytest.raises(DataError, match="the labels of dimension 'f' hold a null"):
-                sps.build(SPEC, {'f': labels, **costed('a', 'c')}).close()
+                sps.build(CAPPED_COST, {'f': labels, **costed('a', 'c')}).close()
 
 
 class TestEdgeCases:

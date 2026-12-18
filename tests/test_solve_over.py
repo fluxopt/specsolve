@@ -10,7 +10,7 @@ import pytest
 
 import specsolve as sps
 from tests.helpers import by_coordinate, override, spec_mapping
-from tests.models import DISPATCH, DISPATCH_SPEC, WINDOW, scenario_sources, span_sources
+from tests.models import DISPATCH, DISPATCH_SPEC, MULTI_STORE, WINDOW, scenario_sources, span_sources
 
 #: A sweep over the scenarios of [`scenario_sources`][tests.models.scenario_sources], as plain data.
 SCENARIOS = {'each': 'label', 'dim': 'scenario'}
@@ -35,37 +35,6 @@ constraints:
 objective: {sense: minimize, expression: 'sum(build * cost, over=generator)'}
 """)
 
-#: The window model with a store per entry of a `storage` dimension, each with its own efficiency.
-STORES = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-  storage: {dtype: str}
-parameters:
-  p_max: {dims: [generator]}
-  cost: {dims: [generator]}
-  load: {dims: [snapshot]}
-  soc_initial: {dims: [storage]}
-  efficiency: {dims: [storage]}
-variables:
-  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
-  charge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
-  discharge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
-  soc: {dims: [snapshot, storage], bounds: {lower: 0, upper: 100}}
-constraints:
-  balance:
-    dims: [snapshot]
-    expression: sum(p, over=generator) + sum(discharge, over=storage) - sum(charge, over=storage) == load
-  soc_open:
-    dims: [snapshot, storage]
-    where: position(snapshot) == 0
-    expression: soc == soc_initial + charge * efficiency - discharge
-  soc_step:
-    dims: [snapshot, storage]
-    where: position(snapshot) > 0
-    expression: soc == shift(soc, along=snapshot, offset=1) + charge * efficiency - discharge
-objective: {sense: minimize, expression: sum(p * cost)}
-""")
 
 #: [`WINDOW`][tests.models.WINDOW] with a row that reads the load two snapshots ahead.
 READS_AHEAD = override(
@@ -388,7 +357,7 @@ class TestContract:
                 ),
                 pytest.param(
                     override(
-                        STORES,
+                        MULTI_STORE,
                         **{
                             'parameters.budget': {'dims': []},
                             'variables.built': {'dims': ['storage'], 'bounds': {'lower': 0, 'upper': 100}},

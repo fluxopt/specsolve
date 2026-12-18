@@ -6,7 +6,13 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.models import DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES, SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC
+from tests.models import (
+    DIAGNOSTICS_SCALING,
+    DIAGNOSTICS_SCALING_SOURCES,
+    DIVISOR,
+    SOLVER_VECTOR_LOAD,
+    SOLVER_VECTOR_SPEC,
+)
 
 #: Three constraints that differ only in scale: `badly_scaled` spans nine orders of magnitude, `signed` carries
 #: `ordinary`'s coefficients negated, one cost is negative, `cap` is the outlier bound and `free` has no finite one.
@@ -68,15 +74,6 @@ SPARSE_SOURCES = {
     'avail': pl.DataFrame({'t': [0, 0, 1], 'g': ['wind', 'solar', 'wind'], 'value': [1.0, 1.0, 1.0]}),
 }
 
-#: One constraint dividing by a parameter: a zero in it is refused *after* the attach has succeeded.
-UNDEFINED_DIVISOR = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'d': {'dims': ['f']}},
-    'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'c': {'dims': ['f'], 'expression': 'x / d <= 10'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
-
 
 def _ran(metrics: sps.types.Metrics) -> set[str]:
     return set(metrics.phases.filter(pl.col('seconds') > 0)['phase'])
@@ -115,16 +112,7 @@ class TestContract:
             """A row deleted by absence travelling out of ``y`` is reported too (#944)."""
             from tests.differential import RTOL
 
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'cap': {'dims': ['g']}, 'extra': {'dims': ['g'], 'missing': 'absent'}},
-                'variables': {
-                    'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-                    'y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}},
-                },
-                'constraints': {'both': {'dims': ['g'], 'expression': 'x + y >= 5'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x, over=g)'},
-            }
+            spec = ABSENCE_DELETES_A_ROW
             data = {
                 'g': ['a', 'b'],
                 'cap': pl.DataFrame({'g': ['a', 'b'], 'value': [10.0, 10.0]}),
@@ -167,7 +155,7 @@ class TestContract:
 
         def test_a_build_that_raises_reports_the_bind_it_got_through_and_no_size(self) -> None:
             with sps.build(
-                UNDEFINED_DIVISOR, {'f': ['a', 'b'], 'd': pl.DataFrame({'f': ['a', 'b'], 'value': [2.0, 5.0]})}
+                DIVISOR, {'f': ['a', 'b'], 'd': pl.DataFrame({'f': ['a', 'b'], 'value': [2.0, 5.0]})}
             ) as model:
                 built = model.metrics()
                 assert (built.columns, built.rows) == (2, 2), 'the model under test builds before it is asked not to'

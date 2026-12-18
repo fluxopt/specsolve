@@ -23,6 +23,7 @@ from tests.models import (
     DISPATCH_P_MAX,
     DISPATCH_SPEC,
     RESOLUTION_PARITY_ACCEPTED,
+    SCALAR_ROW,
     dispatch_spec_inputs,
     dispatch_spec_path,
 )
@@ -81,21 +82,6 @@ variables:
 constraints:
   floor: {dims: [t], expression: x >= cap, where: active}
 objective: {sense: minimize, expression: 'sum(x, over=t)'}
-""")
-
-#: A scalar row, a scalar column and a scalar parameter beside a column per `f`.
-SCALAR_ROW = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cost: {dims: [f]}
-  budget: {dims: []}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-  slack: {dims: [], bounds: {lower: 0, upper: 10}}
-constraints:
-  budget_row: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}
-objective: {sense: maximize, expression: sum(x * cost)}
 """)
 
 

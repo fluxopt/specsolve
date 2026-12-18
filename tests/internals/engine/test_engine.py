@@ -35,6 +35,7 @@ from tests.helpers import (
 )
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import (
+    BROADCAST_OBJECTIVE,
     COEFFICIENT_FOLD_SOURCES,
     COEFFICIENT_FOLD_SPEC,
     COMMITMENT_YAML,
@@ -358,17 +359,6 @@ BROADCAST_SOURCES = {
     'bus': pl.DataFrame({'bus': ['b1', 'b2']}),
 }
 
-
-#: `y` is indexed by bus and `w` by snapshot, so `y * w` holds one row per
-#: (bus, snapshot) and one *column* per bus. It is the objective's projection
-#: down to `(col, coeff)` that drops the dimensions and merges those rows.
-BROADCAST_OBJECTIVE = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'bus': {'dtype': 'str'}},
-    'parameters': {'w': {'dims': ['snapshot']}, 'floor': {'dims': ['bus']}},
-    'variables': {'y': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'atleast': {'dims': ['bus'], 'expression': 'y >= floor'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(y * w)'},
-}
 
 #: ``w`` is deliberately unequal across snapshots, so last-write-wins is not
 #: the same number as the sum.

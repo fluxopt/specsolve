@@ -9,6 +9,7 @@ import pytest
 
 import specsolve as sps
 from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.models import GROUPED_CONSTANT
 
 #: ``x`` capped by a sparse ``c`` through a sparse coefficient ``w``, both of which read a missing row as 0.
 SPARSE_COEFFICIENT = spec_mapping("""
@@ -24,21 +25,6 @@ constraints:
 objective: {sense: maximize, expression: 'sum(x, over=t)'}
 """)
 
-#: A bus imports up to the capacity of the generators a relation places at it.
-GROUPED_CONSTANT = spec_mapping("""
-dimensions:
-  generator: {}
-  bus: {dtype: str}
-relations:
-  gen_bus: {key: generator, values: bus}
-parameters:
-  capacity: {dims: [generator]}
-variables:
-  imports: {dims: [bus], bounds: {lower: 0, upper: 100}}
-constraints:
-  import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}
-objective: {sense: maximize, expression: 'sum(imports, over=bus)'}
-""")
 
 #: ``x`` kept under a share of ``size``, which exists only where ``gate`` holds.
 ABSENT_VARIABLE = spec_mapping("""

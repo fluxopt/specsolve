@@ -7,6 +7,7 @@ import pytest
 
 import specsolve as sps
 from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.models import BUS_PAIRS, CAPPED_COST
 
 #: A bound read off a parameter that declares a zero for the coordinate it has no row at.
 DEFAULT_CAP = spec_mapping("""
@@ -47,19 +48,6 @@ constraints:
 objective: {sense: maximize, expression: sum(x * cost)}
 """)
 
-#: A cost and a cap over string labels, the cost read as zero where it has no row.
-LABELLED = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cost: {dims: [f], missing: 0}
-  cap: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: cap}}
-constraints:
-  k: {dims: [f], expression: x <= cap}
-objective: {sense: maximize, expression: sum(x * cost)}
-""")
 
 #: A row whose where names a label no data declares.
 UNDECLARED_LABEL = spec_mapping("""
@@ -105,17 +93,6 @@ constraints:
 objective: {sense: maximize, expression: sum(f)}
 """)
 
-#: A cap over a pair of buses.
-BUS_PAIRS = spec_mapping("""
-dimensions:
-  from_bus: {dtype: str}
-  to_bus: {dtype: str}
-parameters:
-  cap: {dims: [from_bus, to_bus]}
-variables:
-  f: {dims: [from_bus, to_bus], bounds: {lower: 0, upper: cap}}
-objective: {sense: maximize, expression: sum(f)}
-""")
 
 #: A rate under an envelope of a size, which equal bounds pin for one entity and leave free for the other.
 PINNED_REGIMES = spec_mapping("""
@@ -216,7 +193,7 @@ class TestContract:
                 'cap': pl.DataFrame({'f': ['a', 'b'], 'value': [5.0, 5.0]}),
             }
             with pytest.raises(sps.errors.DataError, match="dimension 'f' has no labels"):
-                sps.solve(LABELLED, sources).close()
+                sps.solve(CAPPED_COST, sources).close()
 
         def test_a_dimension_handed_its_labels_as_a_table_solves(self) -> None:
             """Handed its labels as a table, the same data solves."""
@@ -225,7 +202,7 @@ class TestContract:
                 'cap': pl.DataFrame({'f': ['a', 'b'], 'value': [5.0, 5.0]}),
                 'f': pl.DataFrame({'f': ['a', 'b']}),
             }
-            with sps.solve(LABELLED, sources) as result:
+            with sps.solve(CAPPED_COST, sources) as result:
                 assert result.objective == pytest.approx(15.0, rel=1e-9, abs=1e-9), 'five of a at 1 and of b at 2'
 
         def test_a_label_the_dimension_has_solves(self) -> None:
@@ -235,7 +212,7 @@ class TestContract:
                 'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 2.0]}),
                 'cap': pl.DataFrame({'f': ['a', 'b'], 'value': [5.0, 5.0]}),
             }
-            with sps.solve(LABELLED, sources) as result:
+            with sps.solve(CAPPED_COST, sources) as result:
                 assert result.objective == pytest.approx(15.0, rel=1e-9, abs=1e-9), 'five of a at 1 and of b at 2'
 
         def test_a_label_the_dimension_does_not_have_is_refused(self) -> None:
@@ -246,7 +223,7 @@ class TestContract:
                 'cap': pl.DataFrame({'f': ['a', 'b'], 'value': [5.0, 5.0]}),
             }
             with pytest.raises(sps.errors.DataError) as refused:
-                sps.solve(LABELLED, sources).close()
+                sps.solve(CAPPED_COST, sources).close()
             for words in ("'zz'", 'typo'):
                 assert words in str(refused.value), f'the refusal says {words}: {refused.value}'
 
@@ -257,7 +234,7 @@ class TestContract:
                 'cost': pl.DataFrame({'f': ['a'], 'value': [1.0]}),
                 'cap': pl.DataFrame({'f': ['a', 'b'], 'value': [5.0, 5.0]}),
             }
-            with sps.solve(LABELLED, sources) as result:
+            with sps.solve(CAPPED_COST, sources) as result:
                 assert result.objective == pytest.approx(5.0, rel=1e-9, abs=1e-9), 'five of a at 1, and b costs nothing'
 
         def test_a_column_name_outside_the_declared_dims_is_an_error(self) -> None:
@@ -364,7 +341,7 @@ class TestRefusals:
             """A null label is refused like any label the dimension does not have, and named, where it once joined nothing."""
             sources = {'f': ['a', 'b'], 'cost': pl.DataFrame(cost), 'cap': pl.DataFrame(cap)}
             with pytest.raises(sps.errors.DataError, match='None'):
-                sps.solve(LABELLED, sources).close()
+                sps.solve(CAPPED_COST, sources).close()
 
         def test_every_multi_valued_coordinate_is_named_at_once(self) -> None:
             """The pass is over the relation's rows, so both lines it maps twice arrive in one count and one refusal (#273)."""

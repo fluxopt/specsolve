@@ -48,7 +48,7 @@ from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.differential import RTOL, differential
 from tests.helpers import build_program, override, primal_by_coordinate, solve_written_file, spec_mapping
-from tests.models import SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC, transport_data
+from tests.models import BUS_PAIRS, GROUPED_CONSTANT, SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC, transport_data
 from tests.oracle import linopy, pd, transport_linopy_objective, xr
 
 #: The smallest model with a parameter in the constant: `x >= rhs` over
@@ -247,17 +247,6 @@ def solve_built(built):
         return readback.result(built, solver.run(built.tables), 'highs', None)
 
 
-#: `south` has no generator, so the sum that caps its imports is empty there.
-EMPTY_GROUP_SPEC = {
-    'dimensions': {'generator': {}, 'bus': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-    'parameters': {'capacity': {'dims': ['generator']}},
-    'variables': {'imports': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {
-        'import_limit': {'dims': ['bus'], 'expression': 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}
-    },
-    'objective': {'sense': 'maximize', 'expression': 'sum(imports, over=bus)'},
-}
 EMPTY_GROUP_SOURCES = {
     'bus': ['north', 'south'],
     'generator': pl.DataFrame({'generator': ['g1', 'g2']}),
@@ -471,13 +460,6 @@ FLAT_SPEC = {
 }
 
 
-NETWORK = {
-    'dimensions': {'from_bus': {'dtype': 'str'}, 'to_bus': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['from_bus', 'to_bus']}},
-    'variables': {'f': {'dims': ['from_bus', 'to_bus'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(f)'},
-}
-
 #: Asymmetric, so a transposition changes the answer rather than hiding in it.
 CAPS = {('n1', 'n1'): 1.0, ('n2', 'n1'): 5.0, ('n1', 'n2'): 500.0, ('n2', 'n2'): 1.0}
 
@@ -487,7 +469,7 @@ def _tidy_cap(names):
     import pandas as pd
 
     wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=[*names, 'value'])
-    schema = Spec(**NETWORK)
+    schema = Spec(**BUS_PAIRS)
     buses = {'from_bus': ['n1', 'n2'], 'to_bus': ['n1', 'n2']}
     table = tidy_sources(schema.program, {'cap': wide, **buses})['cap']
     columns = table.to_dict(as_series=False)
@@ -579,13 +561,13 @@ class TestContract:
     class TestTheConstantSideOfAConstraint:
         def test_a_constant_term_with_no_value_at_a_row_it_is_owed_is_refused(self, monkeypatch):
             """With the zero of an empty sum left unwritten, `south` has a row and no cap, which is refused rather than read as `imports <= 0`."""
-            with sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES) as model:
+            with sps.build(GROUPED_CONSTANT, EMPTY_GROUP_SOURCES) as model:
                 assert model.metrics().rows == 2, 'the empty sum is a zero, so `south` keeps its row'
             monkeypatch.setattr(QueryBuilder, '_empty_sums', lambda self, p: p)
             with pytest.raises(
                 DataError, match="constraint 'import_limit': parameter 'capacity' covers 1 fewer coordinates"
             ):
-                sps.build(EMPTY_GROUP_SPEC, EMPTY_GROUP_SOURCES)
+                sps.build(GROUPED_CONSTANT, EMPTY_GROUP_SOURCES)
 
     class TestTheIndexSpace:
         """Which rows exist, and in what order, is decided by the entry and never by the data."""
