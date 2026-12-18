@@ -118,7 +118,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{p}}`$ | `Generator_p_min_pu` over $`\mathcal{G} \times \Xi \times \mathcal{T}`$ — least output, per unit of nominal power |
 | $`\mathrm{p}^{\mathrm{nom}}`$ | `Generator_p_nom` over $`\mathcal{G} \times \Xi`$ — nominal power |
 | $`\mathrm{ext}`$ | `Generator_p_nom_extendable` over $`\mathcal{G}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{p}}^{\mathrm{nom}}`$ | `Generator_p_nom_max` over $`\mathcal{G} \times \Xi`$ — most nominal power an extendable generator may be built at |
+| $`\overline{\mathrm{p}}^{\mathrm{nom}}`$ | `Generator_p_nom_max` over $`\mathcal{G} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable generator may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{p}}^{\mathrm{nom}}`$ | `Generator_p_nom_min` over $`\mathcal{G} \times \Xi`$ — least nominal power an extendable generator may be built at |
 | $`\mathrm{p}^{\mathrm{mod}}`$ | `Generator_p_nom_mod` over $`\mathcal{G}`$, `absent` where the data has no row — the module size a build comes in whole numbers of. No value means the build is continuous |
 | $`\mathrm{rd}`$ | `Generator_ramp_limit_down` over $`\mathcal{G} \times \Xi \times \mathcal{T}`$, `absent` where the data has no row — most a generator may lower its output between snapshots, per unit of nominal power. No value means no limit. The value at the later of the two snapshots applies, so the limit may change over time |
@@ -146,7 +146,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{f}}`$ | `Link_p_min_pu` over $`\mathcal{L} \times \Xi \times \mathcal{T}`$ — least flow, per unit of nominal power: negative for a link that carries both ways |
 | $`\mathrm{f}^{\mathrm{nom}}`$ | `Link_p_nom` over $`\mathcal{L} \times \Xi`$ — nominal power |
 | $`\mathrm{ext}^{f}`$ | `Link_p_nom_extendable` over $`\mathcal{L}`$ — whether the nominal power is a decision |
-| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$ — most nominal power an extendable link may be built at |
+| $`\overline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_max` over $`\mathcal{L} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable link may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{f}}^{\mathrm{nom}}`$ | `Link_p_nom_min` over $`\mathcal{L} \times \Xi`$ — least nominal power an extendable link may be built at |
 | $`\mathrm{f}^{\mathrm{mod}}`$ | `Link_p_nom_mod` over $`\mathcal{L}`$, `absent` where the data has no row — the module size a build comes in whole numbers of. No value means the build is continuous |
 | $`\mathrm{rd}^{f}`$ | `Link_ramp_limit_down` over $`\mathcal{L} \times \Xi \times \mathcal{T}`$, `absent` where the data has no row — most a link may lower its flow between snapshots, per unit of nominal power. No value means no limit. The value at the later of the two snapshots applies, so the limit may change over time |
@@ -175,7 +175,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\underline{\mathrm{z}}`$ | `Process_p_min_pu` over $`\mathcal{J} \times \Xi \times \mathcal{T}`$ — least internal power, per unit of nominal power: negative for a process that runs both ways |
 | $`\mathrm{z}^{\mathrm{nom}}`$ | `Process_p_nom` over $`\mathcal{J} \times \Xi`$ — nominal internal power |
 | $`\mathrm{ext}^{z}`$ | `Process_p_nom_extendable` over $`\mathcal{J}`$ — whether the nominal internal power is a decision |
-| $`\overline{\mathrm{z}}^{\mathrm{nom}}`$ | `Process_p_nom_max` over $`\mathcal{J} \times \Xi`$ — most nominal power an extendable process may be built at |
+| $`\overline{\mathrm{z}}^{\mathrm{nom}}`$ | `Process_p_nom_max` over $`\mathcal{J} \times \Xi`$, `absent` where the data has no row — most nominal power an extendable process may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{z}}^{\mathrm{nom}}`$ | `Process_p_nom_min` over $`\mathcal{J} \times \Xi`$ — least nominal power an extendable process may be built at |
 | $`\mathrm{z}^{\mathrm{mod}}`$ | `Process_p_nom_mod` over $`\mathcal{J}`$, `absent` where the data has no row — the module size a build comes in whole numbers of. No value means the build is continuous |
 | $`\mathrm{rd}^{z}`$ | `Process_ramp_limit_down` over $`\mathcal{J} \times \Xi \times \mathcal{T}`$, `absent` where the data has no row — most a process may lower its internal power between snapshots, per unit of nominal power. No value means no limit. The value at the later of the two snapshots applies, so the limit may change over time |
@@ -1201,7 +1201,9 @@ u^{z}_{j,\xi,t} \le N^{z}_{j} \qquad \forall\, j \in \mathcal{J},\ \xi \in \Xi,\
         description: whether the nominal power is a decision
       Generator_p_nom_max:
         dims: [generator, scenario]
-        description: most nominal power an extendable generator may be built at
+        missing: absent
+        description: most nominal power an extendable generator may be built at. One without a cap has no
+          row here
       Generator_p_nom_min:
         dims: [generator, scenario]
         description: least nominal power an extendable generator may be built at
@@ -1325,7 +1327,8 @@ u^{z}_{j,\xi,t} \le N^{z}_{j} \qquad \forall\, j \in \mathcal{J},\ \xi \in \Xi,\
         description: whether the nominal power is a decision
       Link_p_nom_max:
         dims: [link, scenario]
-        description: most nominal power an extendable link may be built at
+        missing: absent
+        description: most nominal power an extendable link may be built at. One without a cap has no row here
       Link_p_nom_min:
         dims: [link, scenario]
         description: least nominal power an extendable link may be built at
@@ -1454,7 +1457,9 @@ u^{z}_{j,\xi,t} \le N^{z}_{j} \qquad \forall\, j \in \mathcal{J},\ \xi \in \Xi,\
         description: whether the nominal internal power is a decision
       Process_p_nom_max:
         dims: [process, scenario]
-        description: most nominal power an extendable process may be built at
+        missing: absent
+        description: most nominal power an extendable process may be built at. One without a cap has no row
+          here
       Process_p_nom_min:
         dims: [process, scenario]
         description: least nominal power an extendable process may be built at
@@ -1683,7 +1688,7 @@ u^{z}_{j,\xi,t} \le N^{z}_{j} \qquad \forall\, j \in \mathcal{J},\ \xi \in \Xi,\
         where: Generator_p_nom_extendable AND Generator_active_asset AND Generator_p_nom_max
         expression: Generator_p_nom_ext <= Generator_p_nom_max
         description: '`Generator-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-          A cap of infinity is no row'
+          One without a cap has no row'
       Generator_fix_p_lower:
         dims: [generator, scenario, snapshot]
         where: not Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -1772,8 +1777,8 @@ u^{z}_{j,\xi,t} \le N^{z}_{j} \qquad \forall\, j \in \mathcal{J},\ \xi \in \Xi,\
         dims: [link, scenario]
         where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
         expression: Link_p_nom_ext <= Link_p_nom_max
-        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Link_fix_p_lower:
         dims: [link, scenario, snapshot]
         where: not Link_p_nom_extendable AND not Link_committable AND Link_active
@@ -1860,8 +1865,8 @@ u^{z}_{j,\xi,t} \le N^{z}_{j} \qquad \forall\, j \in \mathcal{J},\ \xi \in \Xi,\
         dims: [process, scenario]
         where: Process_p_nom_extendable AND Process_active_asset AND Process_p_nom_max
         expression: Process_p_nom_ext <= Process_p_nom_max
-        description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A
-          cap of infinity is no row'
+        description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Process_p_nom_modularity:
         dims: [process]
         where: Process_p_nom_extendable AND Process_p_nom_mod > 0 AND Process_active_asset

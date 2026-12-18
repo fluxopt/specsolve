@@ -42,3 +42,6 @@ code, which is MIT.
   a test that a nominal capacity is finite is gone, and each `*_nom_rated`,
   the nominal capacity but zero where it is infinite, is the nominal capacity
   itself. This is a hand edit on top of `capture.py`'s output too.
+- The assumption that counts the scenarios counts `scenario_weight > 0`, as
+  the PyPSA example in mathspec does: a bare name that refuses a missing row is
+  true everywhere, so mathspec refuses it. A hand edit too.

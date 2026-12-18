@@ -11,6 +11,8 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - perf(engine): a model with entries over a dimension with members builds faster ([#2405](https://github.com/fluxopt/specsolve/pull/2405))
 - feat(data)!: a label of a dimension with members is a struct of its members, so a parameter over one takes a struct column or a dict keyed by tuples, at inputs layout 6 and answer layout 9 ([#2403](https://github.com/fluxopt/specsolve/pull/2403))
 - feat(engine)!: a model declares mappings, dimensions with members and aliases as mathspec now does, and its data arrives as one table per mapping, at inputs layout 5 and answer layout 8 ([#2396](https://github.com/fluxopt/specsolve/pull/2396))
+- fix(solver): every way Gurobi words a nonconvex quadratic constraint under QCPDual gets the advice to drop QCPDual, rather than a raw GurobiError ([#2427](https://github.com/fluxopt/specsolve/pull/2427))
+- fix(solver): a HiGHS solve given a thread count runs at it, after an earlier solve in the same process used another ([#2426](https://github.com/fluxopt/specsolve/pull/2426))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))
 - fix(api)!: reading a name a result does not hold raises SpecsolveError, as a sweep does, rather than KeyError, and Record.solve_status is gone ([#2388](https://github.com/fluxopt/specsolve/pull/2388))

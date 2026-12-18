@@ -86,7 +86,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\mathrm{s}^{\mathrm{nom}}`$ | `Line_s_nom` over $`\mathcal{K} \times \Xi`$ — nominal apparent power |
 | $`\mathrm{ext}^{s}`$ | `Line_s_nom_extendable` over $`\mathcal{K}`$ — whether the nominal apparent power is a decision |
 | $`\overline{\delta}`$ | `Line_v_ang_max` over $`\mathcal{K} \times \Xi`$, `absent` where the data has no row — the most the voltage angle difference across a line may be either way, in degrees. It is PyPSA's `v_ang_max`. Infinite, and so no row, by default. A line whose carrier is not AC has no row either. The deprecated `v_ang_min` is ignored, as PyPSA ignores it with a `DeprecationWarning` (`constraints.py:1797-1804`) |
-| $`\mathrm{x}^{\mathrm{eff}}`$ | `Line_x_pu_eff` over $`\mathcal{K} \times \Xi`$ — the line's effective series reactance. It is PyPSA's `x_pu_eff`, `x` over the square of its bus's nominal voltage, data prep |
+| $`\mathrm{b}^{\mathrm{eff}}`$ | `Line_x_pu_eff_inv` over $`\mathcal{K} \times \Xi`$ — one over the line's effective series reactance, data prep. It is one over PyPSA's `x_pu_eff`, `x` over the square of its bus's nominal voltage. An infinite `x_pu_eff` gives 0, so the angle rows pin the flow to 0, as in PyPSA |
 | $`\mathrm{on}^{f}`$ | `Link_active` over $`\mathcal{L} \times \mathcal{T}`$ — whether a link is active in a snapshot's period. It is PyPSA's `active`, data prep |
 | $`\mathrm{com}^{f}`$ | `Link_committable` over $`\mathcal{L}`$ — whether flow is gated by an on/off status decision |
 | $`\eta`$ | `Link_efficiency` over $`\mathcal{O} \times \Xi \times \mathcal{T}`$ — share of the flow that arrives at an output port, PyPSA's `efficiency`, `efficiency2`, … read long: negative where that port consumes rather than delivers. Read at the snapshot the flow arrives, so a delayed port delivers at its arrival snapshot's efficiency (`constraints.py:1575`) |
@@ -105,15 +105,15 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\mathrm{x}^{\sigma}`$ | `Transformer_cycle_weight` over $`\mathcal{C} \times \mathcal{Y} \times \mathcal{M}`$, `absent` where the data has no row — the transformer's effective series reactance, `x` times its tap ratio, signed by its orientation in the cycle. It is PyPSA's `x_pu_eff`, the cycle basis, data prep. A transformer in no cycle has no row. It is the same in every scenario, as a line's |
 | $`\mathrm{Transformer\_phase\_shift\_cycle\_weight}`$ | `Transformer_phase_shift_cycle_weight` over $`\mathcal{C} \times \mathcal{Y} \times \Xi \times \mathcal{M}`$ — the cycle sign for a varying transformer's phase shift, times π/180 so a shift in degrees enters the cycle sum in radians, data prep. It is zero for a fixed transformer or one in no cycle |
 | $`\varphi^{\sigma}`$ | `Transformer_phase_shift_fixed` over $`\Xi \times \mathcal{T} \times \mathcal{M}`$ — a fixed transformer's phase shift at each snapshot, in degrees. It is PyPSA's `phase_shift`, zero by default. A varying transformer's shift is a decision instead |
-| $`\mathrm{Transformer\_phase\_shift\_max}`$ | `Transformer_phase_shift_max` over $`\Xi \times \mathcal{M}`$ — the most a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_max`. Equal to `phase_shift_min` for a fixed transformer |
-| $`\mathrm{Transformer\_phase\_shift\_min}`$ | `Transformer_phase_shift_min` over $`\Xi \times \mathcal{M}`$ — the least a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_min`. Where it is below `phase_shift_max` the shift is a decision, otherwise the transformer keeps its fixed `phase_shift` |
+| $`\mathrm{Transformer\_phase\_shift\_max}`$ | `Transformer_phase_shift_max` over $`\Xi \times \mathcal{M}`$, `absent` where the data has no row — the most a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_max`. Equal to `phase_shift_min` for a fixed transformer. A transformer without an upper limit has no row here |
+| $`\mathrm{Transformer\_phase\_shift\_min}`$ | `Transformer_phase_shift_min` over $`\Xi \times \mathcal{M}`$, `absent` where the data has no row — the least a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_min`. Where it is below `phase_shift_max` the shift is a decision, otherwise the transformer keeps its fixed `phase_shift`. A transformer without a lower limit has no row here |
 | $`\mathrm{Transformer\_phase\_shift\_varying}`$ | `Transformer_phase_shift_varying` over $`\Xi \times \mathcal{M}`$ — whether a transformer's phase shift is a decision (PyPSA's `phase_shift_min < phase_shift_max`, read as a flag in data prep). False is a fixed shift, set by `phase_shift`. It may differ by scenario, as PyPSA reads it per scenario (`variables.py:446-456`) |
 | $`\vartheta`$ | `Transformer_phase_shift_weight` over $`\mathcal{C} \times \Xi \times \mathcal{T} \times \mathcal{M}`$, `absent` where the data has no row — a fixed transformer's phase shift in radians at each snapshot, signed by its orientation in the cycle, data prep. It is a constant added to the cycle sum. It is zero for a varying transformer, whose shift is a decision instead. The constant and the variable term thus never both count a shift. A transformer with no shift or in no cycle of its snapshot's period has no row |
 | $`\overline{\sigma}`$ | `Transformer_s_max_pu` over $`\Xi \times \mathcal{T} \times \mathcal{M}`$ — most flow either way, per unit of nominal apparent power |
 | $`\sigma^{\mathrm{nom}}`$ | `Transformer_s_nom` over $`\Xi \times \mathcal{M}`$ — nominal apparent power |
 | $`\mathrm{ext}^{\sigma}`$ | `Transformer_s_nom_extendable` over $`\mathcal{M}`$ — whether the nominal apparent power is a decision |
 | $`\overline{\delta}^{\sigma}`$ | `Transformer_v_ang_max` over $`\Xi \times \mathcal{M}`$, `absent` where the data has no row — the most the voltage angle difference across a transformer, its phase shift included, may be either way, in degrees. It is PyPSA's `v_ang_max`. Infinite, and so no row, by default. The deprecated `v_ang_min` is ignored, as a line's |
-| $`\mathrm{x}^{\mathrm{eff},\sigma}`$ | `Transformer_x_pu_eff` over $`\Xi \times \mathcal{M}`$ — the transformer's effective series reactance. It is PyPSA's `x_pu_eff`, `x` over its `s_nom` times its tap ratio, data prep |
+| $`\mathrm{b}^{\mathrm{eff},\sigma}`$ | `Transformer_x_pu_eff_inv` over $`\Xi \times \mathcal{M}`$ — one over the transformer's effective series reactance, data prep. It is one over PyPSA's `x_pu_eff`, `x` over its `s_nom` times its tap ratio. An infinite `x_pu_eff` gives 0, as a line's |
 | $`\mathrm{w}^{y}`$ | `period_weight_objective` over $`\mathcal{Y}`$ — PyPSA's `investment_period_weightings.objective` — what a period's cost weighs. PyPSA reads it only under `multi_investment_periods`. Otherwise you feed one in data prep, whatever the column contains (`optimize.py:231-233`, `:293-297`) |
 | $`\pi`$ | `scenario_weight` over $`\Xi`$ — PyPSA's `scenario_weightings.weight` — the probability of a future |
 | $`\mathrm{w}`$ | `snapshot_weightings_objective` over $`\mathcal{T}`$ — PyPSA's `snapshot_weightings.objective` — hours a snapshot weighs in the cost |
@@ -362,13 +362,13 @@ s_{k,\xi,t} \le \overline{\mathrm{s}}_{k,\xi,t} \cdot \mathrm{s}^{\mathrm{nom}}_
 **`Line_v_ang_lower`**
 
 ```math
-s_{k,\xi,t} \ge \frac{-\overline{\delta}_{k,\xi} \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff}}_{k,\xi}} \qquad \forall\, k \in \mathcal{K},\ \xi \in \Xi,\ t \in \mathcal{T} \,:\, \overline{\delta}_{k,\xi} \text{ is defined} \wedge \mathrm{carrier}(k) = \text{'}\mathrm{AC}\text{'} \wedge \mathrm{on}^{s}_{k,t}
+s_{k,\xi,t} \ge -\overline{\delta}_{k,\xi} \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff}}_{k,\xi} \qquad \forall\, k \in \mathcal{K},\ \xi \in \Xi,\ t \in \mathcal{T} \,:\, \overline{\delta}_{k,\xi} \text{ is defined} \wedge \mathrm{carrier}(k) = \text{'}\mathrm{AC}\text{'} \wedge \mathrm{on}^{s}_{k,t}
 ```
 
 **`Line_v_ang_upper`**
 
 ```math
-s_{k,\xi,t} \le \frac{\overline{\delta}_{k,\xi} \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff}}_{k,\xi}} \qquad \forall\, k \in \mathcal{K},\ \xi \in \Xi,\ t \in \mathcal{T} \,:\, \overline{\delta}_{k,\xi} \text{ is defined} \wedge \mathrm{carrier}(k) = \text{'}\mathrm{AC}\text{'} \wedge \mathrm{on}^{s}_{k,t}
+s_{k,\xi,t} \le \overline{\delta}_{k,\xi} \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff}}_{k,\xi} \qquad \forall\, k \in \mathcal{K},\ \xi \in \Xi,\ t \in \mathcal{T} \,:\, \overline{\delta}_{k,\xi} \text{ is defined} \wedge \mathrm{carrier}(k) = \text{'}\mathrm{AC}\text{'} \wedge \mathrm{on}^{s}_{k,t}
 ```
 
 **`Link_fix_p_lower`**
@@ -398,25 +398,25 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
 **`Transformer_v_ang_lower`**
 
 ```math
-\sigma_{\xi,t,m} \ge \frac{-\left( \overline{\delta}^{\sigma}_{\xi,m} + \varphi^{\sigma}_{\xi,t,m} \right) \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff},\sigma}_{\xi,m}} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \neg \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
+\sigma_{\xi,t,m} \ge -\left( \overline{\delta}^{\sigma}_{\xi,m} + \varphi^{\sigma}_{\xi,t,m} \right) \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff},\sigma}_{\xi,m} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \neg \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
 ```
 
 **`Transformer_v_ang_upper`**
 
 ```math
-\sigma_{\xi,t,m} \le \frac{\left( \overline{\delta}^{\sigma}_{\xi,m} - \varphi^{\sigma}_{\xi,t,m} \right) \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff},\sigma}_{\xi,m}} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \neg \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
+\sigma_{\xi,t,m} \le \left( \overline{\delta}^{\sigma}_{\xi,m} - \varphi^{\sigma}_{\xi,t,m} \right) \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff},\sigma}_{\xi,m} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \neg \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
 ```
 
 **`Transformer_v_ang_var_lower`**
 
 ```math
-\sigma_{\xi,t,m} + \frac{\mathit{Transformer\_phase\_shift}_{\xi,t,m} \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff},\sigma}_{\xi,m}} \ge \frac{-\overline{\delta}^{\sigma}_{\xi,m} \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff},\sigma}_{\xi,m}} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
+\sigma_{\xi,t,m} + \mathit{Transformer\_phase\_shift}_{\xi,t,m} \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff},\sigma}_{\xi,m} \ge -\overline{\delta}^{\sigma}_{\xi,m} \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff},\sigma}_{\xi,m} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
 ```
 
 **`Transformer_v_ang_var_upper`**
 
 ```math
-\sigma_{\xi,t,m} + \frac{\mathit{Transformer\_phase\_shift}_{\xi,t,m} \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff},\sigma}_{\xi,m}} \le \frac{\overline{\delta}^{\sigma}_{\xi,m} \cdot \frac{3.141592653589793}{180}}{\mathrm{x}^{\mathrm{eff},\sigma}_{\xi,m}} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
+\sigma_{\xi,t,m} + \mathit{Transformer\_phase\_shift}_{\xi,t,m} \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff},\sigma}_{\xi,m} \le \overline{\delta}^{\sigma}_{\xi,m} \cdot \frac{3.141592653589793}{180} \cdot \mathrm{b}^{\mathrm{eff},\sigma}_{\xi,m} \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ m \in \mathcal{M} \,:\, \overline{\delta}^{\sigma}_{\xi,m} \text{ is defined} \wedge \mathrm{Transformer\_phase\_shift\_varying}_{\xi,m} \wedge \mathrm{on}^{\sigma}_{t,m}
 ```
 
 </details>
@@ -559,10 +559,11 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
           is PyPSA's `v_ang_max`. Infinite, and so no row, by default. A line whose carrier is not AC has
           no row either. The deprecated `v_ang_min` is ignored, as PyPSA ignores it with a `DeprecationWarning`
           (`constraints.py:1797-1804`)
-      Line_x_pu_eff:
+      Line_x_pu_eff_inv:
         dims: [line, scenario]
-        description: the line's effective series reactance. It is PyPSA's `x_pu_eff`, `x` over the square
-          of its bus's nominal voltage, data prep
+        description: one over the line's effective series reactance, data prep. It is one over PyPSA's `x_pu_eff`,
+          `x` over the square of its bus's nominal voltage. An infinite `x_pu_eff` gives 0, so the angle rows
+          pin the flow to 0, as in PyPSA
       Link_active:
         dims: [link, snapshot]
         dtype: bool
@@ -642,13 +643,16 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
           zero by default. A varying transformer's shift is a decision instead
       Transformer_phase_shift_max:
         dims: [scenario, transformer]
+        missing: absent
         description: the most a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_max`.
-          Equal to `phase_shift_min` for a fixed transformer
+          Equal to `phase_shift_min` for a fixed transformer. A transformer without an upper limit has no
+          row here
       Transformer_phase_shift_min:
         dims: [scenario, transformer]
+        missing: absent
         description: the least a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_min`.
           Where it is below `phase_shift_max` the shift is a decision, otherwise the transformer keeps its
-          fixed `phase_shift`
+          fixed `phase_shift`. A transformer without a lower limit has no row here
       Transformer_phase_shift_varying:
         dims: [scenario, transformer]
         dtype: bool
@@ -678,10 +682,10 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         description: the most the voltage angle difference across a transformer, its phase shift included,
           may be either way, in degrees. It is PyPSA's `v_ang_max`. Infinite, and so no row, by default. The
           deprecated `v_ang_min` is ignored, as a line's
-      Transformer_x_pu_eff:
+      Transformer_x_pu_eff_inv:
         dims: [scenario, transformer]
-        description: the transformer's effective series reactance. It is PyPSA's `x_pu_eff`, `x` over its
-          `s_nom` times its tap ratio, data prep
+        description: one over the transformer's effective series reactance, data prep. It is one over PyPSA's
+          `x_pu_eff`, `x` over its `s_nom` times its tap ratio. An infinite `x_pu_eff` gives 0, as a line's
       period_weight_objective:
         dims: [period]
         description: PyPSA's `investment_period_weightings.objective` — what a period's cost weighs. PyPSA
@@ -774,14 +778,14 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
       Line_v_ang_lower:
         dims: [line, scenario, snapshot]
         where: Line_v_ang_max AND line[carrier] == 'AC' AND Line_active
-        expression: Line_s >= -Line_v_ang_max * (3.141592653589793 / 180) / Line_x_pu_eff
+        expression: Line_s >= -Line_v_ang_max * (3.141592653589793 / 180) * Line_x_pu_eff_inv
         description: '`Line-v_ang-lower` — an AC line carries at least the flow at which the voltage angle
           difference across it is the negative of its limit. That difference is `x_pu_eff` times the flow
           in radians'
       Line_v_ang_upper:
         dims: [line, scenario, snapshot]
         where: Line_v_ang_max AND line[carrier] == 'AC' AND Line_active
-        expression: Line_s <= Line_v_ang_max * (3.141592653589793 / 180) / Line_x_pu_eff
+        expression: Line_s <= Line_v_ang_max * (3.141592653589793 / 180) * Line_x_pu_eff_inv
         description: '`Line-v_ang-upper` — an AC line carries at most the flow at which the voltage angle
           difference across it reaches its limit'
       Link_fix_p_lower:
@@ -811,7 +815,7 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         dims: [scenario, snapshot, transformer]
         where: Transformer_v_ang_max AND NOT Transformer_phase_shift_varying AND Transformer_active
         expression: Transformer_s >= -(Transformer_v_ang_max + Transformer_phase_shift_fixed) * (3.141592653589793
-          / 180) / Transformer_x_pu_eff
+          / 180) * Transformer_x_pu_eff_inv
         description: '`Transformer-v_ang-lower` — a transformer with a fixed shift carries at least the flow
           at which the voltage angle difference across it is minus its limit. That difference is `x_pu_eff`
           times the flow plus the shift'
@@ -819,22 +823,22 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         dims: [scenario, snapshot, transformer]
         where: Transformer_v_ang_max AND NOT Transformer_phase_shift_varying AND Transformer_active
         expression: Transformer_s <= (Transformer_v_ang_max - Transformer_phase_shift_fixed) * (3.141592653589793
-          / 180) / Transformer_x_pu_eff
+          / 180) * Transformer_x_pu_eff_inv
         description: '`Transformer-v_ang-upper` — a transformer with a fixed shift carries at most the flow
           at which the voltage angle difference across it reaches its limit. That difference includes the
           shift'
       Transformer_v_ang_var_lower:
         dims: [scenario, snapshot, transformer]
         where: Transformer_v_ang_max AND Transformer_phase_shift_varying AND Transformer_active
-        expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) / Transformer_x_pu_eff
-          >= -Transformer_v_ang_max * (3.141592653589793 / 180) / Transformer_x_pu_eff
+        expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
+          >= -Transformer_v_ang_max * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
         description: '`Transformer-v_ang-var-lower` — for a transformer whose shift is a decision, the flow
           plus the shift over `x_pu_eff` is at least minus the limit over `x_pu_eff`'
       Transformer_v_ang_var_upper:
         dims: [scenario, snapshot, transformer]
         where: Transformer_v_ang_max AND Transformer_phase_shift_varying AND Transformer_active
-        expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) / Transformer_x_pu_eff
-          <= Transformer_v_ang_max * (3.141592653589793 / 180) / Transformer_x_pu_eff
+        expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
+          <= Transformer_v_ang_max * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
         description: '`Transformer-v_ang-var-upper` — for a transformer whose shift is a decision, the flow
           plus the shift over `x_pu_eff` is at most the limit over `x_pu_eff`'
     expressions:
@@ -1020,15 +1024,15 @@ line,scenario,value
 north_south61,base,1.0
 ```
 
-`Line_x_pu_eff.csv`
+`Line_x_pu_eff_inv.csv`
 
 ```csv
 line,scenario,value
-ab61,base,0.002
-bc61,base,0.002
-de61,base,0.002
-ef61,base,0.002
-north_south61,base,0.002
+ab61,base,500.0
+bc61,base,500.0
+de61,base,500.0
+ef61,base,500.0
+north_south61,base,500.0
 ```
 
 `Transformer_phase_shift_fixed.csv`
@@ -1053,12 +1057,12 @@ base,ca61,2.5
 base,fd61,5.0
 ```
 
-`Transformer_x_pu_eff.csv`
+`Transformer_x_pu_eff_inv.csv`
 
 ```csv
 scenario,transformer,value
-base,ca61,0.002
-base,fd61,0.005
+base,ca61,500.0
+base,fd61,200.0
 ```
 
 `line.carrier.csv`

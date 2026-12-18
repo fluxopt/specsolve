@@ -75,11 +75,13 @@ parameters:
     description: whether output is gated by an on/off status decision
   Generator_e_sum_max:
     dims: [generator, scenario]
-    description: 'most energy over the horizon: a fuel or emission budget in energy terms. It is infinity
-      where no cap is meant'
+    missing: absent
+    description: 'most energy over the horizon: a fuel or emission budget in energy terms. One without
+      a cap has no row here'
   Generator_e_sum_min:
     dims: [generator, scenario]
-    description: least energy over the horizon. It is minus infinity where no floor is meant
+    missing: absent
+    description: least energy over the horizon. One without a floor has no row here
   Generator_marginal_cost:
     dims: [generator, scenario, snapshot]
     description: cost of one unit of output
@@ -118,7 +120,9 @@ parameters:
     description: whether the nominal power is a decision
   Generator_p_nom_max:
     dims: [generator, scenario]
-    description: most nominal power an extendable generator may be built at
+    missing: absent
+    description: most nominal power an extendable generator may be built at. One without a cap has no
+      row here
   Generator_p_nom_min:
     dims: [generator, scenario]
     description: least nominal power an extendable generator may be built at
@@ -266,7 +270,8 @@ parameters:
     description: whether the nominal power is a decision
   Link_p_nom_max:
     dims: [link, scenario]
-    description: most nominal power an extendable link may be built at
+    missing: absent
+    description: most nominal power an extendable link may be built at. One without a cap has no row here
   Link_p_nom_min:
     dims: [link, scenario]
     description: least nominal power an extendable link may be built at
@@ -409,7 +414,9 @@ parameters:
     description: whether the nominal power is a decision
   StorageUnit_p_nom_max:
     dims: [scenario, storage_unit]
-    description: most nominal power an extendable storage unit may be built at
+    missing: absent
+    description: most nominal power an extendable storage unit may be built at. One without a cap has
+      no row here
   StorageUnit_p_nom_min:
     dims: [scenario, storage_unit]
     description: least nominal power an extendable storage unit may be built at
@@ -494,7 +501,9 @@ parameters:
     description: whether the nominal energy capacity is a decision
   Store_e_nom_max:
     dims: [scenario, store]
-    description: most nominal capacity an extendable store may be built at
+    missing: absent
+    description: most nominal capacity an extendable store may be built at. One without a cap has no row
+      here
   Store_e_nom_min:
     dims: [scenario, store]
     description: least nominal capacity an extendable store may be built at
@@ -681,13 +690,13 @@ constraints:
     where: Generator_e_sum_max AND count(Generator_active, over=snapshot) > 0
     expression: sum(Generator_p * energy_limit_weight, over=snapshot) <= Generator_e_sum_max
     description: '`Generator-e_sum_max` — energy over the horizon, each period weighted by its years,
-      is at most its budget. A budget of infinity is no row, and so is a generator active in no snapshot'
+      is at most its budget. One without a budget has no row, and nor has a generator active in no snapshot'
   Generator_e_sum_min:
     dims: [generator, scenario]
     where: Generator_e_sum_min AND count(Generator_active, over=snapshot) > 0
     expression: sum(Generator_p * energy_limit_weight, over=snapshot) >= Generator_e_sum_min
     description: '`Generator-e_sum_min` — energy over the horizon, each period weighted by its years,
-      is at least its floor. A floor of minus infinity is no row, and so is a generator active in no snapshot'
+      is at least its floor. One without a floor has no row, and nor has a generator active in no snapshot'
   Generator_ext_p_lower:
     dims: [generator, scenario, snapshot]
     where: Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -704,7 +713,7 @@ constraints:
     where: Generator_p_nom_extendable AND Generator_active_asset AND Generator_p_nom_max
     expression: Generator_p_nom_ext <= Generator_p_nom_max
     description: '`Generator-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-      A cap of infinity is no row'
+      One without a cap has no row'
   Generator_ext_p_upper:
     dims: [generator, scenario, snapshot]
     where: Generator_p_nom_extendable AND not Generator_committable AND Generator_active
@@ -796,8 +805,8 @@ constraints:
     dims: [link, scenario]
     where: Link_p_nom_extendable AND Link_active_asset AND Link_p_nom_max
     expression: Link_p_nom_ext <= Link_p_nom_max
-    description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-      of infinity is no row'
+    description: '`Link-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Link_ext_p_upper:
     dims: [link, scenario, snapshot]
     where: Link_p_nom_extendable AND not Link_committable AND Link_active
@@ -868,7 +877,7 @@ constraints:
     where: StorageUnit_p_nom_extendable AND StorageUnit_active_asset AND StorageUnit_p_nom_max
     expression: StorageUnit_p_nom_ext <= StorageUnit_p_nom_max
     description: '`StorageUnit-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-      A cap of infinity is no row'
+      One without a cap has no row'
   StorageUnit_ext_p_store_lower:
     dims: [scenario, snapshot, storage_unit]
     where: StorageUnit_ext
@@ -956,8 +965,8 @@ constraints:
     dims: [scenario, store]
     where: Store_e_nom_extendable AND Store_active_asset AND Store_e_nom_max
     expression: Store_e_nom_ext <= Store_e_nom_max
-    description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-      of infinity is no row'
+    description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Store_ext_e_upper:
     dims: [scenario, snapshot, store]
     where: Store_e_nom_extendable AND Store_active

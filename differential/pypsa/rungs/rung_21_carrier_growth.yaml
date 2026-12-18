@@ -186,7 +186,9 @@ parameters:
     description: whether the nominal power is a decision
   StorageUnit_p_nom_max:
     dims: [scenario, storage_unit]
-    description: most nominal power an extendable storage unit may be built at
+    missing: absent
+    description: most nominal power an extendable storage unit may be built at. One without a cap has
+      no row here
   StorageUnit_p_nom_min:
     dims: [scenario, storage_unit]
     description: least nominal power an extendable storage unit may be built at
@@ -258,7 +260,9 @@ parameters:
     description: whether the nominal energy capacity is a decision
   Store_e_nom_max:
     dims: [scenario, store]
-    description: most nominal capacity an extendable store may be built at
+    missing: absent
+    description: most nominal capacity an extendable store may be built at. One without a cap has no row
+      here
   Store_e_nom_min:
     dims: [scenario, store]
     description: least nominal capacity an extendable store may be built at
@@ -446,7 +450,7 @@ constraints:
     where: StorageUnit_p_nom_extendable AND StorageUnit_active_asset AND StorageUnit_p_nom_max
     expression: StorageUnit_p_nom_ext <= StorageUnit_p_nom_max
     description: '`StorageUnit-ext-p_nom-upper` — the chosen build is at most its cap in every scenario.
-      A cap of infinity is no row'
+      One without a cap has no row'
   StorageUnit_ext_p_store_lower:
     dims: [scenario, snapshot, storage_unit]
     where: StorageUnit_ext
@@ -492,8 +496,8 @@ constraints:
     dims: [scenario, store]
     where: Store_e_nom_extendable AND Store_active_asset AND Store_e_nom_max
     expression: Store_e_nom_ext <= Store_e_nom_max
-    description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-      of infinity is no row'
+    description: '`Store-ext-e_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Store_ext_e_upper:
     dims: [scenario, snapshot, store]
     where: Store_e_nom_extendable AND Store_active
